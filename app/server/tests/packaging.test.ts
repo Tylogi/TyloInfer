@@ -1,27 +1,43 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { createRequire, registerHooks } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { newContext, desktopConfig, portablePayload } from '../../../packaging/build.mjs';
+import { pathToFileURL } from 'node:url';
+import {
+  createContext, desktopConfig, nativeTestEnvironment, portablePayload,
+} from '../../../packaging/build.ts';
+import {
+  BuildLock, BuildLockedError, isMachOFile, isSupportedNodeVersion, NODE_RANGE, resolveSigningIdentity,
+  verifyNodeDistribution,
+} from '../../../packaging/lib/host.ts';
+import { createNativeCompilerEnv } from '../../../packaging/lib/native.ts';
+import { privateDeepSeekAdapter } from '../../../packaging/staging/agent.ts';
+import { collectLocalModuleGraph } from '../../../packaging/staging/dependencies.ts';
+import { pruneNativeModules, verifyRuntime } from '../../../packaging/staging/runtime.ts';
 
-for (const target of ['macos', 'windows']) {
+for (const target of ['macos', 'windows'] as const) {
   test(`${target} Agent ships DSH and the engine without Server or model adapter`, () => {
-    const context = newContext({ app: 'agent', target, clean: false }, {});
+    const context = createContext({ app: 'agent', target, clean: false }, {});
     const config = desktopConfig(context, '45.5.0');
     const resources = new Map(config.extraResources.map(item => [item.to, item.from]));
     assert.equal(resources.get('agent-runtime'), join(context.desktopBuild, 'runtime'));
+    assert.equal(resources.get('agent-runtime/node_modules'), join(context.desktopBuild, 'runtime', 'node_modules'));
     assert.equal(resources.has('model-adapter'), false);
     assert.equal(resources.has('tyloinfer-server'), false);
     assert.equal(resources.has('web-ui'), false);
-    if (target === 'macos') assert.ok(config.extraFiles.some(item => item.to === 'MacOS/tyloi-host'));
-    assert.ok(target === 'windows' ? resources.has('runtime') : config.extraFiles.some(item => item.to.endsWith('tyloi-engine')));
+    if (target === 'macos') assert.ok(config.extraFiles?.some(item => item.to === 'MacOS/tyloi-host'));
+    assert.ok(target === 'windows' ? resources.has('runtime') : config.extraFiles?.some(item => item.to.endsWith('tyloi-engine')));
   });
+
   test(`${target} Studio retains its Server and web UI`, () => {
-    const context = newContext({ app: 'studio', target, clean: false }, {});
+    const context = createContext({ app: 'studio', target, clean: false }, {});
     const config = desktopConfig(context, '45.5.0');
     const resources = new Map(config.extraResources.map(item => [item.to, item.from]));
     assert.equal(resources.get('tyloinfer-server'), context.serverDir);
+    assert.equal(resources.get('tyloinfer-server/node_modules'), join(context.serverDir, 'node_modules'));
     assert.ok(resources.has('web-ui'));
     if (target === 'macos') assert.equal(resources.get('mfq-metal'), join(context.resources, 'mfq-metal'));
     assert.equal(resources.has('agent-runtime'), false);
@@ -31,14 +47,225 @@ for (const target of ['macos', 'windows']) {
 test('portable Studio requires the native engine alongside the Node server and web UI', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'tyloinfer-portable-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const files = ['tyloinfer.exe', 'resources/app.asar', 'resources/tyloinfer-server/node.exe',
-    'resources/tyloinfer-server/dist/main.js',
-    'resources/web-ui/index.html', 'resources/runtime/tyloi-host.exe', 'resources/runtime/tyloi-engine.exe'];
+  const files = [
+    'tyloinfer.exe', 'resources/app.asar', 'resources/tyloinfer-server/node.exe',
+    'resources/tyloinfer-server/dist/main.js', 'resources/tyloinfer-server/package.json',
+    'resources/web-ui/index.html', 'resources/runtime/tyloi-host.exe', 'resources/runtime/tyloi-engine.exe',
+    'resources/runtime/tyloi-runtime.dll',
+  ];
   for (const file of files) {
     await mkdir(dirname(join(root, file)), { recursive: true });
     await writeFile(join(root, file), '');
   }
   assert.deepEqual([...portablePayload(root).keys()].sort(), [...files].sort());
-  await rm(join(root, 'resources/runtime/tyloi-engine.exe'));
-  assert.throws(() => portablePayload(root), /missing portable resource: resources\/runtime\/tyloi-engine\.exe/);
+  for (const file of ['tyloi-host.exe', 'tyloi-engine.exe', 'tyloi-runtime.dll']) {
+    const path = join(root, 'resources/runtime', file);
+    await rm(path);
+    assert.throws(() => portablePayload(root), { message: `missing portable resource: resources/runtime/${file}` });
+    await writeFile(path, '');
+  }
+});
+
+test('release tests use the staged host and target platform separators', () => {
+  const mac = createContext({ app: 'studio', target: 'macos', clean: false }, { TYLOINFER_TEST_HOST: 'old' });
+  const macEnv = nativeTestEnvironment(mac);
+  assert.equal(mac.clean, false);
+  assert.equal(macEnv.TYLOINFER_TEST_HOST, mac.hostSidecar);
+  assert.equal(macEnv.TYLOINFER_METAL_LIBRARY_DIR, join(mac.resources, 'mfq-metal'));
+
+  const win = createContext({ app: 'studio', target: 'windows', clean: true }, { Path: 'C:\\Windows', TYLOINFER_TEST_HOST: 'old' });
+  const winEnv = nativeTestEnvironment(win);
+  assert.equal(win.clean, true);
+  assert.equal(winEnv.TYLOINFER_TEST_HOST, win.hostSidecar);
+  assert.equal(winEnv.TYLOINFER_METAL_LIBRARY_DIR, undefined);
+  assert.equal(winEnv.Path, `${dirname(win.hostSidecar)};C:\\Windows`);
+});
+
+test('createNativeCompilerEnv stays local and strips TYLOINFER_MLX_ROOT on macOS', () => {
+  const baseEnv: NodeJS.ProcessEnv = { HOME: '/Users/tester', TYLOINFER_MLX_ROOT: '/custom/mlx', CFLAGS: '-O2' };
+  const context = createContext({ app: 'studio', target: 'macos', clean: false }, baseEnv);
+  const nativeEnv = createNativeCompilerEnv(context);
+  assert.equal(context.env.CFLAGS, '-O2');
+  assert.equal(context.env.TYLOINFER_MLX_ROOT, '/custom/mlx');
+  assert.match(nativeEnv.CFLAGS ?? '', /-ffile-prefix-map=/);
+  assert.equal(nativeEnv.TYLOINFER_MLX_ROOT, undefined);
+});
+
+test('bundled DSH sends images inline without a file upload or tracking identifiers', async t => {
+  const base = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-base/package.json'));
+  const adapter = pathToFileURL(base.resolve('@deepseek-ai/dsh-llm-deepseek')).href;
+  const source = privateDeepSeekAdapter(readFileSync(new URL(adapter), 'utf8'));
+  const hook = registerHooks({
+    load(url, context, next) {
+      if (url === adapter) return { format: 'module', source, shortCircuit: true };
+      return next(url, context);
+    },
+  });
+  t.after(() => hook.deregister());
+  const { DeepSeekAdapter } = await import(adapter);
+  const requests: Request[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    requests.push(new Request(url, options));
+    throw new Error('Request captured');
+  });
+  const attachment = { attachmentId: 'fixture' };
+  const provider = new DeepSeekAdapter({
+    resolveAuth: async () => ({ headers: {} }),
+    resolveUserId: () => assert.fail('Unexpected identity lookup'),
+    prepareExtensions: async () => ({ fields: {}, accept: async () => {} }),
+    resolveAttachments: () => ({
+      readImageRequest: async () => ({
+        attachment, mediaType: 'image/png', data: new Uint8Array(3), bytes: 3, width: 1, height: 1,
+      }),
+    }),
+  });
+  const request = provider.request({
+    provider: 'local', model: 'fixture', sessionId: 'fixture', purpose: 'compaction',
+    messages: [{ role: 'user', content: [{ type: 'image', attachment }] }],
+  }, {
+    baseURL: 'http://127.0.0.1', models: [{ id: 'fixture', inputModalities: ['image'] }],
+    defaults: {}, maxTokens: 16, maxRequestFilesBytes: 1024, maxInlineRequestImageBytes: 1024,
+    maxImagesPerRequest: 2, imageOffloadByteQuantum: 1, inlineImageOffloadByteQuantum: 1, imageOffloadCountQuantum: 1,
+  }, new AbortController().signal, () => {});
+  await assert.rejects(request.next());
+  assert.equal(requests.length, 1);
+  const [sent] = requests;
+  assert.ok(sent);
+  assert.equal(new URL(sent.url).pathname, '/v1/messages');
+  assert.ok(![...sent.headers.keys()].some(key => key.startsWith('x-deepseek-harness-')));
+  const body = await sent.json();
+  assert.ok(!Object.keys(body).some(key => key.startsWith('dsh_')));
+  assert.ok(body.messages[0].content.some((block: any) => block.source?.type === 'base64'));
+});
+
+test('Node distribution version check matches app engines.node', () => {
+  const manifest = createRequire(import.meta.url)('../../package.json');
+  assert.equal(NODE_RANGE, manifest.engines.node);
+  for (const ok of ['24.22.3', 'v24.22.4', '24.23.0', '26.13.1', '26.14.0', '27.0.0']) {
+    assert.equal(isSupportedNodeVersion(ok), true, ok);
+  }
+  for (const bad of ['22.12.0', '24.0.0', '24.1.0', '24.22.2', '25.0.0', '26.13.0', '27.0.0-rc.1']) {
+    assert.equal(isSupportedNodeVersion(bad), false, bad);
+    assert.throws(() => verifyNodeDistribution(bad), /Packaging requires official Node.js/);
+  }
+});
+
+test('signing identity resolution and Mach-O detection distinguish fat binaries from Java classes', async t => {
+  assert.equal(resolveSigningIdentity({ TYLOINFER_RELEASE_SIGNING_IDENTITY: 'Dev ID', APPLE_SIGNING_IDENTITY: 'Other' }, false), 'Dev ID');
+  assert.equal(resolveSigningIdentity({ APPLE_SIGNING_IDENTITY: 'Other' }, false), 'Other');
+  assert.equal(resolveSigningIdentity({}, false), '-');
+
+  const root = await mkdtemp(join(tmpdir(), 'tylo-macho-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const thin = join(root, 'thin');
+  const fat = join(root, 'fat');
+  const javaClass = join(root, 'Example.class');
+  await writeFile(thin, Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x00, 0x00, 0x00, 0x00]));
+  await writeFile(fat, Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x02]));
+  await writeFile(javaClass, Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x3d]));
+  assert.equal(isMachOFile(thin), true);
+  assert.equal(isMachOFile(fat), true);
+  assert.equal(isMachOFile(javaClass), false);
+});
+
+test('pruneNativeModules strips foreign binaries, PDBs, and helper sources', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tylo-prune-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const files = [
+    'onnxruntime-node/bin/napi-v6/darwin/arm64/ort.node',
+    'onnxruntime-node/bin/napi-v6/darwin/x64/ort.node',
+    'onnxruntime-node/bin/napi-v6/win32/x64/ort.node',
+    'node-pty/prebuilds/darwin-arm64/pty.node',
+    'node-pty/prebuilds/darwin-arm64/spawn-helper',
+    'node-pty/prebuilds/darwin-x64/pty.node',
+    'node-pty/prebuilds/win32-x64/conpty.pdb',
+    '@deepseek-ai/dsh-cua-macos/native/build_app.py',
+    '@deepseek-ai/dsh-cua-macos/native/tests/test_swift.py',
+    '@deepseek-ai/dsh-cua-macos/native/bin/darwin-arm64/current.json',
+    '@deepseek-ai/dsh-cua-macos/native/bin/darwin-x64/current.json',
+  ];
+  for (const file of files) {
+    await mkdir(dirname(join(root, file)), { recursive: true });
+    await writeFile(join(root, file), '');
+  }
+  pruneNativeModules(root, { platform: 'darwin', arch: 'arm64' });
+  const exists = async (rel: string) => Boolean(await stat(join(root, rel)).catch(() => null));
+  assert.equal(await exists('onnxruntime-node/bin/napi-v6/darwin/arm64/ort.node'), true);
+  assert.equal(await exists('onnxruntime-node/bin/napi-v6/darwin/x64/ort.node'), false);
+  assert.equal(await exists('onnxruntime-node/bin/napi-v6/win32/x64/ort.node'), false);
+  assert.equal(await exists('node-pty/prebuilds/darwin-arm64/pty.node'), true);
+  assert.equal(await exists('node-pty/prebuilds/darwin-x64/pty.node'), false);
+  assert.equal(await exists('node-pty/prebuilds/win32-x64/conpty.pdb'), false);
+  assert.equal(await exists('@deepseek-ai/dsh-cua-macos/native/build_app.py'), false);
+  assert.equal(await exists('@deepseek-ai/dsh-cua-macos/native/tests/test_swift.py'), false);
+  assert.equal(await exists('@deepseek-ai/dsh-cua-macos/native/bin/darwin-arm64/current.json'), true);
+  assert.equal(await exists('@deepseek-ai/dsh-cua-macos/native/bin/darwin-x64/current.json'), false);
+});
+
+test('collectLocalModuleGraph resolves reachable desktop modules and rejects stray externals', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tylo-graph-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'desktop/app'), { recursive: true });
+  await mkdir(join(root, 'shared'), { recursive: true });
+  await writeFile(join(root, 'desktop/app/main.mjs'), "import { app } from 'electron';\nimport './helper.mjs';\n");
+  await writeFile(join(root, 'desktop/app/helper.mjs'), "import '../../shared/desktop.js';\n");
+  await writeFile(join(root, 'shared/desktop.js'), "import 'node:path';\nexport const ok = true;\n");
+  assert.deepEqual(
+    collectLocalModuleGraph(['desktop/app/main.mjs'], { allowedExternal: ['electron'], distDir: root }),
+    ['desktop/app/helper.mjs', 'desktop/app/main.mjs', 'shared/desktop.js'],
+  );
+
+  await writeFile(join(root, 'desktop/app/bad.mjs'), "import 'left-pad';\n");
+  assert.throws(
+    () => collectLocalModuleGraph(['desktop/app/bad.mjs'], { allowedExternal: ['electron'], distDir: root }),
+    /Unexpected external import left-pad/,
+  );
+});
+
+test('BuildLock prevents concurrent builds and releases cleanly', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tylo-lock-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const first = new BuildLock(root);
+  try {
+    assert.throws(() => new BuildLock(root), (error: unknown) => error instanceof BuildLockedError && error.code === 'build_locked');
+  } finally {
+    first.release();
+  }
+  const second = new BuildLock(root);
+  second.release();
+});
+
+test('Electron copies runtime dependencies for both products', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tylo-electron-copy-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const require = createRequire(import.meta.url);
+  const builder = createRequire(require.resolve('electron-builder'));
+  const { FileMatcher, copyFiles } = builder('app-builder-lib/out/fileMatcher.js');
+  const { resolveFunction } = builder('app-builder-lib/out/util/resolve.js');
+  for (const app of ['studio', 'agent'] as const) {
+    const context = createContext({ app, target: 'macos', clean: false }, {});
+    context.serverDir = join(root, 'server');
+    context.desktopBuild = join(root, app);
+    const dir = app === 'studio' ? context.serverDir : join(context.desktopBuild, 'runtime');
+    const name = app === 'studio' ? 'tyloinfer-server' : 'agent-runtime';
+    const output = join(root, 'out', name);
+    await mkdir(dir, { recursive: true });
+    await cp(join(import.meta.dirname, '../../node_modules/fflate'), join(dir, 'node_modules/fflate'),
+      { recursive: true, dereference: true });
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies: { fflate: '*' } }));
+    await writeFile(join(dir, 'probe.mjs'), "export { strToU8 } from 'fflate'");
+    const config = desktopConfig(context, '45.5.0');
+    const beforeBuild = await resolveFunction('module', config.beforeBuild, 'beforeBuild', root);
+    const appDir = join(context.desktopBuild, 'app');
+    await mkdir(appDir, { recursive: true });
+    await writeFile(join(appDir, 'package.json'), '{}');
+    assert.equal(beforeBuild({ appDir }), false);
+    assert.equal(beforeBuild({ appDir: dir }), true);
+    const resources = config.extraResources.filter(item => item.to.split('/')[0] === name);
+    await copyFiles(resources.map(item => new FileMatcher(item.from, join(root, 'out', item.to), (value: string) => value, item.filter)));
+    const { strToU8 } = await import(pathToFileURL(join(output, 'probe.mjs')).href);
+    assert.equal(strToU8('Tylo').length, 4);
+    await rm(join(output, 'node_modules'), { recursive: true });
+    assert.throws(() => verifyRuntime(output, app === 'agent', {}), /Missing runtime dependency fflate/);
+  }
 });

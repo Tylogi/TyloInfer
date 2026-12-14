@@ -4,8 +4,8 @@
 
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Profiler, type ProfilerOnRenderCallback, type ReactNode } from 'react';
-import { MemoryRouter } from 'react-router';
+import { Profiler, useEffect, type ProfilerOnRenderCallback, type ReactNode } from 'react';
+import { Link, MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatProvider, useChat } from './ChatProvider';
 import { useConversationStore } from './state/conversationStore';
@@ -75,6 +75,33 @@ vi.mock('../../shared/api/resources/sessions', async (importOriginal) => {
       listResponses: vi.fn().mockResolvedValue([]),
     },
   };
+});
+
+it('starts Chat on first visit and keeps its generation controller across navigation', async () => {
+  const user = userEvent.setup();
+  const controllers = new Set<ReturnType<typeof useChat>['generation']>();
+  function Chat() {
+    const { generation } = useChat();
+    useEffect(() => { controllers.add(generation); }, [generation]);
+    return <Link to="/inference">Overview</Link>;
+  }
+  render(
+    <MemoryRouter initialEntries={['/inference']}>
+      <ChatProvider>
+        <Routes>
+          <Route path="inference" element={<Link to="/chat/">Chat</Link>} />
+          <Route path="chat" element={<Chat />} />
+        </Routes>
+      </ChatProvider>
+    </MemoryRouter>,
+  );
+  expect(sessionsApi.listSessions).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('link', { name: 'Chat' }));
+  await user.click(await screen.findByRole('link', { name: 'Overview' }));
+  await user.click(await screen.findByRole('link', { name: 'Chat' }));
+  expect(await screen.findByRole('link', { name: 'Overview' })).toBeVisible();
+  expect(sessionsApi.listSessions).toHaveBeenCalledOnce();
+  expect(controllers.size).toBe(1);
 });
 
 describe('ChatProvider conversation deletion confirmation', () => {

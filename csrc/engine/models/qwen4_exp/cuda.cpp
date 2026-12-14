@@ -706,7 +706,7 @@ struct Qwen4DecodeGraph final : DecodeGraph {
         std::shared_ptr<RowStage> transfer;
         std::vector<qwen4_exp::NgramEmbedding::Context> prefix_context;
         std::unique_ptr<DecodeWindow::Signal> signal;
-        PleStage(qwen4_exp::Ple* p,qwen4_exp::Ple::State& request,int tokens,int hidden,
+        PleStage(qwen4_exp::Ple* p,qwen4_exp::Ple::State& request,int tokens,int64_t hidden,
                 Device device, DecodeWindow& window)
             :ple(p),state(&request),signal(window.signal()) {
             transfer=ple->graph_stage(*state,tokens,device);
@@ -722,7 +722,7 @@ struct Qwen4DecodeGraph final : DecodeGraph {
         std::vector<GraphCheckpoint> checkpoints;
         std::unique_ptr<RecordedGdnReplayBatch> replay;
         DecodeWindow window;
-        Cell(int tokens,int hidden,Device device,const std::vector<std::unique_ptr<qwen4_exp::Layer>>& weights,
+        Cell(int tokens,int64_t hidden,Device device,const std::vector<std::unique_ptr<qwen4_exp::Layer>>& weights,
                 const std::vector<std::unique_ptr<qwen4_exp::LayerState>>& layers,int confirmed,
                 std::vector<GraphCheckpoint>& shared_checkpoints)
             :window(::tyloi::cuda::options::layer_timings()) {
@@ -1122,7 +1122,7 @@ struct Qwen4DecodeGraph final : DecodeGraph {
                 if(verify)result.ids=cell.verification;
                 else {
                     const auto* first=cell.greedy_host.data_ptr<int64_t>();
-                    result.tokens.assign(first,first+tokens);
+                    tyloi::engine::mtp::assign_tokens(result.tokens, {first, std::size_t(tokens)}, model.config.vocab);
                 }
             }
             if(tokens==1 && result_kind==1)result.logits=cell.logits.reshape({1,-1});

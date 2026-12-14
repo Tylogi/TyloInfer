@@ -12,6 +12,8 @@ describe('Studio 页面路由', () => {
   it.each([
     ['/', 'dashboard', 'overview'],
     ['/inference', 'dashboard', 'overview'],
+    ['/chat', 'dashboard', 'chat'],
+    ['/chat/', 'dashboard', 'chat'],
     ['/models', 'dashboard', 'models'],
     ['/runtime', 'dashboard', 'connections'],
     ['/resources', 'dashboard', 'cache'],
@@ -20,6 +22,7 @@ describe('Studio 页面路由', () => {
     ['/analysis', 'lab', 'analysis'],
     ['/versions', 'versions', 'overview'],
   ])('解析深链接 %s', (path, view, page) => {
+    expect(isStudioPath(path)).toBe(true);
     const location = resolveStudioLocation(path);
     expect(location.view).toBe(view);
     expect(view === 'lab' ? location.labPage : location.dashboardPage).toBe(page);
@@ -34,8 +37,6 @@ describe('Studio 页面路由', () => {
   });
 
   it('未知地址不会被视为业务页面', () => {
-    expect(isStudioPath('/chat')).toBe(false);
-    expect(isStudioPath('/chat/')).toBe(false);
     expect(isStudioPath('/agent/')).toBe(false);
     expect(isStudioPath('/applications/')).toBe(false);
     expect(isStudioPath('/settings')).toBe(false);

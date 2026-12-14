@@ -106,6 +106,7 @@ public:
 
     cudaEvent_t finished_event() const;
     /** Record the completion event on the timer's stream. */
+    using tyloi::Executor::Timer::stop;
     void stop() override;
     /** Wait for completion and return the elapsed CUDA time in milliseconds. */
     double elapsed_ms() const override;

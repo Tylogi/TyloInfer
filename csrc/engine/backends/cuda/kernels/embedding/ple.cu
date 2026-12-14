@@ -153,8 +153,8 @@ static std::vector<DenseTensor> prepare_ple(const DenseTensor& key,const DenseTe
             throw std::runtime_error("PLE fused input normalization geometry/dtype invalid");
     }
     MfqCudaGuard guard(key.device());
-    auto gated=::tyloi::cuda::empty(key.sizes(),key.options().dtype(::tyloi::kFloat32));
-    auto normalized=::tyloi::cuda::empty(key.sizes(),key.options().dtype(::tyloi::kFloat32));
+    DenseTensor gated=::tyloi::cuda::empty(key.sizes(),key.options().dtype(::tyloi::kFloat32));
+    DenseTensor normalized=::tyloi::cuda::empty(key.sizes(),key.options().dtype(::tyloi::kFloat32));
     const auto launch=[&](auto k) {
       const auto launch_query=[&](auto q) {
         const auto launch_value=[&](auto v) {

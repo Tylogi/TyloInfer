@@ -773,7 +773,9 @@ struct MtpOps {
         if (same_data(logits, projected_target_logits) && !projected_target_tokens.empty()) return projected_target_tokens;
         const auto tokens = ops::read_integers(projected_target_ids && same_data(logits, projected_target_logits)
             ? projected_target_ids : ops::sample_greedy(ops::contiguous(logits)));
-        return {tokens.begin(), tokens.end()};
+        std::vector<std::int32_t> result;
+        mtp::assign_tokens(result, tokens, info.vocab_size);
+        return result;
     }
     std::vector<std::int64_t> verify_greedy(const Tensor& queued, const Tensor& logits) {
         const auto rows = logits.size(0);
@@ -1487,9 +1489,8 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
                     auto packet = ops.verify_greedy(draft.queued, targets);
                     require_execution(packet.size() == static_cast<std::size_t>(2 * draft_count + 1),
                         "queued MTP verification packet is incomplete");
-                    const auto split = packet.begin() + draft_count;
-                    draft.tokens.assign(packet.begin(), split);
-                    target_tokens.assign(split, packet.end());
+                    policy::assign_tokens(draft.tokens, std::span(packet).first(draft_count), metadata.vocab_size);
+                    policy::assign_tokens(target_tokens, std::span(packet).subspan(draft_count), metadata.vocab_size);
                 } else if (!penalties) target_tokens = ops.greedy_tokens(targets);
                 if (target_tokens.empty()) {
                     target_tokens.reserve(static_cast<size_t>(draft_count + 1));
@@ -1642,8 +1643,9 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
                     // Keep the shifted predictor history at target minus one.
                     mtp.trim_cache_to(predictor, predictor_history_position);
                     if (emitted_accepted) {
-                        std::vector<int32_t> committed_ids(delta.token_ids.begin(),
-                            delta.token_ids.begin() + emitted_accepted);
+                        std::vector<int32_t> committed_ids;
+                        policy::assign_tokens(committed_ids, std::span(delta.token_ids).first(emitted_accepted),
+                                              metadata.vocab_size);
                         (void)prepare_draft(ops.slice(verified_raw, 1, 0, committed_ids.size()),
                             committed_ids, 0, false);
                     }

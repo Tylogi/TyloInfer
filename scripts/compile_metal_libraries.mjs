@@ -63,7 +63,7 @@ export async function main(argv) {
         const air = join(temporary, 'kernel.air');
         const compiled = join(temporary, 'kernel.metallib');
         await run([options.metal, `-std=${standard}`, '-ffast-math', '-isysroot', options.sdk,
-          `-mmacosx-version-min=${minimum}`, '-c', source, '-o', air]);
+          '-DTYLOINFER_METAL_AOT', '-isystem', sources, `-mmacosx-version-min=${minimum}`, '-c', source, '-o', air]);
         await run([options.metallib, air, '-o', compiled]);
         const library = await readFile(compiled);
         await writeFile(join(output, file), library);
@@ -74,6 +74,12 @@ export async function main(argv) {
       }
     }
   }));
+  const expected = new Set(libraries.map((entry) => entry.file));
+  for (const name of await readdir(output)) {
+    if (name.endsWith('.metallib') && !expected.has(name)) {
+      await rm(join(output, name), { force: true });
+    }
+  }
   await writeFile(join(output, 'manifest.json'), JSON.stringify({ libraries }, null, 2) + '\n');
 }
 

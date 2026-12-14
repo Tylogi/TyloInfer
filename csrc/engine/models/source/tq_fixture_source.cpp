@@ -1,5 +1,6 @@
 #include "tq_fixture_source.h"
 #include "model_config.h"
+#include "engine/io/path.h"
 #include "engine/weights/source/transform.h"
 #include "nlohmann/json.hpp"
 #include <algorithm>
@@ -157,7 +158,7 @@ public:
         if(spec.at("format")!="mfq-tq-fixture-v1" || spec.at("synthetic")!=true)
             throw std::invalid_argument("expected an explicit synthetic TQ fixture");
         const auto resolve=[&](const std::string& name) {
-            auto value=std::filesystem::u8path(name);
+            auto value=path_from_utf8(name);
             return value.is_absolute()?value:path.parent_path()/value;
         };
         base_=open_model_source(resolve(spec.at("reference").get<std::string>()));

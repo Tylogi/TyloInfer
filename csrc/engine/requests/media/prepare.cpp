@@ -1,4 +1,5 @@
 #include "prepare.h"
+#include "engine/io/path.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -152,7 +153,7 @@ void Output::finish() {
 }
 
 Json prepare(const Json& request) {
-    auto dir = fs::canonical(fs::u8path(request.at("directory").get<std::string>()));
+    auto dir = fs::canonical(path_from_utf8(request.at("directory").get<std::string>()));
     require(dir.filename().string().starts_with("tylo-media-") &&
                 dir.parent_path() == fs::canonical(fs::temp_directory_path()),
             "Invalid media directory");

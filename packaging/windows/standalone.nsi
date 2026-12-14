@@ -3,7 +3,8 @@ RequestExecutionLevel user
 SilentInstall silent
 AutoCloseWindow true
 InstallDir "$TEMP\TyloInfer-Studio"
-SetCompressor /SOLID zlib
+; Compress each file separately so NSIS never maps the entire 2+ GiB payload at once.
+SetCompressor zlib
 Name "TyloInfer"
 Caption "TyloInfer"
 OutFile "@OUTPUT@"
@@ -49,13 +50,8 @@ Section
   ${EndIf}
 
   IfFileExists "$CachePath\.ready" 0 extract
-  IfFileExists "$CachePath\tyloinfer.exe" 0 extract
-  IfFileExists "$CachePath\resources\app.asar" 0 extract
-  IfFileExists "$CachePath\resources\runtime\tyloi-engine.exe" 0 extract
-  IfFileExists "$CachePath\resources\runtime\tyloi-host.exe" 0 extract
-  IfFileExists "$CachePath\resources\tyloinfer-server\node.exe" 0 extract
-  IfFileExists "$CachePath\resources\tyloinfer-server\dist\main.js" 0 extract
-  IfFileExists "$CachePath\resources\web-ui\index.html" cached extract
+@CACHE_CHECKS@
+  Goto cached
 
 extract:
   SetOutPath "$CacheRoot"

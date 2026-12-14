@@ -1,4 +1,5 @@
 #include "cli.h"
+#include "engine/io/path.h"
 
 #include <algorithm>
 #include <charconv>
@@ -168,7 +169,7 @@ bool parse_load_option(
         tyloi::engine::LoadOptions& result) {
     if (option == "--model") result.model_path = args.value(option);
     else if (option == "--gguf-companion" || option == "--ple-gguf")
-        result.gguf_companions.emplace_back(std::filesystem::u8path(args.value(option)));
+        result.gguf_companions.emplace_back(path_from_utf8(args.value(option)));
     else if (option == "--config") result.config_path = args.value(option);
     else if (option == "--yarn-context-extension") result.yarn_context_extension = true;
     else if (option == "--threads" || option == "-t") {

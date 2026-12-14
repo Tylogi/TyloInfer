@@ -644,23 +644,23 @@ public:
         if (controller_) state_.remember(*controller_);
         if (batch_) state_.retire_batch(*batch_);
     }
-    int depth() const noexcept {
+    int depth() const noexcept override {
         if(fixed_depth_)return fixed_depth_;
         return batch_ ? batch_->depth() : park_.parked ? 0 : controller_->depth();
     }
-    int maximum_depth() const noexcept {
+    int maximum_depth() const noexcept override {
         if(fixed_depth_)return fixed_depth_;
         return batch_ ? batch_->maximum() : controller_->maximum_depth();
     }
     int fixed_depth() const noexcept override { return fixed_depth_; }
-    bool parked() const noexcept { return !fixed_depth_ && (batch_ ? batch_->remaining()!=0 : park_.parked); }
-    std::optional<double> measured_cycle_ms(int depth) const {
+    bool parked() const noexcept override { return !fixed_depth_ && (batch_ ? batch_->remaining()!=0 : park_.parked); }
+    std::optional<double> measured_cycle_ms(int depth) const override {
         if(fixed_depth_)return depth>=0 && depth<=fixed_depth_ && fixed_samples_[depth]
             ?std::optional<double>(fixed_total_ms_[depth]/fixed_samples_[depth]):std::nullopt;
         return batch_ ? batch_->cost(depth) : controller_->measured_cycle_ms(depth);
     }
     void observe_window(int used,int accepted,Clock::time_point started,Clock::time_point finished,
-            bool time_sample=true) {
+            bool time_sample=true) override {
         if(fixed_depth_) {
             observe(used,accepted,std::chrono::duration<double,std::milli>(finished-started).count(),time_sample);
             return;
@@ -668,7 +668,7 @@ public:
         if(batch_)observe_batch(used,accepted,started,finished,time_sample);
         else observe(used,accepted,std::chrono::duration<double,std::milli>(finished-started).count(),time_sample);
     }
-    void observe_plain_window(Clock::time_point started,Clock::time_point finished,bool time_sample=true) {
+    void observe_plain_window(Clock::time_point started,Clock::time_point finished,bool time_sample=true) override {
         if(fixed_depth_) {
             observe(0,0,std::chrono::duration<double,std::milli>(finished-started).count(),time_sample);
             return;

@@ -32,6 +32,17 @@ struct ChainVerification {
     bool bonus = false;
 };
 
+inline void assign_tokens(std::vector<std::int32_t>& tokens, std::span<const std::int64_t> ids,
+                          std::int64_t vocab_size) {
+    tokens.clear();
+    tokens.reserve(ids.size());
+    for (auto id : ids) {
+        if (id < 0 || id >= vocab_size || id > std::numeric_limits<std::int32_t>::max())
+            throw std::logic_error("invalid MTP token ID");
+        tokens.push_back(static_cast<std::int32_t>(id));
+    }
+}
+
 inline ChainVerification verify_greedy(
         std::span<const int32_t> drafts,
         std::span<const int32_t> targets) {

@@ -176,10 +176,10 @@ template<bool Matrix> TwoStreamMhcMix prepare_routes(
             std::isfinite(post_magnitude) && post_magnitude > 0 && std::isfinite(pre_scale) && pre_scale > 0 &&
             (!with_matrix || iterations > 0)))
         throw std::invalid_argument("invalid hyperconnection router geometry or parameters");
-    auto partials = cuda::empty({rows, tiles, gates + 1}, function.options());
-    auto branch = cuda::empty({batch, tokens, hidden}, streams.options());
-    auto post = with_post ? cuda::empty({batch, tokens, count}, function.options()) : DenseTensor{};
-    auto matrix = with_matrix ? cuda::empty({batch, tokens, 4}, function.options()) : DenseTensor{};
+    DenseTensor partials = cuda::empty({rows, tiles, gates + 1}, function.options());
+    DenseTensor branch = cuda::empty({batch, tokens, hidden}, streams.options());
+    DenseTensor post = with_post ? cuda::empty({batch, tokens, count}, function.options()) : DenseTensor{};
+    DenseTensor matrix = with_matrix ? cuda::empty({batch, tokens, 4}, function.options()) : DenseTensor{};
     auto stream = mfq_current_cuda_stream();
     const auto launch = [&](auto sample) {
         using T = decltype(sample);

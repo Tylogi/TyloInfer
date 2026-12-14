@@ -94,11 +94,11 @@ void mfq_dsa_sparse_prefill(
     constexpr int D_CHUNKS = D / DC;
     constexpr int tgp_size = WM * 32;
 
-    static_assert(TQ >= 1);
-    static_assert(H % (WM * kFragSize) == 0);
-    static_assert(BK % kFragSize == 0);
-    static_assert(DC % kFragSize == 0);
-    static_assert(D % DC == 0);
+    static_assert(TQ >= 1, "Sparse attention needs at least one head tile.");
+    static_assert(H % (WM * kFragSize) == 0, "Head count must divide evenly across SIMD groups.");
+    static_assert(BK % kFragSize == 0, "Key tile must contain whole fragments.");
+    static_assert(DC % kFragSize == 0, "Dimension chunk must contain whole fragments.");
+    static_assert(D % DC == 0, "Head dimension must contain whole chunks.");
 
     const int lane = int(simd_group_id * 32 + simd_lane_id);
     const int query_position = int(tid.x);
@@ -322,11 +322,11 @@ void mfq_dsa_sparse_circular(
     constexpr int D_CHUNKS = D / DC;
     constexpr int tgp_size = WM * 32;
 
-    static_assert(TQ >= 1);
-    static_assert(H % (WM * kFragSize) == 0);
-    static_assert(BK % kFragSize == 0);
-    static_assert(DC % kFragSize == 0);
-    static_assert(D % DC == 0);
+    static_assert(TQ >= 1, "Sparse attention needs at least one head tile.");
+    static_assert(H % (WM * kFragSize) == 0, "Head count must divide evenly across SIMD groups.");
+    static_assert(BK % kFragSize == 0, "Key tile must contain whole fragments.");
+    static_assert(DC % kFragSize == 0, "Dimension chunk must contain whole fragments.");
+    static_assert(D % DC == 0, "Head dimension must contain whole chunks.");
 
     const int lane = int(simd_group_id * 32 + simd_lane_id);
     const int query_position = int(tid.x);

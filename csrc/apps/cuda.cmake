@@ -1,12 +1,11 @@
 if(TARGET mfq-transport)
-    add_executable(tyloi-engine
-        ${PROJECT_SOURCE_DIR}/apps/runtime_main.cpp
-        ${PROJECT_SOURCE_DIR}/commands/runtime.cpp
-        ${PROJECT_SOURCE_DIR}/commands/cli.cpp
-    )
     include(${PROJECT_SOURCE_DIR}/host/targets.cmake)
-    target_link_libraries(tyloi-host PRIVATE CUDA::cuda_driver ${CMAKE_DL_LIBS})
-    foreach(runtime IN ITEMS tyloi-engine tyloi-host)
+    if(WIN32)
+        target_link_libraries(tyloi-runtime PRIVATE CUDA::cuda_driver)
+    else()
+        target_link_libraries(tyloi-host PRIVATE CUDA::cuda_driver ${CMAKE_DL_LIBS})
+    endif()
+    foreach(runtime IN LISTS TYLOI_RUNTIME_TARGETS)
         target_link_libraries(${runtime} PRIVATE
             mfq-cuda-engine mfq-transport)
         if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)

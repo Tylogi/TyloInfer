@@ -67,11 +67,11 @@ public:
     }
     engine::Metrics metrics() const override {
         auto result = Batch::metrics();
-        result.emplace_back("continuous_batching_cuda_graph_captures", captures_);
+        result.emplace_back("continuous_batching_cuda_graph_captures", double(captures_));
         result.emplace_back("continuous_batching_cuda_graph_capture_ms", capture_ms_);
-        result.emplace_back("continuous_batching_cuda_graph_replays", replays_);
-        result.emplace_back("continuous_batching_mtp_target_graph_replays", verification_replays_);
-        result.emplace_back("continuous_batching_mtp_target_graph_tokens", verification_tokens_);
+        result.emplace_back("continuous_batching_cuda_graph_replays", double(replays_));
+        result.emplace_back("continuous_batching_mtp_target_graph_replays", double(verification_replays_));
+        result.emplace_back("continuous_batching_mtp_target_graph_tokens", double(verification_tokens_));
         return result;
     }
 private:

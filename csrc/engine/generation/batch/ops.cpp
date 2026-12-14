@@ -248,26 +248,26 @@ public:
                 contexts += request->state->position() > 0;
             }
         auto result = batch_->metrics();
-        result.emplace_back("continuous_batching_decode_batches", decode_batches_);
-        result.emplace_back("continuous_batching_decode_tokens", decode_tokens_);
-        result.emplace_back("continuous_batching_batched_greedy_batches", greedy_batches_);
-        result.emplace_back("continuous_batching_packed_prefill_batches", packed_batches_);
-        result.emplace_back("continuous_batching_packed_prefill_requests", packed_requests_);
-        result.emplace_back("continuous_batching_packed_prefill_tokens", packed_rows_);
+        result.emplace_back("continuous_batching_decode_batches", double(decode_batches_));
+        result.emplace_back("continuous_batching_decode_tokens", double(decode_tokens_));
+        result.emplace_back("continuous_batching_batched_greedy_batches", double(greedy_batches_));
+        result.emplace_back("continuous_batching_packed_prefill_batches", double(packed_batches_));
+        result.emplace_back("continuous_batching_packed_prefill_requests", double(packed_requests_));
+        result.emplace_back("continuous_batching_packed_prefill_tokens", double(packed_rows_));
         if (std::none_of(result.begin(),result.end(),[](const auto& metric) {
             return metric.first=="continuous_batching_moe_cached_row_serial";
         })) result.emplace_back("continuous_batching_moe_cached_row_serial", 0.0);
-        result.emplace_back("continuous_batching_request_kv_bytes", bytes);
-        result.emplace_back("continuous_batching_request_contexts", contexts);
-        result.emplace_back("continuous_batching_live_continuations", live_continuations_);
-        result.emplace_back("continuous_batching_mtp_batches",mtp_batches_);
-        result.emplace_back("continuous_batching_mtp_plain_batches",mtp_plain_batches_);
-        result.emplace_back("continuous_batching_mtp_released_workspaces", mtp_released_workspaces_);
-        result.emplace_back("continuous_batching_mtp_draft_batches",draft_batches_);
-        result.emplace_back("continuous_batching_mtp_draft_rows",draft_rows_);
-        result.emplace_back("continuous_batching_mtp_tree_batches", tree_batches_);
-        result.emplace_back("continuous_batching_mtp_linear_tree_batches", linear_tree_batches_);
-        result.emplace_back("continuous_batching_mtp_tree_branch_rows", tree_branch_rows_);
+        result.emplace_back("continuous_batching_request_kv_bytes", double(bytes));
+        result.emplace_back("continuous_batching_request_contexts", double(contexts));
+        result.emplace_back("continuous_batching_live_continuations", double(live_continuations_));
+        result.emplace_back("continuous_batching_mtp_batches", double(mtp_batches_));
+        result.emplace_back("continuous_batching_mtp_plain_batches", double(mtp_plain_batches_));
+        result.emplace_back("continuous_batching_mtp_released_workspaces", double(mtp_released_workspaces_));
+        result.emplace_back("continuous_batching_mtp_draft_batches", double(draft_batches_));
+        result.emplace_back("continuous_batching_mtp_draft_rows", double(draft_rows_));
+        result.emplace_back("continuous_batching_mtp_tree_batches", double(tree_batches_));
+        result.emplace_back("continuous_batching_mtp_linear_tree_batches", double(linear_tree_batches_));
+        result.emplace_back("continuous_batching_mtp_tree_branch_rows", double(tree_branch_rows_));
         return result;
     }
     void suspend_decode(bool retain_graphs = true) {
@@ -1284,10 +1284,10 @@ private:
                 auto& tree = trees[lane];
                 const auto depth = ops::tree_depths(tree.parents, 16, active[lane].depth + 1);
                 if (tree.tokens.empty() || tree.tokens.front() != request.pending_token ||
-                        std::ranges::any_of(tree.tokens, [&](auto token) { return token < 0 || token >= vocab_size(); }))
+                        tree.tokens.front() < 0 || tree.tokens.front() >= vocab_size())
                     throw std::logic_error("invalid tree predictor token");
                 request.tree_depth = *std::max_element(depth.begin(), depth.end());
-                request.drafts.assign(tree.tokens.begin() + 1, tree.tokens.end());
+                mtp::assign_tokens(request.drafts, std::span(tree.tokens).subspan(1), vocab_size());
                 request.draft_initialized = tree.initialized;
                 request.tree = std::move(tree);
             }
@@ -1313,10 +1313,9 @@ private:
                     auto& row = active[i];
                     auto& request = *row.request;
                     const auto window = std::span(ids).subspan(offset, std::size_t(row.depth) + 1);
-                    if (window.front() != request.pending_token || std::ranges::any_of(window.subspan(1),
-                            [&](auto token) { return token < 0 || token >= vocab_size(); }))
+                    if (window.front() != request.pending_token)
                         throw std::logic_error("invalid queued predictor batch output");
-                    request.drafts.assign(window.begin() + 1, window.end());
+                    mtp::assign_tokens(request.drafts, window.subspan(1), vocab_size());
                     request.draft_initialized = queued[i].initialized;
                     offset += window.size();
                 }
@@ -1334,10 +1333,9 @@ private:
                 if (queued.ids) {
                     auto scope = ops::dense_scope(predictor_execution_, device_);
                     const auto ids = ops::read_integers(queued.ids);
-                    if (ids.front() != request.pending_token || std::ranges::any_of(std::span(ids).subspan(1),
-                            [&](auto token) { return token < 0 || token >= vocab_size(); }))
+                    if (ids.empty() || ids.front() != request.pending_token)
                         throw std::logic_error("invalid queued batch predictor output");
-                    request.drafts.assign(ids.begin() + 1, ids.end());
+                    mtp::assign_tokens(request.drafts, std::span(ids).subspan(1), vocab_size());
                     request.draft_initialized = queued.initialized;
                     ++draft_batches_;
                     ++draft_rows_;
@@ -1562,7 +1560,7 @@ private:
                 const auto selected = ops::read_integers(ops::sample_greedy(packed));
                 for (const auto lane : lanes) {
                     const auto count = verification_rows(*requests[lane]);
-                    ranks[lane].greedy.assign(selected.begin() + offset, selected.begin() + offset + count);
+                    mtp::assign_tokens(ranks[lane].greedy, std::span(selected).subspan(offset, count), vocab_size());
                     offset += count;
                 }
             } else {
@@ -1610,7 +1608,7 @@ private:
             } else if (selected.empty()) {
                 const auto values = ops::read_integers(ops::sample_greedy(
                     ops::reshape(value.verified.logits, {int64_t(tree.tokens.size()), vocab_size()})));
-                selected.assign(values.begin(), values.end());
+                mtp::assign_tokens(selected, values, vocab_size());
             }
             if (selected.size() != tree.tokens.size()) throw std::logic_error("tree verification rank count differs");
             value.accepted_path = {0}; value.candidates.clear();
@@ -1648,7 +1646,7 @@ private:
             if (targets.empty() && compact_targets.empty()) {
                 if (!counts && greedy) {
                     const auto ranked = ops::read_integers(ops::sample_greedy(ops::contiguous(logits)));
-                    targets.assign(ranked.begin(), ranked.end());
+                    mtp::assign_tokens(targets, ranked, vocab_size());
                 } else if (!counts && compact_sampling) {
                     compact_targets = mtp::compact_rows(ops::contiguous(logits), value.sampling);
                 } else {

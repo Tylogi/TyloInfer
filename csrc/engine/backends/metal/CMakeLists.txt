@@ -157,9 +157,7 @@ configure_file("${TYLOINFER_METAL_ROOT}/kernels/common/mfq_mlx_utils_embedded.h.
     "${CMAKE_CURRENT_BINARY_DIR}/mfq_mlx_utils_embedded.h" @ONLY)
 file(WRITE "${_TYLOINFER_STEEL_ENTRY}"
     "#include \"mlx/backend/metal/kernels/utils.h\"\n"
-    "#include \"mlx/backend/metal/kernels/steel/gemm/gemm.h\"\n"
-    "#include \"mlx/backend/metal/kernels/fp_quantized.h\"\n"
-    "#include \"mlx/backend/metal/kernels/quantized_utils.h\"\n")
+    "#include \"mlx/backend/metal/kernels/steel/gemm/gemm.h\"\n")
 execute_process(
     COMMAND "${CMAKE_CXX_COMPILER}" -E -P -x c++
         -D__METAL_VERSION__=310
@@ -245,8 +243,6 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${_TYLOINFER_NINT_PREFILL_METAL}"
     "${_TYLOINFER_DSA_SPARSE_PREFILL_METAL}"
     "${_TYLOINFER_SPARSE_BLOCK_GQA_METAL}"
-    "${TYLOINFER_MLX_INCLUDE}/mlx/backend/metal/kernels/fp_quantized.h"
-    "${TYLOINFER_MLX_INCLUDE}/mlx/backend/metal/kernels/quantized_utils.h"
     "${TYLOINFER_MLX_INCLUDE}/mlx/backend/metal/kernels/utils.h"
     "${TYLOINFER_MLX_INCLUDE}/mlx/backend/metal/kernels/steel/attn/attn.h"
     "${TYLOINFER_MLX_INCLUDE}/mlx/backend/metal/kernels/steel/gemm/gemm.h"
@@ -755,13 +751,8 @@ add_test(NAME mfq-qsa-kv-offload-test COMMAND mfq-qsa-kv-offload-test)
 endif()
 
 if(TARGET mfq-transport)
-    add_executable(tyloi-engine
-        ${PROJECT_SOURCE_DIR}/apps/runtime_main.cpp
-        ${PROJECT_SOURCE_DIR}/commands/runtime.cpp
-        ${PROJECT_SOURCE_DIR}/commands/cli.cpp
-    )
     include(${PROJECT_SOURCE_DIR}/host/targets.cmake)
-    foreach(runtime IN ITEMS tyloi-engine tyloi-host)
+    foreach(runtime IN LISTS TYLOI_RUNTIME_TARGETS)
         target_link_libraries(${runtime} PRIVATE mfq-metal-engine mfq-transport)
         target_include_directories(${runtime} PRIVATE ${PROJECT_SOURCE_DIR})
         target_compile_definitions(${runtime} PRIVATE
@@ -826,6 +817,8 @@ if(TYLOINFER_BUILD_PRECOMPILED_METAL)
         message(FATAL_ERROR "Precompiled Metal libraries require the Xcode Metal Toolchain (metal and metallib)")
     endif()
     set(_TYLOINFER_AOT_ROOT "${_TYLOINFER_METAL_RUNTIME_BUNDLE_DIR}/mfq-metal")
+    file(CONFIGURE OUTPUT "metal-sources/mlx_steel_mma.h" CONTENT "@TYLOINFER_STEEL_MMA_SOURCE@" @ONLY)
+    file(CONFIGURE OUTPUT "metal-sources/mlx_steel_attn.h" CONTENT "@TYLOINFER_STEEL_ATTN_SOURCE@" @ONLY)
     add_custom_command(OUTPUT "${_TYLOINFER_AOT_ROOT}/manifest.json"
         COMMAND $<TARGET_FILE:mfq-metal-source-export> "${CMAKE_CURRENT_BINARY_DIR}/metal-sources"
         COMMAND "${TYLOINFER_NODE_EXECUTABLE}" "${TYLOINFER_REPOSITORY_ROOT}/scripts/compile_metal_libraries.mjs"
@@ -890,7 +883,7 @@ target_include_directories(tyloinfer-d1-native PRIVATE
     "${PROJECT_SOURCE_DIR}/components/ggml/src"
     "${TYLOINFER_METAL_ROOT}/ops/gguf"
 )
-target_link_libraries(tyloinfer-d1-native PRIVATE mfq-metal-engine mfq-mlx mfq-ggml mfq-json)
+target_link_libraries(tyloinfer-d1-native PRIVATE mfq-metal-engine mfq-mlx mfq-json)
 target_compile_features(tyloinfer-d1-native PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-d1-native PROPERTIES
     BUILD_RPATH "@executable_path/lib"

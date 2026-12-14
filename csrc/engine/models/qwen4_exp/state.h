@@ -94,7 +94,7 @@ public:
     bool supports_paged_text_session_state() const override;
     bool supports_host_text_session_state() const noexcept override;
     TextSessionStateKind text_session_state_kind() const;
-    TextSessionState capture_text_session_state(const std::vector<std::int64_t>& tokens) const;
+    TextSessionState capture_text_session_state(const std::vector<std::int64_t>& tokens) const override;
     TextSessionState capture_host_text_session_state(const std::vector<std::int64_t>& tokens) const override;
     std::unique_ptr<tyloi::models::Restore> prepare_restore(
         const TextSessionState&, const tyloi::models::Mtp* predictor_model = nullptr) override;

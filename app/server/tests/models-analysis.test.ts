@@ -46,11 +46,14 @@ function checkpoint() {
 
 test('Host reads legacy config and per-row TQ precision without Python or a worker', native, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-analysis-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  let runtime: Runtime | undefined;
+  t.after(async () => {
+    try { await runtime?.close(); }
+    finally { await rm(root, { recursive: true, force: true }); }
+  });
   const path = join(root, 'fixture.tq');
   await writeFile(path, checkpoint());
-  const runtime = await Runtime.open({ directory: root, executable });
-  t.after(() => runtime.close());
+  runtime = await Runtime.open({ directory: root, executable });
   const model = await runtime.models.register(path);
   const result = await model.analysis();
   assert.equal((result.config as { model_type: string }).model_type, 'qwen3_5');

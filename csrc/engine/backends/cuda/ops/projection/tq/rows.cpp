@@ -15,6 +15,7 @@
 #include <cstring>
 #include <cstdio>
 #include <stdexcept>
+#include <utility>
 
 
 namespace tyloi::cuda::tq {
@@ -115,7 +116,8 @@ std::size_t segment_for(const tyloi::TqTable& table, std::uint64_t row) {
     for (std::size_t segment = 0;
          segment < table.segment_count() && begin < selected.size(); ++segment) {
         const auto end = std::lower_bound(
-            selected.begin() + begin, selected.end(), table.segment_end(segment)) -
+            selected.begin() + begin, selected.end(), table.segment_end(segment),
+            [](auto row, auto limit) { return std::cmp_less(row, limit); }) -
             selected.begin();
         if (std::size_t(end) > begin) {
             const auto weight = gather(segment, begin, end);

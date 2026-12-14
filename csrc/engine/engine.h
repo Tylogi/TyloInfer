@@ -88,7 +88,7 @@ public:
     bool cancel(const std::string& id) const;
     void cancel_async(const std::string& id) const;
     bool cancel_session(const std::string& id) const;
-    void cancel_all() const;
+    bool cancel_all() const;
     EngineInfo info() const;
     EngineStatus status() const;
     Snapshot snapshot() const;

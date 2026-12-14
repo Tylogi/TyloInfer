@@ -1,5 +1,9 @@
 #pragma once
 
+#ifndef __cplusplus
+#include <assert.h>
+#endif
+
 #define GGML_COMMON_DECL_C
 #include "ggml-common.h"
 

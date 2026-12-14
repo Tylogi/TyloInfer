@@ -90,7 +90,7 @@ std::shared_ptr<Output> Engine::submit(EngineRequest request) const { return sch
 bool Engine::cancel(const std::string& id) const { return scheduler_->cancel_request(id); }
 void Engine::cancel_async(const std::string& id) const { scheduler_->cancel_async(id); }
 bool Engine::cancel_session(const std::string& id) const { return scheduler_->cancel_session(id); }
-void Engine::cancel_all() const { scheduler_->cancel_all(); }
+bool Engine::cancel_all() const { return scheduler_->cancel_all(); }
 void Engine::coordinate(std::shared_ptr<ExecutionGroup> group, ExecutionGroup::Role role,
         ExecutionGroup::Priority priority) {
     scheduler_->coordinate(std::move(group), role, priority);
@@ -301,9 +301,9 @@ bool Scheduler::cancel_session(const std::string& id) const {
     Cancel command{id, true, false, {}};
     auto result = command.reply.get_future(); enqueue(std::move(command)); return result.get();
 }
-void Scheduler::cancel_all() const {
+bool Scheduler::cancel_all() const {
     Cancel command{{}, false, true, {}};
-    auto result = command.reply.get_future(); enqueue(std::move(command)); result.get();
+    auto result = command.reply.get_future(); enqueue(std::move(command)); return result.get();
 }
 void Scheduler::coordinate(std::shared_ptr<ExecutionGroup> group, ExecutionGroup::Role role,
         ExecutionGroup::Priority priority) {

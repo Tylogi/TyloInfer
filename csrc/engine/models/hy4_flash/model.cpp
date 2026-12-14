@@ -30,6 +30,7 @@
 #include "engine/models/deepseek_v41/hash.h"
 #include "engine/models/source/model.h"
 #include "engine/generation/prefill/budget.h"
+#include "engine/io/path.h"
 #include "engine/state/kv/offload.h"
 #include "engine/state/kv/ring.h"
 #include "engine/weights/loader.h"
@@ -2067,7 +2068,7 @@ void load(std::unique_ptr<CausalModel>& owner, std::shared_ptr<const ModelSource
     }
     if (options.optional_components && !options.dflash2_draft_path.empty()) {
         model->draft = load_dfly2(*model, config, model->rope, *source, loader,
-            std::filesystem::u8path(options.dflash2_draft_path));
+            path_from_utf8(options.dflash2_draft_path));
         for (const auto layer : model->draft->index_layers()) model->blocks.at(layer).retain_selection = true;
     }
     configure_kv(*model, options.kv_quantization.enabled());
