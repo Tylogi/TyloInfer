@@ -166,7 +166,9 @@ __global__ void project_q8(const std::uint8_t* packed, const std::uint64_t* addr
 // enough CTAs without a global partial-result buffer or another kernel.
 template<int Format>
 int dense_reuse_k_warps(std::int64_t rows,std::int64_t columns,std::uint64_t group_reused_blocks=0) {
-    if constexpr(Format==GGML_TYPE_IQ4_XS || Format==GGML_TYPE_Q6_K) {
+    // Match the windowed Q5 reduction so KV rounding does not depend on batching.
+    if constexpr(Format==GGML_TYPE_Q5_K)return whole_q8_k_warps(columns);
+    else if constexpr(Format==GGML_TYPE_IQ4_XS || Format==GGML_TYPE_Q6_K) {
         // Both decoders cover complete Q8 groups. Keep their K partition
         // independent of output-row count so wide row grids also benefit
         // from coalesced cooperative reads rather than forcing one warp.
@@ -820,7 +822,7 @@ void matvec_group(const DenseProjection* projections,std::size_t count,std::int6
             }else if(entry.whole_group)outputs=2*(4/entry.warps);
             else if(entry.cooperative)outputs=tokens==1 || (Format==GGML_TYPE_Q6_K && tokens==2)?1:2;
             else if(tokens==1) {
-                if constexpr(dense_m1_row_reuse<Format>)outputs=entry.warps>1?2:8;
+                if constexpr(dense_m1_row_reuse<Format>)outputs=2*(4/entry.warps);
                 else outputs=8;
             }
             if(entry.position_major?!interleaved_input:!native_input)
@@ -1015,7 +1017,8 @@ void matvec_q8_typed(ggml_type type, const void* packed, std::uint64_t stride,
         if(tokens==1 && rows<=INT_MAX && columns<=INT_MAX && dense_m1_row_reuse<GGML_TYPE_##name>) { \
             const int k_warps=dense_reuse_k_warps<GGML_TYPE_##name>(rows,columns); \
             auto function=k_warps==3?project_dense_reused_q8<GGML_TYPE_##name,2,3,3>:k_warps==4?project_dense_reused_q8<GGML_TYPE_##name,2,4>:project_dense_reused_q8<GGML_TYPE_##name,2>; \
-            int outputs=k_warps>1?2:8; \
+            if constexpr(GGML_TYPE_##name==GGML_TYPE_Q5_K)if(k_warps==2)function=project_dense_reused_q8<GGML_TYPE_Q5_K,2,2>; \
+            int outputs=2*(4/k_warps); \
             if constexpr(GGML_TYPE_##name==GGML_TYPE_Q6_K)if(k_warps==1 && exceeds_l2(rows,stride)) { \
                 function=project_dense_reused_q8<GGML_TYPE_Q6_K,1>;outputs=4; \
             } \

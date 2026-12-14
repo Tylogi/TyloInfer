@@ -15,6 +15,10 @@ template<int Format>
 __device__ __forceinline__ void project_dense_group_single_entry(const DenseGroupEntry& entry,int columns,
         const block_q8_1* input,void* output,bool half_output,unsigned tile,float* scratch) {
     const auto& p=entry.projection;
+    if constexpr(Format==GGML_TYPE_Q5_K)if(entry.warps==2) {
+        project_dense_reused_q8_body<Format,2,2>(static_cast<const uint8_t*>(p.packed),p.stride,int(p.rows),columns,input,output,half_output,tile,scratch);
+        return;
+    }
     if constexpr(dense_m1_row_reuse<Format> && Format!=GGML_TYPE_IQ1_S && Format!=GGML_TYPE_IQ1_M)if(entry.warps==3) {
         project_dense_reused_q8_body<Format,2,3>(static_cast<const uint8_t*>(p.packed),p.stride,int(p.rows),columns,input,output,half_output,tile,scratch);
         return;

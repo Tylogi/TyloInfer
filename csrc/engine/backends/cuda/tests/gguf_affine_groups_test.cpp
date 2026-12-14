@@ -104,6 +104,23 @@ void run(int rows,int columns,int tokens,bool half_output,int& cases,bool unalig
                     std::to_string(columns)+" M="+std::to_string(tokens)+" row="+std::to_string(row)+
                     " expected="+std::to_string(expected)+" actual="+std::to_string(actual));
         }
+        if(!unaligned && tokens<=4) {
+            // A cache entry must round identically whether decoded alone or in a window.
+            const auto bytes=std::size_t(rows)*element_bytes;
+            std::vector<std::uint8_t> scalar(bytes*tokens);
+            for(int token=0;token<tokens;++token) {
+                auto* row=q8.data+std::size_t(token)*(columns/32);
+                if(half_output)gg::matvec_q8_f16(GGML_TYPE_Q5_K,w.data,stride,rows,columns,
+                    row,1,y.data,graph.stream);
+                else gg::matvec_q8(GGML_TYPE_Q5_K,w.data,stride,rows,columns,
+                    row,1,reinterpret_cast<float*>(y.data),graph.stream);
+                check(cudaMemcpyAsync(scalar.data()+bytes*token,y.data,bytes,cudaMemcpyDeviceToHost,graph.stream));
+            }
+            check(cudaStreamSynchronize(graph.stream));
+            if(std::memcmp(scalar.data(),output.data()+element_bytes,scalar.size()))
+                throw std::runtime_error("Q5 scalar and window projections differ: K="+
+                    std::to_string(columns)+" M="+std::to_string(tokens)+" rows="+std::to_string(rows));
+        }
         ++cases;
     }
 }
