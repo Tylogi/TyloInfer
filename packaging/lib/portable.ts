@@ -13,6 +13,7 @@ export const PORTABLE_REQUIRED_FILES = [
   'resources/app.asar',
   'resources/runtime/tyloi-engine.exe',
   'resources/runtime/tyloi-host.exe',
+  'resources/runtime/tyloi-runtime.dll',
   'resources/tyloinfer-server/node.exe',
   'resources/tyloinfer-server/dist/main.js',
   'resources/tyloinfer-server/package.json',

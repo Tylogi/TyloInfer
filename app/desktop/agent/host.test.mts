@@ -1,9 +1,28 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { readyMessage, startHost } from './host.mts';
+
+test('Agent entry finishes loading while Electron readiness is still pending', { timeout: 5000 }, async t => {
+  const electron = 'data:text/javascript,' + encodeURIComponent(`
+    export const BrowserWindow = class {}, dialog = {};
+    export const app = {
+      on() {}, setAppUserModelId() {},
+      whenReady() { this.waiting = true; return new Promise(() => {}); }
+    };
+  `);
+  const hooks = registerHooks({
+    resolve(name, context, next) {
+      return name === 'electron' ? { url: electron, shortCircuit: true } : next(name, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  await import('./main.mts');
+  assert.equal((await import(electron)).app.waiting, true);
+});
 
 test('only the authenticated loopback announcement is accepted', () => {
   const prefix = 'tyloinfer-agent ready: ';

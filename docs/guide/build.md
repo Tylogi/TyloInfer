@@ -115,6 +115,9 @@ this switch does not add a TQ HIP implementation.
 place the executable in a configuration subdirectory, so pass the path you built
 to the Server with `--runtime`.
 
+On Windows, keep `tyloi-host.exe`, `tyloi-engine.exe`, and `tyloi-runtime.dll`
+from the same build together. Both executables load their CUDA code from this DLL.
+
 ## Testing
 
 The native tests are CTest cases. They are configured by default

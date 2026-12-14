@@ -20,7 +20,7 @@ export interface DesktopBuilderConfig {
   appId: string;
   productName: string;
   electronVersion: string;
-  npmRebuild: boolean;
+  beforeBuild: string;
   directories: { output: string; buildResources: string };
   extraResources: ResourceMapping[];
   extraFiles?: ResourceMapping[];
@@ -47,6 +47,12 @@ function readJson<T>(path: string): T {
   return JSON.parse(readFileSync(path, 'utf8')) as T;
 }
 
+// The desktop shell bundles local imports. Server and Agent dependencies ship in extraResources.
+export function beforeBuild({ appDir }: { appDir: string }): boolean {
+  const manifest = readJson<{ dependencies?: object; optionalDependencies?: object }>(join(appDir, 'package.json'));
+  return Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies }).length > 0;
+}
+
 export function desktopConfig(context: ReleaseContext, electronVersion: string): DesktopBuilderConfig {
   const agent = context.app === 'agent';
   const assets = join(PACKAGING_DIR, context.windows ? 'windows' : 'macos');
@@ -61,7 +67,7 @@ export function desktopConfig(context: ReleaseContext, electronVersion: string):
     appId: agent ? 'com.tylogi.tyloinfer.agent' : 'com.tylogi.tyloinfer',
     productName: product,
     electronVersion,
-    npmRebuild: false,
+    beforeBuild: import.meta.filename,
     directories: { output: join(context.desktopBuild, 'out'), buildResources: assets },
     extraResources: [
       runtime,
@@ -109,7 +115,7 @@ export function desktopConfig(context: ReleaseContext, electronVersion: string):
 export function buildDesktop(context: ReleaseContext): { artifact: string; version: string } {
   const { windows, app, desktopBuild } = context;
   const agent = app === 'agent';
-  const manifest = readJson<{ version: string; devDependencies: { electron: string } }>(join(APP_DIR, 'package.json'));
+  const manifest = readJson<{ version: string; packageManager: string; devDependencies: { electron: string } }>(join(APP_DIR, 'package.json'));
   const { version } = manifest;
   const versionId = agent ? null : resolveBuildVersion(version, PROJECT_DIR);
   const config = desktopConfig(context, manifest.devDependencies.electron);
@@ -138,6 +144,7 @@ export function buildDesktop(context: ReleaseContext): { artifact: string; versi
     description: agent ? 'TyloInfer Agent' : 'TyloInfer Studio',
     version,
     author: 'Tylogi AI Lab contributors',
+    packageManager: manifest.packageManager,
     type: 'module',
     main: `desktop/${app}/main.mjs`,
   };
@@ -172,8 +179,10 @@ export function verifyDesktop({ windows, app, env }: Pick<ReleaseContext, 'windo
   if (!isFile(join(resources, 'app.asar'))) throw new Error('Missing Electron app');
   if (!agent && !isFile(join(resources, 'web-ui/index.html'))) throw new Error('Missing Studio Web UI');
   if (!isFile(join(native, windows ? 'tyloi-engine.exe' : 'tyloi-engine'))) throw new Error('Missing native worker');
-  if (windows) run([host, '--help'], { env, capture: true });
-  else selfTestMetal(host, join(resources, 'mlx.metallib'), env);
+  if (windows) {
+    if (!isFile(join(native, 'tyloi-runtime.dll'))) throw new Error('Missing packaged tyloi-runtime.dll');
+    run([host, '--help'], { env, capture: true });
+  } else selfTestMetal(host, join(resources, 'mlx.metallib'), env);
   verifyRuntime(join(resources, agent ? 'agent-runtime' : SERVER_NAME), agent, env);
 }
 

@@ -48,14 +48,19 @@ test('portable Studio requires the native engine alongside the Node server and w
     'tyloinfer.exe', 'resources/app.asar', 'resources/tyloinfer-server/node.exe',
     'resources/tyloinfer-server/dist/main.js', 'resources/tyloinfer-server/package.json',
     'resources/web-ui/index.html', 'resources/runtime/tyloi-host.exe', 'resources/runtime/tyloi-engine.exe',
+    'resources/runtime/tyloi-runtime.dll',
   ];
   for (const file of files) {
     await mkdir(dirname(join(root, file)), { recursive: true });
     await writeFile(join(root, file), '');
   }
   assert.deepEqual([...portablePayload(root).keys()].sort(), [...files].sort());
-  await rm(join(root, 'resources/runtime/tyloi-engine.exe'));
-  assert.throws(() => portablePayload(root), /missing portable resource: resources\/runtime\/tyloi-engine\.exe/);
+  for (const file of ['tyloi-host.exe', 'tyloi-engine.exe', 'tyloi-runtime.dll']) {
+    const path = join(root, 'resources/runtime', file);
+    await rm(path);
+    assert.throws(() => portablePayload(root), { message: `missing portable resource: resources/runtime/${file}` });
+    await writeFile(path, '');
+  }
 });
 
 test('release tests use the staged host and target platform separators', () => {
@@ -183,6 +188,7 @@ test('Electron copies runtime dependencies for both products', async t => {
   const require = createRequire(import.meta.url);
   const builder = createRequire(require.resolve('electron-builder'));
   const { FileMatcher, copyFiles } = builder('app-builder-lib/out/fileMatcher.js');
+  const { resolveFunction } = builder('app-builder-lib/out/util/resolve.js');
   for (const app of ['studio', 'agent'] as const) {
     const context = createContext({ app, target: 'macos', clean: false }, {});
     context.serverDir = join(root, 'server');
@@ -195,7 +201,14 @@ test('Electron copies runtime dependencies for both products', async t => {
       { recursive: true, dereference: true });
     await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies: { fflate: '*' } }));
     await writeFile(join(dir, 'probe.mjs'), "export { strToU8 } from 'fflate'");
-    const resources = desktopConfig(context, '45.5.0').extraResources.filter(item => item.to.split('/')[0] === name);
+    const config = desktopConfig(context, '45.5.0');
+    const beforeBuild = await resolveFunction('module', config.beforeBuild, 'beforeBuild', root);
+    const appDir = join(context.desktopBuild, 'app');
+    await mkdir(appDir, { recursive: true });
+    await writeFile(join(appDir, 'package.json'), '{}');
+    assert.equal(beforeBuild({ appDir }), false);
+    assert.equal(beforeBuild({ appDir: dir }), true);
+    const resources = config.extraResources.filter(item => item.to.split('/')[0] === name);
     await copyFiles(resources.map(item => new FileMatcher(item.from, join(root, 'out', item.to), (value: string) => value, item.filter)));
     const { strToU8 } = await import(pathToFileURL(join(output, 'probe.mjs')).href);
     assert.equal(strToU8('Tylo').length, 4);

@@ -3,14 +3,19 @@
 
 BUILD_DIR  ?= build
 BUILD_TYPE ?= Release
-JOBS       ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu)
 
 TARGET := tyloi-host
 
+ifeq ($(OS),Windows_NT)
+  JOBS      ?= $(NUMBER_OF_PROCESSORS)
+  RUNTIME   := $(BUILD_DIR)/$(TARGET).exe
+else
+  JOBS      ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu)
 ifeq ($(shell uname -s),Darwin)
   RUNTIME   := $(BUILD_DIR)/metal/$(TARGET)
 else
   RUNTIME   := $(BUILD_DIR)/$(TARGET)
+endif
 endif
 
 .PHONY: all help configure engine server ui dev build package serve test clean

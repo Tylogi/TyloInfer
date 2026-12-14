@@ -95,8 +95,6 @@ export function createNativeCompilerEnv(context: ReleaseContext): NodeJS.Process
 export function buildNative(context: ReleaseContext, cudaRoot?: string): void {
   const { windows, nativeBuild, hostTarget } = context;
   const env = createNativeCompilerEnv(context);
-  const cFlags = getEnv(env, 'CFLAGS', windows) ?? '';
-  const cxxFlags = getEnv(env, 'CXXFLAGS', windows) ?? '';
 
   const options = windows ? [
     `-DCMAKE_CUDA_FLAGS=${getEnv(env, 'CUDAFLAGS', true) ?? ''}`,
@@ -118,7 +116,8 @@ export function buildNative(context: ReleaseContext, cudaRoot?: string): void {
   run([
     'cmake', '-S', join(PROJECT_DIR, 'csrc'), '-B', nativeBuild, '-G', 'Ninja',
     '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF',
-    `-DCMAKE_C_FLAGS=${cFlags}`, `-DCMAKE_CXX_FLAGS=${cxxFlags}`,
+    // Refresh CFLAGS and CXXFLAGS from the environment without replacing CMake's MSVC defaults (/EHsc).
+    '-UCMAKE_C_FLAGS', '-UCMAKE_CXX_FLAGS',
     '-DTYLOINFER_BUILD_TRANSPORT=ON', ...options,
   ], { env });
   run(['cmake', '--build', nativeBuild, '--target', hostTarget, '--parallel', context.jobs], { env });
@@ -173,7 +172,9 @@ export function stageWindowsRuntime(context: ReleaseContext, cudaRoot: string): 
   for (const name of redistributables.filter(name => /^Microsoft\.VC\d+\.OpenMP$/i.test(name))) {
     copyMatching(join(redist, name), windowsRuntime, /\.dll$/i);
   }
-  if (!matchingFiles(windowsRuntime, /\.dll$/i).length) throw new Error('no native runtime DLLs were staged');
+  if (!isFile(join(windowsRuntime, 'tyloi-runtime.dll'))) throw new Error('Missing staged tyloi-runtime.dll');
+  // Check the staged binaries before parallel tests race their first launch on Windows.
+  run([hostSidecar, '--help'], { env, capture: true });
 }
 
 export function stageMacRuntime(context: ReleaseContext): void {

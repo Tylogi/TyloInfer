@@ -52,7 +52,8 @@ async function checkpoint(path: string) {
         a: 0,
         b: 1,
         ab: 2,
-        ...Object.fromEntries(Array.from({ length: 27 }, (_, i) => ['token' + (i + 5), i + 5])),
+        'Ċ': 5, // Byte-level BPE newline.
+        ...Object.fromEntries(Array.from({ length: 26 }, (_, i) => ['token' + (i + 6), i + 6])),
       },
       merges: [['a', 'b']],
     },

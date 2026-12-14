@@ -3,7 +3,7 @@
 
 
 export type ViewName = 'dashboard' | 'lab' | 'versions';
-export type DashboardPage = 'overview' | 'models' | 'connections' | 'cache' | 'logs';
+export type DashboardPage = 'overview' | 'chat' | 'models' | 'connections' | 'cache' | 'logs';
 export type LabPage = 'models' | 'analysis';
 
 export interface StudioLocation {
@@ -15,6 +15,7 @@ export interface StudioLocation {
 export const STUDIO_PATHS = {
   root: '/',
   overview: '/inference',
+  chat: '/chat',
   models: '/models',
   server: '/runtime',
   resources: '/resources',
@@ -26,6 +27,7 @@ export const STUDIO_PATHS = {
 
 const DASHBOARD_PATHS: Record<DashboardPage, string> = {
   overview: STUDIO_PATHS.overview,
+  chat: STUDIO_PATHS.chat,
   models: STUDIO_PATHS.models,
   connections: STUDIO_PATHS.server,
   cache: STUDIO_PATHS.resources,

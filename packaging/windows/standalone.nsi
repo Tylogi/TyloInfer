@@ -3,7 +3,8 @@ RequestExecutionLevel user
 SilentInstall silent
 AutoCloseWindow true
 InstallDir "$TEMP\TyloInfer-Studio"
-SetCompressor /SOLID zlib
+; Compress each file separately so NSIS never maps the entire 2+ GiB payload at once.
+SetCompressor zlib
 Name "TyloInfer"
 Caption "TyloInfer"
 OutFile "@OUTPUT@"

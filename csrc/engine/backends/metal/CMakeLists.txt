@@ -750,13 +750,8 @@ add_test(NAME mfq-qsa-kv-offload-test COMMAND mfq-qsa-kv-offload-test)
 endif()
 
 if(TARGET mfq-transport)
-    add_executable(tyloi-engine
-        ${PROJECT_SOURCE_DIR}/apps/runtime_main.cpp
-        ${PROJECT_SOURCE_DIR}/commands/runtime.cpp
-        ${PROJECT_SOURCE_DIR}/commands/cli.cpp
-    )
     include(${PROJECT_SOURCE_DIR}/host/targets.cmake)
-    foreach(runtime IN ITEMS tyloi-engine tyloi-host)
+    foreach(runtime IN LISTS TYLOI_RUNTIME_TARGETS)
         target_link_libraries(${runtime} PRIVATE mfq-metal-engine mfq-transport)
         target_include_directories(${runtime} PRIVATE ${PROJECT_SOURCE_DIR})
         target_compile_definitions(${runtime} PRIVATE

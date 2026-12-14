@@ -4,7 +4,11 @@
 #include <iostream>
 #include <string_view>
 
+#ifdef _WIN32
+extern "C" __declspec(dllexport) int tyloi_host_main(int argc, char** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--hardware-json") {
             std::cout << tyloi::host::hardware().dump() << '\n';
