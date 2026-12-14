@@ -432,10 +432,12 @@ void add_chained_moe(Graph& graph, const MoeBuffers& buffers, const BlockMoeWeig
     const auto& work = buffers.scratch;
     MoE::addRouting(graph.commands, buffers, block, plan);
     const auto flags = graph.temporary(std::size_t(tiles) * (1 + k / 64) * sizeof(uint32_t));
-    const auto dispatch = graph.temporary(3 * sizeof(uint32_t));
+    // The short verification path has a bounded number of tiles. Use a
+    // direct grid for the chain so routing, packing and the two projections
+    // use the same MLX dispatch path. Inactive groups return before tile access.
     graph.commands.add("moe_expert_gguf_pack_chain",
-        {buffers.input, work.groupedRoutes, work.tileDescriptors, work.tileCount, work.groupedInput, flags, dispatch},
-        std::array{k, n, routes, 0u}, {tiles, k / 256, 1}, {256, 1, 1});
+        {buffers.input, work.groupedRoutes, work.tileDescriptors, work.tileCount, work.groupedInput, flags},
+        std::array{k, routes}, {tiles, k / 256, 1}, {256, 1, 1});
     const auto& g = block.gate;
     const auto& u = block.up;
     const auto& d = block.down;
@@ -448,7 +450,7 @@ void add_chained_moe(Graph& graph, const MoeBuffers& buffers, const BlockMoeWeig
          d.shared.plane0, d.shared.plane1Slot(), d.shared.meta, work.expertOutput, flags},
         Params{{k, n, experts, g.routed.formatId, g.shared.formatId, u.routed.formatId, u.shared.formatId},
                {n, k, experts, d.routed.formatId, d.shared.formatId}},
-        {tiles * (n / 32 + k / 64), 1, 1}, splash::metal::IndirectGrid{dispatch, 0}, {64, 1, 1});
+        {tiles * (n / 32 + k / 64), 1, 1}, {64, 1, 1});
     graph.commands.add("moe_combine",
         {work.expertOutput, work.routeRows, work.routingWeights, buffers.residual, buffers.output},
         MoeCombineParams{plan.rows(), k, routes}, {plan.rows(), k / 256, 1});

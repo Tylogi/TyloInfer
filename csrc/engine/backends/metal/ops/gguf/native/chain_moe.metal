@@ -70,19 +70,14 @@ inline void gguf_chain_down(MoeGgufSegment weight, device coherent(device) bfloa
     gguf_elements(acc, [&](uint r, uint c, float v) { out[r * K + origin + c] = bfloat(v); });
 }
 
-// A packed verify tile has an independent G-to-D dependency. Prepare an
-// indirect grid and one completion word plus a token for each down stripe.
+// A packed verify tile has an independent G-to-D dependency. Prepare
+// one completion word plus a token for each down stripe.
 kernel void moe_expert_gguf_pack_chain(device const bfloat* x [[buffer(0)]],
     device const uint* routes [[buffer(1)]], device const MoeTileDescriptor* tiles [[buffer(2)]],
     device const uint* count [[buffer(3)]], device bfloat* dst [[buffer(4)]],
-    device uint* flags [[buffer(5)]], device uint* grid [[buffer(6)]], constant uint4& args [[buffer(7)]],
+    device uint* flags [[buffer(5)]], constant uint2& args [[buffer(6)]],
     uint2 group [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
-    const uint t = group.x, K = args.x, D = K / 64, G = args.y / 32;
-    if (t == 0 && group.y == 0 && tid == 0) {
-        grid[0] = (D + G) * count[0];
-        grid[1] = 1;
-        grid[2] = 1;
-    }
+    const uint t = group.x, K = args.x, D = K / 64;
     if (t >= count[0]) return;
     if (group.y == 0 && tid <= D) flags[t * (D + 1) + tid] = 0;
     const uint r = tid / 32;
@@ -90,7 +85,7 @@ kernel void moe_expert_gguf_pack_chain(device const bfloat* x [[buffer(0)]],
     const uint idx = t * 8 + r, route = routes[idx], offset = group.y * 256 + (tid % 32) * 8;
     const auto src = reinterpret_cast<device const uint4*>(x);
     auto out = reinterpret_cast<device uint4*>(dst);
-    out[(idx * K + offset) / 8] = route == ~0u ? uint4(0) : src[((route / args.z) * K + offset) / 8];
+    out[(idx * K + offset) / 8] = route == ~0u ? uint4(0) : src[((route / args.y) * K + offset) / 8];
 }
 
 struct TileChain {
@@ -113,7 +108,11 @@ kernel void moe_expert_gguf_chain(device bfloat* activations [[buffer(0)]],
     uint sg [[simdgroup_index_in_threadgroup]]) {
     const uint K = p.upper.input_size, N = p.upper.output_size, G = N / 32, D = K / 64;
     constexpr uint ready = 1, deferred = 2, polls = 512;
-    const uint boundary = count[0] * G;
+    const uint bound = count[0];
+    // Only the first bound * (G + D) groups own work. Test before
+    // computing any tile address or participating in a handoff.
+    if (id >= bound * (G + D)) return;
+    const uint boundary = bound * G;
     const bool producer = id < boundary;
     const uint y = producer ? id / G : (id - boundary) / D;
     device atomic_uint* status = flags + y * (D + 1);
