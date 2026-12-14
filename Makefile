@@ -54,12 +54,12 @@ server: app/node_modules/.modules.yaml
 dev: engine server ui
 
 app/node_modules/.modules.yaml: app/pnpm-lock.yaml app/pnpm-workspace.yaml app/package.json
-	cd app && pnpm install --frozen-lockfile
+	cd app && pnpm install --frozen-lockfile --prod=false
 
 ui: app/node_modules/.modules.yaml
 	cd app && pnpm build:studio
 
-package:
+package: app/node_modules/.modules.yaml
 	node packaging/build.ts --app "$(or $(filter studio agent,$(MAKECMDGOALS)),studio)" $(if $(filter --clean,$(MAKECMDGOALS)),--clean)
 
 # Start only; run make build first so the runtime and Web UI exist.
