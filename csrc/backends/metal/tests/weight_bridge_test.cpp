@@ -669,6 +669,66 @@ void projections() {
     require(!ops::grouped(group), "reordered weights reused a stale projection plan");
 }
 
+void wide_q8_projections() {
+    for (const auto [width, output] : {std::pair{2048, 8192}, std::pair{4096, 2048}}) {
+        Source source;
+        source.add("proj", {output, width}, values(output * width, .2f));
+        const auto decoded = source.decoded("proj");
+        weights::Cache owner;
+        const auto weight = owner.loader(source, {}, {.target = device}).weight("proj");
+        for (const int rows : {8, 9, 16, 23, 32, 33}) {
+            // Exercise both halves of K, including the last tile and row padding.
+            std::vector<float> input(rows * width), expected(rows * output);
+            for (int r = 0; r < rows; ++r) {
+                const int lo = r * 31, hi = width - 1 - lo;
+                input[r * width + lo] = 1.f;
+                input[r * width + hi] = -.5f;
+                for (int o = 0; o < output; ++o)
+                    expected[r * output + o] = decoded[o * width + lo] - .5f * decoded[o * width + hi];
+            }
+            const auto x = metal::tensor(mx::astype(mx::array(input.data(), {rows, width}), mx::bfloat16));
+            compare(ops::project(x, weight), expected, .003f, "wide Q8 projection differs from decoded weights");
+        }
+    }
+}
+
+void q8_residual_mixer() {
+    constexpr int width = 4 * 2048;
+    Source source;
+    const auto add = [&](const char* name, int n, int k, float phase) {
+        auto data = values(n * k, phase);
+        for (auto& v : data) v *= .05f;
+        source.add(name, {n, k}, data);
+    };
+    add("lower", 256, width, .2f);
+    add("upper", width, 256, .5f);
+    add("inject", 4, width, .7f);
+    weights::Cache owner;
+    const auto loader = owner.loader(source, {}, {.target = device});
+    const auto norm = metal::tensor(mx::zeros({width}, mx::float32));
+    const auto lower = loader.weight("lower"), upper = loader.weight("upper"), inject = loader.weight("inject");
+    const auto check = [](const Tensor& a, const Tensor& b) {
+        require(a.scalar_type() == b.scalar_type(), "Q8 mixer changed activation precision");
+        auto ref = mx::contiguous(mx::astype(metal::as_array(b), mx::float32));
+        ref.eval();
+        compare(a, std::vector<float>(ref.data<float>(), ref.data<float>() + ref.size()), .02f,
+            "Q8 mixer differs from unfused gated residual");
+    };
+    for (const bool final : {false, true}) {
+        const ops::ResidualWeights weights{norm, lower, upper, final ? Tensor{} : inject};
+        ops::Residual fused(weights, {2048, 4, 1e-6, final, device, true, 1.});
+        ops::Residual plain(weights, {2048, 4, 1e-6, final, device, false, 1.});
+        for (const int n : {2, 3, 8, 11, 16, 21, 24, 30, 32, 33, 128}) {
+            const auto x = mx::reshape(mx::sin(mx::arange(n * width, mx::float32) * .053f), {1, n, width});
+            const auto input = metal::tensor(n % 2 ? x : mx::astype(x, mx::bfloat16));
+            const auto expected = plain.pre(input), actual = fused.pre(input);
+            check(actual.mixed, expected.mixed);
+            require(bool(actual.gate) != final, "Q8 mixer returned an unexpected residual gate");
+            if (!final) check(actual.gate, expected.gate);
+        }
+    }
+}
+
 void native_dense_ffn() {
     constexpr int width = 1024, hidden = 256;
     Source source;
@@ -1069,7 +1129,7 @@ int main() {
         rows(); quantized_row_windows(); stream_dependencies(executor); predictor_workspace(executor); predictor_readout(); prefix_accounting(); mixed_concatenation(); target_capture(); preparation(); ple_requests(false); ple_requests(true); readout_attention(); projections(); embedding_precision(); embedding_preparation(); dense_projections(); experts(false); experts(true);
         experts(false, GGML_TYPE_Q6_K); experts(true, GGML_TYPE_Q6_K);
         affine_preloaded_experts();
-        fused_moe(false); fused_moe(true); native_dense_ffn(); channel_fp8_projection();
+        fused_moe(false); fused_moe(true); wide_q8_projections(); q8_residual_mixer(); native_dense_ffn(); channel_fp8_projection();
         executor.drain();
         std::cout << "Metal public weights: streamed rows, grouped projections, split/fused expert CPU oracles PASS\n";
     } catch (const std::exception& error) {

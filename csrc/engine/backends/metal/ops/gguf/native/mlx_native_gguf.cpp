@@ -444,20 +444,31 @@ MlxNativeGgufWeight mlx_native_gguf_float(const array& weight) {
         weight.shape(1), weight.shape(0)};
 }
 
+bool mlx_native_gguf_q8_hyper_supported(const MlxNativeGgufWeight& down, const MlxNativeGgufWeight& up) {
+    const auto valid = [](const MlxNativeGgufWeight& w, int width, int outputs) {
+        return w.format == GGUF_FMT_Q80 && w.experts == 1 && w.width == width &&
+            w.outputs == outputs && w.storage_outputs() == outputs &&
+            w.planes[0].nbytes() >= std::size_t(outputs) * width &&
+            w.planes[2].nbytes() >= std::size_t(outputs) * width / 16;
+    };
+    return valid(down, 8192, 256) && valid(up, 256, 8192) && capabilities().appleGpuFamily >= 10;
+}
+
 std::array<array, 2> mlx_native_gguf_hyper(const array& streams, const array& norm,
     const MlxNativeGgufWeight& down, const MlxNativeGgufWeight& up, const array* inject) {
     const int width = down.width, hidden = width / 4, actual = int(streams.size() / width);
-    if (streams.ndim() < 2 || streams.shape(-1) != width || hidden != HYPER_CONNECTION_NORM_HIDDEN ||
+    if (streams.ndim() < 2 || streams.shape(-1) != width || (hidden != HYPER_CONNECTION_NORM_HIDDEN && hidden != 2048) ||
         norm.dtype() != float32 || norm.size() != width || actual < 1 ||
         down.outputs != up.width || up.outputs != width ||
         (inject && (inject->dtype() != float32 || inject->size() != 4 * width)))
         throw std::invalid_argument("native hyper-connection geometry differs");
     const int rows = actual <= 32 ? (actual + 7) / 8 * 8 : actual;
+    const bool quantized_mix = rows <= 32 && hidden == 2048 && mlx_native_gguf_q8_hyper_supported(down, up);
     const bool short_dense_mix = actual >= 5 && actual <= 8 && down.outputs == 320 &&
         down.format == QuantizedSegment::kBFloat16 && up.format == QuantizedSegment::kBFloat16 &&
         std::min(down.planes[0].nbytes(), up.planes[0].nbytes()) >= std::size_t(width) * down.outputs * 2 &&
         capabilities().appleGpuFamily >= 10;
-    const bool bfloat_input = streams.dtype() == bfloat16 && actual >= 8;
+    const bool bfloat_input = streams.dtype() == bfloat16 && (actual >= 8 || hidden == 2048);
     const auto input_dtype = bfloat_input ? bfloat16 : float32;
     auto x = reshape(row_major_view(astype(streams, input_dtype)), {actual, width});
     std::vector<array> inputs{x, norm, inject ? *inject : norm};
@@ -465,6 +476,7 @@ std::array<array, 2> mlx_native_gguf_hyper(const array& streams, const array& no
     const std::array projections{down, up};
     auto key = graph_key(3, rows, projections); key.push_back(inject != nullptr); key.push_back(bfloat_input);
     key.push_back(short_dense_mix);
+    key.push_back(quantized_mix);
     auto graph = cached_graph(std::move(key), actual <= 32, [&] {
         std::size_t slot = 3;
         const auto projection = [&](const MlxNativeGgufWeight& weight) {
@@ -495,7 +507,7 @@ std::array<array, 2> mlx_native_gguf_hyper(const array& streams, const array& no
         const auto work = scratch(*result, size);
         const auto normalized = result->temporary(std::size_t(largest) * width * 2);
         const auto low = result->temporary(std::size_t(largest) * down.outputs * 2);
-        const auto gate = short_dense_mix ? MetalBuffer{} : result->temporary(std::size_t(largest) * width * 2);
+        const auto gate = (short_dense_mix || quantized_mix) ? MetalBuffer{} : result->temporary(std::size_t(largest) * width * 2);
         const std::size_t branch_bytes = std::size_t(stored) * hidden * 2, weights_bytes = std::size_t(stored) * 4 * 4;
         const HyperShape shape{uint32_t(hidden), 4, uint32_t(down.outputs)};
         for (const auto& part : parts) {
@@ -505,9 +517,11 @@ std::array<array, 2> mlx_native_gguf_hyper(const array& streams, const array& no
                 branch_bytes + std::size_t(part.begin) * 4 * 4};
             const MetalBuffer source{0, std::uint64_t(stored - part.begin) * width * input_dtype.size(),
                 std::uint64_t(part.begin) * width * input_dtype.size()};
-            if (bfloat_input) {
+            if (bfloat_input || hidden == 2048) {
                 const bool quarters = inject && part.rows <= HYPER_CONNECTION_NORM_QUARTER_ROWS;
-                result->commands.add(quarters ? "hyper_connection_norm_bfloat_quarters" : "hyper_connection_norm_bfloat_loaded",
+                const std::string kernel = hidden != 2048 ? "hyper_connection_norm_bfloat" :
+                    bfloat_input ? "hyper_connection_norm_bfloat_2048" : "hyper_connection_norm_float_2048";
+                result->commands.add(kernel + (quarters ? "_quarters" : "_loaded"),
                     {source, {1, norm.nbytes()}, {2, inject ? inject->nbytes() : norm.nbytes()}, normalized,
                         inject ? weights : MetalBuffer{1, norm.nbytes()}},
                     HyperConnectionParams{uint32_t(part.rows), uint32_t(hidden), 4, uint32_t(down.outputs), uint32_t(inject != nullptr)},
@@ -525,6 +539,14 @@ std::array<array, 2> mlx_native_gguf_hyper(const array& streams, const array& no
                     {uint32_t(hidden / 8), 1, 1}, {160, 1, 1});
             } else {
                 linear.add(result->commands, {.input = normalized, .output = low, .scratch = work}, lower, part.low);
+                if (quantized_mix) {
+                    HyperConnection::addLow(result->commands, low, shape, part.rows, work, LinearInput::Plain);
+                    const uint32_t tile = part.rows == 24 ? 8 : uint32_t(part.rows);
+                    result->commands.add("gguf_hyper_up_q80_m" + std::to_string(tile),
+                        {low, {6, up.planes[0].nbytes()}, {8, up.planes[2].nbytes()}, normalized, branch},
+                        {uint32_t(hidden / 32), uint32_t(part.rows) / tile, 1}, {128, 1, 1});
+                    continue;
+                }
                 const auto layout = part.rows <= 32 && up.format >= 0 ? part.up.input() : LinearInput::Plain;
                 const auto prepared = HyperConnection::addLow(result->commands, low, shape, part.rows, work, layout);
                 linear.add(result->commands, {.input = low, .output = gate, .scratch = work, .prepared = prepared}, upper, part.up);
@@ -680,7 +702,8 @@ std::vector<array> mlx_native_gguf_project(std::span<const MlxNativeGgufWeight> 
     auto key = graph_key(1, requested, weights); key.push_back(output_type == float32);
     key.push_back(vector_decode); key.push_back(small_decode ? count : 0);
     auto graph = cached_graph(std::move(key), count <= 32, [&] {
-        Linear linear(capabilities());
+        const auto device = capabilities();
+        Linear linear(device);
         auto result = std::make_shared<Graph>(); result->inputs = inputs.size(); result->pooled = count <= 32;
         if (vector_decode || small_decode) {
             result->rows = count;
@@ -731,6 +754,18 @@ std::vector<array> mlx_native_gguf_project(std::span<const MlxNativeGgufWeight> 
             const int rows = std::min(requested - begin, int(SPLASH_PREFILL_TOKEN_BUDGET));
             auto plan = rows <= 32 ? linear.decodePlan(projection, (rows + 7) / 8) :
                 linear.prefillPlan(projection, rows, LinearEpilogue::None);
+            // A full grid of wide Q8_0 tiles on Apple10 already has enough
+            // parallel work. Splitting K adds a write and reduction of every
+            // row of every partial projection, especially for 16-32 rows.
+            const bool wide_input = width == 2048 && total >= 8192 && total <= 12544;
+            const bool wide_output = width == 4096 && total == 2048 && rows > 8;
+            if (rows <= 32 && (wide_input || wide_output) && plan.configuration().splits > 1 &&
+                std::all_of(weights.begin(), weights.end(), [](const auto& w) { return w.format == GGUF_FMT_Q80; }) &&
+                device.appleGpuFamily >= 10 && device.gpuCoreCount >= 32) {
+                auto config = plan.configuration();
+                config.splits = 1;
+                plan = Linear::plan(plan.workload(), config, plan.destination());
+            }
             result->rows = begin + plan.storageRows();
             size.include(plan.scratchSize()); parts.emplace_back(begin, std::move(plan));
         }

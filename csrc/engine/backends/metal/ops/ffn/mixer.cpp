@@ -47,7 +47,9 @@ struct Residual::Impl {
                 throw std::invalid_argument("invalid Metal residual injection weights");
         }
         if ((config.native_hyper || (down.affine_weight_ref() && up.affine_weight_ref())) &&
-            config.hidden == 2560 && config.streams == 4 &&
+            (config.hidden == 2560 || (config.hidden == 2048 && config.native_hyper && config.norm_weight_offset == 1.0 &&
+                down.output_size() == 256 && down.gguf_weight_ref() && up.gguf_weight_ref() &&
+                (!injection || injection->gguf_weight_ref()))) && config.streams == 4 &&
             static_cast<float>(config.eps) == 1e-6f) {
             const auto convert = [](const metal::MlxLinear& value) -> std::optional<metal::MlxNativeGgufWeight> {
                 if (const auto* dense = value.dense_weight_ref()) return metal::mlx_native_gguf_float(*dense);
@@ -58,6 +60,8 @@ struct Residual::Impl {
                 return std::nullopt;
             };
             auto lower = convert(down), upper = convert(up);
+            if (config.hidden == 2048 &&
+                (!lower || !upper || !metal::mlx_native_gguf_q8_hyper_supported(*lower, *upper))) return;
             if (lower && upper && (!injection || injection->dense_weight_ref() ||
                     injection->gguf_weight_ref() || injection->affine_weight_ref())) {
                 native.emplace(std::array{*lower, *upper});
@@ -78,6 +82,9 @@ struct Residual::Impl {
 
     bool use_native(const mlx::core::array& value) const {
         const auto rows = value.size() / value.shape(-1);
+        if (config.hidden == 2048)
+            return native && rows >= 3 && rows <= 32 &&
+                (value.dtype() == mlx::core::bfloat16 || value.dtype() == mlx::core::float32);
         const bool single = down.affine_weight_ref() || (down.dense_weight_ref() && injection);
         const bool small = injection && injection->dense_weight_ref() && down.dense_weight_ref() &&
             up.dense_weight_ref() && down.output_size() == 320 && rows <= 4;
@@ -92,9 +99,11 @@ struct Residual::Impl {
             if (native_injection) {
                 auto shape = value.shape(); shape.back() = static_cast<int>(config.streams);
                 gate.emplace(mlx::core::reshape(values[1], shape));
-                if (const auto* affine = down.affine_weight_ref())
+                if (config.hidden == 2048) gate = mlx::core::astype(*gate, value.dtype());
+                else if (const auto* affine = down.affine_weight_ref())
                     gate = mlx::core::astype(*gate, affine->activation_dtype());
             }
+            if (config.hidden == 2048) values[0] = mlx::core::astype(values[0], value.dtype());
             return {std::move(values[0]), value, std::move(gate)};
         }
         return finish(metal::qwen4_gated_residual_pre(value, metal::as_array(norm), down, up, injection,
@@ -102,7 +111,7 @@ struct Residual::Impl {
     }
 
     metal::MlxQwen4GatedResidualPre finish(metal::MlxQwen4GatedResidualPre values) const {
-        if (native && values.residual.size() > std::size_t(values.residual.shape(-1))) {
+        if (config.hidden != 2048 && native && values.residual.size() > std::size_t(values.residual.shape(-1))) {
             values.branch = mlx::core::astype(values.branch, mlx::core::bfloat16);
             if (values.injection) values.injection = mlx::core::astype(*values.injection, mlx::core::float32);
         }
