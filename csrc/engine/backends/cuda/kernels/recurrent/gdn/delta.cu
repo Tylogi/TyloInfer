@@ -8,7 +8,7 @@
 // 64KB shared-mem opt-in via cudaFuncSetAttribute).
 
 #include <cuda_runtime.h>
-#include "update.cuh"
+#include "decode_columns.cuh"
 #include <cuda_fp16.h>
 #include "input.cuh"
 #include "raw.h"
@@ -360,7 +360,6 @@ void launch_gdn_prefill_columns(int columns, int B, int Hq, int Hv, int T,
 
 
 
-constexpr int gdn_decode_threads=256;
 template<int tiles,class Gate,class Output,int FixedWidth=0,int FixedTaps=0,bool InplaceConv=false,int BroadcastNorm=0,bool Snapshot=false>
 __global__ void gdn_decode_core_kernel(const void* qkv,const Gate* output_gate,
     const Gate* alpha,const Gate* beta,const float* convolution_state,const float* recurrent_state,
@@ -437,7 +436,7 @@ __global__ void gdn_decode_core_kernel(const void* qkv,const Gate* output_gate,
         }
     }
     if(tid<256) {qsum[tid]=tid<width?q*q:0.f;ksum[tid]=tid<width?k*k:0.f;}
-    if(tid==0) {
+    if(tid==width) {
         const float a=static_cast<float>(alpha[int64_t(batch)*as0+int64_t(head)*as2])+dt_bias[head];
         const float sp=fmaxf(a,0.f)+log1pf(expf(-fabsf(a)));
         const float gate_log=sp*-expf(a_log[head]);
@@ -450,30 +449,9 @@ __global__ void gdn_decode_core_kernel(const void* qkv,const Gate* output_gate,
         if(tid<stride) {qsum[tid]+=qsum[tid+stride];ksum[tid]+=ksum[tid+stride];}
         __syncthreads();
     }
-    const int lane=tid&31,warp=tid>>5;
-    constexpr int warps=gdn_decode_threads/32;
-    const int rows=(width+31)/32;
     const size_t state_head=(size_t(state_batch)*value_heads+head)*width*width;
-    const int columns_per_tile=(width+tiles-1)/tiles;
-    const int column_end=min(width,(tile+1)*columns_per_tile);
-    const int first_column=tile*columns_per_tile+warp;
-    constexpr int columns=FixedWidth/(tiles*warps);
-    // Each warp owns disjoint state columns. Overlap reads with Q/K
-    // normalization, limiting live state to four columns per warp.
-    constexpr int early=FixedWidth && tiles>1?4:0;
-    float prefetched[4][4];
-    #pragma unroll
-    for(int j=0;j<early;++j) {
-        const int column=first_column+j*warps;
-        if(column<column_end) {
-            #pragma unroll
-            for(int row=0;row<4;++row)if(row<rows) {
-                const int i=row*32+lane;
-                const size_t index=transposed_state?size_t(column)*width+i:size_t(i)*width+column;
-                prefetched[j][row]=recurrent_state[state_head+index];
-            }
-        }
-    }
+    const tyloi::cuda::gdn_raw::DecodeColumns<FixedWidth,tiles> columns(
+        recurrent_state+state_head,tile,width,transposed_state);
     if(tid<32) {
         float qr=qsum[tid],kr=ksum[tid];
         if(warp_reductions && width==128) {
@@ -490,75 +468,14 @@ __global__ void gdn_decode_core_kernel(const void* qkv,const Gate* output_gate,
             if(tid<stride) {qr+=qother;kr+=kother;}
         }
         if(tid==0) {
-            if constexpr(BroadcastNorm==1) {
-                qsum[0]=1.f/fmaxf(sqrtf(qr),convolution_eps);
-                ksum[0]=1.f/fmaxf(sqrtf(kr),convolution_eps);
-            }else {qsum[0]=qr;ksum[0]=kr;}
+            qsum[0]=1.f/fmaxf(sqrtf(qr),convolution_eps);
+            ksum[0]=1.f/fmaxf(sqrtf(kr),convolution_eps);
         }
     }
     __syncthreads();
-    if(tid<width) {
-        if constexpr(BroadcastNorm==1) {query[tid]*=qsum[0];key[tid]*=ksum[0];}
-        else if constexpr(BroadcastNorm==2 || BroadcastNorm==4) {
-            float qi=0.f,ki=0.f;
-            if((tid&31)==0) {
-                qi=1.f/fmaxf(sqrtf(qsum[0]),convolution_eps);
-                ki=1.f/fmaxf(sqrtf(ksum[0]),convolution_eps);
-            }
-            query[tid]*=__shfl_sync(0xffffffffu,qi,0);
-            key[tid]*=__shfl_sync(0xffffffffu,ki,0);
-        }
-        else {
-            query[tid]*=1.f/fmaxf(sqrtf(qsum[0]),convolution_eps);
-            key[tid]*=1.f/fmaxf(sqrtf(ksum[0]),convolution_eps);
-        }
-    }
-    __syncthreads();
-    const float decay=decay_value,bt=beta_value,scale=1.f/sqrtf(float(width));
-    // Every recurrent-state column uses the same normalized Q/K vectors.
-    // Keep each lane's four coordinates across columns instead of issuing
-    // the same shared-memory reads for every column iteration.
-    float keys[4],queries[4];
-    #pragma unroll
-    for(int row=0;row<4;++row)if(row<rows) {
-        const int i=row*32+lane;keys[row]=key[i];queries[row]=query[i];
-    }
-    static_assert(FixedWidth%(tiles*warps)==0);
-    const int steps=FixedWidth?columns:(column_end-first_column+warps-1)/warps;
-    #pragma unroll (early?columns:1)
-    for(int j=0;j<steps;++j) {
-        const int column=first_column+j*warps;
-        float states[4];
-        #pragma unroll
-        for(int row=0;row<4;++row) if(row<rows) {
-            const int i=row*32+lane;
-            const size_t index=transposed_state?size_t(column)*width+i:size_t(i)*width+column;
-            states[row]=j<early?prefetched[j][row]:recurrent_state[state_head+index];
-        }
-        float projected=0.f;
-        #pragma unroll
-        for(int row=0;row<4;++row)if(row<rows)projected+=states[row]*keys[row];
-        projected=warp_sum(projected);
-        const float delta=(value[column]-decay*projected)*bt;
-        float result=0.f;
-        #pragma unroll
-        for(int row=0;row<4;++row) if(row<rows) {
-            const int i=row*32+lane;
-            const size_t index=transposed_state?size_t(column)*width+i:size_t(i)*width+column;
-            // Preserve the original warp-column kernel's contracted operand
-            // order, including its one-row and multiple-row distinction.
-            states[row]=mfq_gdn_update(states[row],decay,keys[row],delta);
-            result+=states[row]*queries[row];
-            recurrent_out[state_head+index]=states[row];
-            if constexpr(Snapshot)checkpoint_recurrent[state_head+index]=states[row];
-        }
-        result=warp_sum(result);
-        if(lane==0) {
-            const float computed=result*scale;
-            if(tiles==1)attended[column]=computed;
-            else workspace[size_t(workspace_head)*(width+1)+column]=computed;
-        }
-    }
+    columns.template update<Snapshot>(query,key,value,qsum[0],ksum[0],decay_value,beta_value,
+        tiles==1?attended:workspace+size_t(workspace_head)*(width+1),recurrent_out+state_head,
+        Snapshot?checkpoint_recurrent+state_head:nullptr);
     if(tiles>1) {
         // The CTA barrier orders every writer's workspace stores and every
         // convolution-history read before the leader's acq_rel RMW. Its
@@ -725,7 +642,7 @@ void recurrence(const Recurrence& a,cudaStream_t stream) {
 }
 
 void decode(const Decode& a,cudaStream_t stream) {
-    constexpr int threads=gdn_decode_threads;
+    constexpr int threads=decode_threads;
     const auto head_divisors=gdn_head_divisors(unsigned(a.value_heads),unsigned(a.key_heads));
     const auto launch=[&]<int Tiles,class Gate,class Output,int FixedWidth=0,int FixedTaps=0>() {
         const auto run=[&]<bool InplaceConv>() {

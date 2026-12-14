@@ -1,7 +1,7 @@
 #include "dependent.cuh"
 // Exact singleton specialization. Core retains state ownership and checkpoints.
 #include "gdn.h"
-#include "engine/backends/cuda/kernels/recurrent/gdn/update.cuh"
+#include "engine/backends/cuda/kernels/recurrent/gdn/decode_columns.cuh"
 #include "engine/backends/cuda/kernels/recurrent/gdn/input.cuh"
 #include "engine/backends/cuda/kernels/reduce.cuh"
 #define GGML_COMMON_DECL_CUDA
@@ -108,7 +108,7 @@ __global__ void gdn_static_kernel(const void* qkv,const Gate* output_gate,
         }
     }
     if(tid<256) {qsum[tid]=tid<width?q*q:0.f;ksum[tid]=tid<width?k*k:0.f;}
-    if(tid==0) {
+    if(tid==width) {
         const float a=static_cast<float>(alpha[int64_t(batch)*as0+int64_t(head)*as2])+dt_bias[head];
         const float sp=fmaxf(a,0.f)+log1pf(expf(-fabsf(a)));
         const float gate_log=sp*-expf(a_log[head]);
@@ -117,6 +117,9 @@ __global__ void gdn_static_kernel(const void* qkv,const Gate* output_gate,
         beta_value=1.f/(1.f+expf(-raw_beta));
     }
     __syncthreads();
+    const size_t state_head=(size_t(state_batch)*value_heads+head)*width*width;
+    const tyloi::cuda::gdn_raw::DecodeColumns<FixedWidth,tiles> columns(
+        recurrent_state+state_head,tile,width,transposed_state);
     // One warp reduces the common Q/K vectors; the existing CTA barrier
     // publishes both inverse norms before recurrent-column work begins.
     if(tid<32) {
@@ -136,53 +139,9 @@ __global__ void gdn_static_kernel(const void* qkv,const Gate* output_gate,
         }
     }
     __syncthreads();
-    const int lane=tid&31,warp=tid>>5,warps=blockDim.x>>5;
-    const int rows=(width+31)/32;
-    const size_t state_head=(size_t(state_batch)*value_heads+head)*width*width;
-    const float decay=decay_value,bt=beta_value,scale=1.f/sqrtf(float(width));
-    const int columns_per_tile=(width+tiles-1)/tiles;
-    const int column_end=min(width,(tile+1)*columns_per_tile);
-    // Every recurrent-state column uses the same normalized Q/K vectors.
-    // Normalize each lane's four coordinates once and retain them across
-    // columns instead of repeating reductions or shared-memory reads.
-    float keys[4],queries[4];
-    #pragma unroll
-    for(int row=0;row<4;++row)if(row<rows) {
-        const int i=row*32+lane;keys[row]=key[i]*key_inverse;queries[row]=query[i]*query_inverse;
-    }
-    for(int column=tile*columns_per_tile+warp;column<column_end;column+=warps) {
-        float states[4];
-        #pragma unroll
-        for(int row=0;row<4;++row) if(row<rows) {
-            const int i=row*32+lane;
-            const size_t index=transposed_state?size_t(column)*width+i:size_t(i)*width+column;
-            states[row]=recurrent_state[state_head+index];
-
-        }
-        float projected=0.f;
-        #pragma unroll
-        for(int row=0;row<4;++row)if(row<rows)projected+=states[row]*keys[row];
-        projected=warp_sum(projected);
-        const float delta=(value[column]-decay*projected)*bt;
-        float result=0.f;
-        #pragma unroll
-        for(int row=0;row<4;++row) if(row<rows) {
-            const int i=row*32+lane;
-            const size_t index=transposed_state?size_t(column)*width+i:size_t(i)*width+column;
-            // Preserve the original warp-column kernel's contracted operand
-            // order, including its one-row and multiple-row distinction.
-            states[row]=mfq_gdn_update(states[row],decay,keys[row],delta);
-            result+=states[row]*queries[row];
-            recurrent_out[state_head+index]=states[row];
-            if constexpr(Snapshot)checkpoint_recurrent[state_head+index]=states[row];
-        }
-        result=warp_sum(result);
-        if(lane==0) {
-            const float computed=result*scale;
-            if(tiles==1)attended[column]=computed;
-            else workspace[size_t(workspace_head)*(width+1)+column]=computed;
-        }
-    }
+    columns.template update<Snapshot>(query,key,value,query_inverse,key_inverse,decay_value,beta_value,
+        tiles==1?attended:workspace+size_t(workspace_head)*(width+1),recurrent_out+state_head,
+        Snapshot?checkpoint_recurrent+state_head:nullptr);
     if(tiles>1) {
         // The CTA barrier orders every writer's workspace stores and every
         // convolution-history read before the leader's acq_rel RMW. Its
@@ -295,7 +254,7 @@ bool tq_gdn_decode_cuda(const TyloInferQwen4GdnDecodeV1& a,cudaStream_t stream) 
     if((!legacy && a.struct_size!=sizeof(a)) || !a.qkv || !a.gate || !a.alpha || !a.beta ||
         !a.conv_state || !a.state || !a.weight || !a.dt_bias || !a.a_log || !a.norm ||
         (!a.output && (legacy || !a.quantized_output)) || !a.workspace || a.conv_out!=a.conv_state || a.state_out!=a.state)return false;
-    launch_dependent(gdn_static_kernel<8,float,float,128,4,true,2,false>,256,256,0,stream,
+    launch_dependent(gdn_static_kernel<8,float,float,128,4,true,2,false>,256,cuda::gdn_raw::decode_threads,0,stream,
         a.qkv,a.gate,a.alpha,a.beta,a.conv_state,a.state,a.weight,a.dt_bias,a.a_log,a.norm,
         a.output,legacy?nullptr:static_cast<block_q8_1*>(a.quantized_output),a.conv_out,a.state_out,16,32,128,4,0,a.conv_eps,a.norm_eps,false,true,
         32,1,32,1,a.workspace,nullptr,8192,4096,true,nullptr,nullptr,true,a.tiled_heads,
