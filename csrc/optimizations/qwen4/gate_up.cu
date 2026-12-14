@@ -1,5 +1,6 @@
 #include "dependent.cuh"
 #include "gate_up.h"
+#include "engine/backends/cuda/kernels/async_copy.cuh"
 #include "engine/backends/cuda/kernels/moe/route_tiles.cuh"
 #include "engine/weights/encoding/gguf_quant.h"
 #include "ggml-cuda/common.cuh"
@@ -57,33 +58,31 @@ __device__ __forceinline__ void gate_up_tile(int group_index,const std::uint64_t
         }
         return;
     }
+    constexpr bool Wide=Capacity==4;
     extern __shared__ __align__(16) unsigned activation_words[];
     const int words=columns/32*int(sizeof(block_q8_1)/sizeof(unsigned));
     for(int t=0;t<count;++t) {
         const int slot=group?group->slots[t]:group_index;
         const auto* source=reinterpret_cast<const unsigned*>(input)+(slot/routes)*words;
-        // K is a multiple of 256, so every Q8 row contains whole 16-byte vectors.
+        // Queue the full tile before waiting. For short tiles the direct
+        // vector copy avoids issuing a separate commit and wait.
         const auto* vectors=reinterpret_cast<const uint4*>(source);
         auto* target=reinterpret_cast<uint4*>(activation_words+t*words);
-        for(int i=tid;i<words/4;i+=blockDim.x)target[i]=vectors[i];
+        for(int i=tid;i<words/4;i+=blockDim.x) {
+            if constexpr(!Wide)target[i]=vectors[i];
+            else cuda_detail::copy_16_async(reinterpret_cast<half*>(target+i),
+                reinterpret_cast<const half*>(vectors+i));
+        }
+    }
+    if constexpr(Wide) {
+        cuda_detail::copy_async_commit();
+        cuda_detail::copy_async_wait();
     }
     __syncthreads();
     const auto* staged=reinterpret_cast<const block_q8_1*>(activation_words);
     __shared__ __align__(4) half projection_values[Fused?Capacity*64:2];
     const auto compute=[&]<int Count>() {
-        const auto project=[&]<bool IsUp>() {
-            const auto address=IsUp?ua:ga,stride=IsUp?up_stride:gate_stride;
-            float sums[Count][Parts]{};
-            #pragma unroll
-            for(int p=0;p<Parts;++p)for(int i=lane+p*Lanes;row<rows && address && i<columns/F::qk*F::parts;i+=32) {
-                const int block=i/F::parts,part=F::step*(i%F::parts);
-                const auto weight=F::load(reinterpret_cast<const std::uint8_t*>(address)+std::uint64_t(row)*stride,block,part);
-                #pragma unroll
-                for(int t=0;t<Count;++t) {
-                    const auto a=F::load_activation(staged+t*(columns/32)+block*(F::qk/32),part);
-                    sums[t][p]+=F::apply_activation(weight,a);
-                }
-            }
+        const auto write=[&]<bool IsUp>(const auto& sums) {
             constexpr int Reduction=tyloi::cuda::warp_sums::capacity(Count);
             float values[Reduction]{};
             #pragma unroll
@@ -103,8 +102,47 @@ __device__ __forceinline__ void gate_up_tile(int group_index,const std::uint64_t
                 }
             }
         };
-        project.template operator()<false>();
-        project.template operator()<true>();
+        // A full tile amortizes the extra live weight fragment across
+        // its four Q8 rows. Affine dots already read activations in place.
+        if constexpr(Format==GGML_TYPE_IQ4_XS && Wide) {
+            float gate_sums[Count][Parts]{},up_sums[Count][Parts]{};
+            #pragma unroll
+            for(int p=0;p<Parts;++p)for(int i=lane+p*Lanes;row<rows && i<columns/F::qk*F::parts;i+=32) {
+                const int block=i/F::parts,part=F::step*(i%F::parts);
+                const auto load=[&](std::uint64_t address,std::uint64_t stride) {
+                    return F::load(reinterpret_cast<const std::uint8_t*>(address)+std::uint64_t(row)*stride,block,part);
+                };
+                using Weight=decltype(load(ga,gate_stride));
+                const auto gw=ga?load(ga,gate_stride):Weight{};
+                const auto uw=ua?load(ua,up_stride):Weight{};
+                #pragma unroll
+                for(int t=0;t<Count;++t) {
+                    const auto a=F::load_activation(staged+t*(columns/32)+block*(F::qk/32),part);
+                    if(ga)gate_sums[t][p]+=F::apply_activation(gw,a);
+                    if(ua)up_sums[t][p]+=F::apply_activation(uw,a);
+                }
+            }
+            write.template operator()<false>(gate_sums);
+            write.template operator()<true>(up_sums);
+        } else {
+            const auto project=[&]<bool IsUp>() {
+                const auto address=IsUp?ua:ga,stride=IsUp?up_stride:gate_stride;
+                float sums[Count][Parts]{};
+                #pragma unroll
+                for(int p=0;p<Parts;++p)for(int i=lane+p*Lanes;row<rows && address && i<columns/F::qk*F::parts;i+=32) {
+                    const int block=i/F::parts,part=F::step*(i%F::parts);
+                    const auto weight=F::load(reinterpret_cast<const std::uint8_t*>(address)+std::uint64_t(row)*stride,block,part);
+                    #pragma unroll
+                    for(int t=0;t<Count;++t) {
+                        const auto a=F::load_activation(staged+t*(columns/32)+block*(F::qk/32),part);
+                        sums[t][p]+=F::apply_activation(weight,a);
+                    }
+                }
+                write.template operator()<IsUp>(sums);
+            };
+            project.template operator()<false>();
+            project.template operator()<true>();
+        }
         if constexpr(Fused) {
             __syncthreads();
             const int token=tid/32,column=tid%32;
