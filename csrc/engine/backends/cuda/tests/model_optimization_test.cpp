@@ -1132,7 +1132,7 @@ static void test_selected_experts(const models::qwen4::Layer& layer) {
         same(actual.ids.dense().to(kInt64),expected.ids.dense().to(kInt64));
         same(actual.weights,expected.weights);
     };
-    for(auto dtype:{kFloat32,kFloat16,kBFloat16}) for(int rows:{1,2,9}) for(int experts:{17,256}) {
+    for(auto dtype:{kFloat32,kFloat16,kBFloat16}) for(int rows:{1,2,4,9,32,129}) for(int experts:{17,256}) {
         auto logits=random_values({rows,experts},dtype,71+rows+experts);
         for(int scenario=0;scenario<6;++scenario) {
             if(scenario==1)logits.dense().fill_(0.f);
@@ -1145,7 +1145,7 @@ static void test_selected_experts(const models::qwen4::Layer& layer) {
         }
         setting.set("0");auto disabled=layer.select_experts(logits,weights);setting.set("1");
         auto expected=ops::topk(logits,8,weights.routing);equal(disabled,expected);
-        if(dtype==kBFloat16 || rows!=1 || experts!=256)continue;
+        if(dtype==kBFloat16 || experts!=256)continue;
         ops::SelectedExperts captured;
         cuda::DecodeWindow graph(stream);cuda::test::capture_test_window(graph,[&]{captured=layer.select_experts(logits,weights);},[] {},[&]{captured={};});
         require(graph.valid(),"top-8 graph capture failed");
@@ -1153,16 +1153,21 @@ static void test_selected_experts(const models::qwen4::Layer& layer) {
             logits.dense().fill_(value);graph.run();auto result=ops::topk(logits,8,weights.routing);
             equal(captured,result);
         }
-        if(std::getenv("TYLOINFER_TEST_TOPK_TIMING")) {
+        if (std::getenv("TYLOINFER_TEST_TOPK_TIMING") &&
+                (rows == 1 || optimizations::qwen4::topk256_rows_available())) {
             logits=random_values({rows,experts},dtype,71);
             const auto us=residual_time([&](int) {
-                require(optimizations::qwen4::topk256_wide_cuda(logits.dense().data_ptr(),dtype==kFloat16,
-                    captured.ids.dense().data_ptr<int64_t>(),captured.weights.dense().data_ptr<float>(),1.f,stream),
+                const auto* data = logits.dense().data_ptr();
+                auto* scores = captured.weights.dense().data_ptr<float>();
+                require(rows == 1 ? optimizations::qwen4::topk256_wide_cuda(data, dtype == kFloat16,
+                    captured.ids.dense().data_ptr<int64_t>(), scores, 1.f, stream) :
+                    optimizations::qwen4::topk256_rows_cuda(data, dtype == kFloat16,
+                    captured.ids.dense().data_ptr<int32_t>(), scores, rows, 1.f, stream),
                     "top-8 timing rejected its supported input");
             });
             const auto result=ops::topk(logits,8,weights.routing);
             equal(captured,result);
-            std::cout<<"topk dtype="<<int(dtype)<<" us="<<us<<'\n';
+            std::cout<<"topk dtype="<<int(dtype)<<" rows="<<rows<<" us="<<us<<'\n';
         }
         for(auto route:{ops::MoeRouting{ops::RouterActivation::softmax,false,false,1.},
                        ops::MoeRouting{ops::RouterActivation::softmax,false,true,1.},

@@ -207,6 +207,11 @@ int32_t TYLOINFER_PLUGIN_CALL launch_topk256_wide_cuda(const void* logits,int32_
         float* weights,float scale,void* stream,char* error,size_t capacity) noexcept {
     return protect(error,capacity,[&]{return topk256_wide_cuda(logits,half_input,ids,weights,scale,static_cast<cudaStream_t>(stream));});
 }
+int32_t TYLOINFER_PLUGIN_CALL launch_topk256_rows_cuda(const void* logits, int32_t half_input, int32_t* ids,
+        float* weights, int32_t rows, float scale, void* stream, char* error, size_t capacity) noexcept {
+    return protect(error, capacity, [&] { return topk256_rows_cuda(logits, half_input, ids, weights,
+        rows, scale, static_cast<cudaStream_t>(stream)); });
+}
 const TyloInferQwen4V1 functions{sizeof(TyloInferQwen4V1), TYLOINFER_QWEN4_INTERFACE_VERSION,
     launch_repeat_hidden_cuda,
     launch_router_projection_cuda,
@@ -219,13 +224,14 @@ const TyloInferQwen4V1 functions{sizeof(TyloInferQwen4V1), TYLOINFER_QWEN4_INTER
     launch_tq_prefill_f32_cuda,
     launch_tq_decode_f32_cuda,
     launch_tq_fixed_cuda, launch_topk256_cuda, launch_tq_wide_cuda,launch_tq_shared_gate_cuda,launch_tq_gr_up_cuda,launch_tq_gr_down_cuda,launch_tq_gdn_decode_cuda,launch_mmq_scaled_cuda,launch_tq_indexed_down_cuda,launch_tq_indexed_short_cuda,
-    launch_residual_activate_mix_q8_half_cuda,launch_residual_finalize_q8_cuda,launch_topk256_wide_cuda};
+    launch_residual_activate_mix_q8_half_cuda,launch_residual_finalize_q8_cuda,launch_topk256_wide_cuda,
+    launch_topk256_rows_cuda};
 const void* TYLOINFER_PLUGIN_CALL get_interface(const char* name, uint32_t version) noexcept {
     return name && std::strcmp(name, TYLOINFER_QWEN4_INTERFACE) == 0 &&
         version == TYLOINFER_QWEN4_INTERFACE_VERSION ? &functions : nullptr;
 }
 const TyloInferPluginV1 plugin{sizeof(TyloInferPluginV1), TYLOINFER_PLUGIN_ABI,
-    TYLOINFER_PLUGIN_CUDA, CUDART_VERSION / 1000, "qwen4", "1.17.0", probe, get_interface};
+    TYLOINFER_PLUGIN_CUDA, CUDART_VERSION / 1000, "qwen4", "1.18.0", probe, get_interface};
 }
 extern "C" TYLOINFER_PLUGIN_EXPORT const TyloInferPluginV1* TYLOINFER_PLUGIN_CALL
 tyloinfer_optimization_query(const TyloInferPluginHostV1* host) noexcept {

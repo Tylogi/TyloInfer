@@ -524,19 +524,25 @@ public:
         const auto* option=cuda::env_lookup("TYLOINFER_QWEN4_TOPK");
         if((option && option[0]=='0') || !logits.representation<DenseTensor>() || !logits.device().is_cuda() ||
             (logits.scalar_type()!=kFloat32 && logits.scalar_type()!=kFloat16) || !logits.is_contiguous() || logits.dim()!=2 ||
-            logits.size(0)!=1 || logits.size(1)!=256 || weights.top_k!=8 ||
+            logits.size(0)<1 || logits.size(0)>std::numeric_limits<int>::max() || logits.size(1)!=256 || weights.top_k!=8 ||
             weights.routing.activation!=ops::RouterActivation::softmax || !weights.routing.normalize ||
             weights.routing.delayed_softmax || !topk256_available())return fallback();
+        const int rows = static_cast<int>(logits.size(0));
+        if (rows > 1 && !topk256_rows_available()) return fallback();
         const MfqCudaGuard guard(logits.device());
-        const bool wide=topk256_wide_available();
-        auto ids=ops::empty({1,8},logits.options().dtype(wide?kInt64:kInt32));
-        auto selected=ops::empty({1,8},logits.options().dtype(kFloat32));
+        const bool wide=rows==1 && topk256_wide_available();
+        auto ids=ops::empty({rows,8},logits.options().dtype(wide?kInt64:kInt32));
+        auto selected=ops::empty({rows,8},logits.options().dtype(kFloat32));
         const auto stream=mfq_get_current_cuda_stream(logits.dense().get_device());
         for(const auto& value:{logits,ids,selected})mfq_cuda_record_stream(value.dense(),stream);
-        const bool launched=wide?topk256_wide_cuda(logits.dense().data_ptr(),logits.scalar_type()==kFloat16,
-            ids.dense().data_ptr<int64_t>(),selected.dense().data_ptr<float>(),float(weights.routing.scale),stream.stream()):
-            topk256_cuda(logits.dense().data_ptr(),logits.scalar_type()==kFloat16,ids.dense().data_ptr<int32_t>(),
-                selected.dense().data_ptr<float>(),float(weights.routing.scale),stream.stream());
+        const auto* data = logits.dense().data_ptr();
+        const bool half = logits.scalar_type() == kFloat16;
+        const float scale = float(weights.routing.scale);
+        auto* output = selected.dense().data_ptr<float>();
+        const bool launched = rows > 1
+            ? topk256_rows_cuda(data, half, ids.dense().data_ptr<int32_t>(), output, rows, scale, stream.stream())
+            : wide ? topk256_wide_cuda(data, half, ids.dense().data_ptr<int64_t>(), output, scale, stream.stream())
+                   : topk256_cuda(data, half, ids.dense().data_ptr<int32_t>(), output, scale, stream.stream());
         if(!launched)return fallback();
         TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
         if(auto* window=cuda::DecodeWindow::recording())window->mark_current("router_selection_end");
