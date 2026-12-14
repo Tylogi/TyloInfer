@@ -1240,6 +1240,8 @@ struct QsaTqCache::Impl {
         causal.keys=batch.causal_key.data_ptr<std::uint16_t>();causal.values=batch.causal_value.data_ptr<std::uint16_t>();
         causal.views=batch.causal_views.data_ptr<qsa_codec::TqBlockView>();
         causal.queries=rows;causal.selected_blocks=count;causal.source_snapshots=bool(ram);
+        causal.query={q.data_ptr(),a.rotated.data_ptr<float>(),heads,q.stride(1),q.scalar_type()==::tyloi::kFloat16};
+        causal.query_stride=q.stride(2);
         check(qsa_codec::tq_batch_causal_views(causal,mfq_current_cuda_stream()));
         mark("qsa_cache_batch_views_end");
         // RAM eviction uses selection hits; attention mass is consumed only by
@@ -1249,7 +1251,7 @@ struct QsaTqCache::Impl {
             (ram || fixed_precision)?nullptr:a.block_mass_data(),(ram || fixed_precision)?nullptr:a.log_normalizer_data(),
             observe && (ram || !fixed_precision)?hits.data_ptr<float>():nullptr,observe && !ram && !fixed_precision?mass.data_ptr<float>():nullptr,rows,heads,kv_heads,width,padded,count,a.parts,
             q.stride(2),q.stride(1),mfq_current_cuda_stream(),true,g.data_ptr(),g.scalar_type()==::tyloi::kFloat16,output.scalar_type()==::tyloi::kFloat16,
-            g.stride(1),g.stride(2),q.scalar_type()==::tyloi::kFloat16,true,false));
+            g.stride(1),g.stride(2),q.scalar_type()==::tyloi::kFloat16,true,true));
         mark("qsa_cache_batch_attention_end");
         return output;
     }

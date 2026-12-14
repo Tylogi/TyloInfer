@@ -228,8 +228,46 @@ __device__ __forceinline__ void block_modes(const void* input, const float* sign
         rotated[((int64_t(block)*4+t)*heads+head)*W+d] = x[t];
 }
 
-template<int W> __global__ void prepare_causal_pending(PendingBatchCausalViews b) {
-    const int d=threadIdx.x,head=blockIdx.x,query=blockIdx.y,kind=blockIdx.z;
+template<int W>
+__device__ __forceinline__ void rotate_query_row(const void* input, const float* signs, float* output,
+        int row, int heads, int width, int64_t token_stride, int64_t head_stride, bool fp16, float* work) {
+    const int d = threadIdx.x, token = row / heads, head = row % heads;
+    const auto offset = int64_t(token) * token_stride + int64_t(head) * head_stride;
+    float x = d < width ? read_input(input, fp16, offset + d) * signs[d] : 0.f;
+    x = tyloi::cuda::hadamard::transform<W>(x, work);
+    output[int64_t(row) * W + d] = x * rsqrtf(float(W));
+}
+
+__device__ __forceinline__ void snapshot_causal_pending(const PendingBatchCausalViews& b, int64_t at) {
+    if (at >= int64_t(b.queries) * b.selected_blocks) return;
+    const auto selected = b.selected[at];
+    if (selected.id < 0 || !selected.token_mask) {
+        b.views[at] = TqBlockView{};
+        return;
+    }
+    const auto query = at / b.selected_blocks, position = b.query_positions[query];
+    if ((position & 3) != 3 && selected.id == position / 4) {
+        const auto offset = query * b.heads * 4 * b.padded_width;
+        b.views[at] = {reinterpret_cast<const uint8_t*>(b.keys + offset),
+            reinterpret_cast<const uint8_t*>(b.values + offset), 0, 0};
+    } else b.views[at] = b.source_views[b.source_snapshots ? at : selected.id];
+}
+
+// View construction only publishes addresses. The pending images and rotated
+// queries are consumed by the next kernel, so these tiles may run independently.
+template<int W> __global__ void prepare_causal_pending(PendingBatchCausalViews b, int images, int rotations) {
+    __shared__ float work[W];
+    const int tile = int(blockIdx.x);
+    if (tile >= images) {
+        const int row = tile - images;
+        if (row < rotations)
+            rotate_query_row<W>(b.query.input, b.key_signs, b.query.output, row, b.query.heads, b.width,
+                b.query_stride, b.query.head_stride, b.query.fp16, work);
+        else snapshot_causal_pending(b, int64_t(row - rotations) * W + threadIdx.x);
+        return;
+    }
+    const int d = threadIdx.x, kind = tile & 1;
+    const int head = (tile / 2) % b.heads, query = (tile / 2) / b.heads;
     const bool commit=query==b.queries;
     const auto start=*b.append_position,position=commit?start+b.tokens-1:b.query_positions[query];
     const int last=int(position&3),prior=int(start&3);
@@ -238,7 +276,6 @@ template<int W> __global__ void prepare_causal_pending(PendingBatchCausalViews b
     const auto* input=kind?b.raw_values:b.raw_keys;
     const auto* saved=kind?b.previous_rotated_values:b.previous_rotated_keys;
     const auto* signs=kind?b.value_signs:b.key_signs;
-    __shared__ float work[W];
     float x[4];
     for(int t=0;t<4;++t) {
         if(t>last){x[t]=0.f;continue;}
@@ -264,18 +301,6 @@ template<int W> __global__ void prepare_causal_pending(PendingBatchCausalViews b
         const float mode=mix_mode(x,m);
         pending[((int64_t(query)*b.heads+head)*4+m)*W+d]=__float2half_rn(mode);
     }
-}
-__global__ void snapshot_causal_pending(PendingBatchCausalViews b) {
-    const auto at=int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
-    if(at>=int64_t(b.queries)*b.selected_blocks)return;
-    const auto selected=b.selected[at];
-    if(selected.id<0 || !selected.token_mask){b.views[at]=TqBlockView{};return;}
-    const auto query=at/b.selected_blocks,position=b.query_positions[query];
-    if((position&3)!=3 && selected.id==position/4) {
-        const auto offset=query*b.heads*4*b.padded_width;
-        b.views[at]={reinterpret_cast<const uint8_t*>(b.keys+offset),
-            reinterpret_cast<const uint8_t*>(b.values+offset),0,0};
-    }else b.views[at]=b.source_views[b.source_snapshots?at:selected.id];
 }
 
 __device__ __forceinline__ void pending_ranges(float x,float* ranges,int d) {
@@ -313,9 +338,7 @@ template<int W,bool Query=false,bool Commit=false> __global__ void append_pendin
     if constexpr(Query)if(blockIdx.x>=2*heads) {
         const int head=blockIdx.x-2*heads;
         __shared__ float query_work[W];
-        float x=d<width?read_input(query,query_half,int64_t(head)*qhs+d)*ks[d]:0.f;
-        x=tyloi::cuda::hadamard::transform<W>(x,query_work);
-        rotated_query[int64_t(head)*W+d]=x*rsqrtf(float(W));
+        rotate_query_row<W>(query, ks, rotated_query, head, query_heads, width, 0, qhs, query_half, query_work);
         return;
     }
     const int head=Query?int(blockIdx.x)%heads:int(blockIdx.x);
@@ -919,11 +942,8 @@ template<int W> __global__ void stage_attention_blocks(const TqBlockView* blocks
 
 template<int W> __global__ void rotate_query(const void* input,const float* signs,float* output,
     int heads,int width,int64_t token_stride,int64_t head_stride,bool fp16) {
-    const int d=threadIdx.x,row=blockIdx.x,token=row/heads,head=row%heads;
     __shared__ float work[W];
-    float x=d<width?read_input(input,fp16,int64_t(token)*token_stride+int64_t(head)*head_stride+d)*signs[d]:0;
-    x=tyloi::cuda::hadamard::transform<W>(x,work);
-    output[int64_t(row)*W+d]=x*rsqrtf(float(W));
+    rotate_query_row<W>(input, signs, output, int(blockIdx.x), heads, width, token_stride, head_stride, fp16, work);
 }
 
 template<int W,bool Snapshots,int SG> __device__ __forceinline__ void sparse_attention_impl(const float* query,const half* relative,
@@ -1677,14 +1697,22 @@ int tq_batch_causal_views(const PendingBatchCausalViews& b,cudaStream_t stream) 
        b.tokens<2 || b.tokens>8 || b.queries<0 || b.queries>b.tokens || b.heads<=0 || b.width<=0 || b.width>b.padded_width ||
        (b.queries && (!b.query_positions || !b.source_views || !b.selected || !b.keys || !b.values || !b.views || b.selected_blocks<=0)))
         return int(cudaErrorInvalidValue);
-    const auto total=int64_t(b.queries)*b.selected_blocks;
-    if((total+127)/128>INT_MAX)return int(cudaErrorInvalidValue);
-#define CAUSAL(W) prepare_causal_pending<W><<<dim3(b.heads,b.queries+1,2),W,0,stream>>>(b)
-    switch(b.padded_width){case 256:CAUSAL(256);break;case 512:CAUSAL(512);break;case 1024:CAUSAL(1024);break;default:return int(cudaErrorInvalidValue);}
-#undef CAUSAL
-    const auto error=cudaGetLastError();if(error!=cudaSuccess)return int(error);
-    if(!b.queries)return int(cudaSuccess);
-    snapshot_causal_pending<<<unsigned((total+127)/128),128,0,stream>>>(b);
+    if (b.query.heads < 0 || (b.query.heads && (!b.queries || !b.query.input || !b.query.output ||
+            b.query.head_stride <= 0 || b.query_stride <= 0)))
+        return int(cudaErrorInvalidValue);
+    if (b.padded_width != 256 && b.padded_width != 512 && b.padded_width != 1024)
+        return int(cudaErrorInvalidValue);
+    const auto images = int64_t(b.heads) * (b.queries + 1) * 2;
+    const auto rotations = int64_t(b.queries) * b.query.heads;
+    const auto views = int64_t(b.queries) * b.selected_blocks;
+    const auto tiles = images + rotations + (views + b.padded_width - 1) / b.padded_width;
+    if (tiles > INT_MAX) return int(cudaErrorInvalidValue);
+    const auto launch = [&]<int W>() {
+        prepare_causal_pending<W><<<unsigned(tiles), W, 0, stream>>>(b, int(images), int(rotations));
+    };
+    if (b.padded_width == 256) launch.template operator()<256>();
+    else if (b.padded_width == 512) launch.template operator()<512>();
+    else launch.template operator()<1024>();
     return int(cudaGetLastError());
 }
 int tq_append_pending(const void* key,const void* value,const void* index,bool kh,bool vh,bool ih,

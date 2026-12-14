@@ -808,13 +808,18 @@ void check_causal_pending_views() {
             auto rotated_k=gpu::zeros({4,heads,padded},f),rotated_v=gpu::zeros_like(rotated_k);
             auto pending_k=gpu::empty({image_elements},h),pending_v=gpu::empty_like(pending_k);
             auto reference_views=gpu::zeros({int64_t(blocks*sizeof(tq::TqBlockView))},bytes);
+            const bool half_query=(phase&1)!=0;
+            const auto queries=(half_query?values.to(kFloat16):values).reshape({heads,staged,width});
+            auto reference_q=gpu::empty({staged,heads,padded},f),rotated_q=gpu::empty_like(reference_q);
             const auto append=[&](int row) {
+                const tq::PendingQuery q{queries.narrow(1,row,1).data_ptr(),
+                    reference_q.data_ptr<float>()+int64_t(row)*heads*padded,heads,queries.stride(0),half_query};
                 checked(tq::tq_append_pending(keys.data_ptr<float>()+int64_t(row)*heads*width,
                     values.data_ptr<float>()+int64_t(row)*heads*width,raw_index.data_ptr(),false,false,false,
                     positions.data_ptr<int64_t>()+row,tail_k.data_ptr<float>(),tail_v.data_ptr<float>(),tail_i.data_ptr<float>(),
                     rotated_k.data_ptr<float>(),rotated_v.data_ptr<float>(),ks.data_ptr<float>(),vs.data_ptr<float>(),
                     pending_k.data_ptr<uint16_t>(),pending_v.data_ptr<uint16_t>(),reference_views.data_ptr<tq::TqBlockView>(),
-                    heads,width,padded,index_width,width,width,mfq_current_cuda_stream()));
+                    heads,width,padded,index_width,width,width,mfq_current_cuda_stream(),nullptr,nullptr,&q));
             };
             for(int row=0;row<phase;++row)append(row);
             const auto seed_k=rotated_k.clone(),seed_v=rotated_v.clone();
@@ -862,10 +867,19 @@ void check_causal_pending_views() {
                 b.views=rows?output_views.data_ptr<tq::TqBlockView>():nullptr;
                 b.tokens=tokens;b.queries=rows;b.heads=heads;b.width=width;b.padded_width=padded;
                 b.selected_blocks=rows?count:0;b.source_snapshots=snapshots;
+                if (rows && snapshots) {
+                    b.query={queries.narrow(1,phase+first,rows).data_ptr(),rotated_q.data_ptr<float>(),
+                        heads,queries.stride(0),half_query};
+                    b.query_stride=queries.stride(1);
+                    rotated_q.fill_(-123.f);
+                }
                 const auto context="QSA causal pending phase="+std::to_string(phase)+" M="+std::to_string(tokens)+
                     " width="+std::to_string(width)+" rows="+std::to_string(rows)+" snapshots="+std::to_string(snapshots)+
                     " flags="+std::to_string(flags);
                 checked(tq::tq_batch_causal_views(b,mfq_current_cuda_stream()));
+                if (rows && snapshots)
+                    exact(rotated_q.narrow(0,0,rows),reference_q.narrow(0,phase+first,rows).to(kCPU),
+                        context+" query rotation differs from M1");
                 if(remainder) {
                     exact(committed_k.narrow(0,0,remainder),expected_rotated_k,context+" final K rotation differs from M1");
                     exact(committed_v.narrow(0,0,remainder),expected_rotated_v,context+" final V rotation differs from M1");

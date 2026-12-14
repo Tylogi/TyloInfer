@@ -160,6 +160,9 @@ struct PendingBatchCausalViews {
     TqBlockView* views;
     int tokens,queries,heads,width,padded_width,selected_blocks;
     bool source_snapshots;
+    // Optional strided Q rows share the launch with the pending K/V tiles.
+    PendingQuery query{};
+    std::int64_t query_stride = 0;
 };
 int tq_batch_causal_views(const PendingBatchCausalViews& batch,cudaStream_t stream);
 struct PendingCommit {
