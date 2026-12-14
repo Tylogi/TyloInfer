@@ -1147,7 +1147,7 @@ struct QsaTqCache::Impl {
     }
     ::tyloi::DenseTensor forward_pending_batch(const ::tyloi::DenseTensor& query,const ::tyloi::DenseTensor& key,const ::tyloi::DenseTensor& value,const ::tyloi::DenseTensor& iq,
         const ::tyloi::DenseTensor& raw,const ::tyloi::DenseTensor& positions,const ::tyloi::DenseTensor& gate,::tyloi::DenseTensor output,
-        const QsaTqCache::Pool& pool,const ::tyloi::DenseTensor& absolute_positions) {
+        const QsaTqCache::Pool& pool,const ::tyloi::DenseTensor& absolute_positions,const SelectionReady& ready) {
         const int n=int(key.size(1));
         if(!pending_graph || !batch_prepared || n!=graph_queries || !pool)
             throw std::logic_error("QSA batch graph was not prepared");
@@ -1235,6 +1235,7 @@ struct QsaTqCache::Impl {
             return mfq_qwen4_exp::live_topk_selected_blocks(ranked,query_positions,4,std::min(budget/4,capacity),budget);
         }();
         mark("qsa_cache_batch_topk_end");
+        if(ready)ready({&selected,&query_positions,&q,&g,&output});
         cudaStreamCaptureStatus status;check(cudaStreamIsCapturing(mfq_current_cuda_stream(),&status));const bool observe=status!=cudaStreamCaptureStatusNone;
         const auto operands=stage_pending(selected,rows,count,positions,n);
         mark("qsa_cache_batch_stage_end");
@@ -1259,12 +1260,12 @@ struct QsaTqCache::Impl {
     ::tyloi::DenseTensor forward_pending_graph(const ::tyloi::DenseTensor& query,const ::tyloi::DenseTensor& key,const ::tyloi::DenseTensor& value,const ::tyloi::DenseTensor& iq,
         const ::tyloi::DenseTensor& raw,const ::tyloi::DenseTensor& positions,const ::tyloi::DenseTensor& gate,::tyloi::DenseTensor output,
         const QsaTqCache::Pool& pool,const ::tyloi::DenseTensor& absolute_positions,
-        const QsaTqCache::CompletePool& complete_pool,const ::tyloi::DenseTensor& quantized_output) {
+        const QsaTqCache::CompletePool& complete_pool,const ::tyloi::DenseTensor& quantized_output,const SelectionReady& ready) {
         if(quantized_output.defined() && (key.size(1)!=1 || width%32 || quantized_output.scalar_type()!=::tyloi::kUInt8 ||
                 !quantized_output.is_contiguous() || quantized_output.device()!=key.device() ||
                 quantized_output.numel()<int64_t(heads)*width/32*36))
             throw std::invalid_argument("QSA prepared Q8 output geometry mismatch");
-        if(key.size(1)>1)return forward_pending_batch(query,key,value,iq,raw,positions,gate,std::move(output),pool,absolute_positions);
+        if(key.size(1)>1)return forward_pending_batch(query,key,value,iq,raw,positions,gate,std::move(output),pool,absolute_positions,ready);
         if(!pending_graph || key.size(1)!=1)throw std::logic_error("QSA device graph was not prepared");
         const auto mark=[](const char* phase){if(auto* window=DecodeWindow::recording())window->mark_current(phase);};
         mark("qsa_cache_begin");
@@ -1288,7 +1289,9 @@ struct QsaTqCache::Impl {
             rotated_tail_k.data_ptr<float>(),rotated_tail_v.data_ptr<float>(),
             ks.data_ptr<float>(),vs.data_ptr<float>(),pending_k.data_ptr<std::uint16_t>(),pending_v.data_ptr<std::uint16_t>(),views.data_ptr<qsa_codec::TqBlockView>(),
             kv_heads,width,padded,index_width,k.stride(2),v.stride(2),mfq_current_cuda_stream(),
-            pending_modes_k.data_ptr<float>(),pending_modes_v.data_ptr<float>(),output.defined()?&prepared_query:nullptr,
+            // Single-query rows share the rotated-query scratch. Rotate on
+            // the consumer stream when later appends can run concurrently.
+            pending_modes_k.data_ptr<float>(),pending_modes_v.data_ptr<float>(),output.defined() && !ready?&prepared_query:nullptr,
             {graph_destination.data_ptr<qsa_codec::TqBlockView>(),
                 graph_archive_mapped?graph_archive_mapped:graph_archive.data_ptr<std::uint8_t>(),destination_slots()}));
         // Capture a single program. The live position gates completed blocks.
@@ -1330,6 +1333,7 @@ struct QsaTqCache::Impl {
             return mfq_qwen4_exp::live_topk_selected_blocks(ranked,positions,4,std::min(budget/4,capacity),budget);
         }();
         mark("qsa_cache_select_end");
+        if(ready)ready({&blocks,&positions,&q,&g,&output});
         // Graph preparation runs this body repeatedly without committing a
         // token. Only the recorded replay may update its hit/attention history.
         cudaStreamCaptureStatus capture_status;
@@ -1342,7 +1346,7 @@ struct QsaTqCache::Impl {
             (ram || fixed_precision)?nullptr:a.block_mass_data(),(ram || fixed_precision)?nullptr:a.log_normalizer_data(),
             observe && (ram || !fixed_precision)?hits.data_ptr<float>():nullptr,observe && !ram && !fixed_precision?mass.data_ptr<float>():nullptr,1,heads,kv_heads,width,padded,count,parts,
             q.stride(2),q.stride(1),mfq_current_cuda_stream(),bool(ram),g.data_ptr(),g.scalar_type()==::tyloi::kFloat16,output.scalar_type()==::tyloi::kFloat16,
-            g.stride(1),g.stride(2),q.scalar_type()==::tyloi::kFloat16,true,true,
+            g.stride(1),g.stride(2),q.scalar_type()==::tyloi::kFloat16,true,!ready,
             quantized_output.defined()?quantized_output.data_ptr():nullptr));
         mark("qsa_cache_attention_end");
         return output;
@@ -2411,6 +2415,10 @@ bool QsaTqCache::graph_task_supported()const {
     // Actual graph preparation settles and publishes pending versions.
     return impl_->ram && impl_->ram->graph_task_supported();
 }
+bool QsaTqCache::graph_selection_pipeline_safe()const {
+    return impl_->pending_graph && impl_->ram && !impl_->host_indexer &&
+        !impl_->graph_host_boundary && !impl_->graph_ssd_task;
+}
 bool QsaTqCache::graph_branch_safe(bool mapped_indexer)const {
     // These arenas are prepared on the batch stream and shared by sequential
     // requests/layers. A second stream would overwrite another attention's
@@ -2582,8 +2590,8 @@ bool QsaTqCache::advance_graph(int64_t tokens,int64_t attention_rows){
 }
 QsaTqCache::Tensor QsaTqCache::forward_pending_graph(const Tensor& q,const Tensor& k,const Tensor& v,const Tensor& iq,const Tensor& raw,
     const Tensor& positions,const Tensor& gate,Tensor output,const Pool& pool,const Tensor& absolute,
-    const CompletePool& complete_pool,const Tensor& quantized_output){
-    return impl_->forward_pending_graph(q,k,v,iq,raw,positions,gate,std::move(output),pool,absolute,complete_pool,quantized_output);}
+    const CompletePool& complete_pool,const Tensor& quantized_output,const SelectionReady& ready){
+    return impl_->forward_pending_graph(q,k,v,iq,raw,positions,gate,std::move(output),pool,absolute,complete_pool,quantized_output,ready);}
 QsaTqCache::Tensor QsaTqCache::forward(const Tensor& q,const Tensor& k,const Tensor& v,const Tensor& iq,const Tensor& raw,
     const Tensor& positions,const Pool& pool,bool history_only,const Tensor& gate,Tensor output,bool fp16_math,const Tensor& full_positions){
     return impl_->forward(q,k,v,iq,raw,positions,pool,history_only,gate,std::move(output),fp16_math,full_positions);

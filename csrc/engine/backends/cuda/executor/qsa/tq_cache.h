@@ -6,6 +6,7 @@
 #include "nlohmann/json_fwd.hpp"
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <set>
 #include <tuple>
@@ -90,10 +91,13 @@ public:
     bool graph_task_supported()const;
     // Side streams cannot suspend a partially submitted branch for host work.
     bool graph_branch_safe(bool mapped_indexer) const;
+    bool graph_selection_pipeline_safe() const;
+    using SelectionReady = std::function<void(std::initializer_list<const Tensor*>)>;
     bool advance_graph(int64_t tokens,int64_t attention_rows=-1);
     Tensor forward_pending_graph(const Tensor& query,const Tensor& key,const Tensor& value,const Tensor& iq,
         const Tensor& raw_index,const Tensor& cache_positions,const Tensor& gate,Tensor output,
-        const Pool& pool={},const Tensor& absolute_positions={},const CompletePool& complete_pool={},const Tensor& quantized_output={});
+        const Pool& pool={},const Tensor& absolute_positions={},const CompletePool& complete_pool={},const Tensor& quantized_output={},
+        const SelectionReady& ready={});
     Tensor forward(const Tensor& query,const Tensor& keys,const Tensor& values,const Tensor& iq,
                    const Tensor& raw_index,const Tensor& positions,const Pool& pool,bool history_only=false,
                    const Tensor& gate={},Tensor output={},bool fp16_math=true,const Tensor& full_positions={});

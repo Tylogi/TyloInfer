@@ -495,7 +495,8 @@ class QsaCore {
     DenseTensor forward_graph(State& request,const DenseTensor& hidden,
                          const DenseTensor& positions,const DenseTensor& cache_positions,
                          std::vector<DenseTensor> projections,bool project_output,bool history_only,bool query_tail,
-                         const Projection* prepared=nullptr,const DenseTensor& pool_positions={}) {
+                         const Projection* prepared=nullptr,const DenseTensor& pool_positions={},
+                         const QsaTqCache::SelectionReady& ready={}) {
         if (!(!prepared || (!history_only && !query_tail && hidden.size(0)==1)))
             throw std::runtime_error("QSA prepared graph projection requires a complete independent row");
         const auto tail_prefix = query_tail ? hidden.size(1) - 1 : 0;
@@ -552,7 +553,7 @@ class QsaCore {
                 },positions,[this](const DenseTensor& raw,const DenseTensor& absolute,
                                    const DenseTensor& physical,const DenseTensor& first) {
                     return rotary_->pool_normalized(raw,w_->index_key_norm.dense(),absolute,c_.pool,c_.eps,physical,first,true);
-                },packed);
+                },packed,ready);
             if(history_only)return {};
             if(q8_weight)return gguf::project_q8(*q8_weight,packed,1,hidden.scalar_type(),false).reshape({1,1,q8_weight->out});
             output=output.to(hidden.scalar_type());
@@ -798,21 +799,26 @@ class QsaCore {
             return value.defined() ? layout.row(value,index,axis) : DenseTensor{};
         };
         std::vector<DenseTensor> outputs(rows.size());
-        const auto attend=[&](std::size_t i) {
+        const auto attend=[&](std::size_t i,const QsaTqCache::SelectionReady& ready={}) {
             Projection projected{slice(all.gate,i),slice(all.query,i,2),slice(all.key,i),
                 slice(all.value,i),slice(all.iq,i),slice(all.raw,i),appended,appended};
             return forward_graph(*rows[i].state,layout.row(hidden,i),rows[i].positions,
-                rows[i].cache_positions,{},false,false,false,&projected);
+                rows[i].cache_positions,{},false,false,false,&projected,{},ready);
         };
         std::optional<SideBranch::Scope> fork;
         auto& executor=::tyloi::cuda::Executor::current();
-        if(auto* window=DecodeWindow::recording();window && rows.size()>1 &&
-                window->allows_managed_branches(executor.options().projection.parallel) &&
-                std::ranges::all_of(rows,[&](const GraphRow& row) {
-                    const auto& state=*row.state;
-                    return state.adaptive ? state.adaptive->graph_branch_safe(window->allows_mapped_qsa_indexer()) :
-                        !state.offload && !(state.memory && state.memory->offload);
-                })) {
+        auto* window=DecodeWindow::recording();
+        const bool parallel=window && rows.size()>1 &&
+            window->allows_managed_branches(executor.options().projection.parallel);
+        const bool pipeline=parallel && std::ranges::all_of(rows,[](const GraphRow& row) {
+            return row.state->adaptive && row.state->adaptive->graph_selection_pipeline_safe();
+        });
+        const bool independent=parallel && !pipeline && std::ranges::all_of(rows,[&](const GraphRow& row) {
+            const auto& state=*row.state;
+            return state.adaptive ? state.adaptive->graph_branch_safe(window->allows_mapped_qsa_indexer()) :
+                !state.offload && !(state.memory && state.memory->offload);
+        });
+        if(pipeline || independent) {
             auto& branch=executor.branches().side(hidden.get_device());
             const auto parent=current_stream(hidden.get_device());
             if(parent.stream()!=branch.stream().stream()) {
@@ -824,23 +830,41 @@ class QsaCore {
                     const auto address=reinterpret_cast<std::uintptr_t>(stream.stream());
                     for(const auto* tensor:std::array<const DenseTensor*,7>{&hidden,&all.gate,&all.query,&all.key,&all.value,&all.iq,&all.raw})
                         if(tensor->defined())tensor->record_stream(address,stream.lifetime());
-                    for(std::size_t i=1;i<rows.size();i+=2) {
+                    // Keep the indexer on the producer stream. Only the
+                    // parent may use the shared KV staging arena and LRU.
+                    std::vector<DenseTensor> retained;
+                    if(pipeline)retained.reserve(5*rows.size());
+                    for(std::size_t i=pipeline?0:1;i<rows.size();i+=pipeline?1:2) {
                         rows[i].positions.record_stream(address,stream.lifetime());
                         rows[i].cache_positions.record_stream(address,stream.lifetime());
-                        outputs[i]=attend(i);
+                        if(!pipeline) {
+                            outputs[i]=attend(i);
+                            continue;
+                        }
+                        std::optional<StreamGuard> consumer;
+                        outputs[i]=attend(i,[&](std::initializer_list<const DenseTensor*> tensors) {
+                            fork->publish();
+                            consumer.emplace(parent);
+                            for(const auto* tensor:tensors) {
+                                tensor->record_stream(reinterpret_cast<std::uintptr_t>(parent.stream()),parent.lifetime());
+                                retained.push_back(*tensor);
+                            }
+                        });
                     }
                     return {};
                 });
             }
         }
-        for(std::size_t i=0;i<rows.size();i+=fork?2:1)outputs[i]=attend(i);
-        if(fork)for(std::size_t i=1;i<outputs.size();i+=2)fork->join(outputs[i]);
+        if(!fork || !pipeline)
+            for(std::size_t i=0;i<rows.size();i+=fork?2:1)outputs[i]=attend(i);
+        if(fork)for(std::size_t i=pipeline?0:1;i<outputs.size();i+=pipeline?1:2)fork->join(outputs[i]);
         if(fork && env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH",false)) {
             static thread_local bool reported=false;
             cudaStreamCaptureStatus status{};
             if(!reported && cudaStreamIsCapturing(current_stream(hidden.get_device()).stream(),&status)==cudaSuccess &&
                     status==cudaStreamCaptureStatusActive) {
-                std::fprintf(stderr,"native_qsa_request_branches captured=1 requests=%zu\n",rows.size());
+                std::fprintf(stderr,"native_qsa_request_branches captured=1 requests=%zu selection_pipeline=%d\n",
+                    rows.size(),int(pipeline));
                 reported=true;
             }
         }
