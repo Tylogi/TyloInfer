@@ -3,6 +3,7 @@
 #include "pipeline.h"
 #include "../copy_bytes.cuh"
 #include "../kernel_dispatch_trace.h"
+#include "../dependent_launch.cuh"
 #include "../system_ready.cuh"
 #include <stdexcept>
 #include <climits>
@@ -112,6 +113,8 @@ __device__ __forceinline__ RouteMask<Words> match_routes(Id expert, int count) {
 template<class Id, int Words>
 __global__ void group_routes(const Id* ids, std::int64_t* wide_ids, std::int64_t count,
         int capacity, RouteGroup* groups) {
+    dependent_release();
+    dependent_wait();
     const auto slot = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
     const auto expert = slot < count ? ids[slot] : Id(-1);
     if constexpr (sizeof(Id) < sizeof(std::int64_t))
@@ -610,7 +613,7 @@ static void submit_route_groups(const Id* ids, std::int64_t* wide_ids, std::int6
         const auto status = cudaMemsetAsync(&groups[0].count, 0, sizeof(int), stream);
         if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
     }
-    kernel<<<blocks,threads,0,stream>>>(ids,wide_ids,slots,route_group_capacity(tokens),groups);
+    launch_dependent(true,kernel,blocks,threads,0,stream,ids,wide_ids,slots,route_group_capacity(tokens),groups);
     const auto status=cudaGetLastError();
     if(status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(status));
     if (dispatch_trace::enabled()) dispatch_trace::record(stream, "route_groups",

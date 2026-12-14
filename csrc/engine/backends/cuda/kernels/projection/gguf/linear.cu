@@ -68,20 +68,14 @@ __global__ void snapshot_direct_cpu_plan(const std::uint64_t* source,const std::
     __syncthreads();
     stream_plan_detail::copy_payload(p,header);
 }
-template<typename Input, bool Dependent>
+template<typename Input, bool Full>
 __global__ void quantize_q8(const Input* input, std::int64_t count, block_q8_1* output) {
-    if constexpr (Dependent) {
-        dependent_release();
-        dependent_wait();
-    }
-    const auto i = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i < count) store_q8<Dependent>(input[i],i,output); // complete 32-lane blocks
-}
-__global__ void quantize_gdn_q8(const float* input,block_q8_1* output) {
+    // Allow downstream projections to read immutable weights while this
+    // block waits for the producer of the activation.
     dependent_release();
     dependent_wait();
-    const int i=blockIdx.x*256+threadIdx.x;
-    store_q8(input[i],i,output);
+    const auto i = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (Full || i < count) store_q8<true>(input[i],i,output);
 }
 template<bool Half, bool Masked>
 __global__ void swiglu_q8(const float* gate,const float* up,std::int64_t count,float limit,block_q8_1* output,
@@ -494,22 +488,19 @@ void submit_q8(const Input* input, std::int64_t tokens, std::int64_t columns,
     const auto count=tokens*columns;
     const auto blocks=static_cast<unsigned>((count+255)/256);
     auto* output=static_cast<block_q8_1*>(packed);
-    // Single-row projections can prefetch immutable weights while the
-    // activation is encoded. Wider batches retain ordinary stream ordering.
-    if(tokens==1)
-        launch_dependent(true,quantize_q8<Input,true>,blocks,256,0,stream,input,count,output);
-    else
-        quantize_q8<Input,false><<<blocks,256,0,stream>>>(input,count,output);
+    // Complete 32-value groups guarantee that even the tail uses full warps.
+    const auto kernel=count%256==0?quantize_q8<Input,true>:quantize_q8<Input,false>;
+    launch_dependent(true,kernel,blocks,256,0,stream,input,count,output);
     checked_launch();
+    if (dispatch_trace::enabled()) dispatch_trace::record(stream,"gguf_quantize_q8",
+        reinterpret_cast<const void*>(kernel),"M="+std::to_string(tokens)+
+        " full="+std::to_string(count%256==0)+
+        " dependent="+std::to_string(dependent_kernel_supported(reinterpret_cast<const void*>(kernel))));
 }
 } // namespace
 void quantize_input(const float* input, std::int64_t tokens, std::int64_t columns,
     void* packed, cudaStream_t stream) {
     submit_q8(input,tokens,columns,packed,stream);
-}
-void quantize_gdn_input(const float* input,void* packed,cudaStream_t stream) {
-    launch_dependent(true,quantize_gdn_q8,8,256,0,stream,input,static_cast<block_q8_1*>(packed));
-    checked_launch();
 }
 void quantize_input_f16(const void* input,std::int64_t tokens,std::int64_t columns,void* packed,cudaStream_t stream) {
     submit_q8(static_cast<const half*>(input),tokens,columns,packed,stream);

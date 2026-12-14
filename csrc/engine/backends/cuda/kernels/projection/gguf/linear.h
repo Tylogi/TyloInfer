@@ -15,9 +15,6 @@ void pack_hc_prefill(const float* input,const float* branch,const float* injecti
 // Match the FP32 projection path's arithmetic and its final FP16 conversion,
 // without materializing separate activation/result conversion buffers.
 void quantize_input_f16(const void*,std::int64_t tokens,std::int64_t columns,void*,cudaStream_t);
-// Singleton 2048-column F32 GDN input: original Q8_1 quantization with
-// an early dependent launch. Mutable input is read only after the PDL wait.
-void quantize_gdn_input(const float* input,void* packed,cudaStream_t);
 // Sigmoid/SiLU, multiplication and Q8 packing with the ordinary dtype rounding.
 void quantize_gated_input(const void* up,const void* gate,bool half,std::int64_t tokens,
     std::int64_t columns,bool silu,void* output,cudaStream_t);

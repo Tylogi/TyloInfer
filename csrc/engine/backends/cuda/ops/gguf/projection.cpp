@@ -674,20 +674,8 @@ ProjectionInput prepare_input(const std::vector<GgmlQuantizedTensor>& weights,::
             position_major.data_ptr(),activation.defined()?activation.data_ptr():nullptr,stream);
     else if(native && source.scalar_type()==::tyloi::kFloat16)
         tyloi::cuda::gguf::quantize_input_f16(source.data_ptr(),tokens,columns,activation.data_ptr(),stream);
-    else if(native) {
-        // The complete singleton GDN group consumes native Q8 only. Preserve
-        // FP16/first-layer, mixed-format and wider-window preparation paths.
-        bool gdn=tokens==1 && columns==2048 && input.scalar_type()==kFloat32 &&
-            weights.size()==4 && !keep_original;
-        std::array<int64_t,4> outputs{};
-        if(gdn) {
-            for(size_t i=0;i<4;++i) {gdn &= weights[i].type==GGML_TYPE_Q8_0;outputs[i]=weights[i].out;}
-            std::sort(outputs.begin(),outputs.end());
-            gdn &= outputs==std::array<int64_t,4>{32,32,4096,8192};
-        }
-        if(gdn)tyloi::cuda::gguf::quantize_gdn_input(source.data_ptr<float>(),activation.data_ptr(),stream);
-        else tyloi::cuda::gguf::quantize_input(source.data_ptr<float>(),tokens,columns,activation.data_ptr(),stream);
-    }
+    else if(native)
+        tyloi::cuda::gguf::quantize_input(source.data_ptr<float>(),tokens,columns,activation.data_ptr(),stream);
     return {std::move(activation),std::move(position_major),keep_original?std::move(original): ::tyloi::DenseTensor{},input.sizes().vec(),tokens,dtype,aligned_m1};
 }
 
