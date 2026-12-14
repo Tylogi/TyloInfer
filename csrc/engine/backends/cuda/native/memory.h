@@ -73,9 +73,12 @@ public:
 };
 bool pinned_allocation_scope_active() noexcept;
 std::size_t reclaim_pinned_allocation(std::size_t bytes);
+// Upload arenas may use registered pages if their owner tracks the matching release.
+enum class PinnedHostSource { allocated, registered_pages };
 cudaError_t allocate_pinned_host(void** destination, std::size_t bytes,
-    unsigned flags, const char* role);
-cudaError_t release_pinned_host(void* pointer, std::size_t bytes) noexcept;
+    unsigned flags, const char* role, PinnedHostSource* upload = nullptr);
+cudaError_t release_pinned_host(void* pointer, std::size_t bytes,
+    PinnedHostSource source = PinnedHostSource::allocated) noexcept;
 struct PinnedMemoryBudgetStats {
     std::size_t live_bytes = 0, proven_bytes = 0;
     bool proven = false;

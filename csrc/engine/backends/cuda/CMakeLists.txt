@@ -717,6 +717,7 @@ if(BUILD_TESTING)
     set_tests_properties(tyloinfer-cuda-attention-mma-prefill-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_add_cuda_test(tyloinfer-cuda-decode-window-segment-test
         ${TYLOINFER_CUDA_ROOT}/tests/decode_window_segment_test.cpp mfq-cuda-engine)
+    tyloinfer_rescan_cuda_test(tyloinfer-cuda-decode-window-segment-test)
     set_tests_properties(tyloinfer-cuda-decode-window-segment-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_add_cuda_test(tyloinfer-cuda-inkling-verification-test
         ${TYLOINFER_CUDA_ROOT}/tests/inkling_verification_test.cpp mfq-cuda-engine)

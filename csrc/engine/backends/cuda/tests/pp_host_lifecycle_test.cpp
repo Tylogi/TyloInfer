@@ -5,6 +5,7 @@
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/memory.h"
+#include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/weights/cache/routed_cache.h"
 #include "engine/weights/moe/prepare/projection.h"
@@ -23,6 +24,31 @@ int current_cpu(){return -1;}
 #endif
 using namespace tyloi;
 namespace gguf=tyloi::cuda::gguf;
+void upload_contract() {
+    const auto before = cuda::pinned_memory_budget_stats().live_bytes;
+    for (const auto bytes : {std::size_t{113}, (std::size_t{24} << 20) + 17}) {
+        {
+            auto buffer = cuda::allocate_pinned_upload(bytes);
+            if (!buffer.is_pinned() || buffer.nbytes() != bytes ||
+                    cuda::pinned_memory_budget_stats().live_bytes != before + bytes)
+                throw std::runtime_error("pinned upload was not charged exactly once");
+            auto tail = buffer.narrow(0, bytes - 1, 1);
+            auto* base = buffer.data_ptr<std::uint8_t>();
+            void* mapped = nullptr;
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&mapped, base, 0));
+            buffer = {};
+            *tail.data_ptr<std::uint8_t>() = 177;
+            std::uint8_t value = 0;
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpy(&value, static_cast<std::uint8_t*>(mapped) + bytes - 1,
+                sizeof(value), cudaMemcpyDefault));
+            if (value != 177 || cuda::pinned_memory_budget_stats().live_bytes != before + bytes)
+                throw std::runtime_error("pinned upload lost its mapped tail");
+        }
+        if (cuda::pinned_memory_budget_stats().live_bytes != before)
+            throw std::runtime_error("pinned upload survived its final view");
+    }
+}
+
 void staging_contract() {
     const auto require=[](bool ok){if(!ok)throw std::runtime_error("route staging contract failed");};
     const auto before=cuda::pinned_memory_budget_stats().live_bytes;
@@ -155,6 +181,7 @@ int main(int argc,char**argv) try {
         if(recovered.groups.size()!=1 || recovered.groups[0].expert!=3)
             throw std::runtime_error("route failed after cancellation");
     }
+    upload_contract();
     staging_contract();
     executor.drain();std::cout<<"reader_lifetime_invalid_route_recovery PASS\n";return 0;
 } catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}
