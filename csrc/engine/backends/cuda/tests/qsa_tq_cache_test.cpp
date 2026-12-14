@@ -544,7 +544,7 @@ void check_batch_graph(int heads,int width,int bits) {
     std::cerr<<"adaptive QSA M1..8 single-segment graph parity/phase/warmup/rollback/reset PASS heads="<<heads<<" width="<<width<<" bits="<<bits<<" replays="<<replays<<'\n';
 }
 
-void measure_canonical_parity() {
+void check_canonical_parity() {
     using namespace tyloi;
     namespace gpu=tyloi::cuda;
     namespace tq=tyloinfer::qsa;
@@ -568,10 +568,9 @@ void measure_canonical_parity() {
     int cases=0;int64_t differing_image_pairs=0,raw_mode_differences=0;
     const std::array<const char*,3> labels{"A_m1_finalize","B_fused_affine8","C_batch_modes_finalize"};
     std::cout<<std::setprecision(9)
-        <<"QSA canonical parity MEASUREMENT_BEGIN input=FP16 canonical=Affine8 heads="<<heads
-        <<" B_raw_modes=not_exposed exit_zero_means=measurement_completed\n";
-    for(const int width:{128,256,512})for(int pattern=0;pattern<2;++pattern) {
-        const int padded=width<=256?256:512,rows=heads*4*(padded/256);
+        <<"QSA canonical parity input=FP16 canonical=Affine8 heads="<<heads<<'\n';
+    for(const int width:{128,256,257,512,1024})for(int pattern=0;pattern<2;++pattern) {
+        const int padded=width<=256?256:width<=512?512:1024,rows=heads*4*(padded/256);
         const int meta=(3*rows+3)&~3,image_bytes=meta+256*rows;
         const int64_t elements=int64_t(rows)*256;
         std::vector<float> input(4*heads*width),signs(padded);
@@ -656,7 +655,7 @@ void measure_canonical_parity() {
             for(int kind=0;kind<2;++kind) {
                 const auto raw=float_difference(a_modes[kind].data_ptr<float>(),c_modes[kind].data_ptr<float>(),elements);
                 raw_mode_differences+=raw.bits;
-                std::cout<<"canonical_raw_modes "<<context<<" kind="<<(kind?"V":"K")
+                if (raw.bits) std::cout<<"canonical_raw_modes "<<context<<" kind="<<(kind?"V":"K")
                     <<" pair=A:C elements="<<elements<<" differing_float_words="<<raw.bits<<" max_abs="<<raw.maximum<<'\n';
                 for(int a=0;a<3;++a)for(int b=a+1;b<3;++b) {
                     const auto* x=encoded[a].data_ptr<uint8_t>()+kind*image_bytes;
@@ -671,7 +670,7 @@ void measure_canonical_parity() {
                     const auto* decoded=(kind?decoded_v_host:decoded_k_host).data_ptr<float>();
                     const auto difference=float_difference(decoded+a*elements,decoded+b*elements,elements);
                     differing_image_pairs+=byte_diff!=0;
-                    std::cout<<"canonical_images "<<context<<" kind="<<(kind?"V":"K")
+                    if (byte_diff || difference.bits) std::cout<<"canonical_images "<<context<<" kind="<<(kind?"V":"K")
                         <<" pair="<<labels[a]<<':'<<labels[b]<<" bytes="<<image_bytes<<" differing_bytes="<<byte_diff
                         <<" scale_rows="<<scale_diff<<" zero_rows="<<zero_diff<<" codes="<<code_diff<<" first_byte="<<first
                         <<" decoded_mode_differing_words="<<difference.bits<<" decoded_max_abs="<<difference.maximum<<'\n';
@@ -680,9 +679,9 @@ void measure_canonical_parity() {
             ++cases;
         }
     }
-    std::cout<<"QSA canonical parity MEASUREMENT_COMPLETE cases="<<cases
-        <<" differing_image_pairs="<<differing_image_pairs<<" raw_mode_differing_words="<<raw_mode_differences
-        <<" exit_zero_means=measurement_completed\n";
+    if (differing_image_pairs || raw_mode_differences)
+        throw std::runtime_error("QSA block encoding depends on append or restore order");
+    std::cout<<"QSA canonical parity PASS cases="<<cases<<'\n';
 }
 
 void check_pending_commit() {
@@ -1518,9 +1517,10 @@ int main(int argc,char** argv)try {
         return 0;
     }
     if(argc>2 && std::string(argv[2])=="--canonical-parity-only") {
-        measure_canonical_parity();
+        check_canonical_parity();
         return 0;
     }
+    if (argc <= 2) check_canonical_parity();
     check_pending_commit();
     if(argc>2 && std::string(argv[2])=="--pending-commit-only")return 0;
     check_shared_ram_kv_growth();

@@ -111,8 +111,28 @@ Cache::SourceRegistration Cache::begin_source_registration() {
 }
 
 void Cache::commit_source_registration(std::optional<std::size_t> routed) {
-    if (data_->routed) data_->routed->commit_source_registration(routed.value_or(0), data_->assert_resident,
-        data_->decode_workspace ? data_->decode_workspace->second : storage_workspace_reserve());
+    if (data_->routed) {
+        auto& pool = *data_->routed;
+        const auto workspace = data_->decode_workspace ? data_->decode_workspace->second : storage_workspace_reserve();
+        // Late banks can arrive after the loaded graph was sized. Expand only
+        // an automatic budget that can keep the entire pool resident, before
+        // priming the new images and capturing their first decode graph.
+        if (data_->finalized && !data_->device_bytes && data_->decode_workspace) {
+            const auto demand = pool.cache_demand();
+            const auto before = pool.budget();
+            if (demand > before) {
+                const auto context = cuda::default_context(data_->decode_workspace->first.index);
+                if (!context->workspace_loan_active() &&
+                    demand <= engine::prefill_budget_add(pool.resident_bytes(),
+                        context->available_routed_weight_memory(workspace))) {
+                    data_->registration_budget = before;
+                    pool.resize(demand);
+                }
+            }
+        }
+        pool.commit_source_registration(routed.value_or(0), data_->assert_resident, workspace);
+        data_->registration_budget.reset();
+    }
     source_registration_active_ = false;
 }
 
@@ -124,6 +144,8 @@ void Cache::rollback_source_registration(std::optional<std::size_t> routed,
     }
     if (data_->routed) {
         data_->routed->rollback_source_registrations(routed.value_or(0));
+        if (const auto budget = std::exchange(data_->registration_budget, std::nullopt))
+            data_->routed->resize(*budget);
         if (!routed) {
             std::erase(data_->routed_pools, data_->routed);
             data_->routed.reset();
@@ -905,6 +927,7 @@ void Cache::reset() noexcept {
     data_->tq.reset();
     data_->routed.reset();
     data_->device_bytes.reset();
+    data_->registration_budget.reset();
     data_->decode_workspace.reset();
     data_->adaptive_routes = true;
     data_->route_admission_ns.store(0, std::memory_order_relaxed);

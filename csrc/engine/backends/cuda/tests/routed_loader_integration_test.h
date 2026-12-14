@@ -166,6 +166,58 @@ inline void verify_routed_host_only_budget(Device device, const std::shared_ptr<
         "TQ host-only publication retry retained an empty bank or permanent GPU views");
 }
 
+inline void verify_late_residency(Device device, Executor& executor) {
+    constexpr std::size_t bytes = 2 * 128 * sizeof(block_q8_0);
+    for (bool automatic : {true, false}) {
+        RoutedLoaderSource source;
+        for (const char* name : {"base.weight", "late.weight"})
+            source.add(name, "GGUF_Q8_0", {2, 128, 32}, RoutedLoaderSource::Bytes(bytes, 0x41));
+        weights::Cache owner;
+        owner.begin_load();
+        owner.configure(automatic ? 0 : bytes, {}, false, {});
+        auto loader = owner.loader(source, {}, {.target = device});
+        const auto base = loader.routed("base.weight", 0, 2, 128, 32);
+        const auto* first = weights::expert_images(base, device);
+        if (!first) throw std::runtime_error("missing initial expert storage");
+        const auto cache = first->cache;
+        owner.finalize();
+        owner.prepare(weights::Cache::Stage::loaded, device, nullptr, 0);
+        executor.drain();
+        if (cache->budget() != bytes || cache->resident_bytes() != bytes)
+            throw std::runtime_error("initial bank did not fill the cache");
+
+        if (automatic) {
+            auto failed = std::make_shared<weights::RoutedExpertBank>();
+            failed->cache = cache; failed->target = device; failed->experts = 2;
+            failed->expert_bytes = bytes / 2; failed->name = "failed.weight";
+            bool rejected = false;
+            try {
+                auto transaction = owner.begin_source_registration();
+                failed->source_id = cache->register_source(failed,
+                    [](std::uint64_t, std::byte*, std::size_t) { throw std::runtime_error("registration failure"); }, {});
+                transaction.commit();
+            } catch (const std::runtime_error& e) {
+                rejected = std::string_view(e.what()) == "registration failure";
+            }
+            if (!rejected || cache->budget() != bytes || cache->resident_bytes() != bytes ||
+                cache->cache_demand() != bytes)
+                throw std::runtime_error("failed addition changed the previous cache allocation");
+        }
+
+        auto transaction = owner.begin_source_registration();
+        const auto late = loader.routed("late.weight", 1, 2, 128, 32);
+        transaction.commit();
+        executor.drain();
+        const auto expected = automatic ? 2 * bytes : bytes;
+        if (cache->budget() != expected || cache->resident_bytes() != expected ||
+            cache->cache_demand() != 2 * bytes)
+            throw std::runtime_error("late bank did not respect automatic or explicit cache sizing");
+        const std::array banks{first, weights::expert_images(late, device)};
+        if (bool(cache->pin_resident_views(banks).residency) != automatic)
+            throw std::runtime_error("graph addresses do not reflect late bank residency");
+    }
+}
+
 inline void verify_optional_source_registration(Device device, Executor& executor) {
     const auto require = [](bool value, const char* message) { if (!value) throw std::runtime_error(message); };
     const std::array<std::int64_t, 2> ids{0, 1};
@@ -807,6 +859,7 @@ inline void verify_routed_loader_integration(const std::shared_ptr<TqTable>& tab
         }
     }
     verify_optional_source_registration(device, executor);
+    verify_late_residency(device, executor);
     verify_routed_host_only_budget(device, table, executor);
     std::cout << "Source/Loader/model/FFN mixed projections, M1/M3 eager/Graph, M64 shared PP, fixed CPU source placement/RAM budget, one heat sample and packed weight transaction PASS\n";
 }

@@ -250,7 +250,7 @@ struct QsaTqCache::Impl {
     }
     std::array<AttentionWorkspace,7> batch_attention;
     struct BatchAppendWorkspace {
-        ::tyloi::DenseTensor key,value,index,modes_key,modes_value,fp16_key,fp16_value,rotated_key,rotated_value,packed;
+        ::tyloi::DenseTensor key,value,index,fp16_key,fp16_value,packed;
         ::tyloi::DenseTensor causal_key,causal_value,causal_views;
     };
     std::array<BatchAppendWorkspace,7> batch_append;
@@ -1191,24 +1191,20 @@ struct QsaTqCache::Impl {
         check(qsa_codec::tq_stage_graph_batch(k.data_ptr(),v.data_ptr(),r.data_ptr(),k.scalar_type()==::tyloi::kFloat16,v.scalar_type()==::tyloi::kFloat16,r.scalar_type()==::tyloi::kFloat16,
             seeded_tail(),positions.data_ptr<int64_t>(),batch.key.data_ptr<float>(),batch.value.data_ptr<float>(),batch.index.data_ptr<float>(),
             n,staged,kv_heads,width,index_width,k.stride(1),k.stride(2),v.stride(1),v.stride(2),r.stride(1),mfq_current_cuda_stream(),pool_positions));
-        check(qsa_codec::tq_prepare_modes(batch.key.data_ptr(),batch.value.data_ptr(),false,ks.data_ptr<float>(),vs.data_ptr<float>(),
-            batch.modes_key.data_ptr<float>(),batch.modes_value.data_ptr<float>(),batch.fp16_key.data_ptr<std::uint16_t>(),batch.fp16_value.data_ptr<std::uint16_t>(),
-            staged,kv_heads,width,padded,mfq_current_cuda_stream(),batch.rotated_key.data_ptr<float>(),batch.rotated_value.data_ptr<float>()));
-        const auto* canonical_k=reinterpret_cast<const std::uint8_t*>(batch.fp16_key.data_ptr());
-        const auto* canonical_v=reinterpret_cast<const std::uint8_t*>(batch.fp16_value.data_ptr());
-        if(ram_bits!=16) {
-            auto* packed=batch.packed.data_ptr<std::uint8_t>();
-            check(qsa_codec::tq_prepare_affine8(batch.key.data_ptr(),batch.value.data_ptr(),false,ks.data_ptr<float>(),vs.data_ptr<float>(),
-                packed,packed+blocks*canonical_bytes,staged,kv_heads,width,padded,mfq_current_cuda_stream()));
-            canonical_k=packed;canonical_v=packed+blocks*canonical_bytes;
-        }
+        auto* packed_k=ram_bits==16?nullptr:batch.packed.data_ptr<std::uint8_t>();
+        auto* packed_v=packed_k?packed_k+blocks*canonical_bytes:nullptr;
+        check(qsa_codec::tq_prepare_graph_images(batch.key.data_ptr<float>(),batch.value.data_ptr<float>(),
+            ks.data_ptr<float>(),vs.data_ptr<float>(),positions.data_ptr<int64_t>(),n,kv_heads,width,padded,
+            packed_k,packed_v,batch.fp16_key.data_ptr<std::uint16_t>(),batch.fp16_value.data_ptr<std::uint16_t>(),mfq_current_cuda_stream()));
+        const auto* canonical_k=packed_k?packed_k:reinterpret_cast<const std::uint8_t*>(batch.fp16_key.data_ptr());
+        const auto* canonical_v=packed_v?packed_v:reinterpret_cast<const std::uint8_t*>(batch.fp16_value.data_ptr());
         auto pooled=pool(batch.index,starts).to(::tyloi::kFloat32).contiguous();
         mark("qsa_cache_batch_pool_end");
         check(qsa_codec::indexer_affine16_append_batch(pooled.data_ptr<float>(),device_index.codes,device_index.scales,
             device_index.zero,positions.data_ptr<int64_t>(),blocks,index_width,capacity,mfq_current_cuda_stream()));
         qsa_codec::PendingBatchPublication publication{
             positions.data_ptr<int64_t>(),canonical_k,canonical_v,batch.fp16_key.data_ptr<std::uint16_t>(),batch.fp16_value.data_ptr<std::uint16_t>(),
-            batch.key.data_ptr<float>(),batch.value.data_ptr<float>(),batch.index.data_ptr<float>(),batch.rotated_key.data_ptr<float>(),batch.rotated_value.data_ptr<float>(),
+            batch.key.data_ptr<float>(),batch.value.data_ptr<float>(),batch.index.data_ptr<float>(),
             device_index.codes,device_index.scales,device_index.zero,graph_destination.data_ptr<qsa_codec::TqBlockView>(),
             views.data_ptr<qsa_codec::TqBlockView>(),graph_archive_mapped?graph_archive_mapped:graph_archive.data_ptr<std::uint8_t>(),committed_tail(),
             n,kv_heads,width,padded,index_width,int(canonical_bytes),destination_slots(),archive_pooled_index()};
@@ -2399,8 +2395,8 @@ void QsaTqCache::append_graph_tensors(int64_t queries,std::vector<const Tensor*>
     }else {
         const auto& b=s.batch_append.at(std::size_t(queries-2));
         for(const auto* t:{&s.seed_k,&s.seed_v,&s.seed_index,&s.seed_rotated_k,&s.seed_rotated_v,
-                &b.key,&b.value,&b.index,&b.modes_key,&b.modes_value,&b.fp16_key,&b.fp16_value,
-                &b.rotated_key,&b.rotated_value,&b.packed,&b.causal_key,&b.causal_value,&b.causal_views})add(*t);
+                &b.key,&b.value,&b.index,&b.fp16_key,&b.fp16_value,&b.packed,
+                &b.causal_key,&b.causal_value,&b.causal_views})add(*t);
     }
     add(s.graph_positions->values);add(s.graph_destination);add(s.graph_archive_host);
     if(!s.graph_archive_mapped)add(s.graph_archive);
@@ -2498,9 +2494,7 @@ void QsaTqCache::prepare_decode_tokens_shared(int64_t queries,bool allow_pending
                 const auto f=impl_->options.dtype(::tyloi::kFloat32),h=impl_->options.dtype(::tyloi::kFloat16);
                 batch.key=::tyloi::cuda::empty({1,staged,impl_->kv_heads,impl_->width},f);batch.value=::tyloi::cuda::empty_like(batch.key);
                 batch.index=::tyloi::cuda::empty({1,staged,impl_->index_width},f);
-                batch.modes_key=::tyloi::cuda::empty({blocks,impl_->rows,256},f);batch.modes_value=::tyloi::cuda::empty_like(batch.modes_key);
                 batch.fp16_key=::tyloi::cuda::empty({blocks,impl_->rows,256},h);batch.fp16_value=::tyloi::cuda::empty_like(batch.fp16_key);
-                batch.rotated_key=::tyloi::cuda::empty({staged,impl_->kv_heads,impl_->padded},f);batch.rotated_value=::tyloi::cuda::empty_like(batch.rotated_key);
                 batch.causal_key=::tyloi::cuda::empty({queries,impl_->kv_heads,4,impl_->padded},h);batch.causal_value=::tyloi::cuda::empty_like(batch.causal_key);
                 batch.causal_views=::tyloi::cuda::empty({queries*((impl_->budget+6)/4)*int64_t(sizeof(qsa_codec::TqBlockView))},impl_->options.dtype(::tyloi::kUInt8));
                 if(impl_->ram_bits!=16)batch.packed=::tyloi::cuda::empty({int64_t(2*blocks*impl_->canonical_bytes)},impl_->options.dtype(::tyloi::kUInt8));
