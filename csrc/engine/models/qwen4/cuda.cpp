@@ -1432,8 +1432,8 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Plan> Qwen4BatchDecodeGraph::plan(
         window = nullptr;
     }
     plan.rebuild = !window;
+    attention->layout();
     if (!reuse) {
-        attention->layout();
         for (std::size_t row = 0; row < requests.size(); ++row) {
             plan.capacities.push_back(attention->rows()[row].capacity);
             for (std::size_t i = 0; i < model.layers.size(); ++i)
@@ -1653,7 +1653,7 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
             const auto cache_position = state.cache_pos + i;
             graph.inputs.set(packet_index++, ids[i], cache_position + state.decode_position_delta, cache_position);
         }
-        if (fresh || plan.signature[row]) plan.attention->prepare(row, state.positions);
+        plan.attention->prepare(row, state.positions);
         if (position_history)
             next_positions.push_back(graph.inputs.append_positions(first,
                 state.positions ? state.positions.dense() : DenseTensor{}, graph.positions[row],

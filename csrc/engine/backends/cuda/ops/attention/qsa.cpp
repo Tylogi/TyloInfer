@@ -2362,6 +2362,13 @@ void Qsa::Graph::prepare(std::size_t request_index, const Tensor& positions) con
     const auto history = positions.defined() ? positions.dense() : DenseTensor{};
     const auto& request = impl_->requests.at(request_index);
     const auto& row = impl_->rows.at(request_index);
+    // Graph storage survives prefill and prefix restores. Rebuild pooled keys
+    // on the first replay after either operation, even for a prewarmed window.
+    if (!row.pending_kind && std::ranges::all_of(request.layers, [](const auto& layer) {
+            const auto& cache = layer.second->impl_->cache;
+            return layer.first->impl_->core.managed_memory(cache) ?
+                cache.graph_prepared : cache.graph_keys.defined();
+        })) return;
     const cuda::QsaTqCache* prepared_positions = nullptr;
     // Tail snapshots have independent owners across layers. Submit them as
     // one copy packet before any graph can consume the prepared state.

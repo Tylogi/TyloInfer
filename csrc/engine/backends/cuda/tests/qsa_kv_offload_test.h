@@ -268,7 +268,7 @@ inline void qsa_streamed_graph_case() {
 }
 
 inline void qsa_tail_graph_case() {
-    for (const std::string placement : {"vram", "ram", "auto_ssd"}) {
+    for (const std::string placement : {"vram", "ram", "auto_ssd", "vram_fp16"}) {
         tyloi::cuda::test::qsa_placement::Directory directory("qsa-tail-graph-test");
         TestExecution execution, reference_execution;
         constexpr int hidden=32,heads=4,kv=2,width=256,iw=8,ih=2,pool=4,maximum=128,budget=16;
@@ -278,9 +278,12 @@ inline void qsa_tail_graph_case() {
         const tyloi::ops::QsaConfig cfg{heads,kv,width,ih,iw,pool,budget,maximum,1e-6,
             8,10000.,{},false,{},execution.device,cuda_kv_quantization()};
         tyloi::engine::KvOptions policy;
-        policy.placement=placement;
-        policy.qsa_ram_bits=8;
-        policy.qsa_fixed_precision=true;
+        const bool resident_fp16=placement=="vram_fp16";
+        policy.placement=resident_fp16?"vram":placement;
+        if (!resident_fp16) {
+            policy.qsa_ram_bits=8;
+            policy.qsa_fixed_precision=true;
+        }
         if (placement=="auto_ssd") {
             const auto layout=tyloi::cuda::test::qsa_placement::layout(cfg);
             policy.budget_policy=true;
@@ -356,6 +359,48 @@ inline void qsa_tail_graph_case() {
         }
         for (auto* fixture : {&actual,&oracle,&second,&second_oracle}) fixture->truncate(11);history=history.narrow(0,0,11);
         run(3);run(1);
+        if (resident_fp16) {
+            if (!actual.operation->managed_memory(*actual.state))
+                throw std::runtime_error("Expected resident QSA graph storage");
+            // Keep the captured addresses while replacing the sparse history twice.
+            constexpr int prefix=2*budget;
+            auto past=tb::arange(prefix,history.options());
+            auto full=tb::arange(prefix+1,history.options());
+            const auto prime=[&](QsaFixture& fixture,const DenseTensor& source) {
+                fixture.reset();
+                fixture.forward(source.narrow(1,0,prefix),past,past,true,nullptr,{},false,true);
+            };
+            prime(actual,inputs);
+            tyloi::ops::Qsa::Snapshot saved;
+            std::size_t bytes=0;
+            actual.capture_session(saved,prefix,bytes);
+            using Graph=tyloi::ops::Qsa::Graph;
+            Graph plan({{{{actual.operation.get(),actual.state.get()}},prefix,maximum}},true);
+            plan.admit();
+            plan.layout();
+            execution.budget.reserve_graph(plan.growth(),false);
+            Cell cell(1,hidden);
+            cell.x.copy_(inputs.narrow(1,prefix,1));
+            cell.pos.copy_(full.narrow(0,prefix,1));
+            const auto replay=[&](const DenseTensor& source,const char* label) {
+                prime(oracle,source);
+                if (cell.window.valid() && !plan.refresh(std::array<std::int64_t,1>{prefix}))
+                    throw std::runtime_error("Resident QSA replay lost its layout");
+                plan.materialize();
+                plan.prepare(0,past);
+                if (!cell.window.valid()) tyloi::cuda::test::capture_test_window(cell.window,[&] {
+                    cell.output=actual.forward_graph(cell.x,cell.pos,cell.pos);
+                },[]{},[&]{cell.output={};});
+                cell.window.run();
+                actual.advance_graph(1);
+                equal(cell.output,oracle.forward(cell.x,cell.pos,full,true),label);
+            };
+            replay(inputs,"Resident QSA first replay");
+            prime(actual,second_inputs);
+            replay(second_inputs,"Resident QSA replay after new prefill");
+            actual.operation->restore_session(*actual.state,saved,prefix);
+            replay(inputs,"Resident QSA replay after prefix restore");
+        }
         std::cout<<"QSA history/tail projection reuse, replay and rollback "<<placement<<" PASS\n";
     }
 }
