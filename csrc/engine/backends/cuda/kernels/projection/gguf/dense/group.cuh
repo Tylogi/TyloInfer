@@ -185,7 +185,7 @@ __device__ __forceinline__ void project_dense_group_entry(const DenseGroupEntry&
 template<int M,int BlockWarps,int FixedFormat=-1>
 __global__ void __launch_bounds__(32*BlockWarps) project_dense_group_whole(
         DenseGroupPacket packet,int columns,const block_q8_1* input,bool half_output) {
-    static_assert(M>=2 && M<=4 && BlockWarps>=1 && BlockWarps<=4);
+    static_assert(M>=2 && M<=(FixedFormat==GGML_TYPE_Q8_0?16:4) && BlockWarps>=1 && BlockWarps<=4);
     __shared__ float scratch[BlockWarps*warp_sums::capacity(2*M)];
     int index=0;
     while(index+1<packet.count && blockIdx.x>=packet.entries[index].end)++index;
@@ -203,8 +203,7 @@ __global__ void __launch_bounds__(32*BlockWarps) project_dense_group_whole(
     }else if constexpr(FixedFormat>=0) {
         project_dense_whole_group_entry<FixedFormat,M,BlockWarps>(entry,tile,columns,input,half_output,scratch);
         return;
-    }
-    switch(entry.projection.type) {
+    } else switch(entry.projection.type) {
 #define TYLOINFER_GGUF_WHOLE_GROUP(Name) case GGML_TYPE_##Name: \
         project_dense_whole_group_entry<GGML_TYPE_##Name,M,BlockWarps>(entry,tile,columns,input,half_output,scratch);break;
         TYLOINFER_GGUF_WHOLE_GROUP(Q4_K)

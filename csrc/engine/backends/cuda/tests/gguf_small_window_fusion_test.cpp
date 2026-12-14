@@ -284,7 +284,40 @@ static void check_shared_projection_inputs() {
     tyloi::cuda::test::gguf_shared_projection_contract::verify_shared_projection_inputs();
 }
 
+static void check_native_q8_windows() {
+    using namespace tyloi;
+    const auto stream = cuda::current_stream().stream();
+    constexpr int rows = 4099;
+    for (int columns : {512, 2048, 3072, 4096}) {
+        const auto weight = quantized_weight(GGML_TYPE_Q8_0, rows, columns, false);
+        const auto bytes = static_cast<std::int64_t>(gg::q8_row_bytes(columns));
+        const auto input = values({32, columns}, kFloat32, .3f);
+        auto packet = cuda::empty({32 * bytes}, input.options().dtype(kUInt8));
+        gg::quantize_input(input.data_ptr<float>(), 32, columns, packet.data_ptr(), stream);
+        for (auto dtype : {kFloat16, kFloat32}) {
+            const auto options = input.options().dtype(dtype);
+            const auto run = [&](int first, int count) {
+                auto out = cuda::empty({3, count, rows}, options);
+                std::array<gg::DenseProjection, 3> projections{};
+                for (int i = 0; i < 3; ++i)
+                    projections[i] = {weight.packed.data_ptr(), weight.row_bytes, rows,
+                        out.select(0, i).data_ptr(), weight.type};
+                gg::matvec_group(projections.data(), projections.size(), columns,
+                    packet.data_ptr<std::uint8_t>() + first * bytes, nullptr, count, dtype == kFloat16, stream);
+                return out;
+            };
+            std::vector<DenseTensor> pairs;
+            for (int first = 0; first < 32; first += 2) pairs.push_back(run(first, 2));
+            const auto expected = cuda::cat(pairs, 1);
+            for (int count : {6, 8, 10, 12, 16, 24, 32})
+                same(run(0, count), expected.narrow(1, 0, count).contiguous(),
+                     "Q8 token tiling changed a projection result");
+        }
+    }
+}
+
 static void check_split_projection_groups() {
+    check_native_q8_windows();
     using namespace tyloi;
     for (int columns : {512, 1280, 2048, 3072, 8192}) {
         std::vector<GgmlQuantizedTensor> weights;

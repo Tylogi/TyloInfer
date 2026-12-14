@@ -572,6 +572,25 @@ void matvec_interleaved(ggml_type type,const void* packed,std::uint64_t stride,s
     checked_launch();
 }
 
+// Retain enough independent row tiles to occupy the device when widening
+// the token window. Cache the resource query per kernel and current device.
+template<int M,int Warps>
+static bool has_q8_wave(unsigned tiles,std::int64_t tokens) {
+    int device=0;
+    dependent_check(cudaGetDevice(&device));
+    static thread_local int cached_device=-1;
+    static thread_local unsigned wave=0;
+    if(cached_device!=device) {
+        int sms=0,blocks=0;
+        dependent_check(cudaDeviceGetAttribute(&sms,cudaDevAttrMultiProcessorCount,device));
+        dependent_check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks,
+            project_dense_group_whole<M,Warps,GGML_TYPE_Q8_0>,32*Warps,0));
+        wave=unsigned(sms)*unsigned(blocks);
+        cached_device=device;
+    }
+    return wave && std::uint64_t(tiles)*(tokens/M)>=wave;
+}
+
 void matvec_group(const DenseProjection* projections,std::size_t count,std::int64_t columns,
         const void* native_input,const void* interleaved_input,std::int64_t tokens,
         bool half_output,cudaStream_t stream) {
@@ -696,33 +715,43 @@ void matvec_group(const DenseProjection* projections,std::size_t count,std::int6
                 const auto tiles=unsigned((std::uint64_t(e.projection.rows)+outputs-1)/outputs);
                 e.begin=next;next+=tiles;e.end=next;
             }
-            const auto count=[&]<int M>() {
-                const auto launch=[&]<int BlockWarps>() {
-                    const auto emit=[&]<int Format>() {
-                        const auto function=project_dense_group_whole<M,BlockWarps,Format>;
-                        const dim3 grid(next,unsigned(tokens/M));
-                        launch_dependent(Format==GGML_TYPE_Q8_0,function,grid,dim3(32,BlockWarps),0,stream,packet,int(columns),
-                            static_cast<const block_q8_1*>(native_input),half_output);
-                        if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
-                            "gguf_dense_group_whole",reinterpret_cast<const void*>(function),
-                            "M="+std::to_string(tokens)+" matrices="+std::to_string(packet.count)+
-                            " block_warps="+std::to_string(BlockWarps)+" whole_q8_groups=1 format="+std::to_string(Format));
-                    };
-                    // Homogeneous Q8 packets do not need the register budget
-                    // of the mixed-format operator. Keep the same row and K partitions.
-                    if(std::all_of(packet.entries,packet.entries+packet.count,
-                            [](const auto& e){return e.projection.type==GGML_TYPE_Q8_0 && e.warps==BlockWarps;}))
-                        emit.template operator()<GGML_TYPE_Q8_0>();
-                    else emit.template operator()<-1>();
+            const auto launch=[&]<int BlockWarps>() {
+                const auto emit=[&]<int M,int Format>() {
+                    const auto function=project_dense_group_whole<M,BlockWarps,Format>;
+                    const dim3 grid(next,unsigned(tokens/M));
+                    launch_dependent(Format==GGML_TYPE_Q8_0,function,grid,dim3(32,BlockWarps),0,stream,packet,int(columns),
+                        static_cast<const block_q8_1*>(native_input),half_output);
+                    if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
+                        "gguf_dense_group_whole",reinterpret_cast<const void*>(function),
+                        "M="+std::to_string(tokens)+" matrices="+std::to_string(packet.count)+
+                        " tile="+std::to_string(M)+" block_warps="+std::to_string(BlockWarps)+
+                        " whole_q8_groups=1 format="+std::to_string(Format));
                 };
-                if(block_warps==1)launch.template operator()<1>();
-                else if(block_warps==2)launch.template operator()<2>();
-                else if(block_warps==3)launch.template operator()<3>();
-                else launch.template operator()<4>();
+                // Each warp reduces two rows. Up to sixteen tokens fit
+                // without changing the dot product or cross-warp reduction.
+                const bool q8=std::all_of(packet.entries,packet.entries+packet.count,
+                    [](const auto& e){return e.projection.type==GGML_TYPE_Q8_0 && e.warps==BlockWarps;});
+                if(q8 && tokens>4) {
+                    const auto try_tile=[&]<int M>() {
+                        if(tokens%M || !has_q8_wave<M,BlockWarps>(next,tokens))return false;
+                        emit.template operator()<M,GGML_TYPE_Q8_0>();
+                        return true;
+                    };
+                    if(try_tile.template operator()<16>() || try_tile.template operator()<12>() ||
+                       try_tile.template operator()<8>() || try_tile.template operator()<6>())return;
+                }
+                const auto count=[&]<int M>() {
+                    if(q8)emit.template operator()<M,GGML_TYPE_Q8_0>();
+                    else emit.template operator()<M,-1>();
+                };
+                if(tokens%4==0)count.template operator()<4>();
+                else if(tokens%3==0)count.template operator()<3>();
+                else count.template operator()<2>();
             };
-            if(tokens%4==0)count.template operator()<4>();
-            else if(tokens%3==0)count.template operator()<3>();
-            else count.template operator()<2>();
+            if(block_warps==1)launch.template operator()<1>();
+            else if(block_warps==2)launch.template operator()<2>();
+            else if(block_warps==3)launch.template operator()<3>();
+            else launch.template operator()<4>();
             checked_launch();packet={};blocks=0;return;
         }
         const auto launch=[&]<int M>() {
