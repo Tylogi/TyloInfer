@@ -37,9 +37,15 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   let runtime: Runtime | undefined;
   let api: Api | undefined;
   let closing: Promise<void> | undefined;
+  const onSignal = (): void => {
+    void close();
+  };
   const close = (): Promise<void> =>
     (closing ??= (async () => {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
       if (values["exit-on-stdin-close"]) {
+        process.stdin.off("end", onSignal);
         process.stdin.pause();
         process.stdin.destroy();
       }
@@ -82,21 +88,15 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
       values.host ?? listener.host,
       values.port === undefined ? listener.port : Number(values.port),
     );
+    process.once("SIGINT", onSignal);
+    process.once("SIGTERM", onSignal);
+    if (values["exit-on-stdin-close"]) {
+      process.stdin.resume();
+      process.stdin.once("end", onSignal);
+    }
     process.stdout.write(
       `${JSON.stringify({ event: "listening", server: api.id, ...address })}\n`,
     );
-    process.once("SIGINT", () => {
-      void close();
-    });
-    process.once("SIGTERM", () => {
-      void close();
-    });
-    if (values["exit-on-stdin-close"]) {
-      process.stdin.resume();
-      process.stdin.once("end", () => {
-        void close();
-      });
-    }
   } catch (error) {
     await close();
     throw error;

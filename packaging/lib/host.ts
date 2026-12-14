@@ -241,17 +241,15 @@ export function prependPath(env: NodeJS.ProcessEnv, directory: string, windows =
   setEnv(env, 'PATH', [directory, ...entries].join(sep), windows);
 }
 
-// Mirrors app/package.json "engines.node": "^24.22.3 || >=26.13.1".
+// Mirrors app/package.json "engines.node": ">=24".
 export function isSupportedNodeVersion(version: string): boolean {
-  const [major = 0, minor = 0, patch = 0] = version.replace(/^v/, '').split('.').map(Number);
-  if (major === 24) return minor > 22 || (minor === 22 && patch >= 3);
-  if (major === 26) return minor > 13 || (minor === 13 && patch >= 1);
-  return major > 26;
+  const [major = 0] = version.replace(/^v/, '').split('.').map(Number);
+  return major >= 24;
 }
 
 export function verifyNodeDistribution(version = process.versions.node, execPath = process.execPath): string {
   if (!isSupportedNodeVersion(version)) {
-    throw new Error(`Packaging requires official Node.js ^24.22.3 or >=26.13.1. Found v${version}`);
+    throw new Error(`Packaging requires official Node.js >=24. Found v${version}`);
   }
   const bin = dirname(execPath);
   const license = [join(bin, 'LICENSE'), join(bin, '..', 'LICENSE')].find(

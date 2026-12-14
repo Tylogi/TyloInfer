@@ -70,7 +70,7 @@ NVIDIA RTX 3090 Ti · 4K input · 256 output
 
 ## Quick start
 
-Install Node.js 24.22.3 or newer in the 24.x series, pnpm, Ninja, CMake and a C++ toolchain. Media input uses FFmpeg and ffprobe. CUDA builds also require the NVIDIA CUDA Toolkit.
+Install Node.js 24 or newer, pnpm, Ninja, CMake and a C++ toolchain. Media input uses FFmpeg and ffprobe. CUDA builds also require the NVIDIA CUDA Toolkit.
 
 ```sh
 make build

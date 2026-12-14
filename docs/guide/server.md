@@ -4,7 +4,7 @@
 
 ## Start the server
 
-Start the HTTP Server with [app/server/main.ts](../../app/server/main.ts). Use Node.js 24.22.3 or a newer Node 24 release. The Server uses the versions and lockfile declared by [app/package.json](../../app/package.json). Run workspace commands from `app/`.
+Start the HTTP Server with [app/server/main.ts](../../app/server/main.ts). Use Node.js 24 or newer. The Server uses the versions and lockfile declared by [app/package.json](../../app/package.json). Run workspace commands from `app/`.
 
 ```sh
 pnpm install --frozen-lockfile

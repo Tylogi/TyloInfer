@@ -174,28 +174,38 @@ Tensor decode_rows(const std::shared_ptr<const RowReader::Source>& source,
 class MetalRowRead {
 public:
     explicit MetalRowRead(std::shared_ptr<const RowReader::Source> source) : source_(std::move(source)) {}
+    ~MetalRowRead() { clear(); }
     bool issue(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape,
             RowPrefetchGroup* group) {
         if (ids.size() != count_rows(shape)) throw std::invalid_argument("Metal row prefetch shape differs");
         if (pending_.valid() && ids == ids_ && shape == shape_) return true;
         if (group) group->require_new_reader(this);
-        if (pending_.valid()) pending_.get();
+        clear();
         const auto growth = RowReader::stage_growth(source_, shape, Device(DeviceType::metal));
         if (growth.front().second > row_prefetch_limit) return false;
         std::packaged_task<HostRows()> job([source = source_, ids] { return read_rows(source, ids); });
-        pending_ = job.get_future();
-        ids_ = ids; shape_ = shape;
+        auto pending = job.get_future();
         submit_row_prefetch(this, std::packaged_task<void()>(std::move(job)), group);
+        pending_ = std::move(pending);
+        ids_ = ids; shape_ = shape;
         return true;
     }
     HostRows collect(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape) {
-        if (pending_.valid()) {
-            auto packet = pending_.get();
-            if (ids == ids_ && shape == shape_) return packet;
+        if (pending_.valid() && ids == ids_ && shape == shape_) {
+            auto pending = std::move(pending_);
+            ids_.clear(); shape_.clear();
+            return pending.get();
         }
+        clear();
         return read_rows(source_, ids);
     }
 private:
+    void clear() {
+        if (pending_.valid()) pending_.wait();
+        pending_ = {};
+        ids_.clear();
+        shape_.clear();
+    }
     std::shared_ptr<const RowReader::Source> source_;
     std::vector<std::int64_t> ids_, shape_;
     std::future<HostRows> pending_;
