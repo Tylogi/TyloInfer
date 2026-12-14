@@ -51,6 +51,145 @@ int detail::dflash2_history_columns(int window, std::span<const int> positions) 
     return std::max(128, (used + 127) / 128 * 128);
 }
 
+std::optional<detail::DFlash2Tiles> detail::dflash2_tiles(std::span<const int> positions) {
+    // Merge one 32-key tile per SIMD lane, including the eight proposal
+    // tokens. All lanes still have a contiguous history at this length.
+    if (positions.empty() || positions.size() > 8 || mlx_metal_nax_disabled() ||
+        std::getenv("MLX_SDPA_BLOCKS") || !metal_supports_nax() || !metal_threadgroup_supported(128, 14 * 1024))
+        return std::nullopt;
+    const auto [first, last] = std::minmax_element(positions.begin(), positions.end());
+    if (*first < 0 || *last > 32 * 32 - 8) return std::nullopt;
+    const int count = (*last + 8 + 31) / 32;
+    std::array<int, 9> meta{count};
+    std::copy(positions.begin(), positions.end(), meta.begin() + 1);
+    return DFlash2Tiles{count, array(meta.begin(), {int(positions.size()) + 1}, uint32)};
+}
+
+array detail::DFlash2Tiles::attention(const array& q, const array& k, const array& v,
+    const std::vector<array>& keys, const std::vector<array>& values) const {
+    const int batch = metadata.shape(0) - 1;
+    if (q.shape() != Shape{batch, 16, 8, 128} || k.shape() != Shape{batch, 2, 8, 128} || v.shape() != k.shape() ||
+        q.dtype() != bfloat16 || k.dtype() != bfloat16 || v.dtype() != bfloat16 ||
+        keys.size() != std::size_t(batch) || values.size() != keys.size())
+        throw std::invalid_argument("DFlash2 tile attention geometry");
+
+    // Group four heads and eight proposal tokens as in Splash's split
+    // draft attention (see NOTICE). Each group shares one KV head, and
+    // the entire proposal is visible to all of its queries.
+    static const std::string header = R"METAL(
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+using namespace mpp::tensor_ops;
+)METAL";
+    static const auto split = custom_kernel("dflash2_attn_split",
+        {"query", "key", "value", "k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7",
+         "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "meta"}, {"parts", "stats"}, R"METAL(
+        constexpr ushort M = 32, N = 32, D = 128;
+        const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup;
+        const uint3 group = threadgroup_position_in_grid;
+        const uint b = group.z, head = group.y, kv = head / 2u, tile = group.x;
+        const uint history = meta[b + 1], begin = N * tile, end = history + 8u;
+        if (begin >= end) return;
+        const device bfloat* old_k = (b == 0 ? k0 : b == 1 ? k1 : b == 2 ? k2 : b == 3 ? k3 :
+                                      b == 4 ? k4 : b == 5 ? k5 : b == 6 ? k6 : k7) + kv * 2048u * D;
+        const device bfloat* old_v = (b == 0 ? v0 : b == 1 ? v1 : b == 2 ? v2 : b == 3 ? v3 :
+                                      b == 4 ? v4 : b == 5 ? v5 : b == 6 ? v6 : v7) + kv * 2048u * D;
+        const uint current = (b * 2u + kv) * 8u * D, slot = (b * 4u + head) * meta[0] + tile;
+        alignas(16) threadgroup bfloat staged[N * D], prob[M * N];
+        threadgroup float scores[M * N];
+        auto q = tensor(const_cast<device bfloat*>(query) + (b * 4u + head) * M * D,
+            dextents<int, 2>{D, M}, array<int, 2>{1, D});
+        auto s = tensor(scores, dextents<int, 2>{N, M}, array<int, 2>{1, N});
+        auto cache = tensor<threadgroup bfloat, dextents<int, 2>, tensor_inline>(
+            staged, dextents<int, 2>{D, N}, array<int, 2>{1, D});
+        auto p = tensor(prob, dextents<int, 2>{N, M}, array<int, 2>{1, N});
+        auto qt = q.template slice<D, M>(0, 0);
+        auto vt = cache.template slice<D, N>(0, 0);
+        auto pt = p.template slice<N, M>(0, 0);
+        constexpr auto qk_desc = matmul2d_descriptor(M, N, D, false, true, false, matmul2d_descriptor::mode::multiply);
+        constexpr auto pv_desc = matmul2d_descriptor(M, D, N, false, false, false, matmul2d_descriptor::mode::multiply);
+        matmul2d<qk_desc, execution_simdgroups<4>> qk;
+        matmul2d<pv_desc, execution_simdgroups<4>> pv;
+
+        // A boundary tile may span the cache and the current proposal.
+        auto stage = [&](const device bfloat* past, const device bfloat* next) {
+            for (uint i = tid * 8u; i < N * D; i += 128u * 8u) {
+                const uint token = begin + i / D, dim = i % D;
+                const device bfloat* src = token < history ? past + token * D + dim :
+                    token < end ? next + current + (token - history) * D + dim : nullptr;
+                reinterpret_cast<threadgroup uint4*>(staged)[i / 8u] =
+                    token < end ? *reinterpret_cast<const device uint4*>(src) : uint4(0);
+            }
+        };
+        stage(old_k, key);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        auto qs = qk.template get_destination_cooperative_tensor<decltype(qt), decltype(vt), float>();
+        qk.run(qt, vt, qs);
+        qs.store(s.template slice<N, M>(0, 0));
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        // K is no longer live. Stage V in its place while reducing each
+        // 32-element score row across four lanes.
+        stage(old_v, value);
+        const uint row = tid / 4u, start = (lane & 3u) * 8u;
+        float high = -INFINITY, mass = 0.f;
+        float logits[8];
+        for (uint j = 0; j < 8; ++j) {
+            const uint token = begin + start + j;
+            logits[j] = token < end ? scores[row * N + start + j] * 0.08838834764831845f : -INFINITY;
+            high = max(high, logits[j]);
+        }
+        high = max(high, simd_shuffle_xor(high, 1));
+        high = max(high, simd_shuffle_xor(high, 2));
+        for (uint j = 0; j < 8; ++j) {
+            const float w = begin + start + j < end ? fast::exp(logits[j] - high) : 0.f;
+            prob[row * N + start + j] = bfloat(w);
+            mass += w;
+        }
+        mass += simd_shuffle_xor(mass, 1);
+        mass += simd_shuffle_xor(mass, 2);
+        if (start == 0) {
+            stats[(slot * M + row) * 2u] = high;
+            stats[(slot * M + row) * 2u + 1u] = mass;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        auto acc = pv.template get_destination_cooperative_tensor<decltype(pt), decltype(vt), float>();
+        pv.run(pt, vt, acc);
+        auto out = tensor(parts + slot * M * D, dextents<int, 2>{D, M}, array<int, 2>{1, D});
+        acc.store(out.template slice<D, M>(0, 0));
+    )METAL", header);
+    static const auto reduce = custom_kernel("dflash2_attn_reduce",
+        {"parts", "stats", "meta"}, {"attended"}, R"METAL(
+        constexpr uint M = 32, N = 32, D = 128;
+        const uint3 g = threadgroup_position_in_grid;
+        const uint lane = thread_index_in_simdgroup, row = g.x * 4u + simdgroup_index_in_threadgroup, b = g.z;
+        const uint slots = meta[0], count = (meta[b + 1] + 8u + N - 1u) / N;
+        const uint start = (b * 4u + g.y) * slots;
+        // A shorter request leaves its trailing tiles unwritten. Never
+        // include those slots in either the softmax or its weighted sum.
+        const float2 s = lane < count ? reinterpret_cast<const device float2*>(stats)[(start + lane) * M + row]
+                                      : float2(-INFINITY, 0.f);
+        const float peak = simd_max(s.x);
+        const float w = lane < count ? fast::exp(s.x - peak) : 0.f;
+        const float den = simd_sum(s.y * w);
+        float4 acc = 0.f;
+        for (uint i = 0; i < count; ++i) {
+            const uint src = ((start + i) * M + row) * (D / 4u) + lane;
+            acc += simd_shuffle(w, ushort(i)) * reinterpret_cast<const device float4*>(parts)[src];
+        }
+        const uint dst = ((b * 8u + row % 8u) * 16u + g.y * 4u + row / 8u) * (D / 4u) + lane;
+        reinterpret_cast<device vec<bfloat, 4>*>(attended)[dst] = vec<bfloat, 4>(acc / den);
+    )METAL");
+    std::vector<array> data{q, k, v};
+    data.reserve(20);
+    for (const auto* past : {&keys, &values})
+        for (int i = 0; i < 8; ++i) data.push_back((*past)[i < batch ? i : 0]);
+    data.push_back(metadata);
+    auto t = split(data, {{batch, 4, splits, 32, 128}, {batch, 4, splits, 32, 2}},
+        {float32, float32}, {128 * splits, 4, batch}, {128, 1, 1}, {}, std::nullopt, false, {});
+    return reduce({t[0], t[1], metadata}, {{batch, 8, 2048}}, {bfloat16},
+        {128 * 8, 4, batch}, {128, 1, 1}, {}, std::nullopt, false, {})[0];
+}
+
 array detail::dflash2_ring_attention(const array& query, const array& key, const array& value,
     const std::vector<array>& past_keys, const std::vector<array>& past_values, const array& positions) {
     const int lanes = query.shape(0);
@@ -633,7 +772,9 @@ MlxDFlash2::ProposalLattice MlxDFlash2::proposal_lattice(std::span<const MlxDFla
         maximum_depth = std::max(maximum_depth, depth);
         positions.push_back(context.position);
     }
-    const bool compact = !direct_ring && c.head_dimension == 128 && c.block_size == 8 &&
+    const auto tiles = c.query_heads == 16 && c.kv_heads == 2 && c.head_dimension == 128 &&
+        c.block_size == 8 && c.window == 2048 ? detail::dflash2_tiles(positions) : std::nullopt;
+    const bool compact = !tiles && !direct_ring && c.head_dimension == 128 && c.block_size == 8 &&
         ((c.query_heads == 16 && c.kv_heads == 2) || (c.query_heads == 32 && c.kv_heads == 8));
     const int columns = compact ? detail::dflash2_history_columns(c.window, positions) : c.window;
     const auto history = [&](const array& ring) {
@@ -641,7 +782,7 @@ MlxDFlash2::ProposalLattice MlxDFlash2::proposal_lattice(std::span<const MlxDFla
             slice(ring, {0, 0, 0, 0}, {1, c.kv_heads, columns, c.head_dimension});
     };
     std::optional<array> mask;
-    if (!direct_ring) {
+    if (!tiles && !direct_ring) {
         const auto slots = arange(columns, int32);
         const auto proposal_mask = ones({c.block_size, c.block_size}, bool_);
         std::vector<array> masks;
@@ -684,6 +825,7 @@ MlxDFlash2::ProposalLattice MlxDFlash2::proposal_lattice(std::span<const MlxDFla
             values.push_back(history(*context->layers[index].values));
         }
         auto attention = [&] {
+            if (tiles) return tiles->attention(query, key, value, keys, values);
             if (direct_ring) return detail::dflash2_ring_attention(query, key, value, keys, values, offsets);
             auto attended = fast::scaled_dot_product_attention(query,
                 concatenate({batch == 1 ? keys.front() : concatenate(keys, 0), key}, 2),

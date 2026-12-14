@@ -191,6 +191,9 @@ void check_ring(const mx::array& x, const mx::array& y, std::size_t i, std::int6
 }
 
 void check_ring_attention() {
+    require(!metal::detail::dflash2_tiles({}) && !metal::detail::dflash2_tiles(std::array{-1, 10}) &&
+        !metal::detail::dflash2_tiles(std::array{1017, 0}) && !metal::detail::dflash2_tiles(std::array<int, 9>{}),
+        "invalid tiled attention bounds");
     const auto columns = [](int a, int b, int window = 2048) {
         return metal::detail::dflash2_history_columns(window, std::array{a, b});
     };
@@ -211,7 +214,7 @@ void check_ring_attention() {
             keys.push_back(signal({1, kv, 2048, 128}, lane * .3f));
             values.push_back(signal({1, kv, 2048, 128}, lane * .2f + 1.f));
         }
-        for (const int position : {0, 128, 129, 167, 513, 2047}) {
+        for (const int position : {0, 24, 25, 128, 129, 167, 513, 1016, 2047}) {
             std::vector<int> offsets;
             std::vector<mx::array> masks;
             for (int lane = 0; lane < lanes; ++lane) {
@@ -248,6 +251,15 @@ void check_ring_attention() {
                 const auto reference = mx::fast::scaled_dot_product_attention(mx::astype(query, mx::float32),
                     mx::astype(full_keys, mx::float32), mx::astype(full_values, mx::float32),
                     1.f / std::sqrt(128.f), "", full_mask);
+                if (auto tiles = metal::detail::dflash2_tiles(offsets); tiles && heads == 16) {
+                    const auto out = tiles->attention(query, key, value, keys, values);
+                    const auto expected_rows = mx::reshape(mx::transpose(reference, {0, 2, 1, 3}), {lanes, 8, 2048});
+                    const auto delta = mx::astype(out, mx::float32) - expected_rows;
+                    const auto peak = mx::max(mx::abs(delta)).item<float>();
+                    const auto rms = mx::sqrt(mx::mean(delta * delta)).item<float>();
+                    require(std::isfinite(peak) && peak <= .012f && rms <= .002f,
+                        "DFlash2 tiled attention differs from FP32 masked reference");
+                }
                 const auto diff = mx::abs(mx::astype(trimmed, mx::float32) - reference);
                 const auto peak = mx::max(diff).item<float>();
                 const auto rms = std::sqrt(mx::mean(diff * diff).item<float>());
