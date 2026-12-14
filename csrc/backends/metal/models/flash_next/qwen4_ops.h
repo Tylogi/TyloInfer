@@ -135,6 +135,9 @@ MlxQwen4QsaDecodePrologue qwen4_qsa_decode_prologue(
 
 // MLX can select two-pass vector SDPA from 1024 keys on larger Apple GPUs.
 inline constexpr int kQsaGroupedDecodeMaxKeys = 1023;
+// The tree reducer divides a dense history into at most 32 splits.
+inline constexpr int kQsaTreeMaxKeys = 2048;
+bool qwen4_qsa_tiled_tree_supported(int heads);
 
 mlx::core::array qwen4_dense_gqa_decode_batch(
     const mlx::core::array& query,

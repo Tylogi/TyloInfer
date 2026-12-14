@@ -194,17 +194,23 @@ void trees(int heads, int width, mx::Dtype dtype, bool block_drafting = true, in
     weights.output = weight({hidden, heads * width}, .5f);
     weights.query_norm = data({width}, .6f); weights.key_norm = data({width}, .7f);
     weights.index_query_norm = data({index_width}, .8f); weights.index_key_norm = data({index_width}, .9f);
-    ops::QsaConfig config{heads, kv, width, index_heads, index_width, 4, sparse ? 2048 : 128, sparse ? 4096 : 256, 1e-6, 32, 10000,
+    const bool long_prefix = prefix_size >= 128;
+    ops::QsaConfig config{heads, kv, width, index_heads, index_width, 4,
+        long_prefix ? 2048 : 128, long_prefix ? 4096 : 256, 1e-6, 32, 10000,
         {}, false, {}, Device{DeviceType::metal}};
     metal::MlxKernelPreparation preparation(32, 16);
     preparation.set_block_drafting(block_drafting);
     Qsa model(weights, config);
     preparation.finish();
     if (sparse && (metal::mlx_metal_nax_disabled() || !metal::metal_supports_nax())) return;
-    const std::array<std::vector<int>, 4> parents{{{-1, 0, 0, 1, 2, 3, 5, 6}, {-1, 0, 1},
+    std::array<std::vector<int>, 4> parents{{{-1, 0, 0, 1, 2, 3, 5, 6}, {-1, 0, 1},
         {-1, 0, 0, 2}, {-1, 0, 0, 2, 0, 4, 3, 5}}};
+    if (!sparse && prefix_size >= 128) {
+        parents[1].resize(1);
+        parents[2].resize(2);
+    }
     for (int lanes : {1, 2, 3, 4}) {
-        if (sparse && lanes != 2) continue;
+        if ((sparse && lanes != 2) || (prefix_size == 1024 && lanes > 2)) continue;
         std::vector<Qsa::State> states;
         std::vector<Tensor> prefix, input;
         for (int lane = 0; lane < lanes; ++lane) {
@@ -263,6 +269,8 @@ int main() {
         sparse16(2039, 35); sparse16(4093, 37); sparse16(4096, 1); sparse16(4097, 8);
         check(32); check(128); trees(4, 64, mx::float16); trees(24, 256, mx::bfloat16); trees(16, 256, mx::bfloat16); trees(16, 256, mx::bfloat16, false);
         sparse_branches(16); sparse_branches(24);
+        trees(16, 256, mx::bfloat16, true, 160);
+        trees(16, 256, mx::bfloat16, true, 1024);
         trees(16, 256, mx::bfloat16, true, 2051);
         executor.drain();
         std::cout << "Metal QSA: fused decode, incremental pools, truncation and prefix restore PASS\n";

@@ -569,13 +569,20 @@ std::vector<Tensor> Qsa::forward_tree_batch(std::span<const TreeRow> rows, bool 
         ? as_array(impl_->weights.index_key(tensor(projections[3]),
             c.index_heads * c.index_width, c.index_width, c.eps))
         : *prologue.cache_index_key;
-    const bool grouped = ((c.heads == 16 && impl_->block_drafting && rows.size() >= 3) || (c.heads == 24 && tuned_width == 4)) &&
-        rows.size() >= 2 && rows.size() <= 4 &&
+    const bool compact = c.heads == 16 && impl_->block_drafting;
+    const bool tiled = compact && metal::qwen4_qsa_tiled_tree_supported(int(c.heads));
+    const auto key_limit = tiled ? metal::kQsaTreeMaxKeys : metal::kQsaGroupedDecodeMaxKeys;
+    // Tiny single-history trees cost less on the direct path.
+    const bool grouped = ((compact && rows.size() >= 3) ||
+        (tiled && (rows.size() >= 2 || position(*rows.front().state) >= 128)) ||
+        (c.heads == 24 && tuned_width == 4 && rows.size() >= 2)) && rows.size() <= 4 &&
         prologue.query.dtype() == mx::bfloat16 && c.kv_heads == 2 && c.width == 256 &&
         std::ranges::all_of(rows, [&](const auto& row) {
-            return row.parents.size() >= 3 && row.parents.size() <= 8 &&
-                position(*row.state) < c.budget &&
-                position(*row.state) + std::int64_t(row.parents.size()) <= metal::kQsaGroupedDecodeMaxKeys;
+            // A trimmed lane can contain just the anchor. The tiled kernel
+            // masks its unused rows, so other lanes can still share a launch.
+            return row.parents.size() >= (tiled ? 1u : 3u) && row.parents.size() <= 8 &&
+                position(*row.state) > 0 && position(*row.state) < c.budget &&
+                position(*row.state) + std::int64_t(row.parents.size()) <= key_limit;
         });
     std::vector<metal::MlxQsaTreeAttentionLane> lanes;
     std::vector<State::Impl::Tree> tapes;
