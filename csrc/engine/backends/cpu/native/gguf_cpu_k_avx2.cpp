@@ -9,6 +9,7 @@
 #include <array>
 #include <cstring>
 #include <stdexcept>
+#include <type_traits>
 
 namespace tyloi::cpu::gguf::simd {
 namespace {
@@ -20,8 +21,7 @@ inline float h2f(uint16_t h) { return _cvtsh_ss(h); }
 #endif
 
 inline uint32_t ld32(const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; }
-inline uint16_t ld16(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
-inline float ldf(const uint8_t* p) { float v; std::memcpy(&v, p, 4); return v; }
+
 inline __m256i ld256(const uint8_t* p) { return _mm256_loadu_si256((const __m256i*)p); }
 
 inline float tree8(__m256 v) {
@@ -71,112 +71,96 @@ void q6_dot(const block_q6_K* x,int nb,const void* const* input,int nt,float* ou
     }
     for(int t=0;t<nt;++t)out[t]=tree8(accum[t]);
 }
-// the four min lanes sit in the even lanes: (k0 + k2) + (k1 + k3)
-inline float tree4_even(__m256 v) {
-    const __m128 a = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
-    return _mm_cvtss_f32(_mm_add_ss(a, _mm_movehl_ps(a, a)));
+// Sum eight independent 32-byte products without scalar lane extractions.
+inline __m256i group_sums(const __m256i (&dots)[8]) {
+    // Eight products fit in a signed word even for Q5_K (8 * 31 * 127).
+    const auto half = [&](int i) {
+        const auto products = _mm256_hadd_epi16(_mm256_hadd_epi16(dots[i], dots[i+1]),
+            _mm256_hadd_epi16(dots[i+2], dots[i+3]));
+        return _mm256_madd_epi16(products, _mm256_set1_epi16(1));
+    };
+    const auto low = half(0), high = half(4);
+    return _mm256_add_epi32(_mm256_permute2x128_si256(low, high, 0x20),
+        _mm256_permute2x128_si256(low, high, 0x31));
 }
-inline __m256i madd_group(__m256i u8, __m256i s8, __m256i scale16) { return _mm256_madd_epi16(_mm256_maddubs_epi16(u8, s8), scale16); }
-inline __m256 acc_step(__m256 acc, float D, __m256i lanes) { return _mm256_fmadd_ps(_mm256_set1_ps(D), _mm256_cvtepi32_ps(lanes), acc); }
 
-
-void q4k_dot(const block_q4_K* x, int nb, const void* const* act, int nt, float* res) {
-    const uint8_t* xr = (const uint8_t*)x;
-    const __m256i lowmask = _mm256_set1_epi8(0x0f);
-    __m256 acc[8], accm[8];
-    for (int t = 0; t < nt; ++t) acc[t] = accm[t] = _mm256_setzero_ps();
-    for (int i = 0; i < nb; ++i) {
-        const uint8_t* xb = xr + (size_t)i * 144;
-        // 6-bit scales and mins (12 bytes): sc32[j] = scale j in both halves of a 32-bit word, mm = the mins as 32-bit words
-        const uint32_t u0 = ld32(xb + 4), u1 = ld32(xb + 8), u2 = ld32(xb + 12);
-        const uint32_t sc_lo = u0 & 0x3f3f3f3fu, m_lo = u1 & 0x3f3f3f3fu;
-        const uint32_t sc_hi = (u2 & 0x0f0f0f0fu) | (((u0 >> 6) & 0x03030303u) << 4);
-        const uint32_t m_hi = ((u2 >> 4) & 0x0f0f0f0fu) | (((u1 >> 6) & 0x03030303u) << 4);
-        const __m256i scd = _mm256_cvtepu8_epi32(_mm_cvtsi64_si128((long long)((uint64_t)sc_lo | ((uint64_t)sc_hi << 32))));
-        alignas(32) uint32_t sc32[8];
-        _mm256_store_si256((__m256i*)sc32, _mm256_or_si256(scd, _mm256_slli_epi32(scd, 16)));
-        const __m256i mm = _mm256_cvtepu8_epi32(_mm_cvtsi64_si128((long long)((uint64_t)m_lo | ((uint64_t)m_hi << 32))));
-        // the weights' nibbles, unpacked once for all tokens: sub-block 2g from the low and 2g + 1 from the high nibbles of qs[32g .. 32g+31]
-        __m256i w[8];
-        for (int g = 0; g < 4; ++g) {
-            const __m256i q = ld256(xb + 16 + 32 * g);
-            w[2 * g] = _mm256_and_si256(q, lowmask);
-            w[2 * g + 1] = _mm256_and_si256(_mm256_srli_epi16(q, 4), lowmask);
-        }
-        const float dw = h2f(ld16(xb)), dmin = h2f(ld16(xb + 2));
-        for (int t = 0; t < nt; ++t) {
-            const uint8_t* yb = (const uint8_t*)act[t] + (size_t)i * 292;
-            const float da = ldf(yb);
-            __m256i s0 = _mm256_setzero_si256(), s1 = _mm256_setzero_si256();
-            for (int g = 0; g < 4; ++g) {
-                s0 = _mm256_add_epi32(s0, madd_group(w[2 * g], ld256(yb + 4 + 64 * g), _mm256_set1_epi32((int)sc32[2 * g])));
-                s1 = _mm256_add_epi32(s1, madd_group(w[2 * g + 1], ld256(yb + 4 + 64 * g + 32), _mm256_set1_epi32((int)sc32[2 * g + 1])));
+template<class Block, int Tokens>
+void grouped_affine_rows(const std::uint8_t* data, std::size_t row_bytes, int columns,
+        const void* const* inputs, float* const* output, int begin, int end) {
+    const auto mask = _mm256_set1_epi8(15);
+    for (int row = begin; row < end; ++row) {
+        const auto* weights = reinterpret_cast<const Block*>(data + row * row_bytes);
+        __m128 sums[Tokens][8]{};
+        for (int b = 0; b < columns / 256; ++b) {
+            const auto& block = weights[b];
+            const auto unpack = [](uint32_t low, uint32_t high) {
+                const auto hi = (high & 0x0f0f0f0fu) | (((low >> 6) & 0x03030303u) << 4);
+                const auto bytes = (uint64_t(hi) << 32) | (low & 0x3f3f3f3fu);
+                return _mm256_cvtepu8_epi32(_mm_cvtsi64_si128(static_cast<long long>(bytes)));
+            };
+            const auto upper = ld32(block.scales + 8);
+            const auto scales = unpack(ld32(block.scales), upper);
+            const auto minimum = unpack(ld32(block.scales + 4), upper >> 4);
+            const auto d = _mm_set1_ps(h2f(block.data.data.d));
+            const auto m = _mm_set1_ps(h2f(block.data.data.dmin));
+            __m256i codes[8];
+            for (int p = 0; p < 4; ++p) {
+                const auto q = ld256(block.qs + 32*p);
+                codes[2*p] = _mm256_and_si256(q, mask);
+                codes[2*p+1] = _mm256_and_si256(_mm256_srli_epi16(q, 4), mask);
+                if constexpr (std::is_same_v<Block, block_q5_K>) {
+                    const auto h = ld256(block.qh);
+                    const auto bit = [&](int index) {
+                        const auto test = _mm256_set1_epi8(static_cast<char>(1u << index));
+                        return _mm256_and_si256(_mm256_cmpeq_epi8(_mm256_and_si256(h, test), test),
+                            _mm256_set1_epi8(16));
+                    };
+                    const auto a = bit(2*p), c = bit(2*p+1);
+                    codes[2*p] = _mm256_or_si256(codes[2*p], a);
+                    codes[2*p+1] = _mm256_or_si256(codes[2*p+1], c);
+                }
             }
-            acc[t] = acc_step(acc[t], dw * da, _mm256_add_epi32(s0, s1));
-            // min lanes: m_j * (bsums[2j] + bsums[2j+1]) with the pair added as 16-bit integers; lane k = j = 2k and 2k + 1 added
-            const __m256i bs = ld256(yb + 260);
-            const __m256i p = _mm256_madd_epi16(_mm256_add_epi16(bs, _mm256_srli_epi32(bs, 16)), mm);
-            const __m256i v = _mm256_add_epi32(p, _mm256_srli_epi64(p, 32));
-            accm[t] = _mm256_fmadd_ps(_mm256_set1_ps(dmin * da), _mm256_cvtepi32_ps(v), accm[t]);
+            for (int t = 0; t < Tokens; ++t) {
+                const auto* x = static_cast<const block_q8_0*>(inputs[t]) + 8*b;
+                const auto* meta = reinterpret_cast<const uint8_t*>(inputs[t]) +
+                    sizeof(block_q8_0) * (columns / 32) + b * 32;
+                __m256i dots[8];
+                for (int g = 0; g < 8; ++g) {
+                    const auto q = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x[g].qs));
+                    dots[g] = _mm256_maddubs_epi16(codes[g], q);
+                }
+                const auto dx = _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(meta)));
+                const auto offsets = _mm256_cvtepi16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(meta + 16)));
+                const auto scale_pairs = [&](__m256i terms, __m256i factors) {
+                    const auto v = _mm256_cvtepi32_ps(_mm256_mullo_epi32(terms, factors));
+                    const auto value = _mm256_mul_ps(v, dx);
+                    return _mm_hadd_ps(_mm256_castps256_ps128(value), _mm256_extractf128_ps(value, 1));
+                };
+                const auto raw = scale_pairs(group_sums(dots), scales);
+                const auto bias = _mm_mul_ps(m, scale_pairs(offsets, minimum));
+                sums[t][b % 8] = _mm_add_ps(sums[t][b % 8], _mm_fmsub_ps(d, raw, bias));
+            }
+        }
+        // Match the device's reduction tree over 32 pairs of Q8 blocks.
+        for (int t = 0; t < Tokens; ++t) {
+            auto* x = sums[t];
+            for (int step = 4; step; step /= 2)
+                for (int i = 0; i < step; ++i) x[i] = _mm_add_ps(x[i], x[i + step]);
+            const auto v = _mm_add_ps(x[0], _mm_movehl_ps(x[0], x[0]));
+            output[t][row] = _mm_cvtss_f32(_mm_add_ss(v, _mm_shuffle_ps(v, v, 1)));
         }
     }
-    for (int t = 0; t < nt; ++t) res[t] = tree8(acc[t]) - tree4_even(accm[t]);
 }
 
-
-float half_value(ggml_half value) {
-    return _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(value)));
-}
-
-int sum_i32(__m256i value) {
-    auto sum = _mm_add_epi32(_mm256_castsi256_si128(value), _mm256_extracti128_si256(value, 1));
-    sum = _mm_hadd_epi32(sum, sum);
-    return _mm_cvtsi128_si32(_mm_hadd_epi32(sum, sum));
-}
-
-template<int Tokens>void project_q5_fast(const std::uint8_t* data,std::size_t row_bytes,int columns,
-        const void* const* inputs,float* const* output,int begin,int end) {
-    const auto low_mask=_mm256_set1_epi8(15), high_bit=_mm256_set1_epi8(16);
-    for(int row=begin;row<end;++row) {
-        const auto* weights=reinterpret_cast<const block_q5_K*>(data+row*row_bytes);
-        float result[Tokens]{};
-        for(int block=0;block<columns/256;++block) {
-            const auto& w=weights[block];
-            const auto high=_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w.qh));
-            __m256i dots[Tokens];
-            for(int t=0;t<Tokens;++t)dots[t]=_mm256_setzero_si256();
-            const auto u1=ld32(w.scales+4),u2=ld32(w.scales+8);
-            const auto mins_lo=u1&0x3f3f3f3fu;
-            const auto mins_hi=((u2>>4)&0x0f0f0f0fu)|(((u1>>6)&0x03030303u)<<4);
-            const auto mins8=_mm_cvtepu8_epi16(_mm_cvtsi64_si128((uint64_t(mins_hi)<<32)|mins_lo));
-            const auto mins16=_mm256_inserti128_si256(_mm256_castsi128_si256(_mm_unpacklo_epi16(mins8,mins8)),_mm_unpackhi_epi16(mins8,mins8),1);
-            const auto group=[&](int G) {
-                const int part=G/2;
-                const int scale=G<4 ? w.scales[G]&63 : (w.scales[G+4]&15)|((w.scales[G-4]>>6)<<4);
-                auto codes=_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w.qs+part*32));
-                if(G&1)codes=_mm256_srli_epi16(codes,4);
-                codes=_mm256_and_si256(codes,low_mask);
-                const auto mask=_mm256_set1_epi8(static_cast<char>(1u<<G));
-                codes=_mm256_or_si256(codes,_mm256_and_si256(_mm256_cmpeq_epi8(_mm256_and_si256(high,mask),mask),high_bit));
-                const auto scales=_mm256_set1_epi16(static_cast<short>(scale));
-                for(int t=0;t<Tokens;++t) {
-                    const auto& a=static_cast<const block_q8_K*>(inputs[t])[block];
-                    const auto values=_mm256_loadu_si256(reinterpret_cast<const __m256i*>(a.qs+G*32));
-                    dots[t]=_mm256_add_epi32(dots[t],_mm256_madd_epi16(_mm256_maddubs_epi16(codes,values),scales));
-                }
-            };
-            // One activation permits full unrolling. Multiple activations keep
-            // only the current decoded group live to avoid vector spills.
-            if constexpr(Tokens==1) {group(0);group(1);group(2);group(3);group(4);group(5);group(6);group(7);}
-            else for(int g=0;g<8;++g)group(g);
-            const float scale=half_value(w.data.data.d),minimum=half_value(w.data.data.dmin);
-            for(int t=0;t<Tokens;++t) {
-                const auto& a=static_cast<const block_q8_K*>(inputs[t])[block];
-                const int bias=sum_i32(_mm256_madd_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(a.bsums)),mins16));
-                result[t]+=scale*a.d*sum_i32(dots[t])-minimum*a.d*bias;
-            }
-        }
-        for(int t=0;t<Tokens;++t)output[t][row]=result[t];
+template<class Block>
+void grouped_affine_batch(const std::uint8_t* data, std::size_t stride, int columns,
+        const void* const* inputs, int tokens, float* const* output, int begin, int end) {
+    switch (tokens) {
+        case 1: return grouped_affine_rows<Block, 1>(data, stride, columns, inputs, output, begin, end);
+        case 2: return grouped_affine_rows<Block, 2>(data, stride, columns, inputs, output, begin, end);
+        case 3: return grouped_affine_rows<Block, 3>(data, stride, columns, inputs, output, begin, end);
+        case 4: return grouped_affine_rows<Block, 4>(data, stride, columns, inputs, output, begin, end);
+        default: throw std::invalid_argument("affine K projection requires one to four rows");
     }
 }
 
@@ -184,23 +168,10 @@ template<int Tokens>void project_q5_fast(const std::uint8_t* data,std::size_t ro
 
 void k256_rows(int type, const std::uint8_t* data, std::size_t row_bytes, int columns,
         const void* const* input, int tokens, float* const* output, int begin, int end) {
-    if (type == 12) {
-        float values[4];
-        for (int row = begin; row < end; ++row) {
-            q4k_dot(reinterpret_cast<const block_q4_K*>(data + row * row_bytes), columns / 256,
-                input, tokens, values);
-            for (int token = 0; token < tokens; ++token) output[token][row] = values[token];
-        }
-    }
-    else if (type == 13) {
-        switch (tokens) {
-        case 1: project_q5_fast<1>(data, row_bytes, columns, input, output, begin, end); break;
-        case 2: project_q5_fast<2>(data, row_bytes, columns, input, output, begin, end); break;
-        case 3: project_q5_fast<3>(data, row_bytes, columns, input, output, begin, end); break;
-        case 4: project_q5_fast<4>(data, row_bytes, columns, input, output, begin, end); break;
-        default: throw std::invalid_argument("Q5_K CPU projection requires one to four rows");
-        }
-    }
+    if (type == 12)
+        grouped_affine_batch<block_q4_K>(data, row_bytes, columns, input, tokens, output, begin, end);
+    else if (type == 13)
+        grouped_affine_batch<block_q5_K>(data, row_bytes, columns, input, tokens, output, begin, end);
     else if (type == 14) {
         float values[4];
         for (int row = begin; row < end; ++row) {

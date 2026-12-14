@@ -90,10 +90,30 @@ inline void row_math() {
             for (int token = 0; token < tokens; ++token) {
                 for (int col = 0; col < columns; ++col)
                     input[col] = .31f * std::sin(float(col * 13 + token * 23) * .017f);
+                if (type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K) {
+                    // Distinct group ranges and exact half steps expose reciprocal rounding.
+                    const float peak = float(token + 1) * .09375f;
+                    input[0] = peak;
+                    for (int i = 1; i < 32; ++i) input[i] = (i - 15.5f) * (peak / 127.f);
+                }
                 activation[token].resize(packet);
                 inputs[token] = activation[token].data();
                 results[token] = out[token].data();
                 host_math::quantize_input(input.data(), activation[token].data(), columns,type);
+                if (type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K) {
+                    const auto* groups = static_cast<const block_q8_0*>(inputs[token]);
+                    for (int g = 0; g < columns / 32; ++g) {
+                        const auto* x = input.data() + 32 * g;
+                        float maximum = 0;
+                        for (int i = 0; i < 32; ++i) maximum = std::max(maximum, std::abs(x[i]));
+                        const float scale = maximum / 127.f;
+                        require(groups[g].d == ggml_fp32_to_fp16(scale), "Affine group scale differs from device packing");
+                        for (int i = 0; i < 32; ++i) {
+                            const auto code = scale ? std::round(x[i] / scale) : 0.f;
+                            require(groups[g].qs[i] == code, "Affine group codes differ from device packing");
+                        }
+                    }
+                }
                 if (kind==GGML_TYPE_Q8_K) {
                     dequantize_row_q8_K(static_cast<const block_q8_K*>(inputs[token]),
                         decoded_input.data() + token * columns, columns);

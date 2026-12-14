@@ -127,6 +127,42 @@ struct IndexedExperts : cuda::RoutedGraphStage {
     std::array<const GgmlExpertBank*, 3> ggml{};
     bool split_activation = true;
 
+    bool bind_eager_images(const weights::ExpertRows& rows) {
+        if (rows.groups.empty()) return false;
+        const auto context = cuda::default_context(banks[0]->target.index);
+        // Preserve at least half of the transient workspace for activations, as
+        // in the bounded wave scheduler. Larger sets use its tiled execution.
+        auto room = (context->available_memory() + context->reusable_workspace_bytes()) / 2;
+        for (const auto& group : rows.groups) {
+            for (const auto* bank : std::span{banks}.first(count)) {
+                if (bank->resident_addresses.defined()) continue;
+                if (!bank->cache || !bank->valid()) return false;
+                const auto bytes = bank->bytes(group.expert);
+                if (bytes > room) return false;
+                room -= bytes;
+            }
+            selected.push_back(group.expert);
+        }
+        workspace = std::make_shared<cuda::RoutedImageWorkspace>();
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& bank = *banks[i];
+            if (bank.resident_addresses.defined()) {
+                addresses[i] = bank.resident_addresses;
+                continue;
+            }
+            auto& bound = workspace->images[i];
+            bound = bank.cache->prepare(bank, selected, nullptr, false);
+            bound.wait();
+            bound.retire();
+            auto table = cuda::zeros({bank.experts}, TensorOptions{}.device(kCPU).dtype(kInt64));
+            for (std::size_t j = 0; j < selected.size(); ++j)
+                table.data_ptr<std::int64_t>()[selected[j]] =
+                    reinterpret_cast<std::intptr_t>(bound.images[j].data_ptr());
+            addresses[i] = table.to(bank.target);
+        }
+        return true;
+    }
+
     weights::ExpertRows index_routes(const DenseTensor& ids, bool publish = false) {
         std::optional<weights::ExpertAddressSnapshot> snapshot;
         if (capturing && resident_table) {
@@ -141,7 +177,7 @@ struct IndexedExperts : cuda::RoutedGraphStage {
 
 };
 
-std::shared_ptr<IndexedExperts> stage_experts(cuda::DecodeWindow& window,
+std::shared_ptr<IndexedExperts> stage_experts(cuda::DecodeWindow* recording,
         std::span<const Tensor> gate_up, const Tensor& down, const DenseTensor& ids,
         int row_offset, int row_total, std::int64_t visit = 0, std::int64_t visits = 1,
         bool overlap_resident = true, const DenseTensor* cpu_input = nullptr,
@@ -156,6 +192,18 @@ std::shared_ptr<IndexedExperts> stage_experts(cuda::DecodeWindow& window,
         if (!banks[role]) throw std::invalid_argument("routed graph requires expert image storage");
     }
     const auto selected_banks = std::span{banks}.first(gate_up.size() + 1);
+    if (!recording) {
+        for (std::size_t role = 0; role < selected_banks.size(); ++role)
+            if (!cuda::supports_indexed_experts(projections[role], ids.size(0), ids.size(1))) return {};
+        auto stage = std::make_shared<IndexedExperts>();
+        stage->banks = banks;
+        stage->count = selected_banks.size();
+        stage->ggml = ggml;
+        stage->projections = projections;
+        stage->bind_resident_views();
+        return stage;
+    }
+    auto& window = *recording;
     const auto& mode = cuda::Executor::current_ffn();
     auto& registry = cuda::RoutedGraphRegistry::of(window);
     auto stage = registry.acquire<IndexedExperts>(banks, mode.tile, visit, [&](auto workspace) {
@@ -207,10 +255,11 @@ std::shared_ptr<IndexedExperts> stage_experts(cuda::DecodeWindow& window,
     return stage;
 }
 
-DenseTensor indexed_graph_pairs(IndexedExperts& stage, const weights::ExpertRows& rows,
+DenseTensor indexed_pairs(IndexedExperts& stage, const weights::ExpertRows& rows,
         const DenseTensor& input,
         const std::function<DenseTensor(const DenseTensor&, const DenseTensor&)>& activate,
-        cuda::DecodeWindow& window, SiTUGating situ = {}) {
+        cuda::DecodeWindow* window, SiTUGating situ = {}) {
+    const auto mark = [window](const char* name) { if (window) window->mark_current(name); };
     const cuda::ProjectionInputScope prepared_input(input);
     const auto down = stage.count - 1;
     const auto* down_image = stage.ggml[down] ? &stage.ggml[down]->image : nullptr;
@@ -234,26 +283,26 @@ DenseTensor indexed_graph_pairs(IndexedExperts& stage, const weights::ExpertRows
     std::pair<DenseTensor, DenseTensor> activation;
     return cuda::execute_routed_moe([&] {
         if (!stage.resident_addresses[0].defined()) return;
-        window.mark_current("hot_begin");
+        mark("hot_begin");
         const auto hidden = gate_up(stage.resident_addresses);
-        window.mark_current("resident_gate_up_end");
+        mark("resident_gate_up_end");
         resident_pairs = project_down(stage.resident_addresses, hidden);
-        window.mark_current("resident_down_end");
+        mark("resident_down_end");
     }, [&](weights::RoutedPhase phase) {
         stage.join_phase(phase, rows.device_ids);
         if (phase == weights::RoutedPhase::gate_up) {
             if (stage.count == 3) stage.snapshot_gate_up(rows.device_ids);
             else stage.snapshot(0, rows.device_ids);
-            window.mark_current("stream_gate_up_join");
+            mark("stream_gate_up_join");
         } else {
             stage.snapshot(down, rows.device_ids);
-            window.mark_current("stream_down_join");
+            mark("stream_down_join");
         }
     }, [&] {
         activation = gate_up(stage.addresses);
     }, [&] {
         streamed_pairs = project_down(stage.addresses, activation);
-        window.mark_current("stream_down_end");
+        mark("stream_down_end");
     }, [&] {
         // Both projections return zero for absent addresses. Complete-expert
         // masks partition router slots, so each slot contributes exactly once.
@@ -322,12 +371,12 @@ DenseTensor routed_graph_pairs(std::span<const Tensor> gate_up, const Tensor& do
                 input.device(), ids.size(0), ids.size(1), 1, nullptr, host_activation))
         return {};
     const cuda::ProjectionInputScope prepared_input(input);
-    const auto stage = stage_experts(*window, gate_up, down, ids, row_offset, row_total, visit, visits,
+    const auto stage = stage_experts(window, gate_up, down, ids, row_offset, row_total, visit, visits,
         split_activation, host_activation ? &input : nullptr, nullptr, host_activation);
     cuda::prepare_routed_stage(*window, stage);
     cuda::warmup_routed_stage(*stage);
     const auto rows = stage->index_routes(ids);
-    return indexed_graph_pairs(*stage, rows, input, activate, *window, situ);
+    return indexed_pairs(*stage, rows, input, activate, window, situ);
 }
 
 DenseTensor routed_prefill_pairs(const Tensor& gate_up, const Tensor& down,
@@ -457,14 +506,19 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
         std::optional<weights::ExpertRows> indexed_rows;
         auto* window = cuda::DecodeWindow::recording();
         TqMoeBanks::PreparedGraph prepared_graph;
-        if (window && !selected.route.prefill) {
+        if (!selected.route.prefill) {
             if (selected.indexed_images) {
-                streamed = stage_experts(*window, selected.gate_up_weights, selected.down_weight, selected_ids,
+                streamed = stage_experts(window, selected.gate_up_weights, selected.down_weight, selected_ids,
                     static_cast<int>(selected.route.row_offset), static_cast<int>(selected.route.row_total),
                     0, 1, true, &source, &indexed_rows,
                     cuda::HostExpertActivation{MlpActivation::silu_gated, 0, cuda::SwiGluExpression::sigmoid_product});
-                cuda::prepare_routed_stage(*window, streamed);
-            } else if (selected.tq.gate && selected.tq.slices.empty()) {
+                if (window) cuda::prepare_routed_stage(*window, streamed);
+                else if (streamed && !streamed->addresses[0].defined()) {
+                    selected.ready();
+                    if (!selected.indexed_rows || !streamed->bind_eager_images(*selected.indexed_rows))
+                        streamed.reset();
+                }
+            } else if (window && selected.tq.gate && selected.tq.slices.empty()) {
                 prepared_graph = selected.tq.prepare_graph(*executor.tq(), source, selected_ids, weights, 0,
                     *window, selected.route.row_offset, selected.route.row_total, false, spec.fixed);
             }
@@ -573,6 +627,7 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
             };
             const auto width = selected.down_weight.size(2);
             if (reduce_pairs) {
+                const auto mark = [window](const char* name) { if (window) window->mark_current(name); };
                 const auto down = streamed->count - 1;
                 const auto& down_bank = streamed->ggml[down]->image;
                 const bool overlap = streamed->resident_addresses[0].defined();
@@ -585,7 +640,7 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                 const auto& up_bank = streamed->ggml[1]->image;
                 const auto gate_input = paired ? cuda::gguf::prepare_indexed_input(gate_bank, source) : DenseTensor{};
                 const auto up_input = paired ? cuda::gguf::prepare_indexed_input(up_bank, source) : DenseTensor{};
-                window->mark_current("routed_input_end");
+                mark("routed_input_end");
                 const auto gate_up = [&](const auto& tables) {
                     if (paired) {
                         if (spec.gate_up) {
@@ -606,27 +661,27 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                 };
                 routed = cuda::execute_routed_moe([&] {
                     if (!overlap) return;
-                    window->mark_current("hot_begin");
+                    mark("hot_begin");
                     const auto hidden = gate_up(streamed->resident_addresses);
-                    window->mark_current("resident_gate_up_end");
+                    mark("resident_gate_up_end");
                     project_down(streamed->resident_addresses[down], hidden, false);
-                    window->mark_current("resident_down_end");
+                    mark("resident_down_end");
                 }, [&](weights::RoutedPhase phase) {
                     streamed->join_phase(phase, indexed_rows->device_ids);
                     if (phase == weights::RoutedPhase::gate_up) {
                         if (paired) {
                             streamed->snapshot_gate_up(indexed_rows->device_ids);
-                            window->mark_current("stream_gate_up_join");
+                            mark("stream_gate_up_join");
                         } else streamed->snapshot(0, indexed_rows->device_ids);
                     } else {
                         streamed->snapshot(down, indexed_rows->device_ids);
-                        window->mark_current("stream_down_join");
+                        mark("stream_down_join");
                     }
                 }, [&] {
                     activation = gate_up(streamed->addresses);
                 }, [&] {
                     project_down(streamed->addresses[down], activation, overlap);
-                    window->mark_current("stream_down_end");
+                    mark("stream_down_end");
                 }, [&] {
                     const auto route_weights = weights.contiguous();
                     // The F32 shared branch used to materialize both the F16
@@ -658,7 +713,7 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                         host ? host->mapped_values : nullptr, host ? host->joined_masks() : nullptr,
                         nullptr, stream.stream(), nullptr,
                         shared_added ? shared.data_ptr() : nullptr);
-                    window->mark_current("routed_reduce_end");
+                    mark("routed_reduce_end");
                     return result;
                 });
             } else {
@@ -670,7 +725,7 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                         cuda::SwiGluExpression::sigmoid_product);
                 };
                 if (streamed)
-                    pairs = indexed_graph_pairs(*streamed, *indexed_rows, source, activate, *window);
+                    pairs = indexed_pairs(*streamed, *indexed_rows, source, activate, window);
                 else if (selected.indexed_rows)
                     pairs = cuda::project_prefill_experts(selected.gate_up_weights, selected.down_weight,
                         *selected.indexed_rows, source, activate, 0.0);
