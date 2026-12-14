@@ -878,7 +878,7 @@ static void test_verification_residual(const models::qwen4::Layer& layer) {
     ops::Residual baseline(weights,config);
     layer.configure_residual(config);
     ops::Residual optimized(weights,config);
-    for(auto dtype:{kFloat16,kFloat32})for(int tokens:{2,3,4,5,6,7,8,9,12,16,31,32,33}) {
+    for(auto dtype:{kFloat16,kFloat32})for(int tokens:{2,3,4,5,6,7,8,9,12,16,20,24,28,31,32,33}) {
         auto input=random_values({1,tokens,width},dtype,93);
         auto branch=random_values({1,tokens,hidden},dtype,24);
         auto prior=random_values({1,tokens,streams},dtype,71);

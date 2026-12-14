@@ -140,6 +140,45 @@ __global__ void mix_q8(const std::uint8_t* packed,std::uint64_t stride,int hidde
     mix_q8_body<M,Streams,2,float,(M>4),Prefetch>(packed,stride,hidden,rank,input+first*(rank/32),
         normalized+first*hidden*Streams,output+first*hidden,fragments);
 }
+// The short-axis projection sums 32 fragments with a descending
+// butterfly. Give each stream its own warp so one fragment can feed the
+// entire token tile. Only the gated scalars cross warps, in stream order.
+template<int M, int Streams>
+__global__ void mix_fragment_tile(const std::uint8_t* packed, std::uint64_t stride, int hidden, int,
+        const block_q8_1* input, const float* normalized, float* output) {
+    constexpr int Tile = cuda::warp_sums::capacity(M);
+    const int lane = int(threadIdx.x);
+    const int sid = int(threadIdx.y);
+    const int row = int(blockIdx.x);
+    const int first = int(blockIdx.y) * M;
+    const auto column = std::int64_t(sid) * hidden + row;
+    const auto span = std::int64_t(Streams) * hidden;
+    __shared__ float mixed[Streams][M];
+    cuda::dependent_release();
+    const auto weight = Q8Fragment::load(packed + column * stride, lane / Q8Fragment::parts,
+        Q8Fragment::step * (lane % Q8Fragment::parts));
+    cuda::dependent_wait();
+    float values[Tile]{};
+    #pragma unroll
+    for (int i = 0; i < M; ++i) {
+        values[i] = Q8Fragment::apply(weight, input + (first + i) * (PrefetchRank / 32) + lane / Q8Fragment::parts);
+    }
+    const int token = cuda::warp_sums::index<Tile>(lane);
+    const int owner = cuda::warp_sums::owner<Tile>(token);
+    const float sum = cuda::warp_sums::reduce<Tile>(values, lane);
+    if (lane == owner && token < M) {
+        const float gate = 1.f / (1.f + expf(-sum));
+        mixed[sid][token] = __fmul_rn(gate, normalized[(first + token) * span + column]);
+    }
+    __syncthreads();
+    if (!sid && lane < M) {
+        float value = 0;
+        #pragma unroll
+        for (int s = 0; s < Streams; ++s) value = __fadd_rn(value, mixed[s][lane]);
+        output[std::int64_t(first + lane) * hidden + row] = value / Streams;
+    }
+}
+
 template<int M,int Streams,int Warps=8,bool Injection=true,bool Prefetch=false>
 __global__ void activate_mix_q8(const std::uint8_t* packed,std::uint64_t stride,int hidden,int rank,
         const float* down,const float* injection,const float* normalized,float* output,float* gate) {
@@ -171,8 +210,8 @@ __global__ void activate_mix_q8(const std::uint8_t* packed,std::uint64_t stride,
 bool residual_mix_q8_cuda(const void* weight, std::uint64_t stride, int hidden, int rank,
         int streams, int tokens, const void* activation, const float* normalized,
         float* output, cudaStream_t stream) {
-    // Above eight tokens the native short-axis projection uses fragment
-    // dots. Four rows per block retain that order without rereading activations.
+    // Above eight tokens the native short-axis projection uses fragment dots.
+    // Wider tiles can share a warp's weights without changing that reduction.
     const bool tiled=tokens>8 && tokens<=32 && tokens%4==0 && rank/Q8Fragment::qk*Q8Fragment::parts<64;
     if (hidden < 1 || rank < 32 || rank % 32 || tokens < 1 || (tokens > 8 && !tiled) || rank > INT_MAX / tokens ||
         // Wider windows use the generic whole-block dot's single-warp reduction.
@@ -180,14 +219,18 @@ bool residual_mix_q8_cuda(const void* weight, std::uint64_t stride, int hidden, 
         (streams != 1 && streams != 2 && streams != 4) ||
         stride < std::uint64_t(rank / 32) * sizeof(block_q8_0)) return false;
     const auto launch = [&]<int M, int Streams>() {
-        auto kernel = mix_q8<M, Streams>;
-        if constexpr (M<=4) {
-            if (rank==PrefetchRank) kernel=mix_q8<M,Streams,true>;
-        }
-        launch_dependent(kernel,dim3(unsigned((hidden - 1) / 2 + 1),unsigned(tokens/M)), dim3(32, 2), 0, stream,
+        const auto kernel = [&] {
+            if constexpr (M > 8) return mix_fragment_tile<M, Streams>;
+            else if constexpr (M <= 4) return rank == PrefetchRank ? mix_q8<M, Streams, true> : mix_q8<M, Streams>;
+            else return mix_q8<M, Streams>;
+        }();
+        constexpr int rows = M > 8 ? 1 : 2;
+        launch_dependent(kernel, dim3(unsigned((hidden - 1) / rows + 1), unsigned(tokens / M)),
+            dim3(32, M > 8 ? Streams : 2), 0, stream,
             static_cast<const std::uint8_t*>(weight), stride, hidden, rank,
             static_cast<const block_q8_1*>(activation), normalized, output);
         if (tyloi::cuda::dispatch_trace::enabled()) tyloi::cuda::dispatch_trace::record(stream,
+            M > 8 ? "qwen4_package_gr_fragment_tile" :
             M<=4 && rank==PrefetchRank ? "qwen4_package_gr_prepared_prefetched" : "qwen4_package_gr_mix",
             reinterpret_cast<const void*>(kernel),
             "M=" + std::to_string(tokens) + " streams=" + std::to_string(Streams) + " rank=" + std::to_string(rank));
@@ -200,6 +243,8 @@ bool residual_mix_q8_cuda(const void* weight, std::uint64_t stride, int hidden, 
     if (tokens == 1) dispatch.template operator()<1>();
     else if (tokens == 2) dispatch.template operator()<2>();
     else if (tokens == 3) dispatch.template operator()<3>();
+    else if (tiled && rank == PrefetchRank && tokens % 16 == 0) dispatch.template operator()<16>();
+    else if (tiled && rank == PrefetchRank && tokens % 12 == 0) dispatch.template operator()<12>();
     else if (tokens == 4 || tiled) dispatch.template operator()<4>();
     else if (tokens == 5) dispatch.template operator()<5>();
     else if (tokens == 6) dispatch.template operator()<6>();
