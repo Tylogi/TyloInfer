@@ -72,7 +72,8 @@ bool project_dense_window_q8(ggml_type type, const void* packed, std::uint64_t s
         std::int64_t rows, std::int64_t columns, const void* input, std::int64_t tokens,
         void* output, bool half_output, cudaStream_t stream) {
     if ((type != GGML_TYPE_IQ4_XS && type != GGML_TYPE_Q5_K && type != GGML_TYPE_Q6_K && type!=GGML_TYPE_Q4_K) ||
-            tokens < (type==GGML_TYPE_Q4_K?2:5) || tokens > 8 || rows < 1 || rows > INT_MAX / tokens ||
+            tokens < (type==GGML_TYPE_Q4_K?2:5) || tokens > (type==GGML_TYPE_Q6_K?16:8) ||
+            tokens == 9 || rows < 1 || rows > INT_MAX / tokens ||
             columns < 256 || columns > INT_MAX || columns % 256 ||
             stride > INT_MAX)
         return false;
@@ -101,8 +102,8 @@ bool project_dense_window_q8(ggml_type type, const void* packed, std::uint64_t s
         const auto status=cudaGetLastError();if(status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(status));
         return true;
     }
-    const auto launch = [&]<int Format, class Prepared, int Warps, int Rows=2, bool WarpFirst=false>() {
-        const auto function = project_dense_cooperative_q8<Format,8,Rows,Warps,Prepared,WarpFirst>;
+    const auto launch = [&]<int Format, class Prepared, int Warps, int Rows=2, bool WarpFirst=false, int Capacity=8>() {
+        const auto function = project_dense_cooperative_q8<Format,Capacity,Rows,Warps,Prepared,WarpFirst>;
         function<<<unsigned((rows + Rows - 1) / Rows),dim3(32,Warps),0,stream>>>(
             static_cast<const std::uint8_t*>(packed), int(stride), int(rows), int(columns),
             int(tokens), static_cast<const block_q8_1*>(input), output, half_output);
@@ -138,7 +139,13 @@ bool project_dense_window_q8(ggml_type type, const void* packed, std::uint64_t s
     // contiguous decoder as M=1. Eight-value fragments repeat metadata and
     // normalization four times across a full verification window.
     else if (type == GGML_TYPE_Q6_K) dispatch_k_warps(active_q8_k_warps(columns),[&]<int Warps>() {
-        launch.template operator()<GGML_TYPE_Q6_K,M1PreparedDot<GGML_TYPE_Q6_K>,Warps,2,true>();
+        // Two output rows share each activation. One warp can finish up
+        // to sixteen tokens in the existing reduction tree. Keep 8+1 on
+        // its original path because M=1 has its own K partition.
+        if (tokens > 8)
+            launch.template operator()<GGML_TYPE_Q6_K,M1PreparedDot<GGML_TYPE_Q6_K>,Warps,2,true,16>();
+        else
+            launch.template operator()<GGML_TYPE_Q6_K,M1PreparedDot<GGML_TYPE_Q6_K>,Warps,2,true>();
     });
     else {
         const int warps=whole_q8_k_warps(columns);

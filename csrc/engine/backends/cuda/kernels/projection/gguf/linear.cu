@@ -968,7 +968,17 @@ void matvec_q8_typed(ggml_type type, const void* packed, std::uint64_t stride,
             CompactInput::Q8_1, tokens, output, std::is_same_v<Output, half>, stream);
         return;
     }
+    if(project_dense_window_q8(type,packed,stride,rows,columns,input,tokens,
+            output,std::is_same_v<Output,half>,stream))return;
     if(tokens>8) {
+        // A single native projection can use the same row grid as a packet
+        // of matrices. Complete four-token tiles have no serial M=1 tail.
+        if(type==GGML_TYPE_Q8_0 && tokens<=32 && tokens%4==0 && columns>=512 &&
+                columns<=INT_MAX && columns%32==0 && rows<=INT_MAX/tokens && stride<=INT_MAX) {
+            const DenseProjection p{packed,stride,rows,output,type};
+            matvec_group(&p,1,columns,input,nullptr,tokens,std::is_same_v<Output,half>,stream);
+            return;
+        }
         // Keep the existing bounded accumulator tiles instead of falling
         // back to one complete weight read per token. Native MTP history
         // expands each token into multiple HC streams before this projection.
@@ -987,8 +997,6 @@ void matvec_q8_typed(ggml_type type, const void* packed, std::uint64_t stride,
         }
         return;
     }
-    if(project_dense_window_q8(type,packed,stride,rows,columns,input,tokens,
-            output,std::is_same_v<Output,half>,stream))return;
     const dim3 threads(32, 4);
     const auto blocks = static_cast<unsigned>((rows + 3) / 4);
     const bool shared_rows=tokens>=2 && tokens<=8;

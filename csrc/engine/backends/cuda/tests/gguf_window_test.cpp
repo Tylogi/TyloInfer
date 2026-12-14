@@ -95,7 +95,7 @@ void run(ggml_type format,int rows,int columns,int tokens,bool half_output,int& 
         else gg::matvec_q8(format,w.data+prefix,stride,rows,columns,
             q8.data,tokens,reinterpret_cast<float*>(y.data+4),graph.stream);
     };
-    const int replays=rows==33 && (position_major || row_padding || native_group ||
+    const int replays=rows==33 && (position_major || row_padding || native_group || tokens>8 ||
         (format==GGML_TYPE_IQ4_XS && columns==10240 && tokens>=5) ||
         (columns==1280 && (tokens==1 || tokens==3 || tokens==5 || tokens==8)))?3:1;
     for(int replay=0;replay<replays;++replay) {
@@ -300,6 +300,12 @@ int main(int argc,char** argv)try {
     for(int columns:{256,1280,4096,6144,10240})for(int rows:{1,33})
         for(int tokens:{2,3,4})for(bool half:{false,true})for(int prefix:{0,4})
             run(GGML_TYPE_IQ4_XS,rows,columns,tokens,half,cases,prefix,false,false,true);
+    for(int columns:{512,1280,2048,3072,4096})for(bool half:{false,true}) {
+        for(int tokens:{9,10,11,12,13,14,15,16,17})
+            run(GGML_TYPE_Q6_K,33,columns,tokens,half,cases,2);
+        for(int tokens:{12,16,24,32})
+            run(GGML_TYPE_Q8_0,33,columns,tokens,half,cases);
+    }
     // Exercise both Q6 block alignments, including one final block with no
     // trailing padding, partial output tiles and changed-input graph replay.
     for(int prefix:{0,2})for(int columns:{256,512,768,1280,2560,4096,6144,10240})
@@ -372,6 +378,6 @@ int main(int argc,char** argv)try {
     if(gg::project_dense_window_q8(GGML_TYPE_Q2_K,nullptr,0,1,256,nullptr,8,nullptr,false,nullptr))
         throw std::runtime_error("Unsupported format consumed the ordinary projection");
     check_group_grid_limit(cases);
-    std::printf("Q3/Q4/IQ4/Q5/Q6/Q8 native/split window groups scalar-double/F16-F32/M1..8/tails/changed-input-and-weight-graph cases=%d PASS\n",cases);
+    std::printf("Q3/Q4/IQ4/Q5/Q6/Q8 native/split window groups scalar-double/F16-F32/M1..8/wide-Q6-Q8/tails/changed-input-and-weight-graph cases=%d PASS\n",cases);
     return 0;
 }catch(const std::exception& error){std::fprintf(stderr,"%s\n",error.what());return 1;}
