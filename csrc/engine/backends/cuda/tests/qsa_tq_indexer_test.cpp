@@ -380,8 +380,11 @@ int main()try {
         std::cout<<"SKIP: CUDA device unavailable\n";return 77;
     }
     check(available);int cases=0;
-    for(const int width:{17,64,128,256,257})for(const int heads:{1,3,7,19})for(const int rows:{1,2,3,4,39}) {
+    for(const int width:{17,64,128,256,257})for(const int heads:{1,2,3,4,7,19})for(const int rows:{1,2,3,4,39}) {
         Fixture f(rows,heads,width,65);f.run();f.verify();++cases;
+    }
+    for(const int heads:{1,2,4}) {
+        Fixture f(16/heads,heads,17,65537);f.run();f.verify();++cases;
     }
     for(const int rows:{1,3,4,5,6,7,8,16,17,128}) {
         Fixture f(rows,4,96,33);f.run();f.verify();++cases;

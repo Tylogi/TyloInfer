@@ -25,6 +25,12 @@ std::vector<::tyloi::DenseTensor> linear_conv_qkv_gate_prefill_cuda(
     ::tyloi::DenseTensor state, ::tyloi::DenseTensor qkv, ::tyloi::DenseTensor weight,
     ::tyloi::DenseTensor alpha, ::tyloi::DenseTensor beta, ::tyloi::DenseTensor dt_bias,
     ::tyloi::DenseTensor a_log, int64_t nk, int64_t nv, int64_t width, double eps);
+std::vector<::tyloi::DenseTensor> linear_conv_qkv_gate_scaled_prefill_cuda(
+    ::tyloi::DenseTensor state, ::tyloi::DenseTensor product,
+    ::tyloi::DenseTensor row_exponents, ::tyloi::DenseTensor column_exponents,
+    ::tyloi::DenseTensor weight, ::tyloi::DenseTensor alpha, ::tyloi::DenseTensor beta,
+    ::tyloi::DenseTensor dt_bias, ::tyloi::DenseTensor a_log, int64_t nk, int64_t nv,
+    int64_t width, double eps, bool stable_softplus);
 std::vector<::tyloi::DenseTensor> linear_conv_qkv_gate_short_cuda(
     ::tyloi::DenseTensor state,::tyloi::DenseTensor qkv,
     ::tyloi::DenseTensor weight,::tyloi::DenseTensor alpha,

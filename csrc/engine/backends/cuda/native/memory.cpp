@@ -4,8 +4,14 @@
 #include "env.h"
 #include "components/error.h"
 #include "engine/backends/cpu/native/host_working_set.h"
+#include "engine/backends/cpu/native/host_parallel.h"
 #include "engine/memory/operation_timing.h"
 
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
+#include <algorithm>
+#include <thread>
 #include <stdexcept>
 #include <atomic>
 #include <chrono>
@@ -68,18 +74,61 @@ std::size_t reclaim_pinned_allocation(std::size_t bytes) {
     } running;
     return pinned_scope->reclaim_(bytes);
 }
-cudaError_t allocate_pinned_host(void** destination, std::size_t bytes, unsigned flags, const char* role) {
+namespace {
+#if defined(__linux__) && defined(MADV_POPULATE_WRITE) && defined(MADV_HUGEPAGE)
+// Fault large upload arenas in parallel before registering them. Keep the
+// entire arena in one mapping so a replay can address any projection by offset.
+cudaError_t register_upload(void** destination, std::size_t bytes) {
+    constexpr std::size_t grain = 8u << 20;
+    if (bytes < 2 * grain || bytes > std::size_t(INT64_MAX)) return cudaErrorNotSupported;
+    void* base = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED) return cudaErrorNotSupported;
+    const auto unmap = [bytes](void* address) { munmap(address, bytes); };
+    std::unique_ptr<void, decltype(unmap)> owner(base, unmap);
+    (void)madvise(base, bytes, MADV_HUGEPAGE);
+    std::atomic<bool> failed{false};
+    const auto threads = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
+    host_parallel_for(0, 1 + (bytes - 1) / grain, 1, int(threads), [&](auto first, auto end) {
+        const auto offset = std::size_t(first) * grain;
+        const auto length = std::min(bytes, std::size_t(end) * grain) - offset;
+        if (madvise(static_cast<std::byte*>(base) + offset, length, MADV_POPULATE_WRITE))
+            failed.store(true, std::memory_order_relaxed);
+    });
+    if (failed.load(std::memory_order_relaxed)) return cudaErrorNotSupported;
+    const auto result = cudaHostRegister(base, bytes, cudaHostRegisterMapped);
+    if (result == cudaSuccess) *destination = owner.release();
+    else if (result == cudaErrorNotSupported || result == cudaErrorInvalidValue ||
+             pinned_allocation_rejected(result)) (void)cudaGetLastError();
+    return result;
+}
+#endif
+} // namespace
+cudaError_t allocate_pinned_host(void** destination, std::size_t bytes, unsigned flags,
+        const char* role, PinnedHostSource* upload) {
     if (!destination) return cudaErrorInvalidValue;
     *destination = nullptr;
+    if (upload) *upload = PinnedHostSource::allocated;
     if (!bytes) return cudaSuccess;
     const PinnedAllocationTrace trace(bytes, role);
-    auto result = cudaHostAlloc(destination, bytes, flags);
     const auto charge = [&] {
         const auto live = pinned_live.fetch_add(bytes, std::memory_order_relaxed) + bytes;
         auto prior = pinned_proven.load(std::memory_order_relaxed);
         while (prior != unknown_pinned_budget && prior < live &&
                !pinned_proven.compare_exchange_weak(prior, live, std::memory_order_relaxed)) {}
     };
+#if defined(__linux__) && defined(MADV_POPULATE_WRITE) && defined(MADV_HUGEPAGE)
+    if (upload && flags == cudaHostAllocDefault) {
+        const auto status = register_upload(destination, bytes);
+        if (status == cudaSuccess) {
+            *upload = PinnedHostSource::registered_pages;
+            charge();
+            return status;
+        }
+        if (status != cudaErrorNotSupported && status != cudaErrorInvalidValue &&
+            !pinned_allocation_rejected(status)) return status;
+    }
+#endif
+    auto result = cudaHostAlloc(destination, bytes, flags);
     if (result == cudaSuccess) { charge(); return result; }
     if (!pinned_allocation_rejected(result)) return result;
     pinned_proven.store(pinned_live.load(std::memory_order_relaxed), std::memory_order_relaxed);
@@ -92,8 +141,18 @@ cudaError_t allocate_pinned_host(void** destination, std::size_t bytes, unsigned
     if (result == cudaSuccess) charge();
     return result;
 }
-cudaError_t release_pinned_host(void* pointer, std::size_t bytes) noexcept {
+cudaError_t release_pinned_host(void* pointer, std::size_t bytes, PinnedHostSource source) noexcept {
     if (!pointer) return cudaSuccess;
+#if defined(__linux__)
+    if (source == PinnedHostSource::registered_pages) {
+        const auto result = cudaHostUnregister(pointer);
+        if (result == cudaSuccess) {
+            munmap(pointer, bytes);
+            pinned_live.fetch_sub(bytes, std::memory_order_relaxed);
+        }
+        return result;
+    }
+#endif
     const auto result = cudaFreeHost(pointer);
     if (result == cudaSuccess) pinned_live.fetch_sub(bytes, std::memory_order_relaxed);
     return result;

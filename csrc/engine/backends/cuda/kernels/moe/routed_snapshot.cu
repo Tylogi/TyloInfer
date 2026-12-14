@@ -3,16 +3,128 @@
 #include "pipeline.h"
 #include "../copy_bytes.cuh"
 #include "../kernel_dispatch_trace.h"
+#include "../dependent_launch.cuh"
 #include "../system_ready.cuh"
 #include <stdexcept>
 #include <climits>
 #include <algorithm>
 namespace tyloi::cuda {
 namespace {
-__global__ void group_routes(const std::int64_t* ids,std::int64_t count,int capacity,RouteGroup* groups) {
-    const auto slot=std::int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
+// Every bit represents a route slot. Prefix popcounts select one leader per
+// register tile, then each leader walks its own mask in original slot order.
+template<int Words>
+struct RouteMask {
+    unsigned matches[Words]{};
+    int previous = 0;
+
+    __device__ __forceinline__ void add(int word, unsigned bits) {
+        const int warp = int(threadIdx.x) / 32;
+        const unsigned lower = (1u << (threadIdx.x % 32)) - 1;
+        const unsigned before = word < warp ? ~0u : word == warp ? lower : 0u;
+        previous += __popc(bits & before);
+        matches[word] = bits & ~before;
+    }
+
+    __device__ __forceinline__ void store(RouteGroup* groups, std::int64_t expert,
+            int slots, int capacity) const {
+        const int slot = int(threadIdx.x);
+        const bool leader = slot < slots && previous % capacity == 0;
+        const unsigned leaders = __ballot_sync(0xffffffffu, leader);
+        int index = __popc(leaders & ((1u << (slot%32)) - 1));
+        if constexpr (Words == 1) {
+            if (!slot) groups[0].count = __popc(leaders);
+        } else {
+            __shared__ int sizes[Words];
+            if (slot%32 == 0) sizes[slot/32] = __popc(leaders);
+            __syncthreads();
+            int total = 0;
+            #pragma unroll
+            for (int w = 0; w < Words; ++w) {
+                if (w < slot/32) index += sizes[w];
+                total += sizes[w];
+            }
+            if (!slot) groups[0].count = total;
+        }
+        if (!leader) return;
+        auto& group = groups[1 + index];
+        group.expert = expert;
+        int n = 0;
+        #pragma unroll
+        for (int w = 0; w < Words; ++w) {
+            unsigned bits = matches[w];
+            while (bits && n < capacity) {
+                group.slots[n++] = 32*w + __ffs(bits) - 1;
+                bits &= bits - 1;
+            }
+        }
+        group.count = n;
+    }
+};
+
+template<class Id, int Words>
+__device__ __forceinline__ RouteMask<Words> match_routes(Id expert, int count) {
+    RouteMask<Words> result;
+#if __CUDA_ARCH__ >= 700
+    if constexpr (Words == 1) {
+        const auto selected = __ballot_sync(0xffffffffu, int(threadIdx.x) < count);
+        const auto bits = int(threadIdx.x) < count ? __match_any_sync(selected, expert) : 0u;
+        result.add(0, bits);
+        return result;
+    }
+#endif
+    if constexpr (Words > 1) {
+        // Two columns per lane keep the table proportional to the route tile.
+        // An outlying ID sends the entire block through the full-width comparison.
+        constexpr int lanes = 32 * Words;
+        __shared__ unsigned masks[Words][2 * lanes];
+        const int slot = int(threadIdx.x);
+        #pragma unroll
+        for (int w = 0; w < Words; ++w) {
+            masks[w][slot] = 0;
+            masks[w][slot + lanes] = 0;
+        }
+        const int outside = __syncthreads_or(slot < count && (expert < 0 || expert >= 2 * lanes));
+        if (!outside) {
+            if (slot < count) atomicOr(&masks[slot / 32][expert], 1u << (slot % 32));
+            __syncthreads();
+            if (slot < count) {
+                #pragma unroll
+                for (int w = 0; w < Words; ++w) result.add(w, masks[w][expert]);
+            }
+            return result;
+        }
+    }
+    __shared__ Id selected[32*Words];
+    selected[threadIdx.x] = expert;
+    __syncthreads();
+    #pragma unroll
+    for (int w = 0; w < Words; ++w) {
+        unsigned bits = 0;
+        #pragma unroll
+        for (int lane = 0; lane < 32; ++lane) {
+            const int i = 32*w + lane;
+            if (selected[i] == expert && i < count) bits |= 1u << lane;
+        }
+        result.add(w, bits);
+    }
+    return result;
+}
+
+template<class Id, int Words>
+__global__ void group_routes(const Id* ids, std::int64_t* wide_ids, std::int64_t count,
+        int capacity, RouteGroup* groups) {
+    dependent_release();
+    dependent_wait();
+    const auto slot = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    const auto expert = slot < count ? ids[slot] : Id(-1);
+    if constexpr (sizeof(Id) < sizeof(std::int64_t))
+        if (slot < count) wide_ids[slot] = expert;
+    if constexpr (Words > 0) {
+        const auto mask = match_routes<Id, Words>(expert, int(count));
+        mask.store(groups, expert, int(count), capacity);
+        return;
+    }
     if(slot>=count)return;
-    const auto expert=ids[slot];
     int previous=0;
     for(std::int64_t i=0;i<slot;++i)previous+=ids[i]==expert;
     if(previous%capacity)return;
@@ -22,7 +134,17 @@ __global__ void group_routes(const std::int64_t* ids,std::int64_t count,int capa
         if(ids[i]==expert)group.slots[group.count++]=int(i);
 }
 
-template<class Id, bool CacheViews>
+// The same tile geometry drives standalone grouping and resident snapshots.
+// Larger tables keep the general scan path without extra per-thread masks.
+template<class Select>
+static auto route_tile(std::int64_t slots, Select select) {
+    if (slots <= 32) return select.template operator()<1>();
+    if (slots <= 128) return select.template operator()<4>();
+    if (slots <= 256) return select.template operator()<8>();
+    return select.template operator()<0>();
+}
+
+template<class Id, bool CacheViews, int Words>
 __global__ void prepare_resident(const std::uint64_t* mapped,std::uint64_t* device,
     const Id* ids,std::int64_t* wide_ids,std::int64_t slots,std::int64_t experts,int capacity,
     RouteGroup* groups,const std::uint32_t* admission_ready,std::uint64_t* start_clock,
@@ -60,21 +182,17 @@ __global__ void prepare_resident(const std::uint64_t* mapped,std::uint64_t* devi
     }
     if constexpr (sizeof(Id) < sizeof(std::int64_t))
         if (slot < slots) wide_ids[slot] = expert;
-    int previous=0;
-#if __CUDA_ARCH__ >= 700
-    std::uint32_t matching=0;
-    if(blockDim.x==32) {
-        // A warp can group equal IDs without rescanning the route tensor.
-        const auto selected=__ballot_sync(0xffffffffu,slot<slots);
-        if(slot<slots)matching=__match_any_sync(selected,expert);
-        previous=__popc(matching&((std::uint32_t(1)<<slot)-1));
-    } else
-#endif
-    if(slot<slots)for(std::int64_t i=0;i<slot;++i)previous+=ids[i]==expert;
+    RouteMask<Words ? Words : 1> mask;
+    if constexpr (Words > 0) {
+        mask = match_routes<Id,Words>(expert, int(slots));
+    } else if (slot < slots) {
+        for (std::int64_t i=0; i<slot; ++i) mask.previous += ids[i] == expert;
+    }
+    const int previous = mask.previous;
     const bool changed=!previous && expert>=0 && expert<experts &&
         (!CacheViews || cached_generations[expert]!=epoch);
     if(changed)detail::wait_system_ready_at(upload_ready,expert);
-    if(blockDim.x==32 && 3*slots<=32) {
+    if(Words == 1 && 3*slots<=32) {
         // A complete three-table packet fits in one warp. Idle route lanes
         // fetch the other projections concurrently instead of issuing three
         // serial mapped-memory reads. The ballot joins each owner's upload wait.
@@ -98,27 +216,13 @@ __global__ void prepare_resident(const std::uint64_t* mapped,std::uint64_t* devi
             asm volatile("mov.u64 %0, %%globaltimer;":"=l"(now));
             *reinterpret_cast<volatile std::uint64_t*>(start_clock)=now;
         }
-        if(groups)groups[0].count=0;
+        if constexpr (!Words) if(groups)groups[0].count=0;
     }
     if(!groups)return;
-#if __CUDA_ARCH__ >= 700
-    if(blockDim.x==32) {
-        const bool leader=slot<slots && previous%capacity==0;
-        const auto leaders=__ballot_sync(0xffffffffu,leader);
-        if(!slot)groups[0].count=__popc(leaders);
-        if(leader) {
-            auto& group=groups[1+__popc(leaders&((std::uint32_t(1)<<slot)-1))];
-            group.expert=expert;
-            group.count=0;
-            auto remaining=matching&~((std::uint32_t(1)<<slot)-1);
-            while(remaining && group.count<capacity) {
-                group.slots[group.count++]=__ffs(remaining)-1;
-                remaining&=remaining-1;
-            }
-        }
+    if constexpr (Words > 0) {
+        mask.store(groups,expert,int(slots),capacity);
         return;
     }
-#endif
     __syncthreads();
     if(slot>=slots || previous%capacity)return;
     auto& group=groups[1+atomicAdd(&groups[0].count,1)];
@@ -313,11 +417,15 @@ static bool launch_prepare_resident_routes(const std::uint64_t* mapped,std::uint
     if(slots<0 || experts<0 || (groups && (capacity<=0 || capacity>int(sizeof(RouteGroup::slots)/sizeof(std::int32_t)))))
         throw std::invalid_argument("routed resident preparation geometry");
     cudaFuncAttributes attributes{};
-    const auto function=prepare_resident<Id,Cached>;
+    unsigned threads = 0;
+    const auto function = route_tile(slots, [&]<int Words>() {
+        threads = 32 * Words;
+        return prepare_resident<Id,Cached,Words>;
+    });
     const auto status=cudaFuncGetAttributes(&attributes,function);
     if(status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(status));
     if(slots>attributes.maxThreadsPerBlock)return false;
-    const auto threads=unsigned(std::max<std::int64_t>(32,((slots+31)/32)*32));
+    if (!threads) threads = unsigned((slots + 31) / 32) * 32;
     if(threads>unsigned(attributes.maxThreadsPerBlock))return false;
     function<<<1,threads,0,stream>>>(mapped,device,ids,wide_ids,slots,experts,capacity,
         groups,admission_ready,start_clock,upload_ready,generation,cached_generations,publish);
@@ -488,14 +596,37 @@ void snapshot_routed_addresses(const std::uint64_t* mapped,std::uint64_t* device
         admission_ready, banks, active_slots, upload_ready, words);
 }
 
-void prepare_route_groups(const std::int64_t* ids,std::int64_t slots,int tokens,RouteGroup* groups,cudaStream_t stream) {
-    if(slots<0 || slots>INT_MAX || tokens<=0 || (slots && (!ids || !groups)))
+template<class Id>
+static void submit_route_groups(const Id* ids, std::int64_t* wide_ids, std::int64_t slots,
+        int tokens, RouteGroup* groups, cudaStream_t stream) {
+    if(slots<0 || slots>INT_MAX || tokens<=0 || (slots && (!ids || !groups ||
+            (sizeof(Id)<sizeof(std::int64_t) && !wide_ids))))
         throw std::invalid_argument("invalid routed group geometry");
     if(!slots)return;
-    auto status=cudaMemsetAsync(&groups[0].count,0,sizeof(int),stream);
+    unsigned threads = 0;
+    const auto kernel = route_tile(slots, [&]<int Words>() {
+        threads = Words ? 32*Words : 128;
+        return group_routes<Id,Words>;
+    });
+    const unsigned blocks = unsigned((slots + threads - 1) / threads);
+    if (blocks > 1) {
+        const auto status = cudaMemsetAsync(&groups[0].count, 0, sizeof(int), stream);
+        if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
+    }
+    launch_dependent(true,kernel,blocks,threads,0,stream,ids,wide_ids,slots,route_group_capacity(tokens),groups);
+    const auto status=cudaGetLastError();
     if(status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(status));
-    group_routes<<<unsigned((slots+127)/128),128,0,stream>>>(ids,slots,route_group_capacity(tokens),groups);
-    status=cudaGetLastError();
-    if(status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(status));
+    if (dispatch_trace::enabled()) dispatch_trace::record(stream, "route_groups",
+        reinterpret_cast<const void*>(kernel), "slots=" + std::to_string(slots) +
+        " widen_ids=" + std::to_string(wide_ids != nullptr) + " blocks=" + std::to_string(blocks));
+}
+
+void prepare_route_groups(const std::int64_t* ids,std::int64_t slots,int tokens,RouteGroup* groups,cudaStream_t stream) {
+    submit_route_groups(ids,nullptr,slots,tokens,groups,stream);
+}
+
+void prepare_route_groups(const std::int32_t* ids, std::int64_t* wide_ids, std::int64_t slots,
+        int tokens, RouteGroup* groups, cudaStream_t stream) {
+    submit_route_groups(ids,wide_ids,slots,tokens,groups,stream);
 }
 }

@@ -148,6 +148,18 @@ bool topk256_cuda(const void* logits,bool half_input,int32_t* ids,float* weights
     char error[256]{};
     return checked(api().topk256_cuda(logits,half_input,ids,weights,scale,stream,error,sizeof(error)),error);
 }
+bool topk256_rows_available() {
+    const auto& f = api();
+    return f.struct_size >= offsetof(TyloInferQwen4V1, topk256_rows_cuda) + sizeof(f.topk256_rows_cuda) &&
+        f.topk256_rows_cuda;
+}
+bool topk256_rows_cuda(const void* logits, bool half_input, int32_t* ids, float* weights,
+        int rows, float scale, cudaStream_t stream) {
+    if (!topk256_rows_available()) return false;
+    char error[256]{};
+    return checked(api().topk256_rows_cuda(logits, half_input, ids, weights, rows, scale,
+        stream, error, sizeof(error)), error);
+}
 bool topk256_wide_available() {
     const auto& f=api();
     return f.struct_size>=offsetof(TyloInferQwen4V1,topk256_wide_cuda)+sizeof(f.topk256_wide_cuda) && f.topk256_wide_cuda;

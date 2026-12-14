@@ -121,6 +121,9 @@ typedef struct TyloInferQwen4V1 {
     /* Optional wide route IDs, preserving the original selection arithmetic. */
     int32_t (TYLOINFER_PLUGIN_CALL *topk256_wide_cuda)(const void* logits,int32_t half_input,
         int64_t* ids,float* weights,float scale,void* stream,char* error,size_t capacity);
+    /* Optional batched softmax routing, one packet of eight choices per row. */
+    int32_t (TYLOINFER_PLUGIN_CALL *topk256_rows_cuda)(const void* logits,int32_t half_input,
+        int32_t* ids,float* weights,int32_t rows,float scale,void* stream,char* error,size_t capacity);
 } TyloInferQwen4V1;
 #ifdef __cplusplus
 }

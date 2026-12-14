@@ -243,7 +243,7 @@ class SparseIndexerTopkPrimitive final : public mlx::core::Primitive, public tyl
 public:
     SparseIndexerTopkPrimitive(
         mlx::core::Stream stream, int heads, int items,
-        std::array<int, 4> params)
+        std::array<int, 20> params)
         : Primitive(stream), heads_(heads), items_(items), params_(params),
           kernel_name_("mfq_sparse_indexer_topk512_" +
               std::to_string(heads) + "_" + std::to_string(items)) {}
@@ -309,7 +309,7 @@ private:
 
     int heads_;
     int items_;
-    std::array<int, 4> params_;
+    std::array<int, 20> params_;
     std::string kernel_name_;
 };
 
@@ -605,9 +605,9 @@ public:
         mlx::core::Stream stream,
         SparseBlockGqaParams params,
         mlx::core::Dtype dtype,
-        bool vector_decode = false)
+        bool vector_decode = false, bool tree = false)
         : UnaryPrimitive(stream),
-          params_(params),
+          params_(params), tree_(tree),
           dtype_(dtype), vector_decode_(vector_decode) {
         if (vector_decode_) {
             nax_decode_ = params.block_size == 4 && sparse_block_nax_available();
@@ -617,7 +617,7 @@ public:
         }
     }
 
-    std::string preparation_key() const override { return "mfq_sparse_block_gqa_" + mlx::core::type_to_name(dtype_) + "_" + std::to_string(vector_decode_) + "_" + std::to_string(partitions_) + "_bs" + std::to_string(params_.block_size) + "_nax" + std::to_string(nax_decode_) + "_gqa" + std::to_string(params_.gqa_factor); }
+    std::string preparation_key() const override { return "mfq_sparse_block_gqa_" + mlx::core::type_to_name(dtype_) + "_" + std::to_string(vector_decode_) + "_" + std::to_string(partitions_) + "_bs" + std::to_string(params_.block_size) + "_nax" + std::to_string(nax_decode_) + "_gqa" + std::to_string(params_.gqa_factor) + (tree_ ? "_tree" : ""); }
     void prepare_gpu() override { (void)prepared_kernel(); }
 
     MTL::ComputePipelineState* prepared_kernel() {
@@ -663,7 +663,7 @@ public:
     void eval_gpu(
         const std::vector<array>& inputs,
         array& output) override {
-        if (inputs.size() != 4) {
+        if (inputs.size() != (tree_ ? 7 : 4)) {
             throw std::logic_error(
                 "selected-block sparse GQA input count mismatch");
         }
@@ -698,6 +698,7 @@ public:
                 encoder.set_output_array(partial, 4);
                 encoder.set_output_array(maximum, 6);
                 encoder.set_output_array(denominator, 7);
+                if (tree_) for (int i = 0; i < 3; ++i) encoder.set_input_array(inputs[4 + i], 8 + i);
                 encoder.dispatch_threadgroups(
                     MTL::Size(params.queries * partitions, params.kv_heads, params.batch),
                     MTL::Size(32, 2, 1));
@@ -747,6 +748,7 @@ public:
         return primitive != nullptr
             && primitive->dtype_ == dtype_
             && primitive->vector_decode_ == vector_decode_
+            && primitive->tree_ == tree_
             && primitive->nax_decode_ == nax_decode_
             && primitive->params_.batch == params_.batch
             && primitive->params_.query_heads == params_.query_heads
@@ -775,18 +777,21 @@ private:
         CompileOptions options;
         options.math_mode = MathMode::Fast;
         const std::string name = "mfq_sparse_block_gqa_split_nax_f32_" + mlx::core::type_to_name(dtype_) +
-            "_gqa" + std::to_string(params_.gqa_factor);
+            "_gqa" + std::to_string(params_.gqa_factor) + (tree_ ? "_tree" : "");
         auto* library = device.get_library(name, options, [this, name] {
             std::string source = "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\n";
             source += sparse_attention_source();
             source += "\n#define UNROLL _Pragma(\"clang loop unroll(full)\")\n"
                 "#define TYLOINFER_QSA_SPLIT_PARTITIONS 64\n#define GQA " + std::to_string(params_.gqa_factor) + "\n"
                 "#define TOPK configuration.selected_blocks\n";
+            if (tree_) source += "#define TYLOINFER_QSA_TREE 1\n";
             source += "template<typename T> [[kernel, max_total_threads_per_threadgroup(64)]] void "
                 + name + "(const device T* q_data [[buffer(0)]], const device T* k_data [[buffer(1)]], "
                 "const device T* v_data [[buffer(2)]], const device int* sel [[buffer(3)]], "
                 "device float* out [[buffer(4)]], constant MfqSparseBlockGqaParams& configuration [[buffer(5)]], "
                 "device float* partial_maximum [[buffer(6)]], device float* partial_denominator [[buffer(7)]], "
+                + (tree_ ? "const device T* tree_k [[buffer(8)]], const device T* tree_v [[buffer(9)]], "
+                           "const device int* paths [[buffer(10)]], " : "") +
                 "uint3 threadgroup_position_in_grid [[threadgroup_position_in_grid]], "
                 "ushort simdgroup_index_in_threadgroup [[simdgroup_index_in_threadgroup]], "
                 "ushort thread_index_in_simdgroup [[thread_index_in_simdgroup]]) {\n";
@@ -810,6 +815,7 @@ private:
     }
 
     SparseBlockGqaParams params_;
+    bool tree_;
     mlx::core::Dtype dtype_;
     bool vector_decode_;
     bool nax_decode_ = false;
@@ -1034,7 +1040,7 @@ array mlx_sparse_indexer_topk512(
     const int width = head_scores.shape(3);
     int items = 4;
     while (items * 256 < width) items *= 2;
-    const std::array<int, 4> params{
+    const std::array<int, 20> params{
         query_offset, block_size, width, head_scores.shape(1)};
     checked_grid_product({head_scores.shape(0), head_scores.shape(1)},
         "sparse indexer row count");
@@ -1099,6 +1105,43 @@ bool mlx_sparse_block_gqa_supported(const array& query, const array& key, const 
     return query.shape(1) == 24 || (query.shape(1) == 16 && block_size == 4 &&
         sparse_block_nax_available() && sparse_gqa_aligned(query) &&
         sparse_gqa_aligned(key) && sparse_gqa_aligned(value));
+}
+
+array mlx_sparse_tree_attention(const array& query, const array& history_keys, const array& history_values,
+        const array& keys, const array& values, const array& scores, std::span<const int> paths) {
+    if (!mlx_sparse_block_gqa_supported(query, history_keys, history_values, 4) ||
+        !sparse_block_nax_available() || query.shape(0) != 1 || query.shape(2) < 1 || query.shape(2) > 16 ||
+        keys.shape() != Shape{1, 2, query.shape(2), 256} || values.shape() != keys.shape() ||
+        history_keys.shape(0) != 1 || history_keys.dtype() != mlx::core::float16 ||
+        history_values.dtype() != mlx::core::float16 || scores.ndim() != 4 ||
+        scores.dtype() != mlx::core::float32 || scores.shape(0) != 1 || scores.shape(1) != query.shape(2) ||
+        scores.shape(3) < 512 || scores.shape(3) > 32768 || paths.size() != 9 * query.shape(2))
+        throw std::invalid_argument("invalid sparse tree attention geometry");
+    const int count = query.shape(2), history = history_keys.shape(2), width = scores.shape(3);
+    std::array<int, 20> params{history, 0, width, count};
+    for (int i = 0; i < count; ++i) {
+        const auto path = paths.subspan(i * 9, 9);
+        if (path[0] < 1 || path[0] > 8 || path[path[0]] != i || (history + path[0]) / 4 > width ||
+            std::ranges::any_of(path.subspan(1, path[0]), [i](int node) { return node < 0 || node > i; }))
+            throw std::invalid_argument("invalid sparse tree path");
+        params[4 + i] = (history + path[0]) / 4;
+    }
+    auto stream = mlx::core::default_stream(mlx::core::default_device());
+    int items = 4;
+    while (items * 256 < width) items *= 2;
+    auto blocks = array(Shape{1, count, 512}, mlx::core::int32,
+        std::make_shared<SparseIndexerTopkPrimitive>(stream, scores.shape(2), items, params),
+        {mlx::core::contiguous(scores)});
+    SparseBlockGqaParams config{
+        .batch = 1, .query_heads = query.shape(1), .kv_heads = 2, .queries = count,
+        .keys = history + count, .selected_blocks = 512, .gqa_factor = query.shape(1) / 2,
+        .query_offset = history, .block_size = 4, .scale = 1.f / 16};
+    const auto dtype = mlx::core::float16;
+    return array(Shape{1, count, config.query_heads, 256}, dtype,
+        std::make_shared<SparseBlockGqaPrimitive>(stream, config, dtype, true, true),
+        {typed_contiguous(query, dtype), history_keys, history_values, blocks,
+         typed_contiguous(keys, dtype), typed_contiguous(values, dtype),
+         array(paths.data(), {count, 9}, mlx::core::int32)});
 }
 
 static array sparse_block_gqa_attention_impl(

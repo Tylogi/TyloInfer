@@ -5,6 +5,7 @@
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/memory.h"
+#include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/weights/cache/routed_cache.h"
 #include "engine/weights/moe/prepare/projection.h"
@@ -23,6 +24,31 @@ int current_cpu(){return -1;}
 #endif
 using namespace tyloi;
 namespace gguf=tyloi::cuda::gguf;
+void upload_contract() {
+    const auto before = cuda::pinned_memory_budget_stats().live_bytes;
+    for (const auto bytes : {std::size_t{113}, (std::size_t{24} << 20) + 17}) {
+        {
+            auto buffer = cuda::allocate_pinned_upload(bytes);
+            if (!buffer.is_pinned() || buffer.nbytes() != bytes ||
+                    cuda::pinned_memory_budget_stats().live_bytes != before + bytes)
+                throw std::runtime_error("pinned upload was not charged exactly once");
+            auto tail = buffer.narrow(0, bytes - 1, 1);
+            auto* base = buffer.data_ptr<std::uint8_t>();
+            void* mapped = nullptr;
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&mapped, base, 0));
+            buffer = {};
+            *tail.data_ptr<std::uint8_t>() = 177;
+            std::uint8_t value = 0;
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpy(&value, static_cast<std::uint8_t*>(mapped) + bytes - 1,
+                sizeof(value), cudaMemcpyDefault));
+            if (value != 177 || cuda::pinned_memory_budget_stats().live_bytes != before + bytes)
+                throw std::runtime_error("pinned upload lost its mapped tail");
+        }
+        if (cuda::pinned_memory_budget_stats().live_bytes != before)
+            throw std::runtime_error("pinned upload survived its final view");
+    }
+}
+
 void staging_contract() {
     const auto require=[](bool ok){if(!ok)throw std::runtime_error("route staging contract failed");};
     const auto before=cuda::pinned_memory_budget_stats().live_bytes;
@@ -52,13 +78,16 @@ void staging_contract() {
     {
         auto stream=cuda::stream_from_pool(false,0);cuda::StreamGuard guard(stream);
         cuda::RoutePlanStaging pool(0);auto lease=pool.acquire(127);lease.fill_(43);
-        auto source=lease.to(Device(kCUDA,0));auto target=cuda::empty_like(source);
+        auto source=pool.upload(lease);auto target=cuda::empty_like(source);
+        lease={};
+        pool.reclaim(SIZE_MAX);
+        auto writer=pool.acquire(127);writer.fill_(77);writer={};
         cudaGraph_t graph=nullptr;cudaGraphExec_t replay=nullptr;
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamBeginCapture(stream.stream(),cudaStreamCaptureModeThreadLocal));
         TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(target.data_ptr(),source.data_ptr(),source.nbytes(),cudaMemcpyDeviceToDevice,stream.stream()));
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamEndCapture(stream.stream(),&graph));
         TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphInstantiate(&replay,graph,0));
-        lease={};pool.reclaim(SIZE_MAX);
+        pool.reclaim(SIZE_MAX);
         for(int i=0;i<5;++i){auto changed=pool.acquire(127);changed.fill_(100+i);
             TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphLaunch(replay,stream.stream()));
             auto read=target.cpu();for(int j=0;j<127;++j)require(read.data_ptr<int32_t>()[j]==43);}
@@ -113,6 +142,27 @@ int main(int argc,char**argv) try {
             std::cerr<<"LOCAL_END\n";
         }
     }
+    // A packed consumer needs counts only. Subsequent gather consumers
+    // must see the original slot order even after a staging lease ends.
+    for (auto type : {kInt32, kInt64}) {
+        const std::vector<int32_t> selection{4, 1, 3, 3, 2, 4, 3, 4, 1};
+        auto cpu = cuda::tensor(selection, host.dtype(kInt32)).to(type).reshape({3, 3});
+        auto ids = cpu.to(device);
+        weights::ExpertRouteStage stage{cpu, cuda::empty({2, 16}, host.dtype(kInt64).pinned_memory(true))};
+        for (bool staged : {false, true}) {
+            auto rows = weights::group_expert_rows(ids, 5, false, staged ? &stage : nullptr);
+            if (rows.grouped.slots.defined() || rows.groups.size() != 4 || rows.groups[0].expert != 4 ||
+                    rows.groups[2].expert != 3 || rows.groups[2].begin != 5 || rows.groups[2].count != 3)
+                throw std::runtime_error("packed route plan changed first-use order or built unused indices");
+            stage.host_indices.fill_(-1);
+            auto slots = rows.indices().slots.cpu();
+            auto inputs = rows.indices().inputs.cpu();
+            const int order[] = {0, 5, 7, 1, 8, 2, 3, 6, 4};
+            for (int i = 0; i < 9; ++i)
+                if (slots.data_ptr<int64_t>()[i] != order[i] || inputs.data_ptr<int64_t>()[i] != order[i] / 3)
+                    throw std::runtime_error("routed gather and scatter indices disagree");
+        }
+    }
     // A surviving CPU reader must keep its readback immutable while another
     // route is submitted. Cancellation must not retain a partial route plan.
     for(auto type:{kInt32,kInt64}) {
@@ -131,6 +181,7 @@ int main(int argc,char**argv) try {
         if(recovered.groups.size()!=1 || recovered.groups[0].expert!=3)
             throw std::runtime_error("route failed after cancellation");
     }
+    upload_contract();
     staging_contract();
     executor.drain();std::cout<<"reader_lifetime_invalid_route_recovery PASS\n";return 0;
 } catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}

@@ -693,8 +693,9 @@ void quantize_swiglu_mmq_q8_1_cuda(const float * gate_up, void * output,
 }
 
 // scatter=true reuses the quant kernel: grid over tokens, ids = inverse map (token slot -> compact row)
-void quantize_scatter_mmq_q8_1_cuda(
-        const float * x, const int32_t * ids_src1_inv, void * vy, const ggml_type type_src0,
+template<typename Input>
+static void launch_scatter_mmq_q8_1(
+        const Input * x, const int32_t * ids_src1_inv, void * vy, const ggml_type type_src0,
         const int64_t ne00, const int64_t stride_token, const int64_t ne0,
         const int64_t n_tokens, const int64_t nrows_dst, const int n_expert_used, cudaStream_t stream) {
     GGML_ASSERT(ne00 % 4 == 0);
@@ -720,6 +721,18 @@ void quantize_scatter_mmq_q8_1_cuda(
             GGML_ABORT("fatal error");
             break;
     }
+}
+
+void quantize_scatter_mmq_q8_1_cuda(
+        const float * x, const int32_t * inverse, void * output, ggml_type type,
+        int64_t width, int64_t stride, int64_t padded, int64_t tokens, int64_t rows, int routes, cudaStream_t stream) {
+    launch_scatter_mmq_q8_1(x, inverse, output, type, width, stride, padded, tokens, rows, routes, stream);
+}
+
+void quantize_scatter_mmq_q8_1_cuda_f16(
+        const half * x, const int32_t * inverse, void * output, ggml_type type,
+        int64_t width, int64_t stride, int64_t padded, int64_t tokens, int64_t rows, int routes, cudaStream_t stream) {
+    launch_scatter_mmq_q8_1(x, inverse, output, type, width, stride, padded, tokens, rows, routes, stream);
 }
 
 // scatter=true reuses the quant kernels: grid over tokens, ids = inverse map (token slot -> compact row)

@@ -447,7 +447,8 @@ add_test(NAME tyloinfer-metal-qwen35-native-batch-test COMMAND tyloinfer-metal-q
 add_executable(tyloinfer-metal-weight-bridge-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/weight_bridge_test.cpp)
 target_link_libraries(tyloinfer-metal-weight-bridge-test PRIVATE mfq-metal-engine mfq-mlx mfq-ggml)
-target_include_directories(tyloinfer-metal-weight-bridge-test PRIVATE "${PROJECT_SOURCE_DIR}/components/ggml/src")
+target_include_directories(tyloinfer-metal-weight-bridge-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/components/ggml/src" ${TYLOINFER_METAL_INCLUDE_DIRS})
 target_compile_features(tyloinfer-metal-weight-bridge-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-weight-bridge-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 add_test(NAME tyloinfer-metal-weight-bridge-test COMMAND tyloinfer-metal-weight-bridge-test)

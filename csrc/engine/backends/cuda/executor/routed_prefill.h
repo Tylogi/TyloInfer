@@ -63,7 +63,6 @@ bool run_routed_prefill(weights::RoutedBanks banks, const weights::ExpertRows& r
     const auto context = default_context(device);
     const auto compute = current_stream(device);
     weights::PrefillExpertUploads transfers(compute);
-    const auto& transfer = transfers.stream();
     const auto last = banks.size() - 1;
     auto strides = weights::routed_upload_strides(banks);
     std::size_t encoded = 0, largest_image = 0;
@@ -130,11 +129,16 @@ bool run_routed_prefill(weights::RoutedBanks banks, const weights::ExpertRows& r
             : weights::RoutedExpertCache::StagedPrefill{};
         const auto prepare = [&](std::size_t role) {
             const auto& bank = *banks[role];
+            // Admission can include a cold image. Ordinary preparation creates
+            // an upload stream on a miss and preserves pending copy events.
+            if (!arena.defined() && (!encoded || admission == order.size()))
+                return bank.cache->prepare(bank, ids);
             DenseTensor slice;
             if (arena.defined() && strides[role]) {
                 const auto offset = std::accumulate(strides.begin(), strides.begin() + role, std::size_t{});
                 slice = arena.narrow(0, offset * stats.capacity, strides[role] * stats.capacity);
             }
+            const auto& transfer = transfers.stream();
             return role == last && staged_down.packet && slice.defined()
                 ? bank.cache->prepare_on_stream(bank, ids, slice, transfer, staged_down.packet.get(), staged_down.packed)
                 : bank.cache->prepare_on_stream(bank, ids, slice, transfer);

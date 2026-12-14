@@ -458,7 +458,8 @@ StepSequence<std::vector<MtpStep>> Predictor::graph_batch_step(const CausalModel
     }
     const BatchTokenLayout tokens(widths);
     RoutedGraphRequirements experts;
-    if (!expert_graph_requirements(block.ffn, device, tokens.tokens(), &experts)) co_return;
+    // Attention consumes the history, but only one tail per request enters the FFN.
+    if (!expert_graph_requirements(block.ffn, device, count, &experts)) co_return;
     tyloi::ops::Qsa::Graph attention(std::move(attention_rows), true);
     if (!attention.eligible(true)) co_return;
     const auto stream = cuda::current_stream(device.index);
@@ -499,18 +500,17 @@ StepSequence<std::vector<MtpStep>> Predictor::graph_batch_step(const CausalModel
     const bool capture = !binding || !binding->resource;
     if (capture) {
         co_yield GraphPhase::ready;
+        auto& owner = *owners.front();
+        auto fresh = owner.participation.make_serial_variant(stream.stream());
+        auto& cell = *fresh->resource;
         std::vector<std::pair<Device, std::size_t>> fixed_pinned;
         auto fixed = DecodeWindow::fixed_growth(device, false, false, 0, &fixed_pinned);
         attention.add_indexer_capture_growth(fixed, fixed_pinned);
-        add_routed_graph_growth(fixed, device, experts, experts.peak_images, &fixed_pinned);
+        add_routed_graph_growth(fixed, device, experts, cell.window.routed_upload_growth(experts.peak_images), &fixed_pinned);
         add_growth(fixed, device, rows.front().hidden.nbytes() / std::size_t(widths.front()) +
             2 * sizeof(int64_t) + 3 * sizeof(int32_t), std::size_t(tokens.tokens()));
         co_yield GraphRequest{GraphPhase::before_discovery, nullptr, std::move(fixed), false, std::move(fixed_pinned)};
-        auto& owner = *owners.front();
         if (!owner.pool) owner.pool = GraphPoolLease::acquire(cuda::default_context(device.index), stream.stream());
-        auto fresh = std::make_shared<PredictorGraphs::BatchOwner::Binding>();
-        fresh->resource = std::make_unique<PredictorGraphs::BatchCell>(stream.stream());
-        auto& cell = *fresh->resource;
         cell.requests = requests;
         cell.pending = pending;
         cell.window.set_profile_geometry("predictor_batch", static_cast<int>(count));
@@ -1397,8 +1397,8 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Plan> Qwen4BatchDecodeGraph::plan(
         window = nullptr;
     }
     plan.rebuild = !window;
+    attention->layout();
     if (!reuse) {
-        attention->layout();
         for (std::size_t row = 0; row < requests.size(); ++row) {
             plan.capacities.push_back(attention->rows()[row].capacity);
             for (std::size_t i = 0; i < model.layers.size(); ++i)
@@ -1614,7 +1614,7 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
             const auto cache_position = state.cache_pos + i;
             graph.inputs.set(packet_index++, ids[i], cache_position + state.decode_position_delta, cache_position);
         }
-        if (fresh || plan.signature[row]) plan.attention->prepare(row, state.positions);
+        plan.attention->prepare(row, state.positions);
         if (position_history)
             next_positions.push_back(graph.inputs.append_positions(first,
                 state.positions ? state.positions.dense() : DenseTensor{}, graph.positions[row],
@@ -1662,7 +1662,7 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
                 graph.window->set_profile_layer_kind(static_cast<int>(i),block.gdn?"gdn":"qsa");
                 if (block.ple) {
                     graph.window->mark(static_cast<int>(i),"ple_begin");
-                    std::vector<::tyloi::DenseTensor> positional;
+                    std::vector<common::Ple::GraphRow> lanes;
                     for (int64_t row = 0; row < batch; ++row) {
                         const auto width = layout.width(row);
                         const auto confirmed = confirmed_tokens(row);
@@ -1671,12 +1671,10 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
                         graph.ple[row][i]->decode();
                         auto rows = graph.ple[row][i]->output().dense().reshape({1, width, model.hidden_size()});
                         auto ids = layout.row(graph.ids, row);
-                        auto output = confirmed
-                            ? block.ple->forward_graph(layer.ple, x, ids, rows, confirmed, graph.checkpoints[row][i].ple_conv)
-                            : block.ple->forward_chunk(layer.ple, x, ids, true, {}, rows);
-                        positional.push_back(x + output.dense());
+                        lanes.push_back({&layer.ple, x, ids, rows, confirmed,
+                            confirmed ? &graph.checkpoints[row][i].ple_conv : nullptr});
                     }
-                    hidden = join_request_outputs(positional, layout.axis());
+                    hidden = hidden + block.ple->forward_graph_rows(hidden, lanes, layout.axis()).dense();
                     graph.window->mark(static_cast<int>(i),"ple_end");
                 }
                 auto mix = pending_residual

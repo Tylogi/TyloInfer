@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <span>
 
 #include <mlx/mlx.h>
 
@@ -29,6 +30,13 @@ mlx::core::array mlx_sparse_indexer_topk512(
     const mlx::core::array& head_scores,
     int query_offset,
     int block_size);
+
+// One path per node. Each path contains its length and up to eight local KV indices.
+mlx::core::array mlx_sparse_tree_attention(
+    const mlx::core::array& query, const mlx::core::array& history_keys,
+    const mlx::core::array& history_values, const mlx::core::array& keys,
+    const mlx::core::array& values, const mlx::core::array& scores,
+    std::span<const int> paths);
 
 mlx::core::array mlx_sparse_block_gqa_prefill_tiles(const mlx::core::array& query,
     const mlx::core::array& key, const mlx::core::array& value,

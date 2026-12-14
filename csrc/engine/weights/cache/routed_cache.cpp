@@ -1373,11 +1373,22 @@ std::size_t RoutedExpertCache::refine_startup_prefill(RoutedBanks banks,
                 bank->experts != first.experts;
         })) return 0;
     const AdmissibleBanks streamed(banks);
+    const bool host_only = std::ranges::any_of(banks, [](const auto* bank) { return bank->host_only(); });
     banks = streamed.view();
     if (banks.empty()) return 0;
 
     std::unique_lock resident(residency_);
     std::lock_guard lock(mutex_);
+    const auto key = [](const RoutedExpertBank* bank, std::int64_t expert) {
+        return (std::uint64_t(bank->source_id) << 32) | std::uint32_t(expert);
+    };
+    // Residency and free cache space are independent. A full cache can serve
+    // the entire wave without reserving upload arenas. Normal image preparation
+    // still retains each allocation and waits for any pending copy.
+    if (!host_only && std::ranges::all_of(ordered_ids, [&](std::int64_t expert) {
+            return expert >= 0 && expert < first.experts && std::ranges::all_of(banks,
+                [&](const auto* bank) { return device_.find(key(bank, expert)); });
+        })) return ordered_ids.size();
     const bool prompt = prefill_ && !prefill_->empty();
     if (workspace_budget_) {
         if (prompt && learning_) try {
@@ -1390,9 +1401,6 @@ std::size_t RoutedExpertCache::refine_startup_prefill(RoutedBanks banks,
     if (!can_refine_startup_prefill(prompt, learning_, false))
         return 0;
 
-    const auto key = [](const RoutedExpertBank* bank, std::int64_t expert) {
-        return (std::uint64_t(bank->source_id) << 32) | std::uint32_t(expert);
-    };
     const auto plan = plan_startup_prefill(first.experts, ordered_ids, device_.available(),
         [&](std::int64_t expert) {
             return std::ranges::all_of(banks, [&](const auto* bank) { return device_.find(key(bank, expert)); });
@@ -2030,31 +2038,48 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
         const RoutedUpload* graph_upload, ImageUse use, const DenseTensor* prefill,
         const cuda::StreamHandle* upload, PrefillHostPacket* host_packet, std::span<const std::size_t> packed,
         std::span<const DenseTensor> slots) {
-    std::unordered_map<std::int64_t, std::size_t> positions;
-    std::vector<std::int64_t> unique;
-    std::vector<std::size_t> inverse;
-    unique.reserve(ids.size());
-    inverse.reserve(ids.size());
-    for (const auto id : ids) {
-        const auto [it, inserted] = positions.try_emplace(id, unique.size());
-        if (inserted) unique.push_back(id);
-        inverse.push_back(it->second);
-    }
-    if (unique.size() != ids.size()) {
-        if (!slots.empty()) throw std::invalid_argument("duplicate expert IDs in resident slot initialization");
-        auto result = prepare_images(bank, unique, graph_upload, use, prefill, upload, nullptr, {}, {});
-        if (!result.images.empty()) {
-            auto selected = std::move(result.images);
-            result.images.reserve(ids.size());
-            for (const auto index : inverse) result.images.push_back(selected.at(index));
-        }
-        return result;
-    }
     if (use == ImageUse::prime_device && slots.size() != ids.size())
         throw std::invalid_argument("resident expert slot count differs from the upload batch");
     if (!bank.valid() || bank.cache.get() != this ||
         std::any_of(ids.begin(), ids.end(), [&](auto id) { return id < 0 || id >= bank.experts; }))
         throw std::out_of_range("routed routed expert ID is out of bounds");
+    // Grouped prefill already supplies distinct IDs. Check this in linear
+    // time with at most one word per request before building an inverse map.
+    const auto distinct = [&] {
+        if (ids.size() <= 1) return true;
+        const auto words = (std::size_t(bank.experts) + 63) / 64;
+        if (words > ids.size() || ids.size() > std::size_t(bank.experts)) return false;
+        std::vector<std::uint64_t> seen(words);
+        for (const auto id : ids) {
+            auto& word = seen[id / 64];
+            const auto mask = std::uint64_t{1} << (id % 64);
+            if (word & mask) return false;
+            word |= mask;
+        }
+        return true;
+    };
+    if (!distinct()) {
+        std::unordered_map<std::int64_t, std::size_t> positions;
+        std::vector<std::int64_t> unique;
+        std::vector<std::size_t> inverse;
+        unique.reserve(ids.size());
+        inverse.reserve(ids.size());
+        for (const auto id : ids) {
+            const auto [it, inserted] = positions.try_emplace(id, unique.size());
+            if (inserted) unique.push_back(id);
+            inverse.push_back(it->second);
+        }
+        if (unique.size() != ids.size()) {
+            if (!slots.empty()) throw std::invalid_argument("duplicate expert IDs in resident slot initialization");
+            auto result = prepare_images(bank, unique, graph_upload, use, prefill, upload, nullptr, {}, {});
+            if (!result.images.empty()) {
+                auto selected = std::move(result.images);
+                result.images.reserve(ids.size());
+                for (const auto index : inverse) result.images.push_back(selected.at(index));
+            }
+            return result;
+        }
+    }
     RoutedImages result;
     result.device = bank.target;
     auto& images = result.images;

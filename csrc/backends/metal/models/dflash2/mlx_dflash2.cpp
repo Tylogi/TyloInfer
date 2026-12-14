@@ -41,6 +41,15 @@ array rotated(const array& value, int dimension, float theta, int offset) {
 
 } // namespace
 
+int detail::dflash2_history_columns(int window, std::span<const int> positions) {
+    // Until any lane wraps, the mask excludes the entire unused suffix.
+    // Bucket the bound to keep SDPA shapes stable as the batch advances.
+    if (window != 2048 || positions.empty()) return window;
+    const int used = *std::max_element(positions.begin(), positions.end());
+    if (used >= window) return window;
+    return std::max(128, (used + 127) / 128 * 128);
+}
+
 array detail::dflash2_ring_attention(const array& query, const array& key, const array& value,
     const std::vector<array>& past_keys, const std::vector<array>& past_values, const array& positions) {
     const int lanes = query.shape(0);
@@ -611,9 +620,16 @@ MlxDFlash2::ProposalLattice MlxDFlash2::proposal_lattice(std::span<const MlxDFla
         maximum_depth = std::max(maximum_depth, depth);
         positions.push_back(context.position);
     }
+    const bool compact = !direct_ring && c.head_dimension == 128 && c.block_size == 8 &&
+        ((c.query_heads == 16 && c.kv_heads == 2) || (c.query_heads == 32 && c.kv_heads == 8));
+    const int columns = compact ? detail::dflash2_history_columns(c.window, positions) : c.window;
+    const auto history = [&](const array& ring) {
+        return columns == c.window ? ring :
+            slice(ring, {0, 0, 0, 0}, {1, c.kv_heads, columns, c.head_dimension});
+    };
     std::optional<array> mask;
     if (!direct_ring) {
-        const auto slots = arange(c.window, int32);
+        const auto slots = arange(columns, int32);
         const auto proposal_mask = ones({c.block_size, c.block_size}, bool_);
         std::vector<array> masks;
         for (const int position : positions) {
@@ -623,7 +639,7 @@ MlxDFlash2::ProposalLattice MlxDFlash2::proposal_lattice(std::span<const MlxDFla
                 array(0, int32)), {c.block_size, 1});
             auto past_mask = (expand_dims(logical, 0) >= lower) & (expand_dims(logical, 0) < array(position, int32));
             masks.push_back(reshape(concatenate({past_mask, proposal_mask}, 1),
-                {1, 1, c.block_size, c.window + c.block_size}));
+                {1, 1, c.block_size, columns + c.block_size}));
         }
         mask = batch == 1 ? masks.front() : concatenate(masks, 0);
     }
@@ -651,8 +667,8 @@ MlxDFlash2::ProposalLattice MlxDFlash2::proposal_lattice(std::span<const MlxDFla
         }
         std::vector<array> keys, values;
         for (const auto* context : contexts) {
-            keys.push_back(*context->layers[index].keys);
-            values.push_back(*context->layers[index].values);
+            keys.push_back(history(*context->layers[index].keys));
+            values.push_back(history(*context->layers[index].values));
         }
         auto attention = [&] {
             if (direct_ring) return detail::dflash2_ring_attention(query, key, value, keys, values, offsets);
@@ -732,11 +748,6 @@ MlxDFlash2Proposal MlxDFlash2::propose_batch(std::span<const MlxDFlash2Context* 
         array(lattice.offsets.begin(), {static_cast<int>(lattice.offsets.size())}, int32),
         lattice.maximum_depth, config());
 }
-
-struct MlxDFlash2::TreeProposals {
-    array ids, edges;
-    std::vector<int> offsets;
-};
 
 MlxDFlash2::TreeProposals MlxDFlash2::tree_proposals(
     std::span<const MlxDFlash2Context* const> contexts, std::span<const std::int32_t> anchors,

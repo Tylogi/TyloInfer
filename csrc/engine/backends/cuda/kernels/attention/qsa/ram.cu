@@ -1,6 +1,5 @@
 #include "ram.h"
 #include <algorithm>
-#include <cub/block/block_scan.cuh>
 #include <climits>
 #include <cstdint>
 #include <limits>
@@ -301,61 +300,118 @@ template<bool AllowMissing=false,bool Dynamic=false,bool Unique=false,bool Defer
     }
 }
 
-// Resolve a bounded unique window cooperatively, then copy independent PCIe
+// Resolve a selected window cooperatively, then copy independent PCIe
 // images in parallel. The directory avoids scanning hash ways on every hit.
+template<bool Multi>
 __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,const SelectedBlock* selected,TqBlockView* output,
         std::uint8_t* arena,int count,int capacity,std::size_t stride,const RamStageCache* descriptor,
-        std::int32_t* directory,std::uint64_t* copied,std::uint64_t* hits,RamStageAppend append) {
+        std::int32_t* directory,std::uint64_t* copied,std::uint64_t* hits,RamStageAppend append,std::uint32_t* owners) {
+    // A single query owns one selection per thread. Its slot lookup can
+    // overlap append publication, which changes sources but not the directory.
+    const int tid=threadIdx.x;
+    SelectedBlock first{};
+    int first_slot=-1;
+    if constexpr(!Multi)if(tid<count) {
+        first=selected[tid];
+        if(first.id>=0 && first.id<capacity && first.token_mask)first_slot=directory[first.id];
+    }
     const auto cache=*descriptor;
     // A fixed image occupies one slot. All selected hits are protected before
     // allocating any miss, including hits belonging to preceding layer calls.
     if(cache.sets && (!cache.slot_bytes || !cache.locks || !cache.frame || !cache.slots || !cache.payload ||
         std::size_t(cache.sets)*ram_cache_ways>cache.payload_bytes/cache.slot_bytes)) {asm volatile("trap;");return;}
     auto* hand=cache.locks;
-    using Scan=cub::BlockScan<int,1024>;
-    __shared__ typename Scan::TempStorage scan;
-    __shared__ int miss[1024],need,cut;
+    // Cache admission consumes the same descriptors as the initial lookup.
+    // Keep them on chip rather than chasing selected -> source a second time.
+    __shared__ int miss[1024],ids[1024],requested,cut;
+    __shared__ std::uint64_t generation[1024];
+    __shared__ unsigned bytes[1024],key_bits[1024],value_bits[1024];
+    __shared__ int populations[32];
     __shared__ std::uint64_t frame;
-    const int tid=threadIdx.x;
-    if(!tid){need=0;frame=cache.frame?++*cache.frame:1;if(copied)*copied=0;if(hits)*hits=0;}
+    __shared__ unsigned revisit;
+    if(!tid) {
+        requested=0;
+        if(copied)*copied=0;
+        if(hits)*hits=0;
+    }
+    if(tid==32) {
+        // Reserve a separate warp for the clock and read both counters together.
+        // Collisions affect eviction age only; hits still check the full owner.
+        auto* last=cache.owner && cache.sets>1?hand+1+cache.owner%unsigned(cache.sets-1):nullptr;
+        const unsigned prior=last?*last:0;
+        const auto current=cache.frame?++*cache.frame:1;
+        frame=current;
+        revisit=last?unsigned(current)-prior:1;
+        if(last)*last=unsigned(current);
+    }
     if(append.tokens) {
         const auto start=append.position?*append.position:append.host_position;
         for(auto id=start/4+tid;id<(start+append.tokens+3)/4;id+=blockDim.x)
             publish_append_record(source,append.live,start,id,append.fp16_bytes,append.affine8_bytes,capacity);
     }
+    if constexpr(Multi) {
+        // Choose one owner for every selected image. Only valid ids in this
+        // window are read, so the scratch directory needs no capacity-wide reset.
+        for(int at=tid;at<count;at+=blockDim.x) {
+            const auto item=selected[at];
+            if(item.id>=0 && item.id<capacity && item.token_mask)atomicExch(owners+item.id,unsigned(at));
+        }
+    }
+    const auto generation_at=[&](int slot,int id) {
+        if(slot<0 || slot>=cache.sets*ram_cache_ways)return ram_uncached_generation;
+        const auto& entry=cache.slots[slot];
+        return entry.id==id && entry.owner==cache.owner?entry.generation:ram_uncached_generation;
+    };
+    auto first_generation=ram_uncached_generation;
+    if constexpr(!Multi)first_generation=generation_at(first_slot,first.id);
+    // Source reads must use the newly published generation, including on replay.
     __syncthreads();
-    if(tid<count) {
-        const auto item=selected[tid];
-        if(item.id<0 || item.id>=capacity || !item.token_mask)output[tid]={};
+    for(int at=tid;at<(Multi?count:min(count,1024));at+=1024) {
+        const auto item=Multi?selected[at]:first;
+        if(item.id<0 || item.id>=capacity || !item.token_mask)output[at]={};
         else {
+            if constexpr(Multi)if(owners[item.id]!=unsigned(at))continue;
             const auto record=source[item.id];const auto extent=(std::size_t(record.key_bytes)+15)&~std::size_t(15);
             if(extent+record.value_bytes>stride){asm volatile("trap;");return;}
-            const int sl=directory[item.id];
-            const bool cached=cache.sets && record.generation!=ram_uncached_generation && sl>=0 && sl<cache.sets*ram_cache_ways &&
-                cache.slots[sl].id==item.id && cache.slots[sl].owner==cache.owner && cache.slots[sl].generation==record.generation;
+            const int sl=Multi?directory[item.id]:first_slot;
+            const auto version=Multi?generation_at(sl,item.id):first_generation;
+            const bool cached=version!=ram_uncached_generation && version==record.generation;
             if(cached) {
                 cache.slots[sl].last_frame=frame;
                 const auto* key=cache.payload+std::size_t(sl)*cache.slot_bytes;
-                output[tid]={key,key+extent,record.image.key_bits,record.image.value_bits};
+                output[at]={key,key+extent,record.image.key_bits,record.image.value_bits};
                 if(hits)atomicAdd(reinterpret_cast<unsigned long long*>(hits),1ULL);
             }else if(record.generation==ram_uncached_generation &&
                     !(reinterpret_cast<std::uintptr_t>(record.image.key)&15u)) {
                 // The device append is owned by this serialized window. It
                 // changes on replay and must not become a persistent cache hit.
                 if(!record.image.key || !record.image.value){asm volatile("trap;");return;}
-                output[tid]=record.image;
+                output[at]=record.image;
             }else {
                 if(!record.image.key || !record.image.value){asm volatile("trap;");return;}
-                auto* key=arena+std::size_t(tid)*stride;
-                output[tid]={reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(key)|1),key+extent,record.image.key_bits,record.image.value_bits};
+                auto* key=arena+std::size_t(at)*stride;
+                output[at]={reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(key)|1),key+extent,record.image.key_bits,record.image.value_bits};
                 if(copied)atomicAdd(reinterpret_cast<unsigned long long*>(copied),static_cast<unsigned long long>(record.key_bytes)+record.value_bytes);
                 if(cache.sets && record.generation!=ram_uncached_generation &&
-                        extent+record.value_bytes<=cache.slot_bytes)miss[atomicAdd(&need,1)]=tid;
+                        extent+record.value_bytes<=cache.slot_bytes) {
+                    const int slot=atomicAdd(&requested,1);
+                    if(!Multi || slot<1024) {
+                        miss[slot]=at;
+                        ids[slot]=item.id;
+                        generation[slot]=record.generation;
+                        bytes[slot]=record.key_bytes;
+                        key_bits[slot]=record.image.key_bits;
+                        value_bits[slot]=record.image.value_bits;
+                    }
+                }
             }
         }
     }
     __syncthreads();
-    if(!need)return;
+    // Extra misses already have transient arena slots. Admit at most one
+    // page per window, after marking hits from every query as protected.
+    const int need=Multi?min(requested,1024):requested;
+    if(!Multi && !need)return;
     // Fixed slots never become empty except at cache reset. Remember a
     // completed empty-slot sweep in the high bit of the existing clock hand;
     // a full cache can then start at the age pass without rescanning all slots.
@@ -366,31 +422,67 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
     const unsigned state=slots?*hand:0;
     bool full=state&full_bit;
     int cursor=slots?int((state&~full_bit)%unsigned(slots)):0;
-    // Frame-aged clock: empty, older-than-previous-frame, then any slot not
-    // protected by this selection. Overflow remains in the transient arena.
-    for(int pass=full?1:0;pass<3 && placed<need;++pass)for(int scanned=0;scanned<slots && placed<need;scanned+=1024) {
-        const int at=(cursor+tid)%slots,active=min(1024,slots-scanned);
+    // Keep blocks through the owner's next visit. Once full, inspect one
+    // page of candidates and stage excess misses transiently. An unbounded
+    // sweep would cycle the entire pool before earlier layers can reuse it.
+    const int limit=full?min(1024,slots):slots;
+    for(int scanned=0;scanned<limit && placed<need;scanned+=1024) {
+        const int active=min(1024,slots-scanned);
+        const int at=tid<slots-cursor?cursor+tid:tid-(slots-cursor);
         bool eligible=false;
-        if(tid<active){const auto entry=cache.slots[at];eligible=entry.last_frame!=frame && (pass==0?entry.id<0:pass==1?entry.last_frame+1<frame:true);}
-        int rank,total;Scan(scan).ExclusiveSum(int(eligible),rank,total);
-        __syncthreads();if(!tid)cut=active;__syncthreads();
-        if(eligible && rank==need-placed-1)cut=tid+1;
-        __syncthreads();
-        if(eligible && rank<need-placed) {
-            const int chosen=miss[placed+rank];const auto item=selected[chosen];const auto record=source[item.id];
-            const auto extent=(std::size_t(record.key_bytes)+15)&~std::size_t(15);
-            auto* key=cache.payload+std::size_t(at)*cache.slot_bytes;
-            output[chosen]={reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(key)|1),key+extent,record.image.key_bits,record.image.value_bits};
-            cache.slots[at]={item.id,record.generation,frame,cache.owner};directory[item.id]=at;
+        if(tid<active) {
+            const auto entry=cache.slots[at];
+            eligible=full?frame-entry.last_frame>revisit:entry.id<0;
         }
-        if(pass==0 && scanned+active==slots && total<=need-placed)full=true;
-        placed+=min(total,need-placed);cursor=(cursor+cut)%slots;
+        // Each warp scans the same 32 counts. Its inclusive prefix minus
+        // eligible lanes at and after this lane is the exclusive slot rank.
+        const int lane=tid%32,warp=tid/32;
+        const unsigned mask=__ballot_sync(0xffffffffu,eligible);
+        if(!lane)populations[warp]=__popc(mask);
         __syncthreads();
+        int prefix=populations[lane];
+        #pragma unroll
+        for(int delta=1;delta<32;delta*=2) {
+            const int add=__shfl_up_sync(0xffffffffu,prefix,delta);
+            if(lane>=delta)prefix+=add;
+        }
+        const int total=__shfl_sync(0xffffffffu,prefix,31);
+        const int rank=__shfl_sync(0xffffffffu,prefix,warp)-__popc(mask&(0xffffffffu<<lane));
+        const int remaining=need-placed;
+        if(eligible && rank==remaining-1)cut=tid+1;
+        if(eligible && rank<remaining) {
+            const int j=placed+rank;
+            const auto extent=(std::size_t(bytes[j])+15)&~std::size_t(15);
+            auto* key=cache.payload+std::size_t(at)*cache.slot_bytes;
+            output[miss[j]]={reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(key)|1),
+                key+extent,key_bits[j],value_bits[j]};
+            cache.slots[at]={ids[j],generation[j],frame,cache.owner};
+            directory[ids[j]]=at;
+        }
+        if(scanned+active==slots && total<=remaining)full=true;
+        __syncthreads();
+        const int advance=total>=remaining?cut:active;
+        cursor=advance<slots-cursor?cursor+advance:advance-(slots-cursor);
+        placed+=min(total,remaining);
     }
-    if(!tid && slots)*hand=unsigned(cursor)|(full?full_bit:0u);
+    if(!tid && slots && need)*hand=unsigned(cursor)|(full?full_bit:0u);
+    if constexpr(Multi) {
+        // Both the initial lookup and each placement round end in a block
+        // barrier. All destinations are now final. Only the owner keeps the
+        // copy bit, so duplicates can point directly at its destination.
+        for(int at=tid;at<count;at+=blockDim.x) {
+            const auto item=selected[at];
+            if(item.id<0 || item.id>=capacity || !item.token_mask)continue;
+            const unsigned owner=owners[item.id];
+            if(owner==unsigned(at))continue;
+            auto view=output[owner];
+            view.key=reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(view.key)&~std::uintptr_t(1));
+            output[at]=view;
+        }
+    }
 }
 
-__global__ void copy_planned_images(const RamBlockView* source,const SelectedBlock* selected,
+template<bool Paired> __global__ void copy_planned_images(const RamBlockView* source,const SelectedBlock* selected,
         TqBlockView* output,int count) {
     const int at=blockIdx.x;if(at>=count)return;
     const auto view=output[at];
@@ -398,8 +490,13 @@ __global__ void copy_planned_images(const RamBlockView* source,const SelectedBlo
     if(!(address&1u))return;
     const auto record=source[selected[at].id];
     auto* key=reinterpret_cast<std::uint8_t*>(address&~std::uintptr_t(1));
-    copy_image(key,record.image.key,record.key_bytes);
-    copy_image(const_cast<std::uint8_t*>(view.value),record.image.value,record.value_bytes);
+    if constexpr(Paired) {
+        if(threadIdx.x<32)copy_image<true>(key,record.image.key,record.key_bytes);
+        else copy_image<true>(const_cast<std::uint8_t*>(view.value),record.image.value,record.value_bytes);
+    } else {
+        copy_image(key,record.image.key,record.key_bytes);
+        copy_image(const_cast<std::uint8_t*>(view.value),record.image.value,record.value_bytes);
+    }
     __syncthreads();
     if(!threadIdx.x)output[at].key=key;
 }
@@ -724,8 +821,9 @@ int tq_stage_ram_selected_fixed(RamBlockView* sources,int capacity,
         const SelectedBlock* selected,int count,TqBlockView* output,
         void* arena,std::size_t arena_bytes,std::size_t stride,
         const RamStageCache* descriptor,std::int32_t* directory,
-        std::uint64_t* copied,std::uint64_t* hits,cudaStream_t stream,RamStageAppend append) {
-    if(count<0 || count>1024 || capacity<=0 || !sources || !descriptor || !directory ||
+        std::uint64_t* copied,std::uint64_t* hits,cudaStream_t stream,RamStageAppend append,
+        std::uint32_t* owners) {
+    if(count<0 || count>(owners?32*1024:1024) || capacity<=0 || !sources || !descriptor || !directory ||
         !stride || (stride&15u))return cudaErrorInvalidValue;
     if(append.tokens<0 || (append.tokens && (!append.live || !append.fp16_bytes || !append.affine8_bytes ||
         (!append.position && (append.host_position<0 || append.host_position>std::int64_t(capacity)*4-append.tokens)))))
@@ -735,10 +833,12 @@ int tq_stage_ram_selected_fixed(RamBlockView* sources,int capacity,
     if(!selected || !output || !arena || (reinterpret_cast<std::uintptr_t>(arena)&15u) ||
         stride>std::numeric_limits<std::size_t>::max()/std::size_t(count) ||
         arena_bytes<std::size_t(count)*stride)return cudaErrorInvalidValue;
-    plan_fixed_cache<<<1,1024,0,stream>>>(sources,selected,output,static_cast<std::uint8_t*>(arena),
-        count,capacity,stride,descriptor,directory,copied,hits,append);
+    const auto plan=owners?plan_fixed_cache<true>:plan_fixed_cache<false>;
+    plan<<<1,1024,0,stream>>>(sources,selected,output,static_cast<std::uint8_t*>(arena),
+        count,capacity,stride,descriptor,directory,copied,hits,append,owners);
     auto error=cudaGetLastError();if(error!=cudaSuccess)return error;
-    copy_planned_images<<<count,256,0,stream>>>(sources,selected,output,count);
+    // Overlap mapped key and value reads with one warp per payload.
+    copy_planned_images<true><<<count,64,0,stream>>>(sources,selected,output,count);
     return cudaGetLastError();
 }
 
@@ -775,7 +875,7 @@ int tq_stage_ram_selected_cached(const RamBlockView* sources,int capacity,
         stage_cache_misses<false,true,true,true><<<ctas,32,0,stream>>>(sources,selected,output,
             static_cast<std::uint8_t*>(arena),stride,cache,copied,device_cache,total,capacity);
         error=cudaGetLastError();if(error!=cudaSuccess)return error;
-        copy_planned_images<<<unsigned(total),256,0,stream>>>(sources,selected,output,total);
+        copy_planned_images<false><<<unsigned(total),256,0,stream>>>(sources,selected,output,total);
         return cudaGetLastError();
     }
     const auto grid=unsigned((std::int64_t(std::max(capacity,cache.sets))+255)/256);

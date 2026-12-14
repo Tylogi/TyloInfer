@@ -24,7 +24,10 @@ template<int F,int R,int W,int BlockWarps=4,bool Cached=false>__global__ void __
  }else project_aligned_m1_body<F,R,W,BlockWarps>(packed,stride,rows,columns,input,scales,output,half_output,blockIdx.x,scratch);
 }
 template<int F>int aligned_k_warps(int64_t rows,int64_t columns,uint64_t group_blocks=0){
- if constexpr(F==GGML_TYPE_IQ4_XS)return canonical_iq4_k_warps(columns);
+ // The aligned packet changes activation storage only. Its reduction
+ // partition must agree with the native packet, including two-warp rows.
+ if constexpr(F==GGML_TYPE_Q5_K)return whole_q8_k_warps(columns);
+ else if constexpr(F==GGML_TYPE_IQ4_XS||F==GGML_TYPE_Q6_K)return canonical_iq4_k_warps(columns);
  else if constexpr(F==GGML_TYPE_IQ1_S||F==GGML_TYPE_IQ1_M)return 1;
  else {const auto parts=columns/M1PreparedDot<F>::qk*M1PreparedDot<F>::parts;if(parts<4*32)return 1;
   const int cooperative_warps=parts%(3*32)==0&&parts%(4*32)!=0?3:4;
@@ -38,6 +41,13 @@ struct AlignedPacket{AlignedEntry entries[8];int count=0;};
 template<int F,bool AllowKCooperation=true>__device__ __forceinline__ void aligned_entry(const AlignedEntry& entry,int columns,const uint4* input,const unsigned* scales,bool half_output,unsigned tile,float* scratch){
  const auto& p=entry.p;
  if constexpr(F==GGML_TYPE_IQ1_S||F==GGML_TYPE_IQ1_M){if(columns/M1PreparedDot<F>::qk*M1PreparedDot<F>::parts>=64){project_aligned_m1_body<F,4,2>(static_cast<const uint8_t*>(p.packed),p.stride,int(p.rows),columns,input,scales,p.output,half_output,tile,scratch);return;}}
+ if constexpr(AllowKCooperation && F==GGML_TYPE_Q5_K) {
+  if(entry.warps==2) {
+   project_aligned_m1_body<F,2,2>(static_cast<const uint8_t*>(p.packed),p.stride,int(p.rows),
+       columns,input,scales,p.output,half_output,tile,scratch);
+   return;
+  }
+ }
  if constexpr(AllowKCooperation){if(entry.warps==3){project_aligned_m1_body<F,2,3>(static_cast<const uint8_t*>(p.packed),p.stride,int(p.rows),columns,input,scales,p.output,half_output,tile,scratch);return;}if(entry.warps==4){project_aligned_m1_body<F,2,4>(static_cast<const uint8_t*>(p.packed),p.stride,int(p.rows),columns,input,scales,p.output,half_output,tile,scratch);return;}}
  project_aligned_m1_body<F,2,1>(static_cast<const uint8_t*>(p.packed),p.stride,int(p.rows),columns,input,scales,p.output,half_output,tile,scratch);
 }
@@ -95,7 +105,12 @@ void matvec_m1_aligned(ggml_type type,const void* w,uint64_t stride,int64_t rows
  const auto launch=[&]<int F,int R,int W,bool Cached=false>(){constexpr int BlockWarps=W==3?3:4;const auto fn=project_aligned_m1<F,R,W,BlockWarps,Cached>;constexpr int Outputs=BlockWarps/W*R;constexpr unsigned Shared=[] {if constexpr(Cached)return SharedM1PreparedDot<F>::shared_bytes;else return 0u;}();fn<<<unsigned((rows+Outputs-1)/Outputs),dim3(32,BlockWarps),Shared,stream>>>(static_cast<const uint8_t*>(w),stride,int(rows),int(columns),static_cast<const uint4*>(input),reinterpret_cast<const unsigned*>(static_cast<const uint8_t*>(input)+columns),output,half_output);
   if(dispatch_trace::enabled())dispatch_trace::record(stream,"gguf_dense_m1_aligned",reinterpret_cast<const void*>(fn),"M=1 format="+std::to_string(F)+" k_warps="+std::to_string(W)+" shared_codebook="+std::to_string(Cached));};
  const auto format=[&]<int F>(){if constexpr(F==GGML_TYPE_IQ1_S||F==GGML_TYPE_IQ1_M){if(columns/M1PreparedDot<F>::qk*M1PreparedDot<F>::parts>=64){launch.template operator()<F,4,2,true>();return;}}
-  const auto warps=aligned_k_warps<F>(rows,columns);if(warps==3)launch.template operator()<F,2,3>();else if(warps==4)launch.template operator()<F,2,4>();else launch.template operator()<F,2,1>();};
+  const auto warps=aligned_k_warps<F>(rows,columns);
+  if constexpr(F==GGML_TYPE_Q5_K) {
+   dispatch_k_warps(warps,[&]<int W>(){launch.template operator()<F,2,W>();});
+  }else if(warps==3)launch.template operator()<F,2,3>();
+  else if(warps==4)launch.template operator()<F,2,4>();
+  else launch.template operator()<F,2,1>();};
  switch(type){
  #define CASE(F) case GGML_TYPE_##F:format.template operator()<GGML_TYPE_##F>();break;
  ALIGNED_FORMATS(CASE)
@@ -123,7 +138,8 @@ void matvec_group_m1_aligned(const DenseProjection* projections,size_t count,int
    ALIGNED_FORMATS(CASE)
    #undef CASE
    default:throw std::invalid_argument("Unsupported aligned M=1 group");}
-  const auto tiles=uint64_t(p.rows+(e.warps>1?1:7))/(e.warps>1?2:8);
+  const int outputs=2*(4/e.warps);
+  const auto tiles=uint64_t(p.rows+outputs-1)/outputs;
   if(packet.count==8||uint64_t(blocks)+tiles>INT_MAX)submit();e.begin=blocks;blocks+=unsigned(tiles);e.end=blocks;packet.entries[packet.count++]=e;
  }submit();
 }

@@ -14,6 +14,7 @@
 #include "engine/backends/cuda/ops/attention/gdn/launch.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/gguf/prefill_fusion.h"
+#include "engine/backends/cuda/ops/projection/scaled.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
 #include "engine/backends/cuda/native/env.h"
@@ -580,7 +581,16 @@ class GdnCore {
                 return output;
             }
         }
+        ScaledProjection scaled_qkv;
         const auto project = [&] {
+                if (projections.empty() && prefill_fused && t >= 512 && w_->qkv_count == 1 &&
+                    w_->input_projection.size() == 4 &&
+                    (gdn_projection_rows <= 0 || t <= gdn_projection_rows)) {
+                    auto group = project_scaled_prefix(x, w_->input_projection, w_->projection, scaled_qkv);
+                    for (const auto& item : group) projections.push_back(item.dense());
+                    if (!projections.empty() && projections.size() != 4)
+                        throw std::runtime_error("GDN gate projection count mismatch");
+                }
                 if (projections.empty() && ((t > 8 && prefill_fused) ||
                     (tyloi::cuda::Executor::current().compute().attention_grouped.value_or(grouped_projection_) &&
                      ::tyloi::ops::grouped(w_->input_projection)))) {
@@ -622,13 +632,19 @@ class GdnCore {
                                         (b==1 || value.stride(0)/t>=value.stride(1));
                                     return (!stride_setting || *stride_setting) && row_strided?value:value.contiguous();
                                 };
-                                auto qkv=linear_conv_qkv_gate_prefill_cuda(previous,direct(projected),weight,
-                                    direct(alpha.reshape({b,t,nv_})),direct(beta.reshape({b,t,nv_})),
-                                    w_->dt_bias.dense(),w_->a_log.dense(),nk_,nv_,d_,1e-6);
+                                auto a=direct(alpha.reshape({b,t,nv_})), b_gate=direct(beta.reshape({b,t,nv_}));
+                                auto qkv=scaled_qkv
+                                    ? linear_conv_qkv_gate_scaled_prefill_cuda(previous,projected,
+                                        scaled_qkv.row_exponents.dense(),scaled_qkv.column_exponents.dense(),weight,a,b_gate,
+                                        w_->dt_bias.dense(),w_->a_log.dense(),nk_,nv_,d_,1e-6,true)
+                                    : linear_conv_qkv_gate_prefill_cuda(previous,direct(projected),weight,a,b_gate,
+                                        w_->dt_bias.dense(),w_->a_log.dense(),nk_,nv_,d_,1e-6);
                                 prepared_gates={qkv[4],qkv[5]};
                                 return std::array<DenseTensor,4>{qkv[0],qkv[1],qkv[2],qkv[3]};
                             }
                         }
+                        if (scaled_qkv)
+                            projected=materialize(scaled_qkv).dense().reshape({b,t,channels});
                         auto qkv=linear_conv_qkv_prefill_cuda(previous,
                             projected.narrow(-1,0,2*kw).contiguous(),
                             projected.narrow(-1,2*kw,vw).contiguous(),weight,
@@ -813,6 +829,8 @@ class GdnCore {
             };
         auto projected=project();
         auto convolution=convolve(std::move(projected));
+        scaled_qkv={};
+        if (!projections.empty()) projections[0]={};
         auto decay=gates();
         auto recurrent=recur(convolution,std::move(decay));
         auto result=output(norm_gate(recurrent[0]));

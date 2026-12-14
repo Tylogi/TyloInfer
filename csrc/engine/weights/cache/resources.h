@@ -27,6 +27,7 @@ struct Cache::Resources {
     std::shared_ptr<RoutedExpertCache> routed;
     std::vector<std::shared_ptr<RoutedWeightPool>> routed_pools;
     std::optional<std::size_t> device_bytes;
+    std::optional<std::size_t> registration_budget;
     std::optional<std::pair<Device, std::size_t>> decode_workspace;
     std::future<void> routed_admission;
     std::atomic_uint64_t route_admission_ns{0};

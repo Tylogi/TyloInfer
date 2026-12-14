@@ -84,7 +84,17 @@ inline void run_aligned_m1() {
         for(int i=0;i<width;++i)require(blocks[i/32].qs[i%32]==reinterpret_cast<const int8_t*>(bytes)[i],"Aligned M=1 changed Q8 coordinates");
         for(int b=0;b<width/32;++b)require(std::memcmp(&blocks[b].ds,bytes+width+4*b,4)==0,"Aligned M=1 changed half-rounded scale/sum");++packets;
     };
-    const auto equal_tensor=[&](const ::tyloi::DenseTensor& a,const ::tyloi::DenseTensor& b){auto x=a.cpu(),y=b.cpu();require(x.nbytes()==y.nbytes()&&std::memcmp(x.data_ptr(),y.data_ptr(),x.nbytes())==0,"Aligned M=1 producer changed normalized/residual values");};
+    const auto equal_tensor=[](const ::tyloi::DenseTensor& a,const ::tyloi::DenseTensor& b,
+                               int width,const std::string& stage) {
+        const auto x=a.cpu(),y=b.cpu();
+        if(x.nbytes()==y.nbytes() && !std::memcmp(x.data_ptr(),y.data_ptr(),x.nbytes()))return;
+        const auto* p=static_cast<const unsigned char*>(x.data_ptr());
+        const auto* q=static_cast<const unsigned char*>(y.data_ptr());
+        std::size_t at=0;
+        while(at<std::min(x.nbytes(),y.nbytes()) && p[at]==q[at])++at;
+        throw std::runtime_error("Aligned M=1 "+stage+" differs at byte "+std::to_string(at)+
+            " K="+std::to_string(width)+" dtype="+std::to_string(int(a.scalar_type())));
+    };
     for(int width:{256,768,4096,16640})for(auto dtype:{::tyloi::kFloat16,::tyloi::kFloat32}) {
         auto h=::tyloi::cuda::empty({1,width},::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));for(int j=0;j<width;++j)h.data_ptr<float>()[j]=.13f*std::sin(float(j)*.173f);
         auto x=h.to(::tyloi::Device(::tyloi::kCUDA,mfq_current_cuda_device()),dtype);::tyloi::DenseTensor gate;
@@ -96,13 +106,13 @@ inline void run_aligned_m1() {
         for(bool silu:{false,true}) {gg::quantize_gated_input(x.data_ptr(),gate.data_ptr(),dtype==::tyloi::kFloat16,1,width,silu,n.data_ptr(),stream);gg::quantize_gated_input_m1_aligned(x.data_ptr(),gate.data_ptr(),dtype==::tyloi::kFloat16,1,width,silu,a.data_ptr(),stream);equal_packet(n,a,width);}
         auto weight=::tyloi::cuda::ones({width},x.options().dtype(::tyloi::kFloat32)),yn=::tyloi::cuda::empty({1,width},weight.options()),ya=::tyloi::cuda::empty_like(yn);
         gg::quantize_rms_input(x.data_ptr(),dtype==::tyloi::kFloat16,weight.data_ptr<float>(),1,width,1.e-6f,.25f,yn.data_ptr<float>(),n.data_ptr(),stream);
-        gg::quantize_rms_input_m1_aligned(x.data_ptr(),dtype==::tyloi::kFloat16,weight.data_ptr<float>(),1,width,1.e-6f,.25f,ya.data_ptr<float>(),a.data_ptr(),stream);equal_packet(n,a,width);equal_tensor(yn,ya);
+        gg::quantize_rms_input_m1_aligned(x.data_ptr(),dtype==::tyloi::kFloat16,weight.data_ptr<float>(),1,width,1.e-6f,.25f,ya.data_ptr<float>(),a.data_ptr(),stream);equal_packet(n,a,width);equal_tensor(yn,ya,width,"RMS");
         auto residual=x.to(::tyloi::kFloat16),sn=::tyloi::cuda::empty_like(residual),sa=::tyloi::cuda::empty_like(residual),rn=::tyloi::cuda::empty_like(residual),ra=::tyloi::cuda::empty_like(residual);
         gg::quantize_acc_rms_input(residual.data_ptr(),gate.data_ptr(),dtype==::tyloi::kFloat32,weight.data_ptr<float>(),1,width,1.e-6f,.25f,sn.data_ptr(),rn.data_ptr(),n.data_ptr(),stream);
-        gg::quantize_acc_rms_input_m1_aligned(residual.data_ptr(),gate.data_ptr(),dtype==::tyloi::kFloat32,weight.data_ptr<float>(),1,width,1.e-6f,.25f,sa.data_ptr(),ra.data_ptr(),a.data_ptr(),stream);equal_packet(n,a,width);equal_tensor(sn,sa);equal_tensor(rn,ra);
+        gg::quantize_acc_rms_input_m1_aligned(residual.data_ptr(),gate.data_ptr(),dtype==::tyloi::kFloat32,weight.data_ptr<float>(),1,width,1.e-6f,.25f,sa.data_ptr(),ra.data_ptr(),a.data_ptr(),stream);equal_packet(n,a,width);equal_tensor(sn,sa,width,"sum");equal_tensor(rn,ra,width,"residual");
     }
     const ggml_type formats[]={GGML_TYPE_IQ1_S,GGML_TYPE_IQ1_M,GGML_TYPE_IQ2_XXS,GGML_TYPE_IQ2_XS,GGML_TYPE_IQ2_S,GGML_TYPE_IQ3_XXS,GGML_TYPE_IQ3_S,GGML_TYPE_Q2_K,GGML_TYPE_Q4_K,GGML_TYPE_Q5_K,GGML_TYPE_Q6_K,GGML_TYPE_IQ4_XS};
-    for(int width:{768,2560,4096,6144,16640}) {
+    for(int width:{768,1536,2560,4096,6144,16640}) {
         Source source;std::vector<tyloi::GgmlQuantizedTensor> wa,wb;
         for(auto format:formats){const auto name=std::to_string(int(format));source.add("a"+name,{7,width},format);source.add("b"+name,{9,width},format);wa.push_back(load_canonical(source,"a"+name,mfq_current_cuda_device()));wb.push_back(load_canonical(source,"b"+name,mfq_current_cuda_device()));shared_rows(wa.back(),wb.back());}
         for(auto dtype:{::tyloi::kFloat16,::tyloi::kFloat32}) {
@@ -114,11 +124,11 @@ inline void run_aligned_m1() {
             const auto reference=[&](const tyloi::GgmlQuantizedTensor& w){auto y=::tyloi::cuda::empty({w.out},x.options());if(dtype==::tyloi::kFloat16)gg::matvec_q8_f16(w.type,w.packed.data_ptr(),w.row_bytes,w.out,width,n.data_ptr(),1,y.data_ptr(),stream);else gg::matvec_q8(w.type,w.packed.data_ptr(),w.row_bytes,w.out,width,n.data_ptr(),1,y.data_ptr<float>(),stream);return y.cpu();};
             for(const auto& w:wa)ea.push_back(reference(w));for(const auto& w:wb)eb.push_back(reference(w));
             auto guarded_a=::tyloi::cuda::full({9},-123.,x.options()),guarded_b=::tyloi::cuda::full({11},-123.,x.options());auto ya=guarded_a.narrow(0,1,7),yb=guarded_b.narrow(0,1,9);
-            for(size_t i=0;i<wa.size();++i)for(size_t j=0;j<wb.size();++j){const gg::DenseProjection p[]={{wa[i].packed.data_ptr(),wa[i].row_bytes,7,ya.data_ptr(),wa[i].type},{wb[j].packed.data_ptr(),wb[j].row_bytes,9,yb.data_ptr(),wb[j].type}};ya.fill_(NAN);yb.fill_(NAN);gg::matvec_group_m1_aligned(p,2,width,a.data_ptr(),dtype==::tyloi::kFloat16,stream);equal_tensor(ya,ea[i]);equal_tensor(yb,eb[j]);auto ga=guarded_a.to(::tyloi::kCPU,::tyloi::kFloat32),gb=guarded_b.to(::tyloi::kCPU,::tyloi::kFloat32);require(ga.data_ptr<float>()[0]==-123&&ga.data_ptr<float>()[8]==-123&&gb.data_ptr<float>()[0]==-123&&gb.data_ptr<float>()[10]==-123,"Aligned M=1 overwrote output boundaries");++pairs;}
+            for(size_t i=0;i<wa.size();++i)for(size_t j=0;j<wb.size();++j){const gg::DenseProjection p[]={{wa[i].packed.data_ptr(),wa[i].row_bytes,7,ya.data_ptr(),wa[i].type},{wb[j].packed.data_ptr(),wb[j].row_bytes,9,yb.data_ptr(),wb[j].type}};ya.fill_(NAN);yb.fill_(NAN);gg::matvec_group_m1_aligned(p,2,width,a.data_ptr(),dtype==::tyloi::kFloat16,stream);equal_tensor(ya,ea[i],width,"pair A type="+std::to_string(int(wa[i].type)));equal_tensor(yb,eb[j],width,"pair B type="+std::to_string(int(wb[j].type)));auto ga=guarded_a.to(::tyloi::kCPU,::tyloi::kFloat32),gb=guarded_b.to(::tyloi::kCPU,::tyloi::kFloat32);require(ga.data_ptr<float>()[0]==-123&&ga.data_ptr<float>()[8]==-123&&gb.data_ptr<float>()[0]==-123&&gb.data_ptr<float>()[10]==-123,"Aligned M=1 overwrote output boundaries");++pairs;}
             // More than one packet, with empty entries between live members.
             std::vector<::tyloi::DenseTensor> extra;std::vector<gg::DenseProjection> descriptors;
             for(size_t i=0;i<wa.size();++i){extra.push_back(::tyloi::cuda::empty({7},x.options()));descriptors.push_back({wa[i].packed.data_ptr(),wa[i].row_bytes,7,extra.back().data_ptr(),wa[i].type});if(i%3==0)descriptors.push_back({nullptr,0,0,nullptr,wa[i].type});}
-            gg::matvec_group_m1_aligned(descriptors.data(),descriptors.size(),width,a.data_ptr(),dtype==::tyloi::kFloat16,stream);for(size_t i=0;i<extra.size();++i)equal_tensor(extra[i],ea[i]);
+            gg::matvec_group_m1_aligned(descriptors.data(),descriptors.size(),width,a.data_ptr(),dtype==::tyloi::kFloat16,stream);for(size_t i=0;i<extra.size();++i)equal_tensor(extra[i],ea[i],width,"group type="+std::to_string(int(wa[i].type)));
         }
     }
     std::cout<<"Aligned M=1 native packet bits, fused producers, mixed-format tails and multi-packet groups: "<<packets<<" packets, "<<pairs<<" pairs PASS\n";

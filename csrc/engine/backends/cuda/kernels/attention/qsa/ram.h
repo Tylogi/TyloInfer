@@ -158,11 +158,13 @@ int tq_stage_ram_selected_cached(const RamBlockView* sources,int capacity,
     const RamStageCache& envelope,std::uint64_t* copied_bytes,
     std::uint64_t* hit_blocks,cudaStream_t stream,const RamStageCache* device_cache);
 
-// Unique singleton selections with one opaque image per cache slot. A per-layer
+// Fixed-size selections with one opaque image per cache slot. A per-layer
 // directory is only a hint: every hit validates owner, ID and generation. The
 // shared descriptor may be empty before the optional cache is activated. This
 // cache must not be shared with the variable-slot set-associative path.
 // directory has capacity entries, initialized to -1; locks[0] is the clock hand.
+// A multi-query window passes the combined count and a capacity-sized owners
+// scratch buffer. A null buffer requires a single query with unique valid ids.
 // A live append can be published by the same cooperative planner. The
 // publication remains ordered before every selected descriptor read.
 struct RamStageAppend {
@@ -177,7 +179,7 @@ int tq_stage_ram_selected_fixed(RamBlockView* sources,int capacity,
     void* arena,std::size_t arena_bytes,std::size_t slot_bytes,
     const RamStageCache* device_cache,std::int32_t* directory,
     std::uint64_t* copied_bytes,std::uint64_t* hit_blocks,cudaStream_t stream,
-    RamStageAppend append={});
+    RamStageAppend append={},std::uint32_t* owners=nullptr);
 
 enum class RamStageStep {Available,Hydrated};
 // Available copies resident images and packed cache hits, leaving null views

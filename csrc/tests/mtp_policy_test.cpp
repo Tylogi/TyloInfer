@@ -28,6 +28,36 @@ int main() {
     check_resident_depth_policy();
     using namespace tyloi::engine::mtp;
     {
+        // Graph initialization never prices a window. Only a changing
+        // expert cache requires the extra ordinary baseline before widening.
+        struct Trial { int transfer_step, ordinary_steps, shallow_steps; };
+        // Rechecking ordinary latency also repeats the first draft width.
+        for (const auto [transfer_step, ordinary_steps, shallow_steps] :
+                {Trial{-1, 3, 3}, Trial{0, 10, 4}, Trial{4, 8, 4}}) {
+            CohortPolicy group({"a", "b"}, 3, 0, false);
+            std::uint64_t bytes = 0;
+            group.begin_graph_calibration(bytes);
+            CohortPolicy::Clock::time_point now{};
+            int plain = 0, shallow = 0;
+            for (int step = 0; step < 30; ++step) {
+                group.set_probe_horizon(512 - step, 1);
+                const int depth = group.depth();
+                if (depth > 1) break;
+                const auto start = now;
+                now += std::chrono::milliseconds(step == 0 ? 150 : depth ? 14 : 10);
+                if (step == transfer_step) ++bytes;
+                group.check_transfers([&] { return bytes; });
+                const std::array<BatchAcceptance, 2> accepted{{{depth, depth}, {depth, depth}}};
+                group.observe(depth, accepted, start, now, step != 0, false);
+                if (step && depth) ++shallow;
+                if (step && !depth) ++plain;
+            }
+            require(group.depth() == 2 && group.cost(0) == 10.);
+            require(plain == ordinary_steps && shallow == shallow_steps);
+            group.check_transfers([]() -> std::uint64_t { throw std::runtime_error("stale transfer probe"); });
+        }
+    }
+    {
         std::vector<std::int32_t> tokens;
         assign_tokens(tokens, std::array<std::int64_t, 2>{0, 7}, 8);
         require(tokens == std::vector<std::int32_t>{0, 7});

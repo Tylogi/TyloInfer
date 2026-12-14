@@ -69,6 +69,40 @@ static void capture_window(DecodeWindow& window, Body body) {
     capture->complete();
 }
 
+static void check_captured_cat() {
+    namespace tb = tyloi::cuda;
+    const auto context = default_context();
+    const auto stream = mfq_current_cuda_stream();
+    const auto pool = GraphPoolLease::acquire(context, stream);
+    const auto opts = TensorOptions().device(kCUDA).dtype(kUInt8);
+    for (const int count : {2, 4, 33, 67}) {
+        std::vector<DenseTensor> inputs;
+        for (int i = 0; i < count; ++i) {
+            const int offset = i % 5;
+            const int length = i == 2 ? 0 : (i % 4 == 1 ? 8193 : i + 1);
+            inputs.push_back(tb::empty({1, length + offset}, opts).narrow(1, offset, length));
+        }
+        DenseTensor output;
+        const auto body = [&] { output = tb::cat(inputs, -1); };
+        { GraphWarmupScope warmup(context, stream); body(); }
+        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
+        output = {};
+        Graph graph;
+        graph.capture_begin_shared(); body(); graph.capture_end();
+        for (int delta : {1, 70}) {
+            for (int i = 0; i < count; ++i)
+                if (inputs[i].numel()) inputs[i].fill_(delta + i);
+            graph.replay();
+            auto actual = output.to(kCPU);
+            std::int64_t at = 0;
+            for (int i = 0; i < count; ++i)
+                for (std::int64_t j = 0; j < inputs[i].numel(); ++j)
+                    check(actual.data_ptr<std::uint8_t>()[at++] == delta + i, "captured cat row differs");
+            check(at == actual.numel(), "captured cat length differs");
+        }
+    }
+}
+
 static void check_attention_logical_prefix() {
 
     const auto context = default_context();
@@ -1207,7 +1241,7 @@ int main(int argc, char** argv) try {
         else if (option == "--workspace-loan-check") { check_workspace_loan(); check_graph_workspace_reuse(); }
         else if (option == "--sampling-bench") benchmark_sampling_keys();
         else if (option == "--conditional-compact-sampling-check") check_conditional_compact_sampling();
-        else if (option == "--inline-tensor-check") check_inline_tensors(execution.device);
+        else if (option == "--inline-tensor-check") { check_inline_tensors(execution.device); check_captured_cat(); }
         else if (option == "--sampling-fallback-check") check_sampling_fallback();
         else if (option == "--sampling-check") benchmark_sampling_keys(false);
         else if (option == "--transfer-copy-bench") benchmark_transfer_copy();
@@ -1221,6 +1255,7 @@ int main(int argc, char** argv) try {
     check(argc == 1, "usage: mfq-cuda-engine-state-test [check]");
     check_dma_copy_buckets();
     check_inline_tensors(execution.device);
+    check_captured_cat();
     check_workspace_loan();
     check_kv_memory(execution);
     check_exclusive_kv(execution);

@@ -251,8 +251,8 @@ bool ResidualCore::can_fuse(const DenseTensor& input)const {
     return false;
 }
 bool ResidualCore::can_chain(const DenseTensor& input) const {
-    // Both the singleton callback and the long-prefill packet preparation
-    // preserve the separate FP32 post and normalization rounding boundaries.
+    // The prepare callback preserves the FP32 post rounding boundary for
+    // each row. Its declared window is independent of long prefill reuse.
     const auto& options = Executor::current().residual_options();
     if (!initialized_ ||
         !options.fused_projections || !options.fused_post_norm ||
@@ -262,17 +262,24 @@ bool ResidualCore::can_chain(const DenseTensor& input) const {
         !norm || norm.device() != input.device() || norm.scalar_type() != kFloat32 ||
         norm.dim() != 1 || norm.numel() != 8192 || !norm.is_contiguous()) return false;
     const auto rows = input.numel() / 8192;
-    if (rows == 1) {
-        if (!prepare_override || prepare_max_tokens < 1) return false;
-    } else if (!reuse_projection_input || input.dim() != 3 || input.size(0) != 1 ||
-               rows < 512 || rows > 8192) return false;
+    const bool callback_window = prepare_override && rows > 0 && rows <= prepare_max_tokens;
+    if (!callback_window && (!reuse_projection_input || input.dim() != 3 || input.size(0) != 1 ||
+               rows < 512 || rows > 8192)) return false;
     const auto matches = [&](const Tensor& tensor, int rows, int columns) {
         const auto* w = tensor.representation<GgmlQuantizedTensor>();
         return w && w->type == GGML_TYPE_Q8_0 && w->out == rows && w->neuron_len == columns &&
             w->packed.device() == input.device() && !gguf::original_input(*w);
     };
-    return matches(down.weight, 256, 8192) && matches(up.weight, 8192, 256) &&
+    const bool chain=matches(down.weight, 256, 8192) && matches(up.weight, 8192, 256) &&
         matches(injection.weight, 4, 8192);
+    if(chain && !callback_window && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH",false)) {
+        static thread_local std::int64_t reported=0;
+        if(reported!=rows) {
+            reported=rows;
+            std::fprintf(stderr,"native_residual_prefill chain=1 rows=%lld\n",static_cast<long long>(rows));
+        }
+    }
+    return chain;
 }
 ResidualCore::Result ResidualCore::fused(const DenseTensor& input,const DenseTensor& residual,const DenseTensor& gate,bool after)const {
     throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");

@@ -93,10 +93,10 @@ DenseTensor project_prefill_experts(std::span<const Tensor> gate_up, const Tenso
             const auto& group = rows.groups[index];
             compact.groups.push_back({group.expert, compact.tokens, group.count});
             compact.tokens += group.count;
-            inputs.push_back(rows.inputs.narrow(0, group.begin, group.count));
-            slots.push_back(rows.slots.narrow(0, group.begin, group.count));
+            inputs.push_back(rows.indices().inputs.narrow(0, group.begin, group.count));
+            slots.push_back(rows.indices().slots.narrow(0, group.begin, group.count));
         }
-        compact.inputs = compact.slots = cuda::arange(compact.tokens, rows.slots.options());
+        compact.grouped.inputs = compact.grouped.slots = cuda::arange(compact.tokens, rows.indices().slots.options());
         compact_input = input.index_select(0, cuda::cat(inputs, 0));
         destinations = cuda::cat(slots, 0);
     };
@@ -134,7 +134,7 @@ DenseTensor project_prefill_experts(std::span<const Tensor> gate_up, const Tenso
         } else {
             for (std::size_t i = 0; i < wave.indices.size(); ++i) {
                 const auto& group = rows.groups[wave.indices[i]];
-                auto selected = input.index_select(0, rows.inputs.narrow(0, group.begin, group.count));
+                auto selected = input.index_select(0, rows.indices().inputs.narrow(0, group.begin, group.count));
                 auto left = arithmetic[0].project(group.expert, images[0].images[i], selected);
                 auto right = gate_up.size() == 2
                     ? arithmetic[1].project(group.expert, images[1].images[i], selected) : DenseTensor{};
@@ -155,7 +155,7 @@ DenseTensor project_prefill_experts(std::span<const Tensor> gate_up, const Tenso
                 auto source = compact_hidden.defined()
                     ? compact_hidden.narrow(0, local.begin, local.count) : std::move(hidden[i]);
                 auto value = arithmetic[roles - 1].project(group.expert, images.images[i], source);
-                result.index_copy_(0, rows.slots.narrow(0, group.begin, group.count), value);
+                result.index_copy_(0, rows.indices().slots.narrow(0, group.begin, group.count), value);
             }
         }
         compact_hidden = {};

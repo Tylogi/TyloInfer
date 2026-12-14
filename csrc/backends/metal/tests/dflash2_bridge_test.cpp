@@ -4,6 +4,7 @@
 #include "engine/generation/mtp/sampling.h"
 #include "engine/models/dflash2/load.h"
 #include "engine/backends/metal/models/dflash2_tree_policy.h"
+#include "engine/backends/metal/models/dflash2_sampling.h"
 #include "backends/metal/models/dflash2/mlx_dflash2.h"
 #include "engine/weights/memory.h"
 #include <mlx/io.h>
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <numeric>
+#include <random>
 #include <fstream>
 #include <iostream>
 #include <unistd.h>
@@ -36,6 +38,52 @@ Tensor greedy(const models::Mtp& draft, const models::CausalModel& target,
     return result;
 }
 
+
+void check_sampled_tree() {
+    using namespace metal::dflash2;
+    const std::array<Draw, 2> siblings{Draw{0, 0, 0, {{0, 1}, {.6f, .4f}}},
+        Draw{0, 0, 1, {{1}, {1.f}}}};
+    SampleHistory isolated;
+    require(select_child({{0, 1, 2}, {.1f, .2f, .7f}}, siblings, 0,
+        [] { return .9; }, isolated) == 2, "tree failed to remove rejected sibling mass");
+
+    std::mt19937_64 rng(42);
+    const auto uniform = [&] { return std::generate_canonical<double, 53>(rng); };
+    const models::MtpTreeInput input{7, 8, {}, {}, 1., uniform};
+    std::array<std::uint32_t, 7 * 16> ids;
+    std::array<float, 7 * 16 * 16> scores;
+    for (int i = 0; i < int(ids.size()); ++i) ids[i] = i % 16;
+    for (int i = 0; i < int(scores.size()); ++i) scores[i] = i % 16 < 3 ? 1.f - .3f * (i % 16) : -6.f;
+    const Distribution target{{0, 1, 2, 31}, {.12f, .28f, .17f, .43f}};
+    const std::vector<Distribution> targets(8, target);
+    const auto history = std::make_shared<SampleHistory>();
+    bool branched = false;
+    for (int width : {2, 4, 8}) {
+        std::array<int, 32> counts{};
+        constexpr int trials = 10000;
+        for (int trial = 0; trial < trials; ++trial) {
+            const auto tree = sampled_tree(42, input, ids, scores, history);
+            for (int i = 1; i < width; ++i) for (int j = 1; j < i; ++j) {
+                if (tree.parents[i] != tree.parents[j]) continue;
+                branched = true;
+                require(tree.tokens[i] != tree.tokens[j], "sampled sibling was drawn twice");
+            }
+            const auto tokens = tree.sample(std::span(targets).first(width), uniform);
+            require(int(tokens.size()) == width && target.probability(tokens[0]) > 0,
+                "sampled tree emitted a token outside the target");
+            ++counts[tokens[0]];
+            for (int i = 1; i < width; ++i) {
+                const bool on_path = tokens[tree.parents[i]] == tree.tokens[i];
+                require(on_path ? target.probability(tokens[i]) > 0 : tokens[i] == -1,
+                    "sampled verification visited a rejected branch");
+            }
+        }
+        for (int token : target.tokens)
+            require(std::abs(double(counts[token]) / trials - target.probability(token)) < .02,
+                "sampled tree pruning changed the target distribution");
+    }
+    require(branched, "sampled tree never considered siblings");
+}
 
 void check_compact_sampling() {
     namespace mtp = tyloi::engine::mtp;
@@ -123,7 +171,13 @@ void check_tree_policy() {
 }
 
 void check_ring_attention() {
-    for (const int heads : {16, 32}) for (const int lanes : {2, 3, 4, 8}) {
+    const auto columns = [](int a, int b, int window = 2048) {
+        return metal::detail::dflash2_history_columns(window, std::array{a, b});
+    };
+    require(columns(0, 0) == 128 && columns(128, 3) == 128 && columns(1, 129) == 256 &&
+        columns(2047, 167) == 2048 && columns(0, 2048) == 2048 && columns(2049, 1) == 2048 &&
+        columns(16, 32, 512) == 512, "DFlash2 history width omitted a live or wrapped slot");
+    for (const int heads : {16, 32}) for (const int lanes : {1, 2, 3, 4, 8}) {
         const int kv = heads == 16 ? 2 : 8;
         const auto signal = [](mx::Shape shape, float offset) {
             int count = 1; for (const int size : shape) count *= size;
@@ -137,8 +191,7 @@ void check_ring_attention() {
             keys.push_back(signal({1, kv, 2048, 128}, lane * .3f));
             values.push_back(signal({1, kv, 2048, 128}, lane * .2f + 1.f));
         }
-        for (const int position : {0, 167, 2047}) {
-            if (lanes > 4 && position > 512) continue;
+        for (const int position : {0, 128, 129, 167, 513, 2047}) {
             std::vector<int> offsets;
             std::vector<mx::array> masks;
             for (int lane = 0; lane < lanes; ++lane) {
@@ -149,12 +202,41 @@ void check_ring_attention() {
                 masks.push_back(mx::reshape(mx::concatenate({(slots >= lower) & (slots < mx::array(end)),
                     mx::ones({8, 8}, mx::bool_)}, 1), {1, 1, 8, 2056}));
             }
+            const auto full_keys = mx::concatenate({mx::concatenate(keys, 0), key}, 2);
+            const auto full_values = mx::concatenate({mx::concatenate(values, 0), value}, 2);
+            const auto full_mask = mx::concatenate(masks, 0);
+            auto expected = mx::fast::scaled_dot_product_attention(query, full_keys, full_values,
+                1.f / std::sqrt(128.f), "", full_mask);
+            if (position != 2047) {
+                const int live = metal::detail::dflash2_history_columns(2048, offsets);
+                const auto pack = [&](const auto& history, const auto& next) {
+                    std::vector<mx::array> pieces;
+                    for (const auto& ring : history)
+                        pieces.push_back(mx::slice(ring, {0, 0, 0, 0}, {1, kv, live, 128}));
+                    return mx::concatenate({mx::concatenate(pieces, 0), next}, 2);
+                };
+                auto valid = mx::slice(full_mask, {0, 0, 0, 0}, {lanes, 1, 8, live});
+                auto mask = mx::concatenate({valid, mx::ones({lanes, 1, 8, 8}, mx::bool_)}, 3);
+                auto trimmed = mx::fast::scaled_dot_product_attention(query,
+                    pack(keys, key), pack(values, value), 1.f / std::sqrt(128.f), "", mask);
+                if (heads == 16) {
+                    const auto delta = mx::astype(trimmed, mx::float32) - mx::astype(expected, mx::float32);
+                    require(mx::max(mx::abs(delta)).item<float>() < .002f, "DFlash2 compact 16-head BF16 attention");
+                }
+                // The short and long BF16 attention paths can use different
+                // reductions. Check against the same full-window FP32 calculation.
+                const auto reference = mx::fast::scaled_dot_product_attention(mx::astype(query, mx::float32),
+                    mx::astype(full_keys, mx::float32), mx::astype(full_values, mx::float32),
+                    1.f / std::sqrt(128.f), "", full_mask);
+                const auto diff = mx::abs(mx::astype(trimmed, mx::float32) - reference);
+                const auto peak = mx::max(diff).item<float>();
+                const auto rms = std::sqrt(mx::mean(diff * diff).item<float>());
+                require(std::isfinite(peak) && peak <= .012f && rms <= .002f,
+                    "DFlash2 compact history differs from FP32 masked reference");
+            }
+            if (lanes == 1 || (lanes > 4 && position > 512)) continue;
             const auto actual = metal::detail::dflash2_ring_attention(query, key, value, keys, values,
                 mx::array(offsets.begin(), {lanes}, mx::int32));
-            auto expected = mx::fast::scaled_dot_product_attention(query,
-                mx::concatenate({mx::concatenate(keys, 0), key}, 2),
-                mx::concatenate({mx::concatenate(values, 0), value}, 2),
-                1.f / std::sqrt(128.f), "", mx::concatenate(masks, 0));
             expected = mx::reshape(mx::transpose(expected, {0, 2, 1, 3}), {lanes, 8, heads * 128});
             const auto error = mx::abs(mx::astype(actual, mx::float32) - mx::astype(expected, mx::float32));
             const float peak = mx::max(error).item<float>();
@@ -282,6 +364,19 @@ void check(const std::filesystem::path& directory, metal::Executor& executor) {
         require(trees[lane].tokens == reference_trees[lane].tokens &&
             trees[lane].parents == reference_trees[lane].parents && trees[lane].reach == reference_trees[lane].reach,
             "shared tree proposals lost lookup, branch reach or independent anchors");
+    require(draft->queues_sampled_tree(), "Metal DFlash2 omitted sampled tree proposals");
+    auto sampled = tree_input;
+    for (auto& input : sampled) {
+        input.rows = input.depth + 1;
+        input.temperature = .9;
+        input.uniform = [] { return .42; };
+    }
+    auto sampled_job = draft->greedy_tree_batch(*target, rows, sampled, {});
+    trees.clear();
+    while (auto step = sampled_job.next()) if (step.value) trees = std::move(*step.value);
+    require(trees.size() == 2 && trees[0].sample && trees[1].sample &&
+        trees[0].tokens.size() == 8 && trees[1].tokens.size() == 4 && a->position() == 17 && c->position() == 19,
+        "sampled tree lost lane depths or changed committed context");
     const std::array duplicate{rows[0], rows[0]};
     bool repeated = false;
     try { auto invalid = draft->greedy_draft_batch(*target, duplicate, {}); (void)invalid.next(); }
@@ -375,7 +470,7 @@ void check(const std::filesystem::path& directory, metal::Executor& executor) {
 int main() {
     const auto directory = std::filesystem::temp_directory_path() / ("tyloinfer-dflash2-bridge-" + std::to_string(getpid()));
     try {
-        check_tree_policy();
+        check_tree_policy(); check_sampled_tree();
         mx::set_default_device(mx::Device::gpu);
         auto stream = std::make_shared<tyloi::metal::Stream>(mx::default_stream(mx::Device::gpu));
         tyloi::metal::Executor executor(stream);

@@ -652,9 +652,9 @@ void shared_cache_owners(int& cases) {
     ++cases;
 }
 
-void fixed_cache_graph(int count,int sets,int& cases,bool appended=false) {
+void fixed_cache_graph(int count,int sets,int& cases,bool appended=false,bool window=false,unsigned plane_bytes=0) {
     constexpr int capacity=2048,owners=3;
-    constexpr std::size_t stride=256;
+    const std::size_t stride=plane_bytes?2*((plane_bytes+15u)&~15u):256;
     const int slots_count=sets*tq::ram_cache_ways;
     Pinned payload(owners*capacity*stride);
     for(std::size_t i=0;i<owners*capacity*stride;++i)payload.host[i]=std::uint8_t(i*13+i/257);
@@ -669,6 +669,7 @@ void fixed_cache_graph(int count,int sets,int& cases,bool appended=false) {
     Device<std::uint8_t> cached(slots_count*stride),arena(count*stride+32);
     Device<tq::RamStageCache> descriptor(1);
     Device<std::int32_t> directory(owners*capacity);
+    Device<std::uint32_t> scratch(capacity);
     directory.put(std::vector<std::int32_t>(owners*capacity,-1));
     const tq::RamStageCache layout{slots.p,locks.p,frame.p,cached.p,slots_count*stride,stride,sets};
     Graph graph;check(cudaError_t(tq::tq_reset_ram_stage_cache(layout,graph.stream)));
@@ -680,10 +681,11 @@ void fixed_cache_graph(int count,int sets,int& cases,bool appended=false) {
     // exercise stale hints left by eviction, rollback and lazy cache activation.
     auto stage=[&]{check(cudaError_t(tq::tq_stage_ram_selected_fixed(sources.p,capacity,selected.p,count,
         output.p,arena.p+16,count*stride,stride,descriptor.p,directory.p,copied.p,hits.p,graph.stream,
-        appended?tq::RamStageAppend{live.p,position.p,0,5,96,64}:tq::RamStageAppend{})));};
+        appended?tq::RamStageAppend{live.p,position.p,0,5,96,64}:tq::RamStageAppend{},window?scratch.p:nullptr)));};
     stage();check(cudaStreamSynchronize(graph.stream));
     check(cudaStreamBeginCapture(graph.stream,cudaStreamCaptureModeThreadLocal));stage();
     check(cudaStreamEndCapture(graph.stream,&graph.graph));check(cudaGraphInstantiate(&graph.exec,graph.graph,0));
+    bool replaced_cached_block=false;
     for(int replay=0;replay<31;++replay) {
         const int owner=(replay/2)%owners,offset=(replay/6)*71;
         auto current=(replay==0 || replay==20)?tq::RamStageCache{}:layout;
@@ -692,11 +694,15 @@ void fixed_cache_graph(int count,int sets,int& cases,bool appended=false) {
         std::vector<tq::RamBlockView> records(capacity);
         std::vector<tq::SelectedBlock> ids(count);
         for(int i=0;i<count;++i) {
-            const int id=(i*7+offset)%capacity;
+            const int id=((window?i%1311:i)*7+offset)%capacity;
             const auto base=(owner*capacity+id)*stride;
             auto& r=records[id];r={{payload.mapped+base+1,payload.mapped+base+133,
                 unsigned(i%3==0?0:i%3==1?254:4),tq::tq_precision_flags(255,12)},
                 unsigned(17+i%83),unsigned(11+i%97),std::uint64_t(replay/6+1)};
+            if(plane_bytes) {
+                r.image={payload.mapped+base,payload.mapped+base+stride/2,254,254};
+                r.key_bytes=r.value_bytes=plane_bytes;
+            }
             ids[i]={id,unsigned(i%15+1)};
             if(i%47==0)ids[i].id=-1;
             if(i%61==0)ids[i].id=capacity;
@@ -709,7 +715,10 @@ void fixed_cache_graph(int count,int sets,int& cases,bool appended=false) {
         }
         const auto original=records;
         if(appended) {
-            const int first=std::min(capacity-3,ids.back().id),start=first*4+(replay&3);
+            // On a second visit, overwrite a previously cacheable selection.
+            // The directory may still point to its pre-append generation.
+            const int target=(replay&1)?ids[1].id:ids.back().id;
+            const int first=std::min(capacity-3,target),start=first*4+(replay&3);
             position.put({start});
             for(int id=first;id<(start+8)/4;++id) {
                 const auto base=(owner*capacity+id)*stride;
@@ -728,8 +737,15 @@ void fixed_cache_graph(int count,int sets,int& cases,bool appended=false) {
         check(cudaMemcpy(before.data(),slots.p,before.size()*sizeof(before[0]),cudaMemcpyDeviceToHost));
         check(cudaMemcpy(hints.data(),directory.p,capacity*sizeof(int),cudaMemcpyDeviceToHost));
         std::uint64_t expected_hits=0,expected_copied=0;
+        std::vector<bool> accounted(capacity);
         for(auto item:ids)if(item.id>=0 && item.id<capacity && item.token_mask) {
+            if(accounted[item.id])continue;
+            accounted[item.id]=true;
             const auto& r=records[item.id];const int slot=hints[item.id];
+            if(appended && current.sets && slot>=0 && slot<slots_count &&
+                    r.generation==tq::ram_uncached_generation && original[item.id].generation!=r.generation &&
+                    before[slot].id==item.id && before[slot].owner==current.owner &&
+                    before[slot].generation==original[item.id].generation)replaced_cached_block=true;
             const bool hit=current.sets && r.generation!=tq::ram_uncached_generation && slot>=0 && slot<slots_count &&
                 before[slot].id==item.id && before[slot].owner==current.owner && before[slot].generation==r.generation;
             if(hit) {++expected_hits;records[item.id].image.key=records[item.id].image.value=nullptr;}
@@ -744,9 +760,14 @@ void fixed_cache_graph(int count,int sets,int& cases,bool appended=false) {
         std::vector<tq::TqBlockView> actual(count);check(cudaMemcpy(actual.data(),output.p,count*sizeof(actual[0]),cudaMemcpyDeviceToHost));
         std::uint8_t guard[16];check(cudaMemcpy(guard,arena.p,16,cudaMemcpyDeviceToHost));for(auto b:guard)if(b!=0x5a)throw std::runtime_error("Fixed cache leading guard");
         check(cudaMemcpy(guard,arena.p+16+count*stride,16,cudaMemcpyDeviceToHost));for(auto b:guard)if(b!=0x5a)throw std::runtime_error("Fixed cache trailing guard");
+        std::vector<tq::TqBlockView> resolved(capacity);
         for(int i=0;i<count;++i) {
             const auto item=ids[i];const auto view=actual[i];
             if(item.id<0 || item.id>=capacity || !item.token_mask) {if(view.key || view.value)throw std::runtime_error("Fixed cache invalid mask");continue;}
+            auto& first=resolved[item.id];
+            if(first.key && (first.key!=view.key || first.value!=view.value))
+                throw std::runtime_error("Repeated fixed selections used different destinations");
+            first=view;
             const auto& r=expected[item.id];
             std::vector<std::uint8_t> k(r.key_bytes),v(r.value_bytes);
             check(cudaMemcpy(k.data(),view.key,k.size(),cudaMemcpyDeviceToHost));check(cudaMemcpy(v.data(),view.value,v.size(),cudaMemcpyDeviceToHost));
@@ -757,6 +778,32 @@ void fixed_cache_graph(int count,int sets,int& cases,bool appended=false) {
         }
         ++cases;
     }
+    if(appended && slots_count>=count && !replaced_cached_block)
+        throw std::runtime_error("Append replay did not exercise a stale cache entry");
+    if(!appended && sets>owners && slots_count>=count && slots_count<=count*(owners-1)) {
+        // Interleaved layers share a pool smaller than their combined selections.
+        check(cudaError_t(tq::tq_reset_ram_stage_cache(layout,graph.stream)));
+        check(cudaStreamSynchronize(graph.stream));
+        directory.put(std::vector<std::int32_t>(owners*capacity,-1));
+        std::vector<tq::SelectedBlock> ids(count);
+        for(int i=0;i<count;++i)ids[i]={i,15};
+        selected.put(ids);
+        sources.put(std::vector<tq::RamBlockView>(capacity,{{payload.mapped,payload.mapped+128,0,0},64,64,1}));
+        for(int visit=0;visit<=owners;++visit) {
+            const int owner=visit%owners;
+            auto current=layout;
+            current.owner=owner+1;
+            descriptor.put({current});
+            check(cudaError_t(tq::tq_stage_ram_selected_fixed(sources.p,capacity,selected.p,count,
+                output.p,arena.p+16,count*stride,stride,descriptor.p,directory.p+owner*capacity,
+                copied.p,hits.p,graph.stream)));
+            check(cudaStreamSynchronize(graph.stream));
+        }
+        std::uint64_t reused=0;
+        check(cudaMemcpy(&reused,hits.p,sizeof(reused),cudaMemcpyDeviceToHost));
+        if(!reused)throw std::runtime_error("Interleaved QSA selections evicted every reusable block");
+        ++cases;
+    }
 }
 
 int main()try {
@@ -765,6 +812,9 @@ int main()try {
     int device=0,mapped=0;check(cudaGetDevice(&device));check(cudaDeviceGetAttribute(&mapped,cudaDevAttrCanMapHostMemory,device));
     if(!mapped){std::puts("SKIP: mapped host memory unavailable");return 77;}
     int cases=0;
+    for(bool append:{false,true})fixed_cache_graph(4*513,65,cases,append,true);
+    // Aligned planes span multiple warp iterations and end in a byte tail.
+    fixed_cache_graph(33,1,cases,false,false,2072);
     if(std::getenv("TYLOINFER_TEST_RAM_FIXED_ONLY")) {
         // Include exact thread boundaries and a partial final clock-scan tile.
         for(int count:{32,33,512,513,1024})for(int sets:{1,65,128})fixed_cache_graph(count,sets,cases);

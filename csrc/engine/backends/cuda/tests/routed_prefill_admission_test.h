@@ -154,6 +154,9 @@ inline void verify_routed_prefill_admission(Device device) {
         Fixture f(device, schema, false);
         f.verify_all(cold);
         check(f.cache->resident_bytes() == 2 * f.charge, "startup fixture charged aliases or permanent roles");
+        if (f.charge)
+            check(f.cache->refine_startup_prefill(f.roles, cold) == cold.size(),
+                "cached projections requested another upload without an active prompt");
         Prompt prompt(*f.cache);
         const auto prefix = f.cache->refine_startup_prefill(f.roles, hot, counts, 2);
         check(prefix == (f.charge ? 2 : 0), "startup admission ignored an eligible projection collection");

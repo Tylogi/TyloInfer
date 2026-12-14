@@ -2,6 +2,7 @@
 #include "engine/backends/metal/native/stream.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/backends/metal/ops/projection/projection.h"
+#include "engine/backends/metal/ops/moe.h"
 #include "engine/ops/ops.h"
 #include "engine/ops/ffn.h"
 #include "engine/ops/ple.h"
@@ -16,6 +17,8 @@
 #include "engine/memory/budget.h"
 #include "backends/metal/runtime/mlx_kernel_prepare.h"
 #include "engine/weights/cache/cache.h"
+#include "backends/metal/storage/mlx/mlx_affine_expert_cache.h"
+#include "engine/weights/encoding/mx/affine.h"
 #include "engine/weights/cache/workspace.h"
 #include "engine/weights/memory.h"
 #include "engine/weights/moe/batch.h"
@@ -666,6 +669,66 @@ void projections() {
     require(!ops::grouped(group), "reordered weights reused a stale projection plan");
 }
 
+void wide_q8_projections() {
+    for (const auto [width, output] : {std::pair{2048, 8192}, std::pair{4096, 2048}}) {
+        Source source;
+        source.add("proj", {output, width}, values(output * width, .2f));
+        const auto decoded = source.decoded("proj");
+        weights::Cache owner;
+        const auto weight = owner.loader(source, {}, {.target = device}).weight("proj");
+        for (const int rows : {8, 9, 16, 23, 32, 33}) {
+            // Exercise both halves of K, including the last tile and row padding.
+            std::vector<float> input(rows * width), expected(rows * output);
+            for (int r = 0; r < rows; ++r) {
+                const int lo = r * 31, hi = width - 1 - lo;
+                input[r * width + lo] = 1.f;
+                input[r * width + hi] = -.5f;
+                for (int o = 0; o < output; ++o)
+                    expected[r * output + o] = decoded[o * width + lo] - .5f * decoded[o * width + hi];
+            }
+            const auto x = metal::tensor(mx::astype(mx::array(input.data(), {rows, width}), mx::bfloat16));
+            compare(ops::project(x, weight), expected, .003f, "wide Q8 projection differs from decoded weights");
+        }
+    }
+}
+
+void q8_residual_mixer() {
+    constexpr int width = 4 * 2048;
+    Source source;
+    const auto add = [&](const char* name, int n, int k, float phase) {
+        auto data = values(n * k, phase);
+        for (auto& v : data) v *= .05f;
+        source.add(name, {n, k}, data);
+    };
+    add("lower", 256, width, .2f);
+    add("upper", width, 256, .5f);
+    add("inject", 4, width, .7f);
+    weights::Cache owner;
+    const auto loader = owner.loader(source, {}, {.target = device});
+    const auto norm = metal::tensor(mx::zeros({width}, mx::float32));
+    const auto lower = loader.weight("lower"), upper = loader.weight("upper"), inject = loader.weight("inject");
+    const auto check = [](const Tensor& a, const Tensor& b) {
+        require(a.scalar_type() == b.scalar_type(), "Q8 mixer changed activation precision");
+        auto ref = mx::contiguous(mx::astype(metal::as_array(b), mx::float32));
+        ref.eval();
+        compare(a, std::vector<float>(ref.data<float>(), ref.data<float>() + ref.size()), .02f,
+            "Q8 mixer differs from unfused gated residual");
+    };
+    for (const bool final : {false, true}) {
+        const ops::ResidualWeights weights{norm, lower, upper, final ? Tensor{} : inject};
+        ops::Residual fused(weights, {2048, 4, 1e-6, final, device, true, 1.});
+        ops::Residual plain(weights, {2048, 4, 1e-6, final, device, false, 1.});
+        for (const int n : {1, 2, 3, 8, 11, 16, 21, 24, 30, 32, 33, 45, 64, 65, 128, 167, 256, 512, 513, 1025, 2048, 2049}) {
+            const auto x = mx::reshape(mx::sin(mx::arange(n * width, mx::float32) * .053f), {1, n, width});
+            const auto input = metal::tensor(n % 2 ? x : mx::astype(x, mx::bfloat16));
+            const auto expected = plain.pre(input), actual = fused.pre(input);
+            check(actual.mixed, expected.mixed);
+            require(bool(actual.gate) != final, "Q8 mixer returned an unexpected residual gate");
+            if (!final) check(actual.gate, expected.gate);
+        }
+    }
+}
+
 void native_dense_ffn() {
     constexpr int width = 1024, hidden = 256;
     Source source;
@@ -797,6 +860,101 @@ void dense_projections() {
         metal::replace(group[0], mx::zeros_like(metal::as_array(group[0])));
         require(!ops::grouped(group), "mutated dense projection reused stale grouped weights");
     }
+}
+
+void affine_preloaded_experts() {
+    Source source;
+    constexpr int experts = 4, width = 256, hidden = 128;
+    const std::string prefix = "model.block.0";
+    for (int i = 0; i < 3; ++i) {
+        const auto name = prefix + ".mlp.experts." + std::array{"gate", "up", "down"}[i] + ".weight";
+        const int input = i == 2 ? hidden : width, output = i == 2 ? width : hidden;
+        auto x = mx::reshape(mx::sin(mx::arange(experts * input * output, mx::float32) * .013f + i) * .02f,
+            {experts, output, input});
+        auto fields = mx::quantize(mx::astype(x, mx::bfloat16), 64, 4, "affine");
+        mx::eval(fields);
+        MlxAffineLayout layout{{experts, output, input}, "BF16", 4, 64};
+        auto bytes = std::make_shared<std::vector<std::byte>>(layout.prefix());
+        for (const auto& field : fields) {
+            const auto* data = reinterpret_cast<const std::byte*>(field.data<std::uint8_t>());
+            bytes->insert(bytes->end(), data, data + field.nbytes());
+        }
+        source.records.push_back({name, "MLX-AFFINE", "MLX-AFFINE", layout.shape, bytes->size()});
+        source.images.emplace(name, std::move(bytes));
+    }
+    auto plan = metal::MlxAffineExpertCache::plan(source, {prefix});
+    const auto full = plan.capacity(), small = plan.minimum();
+    auto owner = std::make_shared<metal::MlxAffineExpertCache>(std::move(plan), full, 2);
+    auto& cache = *owner;
+    metal::MlxAffineExpertCache reference(source, {prefix}, full, 2);
+    require(cache.requires_row_admission(), "uninitialized MLX cache bypassed admission");
+    cache.preload();
+    require(!cache.requires_row_admission(), "preloaded MLX cache still needs admission");
+    const auto run = [&](int rows, bool resident) {
+        const auto input = mx::astype(mx::reshape(mx::cos(mx::arange(rows * width, mx::float32) * .02f),
+            {rows, width}), mx::bfloat16);
+        const auto ids = mx::reshape(mx::remainder(mx::arange(rows * 2, mx::int32), mx::array(experts)), {rows, 2});
+        const auto scores = mx::full({rows, 2}, .5f, mx::float32);
+        const auto before = cache.stats();
+        const auto actual = cache.apply_unique_ffn(0, input, ids, scores);
+        const auto after = cache.stats();
+        if (resident) {
+            require(after.hits - before.hits == ids.size(), "preloaded MLX expert hit count differs");
+            require(after.bytes_read == before.bytes_read && after.route_sync_seconds == before.route_sync_seconds,
+                "preloaded MLX experts performed routing I/O");
+        }
+        mx::eval(actual);
+        auto activity = cache.expert_activity();
+        require(activity.size() == 1 && activity[0].sampled && activity[0].heat[0] > 0, "MLX heat lost a route");
+        // Alternate with a checked call on a strict subset of experts.
+        // The next resident call must still see all the other addresses.
+        const auto checked = cache.apply_ffn(0, input, ids, scores);
+        const auto expected = reference.apply_ffn(0, input, ids, scores);
+        for (const auto& value : {actual, checked}) {
+            require(value.shape() == expected.shape() && value.dtype() == expected.dtype(),
+                "MLX affine FFN output type");
+            const auto diff = mx::abs(mx::astype(value, mx::float32) - mx::astype(expected, mx::float32));
+            require(mx::max(diff).item<float>() < .0005f, "MLX affine expert outputs disagree");
+        }
+    };
+    for (int rows : {1, 4, 7, 24, 33}) run(rows, true);
+    // This is the unannotated ExpertSpec used by Qwen4. The Metal top-k
+    // result itself must identify the corresponding expert bank.
+    const auto bank = [&](metal::ExpertRole role, int n, int k) {
+        return Tensor{std::make_shared<metal::ExpertBank>(owner, 0, role,
+            std::array<std::int64_t, 3>{experts, n, k})};
+    };
+    const std::array gu{bank(metal::ExpertRole::gate, hidden, width), bank(metal::ExpertRole::up, hidden, width)};
+    const auto down = bank(metal::ExpertRole::down, width, hidden);
+    auto selected = ops::topk(metal::tensor(mx::reshape(mx::arange(4 * experts, mx::float32), {4, experts})), 2, {});
+    require(metal::is_topk_ids(selected.ids, experts) && !metal::is_topk_ids(selected.ids, experts + 1),
+        "Metal top-k lost its expert count");
+    auto input = metal::tensor(mx::full({4, width}, .05f, mx::bfloat16));
+    weights::ExpertBatch batch(gu, down, selected.ids, 0, 4, ops::MlpActivation::silu_gated);
+    const auto before = cache.stats();
+    auto result = ops::Ffn::routed(input, selected.weights, batch, {});
+    mx::eval(metal::as_array(result.values));
+    const auto after = cache.stats();
+    require(result.reduced && after.hits - before.hits == 8 &&
+        after.route_sync_seconds == before.route_sync_seconds, "Metal top-k took the admission path");
+    metal::replace(selected.ids, mx::zeros({4, 2}, mx::int32));
+    require(!metal::is_topk_ids(selected.ids, experts), "replacement ids retained top-k provenance");
+    bool rejected = false;
+    try {
+        cache.apply_ffn(0, mx::zeros({1, width}, mx::bfloat16), mx::full({1, 1}, experts, mx::int32),
+            mx::ones({1, 1}, mx::float32));
+    } catch (const std::invalid_argument&) { rejected = true; }
+    require(rejected, "ordinary MLX expert FFN accepted an invalid id");
+    cache.set_limit(small);
+    require(cache.requires_row_admission(), "shrunk MLX cache bypassed admission");
+    run(2, false);
+    cache.clear();
+    require(cache.requires_row_admission() && !cache.expert_activity()[0].sampled, "MLX cache retained stale state");
+    cache.set_limit(full);
+    cache.preload();
+    run(8, true);
+    cache.drain();
+    reference.drain();
 }
 
 void experts(bool combined, ggml_type type = GGML_TYPE_Q8_0) {
@@ -970,7 +1128,8 @@ int main() {
         auto execution = executor.enter();
         rows(); quantized_row_windows(); stream_dependencies(executor); predictor_workspace(executor); predictor_readout(); prefix_accounting(); mixed_concatenation(); target_capture(); preparation(); ple_requests(false); ple_requests(true); readout_attention(); projections(); embedding_precision(); embedding_preparation(); dense_projections(); experts(false); experts(true);
         experts(false, GGML_TYPE_Q6_K); experts(true, GGML_TYPE_Q6_K);
-        fused_moe(false); fused_moe(true); native_dense_ffn(); channel_fp8_projection();
+        affine_preloaded_experts();
+        fused_moe(false); fused_moe(true); wide_q8_projections(); q8_residual_mixer(); native_dense_ffn(); channel_fp8_projection();
         executor.drain();
         std::cout << "Metal public weights: streamed rows, grouped projections, split/fused expert CPU oracles PASS\n";
     } catch (const std::exception& error) {

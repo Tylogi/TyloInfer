@@ -64,7 +64,8 @@ bool activation_mix(const GgmlQuantizedTensor& up, const DenseTensor& down,
         DenseTensor& mixed, DenseTensor& gate) {
     const auto rank=up.neuron_len,tokens=down.numel()/rank,hidden=up.out/streams;
     if(up.type!=GGML_TYPE_Q8_0 || rank<32 || rank%32 || rank>std::numeric_limits<int>::max() ||
-        tokens<1 || tokens>8 || rank>std::numeric_limits<int>::max()/tokens ||
+        tokens<1 || tokens>32 || (tokens>8 && (tokens%4 || rank/32*4>=64)) ||
+        rank>std::numeric_limits<int>::max()/tokens ||
         (tokens>4 && rank/32>=64) ||
         (streams!=1 && streams!=2 && streams!=4))return false;
     const auto image=cuda::gguf::canonical_packed(up);
@@ -72,8 +73,8 @@ bool activation_mix(const GgmlQuantizedTensor& up, const DenseTensor& down,
     auto shape=normalized.sizes().vec();shape.back()=hidden;
     mixed=cuda::empty(shape,normalized.options());gate=cuda::empty_like(injection);
     for(const auto& value:{image,down,injection,normalized,mixed,gate})mfq_cuda_record_stream(value,stream);
-    // Repeated activation preparation costs more at wider token windows.
-    if(tokens<=2 && residual_activate_mix_q8_cuda(image.data_ptr(),up.row_bytes,int(hidden),int(rank),
+    // Short windows share the activation tile with the projection.
+    if(tokens<=3 && residual_activate_mix_q8_cuda(image.data_ptr(),up.row_bytes,int(hidden),int(rank),
             int(streams),int(tokens),down.data_ptr<float>(),injection.data_ptr<float>(),normalized.data_ptr<float>(),
             mixed.data_ptr<float>(),gate.data_ptr<float>(),stream.stream())) {
         TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();return true;
@@ -116,7 +117,7 @@ ops::ResidualResult prepare_residual(const ops::ResidualWeights& weights,std::in
             updated=std::move(prepared[0]);normalized=std::move(prepared[1]);
         } else normalized=mfq_qwen4_exp::grouped_rms_norm(input.dense(),weights.norm.dense(),width/streams,eps);
         auto projected=cuda::gguf::project_group({*down,*injection},normalized);
-        if(tokens>8 || (tokens>4 && down->out/32>=64)) {
+        if(tokens>8 || (tokens>1 && down->out/32>=64)) {
             auto low=mfq_qwen4_exp::gated_residual_bottleneck(projected[0],streams);
             auto inject=mfq_qwen4_exp::gated_residual_injection(projected[1],streams);
             auto mixing=cuda::gguf::project_group({*up},low).front();
@@ -270,11 +271,9 @@ DenseTensor project_expert_gate_up(const Tensor& gate, const Tensor& up, const T
     const auto pairs=rows.tokens*rows.routes;
     auto hidden=cuda::empty({std::int64_t(pairs*cuda::gguf::q8_row_bytes(gw.out))},gate_input.options());
     DenseTensor output;
-    // The larger fused tile wins for one or two tokens; wider windows keep
-    // the projection tile small and run the Q8 epilogue separately.
-    // IQ4's two-token grouped path favors the smaller paired tile. The
-    // singleton path benefits from eliminating the separate Q8 epilogue.
-    const bool fused=rows.tokens<=2 && (gw.type!=GGML_TYPE_IQ4_XS || rows.tokens==1);
+    // Pack the hidden block directly, including slots masked out of the
+    // streamed pass. Two IQ4 rows favor the smaller paired projection tile.
+    const bool fused=rows.tokens!=2 || gw.type!=GGML_TYPE_IQ4_XS;
     if(!fused)output=cuda::empty({2,pairs,gw.out},gate_input.options().dtype(kFloat32));
     for(const auto& value:{gate_input,up_input,gate_addresses,up_addresses,rows.device_ids,rows.device_groups,hidden,output})
         if(value.defined())value.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()),stream.lifetime());
@@ -525,19 +524,25 @@ public:
         const auto* option=cuda::env_lookup("TYLOINFER_QWEN4_TOPK");
         if((option && option[0]=='0') || !logits.representation<DenseTensor>() || !logits.device().is_cuda() ||
             (logits.scalar_type()!=kFloat32 && logits.scalar_type()!=kFloat16) || !logits.is_contiguous() || logits.dim()!=2 ||
-            logits.size(0)!=1 || logits.size(1)!=256 || weights.top_k!=8 ||
+            logits.size(0)<1 || logits.size(0)>std::numeric_limits<int>::max() || logits.size(1)!=256 || weights.top_k!=8 ||
             weights.routing.activation!=ops::RouterActivation::softmax || !weights.routing.normalize ||
             weights.routing.delayed_softmax || !topk256_available())return fallback();
+        const int rows = static_cast<int>(logits.size(0));
+        if (rows > 1 && !topk256_rows_available()) return fallback();
         const MfqCudaGuard guard(logits.device());
-        const bool wide=topk256_wide_available();
-        auto ids=ops::empty({1,8},logits.options().dtype(wide?kInt64:kInt32));
-        auto selected=ops::empty({1,8},logits.options().dtype(kFloat32));
+        const bool wide=rows==1 && topk256_wide_available();
+        auto ids=ops::empty({rows,8},logits.options().dtype(wide?kInt64:kInt32));
+        auto selected=ops::empty({rows,8},logits.options().dtype(kFloat32));
         const auto stream=mfq_get_current_cuda_stream(logits.dense().get_device());
         for(const auto& value:{logits,ids,selected})mfq_cuda_record_stream(value.dense(),stream);
-        const bool launched=wide?topk256_wide_cuda(logits.dense().data_ptr(),logits.scalar_type()==kFloat16,
-            ids.dense().data_ptr<int64_t>(),selected.dense().data_ptr<float>(),float(weights.routing.scale),stream.stream()):
-            topk256_cuda(logits.dense().data_ptr(),logits.scalar_type()==kFloat16,ids.dense().data_ptr<int32_t>(),
-                selected.dense().data_ptr<float>(),float(weights.routing.scale),stream.stream());
+        const auto* data = logits.dense().data_ptr();
+        const bool half = logits.scalar_type() == kFloat16;
+        const float scale = float(weights.routing.scale);
+        auto* output = selected.dense().data_ptr<float>();
+        const bool launched = rows > 1
+            ? topk256_rows_cuda(data, half, ids.dense().data_ptr<int32_t>(), output, rows, scale, stream.stream())
+            : wide ? topk256_wide_cuda(data, half, ids.dense().data_ptr<int64_t>(), output, scale, stream.stream())
+                   : topk256_cuda(data, half, ids.dense().data_ptr<int32_t>(), output, scale, stream.stream());
         if(!launched)return fallback();
         TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
         if(auto* window=cuda::DecodeWindow::recording())window->mark_current("router_selection_end");

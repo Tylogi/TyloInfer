@@ -73,7 +73,7 @@ struct RoutedUploadPacket {
         if (bytes > std::size_t(INT64_MAX)) throw std::overflow_error("routed upload packet is too large");
         const auto size = static_cast<std::int64_t>(bytes);
         auto target = cuda::empty({size}, options.dtype(kUInt8));
-        auto source = cuda::empty({size}, TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true));
+        auto source = cuda::allocate_pinned_upload(bytes);
         device = std::move(target);
         host = std::move(source);
         mapped_ = nullptr;

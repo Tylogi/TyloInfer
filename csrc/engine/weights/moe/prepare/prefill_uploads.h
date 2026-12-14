@@ -143,10 +143,12 @@ class PrefillExpertUploads {
 public:
     static constexpr std::size_t max_buffers = 2;
 
-    explicit PrefillExpertUploads(cuda::StreamHandle compute)
-        : compute_(std::move(compute)), copy_(cuda::stream_from_pool(false, compute_.device_index())) {}
+    explicit PrefillExpertUploads(cuda::StreamHandle compute) : compute_(std::move(compute)) {}
 
-    const cuda::StreamHandle& stream() const noexcept { return copy_; }
+    const cuda::StreamHandle& stream() {
+        if (!copy_) copy_ = cuda::stream_from_pool(false, compute_.device_index());
+        return copy_;
+    }
 
     std::size_t scratch_capacity(std::size_t ordinary) const {
         const auto context = cuda::default_context(compute_.device_index());
@@ -220,11 +222,12 @@ private:
         } catch (const MfqResourceExhausted&) {
             return false;
         }
+        const auto& copy = stream();
         cuda::Event allocated;
         allocated.record(compute_.stream());
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(copy_.stream(), allocated.get(), 0));
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(copy.stream(), allocated.get(), 0));
         for (std::size_t i = 0; i < count; ++i) {
-            images[i].record_stream(reinterpret_cast<std::uintptr_t>(copy_.stream()), copy_.lifetime());
+            images[i].record_stream(reinterpret_cast<std::uintptr_t>(copy.stream()), copy.lifetime());
             slots_[i].image = std::move(images[i]);
         }
         return true;

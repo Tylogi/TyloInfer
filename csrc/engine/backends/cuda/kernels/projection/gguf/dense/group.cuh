@@ -15,6 +15,10 @@ template<int Format>
 __device__ __forceinline__ void project_dense_group_single_entry(const DenseGroupEntry& entry,int columns,
         const block_q8_1* input,void* output,bool half_output,unsigned tile,float* scratch) {
     const auto& p=entry.projection;
+    if constexpr(Format==GGML_TYPE_Q5_K)if(entry.warps==2) {
+        project_dense_reused_q8_body<Format,2,2>(static_cast<const uint8_t*>(p.packed),p.stride,int(p.rows),columns,input,output,half_output,tile,scratch);
+        return;
+    }
     if constexpr(dense_m1_row_reuse<Format> && Format!=GGML_TYPE_IQ1_S && Format!=GGML_TYPE_IQ1_M)if(entry.warps==3) {
         project_dense_reused_q8_body<Format,2,3>(static_cast<const uint8_t*>(p.packed),p.stride,int(p.rows),columns,input,output,half_output,tile,scratch);
         return;
@@ -185,16 +189,25 @@ __device__ __forceinline__ void project_dense_group_entry(const DenseGroupEntry&
 template<int M,int BlockWarps,int FixedFormat=-1>
 __global__ void __launch_bounds__(32*BlockWarps) project_dense_group_whole(
         DenseGroupPacket packet,int columns,const block_q8_1* input,bool half_output) {
-    static_assert(M>=2 && M<=4 && BlockWarps>=1 && BlockWarps<=4);
+    static_assert(M>=2 && M<=(FixedFormat==GGML_TYPE_Q8_0?16:4) && BlockWarps>=1 && BlockWarps<=4);
     __shared__ float scratch[BlockWarps*warp_sums::capacity(2*M)];
     int index=0;
     while(index+1<packet.count && blockIdx.x>=packet.entries[index].end)++index;
     const auto& entry=packet.entries[index];const unsigned tile=blockIdx.x-entry.begin;
-    if constexpr(FixedFormat>=0) {
+    if constexpr(FixedFormat==GGML_TYPE_Q8_0) {
+        // All Q8 members have the same reduction width. Prefetch the first
+        // two immutable row fragments before consuming the activation.
+        const auto& p=entry.projection;
+        const auto first=std::int64_t(blockIdx.y)*M;
+        auto* output=static_cast<std::uint8_t*>(p.output)+first*p.rows*(half_output?sizeof(half):sizeof(float));
+        project_dense_cooperative_q8_body<FixedFormat,M,2,BlockWarps,WholeQ8Prepared,true,BlockWarps,true>(
+            static_cast<const uint8_t*>(p.packed),int(p.stride),int(p.rows),columns,M,input+first*(columns/32),output,
+            half_output,tile,scratch);
+        return;
+    }else if constexpr(FixedFormat>=0) {
         project_dense_whole_group_entry<FixedFormat,M,BlockWarps>(entry,tile,columns,input,half_output,scratch);
         return;
-    }
-    switch(entry.projection.type) {
+    } else switch(entry.projection.type) {
 #define TYLOINFER_GGUF_WHOLE_GROUP(Name) case GGML_TYPE_##Name: \
         project_dense_whole_group_entry<GGML_TYPE_##Name,M,BlockWarps>(entry,tile,columns,input,half_output,scratch);break;
         TYLOINFER_GGUF_WHOLE_GROUP(Q4_K)

@@ -1,5 +1,7 @@
 #include "engine/backends/metal/executor/executor.h"
 #include "engine/backends/metal/native/stream.h"
+#include "engine/backends/metal/native/device.h"
+#include "engine/backends/metal/native/env.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/ops/qsa.h"
 #include "engine/backends/metal/ops/common/mlx_sparse_attention.h"
@@ -58,6 +60,38 @@ void sparse16(int offset, int count) {
     auto reference = mx::fast::scaled_dot_product_attention(q, k, v, 1.f / 16, "", bias);
     compare(metal::tensor(out), metal::tensor(mx::transpose(reference, {0, 2, 1, 3})),
         "16-head sparse attention differs from the masked reference");
+}
+
+void sparse_branches(int heads) {
+    if (metal::mlx_metal_nax_disabled() || !metal::metal_supports_nax()) return;
+    // Make the few speculative rows dominate the 2048 history values.
+    // A wrong sibling, tail mask, or branch-local top-k is then visible.
+    constexpr int history = 10003, count = 8;
+    const std::array parents{-1, 0, 0, 1, 2, 3, 5, 6};
+    std::array<int, count * 9> paths{};
+    std::vector<float> expected(count * heads * 256), values(2 * count * 256);
+    for (int row = 0; row < count; ++row) {
+        const auto path = ops::tree_path(parents, row);
+        paths[row * 9] = int(path.size());
+        std::copy(path.begin(), path.end(), paths.begin() + row * 9 + 1);
+        for (int kv = 0; kv < 2; ++kv) {
+            std::fill_n(values.begin() + (kv * count + row) * 256, 256, float(row + 1 + kv));
+            double sum = 0.;
+            for (int node : path) sum += node + 1 + kv;
+            const int selected = 2048 + (history + int(path.size())) % 4;
+            const double average = sum / (path.size() + (selected - path.size()) * std::exp(-8.));
+            std::fill_n(expected.begin() + (row * heads + kv * heads / 2) * 256, heads / 2 * 256, float(average));
+        }
+    }
+    const auto q = mx::ones({1, heads, count, 256}, mx::float16);
+    const auto cache = mx::zeros({1, 2, history, 256}, mx::float16);
+    const auto k = mx::full({1, 2, count, 256}, .5f, mx::float16);
+    const auto v = mx::astype(mx::array(values.data(), k.shape()), mx::float16);
+    const int width = history / 4 + 2;
+    const auto scores = mx::broadcast_to(mx::arange(width, mx::float32), {1, count, 4, width});
+    const auto result = metal::mlx_sparse_tree_attention(q, cache, cache, k, v, scores, paths);
+    compare(metal::tensor(result), metal::tensor(mx::array(expected.data(), {1, count, heads, 256})),
+        "sparse tree read a rejected sibling or selected the wrong tail");
 }
 
 void check(int index_width) {
@@ -147,8 +181,10 @@ void check(int index_width) {
     compare(grid_model.forward(grouped, duplicate(hidden_rows), four_axes, four_axes, false),
         ops::cat(expected, 0), "four-axis QSA positions retained the non-rotary axis");
 }
-void trees(int heads, int width, mx::Dtype dtype, bool block_drafting = true) {
-    constexpr int hidden = 16, kv = 2, index_heads = 2, index_width = 32;
+void trees(int heads, int width, mx::Dtype dtype, bool block_drafting = true, int prefix_size = 19) {
+    constexpr int hidden = 16, kv = 2;
+    const bool sparse = prefix_size >= 2048;
+    const int index_width = sparse ? 128 : 32, index_heads = sparse ? 4 : 2;
     const auto weight = [&](mx::Shape shape, float phase) {
         return metal::tensor(mx::astype(metal::as_array(data(std::move(shape), phase)), dtype));
     };
@@ -158,32 +194,36 @@ void trees(int heads, int width, mx::Dtype dtype, bool block_drafting = true) {
     weights.output = weight({hidden, heads * width}, .5f);
     weights.query_norm = data({width}, .6f); weights.key_norm = data({width}, .7f);
     weights.index_query_norm = data({index_width}, .8f); weights.index_key_norm = data({index_width}, .9f);
-    ops::QsaConfig config{heads, kv, width, index_heads, index_width, 4, 128, 256, 1e-6, 32, 10000,
+    ops::QsaConfig config{heads, kv, width, index_heads, index_width, 4, sparse ? 2048 : 128, sparse ? 4096 : 256, 1e-6, 32, 10000,
         {}, false, {}, Device{DeviceType::metal}};
     metal::MlxKernelPreparation preparation(32, 16);
     preparation.set_block_drafting(block_drafting);
     Qsa model(weights, config);
     preparation.finish();
-    const std::array<std::vector<int>, 4> parents{{{-1, 0, 0, 1, 2, 3}, {-1, 0, 1},
+    if (sparse && (metal::mlx_metal_nax_disabled() || !metal::metal_supports_nax())) return;
+    const std::array<std::vector<int>, 4> parents{{{-1, 0, 0, 1, 2, 3, 5, 6}, {-1, 0, 1},
         {-1, 0, 0, 2}, {-1, 0, 0, 2, 0, 4, 3, 5}}};
     for (int lanes : {1, 2, 3, 4}) {
+        if (sparse && lanes != 2) continue;
         std::vector<Qsa::State> states;
         std::vector<Tensor> prefix, input;
         for (int lane = 0; lane < lanes; ++lane) {
             states.emplace_back(model);
-            prefix.push_back(weight({1, 19 + lane, hidden}, float(lane)));
+            prefix.push_back(weight({1, prefix_size + lane, hidden}, float(lane)));
             input.push_back(weight({1, int(parents[lane].size()), hidden}, float(lane) + 2));
-            auto p = metal::tensor(mx::arange(19 + lane, mx::int32));
+            auto p = metal::tensor(mx::arange(prefix_size + lane, mx::int32));
             model.forward(states.back(), prefix.back(), p, p, true);
         }
         std::vector<Qsa::TreeRow> rows;
         for (int lane = 0; lane < lanes; ++lane) rows.push_back({&states[lane], input[lane], {}, parents[lane]});
         const auto packed = lanes > 1 ? model.project_inputs(ops::cat(input, 1)) : std::vector<Tensor>{};
         Tensor packed_output;
+        if (sparse && !model.supports_tree(states.front(), 8))
+            throw std::runtime_error("NAX QSA lost sparse tree support");
         const auto output = model.forward_tree_batch(rows, true, heads == 16 ? 0 : 4, packed, &packed_output);
         compare(packed_output, ops::cat(output, 1), "packed QSA tree output lost request rows");
         for (int lane = 0; lane < lanes; ++lane) {
-            const int start = 19 + lane;
+            const int start = prefix_size + lane;
             if (model.position(states[lane]) != start) throw std::runtime_error("QSA tree changed committed cursor");
             for (int node = 0; node < int(parents[lane].size()); ++node) {
                 auto path = ops::tree_path(parents[lane], node);
@@ -221,7 +261,10 @@ int main() {
         tyloi::metal::Executor executor(stream);
         auto scope = executor.enter();
         sparse16(2039, 35); sparse16(4093, 37); sparse16(4096, 1); sparse16(4097, 8);
-        check(32); check(128); trees(4, 64, mx::float16); trees(24, 256, mx::bfloat16); trees(16, 256, mx::bfloat16); trees(16, 256, mx::bfloat16, false); executor.drain();
+        check(32); check(128); trees(4, 64, mx::float16); trees(24, 256, mx::bfloat16); trees(16, 256, mx::bfloat16); trees(16, 256, mx::bfloat16, false);
+        sparse_branches(16); sparse_branches(24);
+        trees(16, 256, mx::bfloat16, true, 2051);
+        executor.drain();
         std::cout << "Metal QSA: fused decode, incremental pools, truncation and prefix restore PASS\n";
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

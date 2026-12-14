@@ -1,4 +1,5 @@
 #include "tq.h"
+#include "resident_append.h"
 #include "tq_capability.h"
 #include "../../dependent_launch.cuh"
 #define GGML_COMMON_DECL_CUDA
@@ -146,7 +147,7 @@ __global__ void copy_pending_tail(PendingTail source,PendingTail destination,int
 __global__ void publish_graph_batch(PendingBatchPublication b) {
     const auto at=int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
     const auto first=*b.position/4;const int staged=int(*b.position&3)+b.tokens,complete=staged/4,remainder=staged%4;
-    const int64_t channels=int64_t(b.heads)*b.width,rotated=int64_t(b.heads)*b.padded_width;
+    const int64_t channels=int64_t(b.heads)*b.width;
     const int64_t record_bytes=2LL*b.image_bytes+8LL*b.index_width+(b.archive_index?2LL*(b.index_width+2):0);
     if(at<int64_t(complete)*record_bytes) {
         const auto block=at/record_bytes,offset=at%record_bytes;
@@ -182,13 +183,91 @@ __global__ void publish_graph_batch(PendingBatchPublication b) {
         else if(col<2*channels)b.tail.value[row*channels+col-channels]=b.raw_values[source*channels+col-channels];
         else b.tail.index[row*b.index_width+col-2*channels]=b.raw_index[source*b.index_width+col-2*channels];
     }
-    if(at<int64_t(remainder)*rotated) {
-        const auto source=int64_t(staged-remainder)*rotated+at;
-        b.tail.rotated_key[at]=b.rotated_keys[source];b.tail.rotated_value[at]=b.rotated_values[source];
-    }
+    // The causal pass commits rotations from the raw tail and immutable seed.
 }
-template<int W> __global__ void prepare_causal_pending(PendingBatchCausalViews b) {
-    const int d=threadIdx.x,head=blockIdx.x,query=blockIdx.y,kind=blockIdx.z;
+__device__ __forceinline__ float mix_mode(const float (&x)[4], int mode) {
+    float value = 0;
+    #pragma unroll
+    for (int t = 0; t < 4; ++t) value += ((__popc(unsigned(t & mode)) & 1) ? -.5f : .5f)*x[t];
+    return value;
+}
+
+// Complete blocks always mix before rotation. Reuse this order for a
+// single append crossing the block boundary, including after a restore.
+template<int W>
+__device__ __forceinline__ void complete_modes(const float (&x)[4], float (&modes)[4], float* work) {
+    #pragma unroll
+    for (int m = 0; m < 4; ++m) modes[m] = mix_mode(x,m);
+    tyloi::cuda::hadamard::transform<W>(modes,work);
+    #pragma unroll
+    for (int m = 0; m < 4; ++m) modes[m] *= rsqrtf(float(W));
+}
+
+template<int W, bool F16>
+__device__ __forceinline__ void block_modes(const void* input, const float* signs,
+        int block, int head, int tokens, int heads, int width, float (&modes)[4], float* work,
+        float* rotated = nullptr) {
+    const int d = threadIdx.x;
+    float x[4];
+    #pragma unroll
+    for (int t = 0; t < 4; ++t) {
+        const int token = block*4 + t;
+        const auto at = (int64_t(token)*heads + head)*width + d;
+        x[t] = token < tokens && d < width ? read_input(input,F16,at)*signs[d] : 0.f;
+    }
+    if (block*4+3 < tokens) {
+        complete_modes<W>(x,modes,work);
+        if (rotated) for (int t = 0; t < 4; ++t) x[t] = mix_mode(modes,t);
+    } else {
+        // Keep pending tokens in the same basis as incremental append.
+        tyloi::cuda::hadamard::transform<W>(x,work);
+        for (int t = 0; t < 4; ++t) x[t] *= rsqrtf(float(W));
+        for (int m = 0; m < 4; ++m) modes[m] = mix_mode(x,m);
+    }
+    if (rotated) for (int t = 0; t < 4; ++t)
+        rotated[((int64_t(block)*4+t)*heads+head)*W+d] = x[t];
+}
+
+template<int W>
+__device__ __forceinline__ void rotate_query_row(const void* input, const float* signs, float* output,
+        int row, int heads, int width, int64_t token_stride, int64_t head_stride, bool fp16, float* work) {
+    const int d = threadIdx.x, token = row / heads, head = row % heads;
+    const auto offset = int64_t(token) * token_stride + int64_t(head) * head_stride;
+    float x = d < width ? read_input(input, fp16, offset + d) * signs[d] : 0.f;
+    x = tyloi::cuda::hadamard::transform<W>(x, work);
+    output[int64_t(row) * W + d] = x * rsqrtf(float(W));
+}
+
+__device__ __forceinline__ void snapshot_causal_pending(const PendingBatchCausalViews& b, int64_t at) {
+    if (at >= int64_t(b.queries) * b.selected_blocks) return;
+    const auto selected = b.selected[at];
+    if (selected.id < 0 || !selected.token_mask) {
+        b.views[at] = TqBlockView{};
+        return;
+    }
+    const auto query = at / b.selected_blocks, position = b.query_positions[query];
+    if ((position & 3) != 3 && selected.id == position / 4) {
+        const auto offset = query * b.heads * 4 * b.padded_width;
+        b.views[at] = {reinterpret_cast<const uint8_t*>(b.keys + offset),
+            reinterpret_cast<const uint8_t*>(b.values + offset), 0, 0};
+    } else b.views[at] = b.source_views[b.source_snapshots ? at : selected.id];
+}
+
+// View construction only publishes addresses. The pending images and rotated
+// queries are consumed by the next kernel, so these tiles may run independently.
+template<int W> __global__ void prepare_causal_pending(PendingBatchCausalViews b, int images, int rotations) {
+    __shared__ float work[W];
+    const int tile = int(blockIdx.x);
+    if (tile >= images) {
+        const int row = tile - images;
+        if (row < rotations)
+            rotate_query_row<W>(b.query.input, b.key_signs, b.query.output, row, b.query.heads, b.width,
+                b.query_stride, b.query.head_stride, b.query.fp16, work);
+        else snapshot_causal_pending(b, int64_t(row - rotations) * W + threadIdx.x);
+        return;
+    }
+    const int d = threadIdx.x, kind = tile & 1;
+    const int head = (tile / 2) % b.heads, query = (tile / 2) / b.heads;
     const bool commit=query==b.queries;
     const auto start=*b.append_position,position=commit?start+b.tokens-1:b.query_positions[query];
     const int last=int(position&3),prior=int(start&3);
@@ -197,7 +276,6 @@ template<int W> __global__ void prepare_causal_pending(PendingBatchCausalViews b
     const auto* input=kind?b.raw_values:b.raw_keys;
     const auto* saved=kind?b.previous_rotated_values:b.previous_rotated_keys;
     const auto* signs=kind?b.value_signs:b.key_signs;
-    __shared__ float work[W];
     float x[4];
     for(int t=0;t<4;++t) {
         if(t>last){x[t]=0.f;continue;}
@@ -207,8 +285,7 @@ template<int W> __global__ void prepare_causal_pending(PendingBatchCausalViews b
         }
         const auto row=(block-first)*4+t;
         const float value=d<b.width?input[(row*b.heads+head)*b.width+d]:0.f;
-        // Match append_pending's per-token RHT and operation order exactly.
-        // Full-window prepare_modes mixes the four tokens before rotation.
+        // Retain the same per-token rotation as append_pending.
         float rotated=value*signs[d];
         rotated=tyloi::cuda::hadamard::transform<W>(rotated,work);
         if constexpr(W==256)__syncthreads();
@@ -221,22 +298,9 @@ template<int W> __global__ void prepare_causal_pending(PendingBatchCausalViews b
     }
     auto* pending=reinterpret_cast<half*>(kind?b.values:b.keys);
     for(int m=0;m<4;++m) {
-        float mode=0;
-        for(int t=0;t<4;++t)mode+=((__popc(unsigned(t&m))&1)?-.5f:.5f)*x[t];
+        const float mode=mix_mode(x,m);
         pending[((int64_t(query)*b.heads+head)*4+m)*W+d]=__float2half_rn(mode);
     }
-}
-__global__ void snapshot_causal_pending(PendingBatchCausalViews b) {
-    const auto at=int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
-    if(at>=int64_t(b.queries)*b.selected_blocks)return;
-    const auto selected=b.selected[at];
-    if(selected.id<0 || !selected.token_mask){b.views[at]=TqBlockView{};return;}
-    const auto query=at/b.selected_blocks,position=b.query_positions[query];
-    if((position&3)!=3 && selected.id==position/4) {
-        const auto offset=query*b.heads*4*b.padded_width;
-        b.views[at]={reinterpret_cast<const uint8_t*>(b.keys+offset),
-            reinterpret_cast<const uint8_t*>(b.values+offset),0,0};
-    }else b.views[at]=b.source_views[b.source_snapshots?at:selected.id];
 }
 
 __device__ __forceinline__ void pending_ranges(float x,float* ranges,int d) {
@@ -274,9 +338,7 @@ template<int W,bool Query=false,bool Commit=false> __global__ void append_pendin
     if constexpr(Query)if(blockIdx.x>=2*heads) {
         const int head=blockIdx.x-2*heads;
         __shared__ float query_work[W];
-        float x=d<width?read_input(query,query_half,int64_t(head)*qhs+d)*ks[d]:0.f;
-        x=tyloi::cuda::hadamard::transform<W>(x,query_work);
-        rotated_query[int64_t(head)*W+d]=x*rsqrtf(float(W));
+        rotate_query_row<W>(query, ks, rotated_query, head, query_heads, width, 0, qhs, query_half, query_work);
         return;
     }
     const int head=Query?int(blockIdx.x)%heads:int(blockIdx.x);
@@ -287,25 +349,24 @@ template<int W,bool Query=false,bool Commit=false> __global__ void append_pendin
     // position leaves the committed prefix intact.
     if(d<width)tail[(int64_t(prior)*heads+head)*width+d]=value;
     if(!kind && !head)for(int i=d;i<iw;i+=W)tail_i[prior*iw+i]=read_input(index,index_half,i);
-    // Rotate each token once. Earlier slots retain their RHT values across
-    // replays; only the newly appended slot is written, so graph warmup is
-    // idempotent and rollback can replace an incomplete block safely.
-    __shared__ float work[W];
-    float rotated=value*signs[d];
-    rotated=tyloi::cuda::hadamard::transform<W>(rotated,work);
-    rotated*=rsqrtf(float(W));
-    auto* saved=kind?rotated_v:rotated_k;
-    saved[(int64_t(prior)*heads+head)*W+d]=rotated;
-    float x[4];
-    for(int t=0;t<4;++t)x[t]=t<prior?saved[(int64_t(t)*heads+head)*W+d]:t==prior?rotated:0.f;
+    __shared__ float work[4*W];
+    float x[4],modes[4];
+    if(prior==3) {
+        for(int t=0;t<3;++t)x[t]=d<width?tail[(int64_t(t)*heads+head)*width+d]*signs[d]:0.f;
+        x[3]=value*signs[d];
+        complete_modes<W>(x,modes,work);
+    } else {
+        auto* saved=kind?rotated_v:rotated_k;
+        const float rotated=tyloi::cuda::hadamard::transform<W>(value*signs[d],work)*rsqrtf(float(W));
+        saved[(int64_t(prior)*heads+head)*W+d]=rotated;
+        for(int t=0;t<4;++t)x[t]=t<prior?saved[(int64_t(t)*heads+head)*W+d]:t==prior?rotated:0.f;
+        for(int m=0;m<4;++m)modes[m]=mix_mode(x,m);
+    }
     auto* pending=kind?pending_v:pending_k;
-    float modes[4];
     for(int m=0;m<4;++m) {
-        float mode=0;
-        for(int t=0;t<4;++t)mode+=((__popc(unsigned(t&m))&1)?-.5f:.5f)*x[t];
         const auto at=(int64_t(head)*4+m)*W+d;
-        pending[at]=__float2half_rn(mode);if(prior==3 && km && vm)(kind?vm:km)[at]=mode;
-        if constexpr(Commit)modes[m]=mode;
+        pending[at]=__float2half_rn(modes[m]);
+        if(prior==3 && km && vm)(kind?vm:km)[at]=modes[m];
     }
     if constexpr(Commit)if(prior==3) {
         const auto view=commit.destinations[(*position/4)%commit.slots];
@@ -363,30 +424,13 @@ template<int W,bool F16> __global__ void prepare_modes(const void* keys,const vo
     const auto* signs=kind?vs:ks;
     auto* output=kind?vm:km;
     auto* pending=kind?pending_v:pending_k;
-    float x[4];
-    for(int t=0;t<4;++t) {
-        const auto token=block*4+t;
-        const auto at=(int64_t(token)*heads+head)*width+d;
-        x[t]=token<tokens && d<width?(F16?__half2float(reinterpret_cast<const half*>(input)[at]):
-            reinterpret_cast<const float*>(input)[at])*signs[d]:0;
-    }
-    __shared__ float work[4*W];
     float modes[4];
-    for(int mode=0;mode<4;++mode) {
-        float value=0;
-        for(int t=0;t<4;++t)value+=((__popc(unsigned(t&mode))&1)?-.5f:.5f)*x[t];
-        modes[mode]=value;
-    }
-    tyloi::cuda::hadamard::transform<W>(modes,work);
+    __shared__ float work[4*W];
+    block_modes<W,F16>(input,signs,block,head,tokens,heads,width,modes,work,kind?rotated_v:rotated_k);
     for(int mode=0;mode<4;++mode) {
         const auto at=((int64_t(block)*heads+head)*4+mode)*W+d;
-        const auto value=modes[mode]*rsqrtf(float(W));
+        const auto value=modes[mode];
         output[at]=value;if(pending)pending[at]=__float2half_rn(value);
-    }
-    if(auto* rotated=kind?rotated_v:rotated_k)for(int t=0;t<4;++t) {
-        float value=0;
-        for(int m=0;m<4;++m)value+=((__popc(unsigned(t&m))&1)?-.5f:.5f)*modes[m];
-        rotated[((int64_t(block)*4+t)*heads+head)*W+d]=value*rsqrtf(float(W));
     }
 }
 
@@ -427,6 +471,37 @@ template<bool Records> __global__ void affine_encode(const float* input,int16_t*
     const int64_t input_row=blockIdx.x;
     const int64_t row=position?*position/4+input_row:input_row;
     if(row>=0 && row<capacity)affine_encode_row<Records>(input+input_row*width,output,scales,zero,width,row,archive);
+}
+
+// Use one grid for the projected keys, values and affine index records.
+// A lane owns its destination and may have a different sequence length.
+__global__ void append_resident_kernel(ResidentAppend packet) {
+    const auto& lane=packet.lanes[blockIdx.z];
+    const int token=int(blockIdx.y);
+    if(token>=lane.tokens)return;
+    const int64_t position=lane.positions[token];
+    if(position<0 || position>=lane.capacity || position>=lane.index_capacity)return;
+    if(!blockIdx.x) {
+        if(threadIdx.x>=32)return;
+        const auto first=token*packet.index_pitch;
+        if(packet.half_index)
+            affine_encode_row<true>(static_cast<const half*>(lane.index)+first,lane.records,
+                nullptr,nullptr,packet.index_width,position);
+        else
+            affine_encode_row<true>(static_cast<const float*>(lane.index)+first,lane.records,
+                nullptr,nullptr,packet.index_width,position);
+        return;
+    }
+    const bool key=int(blockIdx.x)<=packet.heads;
+    const int head=int(blockIdx.x)-1-(key?0:packet.heads);
+    const auto* source=key?lane.keys:lane.values;
+    const bool half_input=key?packet.half_keys:packet.half_values;
+    const auto from=token*(key?packet.kt:packet.vt)+head*(key?packet.kh:packet.vh);
+    auto* target=(key?lane.key_cache:lane.value_cache)+
+        head*(key?lane.key_head_pitch:lane.value_head_pitch)+position*packet.width;
+    for(int d=threadIdx.x;d<packet.width;d+=blockDim.x)
+        target[d]=half_input?static_cast<const uint16_t*>(source)[from+d]:
+            __half_as_ushort(__float2half_rn(static_cast<const float*>(source)[from+d]));
 }
 
 template<typename Input> __global__ void affine_encode_at(const Input* input,int64_t stride,int16_t* records,
@@ -686,38 +761,28 @@ __device__ int row_bits(const uint8_t* data,int rows,int row,int uniform) {
     return 1+(code&7);
 }
 
-template<int W,bool F16> __global__ void prepare_affine8(const void* keys,const void* values,
+template<int W,bool F16,bool Graph=false> __global__ void prepare_images(const void* keys,const void* values,
     const float* ks,const float* vs,uint8_t* key_images,uint8_t* value_images,
-    int tokens,int heads,int width) {
+    int tokens,int heads,int width,const int64_t* position=nullptr,half* fp16_k=nullptr,half* fp16_v=nullptr) {
     const int d=threadIdx.x,head=blockIdx.x,block=blockIdx.y,kind=blockIdx.z;
+    if constexpr(Graph) {
+        tokens+=int(*position&3);
+        if(block*4>=tokens)return;
+    }
     const auto* input=kind?values:keys;
     const auto* signs=kind?vs:ks;
-    float x[4],y[4];
-    for(int t=0;t<4;++t) {
-        const int token=block*4+t;
-        const auto at=(int64_t(token)*heads+head)*width+d;
-        x[t]=token<tokens && d<width?(F16?__half2float(reinterpret_cast<const half*>(input)[at]):
-            reinterpret_cast<const float*>(input)[at])*signs[d]:0.f;
-    }
-    for(int m=0;m<4;++m) {
-        y[m]=0;
-        for(int t=0;t<4;++t)y[m]+=((__popc(unsigned(t&m))&1)?-.5f:.5f)*x[t];
-    }
+    float y[4];
     __shared__ float work[4*W],ranges[8*32];
-    for(int stride=1;stride<W;stride*=2) {
-        if(stride<32)for(int m=0;m<4;++m) {
-            const float other=__shfl_xor_sync(0xffffffff,y[m],stride);
-            y[m]=(d&stride)?other-y[m]:y[m]+other;
-        } else {
-            for(int m=0;m<4;++m)work[m*W+d]=y[m];
-            __syncthreads();
-            for(int m=0;m<4;++m){const float other=work[m*W+(d^stride)];y[m]=(d&stride)?other-y[m]:y[m]+other;}
-            __syncthreads();
+    block_modes<W,F16>(input,signs,block,head,tokens,heads,width,y,work);
+    if constexpr(Graph) {
+        if(!key_images || block*4+3>=tokens) {
+            auto* image=kind?fp16_v:fp16_k;
+            for(int m=0;m<4;++m)image[((int64_t(block)*heads+head)*4+m)*W+d]=__float2half_rn(y[m]);
+            return;
         }
     }
     const int ring=d/256,lane=d&31,warp=d/32;
     for(int m=0;m<4;++m) {
-        y[m]*=rsqrtf(float(W));
         const float lo=warp_min(fminf(y[m],0.f)),hi=warp_max(fmaxf(y[m],0.f));
         if(!lane){ranges[m*64+warp]=lo;ranges[m*64+32+warp]=hi;}
     }
@@ -877,11 +942,8 @@ template<int W> __global__ void stage_attention_blocks(const TqBlockView* blocks
 
 template<int W> __global__ void rotate_query(const void* input,const float* signs,float* output,
     int heads,int width,int64_t token_stride,int64_t head_stride,bool fp16) {
-    const int d=threadIdx.x,row=blockIdx.x,token=row/heads,head=row%heads;
     __shared__ float work[W];
-    float x=d<width?read_input(input,fp16,int64_t(token)*token_stride+int64_t(head)*head_stride+d)*signs[d]:0;
-    x=tyloi::cuda::hadamard::transform<W>(x,work);
-    output[int64_t(row)*W+d]=x*rsqrtf(float(W));
+    rotate_query_row<W>(input, signs, output, int(blockIdx.x), heads, width, token_stride, head_stride, fp16, work);
 }
 
 template<int W,bool Snapshots,int SG> __device__ __forceinline__ void sparse_attention_impl(const float* query,const half* relative,
@@ -1188,6 +1250,7 @@ template<int W,bool Half,int PrefetchedParts=0> __global__ void merge_output(con
     void* output,float* log_norm,int width,int parts,const void* gate,bool gate_half,int heads,int64_t gt,int64_t gh,void* quantized_output,
     const SelectedBlock* selected,const int64_t* positions,float* hits,int count) {
     if(quantized_output) {tyloi::cuda::dependent_release();tyloi::cuda::dependent_wait();}
+    if constexpr(PrefetchedParts)parts=PrefetchedParts;
     const int d=threadIdx.x,row=blockIdx.x;
     // Each selection slot has one owner across this query's output heads.
     // RAM history needs these hits but no attention-mass reduction.
@@ -1200,28 +1263,47 @@ template<int W,bool Half,int PrefetchedParts=0> __global__ void merge_output(con
             if(block.id>=0 && (block.token_mask&mask))atomicAdd(hits+block.id,1.f);
         }
     }
-    float values[PrefetchedParts?PrefetchedParts:1];
-    if constexpr(PrefetchedParts) {
-        #pragma unroll
-        for(int p=0;p<PrefetchedParts;++p)values[p]=partial[(int64_t(row)*parts+p)*W+d];
-        __threadfence_block();
-    }
-    __shared__ float work[W],factors[128],denominator;
+    // Load each partition's maximum and mass once, before reading the output tiles.
+    constexpr int MaxParts=128;
+    static_assert(PrefetchedParts<=MaxParts);
+    __shared__ float work[W],factors[MaxParts],denominator;
     if (d<32) {
+        constexpr int rounds=((PrefetchedParts?PrefetchedParts:MaxParts)+31)/32;
+        float maxima[rounds],masses[rounds];
         float maximum=-CUDART_INF_F;
-        for(int p=d;p<parts;p+=32)maximum=fmaxf(maximum,stats[(int64_t(row)*parts+p)*2]);
+        #pragma unroll
+        for(int k=0;k<rounds;++k) {
+            const int p=d+k*32;
+            const auto at=(int64_t(row)*parts+p)*2;
+            maxima[k]=p<parts?stats[at]:-CUDART_INF_F;
+            masses[k]=p<parts?stats[at+1]:0.f;
+            maximum=fmaxf(maximum,maxima[k]);
+        }
         maximum=warp_max(maximum);
         float local_mass=0;
-        for(int p=d;p<parts;p+=32) {
-            const auto at=(int64_t(row)*parts+p)*2;
-            const float factor=isfinite(stats[at])?expf(stats[at]-maximum):0;
-            factors[p]=factor;local_mass+=factor*stats[at+1];
+        #pragma unroll
+        for(int k=0;k<rounds;++k) {
+            const int p=d+k*32;
+            if(p<parts) {
+                const float factor=isfinite(maxima[k])?expf(maxima[k]-maximum):0.f;
+                factors[p]=factor;local_mass+=factor*masses[k];
+            }
         }
         const float mass=warp_sum(local_mass);
         if(!d) {
             denominator=mass;
             if(log_norm)log_norm[row]=mass>0?maximum+logf(mass):-CUDART_INF_F;
         }
+    }
+
+    const float sign=d<width?signs[d]:0.f;
+    const float activation=gate && d<width?
+        1.f/(1.f+expf(-read_input(gate,gate_half,int64_t(row/heads)*gt+int64_t(row%heads)*gh+d))):1.f;
+    float values[PrefetchedParts?PrefetchedParts:1];
+    if constexpr(PrefetchedParts) {
+        #pragma unroll
+        for(int p=0;p<PrefetchedParts;++p)values[p]=partial[(int64_t(row)*parts+p)*W+d];
+        __threadfence_block();
     }
     __syncthreads();
     float sum=0;
@@ -1232,8 +1314,8 @@ template<int W,bool Half,int PrefetchedParts=0> __global__ void merge_output(con
     float x=denominator>0?sum/denominator:0;
     x=tyloi::cuda::hadamard::transform<W>(x,work);
     if (d<width) {
-        float value=x*signs[d]*rsqrtf(float(W));
-        if(gate)value*=1.f/(1.f+expf(-read_input(gate,gate_half,int64_t(row/heads)*gt+int64_t(row%heads)*gh+d)));
+        float value=x*sign*rsqrtf(float(W));
+        if(gate)value*=activation;
         if(quantized_output) {
             const float rounded=Half?__half2float(__float2half_rn(value)):value;
             tyloi::cuda::gguf::store_q8(rounded,int64_t(row)*width+d,static_cast<block_q8_1*>(quantized_output));
@@ -1410,7 +1492,7 @@ int tq_prepare_affine8(const void* keys,const void* values,bool fp16,const float
     uint8_t* ki,uint8_t* vi,int tokens,int heads,int width,int padded,cudaStream_t stream) {
     if(!keys || !values || !ks || !vs || !ki || !vi || tokens<=0 || heads<=0 || width<=0 || width>padded)
         return int(cudaErrorInvalidValue);
-#define AFFINE(W,F) prepare_affine8<W,F><<<dim3(heads,(tokens+3)/4,2),W,0,stream>>>(keys,values,ks,vs,ki,vi,tokens,heads,width)
+#define AFFINE(W,F) prepare_images<W,F><<<dim3(heads,(tokens+3)/4,2),W,0,stream>>>(keys,values,ks,vs,ki,vi,tokens,heads,width)
     if(fp16){switch(padded){case 256:AFFINE(256,true);break;case 512:AFFINE(512,true);break;case 1024:AFFINE(1024,true);break;default:return int(cudaErrorInvalidValue);}}
     else {switch(padded){case 256:AFFINE(256,false);break;case 512:AFFINE(512,false);break;case 1024:AFFINE(1024,false);break;default:return int(cudaErrorInvalidValue);}}
 #undef AFFINE
@@ -1468,6 +1550,15 @@ int indexer_affine16_scores(const float* query,const int16_t* keys,const uint16_
 #undef SCORES
     return int(cudaGetLastError());
 }
+int append_resident(const ResidentAppend& packet,int lanes,int tokens,cudaStream_t stream) {
+    static_assert(sizeof(ResidentAppend)<=4096);
+    if(lanes<1 || lanes>ResidentAppend::capacity || tokens<1 || tokens>65535 ||
+            packet.heads<1 || packet.heads>(INT_MAX-1)/2 || packet.width<1 || packet.index_width<1)
+        return int(cudaErrorInvalidValue);
+    append_resident_kernel<<<dim3(1+packet.heads*2,tokens,lanes),128,0,stream>>>(packet);
+    return int(cudaGetLastError());
+}
+
 int indexer_affine16_pack(const float* input,int16_t* output,int rows,int width,cudaStream_t stream) {
     if(!input || !output || rows<=0 || width<=0)return int(cudaErrorInvalidValue);
     affine_encode<true><<<rows,32,0,stream>>>(input,output,nullptr,nullptr,width);return int(cudaGetLastError());
@@ -1598,9 +1689,20 @@ int tq_stage_graph_batch(const void* keys,const void* values,const void* index,b
     stage_append<<<unsigned((total+255)/256),256,0,stream>>>(keys,values,index,kh,vh,ih,previous.key,previous.value,previous.index,k,v,raw,
         tokens,0,heads,width,iw,kt,ks,vt,vs,it,position,staged,pool);return int(cudaGetLastError());
 }
+int tq_prepare_graph_images(const float* keys,const float* values,const float* ks,const float* vs,
+    const int64_t* position,int tokens,int heads,int width,int padded,
+    uint8_t* ki,uint8_t* vi,uint16_t* fp16_k,uint16_t* fp16_v,cudaStream_t stream) {
+    if(!keys || !values || !ks || !vs || !position || !fp16_k || !fp16_v || bool(ki)!=bool(vi) ||
+       tokens<2 || tokens>8 || heads<=0 || width<=0 || width>padded)return int(cudaErrorInvalidValue);
+    const dim3 grid(heads,(tokens+6)/4,2);
+#define IMAGES(W) prepare_images<W,false,true><<<grid,W,0,stream>>>(keys,values,ks,vs,ki,vi,tokens,heads,width,position,reinterpret_cast<half*>(fp16_k),reinterpret_cast<half*>(fp16_v))
+    switch(padded){case 256:IMAGES(256);break;case 512:IMAGES(512);break;case 1024:IMAGES(1024);break;default:return int(cudaErrorInvalidValue);}
+#undef IMAGES
+    return int(cudaGetLastError());
+}
 int tq_publish_graph_batch(const PendingBatchPublication& b,cudaStream_t stream) {
     if(!b.position || !b.keys || !b.values || !b.fp16_keys || !b.fp16_values || !b.raw_keys || !b.raw_values || !b.raw_index ||
-       !b.rotated_keys || !b.rotated_values || !b.index_codes || !b.index_scales || !b.index_zero || !b.destinations || !b.views || !b.archive ||
+       !b.index_codes || !b.index_scales || !b.index_zero || !b.destinations || !b.views || !b.archive ||
        !b.tail.key || !b.tail.value || !b.tail.index || !b.tail.rotated_key || !b.tail.rotated_value || b.tokens<1 || b.tokens>8 ||
        b.heads<=0 || b.width<=0 || b.padded_width<b.width || b.index_width<=0 || b.image_bytes<=0 || b.destination_slots<=0)
         return int(cudaErrorInvalidValue);
@@ -1615,14 +1717,22 @@ int tq_batch_causal_views(const PendingBatchCausalViews& b,cudaStream_t stream) 
        b.tokens<2 || b.tokens>8 || b.queries<0 || b.queries>b.tokens || b.heads<=0 || b.width<=0 || b.width>b.padded_width ||
        (b.queries && (!b.query_positions || !b.source_views || !b.selected || !b.keys || !b.values || !b.views || b.selected_blocks<=0)))
         return int(cudaErrorInvalidValue);
-    const auto total=int64_t(b.queries)*b.selected_blocks;
-    if((total+127)/128>INT_MAX)return int(cudaErrorInvalidValue);
-#define CAUSAL(W) prepare_causal_pending<W><<<dim3(b.heads,b.queries+1,2),W,0,stream>>>(b)
-    switch(b.padded_width){case 256:CAUSAL(256);break;case 512:CAUSAL(512);break;case 1024:CAUSAL(1024);break;default:return int(cudaErrorInvalidValue);}
-#undef CAUSAL
-    const auto error=cudaGetLastError();if(error!=cudaSuccess)return int(error);
-    if(!b.queries)return int(cudaSuccess);
-    snapshot_causal_pending<<<unsigned((total+127)/128),128,0,stream>>>(b);
+    if (b.query.heads < 0 || (b.query.heads && (!b.queries || !b.query.input || !b.query.output ||
+            b.query.head_stride <= 0 || b.query_stride <= 0)))
+        return int(cudaErrorInvalidValue);
+    if (b.padded_width != 256 && b.padded_width != 512 && b.padded_width != 1024)
+        return int(cudaErrorInvalidValue);
+    const auto images = int64_t(b.heads) * (b.queries + 1) * 2;
+    const auto rotations = int64_t(b.queries) * b.query.heads;
+    const auto views = int64_t(b.queries) * b.selected_blocks;
+    const auto tiles = images + rotations + (views + b.padded_width - 1) / b.padded_width;
+    if (tiles > INT_MAX) return int(cudaErrorInvalidValue);
+    const auto launch = [&]<int W>() {
+        prepare_causal_pending<W><<<unsigned(tiles), W, 0, stream>>>(b, int(images), int(rotations));
+    };
+    if (b.padded_width == 256) launch.template operator()<256>();
+    else if (b.padded_width == 512) launch.template operator()<512>();
+    else launch.template operator()<1024>();
     return int(cudaGetLastError());
 }
 int tq_append_pending(const void* key,const void* value,const void* index,bool kh,bool vh,bool ih,

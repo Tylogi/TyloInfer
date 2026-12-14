@@ -201,13 +201,18 @@ __device__ __forceinline__ void gdn_decode_window_body(
    for(int r=0;r<4;++r)column_sums[c]+=states[c][r]*keys[r];
   }
   const float projected_columns=tyloi::cuda::warp_sums::reduce<Columns>(column_sums,lane);
+  // The reduction already assigns each column to a lane group. Compute
+  // its update before broadcasting, and publish all deltas in one store.
+  const int assigned=tyloi::cuda::warp_sums::index<Columns>(lane);
+  const int assigned_column=warp+(int(blockIdx.z)*Columns+assigned)*Warps;
+  const float owned_delta=((Prepared?coefficients[256+assigned_column]:value[assigned_column])-decay*projected_columns)*bt;
+  if constexpr(Mode==GdnWindowMode::RecordUpdates || Mode==GdnWindowMode::ReadOnly)
+   if(snapshots.updates && lane==tyloi::cuda::warp_sums::owner<Columns>(assigned))
+    snapshots.updates[(size_t(t)*nv+head)*257+128+assigned_column]=owned_delta;
   #pragma unroll
   for(int c=0;c<Columns;++c) {
    const int column=warp+(int(blockIdx.z)*Columns+c)*Warps;
-   const float projected=__shfl_sync(0xffffffffu,projected_columns,tyloi::cuda::warp_sums::owner<Columns>(c));
-   const float delta=((Prepared?coefficients[256+column]:value[column])-decay*projected)*bt;
-   if constexpr(Mode==GdnWindowMode::RecordUpdates || Mode==GdnWindowMode::ReadOnly)
-    if(snapshots.updates && !lane)snapshots.updates[(size_t(t)*nv+head)*257+128+column]=delta;
+   const float delta=__shfl_sync(0xffffffffu,owned_delta,tyloi::cuda::warp_sums::owner<Columns>(c));
    float result=0;
    #pragma unroll
    for(int r=0;r<4;++r) {
@@ -294,7 +299,9 @@ __device__ __forceinline__ void gdn_decode_window_body(
 
 }
 template<class Gate,class Output,GdnWindowMode Mode>
-__global__ __launch_bounds__(Mode==GdnWindowMode::RecordUpdates?128:256,(Mode==GdnWindowMode::RecordUpdates || Mode==GdnWindowMode::Snapshots)?2:1) void gdn_decode_window_kernel(
+__global__ __launch_bounds__(Mode==GdnWindowMode::RecordUpdates?128:256,
+    Mode==GdnWindowMode::RecordUpdates?4:Mode==GdnWindowMode::Snapshots?2:1)
+void gdn_decode_window_kernel(
  const void* __restrict__ qkv,const Gate* __restrict__ output_gate,
  const Gate* __restrict__ alpha,const Gate* __restrict__ beta,
  const float* __restrict__ conv,float* __restrict__ state,const float* __restrict__ weights,

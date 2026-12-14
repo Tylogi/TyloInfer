@@ -205,7 +205,8 @@ bool half_or_float(const DenseTensor& x) {
     return x.scalar_type() == ::tyloi::kFloat16 || x.scalar_type() == ::tyloi::kFloat32;
 }
 
-DenseTensor gated(const DenseTensor& attended, const DenseTensor& gate, bool half_output) {
+DenseTensor gated(const DenseTensor& attended, const DenseTensor& gate, bool half_output,
+        bool match_tensor_sigmoid) {
     values({&attended, &gate});
     if (!(attended.dim() == 4 && attended.sizes() == gate.sizes()))
         throw std::runtime_error("attention gate requires matching [B,T,H,D] inputs");
@@ -218,7 +219,12 @@ DenseTensor gated(const DenseTensor& attended, const DenseTensor& gate, bool hal
     const AttentionEpilogue epilogue{gate.data_ptr(), output.data_ptr(),
         gate.scalar_type() == ::tyloi::kFloat32, half_output,
         attention_layout(gate)};
-    raw::gated(attended.data_ptr(),attended.scalar_type()==::tyloi::kFloat16,attention_layout(attended),epilogue,output.numel(),output.size(2),output.size(1),output.size(3),mfq_current_cuda_stream());
+    // Converting half to float makes the gate contiguous. Only a strided
+    // float gate previously passed through the double-precision unary kernel.
+    const bool wide = match_tensor_sigmoid && epilogue.float_gate && !gate.is_contiguous();
+    raw::gated(attended.data_ptr(), attended.scalar_type() == ::tyloi::kFloat16,
+        attention_layout(attended), epilogue, output.numel(), output.size(2), output.size(1),
+        output.size(3), mfq_current_cuda_stream(), wide);
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     return output;
 }

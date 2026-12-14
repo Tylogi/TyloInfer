@@ -74,6 +74,13 @@ public:
             return result;
         }
 
+        // Publish a producer prefix without waiting for subsequent work on
+        // this branch. Each wait binds to the latest record at submission.
+        void publish() {
+            branch_.done_.record(branch_.stream_.stream());
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(parent_.stream(), branch_.done_.get(), 0));
+        }
+
         static void join_for_segment(cudaStream_t parent) {
             for (auto* branch = active_; branch; branch = branch->previous_)
                 if (branch->parent_.stream() == parent) branch->wait_for_branch();

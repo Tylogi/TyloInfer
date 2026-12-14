@@ -1144,11 +1144,15 @@ private:
     bool tree_eligible(const std::vector<std::shared_ptr<Request>>& requests) const {
         if (!mtp_ || !mtp_->queues_greedy_tree() || requests.empty() ||
                 !environment_enabled("TYLOINFER_METAL_DFLASH2_TREES", true)) return false;
-        const bool wide = requests.size() == 3 && mtp_->calibrated_tree_costs() &&
+        const bool sampled = !requests.front()->sampler->greedy();
+        if (sampled && !mtp_->queues_sampled_tree()) return false;
+        const bool wide = !sampled && requests.size() == 3 && mtp_->calibrated_tree_costs() &&
             environment_enabled("TYLOINFER_METAL_DFLASH2_AUTO_TREE_ROWS", true) &&
             std::ranges::all_of(requests, [](const auto& row) { return row->maximum_tree_width <= 3; });
         return std::ranges::all_of(requests, [&](const auto& row) {
-            return row->speculative && row->sampler->greedy() && !row->counts && !row->token_constraint &&
+            return row->speculative && (sampled ? compact(*row) && row->generation_limit - row->produced > 1 &&
+                max_context() - row->state->position() > 1 : row->sampler->greedy()) &&
+                !row->counts && !row->token_constraint &&
                 batch_->supports_tree_verification(*row->state, wide ? 16 : row->depth->maximum_depth() + 1);
         });
     }
@@ -1237,11 +1241,16 @@ private:
             std::vector<models::MtpTreeInput> inputs;
             for (const auto& row : active) {
                 auto& request = *row.request;
-                if (request.lookup_tokens > request.history.size()) throw std::logic_error("tree lookup history shrank");
-                request.tree_lookup.append(std::span(request.history).subspan(request.lookup_tokens));
-                request.lookup_tokens = request.history.size();
                 rows.push_back({&predictor(row.request), row.hidden, request.pending_token, row.depth, {}});
-                inputs.push_back(request.tree_lookup.propose(row.depth, wide_three ? 16 : row.depth + 1));
+                if (request.sampler->greedy()) {
+                    if (request.lookup_tokens > request.history.size()) throw std::logic_error("tree lookup history shrank");
+                    request.tree_lookup.append(std::span(request.history).subspan(request.lookup_tokens));
+                    request.lookup_tokens = request.history.size();
+                    inputs.push_back(request.tree_lookup.propose(row.depth, wide_three ? 16 : row.depth + 1));
+                } else {
+                    inputs.push_back({row.depth, row.depth + 1, {}, {}, request.sampling.temperature,
+                        [sampler = &*request.sampler] { return sampler->next_uniform(); }});
+                }
             }
             auto trees = mtp::run_greedy_tree_batch(model_, *mtp_, rows, inputs, options,
                 *predictor_execution_, weights_, *budget_, device_);
@@ -1249,13 +1258,14 @@ private:
             const auto all_width = [&](std::size_t width) {
                 return std::ranges::all_of(requests, [width](const auto& row) { return row->maximum_tree_width == width; });
             };
-            const bool calibrated = mtp_->calibrated_tree_costs();
+            const bool sampled = !inputs.empty() && bool(inputs.front().uniform);
+            const bool calibrated = !sampled && mtp_->calibrated_tree_costs();
             tree_calibrated_ = all_width(3) && calibrated;
             const bool four = all_width(4) && requests.size() >= 3 && calibrated;
             const auto routing = weights_.routing();
             tree_price_wide_ = requests.size() >= 5 && calibrated && !routing.storage_misses;
             tree_adaptive_ = trees.size() == requests.size() &&
-                environment_enabled("TYLOINFER_METAL_DFLASH2_AUTO_TREE_ROWS", !all_width(2));
+                environment_enabled("TYLOINFER_METAL_DFLASH2_AUTO_TREE_ROWS", sampled || !all_width(2));
             if (tree_adaptive_ && (!tree_calibrated_ || requests.size() == 3)) {
                 std::vector<double> weights;
                 const int limit = requests.front()->generation_limit;
@@ -1590,7 +1600,12 @@ private:
         if (value.tree) {
             const auto& tree = *value.tree;
             auto selected = std::move(ranks.greedy);
-            if (selected.empty()) {
+            if (!value.sampler->greedy()) {
+                if (!tree.sample) throw std::logic_error("sampled tree omitted its verifier");
+                if (ranks.compact.empty()) ranks.compact = mtp::compact_rows(
+                    ops::reshape(value.verified.logits, {int64_t(tree.tokens.size()), vocab_size()}), value.sampling);
+                selected = tree.sample(ranks.compact, [&] { return value.sampler->next_uniform(); });
+            } else if (selected.empty()) {
                 const auto values = ops::read_integers(ops::sample_greedy(
                     ops::reshape(value.verified.logits, {int64_t(tree.tokens.size()), vocab_size()})));
                 mtp::assign_tokens(selected, values, vocab_size());
@@ -1842,8 +1857,11 @@ private:
             for (const auto& request : requests)
                 maximum = std::min(maximum, request->depth->maximum_depth());
         if (!mtp_cohort_ || mtp_cohort_->requests() != ids || mtp_cohort_->ordinary_requests() != ordinary ||
-                (device_.is_metal() && mtp_cohort_->maximum() != maximum))
+                (device_.is_metal() && mtp_cohort_->maximum() != maximum)) {
             mtp_cohort_.emplace(std::move(ids), maximum, ordinary, device_.is_metal());
+            if (device_.is_cuda() && config_.cuda_graph && !ordinary && maximum > 1 && !mtp_->blockwise_drafting())
+                mtp_cohort_->begin_graph_calibration(weights_.activity().streamed_bytes);
+        }
         auto horizon = std::numeric_limits<std::int64_t>::max();
         for (const auto& request : requests) if (request->speculative)
             horizon = std::min({horizon, context - request->state->position(),
@@ -1870,6 +1888,7 @@ private:
                 depth ? static_cast<int>(row->accepted) : 0});
             ready &= !row->verified.initialized;
         }
+        mtp_cohort_->check_transfers([&] { return weights_.activity().streamed_bytes; });
         const auto parks = mtp_cohort_->parks();
         const bool was_parked = mtp_cohort_->remaining() != 0;
         mtp_cohort_->observe(depth, accepted, cohort_started_, mtp::DepthPolicy::Clock::now(), ready, false);

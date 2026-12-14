@@ -9,10 +9,13 @@
 #include <string>
 #include <type_traits>
 namespace tyloi::cuda::gguf::residual_detail {
-template<class Branch,class Injection,bool Post,int Threads,bool WarpReduce,bool Dependent=false>
+template<class Branch,class Injection,bool Post,int Threads,bool WarpReduce,int FixedWidth=0,int FixedStreams=0>
 __global__ void prepare_gr_input(const float* residual,const Branch* branch,const Injection* injection,
         const float* weight,float* updated,float* normalized,block_q8_1* q8,int hidden,int streams,float eps) {
+    constexpr bool Dependent=FixedWidth!=0;
     if constexpr(Dependent) {
+        hidden=FixedWidth;
+        streams=FixedStreams;
         dependent_release();
         dependent_wait(); // residual, branch and injection may still be written.
     }
@@ -25,6 +28,13 @@ __global__ void prepare_gr_input(const float* residual,const Branch* branch,cons
             return __fadd_rn(residual[base+column],float(product));
         } else return residual[base+column];
     };
+    // Read the first output tile's scale while the RMS sum is in flight.
+    const auto first=std::int64_t(blockIdx.x)*Threads+threadIdx.x;
+    float scale=0.f;
+    if constexpr(Dependent) {
+        static_assert(FixedWidth%Threads==0 && FixedStreams>0);
+        scale=__fadd_rn(weight[std::int64_t(sid)*hidden+first],1.f);
+    }
     float sum=0;
     for(std::int64_t column=threadIdx.x;column<hidden;column+=Threads) {
         const float value=value_at(column);sum=__fadd_rn(sum,__fmul_rn(value,value));
@@ -56,10 +66,11 @@ __global__ void prepare_gr_input(const float* residual,const Branch* branch,cons
         }
     }
     const float inverse=__fdiv_rn(1.f,__fsqrt_rn(__fadd_rn(__fdiv_rn(partial[0],float(hidden)),eps)));
-    for(std::int64_t column=std::int64_t(blockIdx.x)*Threads+threadIdx.x;column<hidden;column+=std::int64_t(gridDim.x)*Threads) {
+    for(std::int64_t column=first;column<hidden;column+=std::int64_t(gridDim.x)*Threads) {
         const float raw=value_at(column);
         if constexpr(Post)updated[base+column]=raw;
-        const float value=__fmul_rn(__fmul_rn(raw,inverse),__fadd_rn(weight[std::int64_t(sid)*hidden+column],1.f));
+        const float factor=Dependent && column==first?scale:__fadd_rn(weight[std::int64_t(sid)*hidden+column],1.f);
+        const float value=__fmul_rn(__fmul_rn(raw,inverse),factor);
         normalized[base+column]=value;store_q8(value,base+column,q8);
     }
 }
@@ -83,15 +94,16 @@ template<class Branch,class Injection,bool Post,int Threads,bool WarpReduce>
 void submit_gr(const float* residual,const void* branch,const void* injection,const float* norm,
         int groups,int hidden,int streams,float eps,float* updated,float* normalized,void* q8,cudaStream_t stream,bool dependent=false) {
     const int replicas=residual_prepare_replicas(groups,hidden,Threads);
-    // Only the package's exact singleton HC geometry opts into the next
-    // projection's immutable-weight prefetch. Other norm launches are unchanged.
-    if constexpr(WarpReduce) if(dependent && groups==4 && hidden==2048 && streams==4) {
-        const auto function=prepare_gr_input<Branch,Injection,Post,Threads,WarpReduce,true>;
+    // Groups index independent token/stream pairs. All rows can overlap
+    // normalization with the next projection's immutable weight reads.
+    constexpr int width=2048,stream_count=4;
+    if constexpr(WarpReduce && Threads==256) if(dependent && hidden==width && streams==stream_count) {
+        const auto function=prepare_gr_input<Branch,Injection,Post,Threads,WarpReduce,width,stream_count>;
         launch_dependent(true,function,dim3(replicas,groups),Threads,0,stream,residual,
             static_cast<const Branch*>(branch),static_cast<const Injection*>(injection),
             norm,updated,normalized,static_cast<block_q8_1*>(q8),hidden,streams,eps);
         if(dispatch_trace::enabled())dispatch_trace::record(stream,"gguf_gr_input_q8_dependent",
-            reinterpret_cast<const void*>(function),"groups=4 hidden=2048 post="+std::to_string(Post));
+            reinterpret_cast<const void*>(function),"groups="+std::to_string(groups)+" hidden=2048 post="+std::to_string(Post));
         return;
     }
     const auto function=prepare_gr_input<Branch,Injection,Post,Threads,WarpReduce>;

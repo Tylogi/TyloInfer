@@ -3,7 +3,7 @@ void check_strided_inner_copy() {
     using namespace tyloi::cuda;
     int cases=0;
     for(const auto type:{kFloat32,kFloat16,kBFloat16,kInt64})
-    for(const int width:{16,20,128,132})for(const bool broadcast:{false,true}) {
+    for(const int width:{16,20,128,132,2056})for(const bool broadcast:{false,true}) {
         const int storage_width=width+16;
         auto host=arange(2*3*5*storage_width,TensorOptions{}.dtype(kFloat32).device(kCPU)).to(type).reshape({2,3,5,storage_width});
         auto gpu=host.to(kCUDA);
@@ -27,6 +27,13 @@ void check_strided_inner_copy() {
         }
         ++cases;
     }
+    // More tiles than the grid can launch, with a partial final warp.
+    constexpr int span=32*4096*4+4;
+    auto wide=arange(3*(span+8),TensorOptions{}.dtype(kFloat32).device(kCPU)).reshape({3,span+8});
+    auto sliced=wide.to(kCUDA).narrow(1,4,span).contiguous().to(kCPU);
+    for(int row=0;row<3;++row)
+        require(!std::memcmp(sliced.data_ptr<float>()+row*span,
+            wide.data_ptr<float>()+row*(span+8)+4,span*sizeof(float)),"wide strided copy lost a tile");
     auto large=empty({2,3,5,16},TensorOptions{}.dtype(kInt64).device(kCPU));
     for(int64_t i=0;i<large.numel();++i)large.data_ptr<int64_t>()[i]=(INT64_C(1)<<60)+i;
     const auto copied=large.to(kCUDA).transpose(1,2).contiguous().to(kCPU);

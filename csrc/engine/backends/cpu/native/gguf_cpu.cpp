@@ -121,10 +121,12 @@ int simd::vnni_encoding() noexcept {
         return 0;
     }();return result;
 }
+// This internal packet has Q8_0 codes followed by scales and signed group sums.
+constexpr int grouped_affine_q8 = GGML_TYPE_COUNT;
 int activation_kind(int t) noexcept {
     switch(t) {
-    case GGML_TYPE_Q2_K: case GGML_TYPE_Q3_K: case GGML_TYPE_Q4_K:
-    case GGML_TYPE_Q5_K: case GGML_TYPE_Q6_K: case GGML_TYPE_IQ1_S:
+    case GGML_TYPE_Q4_K: case GGML_TYPE_Q5_K: return grouped_affine_q8;
+    case GGML_TYPE_Q2_K: case GGML_TYPE_Q3_K: case GGML_TYPE_Q6_K: case GGML_TYPE_IQ1_S:
     case GGML_TYPE_IQ1_M: case GGML_TYPE_IQ2_XXS: case GGML_TYPE_IQ2_XS:
     case GGML_TYPE_IQ2_S: case GGML_TYPE_IQ3_XXS: case GGML_TYPE_IQ3_S:
     case GGML_TYPE_IQ4_XS: return GGML_TYPE_Q8_K;
@@ -177,6 +179,7 @@ std::size_t hidden_bytes(int columns,int type) {
     if(columns<=0 || columns%ggml_blck_size(static_cast<ggml_type>(type)))
         throw std::invalid_argument("CPU projection requires complete weight blocks");
     if(kind==GGML_TYPE_Q8_K)return std::size_t(columns/256)*sizeof(block_q8_K);
+    if(kind==grouped_affine_q8)return std::size_t(columns/32)*(sizeof(block_q8_0)+4);
     if(columns%32)throw std::invalid_argument("CPU projection requires complete activation blocks");
     if(kind==GGML_TYPE_Q8_1)return std::size_t(columns/32)*sizeof(block_q8_1);
     if(kind==GGML_TYPE_TQ2_T)return simd::trellis_activation_offset(columns)+

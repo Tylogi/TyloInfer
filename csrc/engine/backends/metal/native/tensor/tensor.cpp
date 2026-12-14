@@ -81,9 +81,11 @@ public:
     const mlx::core::array& value() const noexcept { return value_; }
     std::shared_ptr<const PreparedProjectionGroup> group;
     std::shared_ptr<const RecurrentRows> rows;
+    std::int64_t topk_experts = 0;
     void replace(mlx::core::array value) {
         if (value.shape() != value_.shape() || value.dtype() != value_.dtype())
             throw std::invalid_argument("Metal tensor replacement metadata differs");
+        topk_experts = 0;
         value_ = std::move(value);
     }
 
@@ -274,6 +276,17 @@ Tensor copy(const Tensor& value, Device target) {
 
 tyloi::Tensor tensor(mlx::core::array value) {
     return tyloi::Tensor{std::make_shared<Array>(std::move(value))};
+}
+
+Tensor topk_ids(mlx::core::array ids, std::int64_t experts) {
+    auto result = std::make_shared<Array>(std::move(ids));
+    result->topk_experts = experts;
+    return result;
+}
+
+bool is_topk_ids(const Tensor& ids, std::int64_t experts) {
+    const auto* array = ids.representation<Array>();
+    return array && experts > 0 && array->topk_experts == experts;
 }
 
 std::shared_ptr<const PreparedProjectionGroup> projection_group(const Tensor& value) {

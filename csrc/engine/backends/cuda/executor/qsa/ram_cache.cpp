@@ -842,8 +842,8 @@ struct QsaSharedRamStageCache {
         return std::min<std::size_t>(INT_MAX/qsa::ram_cache_ways,bytes>8?(bytes-8)/unit:0);
     }
 
-    QsaSharedRamStageCache(int sets,std::size_t stride,cudaStream_t stream,const TensorOptions& options,bool fixed,std::size_t reserve)
-        : stream(stream),fixed(fixed),directory_reserve(reserve) {
+    QsaSharedRamStageCache(int sets,std::size_t stride,cudaStream_t stream,const TensorOptions& options,bool fixed)
+        : stream(stream),fixed(fixed) {
         const ResidentAllocationScope resident;
         const auto ways=int64_t(sets)*qsa::ram_cache_ways;
         slots=::tyloi::cuda::empty({ways*int64_t(sizeof(qsa::RamCacheSlot))},options.dtype(::tyloi::kUInt8));
@@ -860,8 +860,6 @@ struct QsaSharedRamStageCache {
     qsa::RamStageCache layout;
     std::uint64_t next_owner=0;
     bool fixed=false;
-    std::size_t directory_reserve=0;
-    std::atomic<std::size_t> directory_used{0};
 };
 
 static std::shared_ptr<void> hold_worker_workspace(std::shared_ptr<RamWorker> owner,std::size_t bytes) {
@@ -983,13 +981,13 @@ struct QsaRamCache::Impl {
         const auto* private_cache=tyloi::cuda::env_lookup("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES");
         if(!ssd && (!private_cache || !*private_cache))
             shared_cache_bytes=setting("TYLOINFER_QSA_RAM_SHARED_VRAM_CACHE_BYTES",100ULL<<20);
-        if(shared_cache_bytes && !adaptive_precision && count<=1024 &&
+        const auto sets=std::min<std::size_t>(INT_MAX/qsa::ram_cache_ways,cache_bytes/cache_stride/qsa::ram_cache_ways);
+        if((shared_cache_bytes || sets) && !ssd && !adaptive_precision && count<=1024 &&
                 std::size_t(capacity)*sizeof(std::int32_t)<=(1u<<20) &&
                 tyloi::cuda::env_flag("TYLOINFER_QSA_FIXED_CACHE",true)) {
             cache_directory=::tyloi::cuda::empty({capacity},options.dtype(::tyloi::kInt32));
             check(cudaMemsetAsync(cache_directory.data_ptr(),0xff,cache_directory.nbytes(),mfq_current_cuda_stream()));
         }
-        const auto sets=std::min<std::size_t>(INT_MAX/qsa::ram_cache_ways,cache_bytes/cache_stride/qsa::ram_cache_ways);
         if(sets) {
             const auto payload_bytes=sets*qsa::ram_cache_ways*cache_stride;
             // RAM-only caches also acquire compressed tiers under pressure.
@@ -1040,7 +1038,6 @@ struct QsaRamCache::Impl {
         (void)cudaStreamSynchronize(mfq_current_cuda_stream());
         if(shared_cache && *shared_cache_stream!=mfq_current_cuda_stream())
             (void)cudaStreamSynchronize(*shared_cache_stream);
-        if(shared_cache && cache_directory.defined())shared_cache->directory_used.fetch_sub(cache_directory.nbytes());
         try {worker->collect();}catch(...){}
     }
     RamPinDemand codec_demand(std::size_t count,qsa::RamKvTier tier)const {
@@ -1622,6 +1619,16 @@ void QsaRamCache::decline_decode_stage_reservation(int queries) noexcept {
 void QsaRamCache::prepare_decode_stage(int queries, bool require_mapped_selection) {
     if(queries<1 || queries>max_stage_queries)throw std::invalid_argument("Invalid QSA decode staging query count");
     auto& s=*impl_;
+    // A dependent graph (for example the draft head) may record before
+    // the main graph creates its cache. Join on the next preparation so
+    // captured kernels can see the shared descriptor without a recapture.
+    if (s.shared_cache_stream && !s.shared_cache && !s.shared_cache_attempted && !DecodeWindow::recording()) {
+        const auto* executor = Executor::active();
+        if (executor && executor->kv_memory()) {
+            const MfqCudaGuard guard(s.device);
+            bind_graph_cache(executor->kv_memory(), 0, 0, false);
+        }
+    }
     const auto check_selection=[&](const StageArena& arena) {
         if(require_mapped_selection && (!arena.mapped_missing || !arena.mapped_selected))
             throw MfqResourceExhausted("QSA SSD graph could not map its selection buffers");
@@ -1670,19 +1677,24 @@ std::pair<int,std::size_t> QsaRamCache::graph_cache_metadata() const {
 }
 void QsaRamCache::activate_graph_cache(const std::shared_ptr<KvMemoryManager>& manager, std::size_t replay_growth,
         std::size_t directory_reserve) {
+    bind_graph_cache(manager, replay_growth, directory_reserve, true);
+}
+void QsaRamCache::bind_graph_cache(const std::shared_ptr<KvMemoryManager>& manager, std::size_t replay_growth,
+        std::size_t directory_reserve, bool allow_creation) {
     auto& s=*impl_;
-    if(!s.shared_cache_stream || *s.shared_cache_stream!=mfq_current_cuda_stream() || s.shared_cache_attempted)return;
-    s.shared_cache_attempted=true;
+    if(!s.shared_cache_stream || *s.shared_cache_stream!=mfq_current_cuda_stream() || s.shared_cache)return;
     const auto stride=std::min(s.cache_stride,s.spill_stride);
     std::lock_guard lock(manager->qsa_stage_mutex_);
     auto& entry=manager->qsa_stage_caches_[s.device];
     auto cache=entry.lock();
     if(!cache) {
+        if(!allow_creation || s.shared_cache_attempted)return;
+        s.shared_cache_attempted=true;
         const auto context=default_context(s.device);
         auto available=context->available_memory();
         available-=std::min(available,replay_growth);
-        // The directories are already charged as resident tensors. Reserve their
-        // bytes inside the configured shared-cache budget as well.
+        // Deduct live directories when sizing the pool. Later sessions already
+        // own their directories, so binding another owner needs no allocation.
         const auto reserved=s.cache_directory.defined()?directory_reserve:0;
         const auto cache_budget=s.shared_cache_bytes-std::min(s.shared_cache_bytes,reserved);
         const auto sets=QsaSharedRamStageCache::set_count(std::min(available,cache_budget),stride);
@@ -1691,7 +1703,7 @@ void QsaRamCache::activate_graph_cache(const std::shared_ptr<KvMemoryManager>& m
             std::fprintf(stderr, "native_qsa_shared_vram_cache allocation=begin sets=%zu available_bytes=%zu\n",
                 sets, available);
         try {
-            auto candidate=std::make_shared<QsaSharedRamStageCache>(int(sets),stride,*s.shared_cache_stream,s.options,s.cache_directory.defined(),reserved);
+            auto candidate=std::make_shared<QsaSharedRamStageCache>(int(sets),stride,*s.shared_cache_stream,s.options,s.cache_directory.defined());
             // Publish the optional cache only after its pool pages have been charged.
             check(cudaStreamSynchronize(*s.shared_cache_stream));
             context->check_memory_limit(replay_growth);
@@ -1709,9 +1721,6 @@ void QsaRamCache::activate_graph_cache(const std::shared_ptr<KvMemoryManager>& m
     }
     if(cache->stream!=*s.shared_cache_stream || cache->layout.slot_bytes!=stride ||
         cache->fixed!=s.cache_directory.defined() || cache->next_owner==UINT64_MAX)return;
-    const auto directory_bytes=s.cache_directory.defined()?s.cache_directory.nbytes():0;
-    if(directory_bytes>cache->directory_reserve-cache->directory_used.load())return;
-    cache->directory_used.fetch_add(directory_bytes);
     auto layout=cache->layout;
     layout.owner=++cache->next_owner;
     s.shared_cache=std::move(cache);
@@ -2351,34 +2360,37 @@ QsaRamCache::Tensor QsaRamCache::stage(const Tensor& selected,int queries,int co
     // New GPU appends are not immutable RAM records yet. They bypass the
     // persistent LRU until their archive has completed and been published.
     const bool unique=!prefill_stage && unique_selection && queries==1 && !has_ssd && !selection_ready;
-    const auto shared_sets=unique?QsaSharedRamStageCache::set_count(s.shared_cache_bytes,std::min(s.cache_stride,s.spill_stride)):0;
+    const bool window=!prefill_stage && !has_ssd && !selection_ready && queries>1 &&
+        queries<=32 && count<=1024 && s.cache_directory.defined();
+    const auto shared_sets=(unique || window)?QsaSharedRamStageCache::set_count(s.shared_cache_bytes,std::min(s.cache_stride,s.spill_stride)):0;
     if(shared_sets && !s.shared_cache_stream) {
         const auto* executor=Executor::active();
         if(executor && executor->kv_memory())s.shared_cache_stream=stream;
     }
-    const bool fixed_shared=!s.gpu_cache.sets && shared_sets && s.shared_cache_stream &&
-        *s.shared_cache_stream==stream && s.cache_directory.defined();
-    if(!split_copy && !fixed_shared)publish_append();
+    const bool use_shared=shared_sets && s.shared_cache_stream && *s.shared_cache_stream==stream;
+    // The descriptor and generation checks are identical for per-layer and
+    // shared fixed-width slots. Non-unique windows supply an ownership table.
+    const bool fixed=(unique || window) && s.cache_directory.defined() && (s.gpu_cache.sets || use_shared);
+    if(!split_copy && !fixed)publish_append();
     if(split_copy) {if(hydrate_missing)stage_step(qsa::RamStageStep::Hydrated);}
-    else if(s.gpu_cache.sets)check(qsa::tq_stage_ram_selected_cached(s.sources.data_ptr<qsa::RamBlockView>(),s.capacity,selected.data_ptr<qsa::SelectedBlock>(),queries,count,
-        a.first.data_ptr<std::uint32_t>(),a.views.data_ptr<qsa::TqBlockView>(),a.payload.data_ptr(),a.payload.numel(),a.stride,s.cache_envelope(),nullptr,nullptr,mfq_current_cuda_stream(),
-        static_cast<const qsa::RamStageCache*>(s.cache_parameters.data_ptr())));
-    else if(shared_sets && s.shared_cache_stream && *s.shared_cache_stream==stream) {
-        if(s.cache_directory.defined())check(qsa::tq_stage_ram_selected_fixed(
-            s.sources.data_ptr<qsa::RamBlockView>(),s.capacity,selected.data_ptr<qsa::SelectedBlock>(),count,
+    else if(fixed) {
+        check(qsa::tq_stage_ram_selected_fixed(
+            s.sources.data_ptr<qsa::RamBlockView>(),s.capacity,selected.data_ptr<qsa::SelectedBlock>(),queries*count,
             a.views.data_ptr<qsa::TqBlockView>(),a.payload.data_ptr(),a.payload.numel(),a.stride,
             s.cache_parameters.data_ptr<qsa::RamStageCache>(),s.cache_directory.data_ptr<std::int32_t>(),
             nullptr,nullptr,stream,appended>0?qsa::RamStageAppend{live.data_ptr<qsa::TqBlockView>(),
                 position.defined()?position.data_ptr<int64_t>():nullptr,host_position,appended,
-                unsigned(s.fp16_bytes),unsigned(s.affine_bytes)}:qsa::RamStageAppend{}));
-        else {
-        qsa::RamStageCache envelope;
-        envelope.sets=int(shared_sets);
+                unsigned(s.fp16_bytes),unsigned(s.affine_bytes)}:qsa::RamStageAppend{},
+                window?a.first.data_ptr<std::uint32_t>():nullptr));
+    }
+    else if(s.gpu_cache.sets || use_shared) {
+        qsa::RamStageCache envelope{};
+        if(s.gpu_cache.sets)envelope=s.cache_envelope();
+        else envelope.sets=int(shared_sets);
         check(qsa::tq_stage_ram_selected_cached(s.sources.data_ptr<qsa::RamBlockView>(),s.capacity,
-            selected.data_ptr<qsa::SelectedBlock>(),queries,count,nullptr,a.views.data_ptr<qsa::TqBlockView>(),
-            a.payload.data_ptr(),a.payload.numel(),a.stride,envelope,nullptr,nullptr,stream,
-            static_cast<const qsa::RamStageCache*>(s.cache_parameters.data_ptr())));
-        }
+            selected.data_ptr<qsa::SelectedBlock>(),queries,count,unique?nullptr:a.first.data_ptr<std::uint32_t>(),
+            a.views.data_ptr<qsa::TqBlockView>(),a.payload.data_ptr(),a.payload.numel(),a.stride,
+            envelope,nullptr,nullptr,stream,s.cache_parameters.data_ptr<qsa::RamStageCache>()));
     }
     else {
         // Single-query graph top-k emits each complete block and the tail once.
@@ -2400,7 +2412,7 @@ QsaRamCache::Tensor QsaRamCache::stage(const Tensor& selected,int queries,int co
     copy_guard.pending=false;
     if(const auto* trace=tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
         static thread_local unsigned reported=0;const unsigned mask=1u<<(queries-1);
-        if(!(reported&mask)){reported|=mask;std::fprintf(stderr,"native_qsa_ram_stage actual_match=1 queries=%d bits=%d union_copy=1 cache_bytes=%zu shared_stream_arena=1\n",queries,s.bits,s.gpu_cache.payload_bytes);}
+        if(!(reported&mask)){reported|=mask;std::fprintf(stderr,"native_qsa_ram_stage actual_match=1 queries=%d bits=%d union_copy=1 cache_bytes=%zu shared_stream_arena=1 fixed_stage=%d\n",queries,s.bits,s.gpu_cache.payload_bytes,int(fixed));}
     }
     return a.views;
 }

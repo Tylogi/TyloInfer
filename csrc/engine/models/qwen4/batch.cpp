@@ -328,7 +328,9 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<BatchState*> batch
         const auto target_layer = std::int64_t(i) - 1;
         Tensor attention_input;
         std::optional<ops::Residual::Result> next;
-        if (model_.device.is_metal() && !profiling::active() && rows.offsets.back() <= 64 && i + 1 < model_.layers.size() &&
+        if (!profiling::active() &&
+            (model_.device.is_cuda() || (model_.device.is_metal() && rows.offsets.back() <= 64)) &&
+            i + 1 < model_.layers.size() &&
             !model_.layers[i + 1]->ple &&
             model_.layers[i + 1]->attention_gr.can_chain(pending ? pending->residual : hidden)) next.emplace();
         hidden = layer(*model_.layers[i], requests, i, ids, host, rows,

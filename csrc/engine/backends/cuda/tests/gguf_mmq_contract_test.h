@@ -116,6 +116,27 @@ inline void products() {
     }
 }
 
+inline void scatter_output() {
+    const auto device=Device(kCUDA,mfq_current_cuda_device());
+    const auto host=TensorOptions().device(kCPU);
+    constexpr int rows=19,slots=31;
+    auto ids=cuda::empty({rows},host.dtype(kInt32));
+    for(int i=0;i<rows;++i)ids.data_ptr<int32_t>()[i]=(17*i+7)%slots;
+    ids=ids.to(device);
+    for(int width:{132,139})for(int offset:{0,1}) {
+        auto x=cuda::empty({rows*width+offset},host.dtype(kFloat32));
+        for(int i=0;i<x.numel();++i)x.data_ptr<float>()[i]=std::sin(.113f*i);
+        auto source=x.to(device).narrow(0,offset,rows*width).reshape({rows,width});
+        auto result=cuda::zeros({slots,width},source.options().dtype(kFloat16));
+        auto expected=cuda::zeros({slots,width},result.options());
+        expected.index_copy_(0,ids.to(kInt64),source.to(kFloat16));
+        gguf::mmq::scatter(source.data_ptr<float>(),result.data_ptr(),ids.data_ptr<int32_t>(),
+            rows,width,mfq_current_cuda_stream(),true);
+        require(std::memcmp(expected.cpu().data_ptr(),result.cpu().data_ptr(),slots*width*2)==0,
+            "MMQ scattered output differs from FP16 indexed copy");
+    }
+}
+
 inline void scatter() {
     namespace mmq=tyloi::cuda::gguf::mmq;
     const auto options=::tyloi::TensorOptions().device(::tyloi::Device(::tyloi::kCUDA,mfq_current_cuda_device())).dtype(::tyloi::kFloat32);
@@ -147,6 +168,25 @@ inline void scatter() {
         const auto sh=scattered.cpu(),gh=gathered.cpu();
         require(sh.nbytes()==gh.nbytes() && !std::memcmp(sh.data_ptr(),gh.data_ptr(),sh.nbytes()),
             "GGUF single-token scatter changed a Q8 code, scale, sum, padding or route permutation");
+        auto output_ids=::tyloi::cuda::full({2*slots+mmq::id_guard},-1,inverse.options());
+        mmq::scatter_output_ids(inverse.data_ptr<int32_t>(),output_ids.data_ptr<int32_t>(),slots,mfq_current_cuda_stream());
+        const auto ids=output_ids.cpu();
+        for(int slot=0;slot<slots;++slot) {
+            require(ids.data_ptr<int32_t>()[(slot*13+5)%slots]==slot,"Incorrect routed output slot");
+            require(ids.data_ptr<int32_t>()[slots+slot]==slot,"Incorrect local output slot");
+        }
+        for(int i=0;i<mmq::id_guard;++i)
+            require(!ids.data_ptr<int32_t>()[2*slots+i],"Nonzero routed output guard");
+        auto x16=x.to(::tyloi::kFloat16);
+        auto widened=x16.to(::tyloi::kFloat32);
+        auto direct16=::tyloi::cuda::full(scattered.sizes(),0xa5,qoptions);
+        auto widened32=::tyloi::cuda::full(scattered.sizes(),0xa5,qoptions);
+        mmq::quantize_scatter(x16.data_ptr(),inverse.data_ptr<int32_t>(),direct16.data_ptr(),
+            int(format),columns,tokens,routes,mfq_current_cuda_stream(),true);
+        mmq::quantize(widened.data_ptr<float>(),indices.data_ptr<int32_t>(),widened32.data_ptr(),
+            int(format),columns,slots,mfq_current_cuda_stream());
+        require(!std::memcmp(direct16.cpu().data_ptr(),widened32.cpu().data_ptr(),direct16.nbytes()),
+            "Direct FP16 scatter changed a routed Q8 packet");
         const auto row_bytes=mmq::activation_bytes(2,columns)-mmq::activation_bytes(1,columns);
         for(auto at=std::size_t(slots)*row_bytes;at<sh.nbytes();++at)
             require(sh.data_ptr<std::uint8_t>()[at]==0 && gh.data_ptr<std::uint8_t>()[at]==0,
@@ -283,7 +323,7 @@ inline void inplace_prefill(Executor& executor) {
     const auto input_float = input.to(kFloat32);
     auto quantized = cuda::empty({std::int64_t(mmq::activation_bytes(tokens * routes, width))},
         options.dtype(kUInt8));
-    auto indexes = rows.inputs.to(kInt32);
+    auto indexes = rows.indices().inputs.to(kInt32);
     mmq::quantize(input_float.data_ptr<float>(), indexes.data_ptr<std::int32_t>(), quantized.data_ptr(),
         gate.type, width, tokens * routes, mfq_current_cuda_stream());
     auto host_bounds = cuda::empty({experts + 1}, options.device(kCPU).dtype(kInt32));
@@ -362,6 +402,7 @@ inline void inplace_prefill(Executor& executor) {
 inline void verify_gguf_mmq_contract(Executor& executor) {
     gguf_mmq_contract_detail::products();
     gguf_mmq_contract_detail::scatter();
+    gguf_mmq_contract_detail::scatter_output();
     gguf_mmq_contract_detail::compact_gather();
     gguf_mmq_contract_detail::inplace_prefill(executor);
     std::cout << "GGUF strict MMQ products, scatter, compact gather and resident direct contracts PASS\n";

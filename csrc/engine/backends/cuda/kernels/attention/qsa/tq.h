@@ -107,6 +107,11 @@ int tq_stage_graph_batch(const void* keys,const void* values,const void* index,b
     int tokens,int staged_tokens,int heads,int width,int index_width,std::int64_t key_token_stride,std::int64_t key_head_stride,
     std::int64_t value_token_stride,std::int64_t value_head_stride,std::int64_t index_token_stride,cudaStream_t stream,
     PendingPoolPositions pool_positions = {});
+// Encode only the live blocks. Full blocks use packed INT8 if supplied;
+// the one incomplete block always stays in FP16 for later appends.
+int tq_prepare_graph_images(const float* keys,const float* values,const float* ks,const float* vs,
+    const std::int64_t* position,int tokens,int heads,int width,int padded_width,
+    std::uint8_t* packed_k,std::uint8_t* packed_v,std::uint16_t* fp16_k,std::uint16_t* fp16_v,cudaStream_t stream);
 struct PendingBatchPublication {
     const std::int64_t* position;
     const std::uint8_t* keys;
@@ -116,8 +121,6 @@ struct PendingBatchPublication {
     const float* raw_keys;
     const float* raw_values;
     const float* raw_index;
-    const float* rotated_keys;
-    const float* rotated_values;
     const std::int16_t* index_codes;
     const std::uint16_t* index_scales;
     const std::int16_t* index_zero;
@@ -157,6 +160,9 @@ struct PendingBatchCausalViews {
     TqBlockView* views;
     int tokens,queries,heads,width,padded_width,selected_blocks;
     bool source_snapshots;
+    // Optional strided Q rows share the launch with the pending K/V tiles.
+    PendingQuery query{};
+    std::int64_t query_stride = 0;
 };
 int tq_batch_causal_views(const PendingBatchCausalViews& batch,cudaStream_t stream);
 struct PendingCommit {

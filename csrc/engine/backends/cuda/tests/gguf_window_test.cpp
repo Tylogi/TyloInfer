@@ -58,7 +58,8 @@ void run(ggml_type format,int rows,int columns,int tokens,bool half_output,int& 
     std::vector<std::uint8_t> output(output_bytes);
     Device<std::uint8_t> w(rows*stride+prefix),y(output_bytes);
     Device<float> x(input.size());Device<Q8> q8(packed.size());Graph graph;
-    Device<std::uint8_t> split_q8(split || grouped || position_major?gg::interleaved_activation_bytes(tokens,columns):1);
+    const bool native_group=grouped && tokens>4 && !split;
+    Device<std::uint8_t> split_q8(split || (grouped && !native_group) || position_major?gg::interleaved_activation_bytes(tokens,columns):1);
     const auto launch=[&] {
         if(position_major) {
             gg::quantize_input_interleaved(x.data,false,tokens,columns,split_q8.data,q8.data,graph.stream);
@@ -66,7 +67,7 @@ void run(ggml_type format,int rows,int columns,int tokens,bool half_output,int& 
                 y.data+(half_output?2:4),half_output,graph.stream);
             return;
         }
-        if(split) {
+        if(split && !grouped) {
             gg::quantize_input_interleaved(x.data,false,tokens,columns,split_q8.data,q8.data,graph.stream);
             if(!gg::project_dense_split_window_q8(format,w.data+prefix,stride,rows,columns,
                     split_q8.data,tokens,y.data+(half_output?2:4),half_output,graph.stream))
@@ -74,7 +75,8 @@ void run(ggml_type format,int rows,int columns,int tokens,bool half_output,int& 
             return;
         }
         if(grouped) {
-            gg::quantize_input_interleaved(x.data,false,tokens,columns,split_q8.data,q8.data,graph.stream);
+            if(native_group)gg::quantize_input(x.data,tokens,columns,q8.data,graph.stream);
+            else gg::quantize_input_interleaved(x.data,false,tokens,columns,split_q8.data,q8.data,graph.stream);
             gg::DenseProjection projections[3];
             const int lengths[]={1,13,rows-14};int begin=0;
             for(int i=0;i<3;++i) {
@@ -82,7 +84,9 @@ void run(ggml_type format,int rows,int columns,int tokens,bool half_output,int& 
                     y.data+(std::size_t(begin)*tokens+1)*(half_output?2:4),format};
                 begin+=lengths[i];
             }
-            gg::matvec_group(projections,3,columns,q8.data,split_q8.data,tokens,half_output,graph.stream);
+            if (split) gg::project_q8_split_group(projections, 3, columns, split_q8.data,
+                tokens, half_output, graph.stream);
+            else gg::matvec_group(projections,3,columns,q8.data,native_group?nullptr:split_q8.data,tokens,half_output,graph.stream);
             return;
         }
         gg::quantize_input(x.data,tokens,columns,q8.data,graph.stream);
@@ -91,7 +95,7 @@ void run(ggml_type format,int rows,int columns,int tokens,bool half_output,int& 
         else gg::matvec_q8(format,w.data+prefix,stride,rows,columns,
             q8.data,tokens,reinterpret_cast<float*>(y.data+4),graph.stream);
     };
-    const int replays=rows==33 && (position_major || row_padding ||
+    const int replays=rows==33 && (position_major || row_padding || native_group || tokens>8 ||
         (format==GGML_TYPE_IQ4_XS && columns==10240 && tokens>=5) ||
         (columns==1280 && (tokens==1 || tokens==3 || tokens==5 || tokens==8)))?3:1;
     for(int replay=0;replay<replays;++replay) {
@@ -258,6 +262,9 @@ int main(int argc,char** argv)try {
     int cases=0;
     const bool affine_only=argc==2 && std::string(argv[1])=="--q4-affine-check";
     if(!affine_only) {
+        for (int columns : {512, 1280, 2048, 3072, 4096, 8192})
+            for (int tokens : {5, 6, 7, 8}) for (bool half : {false, true})
+                run(GGML_TYPE_Q8_0, 33, columns, tokens, half, cases, 2, true, true, false, 2);
         for(auto format:{GGML_TYPE_Q8_0,GGML_TYPE_Q3_K,GGML_TYPE_IQ4_NL}) {
         for(int columns:{256,512,768,1280,4096,6144,8192,10240})for(int rows:{1,33})
             for(int tokens:{1,2,3,4,5,6,7,8})for(bool half:{false,true})for(int prefix:{0,2})
@@ -287,10 +294,18 @@ int main(int argc,char** argv)try {
     for(int columns:{256,512,768,1280,2560,4096,6144,10240})
         for(int rows:{1,33})for(bool half:{false,true})
             run(GGML_TYPE_IQ4_XS,rows,columns,1,half,cases);
+    for(int columns:{512,2048,3072,4096})for(int tokens:{6,8,10,12,14,16,18,32})for(bool half:{false,true})
+        run(GGML_TYPE_Q8_0,33,columns,tokens,half,cases,0,false,true);
     for(bool half:{false,true})run(GGML_TYPE_IQ4_XS,33,1280,1,half,cases,4);
     for(int columns:{256,1280,4096,6144,10240})for(int rows:{1,33})
         for(int tokens:{2,3,4})for(bool half:{false,true})for(int prefix:{0,4})
             run(GGML_TYPE_IQ4_XS,rows,columns,tokens,half,cases,prefix,false,false,true);
+    for(int columns:{512,1280,2048,3072,4096})for(bool half:{false,true}) {
+        for(int tokens:{9,10,11,12,13,14,15,16,17})
+            run(GGML_TYPE_Q6_K,33,columns,tokens,half,cases,2);
+        for(int tokens:{12,16,24,32})
+            run(GGML_TYPE_Q8_0,33,columns,tokens,half,cases);
+    }
     // Exercise both Q6 block alignments, including one final block with no
     // trailing padding, partial output tiles and changed-input graph replay.
     for(int prefix:{0,2})for(int columns:{256,512,768,1280,2560,4096,6144,10240})
@@ -363,6 +378,6 @@ int main(int argc,char** argv)try {
     if(gg::project_dense_window_q8(GGML_TYPE_Q2_K,nullptr,0,1,256,nullptr,8,nullptr,false,nullptr))
         throw std::runtime_error("Unsupported format consumed the ordinary projection");
     check_group_grid_limit(cases);
-    std::printf("Q3/Q4/IQ4/Q5/Q6/Q8 native/split window groups scalar-double/F16-F32/M1..8/tails/changed-input-and-weight-graph cases=%d PASS\n",cases);
+    std::printf("Q3/Q4/IQ4/Q5/Q6/Q8 native/split window groups scalar-double/F16-F32/M1..8/wide-Q6-Q8/tails/changed-input-and-weight-graph cases=%d PASS\n",cases);
     return 0;
 }catch(const std::exception& error){std::fprintf(stderr,"%s\n",error.what());return 1;}

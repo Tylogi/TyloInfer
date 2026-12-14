@@ -1595,14 +1595,14 @@ void asymmetric_prefill_oracle(tyloi::cuda::Executor& executor) {
         const auto rows = weights::group_expert_rows(ids, experts);
         auto expected = cuda::empty({tokens * routes, columns}, options);
         for (const auto& group : rows.groups) {
-            const auto gathered = input.index_select(0, rows.inputs.narrow(0, group.begin, group.count)).to(kFloat32);
+            const auto gathered = input.index_select(0, rows.indices().inputs.narrow(0, group.begin, group.count)).to(kFloat32);
             // Independent dense FP32 products; only the representation's
             // decoder is shared. No routed or phase arithmetic enters here.
             const auto gate = cuda::matmul(gathered, decoded[0][group.expert]).to(kFloat16);
             const auto up = cuda::matmul(gathered, decoded[1][group.expert]).to(kFloat16);
             const auto activated = cuda::expert_activation(ops::MlpActivation::silu_gated, gate, up, .2).to(kFloat32);
             const auto down = cuda::matmul(activated, decoded[2][group.expert]).to(kFloat16);
-            expected.index_copy_(0, rows.slots.narrow(0, group.begin, group.count), down);
+            expected.index_copy_(0, rows.indices().slots.narrow(0, group.begin, group.count), down);
         }
         std::vector<std::int64_t> unique;
         std::vector<std::vector<std::int64_t>> slots;

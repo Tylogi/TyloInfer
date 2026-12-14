@@ -21,7 +21,8 @@ DenseTensor sparse_gated(const DenseTensor& query, const DenseTensor& key, const
     const DenseTensor& indices, const DenseTensor& gate, double scale, bool half_output, tyloi::cuda::HotKvView hot = {});
 DenseTensor block_indices_to_tokens(const DenseTensor& blocks, const DenseTensor& positions,
     int64_t pool, int64_t budget);
-DenseTensor gated(const DenseTensor& attended, const DenseTensor& gate, bool half_output);
+DenseTensor gated(const DenseTensor& attended, const DenseTensor& gate, bool half_output,
+    bool match_tensor_sigmoid = false);
 DenseTensor causal_gated(const DenseTensor& query, const DenseTensor& key, const DenseTensor& value,
     const DenseTensor& positions, const DenseTensor& gate, int64_t columns, double scale,
     bool half_output, bool fused_mma_gate = true, bool fused_mma_prepare = true, tyloi::cuda::HotKvView hot = {});

@@ -21,7 +21,7 @@ inline void verify_dense_projection_contract() {
     };
     const Device device(kCUDA, mfq_current_cuda_device());
     int cases = 0, graphs = 0;
-    for (int tokens : {1, 2, 3, 4, 5, 6, 7, 8})
+    for (int tokens : {1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 15, 16, 17, 24, 31, 32})
     for (int rows : {3, 23, 96})
     for (int width : {127, 768, 5120})
     for (int offset : {0, 1}) {
@@ -58,7 +58,7 @@ inline void verify_dense_projection_contract() {
             require(!std::memcmp(single.data_ptr(), actual.data_ptr<float>() + token * rows, single.nbytes()),
                 "short F32 window changed singleton accumulation");
         }
-        if ((tokens == 3 || tokens == 8) && rows == 3 && width == 768 && offset == 0) {
+        if ((tokens == 3 || tokens == 8 || tokens == 15 || tokens == 32) && rows == 3 && width == 768 && offset == 0) {
             DecodeWindow graph(mfq_current_cuda_stream());
             DenseTensor output;
             auto capture = graph.begin_capture();

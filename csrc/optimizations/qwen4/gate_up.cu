@@ -1,5 +1,7 @@
 #include "dependent.cuh"
 #include "gate_up.h"
+#include "engine/backends/cuda/kernels/async_copy.cuh"
+#include "engine/backends/cuda/kernels/moe/route_tiles.cuh"
 #include "engine/weights/encoding/gguf_quant.h"
 #include "ggml-cuda/common.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/decode.cuh"
@@ -14,69 +16,80 @@
 
 namespace tyloi::optimizations::qwen4 {
 namespace {
+// A single affine projection can keep four partial sums in registers.
+// Indexed codebooks and multiple activations need more lanes for their live data.
 template<int Format,int Capacity,bool Fused>
-__global__ void paired_gate_up(const std::uint64_t* gate,const std::uint64_t* up,
+constexpr int projection_lanes=!Fused?32:(Capacity==1 && Format!=GGML_TYPE_IQ4_XS?8:16);
+
+template<int Format,int Capacity,bool Fused>
+__device__ __forceinline__ void gate_up_tile(int group_index,const std::uint64_t* gate,const std::uint64_t* up,
         std::uint64_t gate_stride,std::uint64_t up_stride,int experts,int rows,int columns,
         const std::int64_t* ids,const cuda::RouteGroup* groups,int routes,const block_q8_1* input,
         float* gate_output,float* up_output,block_q8_1* hidden) {
-    cuda::dependent_wait();
-    cuda::dependent_release();
     // Accumulate each Q8 block in integers before applying its scale. Every
     // token count uses the same reduction tree and FP16 SwiGLU boundaries.
     using F=std::conditional_t<Format==GGML_TYPE_IQ4_XS,
         tyloi::cuda::gguf::M1PreparedDot<Format>,tyloi::cuda::gguf::WholeAffineK<Format>>;
-    constexpr int Lanes=Fused?16:32,Parts=32/Lanes,Tile=Fused?32:8;
+    constexpr int Lanes=projection_lanes<Format,Capacity,Fused>,Parts=32/Lanes,Tile=Fused?32:8;
     const int tid=int(threadIdx.x),lane=tid%Lanes,row=int(blockIdx.x)*Tile+tid/Lanes;
-    const int group_index=int(blockIdx.y);
-    if(groups && group_index>=groups[0].count)return;
     const auto* group=groups?groups+1+group_index:nullptr;
     const auto expert=group?group->expert:ids[group_index];
     const int count=group?group->count:1;
     const auto ga=expert>=0 && expert<experts?gate[expert]:0;
     const auto ua=expert>=0 && expert<experts?up[expert]:0;
-    if constexpr(Fused)if(!ga && !ua) {
-        // Missing projections produce an all-zero packet without staging inputs.
-        constexpr int Words=sizeof(block_q8_1)/sizeof(unsigned);
-        if(tid<count*Words) {
-            const int token=tid/Words;
-            const int slot=group?group->slots[token]:group_index;
-            auto* output=reinterpret_cast<unsigned*>(hidden+std::int64_t(slot)*(rows/32)+blockIdx.x);
-            output[tid%Words]=0;
+    if(!ga && !ua) {
+        // A resident hit leaves both streamed addresses empty. Clear the
+        // matching slots without fetching their inputs or reducing zero dots.
+        if constexpr(Fused) {
+            constexpr int Words=sizeof(block_q8_1)/sizeof(unsigned);
+            if(tid<count*Words) {
+                const int token=tid/Words;
+                const int slot=group?group->slots[token]:group_index;
+                auto* output=reinterpret_cast<unsigned*>(hidden+std::int64_t(slot)*(rows/32)+blockIdx.x);
+                output[tid%Words]=0;
+            }
+        } else if(tid<count*Tile) {
+            const int column=int(blockIdx.x)*Tile+tid%Tile;
+            const int slot=group?group->slots[tid/Tile]:group_index;
+            if(column<rows) {
+                const auto index=std::int64_t(slot)*rows+column;
+                gate_output[index]=up_output[index]=0.f;
+            }
         }
         return;
     }
+    constexpr bool Wide=Capacity==4;
     extern __shared__ __align__(16) unsigned activation_words[];
     const int words=columns/32*int(sizeof(block_q8_1)/sizeof(unsigned));
     for(int t=0;t<count;++t) {
         const int slot=group?group->slots[t]:group_index;
         const auto* source=reinterpret_cast<const unsigned*>(input)+(slot/routes)*words;
-        // K is a multiple of 256, so every Q8 row contains whole 16-byte vectors.
+        // Queue the full tile before waiting. For short tiles the direct
+        // vector copy avoids issuing a separate commit and wait.
         const auto* vectors=reinterpret_cast<const uint4*>(source);
         auto* target=reinterpret_cast<uint4*>(activation_words+t*words);
-        for(int i=tid;i<words/4;i+=blockDim.x)target[i]=vectors[i];
+        for(int i=tid;i<words/4;i+=blockDim.x) {
+            if constexpr(!Wide)target[i]=vectors[i];
+            else cuda_detail::copy_16_async(reinterpret_cast<half*>(target+i),
+                reinterpret_cast<const half*>(vectors+i));
+        }
+    }
+    if constexpr(Wide) {
+        cuda_detail::copy_async_commit();
+        cuda_detail::copy_async_wait();
     }
     __syncthreads();
     const auto* staged=reinterpret_cast<const block_q8_1*>(activation_words);
     __shared__ __align__(4) half projection_values[Fused?Capacity*64:2];
     const auto compute=[&]<int Count>() {
-        const auto project=[&]<bool IsUp>() {
-            const auto address=IsUp?ua:ga,stride=IsUp?up_stride:gate_stride;
-            float sums[Count][Parts]{};
-            #pragma unroll
-            for(int p=0;p<Parts;++p)for(int i=lane+p*Lanes;row<rows && address && i<columns/F::qk*F::parts;i+=32) {
-                const int block=i/F::parts,part=F::step*(i%F::parts);
-                const auto weight=F::load(reinterpret_cast<const std::uint8_t*>(address)+std::uint64_t(row)*stride,block,part);
-                #pragma unroll
-                for(int t=0;t<Count;++t) {
-                    const auto a=F::load_activation(staged+t*(columns/32)+block*(F::qk/32),part);
-                    sums[t][p]+=F::apply_activation(weight,a);
-                }
-            }
+        const auto write=[&]<bool IsUp>(const auto& sums) {
             constexpr int Reduction=tyloi::cuda::warp_sums::capacity(Count);
             float values[Reduction]{};
             #pragma unroll
             for(int t=0;t<Count;++t) {
-                if constexpr(Parts==2)values[t]=sums[t][0]+sums[t][1];
+                // Fold offsets 16 then 8 before the warp reduction to preserve rounding.
+                if constexpr(Parts==4)values[t]=(sums[t][0]+sums[t][2])+(sums[t][1]+sums[t][3]);
+                else if constexpr(Parts==2)values[t]=sums[t][0]+sums[t][1];
                 else values[t]=sums[t][0];
             }
             const float value=tyloi::cuda::warp_sums::reduce<Reduction,Lanes>(values,lane);
@@ -89,8 +102,47 @@ __global__ void paired_gate_up(const std::uint64_t* gate,const std::uint64_t* up
                 }
             }
         };
-        project.template operator()<false>();
-        project.template operator()<true>();
+        // A full tile amortizes the extra live weight fragment across
+        // its four Q8 rows. Affine dots already read activations in place.
+        if constexpr(Format==GGML_TYPE_IQ4_XS && Wide) {
+            float gate_sums[Count][Parts]{},up_sums[Count][Parts]{};
+            #pragma unroll
+            for(int p=0;p<Parts;++p)for(int i=lane+p*Lanes;row<rows && i<columns/F::qk*F::parts;i+=32) {
+                const int block=i/F::parts,part=F::step*(i%F::parts);
+                const auto load=[&](std::uint64_t address,std::uint64_t stride) {
+                    return F::load(reinterpret_cast<const std::uint8_t*>(address)+std::uint64_t(row)*stride,block,part);
+                };
+                using Weight=decltype(load(ga,gate_stride));
+                const auto gw=ga?load(ga,gate_stride):Weight{};
+                const auto uw=ua?load(ua,up_stride):Weight{};
+                #pragma unroll
+                for(int t=0;t<Count;++t) {
+                    const auto a=F::load_activation(staged+t*(columns/32)+block*(F::qk/32),part);
+                    if(ga)gate_sums[t][p]+=F::apply_activation(gw,a);
+                    if(ua)up_sums[t][p]+=F::apply_activation(uw,a);
+                }
+            }
+            write.template operator()<false>(gate_sums);
+            write.template operator()<true>(up_sums);
+        } else {
+            const auto project=[&]<bool IsUp>() {
+                const auto address=IsUp?ua:ga,stride=IsUp?up_stride:gate_stride;
+                float sums[Count][Parts]{};
+                #pragma unroll
+                for(int p=0;p<Parts;++p)for(int i=lane+p*Lanes;row<rows && address && i<columns/F::qk*F::parts;i+=32) {
+                    const int block=i/F::parts,part=F::step*(i%F::parts);
+                    const auto weight=F::load(reinterpret_cast<const std::uint8_t*>(address)+std::uint64_t(row)*stride,block,part);
+                    #pragma unroll
+                    for(int t=0;t<Count;++t) {
+                        const auto a=F::load_activation(staged+t*(columns/32)+block*(F::qk/32),part);
+                        sums[t][p]+=F::apply_activation(weight,a);
+                    }
+                }
+                write.template operator()<IsUp>(sums);
+            };
+            project.template operator()<false>();
+            project.template operator()<true>();
+        }
         if constexpr(Fused) {
             __syncthreads();
             const int token=tid/32,column=tid%32;
@@ -114,6 +166,19 @@ __global__ void paired_gate_up(const std::uint64_t* gate,const std::uint64_t* up
     else if(count==3)compute.template operator()<3>();
     else compute.template operator()<4>();
 }
+
+template<int Format,int Capacity,bool Fused>
+__global__ void paired_gate_up(const std::uint64_t* gate,const std::uint64_t* up,
+        std::uint64_t gate_stride,std::uint64_t up_stride,int experts,int rows,int columns,
+        const std::int64_t* ids,const cuda::RouteGroup* groups,int routes,const block_q8_1* input,
+        float* gate_output,float* up_output,block_q8_1* hidden) {
+    cuda::dependent_wait();
+    cuda::dependent_release();
+    cuda::visit_route_tiles<Capacity>(groups,[&](int index) {
+        gate_up_tile<Format,Capacity,Fused>(index,gate,up,gate_stride,up_stride,experts,rows,columns,
+            ids,groups,routes,input,gate_output,up_output,hidden);
+    });
+}
 }
 
 bool gate_up_cuda(ggml_type type,const std::uint64_t* gate,const std::uint64_t* up,
@@ -130,14 +195,14 @@ bool gate_up_cuda(ggml_type type,const std::uint64_t* gate,const std::uint64_t* 
         type==GGML_TYPE_Q5_K?sizeof(block_q5_K):sizeof(block_iq4_xs));
     if(gate_stride<bytes || up_stride<bytes)return false;
     const auto launch=[&]<int Format,int Capacity,bool Fused>() {
-        constexpr int Lanes=Fused?16:32,Tile=Fused?32:8;
+        constexpr int Lanes=projection_lanes<Format,Capacity,Fused>,Tile=Fused?32:8;
         const auto kernel=paired_gate_up<Format,Capacity,Fused>;
         const auto shared=std::size_t(Capacity)*(columns/32)*sizeof(block_q8_1);
         cudaFuncAttributes attributes{};
         const auto status=cudaFuncGetAttributes(&attributes,kernel);
         if(status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(status));
         if(shared>std::size_t(attributes.maxDynamicSharedSizeBytes) || Tile*Lanes>attributes.maxThreadsPerBlock)return false;
-        launch_dependent(kernel,dim3(unsigned((rows-1)/Tile+1),unsigned(tokens*routes)),Tile*Lanes,shared,stream,
+        launch_dependent(kernel,dim3(unsigned((rows-1)/Tile+1),cuda::route_grid_y<Capacity>(tokens,routes)),Tile*Lanes,shared,stream,
             gate,up,gate_stride,up_stride,experts,rows,columns,ids,groups,routes,
             static_cast<const block_q8_1*>(input),gate_output,up_output,static_cast<block_q8_1*>(hidden));
         if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,

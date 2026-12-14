@@ -1108,7 +1108,9 @@ constexpr const char* kSparseIndexerTopkSource = R"TI_METAL(
     const uint row = threadgroup_position_in_grid.x;
     const uint width = uint(params[2]), rows = uint(params[3]);
     const uint query = row % rows;
-    const uint active = min(width, uint((params[0] + int(query) + 1) / params[1]));
+    // A tree row sees its own ancestors, not earlier siblings in storage order.
+    const uint active = params[1] == 0 ? uint(params[4 + query])
+        : min(width, uint((params[0] + int(query) + 1) / params[1]));
     if (active <= 512u) {
         out[row * 512u + tid] = int(tid);
         out[row * 512u + tid + 256u] = int(tid + 256u);

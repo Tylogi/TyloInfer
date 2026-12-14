@@ -1,4 +1,5 @@
 #include "engine/ops/qsa.h"
+#include "engine/backends/cuda/kernels/attention/selected.h"
 
 
 #include "engine/ops/ops.h"
@@ -13,6 +14,9 @@
 #include "engine/backends/cuda/executor/graph/batch.h"
 #include "engine/backends/cuda/executor/recurrent_copy_batch.h"
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
+#include "engine/backends/cuda/kernels/attention/qsa/tq_fa.h"
+#include "engine/backends/cuda/kernels/attention/qsa/resident_append.h"
+#include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/executor/qsa_indexer.h"
 #include "engine/state/kv/qsa/session.h"
 #include "engine/models/session/state.h"
@@ -493,7 +497,8 @@ class QsaCore {
     DenseTensor forward_graph(State& request,const DenseTensor& hidden,
                          const DenseTensor& positions,const DenseTensor& cache_positions,
                          std::vector<DenseTensor> projections,bool project_output,bool history_only,bool query_tail,
-                         const Projection* prepared=nullptr,const DenseTensor& pool_positions={}) {
+                         const Projection* prepared=nullptr,const DenseTensor& pool_positions={},
+                         const QsaTqCache::SelectionReady& ready={},DenseTensor output_row={}) {
         if (!(!prepared || (!history_only && !query_tail && hidden.size(0)==1)))
             throw std::runtime_error("QSA prepared graph projection requires a complete independent row");
         const auto tail_prefix = query_tail ? hidden.size(1) - 1 : 0;
@@ -542,15 +547,17 @@ class QsaCore {
             const auto* fused_q8=tyloi::cuda::env_lookup("TYLOINFER_QSA_OUTPUT_Q8");
             if(fused_q8 && fused_q8[0]=='0')q8_weight=nullptr;
             auto packed=q8_weight?::tyloi::cuda::empty({int64_t(gguf::q8_row_bytes(c_.heads*c_.width))},hidden.options().dtype(::tyloi::kUInt8)):DenseTensor{};
-            auto output=history_only ? DenseTensor{} : ::tyloi::cuda::empty({1,rows,c_.heads*c_.width},hidden.options().dtype(
-                hidden.scalar_type()==::tyloi::kFloat16 ? ::tyloi::kFloat16 : ::tyloi::kFloat32));
+            auto output=std::move(output_row);
+            if(!history_only && !output.defined())
+                output=::tyloi::cuda::empty({1,rows,c_.heads*c_.width},hidden.options().dtype(
+                    hidden.scalar_type()==::tyloi::kFloat16 ? ::tyloi::kFloat16 : ::tyloi::kFloat32));
             output=request.adaptive->forward_pending_graph(p.query,p.key,p.value,p.iq,p.raw,cache_positions,p.gate,
                 std::move(output),[this](const DenseTensor& raw,const DenseTensor& starts) {
                     return pool_index(raw,starts);
                 },positions,[this](const DenseTensor& raw,const DenseTensor& absolute,
                                    const DenseTensor& physical,const DenseTensor& first) {
                     return rotary_->pool_normalized(raw,w_->index_key_norm.dense(),absolute,c_.pool,c_.eps,physical,first,true);
-                },packed);
+                },packed,ready);
             if(history_only)return {};
             if(q8_weight)return gguf::project_q8(*q8_weight,packed,1,hidden.scalar_type(),false).reshape({1,1,q8_weight->out});
             output=output.to(hidden.scalar_type());
@@ -578,7 +585,7 @@ class QsaCore {
             output=output.reshape({1,t,c_.heads*c_.width});
             return project_output?this->project_output(output):output;
         };
-        const auto index_rows = qsa_indexer::encode(p.raw);
+        const auto index_rows = p.index_written ? DenseTensor{} : qsa_indexer::encode(p.raw);
         bool hot_prepared = false;
         const auto* prepare_option=tyloi::cuda::env_lookup("TYLOINFER_KV_PREPARE_FUSED");
         const bool begin_prepare=!prepare_option || prepare_option[0]!='0';
@@ -593,7 +600,7 @@ class QsaCore {
             graph_values.index_copy_(2,cache_positions,encode_value(p.value).permute({0,2,1,3}));
         }
         if(managed_memory(request) && !exclusive && !streamed)request.memory->hot.publish(graph_keys,graph_values,cache_positions);
-        if (!hot_prepared) request.index.append_fixed(index_rows,cache_positions);
+        if (!hot_prepared && !p.index_written) request.index.append_fixed(index_rows,cache_positions);
         mark("qsa_cache_end");
         if(history_only && streamed) {
             auto* window=DecodeWindow::recording();
@@ -709,6 +716,60 @@ class QsaCore {
         return finish(std::move(gated));
     }
     struct GraphRow { State* state; DenseTensor positions, cache_positions; };
+    bool append_graph_rows(const Projection& p,std::span<const GraphRow> rows,const BatchTokenLayout& layout) const {
+        using Packet=tyloinfer::qsa::ResidentAppend;
+        const auto* option=env_lookup("TYLOINFER_KV_APPEND_FUSED");
+        if(rows.size()<2 || rows.size()>Packet::capacity || quantization_.enabled() ||
+           (option && option[0]=='0'))return false;
+        const auto valid=[](const DenseTensor& x) {
+            return x.defined() && x.stride(-1)==1 &&
+                (x.scalar_type()==::tyloi::kFloat16 || x.scalar_type()==::tyloi::kFloat32);
+        };
+        if(!valid(p.key) || !valid(p.value) || !valid(p.raw) || p.raw.dim()!=3 ||
+                p.key.dim()!=4 || p.value.sizes()!=p.key.sizes())return false;
+        Packet packet{};
+        packet.heads=int(p.key.size(2));packet.width=int(p.key.size(3));packet.index_width=int(p.raw.size(2));
+        packet.kt=p.key.stride(1);packet.kh=p.key.stride(2);
+        packet.vt=p.value.stride(1);packet.vh=p.value.stride(2);
+        packet.index_pitch=p.raw.stride(1);
+        packet.half_keys=p.key.scalar_type()==::tyloi::kFloat16;
+        packet.half_values=p.value.scalar_type()==::tyloi::kFloat16;
+        packet.half_index=p.raw.scalar_type()==::tyloi::kFloat16;
+        int tokens=0;
+        for(std::size_t i=0;i<rows.size();++i) {
+            const auto& state=*rows[i].state;
+            const auto& positions=rows[i].cache_positions;
+            if(state.adaptive || state.offload || (managed_memory(state) && state.memory->hot.exclusive()) ||
+               !state.graph_keys || !state.graph_values || !state.index.storage() ||
+               !positions.is_contiguous() || layout.width(i)>65535)return false;
+            auto keys=state.graph_keys.dense(),values=state.graph_values.dense(),index=state.index.storage().dense();
+            const auto compatible=[&](const DenseTensor& cache) {
+                return cache.device()==p.key.device() && cache.scalar_type()==::tyloi::kFloat16 &&
+                    cache.dim()==4 && cache.size(0)==1 && cache.size(1)==packet.heads &&
+                    cache.size(3)==packet.width && cache.stride(3)==1 && cache.stride(2)==packet.width;
+            };
+            if(!compatible(keys) || !compatible(values) || keys.size(2)!=values.size(2) ||
+               keys.size(2)>INT_MAX || index.device()!=p.key.device() || index.scalar_type()!=::tyloi::kInt16 ||
+               index.dim()!=3 || index.size(0)!=1 || index.size(2)!=packet.index_width+2 ||
+               !index.is_contiguous() || index.size(1)>INT_MAX)return false;
+            packet.lanes[i]={layout.row(p.key,i).data_ptr(),layout.row(p.value,i).data_ptr(),
+                layout.row(p.raw,i).data_ptr(),positions.data_ptr<int64_t>(),
+                static_cast<uint16_t*>(keys.data_ptr()),static_cast<uint16_t*>(values.data_ptr()),
+                index.data_ptr<int16_t>(),keys.stride(1),values.stride(1),
+                int(layout.width(i)),int(keys.size(2)),int(index.size(1))};
+            tokens=std::max(tokens,int(layout.width(i)));
+        }
+        TYLOINFER_CUDA_CHECK(cudaError_t(tyloinfer::qsa::append_resident(
+            packet,int(rows.size()),tokens,mfq_current_cuda_stream())));
+        if (const auto* trace=env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
+            static thread_local int previous=0;
+            if(previous!=int(rows.size())) {
+                previous=int(rows.size());
+                std::fprintf(stderr,"native_qsa_resident_append actual_match=1 lanes=%d tokens=%d\n",previous,tokens);
+            }
+        }
+        return true;
+    }
     DenseTensor forward_independent_graph(const DenseTensor& hidden, std::span<const GraphRow> rows) {
         if (hidden.dim() != 3 || rows.empty())
             throw std::runtime_error("QSA independent graph batch mismatch");
@@ -736,26 +797,38 @@ class QsaCore {
             throw std::runtime_error("QSA independent graph input geometry mismatch");
         auto axes=::tyloi::cuda::cat(positions,0).reshape({1,layout.batch(),layout.width()});
         auto all=project(hidden,axes);
+        const bool appended=append_graph_rows(all,rows,layout);
         if(auto* window=DecodeWindow::recording())window->mark_current("qsa_projection_end");
         const auto slice=[&](const DenseTensor& value,std::size_t index,std::int64_t axis=1) {
             return value.defined() ? layout.row(value,index,axis) : DenseTensor{};
         };
         std::vector<DenseTensor> outputs(rows.size());
-        const auto attend=[&](std::size_t i) {
+        // Pending attention accepts a destination. Let each lane write
+        // its final slice, including ragged verification windows.
+        DenseTensor joined;
+        if(rows.size()>1 && (hidden.scalar_type()==::tyloi::kFloat32 || hidden.scalar_type()==::tyloi::kFloat16) &&
+                std::ranges::all_of(rows,[](const GraphRow& row){return bool(row.state->adaptive);}))
+            joined=::tyloi::cuda::empty({layout.batch(),layout.width(),c_.heads*c_.width},hidden.options());
+        const auto attend=[&](std::size_t i,const QsaTqCache::SelectionReady& ready={}) {
             Projection projected{slice(all.gate,i),slice(all.query,i,2),slice(all.key,i),
-                slice(all.value,i),slice(all.iq,i),slice(all.raw,i),false};
+                slice(all.value,i),slice(all.iq,i),slice(all.raw,i),appended,appended};
             return forward_graph(*rows[i].state,layout.row(hidden,i),rows[i].positions,
-                rows[i].cache_positions,{},false,false,false,&projected);
+                rows[i].cache_positions,{},false,false,false,&projected,{},ready,slice(joined,i));
         };
         std::optional<SideBranch::Scope> fork;
         auto& executor=::tyloi::cuda::Executor::current();
-        if(auto* window=DecodeWindow::recording();window && rows.size()>1 &&
-                window->allows_managed_branches(executor.options().projection.parallel) &&
-                std::ranges::all_of(rows,[&](const GraphRow& row) {
-                    const auto& state=*row.state;
-                    return state.adaptive ? state.adaptive->graph_branch_safe(window->allows_mapped_qsa_indexer()) :
-                        !state.offload && !(state.memory && state.memory->offload);
-                })) {
+        auto* window=DecodeWindow::recording();
+        const bool parallel=window && rows.size()>1 &&
+            window->allows_managed_branches(executor.options().projection.parallel);
+        const bool pipeline=parallel && std::ranges::all_of(rows,[](const GraphRow& row) {
+            return row.state->adaptive && row.state->adaptive->graph_selection_pipeline_safe();
+        });
+        const bool independent=parallel && !pipeline && std::ranges::all_of(rows,[&](const GraphRow& row) {
+            const auto& state=*row.state;
+            return state.adaptive ? state.adaptive->graph_branch_safe(window->allows_mapped_qsa_indexer()) :
+                !state.offload && !(state.memory && state.memory->offload);
+        });
+        if(pipeline || independent) {
             auto& branch=executor.branches().side(hidden.get_device());
             const auto parent=current_stream(hidden.get_device());
             if(parent.stream()!=branch.stream().stream()) {
@@ -765,28 +838,47 @@ class QsaCore {
                 fork.emplace(branch,parent);
                 fork->submit([&](const StreamHandle& stream)->DenseTensor {
                     const auto address=reinterpret_cast<std::uintptr_t>(stream.stream());
-                    for(const auto* tensor:std::array<const DenseTensor*,7>{&hidden,&all.gate,&all.query,&all.key,&all.value,&all.iq,&all.raw})
+                    for(const auto* tensor:std::array<const DenseTensor*,8>{&hidden,&all.gate,&all.query,&all.key,&all.value,&all.iq,&all.raw,&joined})
                         if(tensor->defined())tensor->record_stream(address,stream.lifetime());
-                    for(std::size_t i=1;i<rows.size();i+=2) {
+                    // Keep the indexer on the producer stream. Only the
+                    // parent may use the shared KV staging arena and LRU.
+                    std::vector<DenseTensor> retained;
+                    if(pipeline)retained.reserve(5*rows.size());
+                    for(std::size_t i=pipeline?0:1;i<rows.size();i+=pipeline?1:2) {
                         rows[i].positions.record_stream(address,stream.lifetime());
                         rows[i].cache_positions.record_stream(address,stream.lifetime());
-                        outputs[i]=attend(i);
+                        if(!pipeline) {
+                            outputs[i]=attend(i);
+                            continue;
+                        }
+                        std::optional<StreamGuard> consumer;
+                        outputs[i]=attend(i,[&](std::initializer_list<const DenseTensor*> tensors) {
+                            fork->publish();
+                            consumer.emplace(parent);
+                            for(const auto* tensor:tensors) {
+                                tensor->record_stream(reinterpret_cast<std::uintptr_t>(parent.stream()),parent.lifetime());
+                                retained.push_back(*tensor);
+                            }
+                        });
                     }
                     return {};
                 });
             }
         }
-        for(std::size_t i=0;i<rows.size();i+=fork?2:1)outputs[i]=attend(i);
-        if(fork)for(std::size_t i=1;i<outputs.size();i+=2)fork->join(outputs[i]);
+        if(!fork || !pipeline)
+            for(std::size_t i=0;i<rows.size();i+=fork?2:1)outputs[i]=attend(i);
+        if(fork)for(std::size_t i=pipeline?0:1;i<outputs.size();i+=pipeline?1:2)fork->join(outputs[i]);
         if(fork && env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH",false)) {
             static thread_local bool reported=false;
             cudaStreamCaptureStatus status{};
             if(!reported && cudaStreamIsCapturing(current_stream(hidden.get_device()).stream(),&status)==cudaSuccess &&
                     status==cudaStreamCaptureStatusActive) {
-                std::fprintf(stderr,"native_qsa_request_branches captured=1 requests=%zu\n",rows.size());
+                std::fprintf(stderr,"native_qsa_request_branches captured=1 requests=%zu selection_pipeline=%d\n",
+                    rows.size(),int(pipeline));
                 reported=true;
             }
         }
+        if(joined.defined())return joined;
         return outputs.size()==1 ? outputs.front() : ::tyloi::cuda::cat(outputs,layout.axis());
     }
     bool advance_graph(State& request,int64_t tokens,int64_t attention_rows) {
@@ -968,7 +1060,7 @@ class QsaCore {
             };
         const auto output = [&](DenseTensor attended, const Projection &p) {
                 auto gated = short_gate?std::move(attended):
-                    attended.to(::tyloi::kFloat32) * ::tyloi::cuda::sigmoid(p.gate.to(::tyloi::kFloat32));
+                    mfq_selected_attention::gated(attended,p.gate,hidden.scalar_type()==::tyloi::kFloat16,true);
                 auto result = gated.reshape({b, t, c_.heads * c_.width}).to(hidden.scalar_type());
                 return project_output ? this->project_output(result) : result;
             };
@@ -978,6 +1070,11 @@ class QsaCore {
             auto attended=[&] {
                 if(offset+t<=c_.budget)return dense(qkv);
                 auto pooled=pool(qkv);
+                if(t>=32 && !selection_trace && !(managed_memory(request) && request.memory->hot.defined()) &&
+                   ::tyloi::cuda::options::qsa_select_fused().value_or(true)) {
+                    auto result=resident_prefill(qkv,pooled,offset);
+                    if(result.defined())return result;
+                }
                 auto scores=score(qkv,pooled);
                 auto selected=select(scores,qkv,pooled);
                 return sparse(qkv,std::move(selected));
@@ -990,6 +1087,58 @@ class QsaCore {
     }
 
   private:
+    DenseTensor resident_prefill(const Projection& p,const DenseTensor& pooled,int64_t offset) const {
+        namespace fa=tyloinfer::qsa;
+        const auto& query=p.query;
+        auto keys=p.key.permute({0,2,1,3}),values=p.value.permute({0,2,1,3});
+        const auto rows=keys.size(2), t=query.size(2), heads=query.size(1), kv_heads=keys.size(1);
+        constexpr auto imax=std::numeric_limits<int>::max();
+        if(c_.pool!=4 || c_.width!=256 || query.size(0)!=1 || t<32 || query.stride(3)!=1 ||
+           rows!=offset+t || rows%4 || rows>imax/512 || t>imax/heads || t>imax/rows ||
+           (query.scalar_type()!=::tyloi::kFloat16 && query.scalar_type()!=::tyloi::kFloat32) ||
+           keys.scalar_type()!=::tyloi::kFloat16 || values.scalar_type()!=::tyloi::kFloat16 ||
+           c_.budget<=0 || c_.budget%4 || c_.budget>imax-8)return {};
+        const auto* setting=env_lookup("TYLOINFER_QSA_PREFILL_FA");
+        if(setting && setting[0]=='0')return {};
+        const auto stream=mfq_current_cuda_stream();
+        const auto context=default_context(mfq_current_cuda_device());
+        const auto pools=rows/4, top=c_.budget/4;
+        const auto workspace=mfq_qwen4_exp::live_topk_selected_blocks_workspace(t,pools,top);
+        if(!workspace.known)return {};
+        const auto count=int(top+1);
+        const auto bytes=fa::tq_prefill_attention_scratch(int(t),int(heads),int(rows));
+        const auto block_bytes=std::size_t(t)*count*sizeof(fa::SelectedBlock);
+        std::vector<std::size_t> allocations{block_bytes,std::size_t(t)*sizeof(int64_t),
+            std::size_t(t*pools)*sizeof(float),std::size_t(query.numel())*sizeof(float),bytes};
+        for(auto extra:workspace.allocations)if(extra)allocations.push_back(extra);
+        if(!keys.is_contiguous())allocations.push_back(keys.nbytes());
+        if(!values.is_contiguous())allocations.push_back(values.nbytes());
+        if(!context->workspace_allocations_fit(allocations,context->available_memory(),stream))return {};
+
+        const auto fp32=query.options().dtype(::tyloi::kFloat32);
+        auto positions=::tyloi::cuda::arange(offset,offset+t,query.options().dtype(::tyloi::kInt64));
+        // Mask future pools during scoring and pass selected microblocks
+        // directly to attention, including each query's partial causal tail.
+        auto ranked=qsa_indexer::scores(p.iq,pooled,positions,c_.pool);
+        auto blocks=mfq_qwen4_exp::live_topk_selected_blocks(ranked,positions,c_.pool,top,c_.budget);
+        auto rotated=::tyloi::cuda::empty({query.numel()},fp32);
+        auto scratch=::tyloi::cuda::empty({int64_t(bytes/sizeof(float))},fp32);
+        auto k=keys.contiguous(),v=values.contiguous();
+        fa::TqPrefillAttention a;
+        a.keys=static_cast<const uint16_t*>(k.data_ptr());
+        a.values=static_cast<const uint16_t*>(v.data_ptr());
+        a.query=query.data_ptr();a.query_half=query.scalar_type()==::tyloi::kFloat16;
+        a.query_token_stride=query.stride(2);a.query_head_stride=query.stride(1);
+        a.selected=blocks.data_ptr<fa::SelectedBlock>();a.positions=positions.data_ptr<int64_t>();
+        a.rotated=rotated.data_ptr<float>();a.output=a.temporary=scratch.data_ptr<float>();
+        a.temporary_bytes=scratch.nbytes();a.stream=stream;a.resident_kv=true;
+        a.queries=int(t);a.heads=int(heads);a.kv_heads=int(kv_heads);
+        a.width=int(c_.width);a.kv_rows=int(rows);a.count=count;
+        const auto status=fa::tq_sparse_attention_prefill(a);
+        if(status==int(cudaErrorNotSupported))return {};
+        TYLOINFER_CUDA_CHECK(cudaError_t(status));
+        return scratch.narrow(0,0,query.numel()).reshape({1,t,heads,c_.width});
+    }
     HotKvView prepare_hot(State& request,const DenseTensor& selected,const DenseTensor& positions={},int64_t columns=0,bool epoch_ready=false) const {
         if(!managed_memory(request) || !request.memory->hot.defined())return {};
         auto graph_keys = (request.graph_keys.defined()?request.graph_keys.dense():DenseTensor{});
@@ -1025,7 +1174,7 @@ class QsaCore {
     ::tyloi::ScalarType cache_dtype() const { return quantization_.enabled()?::tyloi::kInt32: ::tyloi::kFloat16; }
     DenseTensor encode_key(const DenseTensor& x) const { return quantization_.enabled()?cuda_kv_encode(x,quantization_.key_bits(),false):x.to(::tyloi::kFloat16); }
     DenseTensor encode_value(const DenseTensor& x) const { return quantization_.enabled()?cuda_kv_encode(x,quantization_.value_bits(),true):x.to(::tyloi::kFloat16); }
-    struct Projection {DenseTensor gate,query,key,value,iq,raw;bool cache_written=false;};
+    struct Projection {DenseTensor gate,query,key,value,iq,raw;bool cache_written=false,index_written=false;};
     DenseTensor pool_index(const DenseTensor& raw,const DenseTensor& starts) {
         if (auto fused = rotary_->pool_normalized(raw, w_->index_key_norm.dense(), starts, c_.pool, c_.eps);
             fused.defined()) return fused;
@@ -1187,7 +1336,7 @@ class QsaCore {
         if(!quantization_.enabled() && fused_projection_ && rotary_->fused() && (output_type==::tyloi::kFloat16 || output_type==::tyloi::kFloat32))
             return mfq_qwen4_exp::sparse_gqa_attention_gate(p.query,keys,values,stage.indices,p.gate,output_type==::tyloi::kFloat16);
         auto attended=attend(request,p.query,keys,values,stage.indices,rows);
-        return (attended.to(::tyloi::kFloat32)*::tyloi::cuda::sigmoid(p.gate.to(::tyloi::kFloat32))).to(output_type);
+        return mfq_selected_attention::gated(attended,p.gate,output_type==::tyloi::kFloat16,true).to(output_type);
     }
     DenseTensor forward_offloaded(State& request, const DenseTensor& hidden,
         const DenseTensor& positions, const DenseTensor& full_positions, std::vector<DenseTensor>* trace,
@@ -1251,7 +1400,7 @@ class QsaCore {
                     if (trace) *trace = {scores,ids,p.iq,qsa_indexer::decode(pooled)};
                 }
                 auto attended = attend(request,p.query, key, value, ids, offset);
-                auto gated = attended.to(::tyloi::kFloat32) * ::tyloi::cuda::sigmoid(p.gate.to(::tyloi::kFloat32));
+                auto gated = mfq_selected_attention::gated(attended,p.gate,hidden.scalar_type()==::tyloi::kFloat16,true);
                 auto result = gated.reshape({1,tokens,c_.heads*c_.width}).to(hidden.scalar_type());
                 return project_output ? this->project_output(result) : result;
             }
@@ -1311,7 +1460,7 @@ class QsaCore {
                 outputs.push_back(attend(request,p.query.narrow(2,begin,count),key,value,cpu_ids.to(selected.device()),n));
             }
             auto attended = ::tyloi::cuda::cat(outputs, 1);
-            auto gated = attended.to(::tyloi::kFloat32) * ::tyloi::cuda::sigmoid(p.gate.to(::tyloi::kFloat32));
+            auto gated = mfq_selected_attention::gated(attended,p.gate,hidden.scalar_type()==::tyloi::kFloat16,true);
             auto result=gated.reshape({1, tokens, c_.heads * c_.width}).to(hidden.scalar_type());
             return project_output?this->project_output(result):result;
         } catch (...) { truncate(request,offset); throw; }
@@ -2166,7 +2315,9 @@ void Qsa::Graph::activate_ram_cache(std::size_t replay_growth) const {
     std::vector<cuda::QsaRamCache*> caches;
     std::unordered_map<int,std::size_t> directory_reserve;
     for(std::size_t i=0;i<impl_->requests.size();++i) {
-        if (impl_->width(i) != 1 || !(impl_->rows[i].pending_kind & 3) || (impl_->rows[i].pending_kind & 12)) continue;
+        // Verification can be a session's first graph. The staging owner
+        // records whether this window supports the shared cache at capture.
+        if (!(impl_->rows[i].pending_kind & 3) || (impl_->rows[i].pending_kind & 12)) continue;
         for(const auto& layer:impl_->requests[i].layers) {
             auto* ram=layer.second->impl_->cache.adaptive->ram();
             if(ram && std::find(caches.begin(),caches.end(),ram)==caches.end()) {
@@ -2213,6 +2364,13 @@ void Qsa::Graph::prepare(std::size_t request_index, const Tensor& positions) con
     const auto history = positions.defined() ? positions.dense() : DenseTensor{};
     const auto& request = impl_->requests.at(request_index);
     const auto& row = impl_->rows.at(request_index);
+    // Graph storage survives prefill and prefix restores. Rebuild pooled keys
+    // on the first replay after either operation, even for a prewarmed window.
+    if (!row.pending_kind && std::ranges::all_of(request.layers, [](const auto& layer) {
+            const auto& cache = layer.second->impl_->cache;
+            return layer.first->impl_->core.managed_memory(cache) ?
+                cache.graph_prepared : cache.graph_keys.defined();
+        })) return;
     const cuda::QsaTqCache* prepared_positions = nullptr;
     // Tail snapshots have independent owners across layers. Submit them as
     // one copy packet before any graph can consume the prepared state.

@@ -106,6 +106,18 @@ __global__ void scatter_rows(const float* source, T* pairs, const std::int32_t* 
     const auto i = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i < count) pairs[std::int64_t(ids[i / width]) * width + i % width] = T(source[i]);
 }
+// Process complete row fragments together. Keep the destination offset wide
+// because the route can refer to a row outside the current expert tile.
+struct alignas(8) Half4 {half2 lo,hi;};
+__global__ void scatter_rows_f16x4(const float4* source,Half4* output,const int32_t* ids,
+        unsigned count,unsigned width) {
+    const unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i>=count)return;
+    const auto v=source[i];
+    const unsigned row=i/width;
+    const auto dst=std::int64_t(ids[row])*width+(i-row*width);
+    output[dst]={__floats2half2_rn(v.x,v.y),__floats2half2_rn(v.z,v.w)};
+}
 }
 bool fits(int type,std::int64_t rows,int device) {
     if(!supported(type) || rows<=0 || rows>INT_MAX || device<0 || device>=ggml_cuda_info().device_count)return false;
@@ -165,15 +177,33 @@ void quantize_f16(const void* input,void* output,int type,std::int64_t columns,s
             static_cast<long long>(rows),static_cast<long long>(columns),int(gate!=nullptr));
     }
 }
-void quantize_scatter(const float* input,const std::int32_t* inverse,void* output,int type,
-        std::int64_t columns,std::int64_t tokens,int routes,cudaStream_t stream) {
+static __global__ void scatter_output_ids_kernel(const std::int32_t* inverse,std::int32_t* output,std::int64_t slots) {
+    const auto slot=std::int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
+    if(slot<slots) {
+        output[inverse[slot]]=static_cast<std::int32_t>(slot);
+        output[slots+slot]=static_cast<std::int32_t>(slot);
+    } else if(slot<slots+id_guard) output[slots+slot]=0;
+}
+void scatter_output_ids(const std::int32_t* inverse,std::int32_t* output,std::int64_t slots,cudaStream_t stream) {
+    if(!inverse || !output || slots<=0 || slots>INT_MAX)
+        throw std::invalid_argument("MMQ route permutation size differs");
+    scatter_output_ids_kernel<<<unsigned((slots+id_guard+255)/256),256,0,stream>>>(inverse,output,slots);
+    check();
+}
+void quantize_scatter(const void* input,const std::int32_t* inverse,void* output,int type,
+        std::int64_t columns,std::int64_t tokens,int routes,cudaStream_t stream,bool half_input) {
     if(!supported(type) || columns%ggml_blck_size(ggml_type(type)) || tokens<=0 || routes<=0 ||
             tokens>INT_MAX/routes || !inverse)
         throw std::invalid_argument("GGUF MMQ scatter geometry differs");
     const auto rows=tokens*routes;
     clear_activation_guard(output,activation_bytes(rows,columns),stream);
-    quantize_scatter_mmq_q8_1_cuda(input,inverse,output,ggml_type(type),columns,columns,
-        pad_columns(columns),tokens,rows,routes,stream);check();
+    if(half_input)
+        quantize_scatter_mmq_q8_1_cuda_f16(static_cast<const half*>(input),inverse,output,ggml_type(type),
+            columns,columns,pad_columns(columns),tokens,rows,routes,stream);
+    else
+        quantize_scatter_mmq_q8_1_cuda(static_cast<const float*>(input),inverse,output,ggml_type(type),
+            columns,columns,pad_columns(columns),tokens,rows,routes,stream);
+    check();
 }
 bool same_activation_layout(int first,int second) {
     return supported(first) && supported(second) &&
@@ -300,7 +330,12 @@ void scatter(const float* source, void* pairs, const std::int32_t* ids, std::int
         std::int64_t width, cudaStream_t stream, bool output_f16) {
     const auto count = tokens * width;
     const auto blocks = unsigned((count + 255) / 256);
-    if (output_f16) scatter_rows<<<blocks, 256, 0, stream>>>(source, static_cast<half*>(pairs), ids, count, width);
+    if (output_f16 && width%4==0 && count/4<=UINT_MAX &&
+            reinterpret_cast<std::uintptr_t>(source)%alignof(float4)==0 &&
+            reinterpret_cast<std::uintptr_t>(pairs)%alignof(Half4)==0) {
+        scatter_rows_f16x4<<<unsigned((count/4+255)/256),256,0,stream>>>(reinterpret_cast<const float4*>(source),
+            static_cast<Half4*>(pairs),ids,unsigned(count/4),unsigned(width/4));
+    } else if (output_f16) scatter_rows<<<blocks, 256, 0, stream>>>(source, static_cast<half*>(pairs), ids, count, width);
     else scatter_rows<<<blocks, 256, 0, stream>>>(source, static_cast<float*>(pairs), ids, count, width);
     check();
 }

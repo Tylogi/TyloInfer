@@ -2,13 +2,13 @@
 // Private Qwen4 softmax routing. Original per-lane sum order, selected-weight
 // normalization and lower-ID tie resolution are retained.
 #include "topk.h"
+#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
-#include <cuda_bf16.h>
 #include <math_constants.h>
 #include <cfloat>
-#include <climits>
 #include <cmath>
+#include <string>
 namespace tyloi::optimizations::qwen4 {
 namespace {
 template<int Count=32>
@@ -45,16 +45,9 @@ __device__ __forceinline__ float load_float<__half>(const __half * ptr, int inde
     return __half2float(*reinterpret_cast<const __half *>(ptr + index));
 }
 
-template <>
-__device__ __forceinline__ float load_float<__nv_bfloat16>(const __nv_bfloat16 * ptr, int index) {
-    return __bfloat162float(static_cast<__nv_bfloat16>(ptr[index]));
-}
-
-
-#include <math_constants.h>
 // 256-expert, top-8, unbiased softmax routing. Keep MFQ's original
 // per-lane summation and shuffle-down normalization order.
-template <typename scalar_t, bool Sorted, bool Redux=false, typename Id=int32_t>
+template <typename scalar_t, typename Id=int32_t>
 __global__ void __launch_bounds__(32) topk256_kernel(
         const scalar_t* __restrict__ logits, Id* __restrict__ ids,
         float* __restrict__ weights, float floor, float scale) {
@@ -80,87 +73,52 @@ __global__ void __launch_bounds__(32) topk256_kernel(
         sum += values[slot];
     }
     sum = warp_sum(sum);
-    int expert_ids[8];
-#pragma unroll
-    for (int slot = 0; slot < 8; ++slot) {
-        values[slot] /= sum;
-        expert_ids[slot] = lane + slot * 32;
-        if constexpr (Sorted) {
-            if (isnan(values[slot])) { values[slot] = -CUDART_INF_F; expert_ids[slot] = INT_MAX; }
+    // An infinite maximum makes every normalized score NaN. The shared
+    // router resolves this tie by ID and propagates the NaN weights.
+    if (isnan(sum)) {
+        if (lane < 8) {
+            ids[lane] = lane;
+            weights[lane] = sum;
         }
+        return;
     }
-    if constexpr (Sorted) {
-        // Fully unrolled register sorting network: no dynamically indexed
-        // register array, shared-memory traffic, or block barriers.
+    // Probabilities in [0,1] use 30 bits. The two spare bits order pairs
+    // of slots, and adding one reserves zero for entries already selected.
+    unsigned even[4], odd[4];
 #pragma unroll
-        for (int width = 2; width <= 8; width <<= 1) {
-#pragma unroll
-            for (int stride = width >> 1; stride; stride >>= 1) {
-#pragma unroll
-                for (int slot = 0; slot < 8; ++slot) {
-                    const int peer = slot ^ stride;
-                    if (peer > slot) {
-                        const bool first = values[slot] > values[peer] ||
-                            (values[slot] == values[peer] && expert_ids[slot] < expert_ids[peer]);
-                        if (((slot & width) == 0) ? !first : first) {
-                            const float v = values[slot]; values[slot] = values[peer]; values[peer] = v;
-                            const int e = expert_ids[slot]; expert_ids[slot] = expert_ids[peer]; expert_ids[peer] = e;
-                        }
-                    }
-                }
-            }
-        }
+    for (int pair = 0; pair < 4; ++pair) {
+        even[pair] = (__float_as_uint(values[2 * pair] / sum) << 2) + (4 - pair);
+        odd[pair] = (__float_as_uint(values[2 * pair + 1] / sum) << 2) + (4 - pair);
     }
-    float selected = 0.0f;
-#pragma unroll 1
+    float selected = 0.f;
+#pragma unroll
     for (int rank = 0; rank < 8; ++rank) {
-        float best = -CUDART_INF_F;
-        int expert = INT_MAX;
-        if constexpr (Sorted) { best = values[0]; expert = expert_ids[0]; }
-        else {
-#pragma unroll
-            for (int slot = 0; slot < 8; ++slot) {
-                const int id = lane + slot * 32;
-                if (values[slot] > best || (values[slot] == best && id < expert)) {
-                    best = values[slot]; expert = id;
-                }
-            }
-        }
+        const unsigned a = max(max(even[0], even[1]), max(even[2], even[3]));
+        const unsigned b = max(max(odd[0], odd[1]), max(odd[2], odd[3]));
+        const unsigned value = max(a, b);
+        int low = lane + (a < b ? 32 : 0);
 #if __CUDA_ARCH__ >= 800
-        if constexpr (Redux) {
-            // Softmax weights are nonnegative; -infinity is the only
-            // negative sentinel. Signed float-flip preserves their order.
-            const int bits = __float_as_int(best);
-            const int ordered = bits < 0 ? bits ^ 0x7fffffff : bits;
-            const int winner = __reduce_max_sync(0xffffffffu, ordered);
-            expert = __reduce_min_sync(0xffffffffu, ordered == winner ? expert : INT_MAX);
-            best = __int_as_float(winner < 0 ? winner ^ 0x7fffffff : winner);
-        } else
-#endif
-        {
+        const unsigned best = __reduce_max_sync(0xffffffffu, value);
+        low = __reduce_min_sync(0xffffffffu, value == best ? low : 64);
+#else
+        unsigned best = value;
 #pragma unroll
-            for (int offset = 16; offset; offset >>= 1) {
-                const float other = __shfl_down_sync(0xffffffffu, best, offset);
-                const int other_id = __shfl_down_sync(0xffffffffu, expert, offset);
-                if (other > best || (other == best && other_id < expert)) { best = other; expert = other_id; }
-            }
-            best = __shfl_sync(0xffffffffu, best, 0);
-            expert = __shfl_sync(0xffffffffu, expert, 0);
+        for (int offset = 16; offset; offset >>= 1) {
+            const unsigned peer = __shfl_xor_sync(0xffffffffu, best, offset);
+            const int id = __shfl_xor_sync(0xffffffffu, low, offset);
+            if (peer > best || (peer == best && id < low)) low = id;
+            best = max(best, peer);
         }
-        if (lane == rank) { selected = best; ids[rank] = expert; }
-        if constexpr (Sorted) {
-            if (expert != INT_MAX && lane == (expert & 31)) {
+#endif
+        const int expert = int((0u - best) & 3u) * 64 + low;
+        if (lane == rank) {
+            selected = __uint_as_float((best - 1u) >> 2);
+            ids[rank] = expert;
+        }
 #pragma unroll
-                for (int slot = 0; slot < 7; ++slot) {
-                    values[slot] = values[slot + 1]; expert_ids[slot] = expert_ids[slot + 1];
-                }
-                values[7] = -CUDART_INF_F; expert_ids[7] = INT_MAX;
-            }
-        } else {
-#pragma unroll
-            for (int slot = 0; slot < 8; ++slot) {
-                if (expert == lane + slot * 32) values[slot] = -CUDART_INF_F;
-            }
+        for (int pair = 0; pair < 4; ++pair) {
+            if (expert == pair * 64 + lane) even[pair] = 0;
+            if (expert == pair * 64 + lane + 32) odd[pair] = 0;
         }
     }
     const float denominator = fmaxf(warp_sum<8>(selected), floor);
@@ -168,17 +126,33 @@ __global__ void __launch_bounds__(32) topk256_kernel(
 }
 
 }
-bool topk256_cuda(const void* logits, bool half_input, int32_t* ids, float* weights, float scale, cudaStream_t stream) {
-    if(!logits || !ids || !weights || !std::isfinite(scale))return false;
-    if(half_input)launch_dependent(topk256_kernel<__half,true,true>,1,32,0,stream,static_cast<const __half*>(logits),ids,weights,1e-20f,scale);
-    else launch_dependent(topk256_kernel<float,true,true>,1,32,0,stream,static_cast<const float*>(logits),ids,weights,1e-20f,scale);
+template<typename Id>
+static bool select_rows(const void* logits, bool half_input, Id* ids, float* weights,
+        int rows, float scale, cudaStream_t stream) {
+    if (!logits || !ids || !weights || rows < 1 || !std::isfinite(scale)) return false;
+    if (half_input)
+        launch_dependent(topk256_kernel<__half, Id>, rows, 32, 0, stream,
+            static_cast<const __half*>(logits), ids, weights, 1e-20f, scale);
+    else
+        launch_dependent(topk256_kernel<float, Id>, rows, 32, 0, stream,
+            static_cast<const float*>(logits), ids, weights, 1e-20f, scale);
+    if (cuda::dispatch_trace::enabled()) {
+        const void* kernel = half_input ? reinterpret_cast<const void*>(topk256_kernel<__half, Id>)
+                                        : reinterpret_cast<const void*>(topk256_kernel<float, Id>);
+        cuda::dispatch_trace::record(stream, "qwen4_package_topk", kernel,
+            "rows=" + std::to_string(rows) + " id_bytes=" + std::to_string(sizeof(Id)));
+    }
     return true;
 }
-bool topk256_wide_cuda(const void* logits,bool half_input,int64_t* ids,float* weights,float scale,cudaStream_t stream) {
-    if(!logits || !ids || !weights || !std::isfinite(scale))return false;
-    if(half_input)launch_dependent(topk256_kernel<__half,true,true,int64_t>,1,32,0,stream,static_cast<const __half*>(logits),ids,weights,1e-20f,scale);
-    else launch_dependent(topk256_kernel<float,true,true,int64_t>,1,32,0,stream,static_cast<const float*>(logits),ids,weights,1e-20f,scale);
-    return true;
+bool topk256_rows_cuda(const void* logits, bool half_input, int32_t* ids, float* weights,
+        int rows, float scale, cudaStream_t stream) {
+    return select_rows(logits, half_input, ids, weights, rows, scale, stream);
+}
+bool topk256_cuda(const void* logits, bool half_input, int32_t* ids, float* weights, float scale, cudaStream_t stream) {
+    return select_rows(logits, half_input, ids, weights, 1, scale, stream);
+}
+bool topk256_wide_cuda(const void* logits, bool half_input, int64_t* ids, float* weights, float scale, cudaStream_t stream) {
+    return select_rows(logits, half_input, ids, weights, 1, scale, stream);
 }
 
 }

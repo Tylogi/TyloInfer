@@ -31,6 +31,8 @@
 #include "engine/backends/cuda/ops/ffn/experts/prefill.h"
 #include "engine/backends/cuda/ops/ffn/residual.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
+#include "engine/backends/cuda/ops/projection/scaled.h"
+#include "engine/backends/cuda/ops/projection/input_scope.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/gguf/prefill_fusion.h"
@@ -953,6 +955,36 @@ static cuda::gguf::GgufPrefillProduct prefill_product(const Tensor& weight, cons
     } catch (const MfqResourceExhausted&) {
         return {};
     }
+}
+
+std::vector<Tensor> project_scaled_prefix(const DenseTensor& input, std::span<const Tensor> weights,
+                                          const ProjectionOverride& projection, ScaledProjection& scaled) {
+    scaled = {};
+    if (weights.size() < 2 || !input.is_cuda() || !input.is_contiguous() || input.scalar_type() != kFloat32 ||
+        cuda::Executor::current().mmq().mode != KlMmqMode::Default ||
+        cuda::DecodeWindow::recording() || cuda::GraphAllocationPlan::warming()) return {};
+    cudaStreamCaptureStatus capture;
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(cuda::current_stream(input.get_device()).stream(), &capture));
+    if (capture != cudaStreamCaptureStatusNone) return {};
+    cuda::ProjectionInputScope packed(input, true);
+    if (projection.group_function) {
+        auto result = projection.group_function(input, weights, 1);
+        if (!result.empty()) return result;
+    }
+    Tensor first;
+    if (projection.function) first = projection.function(input, weights.front());
+    if (!first) {
+        auto product = prefill_product(weights.front(), input);
+        if (!product.defined()) return {};
+        scaled = {owner(std::move(product.values)), owner(std::move(product.row_exponents)),
+                  owner(std::move(product.column_exponents))};
+        auto shape = input.sizes().vec();
+        shape.back() = scaled.values.size(-1);
+        first = owner(scaled.values.dense().reshape(shape));
+    }
+    auto result = projection.group(input, weights.subspan(1), 1);
+    result.insert(result.begin(), std::move(first));
+    return result;
 }
 
 std::optional<std::array<Tensor, 2>> linear_readout(const Tensor& attended, const Tensor& gate,

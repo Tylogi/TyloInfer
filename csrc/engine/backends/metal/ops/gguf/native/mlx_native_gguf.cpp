@@ -38,7 +38,8 @@ array row_major_view(const array& input) {
 const char* source_for(const std::string& name) {
     if (name.starts_with("dense_gguf_gate_up_pair")) return native_gguf::dense_pair_source;
     if (name.starts_with("dense_gguf_gate_up")) return native_gguf::dense_source;
-    if (name.starts_with("hyper_connection")) return native_gguf::hyper_source;
+    if (name.starts_with("hyper_connection") || name.starts_with("gguf_hyper_"))
+        return native_gguf::hyper_source;
     if (name == "gguf_repack" || name == "moe_expert_load") return native_gguf::repack_source;
     if (name.starts_with("gguf_decode_sg_") || name == "decode_linear_gguf_prepare" || name.starts_with("moe_expert_gguf_sg"))
         return native_gguf::register_source;
@@ -444,20 +445,32 @@ MlxNativeGgufWeight mlx_native_gguf_float(const array& weight) {
         weight.shape(1), weight.shape(0)};
 }
 
+bool mlx_native_gguf_q8_hyper_supported(const MlxNativeGgufWeight& down, const MlxNativeGgufWeight& up) {
+    const auto valid = [](const MlxNativeGgufWeight& w, int width, int outputs) {
+        return w.format == GGUF_FMT_Q80 && w.experts == 1 && w.width == width &&
+            w.outputs == outputs && w.storage_outputs() == outputs &&
+            w.planes[0].nbytes() >= std::size_t(outputs) * width &&
+            w.planes[2].nbytes() >= std::size_t(outputs) * width / 16;
+    };
+    return valid(down, 8192, 256) && valid(up, 256, 8192) && capabilities().appleGpuFamily >= 10;
+}
+
 std::array<array, 2> mlx_native_gguf_hyper(const array& streams, const array& norm,
     const MlxNativeGgufWeight& down, const MlxNativeGgufWeight& up, const array* inject) {
     const int width = down.width, hidden = width / 4, actual = int(streams.size() / width);
-    if (streams.ndim() < 2 || streams.shape(-1) != width || hidden != HYPER_CONNECTION_NORM_HIDDEN ||
+    if (streams.ndim() < 2 || streams.shape(-1) != width || (hidden != HYPER_CONNECTION_NORM_HIDDEN && hidden != 2048) ||
         norm.dtype() != float32 || norm.size() != width || actual < 1 ||
         down.outputs != up.width || up.outputs != width ||
         (inject && (inject->dtype() != float32 || inject->size() != 4 * width)))
         throw std::invalid_argument("native hyper-connection geometry differs");
-    const int rows = actual <= 32 ? (actual + 7) / 8 * 8 : actual;
+    const bool quantized_mix = hidden == 2048 && actual <= 2048 && mlx_native_gguf_q8_hyper_supported(down, up);
+    const int multiple = actual <= 32 ? 8 : quantized_mix ? 32 : 1;
+    const int rows = (actual + multiple - 1) / multiple * multiple;
     const bool short_dense_mix = actual >= 5 && actual <= 8 && down.outputs == 320 &&
         down.format == QuantizedSegment::kBFloat16 && up.format == QuantizedSegment::kBFloat16 &&
         std::min(down.planes[0].nbytes(), up.planes[0].nbytes()) >= std::size_t(width) * down.outputs * 2 &&
         capabilities().appleGpuFamily >= 10;
-    const bool bfloat_input = streams.dtype() == bfloat16 && actual >= 8;
+    const bool bfloat_input = streams.dtype() == bfloat16 && (actual >= 8 || hidden == 2048);
     const auto input_dtype = bfloat_input ? bfloat16 : float32;
     auto x = reshape(row_major_view(astype(streams, input_dtype)), {actual, width});
     std::vector<array> inputs{x, norm, inject ? *inject : norm};
@@ -465,7 +478,45 @@ std::array<array, 2> mlx_native_gguf_hyper(const array& streams, const array& no
     const std::array projections{down, up};
     auto key = graph_key(3, rows, projections); key.push_back(inject != nullptr); key.push_back(bfloat_input);
     key.push_back(short_dense_mix);
-    auto graph = cached_graph(std::move(key), actual <= 32, [&] {
+    key.push_back(quantized_mix);
+    if (quantized_mix) key.push_back(actual);
+    auto graph = cached_graph(std::move(key), actual <= 32 || quantized_mix, [&] {
+        if (quantized_mix) {
+            // All four passes share the same padded rows. The low-rank
+            // projection produces only eight column tiles, so distribute K
+            // across fewer groups as more rows become available.
+            const uint32_t tile = rows > 32 ? 32 : rows % 16 == 0 ? 16 : 8;
+            const uint32_t groups = uint32_t(rows) / tile;
+            uint32_t splits = 32;
+            while (splits > 1 && groups * splits > 64) splits /= 2;
+            auto result = std::make_shared<Graph>();
+            result->inputs = inputs.size();
+            result->rows = rows;
+            result->pooled = rows <= 32;
+            const auto normalized = result->temporary(std::size_t(rows) * width * sizeof(uint16_t));
+            const auto low = result->temporary(std::size_t(rows) * down.outputs * sizeof(uint16_t));
+            const auto sums = result->temporary(std::size_t(rows) * down.outputs * splits * sizeof(float));
+            const auto branch_bytes = std::size_t(rows) * hidden * sizeof(uint16_t);
+            const MetalBuffer branch{result->inputs, branch_bytes};
+            const MetalBuffer weights{result->inputs, std::size_t(rows) * 4 * sizeof(float), branch_bytes};
+            const bool quarters = inject && rows <= HYPER_CONNECTION_NORM_QUARTER_ROWS;
+            const std::string name = bfloat_input ? "hyper_connection_norm_bfloat_2048" : "hyper_connection_norm_float_2048";
+            result->commands.add(name + (quarters ? "_quarters" : "_loaded"),
+                {{0, std::size_t(actual) * width * input_dtype.size()}, {1, norm.nbytes()},
+                 {2, inject ? inject->nbytes() : norm.nbytes()}, normalized, weights},
+                HyperConnectionParams{uint32_t(actual), uint32_t(hidden), 4, uint32_t(down.outputs), uint32_t(inject != nullptr)},
+                {uint32_t(rows), 1, 1},
+                {quarters ? HYPER_CONNECTION_NORM_QUARTER_THREADS : HYPER_CONNECTION_ROW_THREADS, 1, 1});
+            result->commands.add("gguf_hyper_down_q80_m" + std::to_string(tile),
+                {normalized, {3, down.planes[0].nbytes()}, {5, down.planes[2].nbytes()}, sums},
+                splits, {uint32_t(down.outputs) / 32, splits, groups}, {32, 1, 1});
+            result->commands.add("gguf_hyper_q80_low", {sums, low}, std::array{tile, splits},
+                {tile * 8, groups, 1}, {32, 1, 1});
+            result->commands.add("gguf_hyper_up_q80_m" + std::to_string(tile),
+                {low, {6, up.planes[0].nbytes()}, {8, up.planes[2].nbytes()}, normalized, branch},
+                {uint32_t(hidden / 32), groups, 1}, {128, 1, 1});
+            return result;
+        }
         std::size_t slot = 3;
         const auto projection = [&](const MlxNativeGgufWeight& weight) {
             const auto at = slot; slot += 3;
@@ -505,9 +556,11 @@ std::array<array, 2> mlx_native_gguf_hyper(const array& streams, const array& no
                 branch_bytes + std::size_t(part.begin) * 4 * 4};
             const MetalBuffer source{0, std::uint64_t(stored - part.begin) * width * input_dtype.size(),
                 std::uint64_t(part.begin) * width * input_dtype.size()};
-            if (bfloat_input) {
+            if (bfloat_input || hidden == 2048) {
                 const bool quarters = inject && part.rows <= HYPER_CONNECTION_NORM_QUARTER_ROWS;
-                result->commands.add(quarters ? "hyper_connection_norm_bfloat_quarters" : "hyper_connection_norm_bfloat_loaded",
+                const std::string kernel = hidden != 2048 ? "hyper_connection_norm_bfloat" :
+                    bfloat_input ? "hyper_connection_norm_bfloat_2048" : "hyper_connection_norm_float_2048";
+                result->commands.add(kernel + (quarters ? "_quarters" : "_loaded"),
                     {source, {1, norm.nbytes()}, {2, inject ? inject->nbytes() : norm.nbytes()}, normalized,
                         inject ? weights : MetalBuffer{1, norm.nbytes()}},
                     HyperConnectionParams{uint32_t(part.rows), uint32_t(hidden), 4, uint32_t(down.outputs), uint32_t(inject != nullptr)},
@@ -534,7 +587,8 @@ std::array<array, 2> mlx_native_gguf_hyper(const array& streams, const array& no
         return result;
     });
     const int stored = graph->rows;
-    if (stored > actual) inputs[0] = concatenate({inputs[0], zeros({stored - actual, width}, input_dtype)}, 0);
+    if (!quantized_mix && stored > actual)
+        inputs[0] = concatenate({inputs[0], zeros({stored - actual, width}, input_dtype)}, 0);
     const std::size_t branch_bytes = std::size_t(stored) * hidden * 2, weights_bytes = std::size_t(stored) * 4 * 4;
     const auto result = execute(graph, std::move(inputs), {int(branch_bytes + weights_bytes)}, uint8);
     auto branch_shape = streams.shape(); branch_shape.back() = hidden;
@@ -680,7 +734,8 @@ std::vector<array> mlx_native_gguf_project(std::span<const MlxNativeGgufWeight> 
     auto key = graph_key(1, requested, weights); key.push_back(output_type == float32);
     key.push_back(vector_decode); key.push_back(small_decode ? count : 0);
     auto graph = cached_graph(std::move(key), count <= 32, [&] {
-        Linear linear(capabilities());
+        const auto device = capabilities();
+        Linear linear(device);
         auto result = std::make_shared<Graph>(); result->inputs = inputs.size(); result->pooled = count <= 32;
         if (vector_decode || small_decode) {
             result->rows = count;
@@ -731,6 +786,18 @@ std::vector<array> mlx_native_gguf_project(std::span<const MlxNativeGgufWeight> 
             const int rows = std::min(requested - begin, int(SPLASH_PREFILL_TOKEN_BUDGET));
             auto plan = rows <= 32 ? linear.decodePlan(projection, (rows + 7) / 8) :
                 linear.prefillPlan(projection, rows, LinearEpilogue::None);
+            // A full grid of wide Q8_0 tiles on Apple10 already has enough
+            // parallel work. Splitting K adds a write and reduction of every
+            // row of every partial projection, especially for 16-32 rows.
+            const bool wide_input = width == 2048 && total >= 8192 && total <= 12544;
+            const bool wide_output = width == 4096 && total == 2048 && rows > 8;
+            if (rows <= 32 && (wide_input || wide_output) && plan.configuration().splits > 1 &&
+                std::all_of(weights.begin(), weights.end(), [](const auto& w) { return w.format == GGUF_FMT_Q80; }) &&
+                device.appleGpuFamily >= 10 && device.gpuCoreCount >= 32) {
+                auto config = plan.configuration();
+                config.splits = 1;
+                plan = Linear::plan(plan.workload(), config, plan.destination());
+            }
             result->rows = begin + plan.storageRows();
             size.include(plan.scratchSize()); parts.emplace_back(begin, std::move(plan));
         }

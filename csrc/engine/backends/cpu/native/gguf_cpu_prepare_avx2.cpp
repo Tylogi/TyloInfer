@@ -4,10 +4,12 @@
 #include <immintrin.h>
 #include <array>
 #include <cmath>
+#include <cstring>
 
 namespace tyloi::cpu::gguf::simd {
 void hidden_quant_avx2(const float* input,void* packed,int columns,int type) {
     auto* q=static_cast<block_q8_0*>(packed);
+    const bool affine = type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K;
     auto* prepared=type==42?reinterpret_cast<Q2Activation*>(static_cast<uint8_t*>(packed)+q2_activation_offset(columns)):nullptr;
     const auto abs_mask=_mm256_castsi256_ps(_mm256_set1_epi32(0x7fffffff));
     const auto perm=_mm256_setr_epi32(0,4,1,5,2,6,3,7);
@@ -43,7 +45,10 @@ void hidden_quant_avx2(const float* input,void* packed,int columns,int type) {
                 } else {
                     q[block].d=ggml_fp16_t(_mm_cvtsi128_si32(_mm_cvtps_ph(_mm_set_ss(d),_MM_FROUND_TO_NEAREST_INT)));
                     __m256i integers[4];
-                    for(int i=0;i<4;++i)integers[i]=round_away(_mm256_mul_ps(value[i],_mm256_set1_ps(id)));
+                    // CUDA divides by the unrounded scale. A reciprocal multiply can cross a half step.
+                    for (int i = 0; i < 4; ++i) integers[i] = round_away(affine
+                        ? _mm256_div_ps(value[i], _mm256_set1_ps(d ? d : 1.f))
+                        : _mm256_mul_ps(value[i], _mm256_set1_ps(id)));
                     const auto low=_mm256_packs_epi32(integers[0],integers[1]);
                     const auto high=_mm256_packs_epi32(integers[2],integers[3]);
                     bytes[part]=_mm256_permutevar8x32_epi32(_mm256_packs_epi16(low,high),perm);
@@ -71,6 +76,20 @@ void hidden_quant_avx2(const float* input,void* packed,int columns,int type) {
             _mm256_storeu_si256(out+1,_mm256_permute2x128_si256(hi01,hi23,0x20));
             _mm256_storeu_si256(out+2,_mm256_permute2x128_si256(lo01,lo23,0x31));
             _mm256_storeu_si256(out+3,_mm256_permute2x128_si256(hi01,hi23,0x31));
+        }
+    }
+    if (affine) {
+        // Each 256-value block appends eight half scales and eight integer sums.
+        auto* meta = reinterpret_cast<uint8_t*>(q + columns / 32);
+        for (int b = 0; b < columns / 32; ++b) {
+            const auto codes = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(q[b].qs));
+            const auto pair = _mm256_maddubs_epi16(_mm256_set1_epi8(1), codes);
+            auto s = _mm_add_epi16(_mm256_castsi256_si128(pair), _mm256_extracti128_si256(pair, 1));
+            for (int i = 0; i < 3; ++i) s = _mm_hadd_epi16(s, s);
+            const auto sum = static_cast<int16_t>(_mm_extract_epi16(s, 0));
+            auto* at = meta + (b / 8) * 32 + (b % 8) * 2;
+            std::memcpy(at, &q[b].d, sizeof(q[b].d));
+            std::memcpy(at + 16, &sum, sizeof(sum));
         }
     }
     if(type>=GGML_TYPE_TQ2_T && type<=GGML_TYPE_TQK4) {

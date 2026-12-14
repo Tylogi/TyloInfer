@@ -267,6 +267,25 @@ struct RoutedGraphStage {
         images_prepared(phase, replaying);
     }
 
+    // Eager and captured calls can use the same indexed projections when all
+    // images are resident. Hold the cache lease through the last projection.
+    bool bind_resident_views(bool allow_fixed = true) {
+        const auto selected = std::span{banks}.first(count);
+        shared_graph_cache = banks[0]->cache && std::ranges::all_of(selected,
+            [&](const auto* bank) { return bank->cache == banks[0]->cache; });
+        if (!allow_fixed) return false;
+        if (std::ranges::all_of(selected, [](const auto* bank) { return bank->resident_addresses.defined(); })) {
+            for (std::size_t role = 0; role < count; ++role) addresses[role] = banks[role]->resident_addresses;
+            return true;
+        }
+        if (!shared_graph_cache) return false;
+        auto views = banks[0]->cache->pin_resident_views(selected);
+        if (!views.residency) return false;
+        addresses = views.addresses;
+        fixed_views = std::move(views);
+        return true;
+    }
+
     void initialize(DecodeWindow& window, std::array<Tensor, 3> weight_handles, std::size_t projections_count,
         const DenseTensor& ids, int offset, int total, int tile_index, int tile_count,
         std::int64_t visit_index, std::int64_t visit_count, std::shared_ptr<RoutedImageWorkspace> images,
@@ -295,20 +314,7 @@ struct RoutedGraphStage {
         if (count == 2) banks[2] = banks[1];
         const auto selected_banks = std::span{banks}.first(count);
         offsets = routed_graph_upload_offsets(selected_banks, ids.numel());
-        shared_graph_cache = banks[0]->cache && std::ranges::all_of(selected_banks,
-            [&](const auto* bank) { return bank->cache == banks[0]->cache; });
-        if (allow_fixed) {
-            if (std::ranges::all_of(selected_banks, [](const auto* bank) { return bank->resident_addresses.defined(); })) {
-                for (std::size_t role = 0; role < count; ++role) addresses[role] = banks[role]->resident_addresses;
-                return;
-            }
-            if (shared_graph_cache) {
-                auto views = banks[0]->cache->pin_resident_views(selected_banks);
-                if (views.residency) {
-                    addresses = views.addresses; fixed_views = std::move(views); return;
-                }
-            }
-        }
+        if (bind_resident_views(allow_fixed)) return;
         for (const auto* bank : selected_banks) if (bank->cache && bank->source_id) {
             const auto used = std::span(dependencies).first(dependency_count);
             const auto found = std::ranges::find(used, bank->cache.get(), &CacheSources::cache);

@@ -143,7 +143,18 @@ struct MlxExpertSegmentCache::Impl {
     tyloi::weights::Lru<std::uint64_t, Entry> entries{std::nullopt};
     MlxSsdExpertCacheStats counters;
     std::vector<ExpertHeat> heat;
+    std::vector<std::optional<array>> recent_routes;
+    std::atomic<bool> preloaded{false};
     std::optional<array> pending;
+    std::optional<mlx::core::Stream> pending_stream;
+
+    void collect_routes(std::size_t layer) {
+        auto& routes = recent_routes[layer];
+        if (routes && routes->is_available()) {
+            heat[layer].observe(*routes, layers[layer].source.experts);
+            routes.reset();
+        }
+    }
     MlxResourceTelemetry resources;
     std::unique_ptr<tyloi::metal::Pool> pool;
     struct Prefetch {
@@ -155,7 +166,7 @@ struct MlxExpertSegmentCache::Impl {
     std::optional<Prefetch> prefetched;
 
     void wait_pending() {
-        if (pending) { pending->eval(); pending.reset(); }
+        if (pending) { pending->eval(); pending.reset(); pending_stream.reset(); }
     }
 
     void record_metadata(const std::vector<std::shared_ptr<tyloi::TensorStorage>>& storage) {
@@ -195,6 +206,7 @@ struct MlxExpertSegmentCache::Impl {
         if (metadata_bytes > plan->table_reserve)
             throw std::runtime_error("expert address tables exceed their admitted metadata reservation");
         heat.resize(layers.size());
+        recent_routes.resize(layers.size());
         prefill_next_rows.assign(layers.size(), SIZE_MAX);
         pool = std::make_unique<tyloi::metal::Pool>(budget, maximum_entry, reserve_capacity ? plan->capacity : 0);
         resources.set({0, 0, metadata_bytes.load(std::memory_order_relaxed), backing, 0});
@@ -256,6 +268,7 @@ struct MlxExpertSegmentCache::Impl {
         }
     }
     void erase(std::uint64_t key) {
+        preloaded = false;
         const auto& entry = entries.at(key);
         for (auto& table : layers.at(std::size_t(key >> 32)).tables)
             table.data<std::uint64_t>()[std::uint32_t(key)] = 0;
@@ -541,18 +554,50 @@ void MlxExpertSegmentCache::record_metadata(const std::vector<std::shared_ptr<ty
 }
 const std::vector<array>& MlxExpertSegmentCache::address_tables(std::size_t layer) const { return impl_->layers.at(layer).tables; }
 const std::shared_ptr<tyloi::metal::ResidentAllocations>& MlxExpertSegmentCache::residency() const noexcept { return impl_->pool->residency(); }
-void MlxExpertSegmentCache::preload() {
+void MlxExpertSegmentCache::preload() { preload(false); }
+
+void MlxExpertSegmentCache::preload(bool keep_routes) {
     std::lock_guard lock(impl_->mutex);
     impl_->wait_pending();
     impl_->finish_prefetch();
     if (impl_->budget < impl_->full_capacity)
         throw std::invalid_argument("expert cache budget cannot preload every expert");
     impl_->end_prefill_priority();
+    impl_->preloaded = false;
     for (std::size_t index = 0; index < impl_->layers.size(); ++index) {
         std::vector<std::int32_t> experts(impl_->layers[index].source.experts);
         std::iota(experts.begin(), experts.end(), 0);
         impl_->prepare(index, experts, 0, false, [] {});
     }
+    impl_->preloaded = keep_routes;
+}
+bool MlxExpertSegmentCache::preloaded() const noexcept { return impl_->preloaded; }
+
+std::optional<array> MlxExpertSegmentCache::apply_preloaded(std::size_t index, const array& ids,
+        const std::function<array()>& project) {
+    std::lock_guard lock(impl_->mutex);
+    if (!impl_->preloaded) return std::nullopt;
+    const auto& layer = impl_->layers.at(index);
+    if (ids.ndim() != 2 || ids.shape(0) < 1 || ids.shape(1) < 1 || ids.shape(1) > layer.source.experts ||
+        (ids.dtype() != int32 && ids.dtype() != uint32))
+        throw std::invalid_argument("invalid preloaded expert routes");
+
+    // Preload completes every address table. Submissions on the same stream
+    // can read them in order until eviction, which waits on the final result.
+    const auto stream = default_stream(mlx::core::Device::gpu);
+    if (impl_->pending && impl_->pending_stream != stream) impl_->wait_pending();
+    const auto start = Clock::now();
+    auto result = project();
+    async_eval({result});
+    impl_->pending = result;
+    impl_->pending_stream = stream;
+    impl_->counters.routed_graph_seconds += std::chrono::duration<double>(Clock::now() - start).count();
+    impl_->counters.requests += ids.size();
+    impl_->counters.hits += ids.size();
+    // Monitoring retains at most one in-flight route matrix per layer.
+    impl_->collect_routes(index);
+    if (!impl_->recent_routes[index]) impl_->recent_routes[index] = ids;
+    return result;
 }
 void MlxExpertSegmentCache::set_prefill_next_rows(std::size_t layer, std::size_t rows) {
     std::lock_guard lock(impl_->mutex);
@@ -591,6 +636,7 @@ array MlxExpertSegmentCache::apply(std::size_t index, const array& ids, std::siz
     std::size_t selected_bytes = 0;
     for (const auto expert : selected) selected_bytes += layer.layout.entry_size(expert);
     const bool partial = selected_bytes > byte_capacity;
+    if (partial) impl_->preloaded = false;
     const bool prefer_reused = !partial && !impl_->prefill_priority_active && ids.shape(0) >= 2 && ids.shape(0) <= 8;
     std::optional<array> output;
     Dtype dtype = float16;
@@ -607,13 +653,20 @@ array MlxExpertSegmentCache::apply(std::size_t index, const array& ids, std::siz
         const auto io_before = impl_->counters.io_seconds;
         const auto prepare_start = Clock::now();
         std::optional<array> intermediate;
-        impl_->prepare(index, batch, first_fields, prefer_reused, [&] {
-            intermediate = first_stage();
-            std::vector<array> submitted{*intermediate};
-            if (parallel && !parallel->is_available()) submitted.push_back(*parallel);
-            async_eval(submitted);
-            if (!partial) impl_->prefetch_next(index, std::size_t(ids.shape(0)), in_flight);
-        });
+        // prepare() publishes only selected addresses. A regular request
+        // between two resident top-k requests must keep the full table.
+        if (impl_->preloaded) {
+            impl_->counters.requests += batch.size();
+            impl_->counters.hits += batch.size();
+        } else {
+            impl_->prepare(index, batch, first_fields, prefer_reused, [&] {
+                intermediate = first_stage();
+                std::vector<array> submitted{*intermediate};
+                if (parallel && !parallel->is_available()) submitted.push_back(*parallel);
+                async_eval(submitted);
+                if (!partial) impl_->prefetch_next(index, std::size_t(ids.shape(0)), in_flight);
+            });
+        }
         impl_->counters.prepare_seconds += std::max(0.0, std::chrono::duration<double>(Clock::now() - prepare_start).count()
             - (impl_->counters.io_seconds - io_before));
         const auto graph_start = Clock::now();
@@ -669,8 +722,10 @@ weights::ExpertActivitySnapshot MlxExpertSegmentCache::expert_activity() const {
     std::lock_guard lock(impl_->mutex);
     weights::ExpertActivitySnapshot rows;
     rows.reserve(impl_->layers.size());
-    for (std::size_t i = 0; i < impl_->layers.size(); ++i)
+    for (std::size_t i = 0; i < impl_->layers.size(); ++i) {
+        impl_->collect_routes(i);
         rows.push_back(impl_->heat[i].snapshot(impl_->layers[i].source.experts));
+    }
     // A cache slot contains all fields for a single expert.
     for (const auto& [key, entry] : impl_->entries.entries())
         rows[key >> 32].resident[std::uint32_t(key)] = 255;
@@ -692,6 +747,8 @@ void MlxExpertSegmentCache::clear() {
     impl_->wait_pending();
     impl_->finish_prefetch();
     impl_->end_prefill_priority();
+    impl_->preloaded = false;
+    for (auto& routes : impl_->recent_routes) routes.reset();
     impl_->entries.clear(); impl_->resident = 0;
     for (auto& heat : impl_->heat) heat = {};
     for (auto& layer : impl_->layers) for (auto& table : layer.tables)

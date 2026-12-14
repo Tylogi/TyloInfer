@@ -22,6 +22,7 @@ struct MlxNativeGgufMoe {
 };
 
 MlxNativeGgufWeight mlx_native_gguf_load(const MfqContainer& model, const std::string& name);
+bool mlx_native_gguf_q8_hyper_supported(const MlxNativeGgufWeight& down, const MlxNativeGgufWeight& up);
 std::array<mlx::core::array, 2> mlx_native_gguf_hyper(const mlx::core::array& streams,
     const mlx::core::array& norm, const MlxNativeGgufWeight& down, const MlxNativeGgufWeight& up,
     const mlx::core::array* inject);

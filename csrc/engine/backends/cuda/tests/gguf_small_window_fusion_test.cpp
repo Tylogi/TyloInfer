@@ -178,11 +178,11 @@ static void check_prepared_projection() {
     using namespace tyloi;
     const auto stream = cuda::current_stream().stream();
     for (auto format : {GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_XS, GGML_TYPE_Q8_0, GGML_TYPE_Q6_K}) {
-        for (int columns : {256, 3072}) {
+        for (int columns : {256, 1536, 2048, 3072, 5120}) {
             const auto weight = quantized_weight(format, 17, columns, false);
             const std::vector<GgmlQuantizedTensor> weights{weight};
             for (auto dtype : {kFloat16, kFloat32}) {
-                for (int tokens : {1, 2, 3, 4, 8, 16, 32}) {
+                for (int tokens : {1, 2, 3, 4, 5, 6, 7, 8, 16, 32}) {
                     const auto input = values({tokens, columns}, dtype);
                     const auto packet = gg::prepare_input(weights, input);
                     const auto prepared = gg::project_input(packet, weights).front();
@@ -282,6 +282,56 @@ static void check_interleaved_projections() {
 
 static void check_shared_projection_inputs() {
     tyloi::cuda::test::gguf_shared_projection_contract::verify_shared_projection_inputs();
+}
+
+static void check_native_q8_windows() {
+    using namespace tyloi;
+    const auto stream = cuda::current_stream().stream();
+    constexpr int rows = 4099;
+    for (int columns : {512, 2048, 3072, 4096}) {
+        const auto weight = quantized_weight(GGML_TYPE_Q8_0, rows, columns, false);
+        const auto bytes = static_cast<std::int64_t>(gg::q8_row_bytes(columns));
+        const auto input = values({32, columns}, kFloat32, .3f);
+        auto packet = cuda::empty({32 * bytes}, input.options().dtype(kUInt8));
+        gg::quantize_input(input.data_ptr<float>(), 32, columns, packet.data_ptr(), stream);
+        for (auto dtype : {kFloat16, kFloat32}) {
+            const auto options = input.options().dtype(dtype);
+            const auto run = [&](int first, int count) {
+                auto out = cuda::empty({3, count, rows}, options);
+                std::array<gg::DenseProjection, 3> projections{};
+                for (int i = 0; i < 3; ++i)
+                    projections[i] = {weight.packed.data_ptr(), weight.row_bytes, rows,
+                        out.select(0, i).data_ptr(), weight.type};
+                gg::matvec_group(projections.data(), projections.size(), columns,
+                    packet.data_ptr<std::uint8_t>() + first * bytes, nullptr, count, dtype == kFloat16, stream);
+                return out;
+            };
+            std::vector<DenseTensor> pairs;
+            for (int first = 0; first < 32; first += 2) pairs.push_back(run(first, 2));
+            const auto expected = cuda::cat(pairs, 1);
+            for (int count : {6, 8, 10, 12, 16, 24, 32})
+                same(run(0, count), expected.narrow(1, 0, count).contiguous(),
+                     "Q8 token tiling changed a projection result");
+        }
+    }
+}
+
+static void check_split_projection_groups() {
+    check_native_q8_windows();
+    using namespace tyloi;
+    for (int columns : {512, 1280, 2048, 3072, 8192}) {
+        std::vector<GgmlQuantizedTensor> weights;
+        for (int rows : {1, 13, 48, 17, 33, 5, 3, 7, 21})
+            weights.push_back(quantized_weight(GGML_TYPE_Q8_0, rows, columns, false));
+        for (int rows : {5, 6, 7, 8}) for (auto type : {kFloat16, kFloat32, kBFloat16}) {
+            const auto x = values({1, rows, columns}, type, .4f);
+            const auto grouped = gg::project_group(weights, x);
+            require(grouped.size() == weights.size(), "split projection group lost a matrix");
+            for (std::size_t i = 0; i < weights.size(); ++i)
+                same(grouped[i], gg::project_group({weights[i]}, x).front(),
+                     "split projection packet changed its reduction");
+        }
+    }
 }
 
 static void check_iq4_mixed_group() {
@@ -500,6 +550,7 @@ int main(int argc,char** argv)try {
     }
     if (check == "--interleaved-projection-check" || check == "--iq4-decode-consistency-check") {
         check_interleaved_projections();
+        if (check == "--interleaved-projection-check") check_split_projection_groups();
         if (check == "--interleaved-projection-check") check_shared_projection_inputs();
         else check_iq4_mixed_group();
         TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());

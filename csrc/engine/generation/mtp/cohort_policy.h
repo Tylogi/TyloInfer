@@ -29,6 +29,13 @@ public:
             return std::min(policy->depth(), std::max(0, limit));
         return std::get<v1::BatchDepthPolicy>(policy_).depth(limit);
     }
+    void begin_graph_calibration(std::uint64_t transferred) {
+        if (auto* policy = std::get_if<v1::BatchDepthPolicy>(&policy_)) policy->begin_graph_calibration(transferred);
+    }
+    template<class Counter> void check_transfers(Counter transferred) {
+        if (auto* policy = std::get_if<v1::BatchDepthPolicy>(&policy_); policy && policy->tracking_transfers())
+            policy->check_transfers(transferred());
+    }
     void set_probe_horizon(std::int64_t tokens, int first) {
         if (auto* policy = std::get_if<v1::BatchDepthPolicy>(&policy_)) policy->set_probe_horizon(tokens, first);
     }

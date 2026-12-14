@@ -112,9 +112,9 @@ std::vector<::tyloi::DenseTensor> gated_residual_pre(
     // This preparation emits the native Q8 packet. Existing aligned and
     // position-major groups retain their corresponding preparation layouts.
     const bool fused_input=hidden%32==0 && !m1_aligned(pre_weights,tokens) &&
-        std::none_of(pre_weights.begin(),pre_weights.end(),[&](const auto& weight){
+        (tiled_native_q8_group(pre_weights,tokens) || std::none_of(pre_weights.begin(),pre_weights.end(),[&](const auto& weight){
             return position_major_q8(weight,tokens);
-        });
+        }));
     if(fused_input) {
         normalized=::tyloi::cuda::empty_like(input);
         if(branch.defined())updated=::tyloi::cuda::empty_like(input);

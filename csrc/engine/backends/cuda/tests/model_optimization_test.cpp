@@ -334,12 +334,13 @@ static void test_down(const models::qwen4::Layer& layer) {
     for (auto type : {GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q8_0})
     for (auto shape : {std::array<int, 2>{2048, 512}, {71, 256}, {1024, 1024}, {257, 2048}}) {
         const auto rows = shape[0], columns = shape[1];
-        const int experts = 16, routes = 8;
+        const int routes = 8, experts = rows == 71 ? 4 * routes : 16;
         auto tensor = quantized_residual_weight(experts * rows, columns, type, 27);
         const auto& weight = *tensor.representation<GgmlQuantizedTensor>();
         for (int tokens : {1, 2, 3, 4, 5, 7, 8, 9, 16, 32}) for (bool masked : {false, true}) try {
             auto ids_host = cuda::empty({tokens, routes}, TensorOptions{}.device(kCPU).dtype(kInt64));
-            for (int i = 0; i < tokens * routes; ++i) ids_host.data_ptr<int64_t>()[i] = (i % routes + 3 * (i / routes)) % experts;
+            for (int i = 0; i < tokens * routes; ++i)
+                ids_host.data_ptr<int64_t>()[i] = (i % routes + (rows == 71 ? routes : 3) * (i / routes)) % experts;
             if (masked) { ids_host.data_ptr<int64_t>()[0] = -1; ids_host.data_ptr<int64_t>()[1] = experts; }
             auto ids = ids_host.to(kCUDA);
             auto host = cuda::empty({experts}, ids_host.options());
@@ -472,14 +473,15 @@ static void test_gate_up(const models::qwen4::Layer& layer) {
     const auto options=TensorOptions{}.device(kCPU);
     for(auto type:{GGML_TYPE_Q4_K,GGML_TYPE_Q5_K,GGML_TYPE_IQ4_XS})for(auto shape:{std::array<int,2>{512,2048},{96,256},{37,768}}) {
         const auto rows=shape[0],columns=shape[1];
-        const int experts=16,routes=8;
+        const int routes=8,experts=rows==96?4*routes:16;
         auto wg=quantized_residual_weight(experts*rows,columns,type,11);
         auto wu=quantized_residual_weight(experts*rows,columns,type,37);
         const auto& gate_weight=*wg.representation<GgmlQuantizedTensor>();
         const auto& up_weight=*wu.representation<GgmlQuantizedTensor>();
         for(int tokens:{1,2,3,4,5,7,8,12,16,32})for(bool masked:{false,true}) {
             auto ids_host=cuda::empty({tokens,routes},options.dtype(kInt64));
-            for(int i=0;i<tokens*routes;++i)ids_host.data_ptr<int64_t>()[i]=(i%routes+3*(i/routes))%experts;
+            for(int i=0;i<tokens*routes;++i)
+                ids_host.data_ptr<int64_t>()[i]=(i%routes+(rows==96?routes:3)*(i/routes))%experts;
             if(masked){ids_host.data_ptr<int64_t>()[0]=-1;ids_host.data_ptr<int64_t>()[1]=experts;}
             auto ids=ids_host.to(kCUDA);
             auto ga_host=cuda::empty({experts},options.dtype(kInt64));
@@ -605,11 +607,13 @@ static void test_gate_up(const models::qwen4::Layer& layer) {
                 same_hidden(hidden,hidden_expected);
                 std::cout<<"gate_up type="<<int(type)<<" M="<<tokens<<" generic_us="<<before<<" paired_us="<<paired<<" fused_us="<<fused<<'\n';
             }
-            if(empty_timing && rows==512 && tokens<=4 && !masked) {
+            if(empty_timing && rows==512 && !masked) {
                 ga.fill_(0);ua.fill_(0);baseline(0);
+                const auto paired=residual_time([&](int i){optimized(i,false);});
+                same(gate,gate_expected);same(up,up_expected);same(hidden,hidden_expected);
                 const auto us=residual_time([&](int i){optimized(i,true);});
                 same(hidden,hidden_expected);
-                std::cout<<"gate_up_empty type="<<int(type)<<" M="<<tokens<<" us="<<us<<'\n';
+                std::cout<<"gate_up_empty type="<<int(type)<<" M="<<tokens<<" us="<<us<<" paired_us="<<paired<<'\n';
             }
         }
     }
@@ -748,10 +752,10 @@ static void test_moe_hc_chain(const models::qwen4::Layer& layer) {
     ops::Residual generic(weights,config);
     layer.configure_residual(config);
     ops::Residual candidate(weights,config);
-    for(int tokens:{1,2,8,9,128}) {
+    for(int tokens:{1,2,3,4,8,9,16,32,33,128}) {
         auto input=random_values({1,tokens,width},kFloat32,93);
         require(!generic.can_chain(input),"generic HC changed chaining admission");
-        require(candidate.can_chain(input)==(tokens==1),"package HC singleton admission differs");
+        require(candidate.can_chain(input)==(tokens<=config.prepare_max_tokens),"package HC window admission differs");
         require(!candidate.can_chain(input.dense().to(kFloat16)),"Half residual changed chaining admission");
     }
     auto input=random_values({1,1,width},kFloat32,93);
@@ -774,8 +778,9 @@ static void test_moe_hc_chain(const models::qwen4::Layer& layer) {
     }
     const auto compare=[](const auto& a,const auto& b){same(a.mixed,b.mixed);same(a.residual,b.residual);same(a.gate,b.gate);};
     int replays=0;
-    for(auto branch_type:{kFloat16,kFloat32})for(auto gate_type:{kFloat16,kFloat32}) {
-        auto branch=random_values({1,1,hidden},branch_type,24),gate=random_values({1,1,streams},gate_type,71);
+    for(int rows:{1,2,3,4,8,12,16,32})for(auto branch_type:{kFloat16,kFloat32})for(auto gate_type:{kFloat16,kFloat32}) {
+        input=random_values({1,rows,width},kFloat32,93);
+        auto branch=random_values({1,rows,hidden},branch_type,24),gate=random_values({1,rows,streams},gate_type,71);
         ops::ResidualResult actual;
         cuda::DecodeWindow graph(mfq_current_cuda_stream());
         cuda::test::capture_test_window(graph,[&]{actual=candidate.pre_after(branch,input,gate);},[]{},[&]{actual={};});
@@ -787,9 +792,9 @@ static void test_moe_hc_chain(const models::qwen4::Layer& layer) {
         require(original_graph.valid() && original_graph.nodes()==graph.nodes()+1,
             "chained HC graph did not remove exactly the separate post node");
         for(int replay=0;replay<8;++replay) {
-            input.dense().copy_(random_values({1,1,width},kFloat32,94+replay).dense());
-            branch.dense().copy_(random_values({1,1,hidden},branch_type,25+replay).dense());
-            gate.dense().copy_(random_values({1,1,streams},gate_type,72+replay).dense());
+            input.dense().copy_(random_values({1,rows,width},kFloat32,94+replay).dense());
+            branch.dense().copy_(random_values({1,rows,hidden},branch_type,25+replay).dense());
+            gate.dense().copy_(random_values({1,rows,streams},gate_type,72+replay).dense());
             if(replay==4)branch.dense().fill_(0);
             if(replay==5)input.dense().fill_(1000);
             // The oracle materializes the previous post before pre, exactly
@@ -874,7 +879,7 @@ static void test_verification_residual(const models::qwen4::Layer& layer) {
     ops::Residual baseline(weights,config);
     layer.configure_residual(config);
     ops::Residual optimized(weights,config);
-    for(auto dtype:{kFloat16,kFloat32})for(int tokens:{4,5,7,8,9,12,16,31,32,33}) {
+    for(auto dtype:{kFloat16,kFloat32})for(int tokens:{2,3,4,5,6,7,8,9,12,16,20,24,28,31,32,33}) {
         auto input=random_values({1,tokens,width},dtype,93);
         auto branch=random_values({1,tokens,hidden},dtype,24);
         auto prior=random_values({1,tokens,streams},dtype,71);
@@ -1128,19 +1133,20 @@ static void test_selected_experts(const models::qwen4::Layer& layer) {
         same(actual.ids.dense().to(kInt64),expected.ids.dense().to(kInt64));
         same(actual.weights,expected.weights);
     };
-    for(auto dtype:{kFloat32,kFloat16,kBFloat16}) for(int rows:{1,2,9}) for(int experts:{17,256}) {
+    for(auto dtype:{kFloat32,kFloat16,kBFloat16}) for(int rows:{1,2,4,9,32,129}) for(int experts:{17,256}) {
         auto logits=random_values({rows,experts},dtype,71+rows+experts);
-        for(int scenario=0;scenario<5;++scenario) {
+        for(int scenario=0;scenario<6;++scenario) {
             if(scenario==1)logits.dense().fill_(0.f);
             if(scenario==2)logits.dense().fill_(-INFINITY);
             if(scenario==3)logits.dense().fill_(NAN);
-            if(scenario==4)logits=random_values({rows,experts},dtype,19);
+            if(scenario==4)logits.dense().fill_(INFINITY);
+            if(scenario==5)logits=random_values({rows,experts},dtype,19);
             auto expected=ops::topk(logits,8,weights.routing),actual=layer.select_experts(logits,weights);
             equal(actual,expected);
         }
         setting.set("0");auto disabled=layer.select_experts(logits,weights);setting.set("1");
         auto expected=ops::topk(logits,8,weights.routing);equal(disabled,expected);
-        if(dtype==kBFloat16 || rows!=1 || experts!=256)continue;
+        if(dtype==kBFloat16 || experts!=256)continue;
         ops::SelectedExperts captured;
         cuda::DecodeWindow graph(stream);cuda::test::capture_test_window(graph,[&]{captured=layer.select_experts(logits,weights);},[] {},[&]{captured={};});
         require(graph.valid(),"top-8 graph capture failed");
@@ -1148,16 +1154,21 @@ static void test_selected_experts(const models::qwen4::Layer& layer) {
             logits.dense().fill_(value);graph.run();auto result=ops::topk(logits,8,weights.routing);
             equal(captured,result);
         }
-        if(std::getenv("TYLOINFER_TEST_TOPK_TIMING")) {
+        if (std::getenv("TYLOINFER_TEST_TOPK_TIMING") &&
+                (rows == 1 || optimizations::qwen4::topk256_rows_available())) {
             logits=random_values({rows,experts},dtype,71);
             const auto us=residual_time([&](int) {
-                require(optimizations::qwen4::topk256_wide_cuda(logits.dense().data_ptr(),dtype==kFloat16,
-                    captured.ids.dense().data_ptr<int64_t>(),captured.weights.dense().data_ptr<float>(),1.f,stream),
+                const auto* data = logits.dense().data_ptr();
+                auto* scores = captured.weights.dense().data_ptr<float>();
+                require(rows == 1 ? optimizations::qwen4::topk256_wide_cuda(data, dtype == kFloat16,
+                    captured.ids.dense().data_ptr<int64_t>(), scores, 1.f, stream) :
+                    optimizations::qwen4::topk256_rows_cuda(data, dtype == kFloat16,
+                    captured.ids.dense().data_ptr<int32_t>(), scores, rows, 1.f, stream),
                     "top-8 timing rejected its supported input");
             });
             const auto result=ops::topk(logits,8,weights.routing);
             equal(captured,result);
-            std::cout<<"topk dtype="<<int(dtype)<<" us="<<us<<'\n';
+            std::cout<<"topk dtype="<<int(dtype)<<" rows="<<rows<<" us="<<us<<'\n';
         }
         for(auto route:{ops::MoeRouting{ops::RouterActivation::softmax,false,false,1.},
                        ops::MoeRouting{ops::RouterActivation::softmax,false,true,1.},
@@ -1702,7 +1713,7 @@ static void test_router_projection(const models::qwen4::Layer& optimized_layer) 
     ops::ExpertSpec original_experts;
     original_layer.configure_experts(original_experts);
     require(!original_experts.gate_up,"generic expert kernels changed");
-    for (int width : {37, 2048, 3073}) for (int experts : {17, 256}) for (int rows : {1, 2, 3, 4, 5, 6, 7, 8, 9}) {
+    for (int width : {37, 2048, 3073}) for (int experts : {17, 256}) for (int rows : {1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16, 24, 32}) {
         auto input = random_values({rows, width}, kFloat16, 13 + rows);
         auto weight = random_values({experts, width}, kFloat32, 37 + experts);
         const auto expected = original_layer.router_logits(input, weight);
@@ -1729,7 +1740,7 @@ static void test_router_projection(const models::qwen4::Layer& optimized_layer) 
             auto fallback = ops::cast(input, dtype);
             same(optimized_layer.router_logits(fallback, weight), original_layer.router_logits(fallback, weight));
         }
-        if (width == 2048 && experts == 256 && (rows <= 4 || rows == 8)) {
+        if (width == 2048 && experts == 256 && (rows <= 4 || rows % 4 == 0)) {
             const auto baseline = router_time(original_layer, input, weight);
             const auto optimized = router_time(optimized_layer, input, weight);
             std::cout << "router M=" << rows << " generic_us=" << baseline

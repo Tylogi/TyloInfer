@@ -1,5 +1,7 @@
 #include "dependent.cuh"
 #include "down.h"
+#include "engine/backends/cuda/kernels/async_copy.cuh"
+#include "engine/backends/cuda/kernels/moe/route_tiles.cuh"
 #include "engine/weights/encoding/gguf_quant.h"
 #include "ggml-cuda/common.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/decode.cuh"
@@ -15,23 +17,28 @@
 namespace tyloi::optimizations::qwen4 {
 namespace {
 // One tile reuses decoded weights across the tokens routed to an expert.
-template<int Format, int Capacity>
-__global__ void project_down(const std::uint64_t* addresses, std::uint64_t stride,
-        int experts, int rows, int columns, const std::int64_t* ids, const cuda::RouteGroup* groups,
-        const block_q8_1* input, float* output, bool preserve_missing) {
-    cuda::dependent_wait();
-    cuda::dependent_release();
-    constexpr bool WholeAffine = Format == GGML_TYPE_Q4_K || Format == GGML_TYPE_Q5_K;
-    constexpr bool WholeQ8 = WholeAffine || Format == GGML_TYPE_Q6_K;
+template<int Format>
+struct DownLayout {
+    static constexpr bool WholeAffine = Format == GGML_TYPE_Q4_K || Format == GGML_TYPE_Q5_K;
+    static constexpr bool WholeQ8 = WholeAffine || Format == GGML_TYPE_Q6_K;
     using F = std::conditional_t<WholeAffine, cuda::gguf::WholeAffineK<Format>,
         std::conditional_t<Format == GGML_TYPE_Q6_K, cuda::gguf::M1PreparedDot<Format>,
             cuda::gguf::PreparedDot<Format>>>;
-    constexpr int Lanes = Format == GGML_TYPE_Q8_0 ? 16 : 8;
-    constexpr int Tile = 256 / Lanes, Parts = 32 / Lanes;
+    static constexpr int Lanes = Format == GGML_TYPE_Q8_0 ? 16 : 8;
+};
+
+template<int Format, int Capacity, bool SinglePass>
+__device__ __forceinline__ void down_tile(int index, const std::uint64_t* addresses, std::uint64_t stride,
+        int experts, int rows, int columns, const std::int64_t* ids, const cuda::RouteGroup* groups,
+        const block_q8_1* input, float* output, bool preserve_missing) {
+    using Layout = DownLayout<Format>;
+    using F = typename Layout::F;
+    constexpr int Lanes = Layout::Lanes;
+    constexpr bool WholeQ8 = Layout::WholeQ8;
+    // When a row fits in one lane group, keep only the live partial sum.
+    constexpr int Tile = 256 / Lanes, Parts = SinglePass ? 1 : 32 / Lanes;
     const int tid = int(threadIdx.x), lane = tid % Lanes;
     const int row = int(blockIdx.x) * Tile + tid / Lanes;
-    const int index = int(blockIdx.y);
-    if (groups && index >= groups[0].count) return;
     const auto* group = groups ? groups + 1 + index : nullptr;
     const int count = group ? group->count : 1;
     const auto expert = group ? group->expert : ids[index];
@@ -42,15 +49,17 @@ __global__ void project_down(const std::uint64_t* addresses, std::uint64_t strid
                 output[std::int64_t(group ? group->slots[t] : index) * rows + row] = 0.f;
         return;
     }
-    extern __shared__ unsigned words[];
+    extern __shared__ __align__(16) unsigned words[];
     const int input_words = columns / 32 * int(sizeof(block_q8_1) / sizeof(unsigned));
     if constexpr (Capacity > 1) {
         if (count > 1) for (int t = 0; t < count; ++t) {
             const int slot = group ? group->slots[t] : index;
             const auto* source = reinterpret_cast<const unsigned*>(input) + std::int64_t(slot) * input_words;
-            for (int j = tid; j < input_words; j += blockDim.x) words[t * input_words + j] = source[j];
+            for (int j = tid; j < input_words / 4; j += blockDim.x)
+                cuda_detail::copy_16_async(reinterpret_cast<half*>(words + t * input_words + j * 4),
+                    reinterpret_cast<const half*>(source + j * 4));
         }
-        if (count > 1) __syncthreads();
+        if (count > 1) cuda_detail::copy_async_commit();
     }
     const auto* staged = reinterpret_cast<const block_q8_1*>(words);
     const auto* weight = reinterpret_cast<const std::uint8_t*>(address) + std::uint64_t(row) * stride;
@@ -58,18 +67,38 @@ __global__ void project_down(const std::uint64_t* addresses, std::uint64_t strid
         const auto* activation = staged;
         if constexpr (Count == 1) activation = input + std::int64_t(group ? group->slots[0] : index) * (columns / 32);
         float sums[Count][Parts]{};
-        #pragma unroll
-        for (int p = 0; p < Parts; ++p)
-            for (int i = lane + p * Lanes; row < rows && i < columns / F::qk * F::parts; i += 32) {
-                const int block = i / F::parts, part = F::step * (i % F::parts);
-                const auto w = F::load(weight, block, part);
-                #pragma unroll
-                for (int t = 0; t < Count; ++t) {
-                    const auto* x = activation + t * (columns / 32) + block * (F::qk / 32);
-                    if constexpr (WholeQ8) sums[t][p] += F::apply_activation(w, F::load_activation(x, part));
-                    else sums[t][p] += F::apply(w, x);
-                }
+        const auto accumulate = [&](const auto& w, int block, int part, int p) {
+            #pragma unroll
+            for (int t = 0; t < Count; ++t) {
+                const auto* x = activation + t * (columns / 32) + block * (F::qk / 32);
+                if constexpr (WholeQ8) sums[t][p] += F::apply_activation(w, F::load_activation(x, part));
+                else sums[t][p] += F::apply(w, x);
             }
+        };
+        const int extent = columns / F::qk * F::parts;
+        if constexpr (SinglePass) {
+            // Fetch the weight fragment while shared activation copies are in flight.
+            const int block = lane / F::parts, part = F::step * (lane % F::parts);
+            const bool active = row < rows && lane < extent;
+            using Weight = decltype(F::load(weight, block, part));
+            const auto w = active ? F::load(weight, block, part) : Weight{};
+            if constexpr (Count > 1) {
+                cuda_detail::copy_async_wait();
+                __syncthreads();
+            }
+            if (active) accumulate(w, block, part, 0);
+        } else {
+            if constexpr (Count > 1) {
+                cuda_detail::copy_async_wait();
+                __syncthreads();
+            }
+            #pragma unroll
+            for (int p = 0; p < Parts; ++p)
+                for (int i = lane + p * Lanes; row < rows && i < extent; i += 32) {
+                    const int block = i / F::parts, part = F::step * (i % F::parts);
+                    accumulate(F::load(weight, block, part), block, part, p);
+                }
+        }
         constexpr int Reduction = cuda::warp_sums::capacity(Count);
         float values[Reduction]{};
         #pragma unroll
@@ -91,6 +120,18 @@ __global__ void project_down(const std::uint64_t* addresses, std::uint64_t strid
     else if (count == 3) compute.template operator()<3>();
     else compute.template operator()<4>();
 }
+
+template<int Format, int Capacity, bool SinglePass>
+__global__ void project_down(const std::uint64_t* addresses, std::uint64_t stride,
+        int experts, int rows, int columns, const std::int64_t* ids, const cuda::RouteGroup* groups,
+        const block_q8_1* input, float* output, bool preserve_missing) {
+    cuda::dependent_wait();
+    cuda::dependent_release();
+    cuda::visit_route_tiles<Capacity>(groups, [&](int index) {
+        down_tile<Format, Capacity, SinglePass>(index, addresses, stride, experts, rows, columns, ids, groups,
+            input, output, preserve_missing);
+    });
+}
 }
 
 bool down_cuda(ggml_type type, const std::uint64_t* addresses, std::uint64_t stride,
@@ -106,19 +147,24 @@ bool down_cuda(ggml_type type, const std::uint64_t* addresses, std::uint64_t str
         type == GGML_TYPE_Q6_K ? sizeof(block_q6_K) : sizeof(block_q8_0);
     const auto block_elements = type == GGML_TYPE_Q8_0 ? 32 : 256;
     if (stride < std::uint64_t(columns / block_elements) * block_size) return false;
+    if (tokens > 1 && reinterpret_cast<std::uintptr_t>(input) % alignof(uint4)) return false;
     const auto launch = [&]<int Format, int Capacity>() {
-        const auto kernel = project_down<Format, Capacity>;
+        using Layout = DownLayout<Format>;
+        using F = typename Layout::F;
+        const bool single = columns / F::qk <= Layout::Lanes / F::parts;
+        const auto kernel = single ? project_down<Format, Capacity, true> : project_down<Format, Capacity, false>;
         const auto shared = Capacity == 1 ? 0 : std::size_t(Capacity) * (columns / 32) * sizeof(block_q8_1);
         cudaFuncAttributes attributes{};
         const auto status = cudaFuncGetAttributes(&attributes, kernel);
         if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
         if (shared > std::size_t(attributes.maxDynamicSharedSizeBytes) || attributes.maxThreadsPerBlock < 256) return false;
-        constexpr int Tile = Format == GGML_TYPE_Q8_0 ? 16 : 32;
-        launch_dependent(kernel,dim3(unsigned((rows - 1) / Tile + 1), unsigned(tokens * routes)), 256, shared, stream,
+        constexpr int Tile = 256 / Layout::Lanes;
+        launch_dependent(kernel,dim3(unsigned((rows - 1) / Tile + 1), cuda::route_grid_y<Capacity>(tokens, routes)), 256, shared, stream,
             addresses, stride, experts, rows, columns, ids, groups,
             static_cast<const block_q8_1*>(input), output, preserve_missing);
         if (cuda::dispatch_trace::enabled()) cuda::dispatch_trace::record(stream, "qwen4_package_down",
-            reinterpret_cast<const void*>(kernel), "M=" + std::to_string(tokens) + " tile=" + std::to_string(Capacity) + " format=" + std::to_string(Format));
+            reinterpret_cast<const void*>(kernel), "M=" + std::to_string(tokens) + " tile=" + std::to_string(Capacity) +
+            " format=" + std::to_string(Format) + " single_pass=" + std::to_string(single));
         return true;
     };
     const auto extent = [&]<int Format>() {

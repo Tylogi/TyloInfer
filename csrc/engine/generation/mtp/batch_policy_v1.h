@@ -35,6 +35,23 @@ public:
     std::size_t ordinary_requests() const noexcept { return ordinary_requests_; }
     int maximum() const noexcept { return maximum_; }
     bool refresh_yields() const noexcept { return refresh_yields_; }
+    // Graph setup is already excluded from stable measurements. If the
+    // expert cache stays unchanged, the first three stable samples also
+    // price ordinary execution after the shallow draft probe.
+    void begin_graph_calibration(std::uint64_t transferred) noexcept {
+        if (horizon_ || ordinary_requests_ || maximum_ <= 1) return;
+        initial_transfer_bytes_ = transferred;
+        standard_warmup_ = 0;
+    }
+    bool tracking_transfers() const noexcept { return initial_transfer_bytes_.has_value(); }
+    void check_transfers(std::uint64_t transferred) {
+        if (!initial_transfer_bytes_ || *initial_transfer_bytes_ == transferred) return;
+        initial_transfer_bytes_.reset();
+        if (standard_.size() < 3) {
+            standard_.clear();
+            standard_warmup_ = 2;
+        }
+    }
     void set_probe_horizon(std::int64_t tokens, int first_depth = 1) noexcept {
         if (!horizon_) current_ = first_depth_ = std::clamp(first_depth, 1, maximum_);
         horizon_ = std::max<std::int64_t>(0, tokens);
@@ -174,8 +191,12 @@ public:
                     // ordinary samples. Recheck that baseline before paying
                     // to install an unmeasured wider verification program.
                     if (candidate > first_depth_ && costs_[candidate].empty() && !previous_standard_ms_) {
-                        refresh_standard();
-                        return;
+                        if (!initial_transfer_bytes_) {
+                            refresh_standard();
+                            return;
+                        }
+                        previous_standard_ms_ = cost(0);
+                        initial_transfer_bytes_.reset();
                     }
                     if (costs_[candidate].empty()) last_probe_ms_ = elapsed_ms_;
                     current_ = candidate;
@@ -320,6 +341,7 @@ private:
         return *horizon_ * (reference - *verify / yield(current_)) > install;
     }
     void refresh_standard() {
+        initial_transfer_bytes_.reset();
         previous_standard_ms_ = cost(0);
         next_baseline_refresh_ms_ = elapsed_ms_ + 5000.;
         standard_.clear();
@@ -342,6 +364,7 @@ private:
     bool refresh_yields_, confirm_loss_ = false, recheck_without_workspace_ = false, verification_retired_ = false;
     bool verification_release_checked_ = false;
     std::optional<double> previous_standard_ms_;
+    std::optional<std::uint64_t> initial_transfer_bytes_;
     std::array<double, kMaximumReportedDraftDepth + 1> committed_mean_{};
     std::array<double, kMaximumReportedDraftDepth + 1> committed_weight_{};
     std::array<double, kMaximumReportedDraftDepth + 1> prefix_accepted_{};

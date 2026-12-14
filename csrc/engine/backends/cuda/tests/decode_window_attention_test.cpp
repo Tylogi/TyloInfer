@@ -1,4 +1,5 @@
 #include "capture_fixture.h"
+#include "engine/backends/cuda/kernels/attention/selected.h"
 #include "attention_window_fixture.h"
 #include "execution_fixture.h"
 #include "components/error.h"
@@ -13,6 +14,8 @@
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/ops/norm/rms.h"
 #include "engine/backends/cuda/ops/attention/kv/quantization.h"
+#include "engine/backends/cuda/kernels/attention/qsa/resident_append.h"
+#include "engine/backends/cuda/kernels/attention/qsa/tq.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
 #include "engine/weights/tq/image.h"
 #include "engine/weights/encoding/tq/table.h"
@@ -98,7 +101,70 @@ void ple_prefix_context_case() {
     }
     std::cout<<"MFQ PLE early-prefix ngram context and EOS exact PASS cases="<<cases<<'\n';
 }
+void ple_graph_batch_case() {
+    const auto fixture=ple_tq_fixture();
+    constexpr int hidden=256,streams=2,width=hidden*streams,history=4;
+    NgramEmbedding embedding({fixture.rows},529,160,3,2,999,
+        {1237,8713,16381},{0,100,200,300},{97,97,97,97});
+    PleWeights weights{data({width,hidden},1).to(kBFloat16),data({hidden,hidden},2).to(kBFloat16),
+        data({width},3),data({width},4),data({width},5),data({width,3},6)};
+    Ple block(std::move(embedding),std::move(weights),hidden,streams,2,1e-6);
+    constexpr auto fusion="TYLOINFER_PLE_NATIVE_FUSION";
+    const auto previous=tb::env_value(fusion);
+    for(auto dtype:{kFloat16,kFloat32})for(int tokens:{33,257,513}) {
+        Ple::State reference,candidate;
+        reference.conv=data({1,history,width},31).to(kFloat32);
+        candidate.conv=reference.conv.dense().clone();
+        for(int length:{tokens,1}) {
+            auto x=data({1,length,width},17).to(dtype);
+            auto rows=data({1,length,hidden},18);
+            tb::env_set(fusion,"0");
+            const auto expected=block.forward_chunk(reference,x,{},true,{},rows);
+            tb::env_set(fusion,"1");
+            const auto actual=block.forward_chunk(candidate,x,{},true,{},rows);
+            if(previous) tb::env_set(fusion,previous->c_str());
+            else tb::env_clear(fusion);
+            const auto tolerance=dtype==kFloat16?1e-3:1e-5;
+            equal(actual.dense(),expected.dense(),"PLE prefill and append",tolerance,tolerance);
+            equal(candidate.conv.dense(),reference.conv.dense(),"PLE retained state",1e-5,1e-5);
+        }
+    }
+    for(int batch:{2,4}) {
+        std::vector<Ple::State> states(batch),reference(batch);
+        std::vector<Ple::GraphRow> lanes;
+        std::vector<DenseTensor> original;
+        auto x=data({batch,1,width},17),rows=data({batch,1,hidden},18),out=tb::empty_like(x);
+        for(int i=0;i<batch;++i) {
+            original.push_back(data({1,history,width},19+i).to(kFloat32));
+            states[i].conv=original.back();
+            reference[i].conv=original.back().clone();
+            lanes.push_back({&states[i],x.narrow(0,i,1),{},rows.narrow(0,i,1),0,nullptr});
+        }
+        DecodeWindow window(mfq_current_cuda_stream());
+        const auto restore=[&] {
+            for(int i=0;i<batch;++i)original[i].copy_(reference[i].conv.dense());
+        };
+        tyloi::cuda::test::capture_test_window(window,[&] {
+            out.copy_(block.forward_graph_rows(x,lanes,0).dense());
+        },restore);
+        restore();
+        for(int step=0;step<history+2;++step) {
+            x.copy_(data({batch,1,width},29+step));
+            rows.copy_(data({batch,1,hidden},51+step));
+            window.run();
+            for(int i=0;i<batch;++i) {
+                const auto expected=block.forward_chunk(reference[i],lanes[i].input,{},true,{},lanes[i].embeddings);
+                equal(out.narrow(0,i,1),expected.dense(),"PLE batch output",0,0);
+                equal(states[i].conv.dense(),reference[i].conv.dense(),"PLE batch history",0,0);
+                if(states[i].conv.dense().data_ptr()!=original[i].data_ptr())
+                    throw std::runtime_error("PLE graph replaced a lane history");
+            }
+        }
+    }
+    std::cout<<"PLE graph changing inputs and independent histories exact PASS\n";
+}
 void ple_hash_lifecycle_case() {
+    ple_graph_batch_case();
     const auto fixture = ple_tq_fixture();
     const std::vector<int64_t> multipliers={1237,8713,16381},offsets={0,100,200,300},vocab(4,97);
     const tyloi::Device device{tyloi::kCUDA,mfq_current_cuda_device()};int cases=0;
@@ -661,7 +727,33 @@ void gdn_short_preparation_benchmark() {
         }
     }
 }
+void gdn_scaled_conv_case() {
+    constexpr int batch=2,tokens=513,width=128,nk=2,nv=4,channels=(2*nk+nv)*width;
+    auto product=data({batch,tokens,channels},341).to(kFloat16);
+    auto state=data({batch,3,channels},342).to(kFloat32);
+    auto filter=data({channels,1,4},343).to(kFloat32);
+    auto a=data({batch,tokens,nv},344).to(kFloat32),b=data({batch,tokens,nv},345).to(kFloat32);
+    auto dt=data({nv},346).to(kFloat32),log=data({nv},347).to(kFloat32);
+    auto restored=product.to(kFloat32).cpu().contiguous();
+    const auto host=TensorOptions().device(kCPU).dtype(kInt32);
+    auto rows=tb::empty({batch*tokens},host),columns=tb::empty({channels},host);
+    auto* re=rows.data_ptr<int32_t>();
+    auto* ce=columns.data_ptr<int32_t>();
+    auto* values=restored.data_ptr<float>();
+    for(int c=0;c<channels;++c)ce[c]=c%9-4;
+    for(int r=0;r<batch*tokens;++r) {
+        re[r]=r%7-3;
+        for(int c=0;c<channels;++c)
+            values[r*channels+c]=std::ldexp(values[r*channels+c],re[r]+ce[c]);
+    }
+    const auto reference=linear_conv_qkv_gate_prefill_cuda(state.clone(),restored.to(product.device()),
+        filter,a,b,dt,log,nk,nv,width,1e-6);
+    const auto scaled=linear_conv_qkv_gate_scaled_prefill_cuda(state,product,rows.to(product.device()),
+        columns.to(product.device()),filter,a,b,dt,log,nk,nv,width,1e-6,true);
+    for(int i=0;i<6;++i)equal(scaled.at(i),reference.at(i),"GDN scaled convolution, state and gates",0,0);
+}
 void gdn_prefill_case() {
+    gdn_scaled_conv_case();
     int cases=0;
     for(int width:{32,64,128})for(bool model_shape:{false,true}) {
         if(model_shape && width!=128)continue;
@@ -673,6 +765,15 @@ void gdn_prefill_case() {
         GdnFixture actual(weights,nk,nv,width,4,1e-6,true,true,true,true,false,true),
             oracle(weights,nk,nv,width,4,1e-6,true,false,false,false,false,false);
         TestExecution execution;
+        // Compare the recurrence without rounding split-K partial sums to FP16
+        // inside the dense projections. Each fixture owns its cuBLAS handles.
+        const auto stream=mfq_current_cuda_stream();
+        for(auto* fixture:{&actual,&oracle}) {
+            auto scope=fixture->executor.enter();
+            auto context=tb::default_context(mfq_current_cuda_device());
+            TYLOINFER_NATIVE_CUDA_CHECK(cublasSetMathMode(context->blas(stream).get(),
+                CUBLAS_MATH_DISALLOW_REDUCED_PRECISION_REDUCTION));
+        }
         for(int tokens:{31,256,1024,1,257}) {
             auto input=data({1,tokens,hidden},337+tokens,.13f);
             auto expected=oracle.forward_chunk(input,true);
@@ -1090,6 +1191,15 @@ void qsa_sparse_gate_case() {
             std::memcmp(x.data_ptr(),y.data_ptr(),x.numel()*x.element_size()))
             throw std::runtime_error("QSA sparse fused gate dtype/shape/bytes differ");
     };
+    for (const bool half_output : {false, true}) {
+        auto x = data({2, 17, 5, 96}, 379, .75f).to(tyloi::kFloat32);
+        auto pair = data({2, 17, 5, 192}, 380, 6.f).to(tyloi::kFloat32);
+        for (auto gate : {pair.narrow(-1, 96, 96), pair.slice(-1, 0, 192, 2)}) {
+            auto expected = x * tyloi::cuda::sigmoid(gate);
+            bits(mfq_selected_attention::gated(x, gate, half_output, true),
+                expected.to(half_output ? tyloi::kFloat16 : tyloi::kFloat32));
+        }
+    }
     for(int tokens:{1,3,8})for(int count:{1,31,32,33,127,512,2051})for(int mode=0;mode<8;++mode) {
         const int batch=tokens==3?2:1,heads=count<127 || count==2051?24:48,kv=2,width=256,capacity=257;
         const auto gate_dtype=mode&1?tyloi::kFloat32:tyloi::kFloat16;
@@ -1192,7 +1302,48 @@ using tyloi::cuda::test::qsa_offload::qsa_tail_graph_case;
 #include "gdn_prefill_columns_test.h"
 #include "gdn_prefill_pipeline_test.h"
 #include "gdn_core_q8_test.h"
+void qsa_resident_append_case() {
+    using namespace tyloinfer::qsa;
+    constexpr int batch=3,heads=2,tokens=3,width=144,iw=48,capacity=11;
+    for(bool half:{false,true}) {
+        auto keys=data({batch,tokens,heads,width+4},103).narrow(3,0,width).to(half?kFloat16:kFloat32);
+        auto values=data({batch,tokens,heads,width+8},107).narrow(3,0,width).to(half?kFloat32:kFloat16);
+        auto raw=data({batch,tokens,iw+4},111).narrow(2,0,iw).to(half?kFloat32:kFloat16);
+        const auto options=keys.options().dtype(kFloat16);
+        auto k=tb::zeros({batch,heads,capacity+1,width},options),v=tb::zeros({batch,heads,capacity,width},options);
+        auto records=tb::zeros({batch,capacity,iw+2},options.dtype(kInt16));
+        auto ref_k=tb::zeros(k.sizes().vec(),options),ref_v=tb::zeros(v.sizes().vec(),options);
+        auto ref_records=tb::zeros(records.sizes().vec(),records.options());
+        ResidentAppend packet{};
+        packet.heads=heads;packet.width=width;packet.index_width=iw;
+        packet.kt=keys.stride(1);packet.kh=keys.stride(2);
+        packet.vt=values.stride(1);packet.vh=values.stride(2);packet.index_pitch=raw.stride(1);
+        packet.half_keys=half;packet.half_values=!half;packet.half_index=!half;
+        std::vector<DenseTensor> positions;
+        for(int i=0;i<batch;++i) {
+            const int count=i+1;
+            positions.push_back(tb::arange(count,options.dtype(kInt64))*2+i+1);
+            auto key=keys.narrow(0,i,1).narrow(1,0,count),value=values.narrow(0,i,1).narrow(1,0,count);
+            auto index=raw.narrow(0,i,1);
+            packet.lanes[i]={key.data_ptr(),value.data_ptr(),index.data_ptr(),positions.back().data_ptr<int64_t>(),
+                static_cast<uint16_t*>(k.narrow(0,i,1).data_ptr()),static_cast<uint16_t*>(v.narrow(0,i,1).data_ptr()),
+                records.narrow(0,i,1).data_ptr<int16_t>(),k.stride(1),v.stride(1),count,capacity,capacity};
+            ref_k.narrow(0,i,1).index_copy_(2,positions.back(),key.to(kFloat16).permute({0,2,1,3}));
+            ref_v.narrow(0,i,1).index_copy_(2,positions.back(),value.to(kFloat16).permute({0,2,1,3}));
+            if(indexer_affine16_pack_at(index.data_ptr(),!half,packet.index_pitch,
+                    ref_records.narrow(0,i,1).data_ptr<int16_t>(),positions.back().data_ptr(),true,count,iw,capacity,
+                    mfq_current_cuda_stream()))throw std::runtime_error("QSA index reference failed");
+        }
+        if(append_resident(packet,batch,tokens,mfq_current_cuda_stream()))
+            throw std::runtime_error("QSA multi-request append failed");
+        equal(k,ref_k,"QSA resident keys",0,0);
+        equal(v,ref_v,"QSA resident values",0,0);
+        equal(records.to(kFloat32),ref_records.to(kFloat32),"QSA resident index records",0,0);
+    }
+}
+
 void qsa_request_projection_graph_case() {
+    qsa_resident_append_case();
     constexpr int hidden=32,heads=6,kv=2,iw=32,ih=3,maximum=64;
     auto& executor=tyloi::cuda::Executor::current();
     int cases=0;

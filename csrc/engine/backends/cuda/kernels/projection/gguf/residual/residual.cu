@@ -5,6 +5,7 @@
 #include "../decode.cuh"
 #include "../dot/dot.cuh"
 #include "../quantize.cuh"
+#include "../../../dependent_launch.cuh"
 #include "../../../warp_sums.cuh"
 #include "../../../kernel_dispatch_trace.h"
 #include <climits>
@@ -17,6 +18,8 @@ namespace {
 __global__ void prepare_activation(const float* down,const float* injection,
         std::int64_t count,std::int64_t injection_count,float streams,
         block_q8_1* packed,float* injection_output) {
+    // Dependent projections can fetch immutable weights while we pack activations.
+    dependent_release();
     const auto start=std::int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
     const auto stride=std::int64_t(gridDim.x)*blockDim.x;
     // columns is a multiple of a Q8 warp. The final CTA therefore retains

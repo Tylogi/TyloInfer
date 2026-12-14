@@ -67,13 +67,14 @@ void setting(const char* name,const std::string& value) {
     if (value.empty()) tyloi::cuda::env_clear(name);
     else tyloi::cuda::env_set(name,value.c_str());
 }
-void run(int bits,int heads,int width,std::size_t cache_bytes,int initial_count=11,bool resident=false,bool async_history=false) {
+void run(int bits,int heads,int width,std::size_t cache_bytes,int initial_count=11,bool resident=false,
+         bool async_history=false,bool fixed_precision=false) {
     setting("TYLOINFER_QSA_RAM_KV_BITS",std::to_string(bits));
     setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES",std::to_string(cache_bytes));
     const auto f=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32),h=f.dtype(::tyloi::kFloat16);
     constexpr int kh=2,iw=13,length=192;
     tyloi::cuda::QsaTqCache cache(192,heads,kh,width,3,iw,192,f,false,
-        resident?std::optional<int>(0):std::nullopt,{},resident);
+        resident?std::optional<int>(0):std::nullopt,{},resident || fixed_precision);
     if(resident)cache.set_budget(1);
     std::vector<float> source(length*kh*width);
     for(std::size_t i=0;i<source.size();++i)source[i]=.04f*std::sin(float(i)*.13f)+.01f*std::cos(float(i)*.007f);
@@ -907,6 +908,60 @@ void prefill_pressure_recheck(const std::string& directory) {
     }
     cache.truncate(0);cache.wait();
     std::cout<<"Prefill rechecks reduced RAM budget, spills cold KV and retains exact original bytes PASS\n";
+}
+void shared_cache_late_session() {
+    namespace tq=tyloinfer::qsa;
+    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES","");
+    setting("TYLOINFER_QSA_RAM_SHARED_VRAM_CACHE_BYTES",std::to_string(1<<20));
+    setting("TYLOINFER_QSA_FIXED_CACHE","1");
+    tyloi::cuda::Executor executor({},mfq_current_cuda_device());
+    auto scope=executor.enter();
+    executor.init_kv({},true);
+    const auto options=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
+    auto host=::tyloi::cuda::empty({2,int64_t(sizeof(tq::SelectedBlock))},options.device(::tyloi::kCPU));
+    for(int i=0;i<2;++i)host.data_ptr<tq::SelectedBlock>()[i]={0,15};
+    const auto selected=host.to(options);
+    constexpr int capacity=16,rows=4;
+    const auto live=::tyloi::cuda::zeros({capacity,int64_t(sizeof(tq::TqBlockView))},options);
+    const auto stage=[&](tyloi::cuda::QsaRamCache& cache,int queries=1) {
+        const auto view=cache.stage(selected.narrow(0,0,queries),queries,1,live,{},4,0,false,queries==1).to(::tyloi::kCPU);
+        const auto* values=view.data_ptr<tq::TqBlockView>();
+        if(queries==2 && (values[0].key!=values[1].key || values[0].value!=values[1].value))
+            throw std::runtime_error("Duplicate verification reads did not share one KV image");
+        return values[0];
+    };
+    const auto bind=[&](tyloi::cuda::QsaRamCache& cache,std::uint8_t value,int queries) {
+        std::vector<tq::MicroblockImage> images(1);
+        images[0].key.assign(rows*512,value);
+        images[0].value.assign(rows*512,value+1);
+        images[0].key_bits=images[0].value_bits=0;
+        cache.append(std::move(images),1);
+        cache.wait();
+        cache.prepare();
+        const auto transient=stage(cache,queries);
+        cache.prepare_decode_stage(queries);
+        if(queries==1) {
+            if(stage(cache).key!=transient.key)
+                throw std::runtime_error("Preparing a graph created a cache before admission");
+            cache.activate_graph_cache(executor.kv_memory(),0,cache.graph_cache_metadata().second);
+        }
+        const auto cached=stage(cache,queries);
+        if(!cached.key || cached.key==transient.key || cached.key!=stage(cache).key)
+            throw std::runtime_error("A later QSA session did not reuse the shared stage cache");
+        return cached.key;
+    };
+    tyloi::cuda::QsaRamCache first(capacity,rows,1,16,options,live,false,{},{},false);
+    const auto* a=bind(first,11,1);
+    tyloi::cuda::QsaRamCache second(capacity,rows,1,16,options,live,false,{},{},false);
+    const auto* b=bind(second,29,2);
+    std::uint8_t values[2]{};
+    TYLOINFER_CUDA_CHECK(cudaMemcpy(values,a,1,cudaMemcpyDeviceToHost));
+    TYLOINFER_CUDA_CHECK(cudaMemcpy(values+1,b,1,cudaMemcpyDeviceToHost));
+    if(a==b || stage(first).key!=a || values[0]!=11 || values[1]!=29)
+        throw std::runtime_error("Shared QSA owners aliased the same block");
+    setting("TYLOINFER_QSA_RAM_SHARED_VRAM_CACHE_BYTES","");
+    setting("TYLOINFER_QSA_FIXED_CACHE","");
+    std::cout<<"Shared QSA cache accepts later sessions with independent block identities PASS\n";
 }
 void prefill_recall_arena() {
     namespace tq=tyloinfer::qsa;
@@ -2446,6 +2501,7 @@ int main(int argc,char** argv)try {
     }
     if(argc==2 && std::string(argv[1])=="--batch-pool-check") {
         batch_pool_positions();
+        shared_cache_late_session();
         return 0;
     }
     if(argc==2 && std::string(argv[1])=="--resident-int8-check") {
@@ -2519,6 +2575,7 @@ int main(int argc,char** argv)try {
     prefill_layer_bytes((std::filesystem::path(argc>1?argv[1]:"qsa-ram-runtime-ssd-test-data")/"prefill-layer").string());
     prefill_pressure_recheck((std::filesystem::path(argc>1?argv[1]:"qsa-ram-runtime-ssd-test-data")/"prefill-pressure").string());
     prefill_recall_arena();
+    shared_cache_late_session();
     const auto graph_pool=tyloi::cuda::GraphPoolLease::acquire(
         tyloi::cuda::default_context(mfq_current_cuda_device()),mfq_current_cuda_stream());
     graph_capability_is_read_only((std::filesystem::path(argc>1?argv[1]:"qsa-ram-runtime-ssd-test-data")/"capability").string());
@@ -2529,6 +2586,10 @@ int main(int argc,char** argv)try {
     for(int bits:{16,8,4})for(std::size_t bytes:{std::size_t(0),std::size_t(1)<<20}) {
         run(bits,6,63,bytes);run(bits,24,256,bytes);run(bits,12,257,bytes);
     }
+    // Force both eviction and a full working-set fit while replaying the
+    // same graph after a reset with new values at the old block indices.
+    for(std::size_t bytes:{std::size_t(96)<<10,std::size_t(1)<<20})
+        run(8,16,256,bytes,11,false,false,true);
     for(int bits:{16,8,4})snapshot_roundtrip(bits);
     ram_pressure_retained_graph();
     pressure(argc>1?argv[1]:(std::filesystem::current_path()/"qsa-ram-runtime-ssd-test-data").string());

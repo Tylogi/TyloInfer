@@ -16,6 +16,21 @@ inline int canonical_iq4_k_warps(std::int64_t columns) {
     return parts%96==0 && parts%128!=0?3:4;
 }
 
+// Remove only empty warps to preserve the original four-way reduction
+// order, including when a long row requires multiple iterations.
+constexpr int active_q8_k_warps(std::int64_t columns) {
+    const auto warps=(columns/32+31)/32;
+    return int(warps<4?warps:4);
+}
+
+template<typename Launch>
+inline void dispatch_k_warps(int warps,Launch launch) {
+    if(warps==1)launch.template operator()<1>();
+    else if(warps==2)launch.template operator()<2>();
+    else if(warps==3)launch.template operator()<3>();
+    else launch.template operator()<4>();
+}
+
 // Minimize padded whole-Q8 fragments; ties expose more independent K warps.
 inline int whole_q8_k_warps(std::int64_t columns) {
     const auto parts=columns/32;int warps=parts<=32?1:2;
@@ -222,7 +237,7 @@ template<class F>__device__ __forceinline__ typename F::Activation window_activa
     else return F::load_activation(input+token*(columns/32)+block*(F::qk/32),part);
 }
 
-template<int Format,int Tokens,int OutputRows,int Warps=4,class Prepared=PreparedDot<Format>,bool WarpFirst=false,int BlockWarps=Warps>
+template<int Format,int Tokens,int OutputRows,int Warps=4,class Prepared=PreparedDot<Format>,bool WarpFirst=false,int BlockWarps=Warps,bool Prefetch=false>
 __device__ __forceinline__ void project_dense_cooperative_q8_body(
         const std::uint8_t* packed,int stride,int rows,int columns,int tokens,
         const block_q8_1* input,void* output,bool half_output,unsigned tile,float* scratch) {
@@ -241,7 +256,17 @@ __device__ __forceinline__ void project_dense_cooperative_q8_body(
     const int group=active?block_warp/Warps:0,warp=Groups>1?block_warp%Warps:block_warp;
     const int row0=(int(tile)*Groups+group)*OutputRows;
     if constexpr(Groups>1)scratch+=group*Warps*warp_sums::capacity(OutputRows*Tokens);
+    if constexpr(Prefetch) {
+        static_assert(OutputRows==2 && Format==GGML_TYPE_Q8_0 && Groups==1 && Warps==BlockWarps);
+        dependent_release();
+        // A partial K tile still needs every lane to wait before reduction.
+        if(warp*32+lane>=columns/F::qk)dependent_wait();
+    }
     float sums[OutputRows][Tokens]{};
+    // Issue the next pair of weight fragments while the current pair is in
+    // use. Keep other readers at one iteration to limit register pressure.
+    constexpr int KSteps=Prefetch?2:1;
+    #pragma unroll KSteps
     for(int i=warp*32+lane;active && (Groups==1 || row0<rows) && i<columns/F::qk*F::parts;i+=32*Warps) {
         const int block=i/F::parts,part=F::step*(i%F::parts);
         if constexpr(OutputRows>2 && WarpFirst && Format==GGML_TYPE_Q5_K && requires {typename F::Activation;}) {
@@ -275,15 +300,16 @@ __device__ __forceinline__ void project_dense_cooperative_q8_body(
             // Keep two decoded weight fragments and retire each token's
             // activation immediately. Keeping all token activations alive
             // across output rows raises register pressure at small M.
-            // Clamp the partial final tile's second load to a valid row;
-            // its accumulator and store remain masked.
+            // The second load is clamped. Prefetched pairs can run both
+            // dots unconditionally and discard the padded row at the store.
             const auto first=F::load(packed+std::uint64_t(row0)*stride,block,part);
             const auto second=F::load(packed+std::uint64_t(min(row0+1,rows-1))*stride,block,part);
+            if constexpr(Prefetch)if(i<32*Warps)dependent_wait();
             #pragma unroll
             for(int t=0;t<Tokens;++t)if(t<tokens) {
                 const auto activation=window_activation<F>(input,columns,t,block,part);
                 sums[0][t]+=F::apply_activation(first,activation);
-                if(row0+1<rows)sums[1][t]+=F::apply_activation(second,activation);
+                if(Prefetch || row0+1<rows)sums[1][t]+=F::apply_activation(second,activation);
             }
         }else if constexpr(OutputRows>1 && requires {typename F::Activation;}) {
             // Reuse activation words, scales and affine correction sums
@@ -357,13 +383,13 @@ __device__ __forceinline__ void project_dense_cooperative_q8_body(
     if(index<Count && row0+r<rows && t<tokens && lane==warp_sums::owner<Capacity>(index))
         store_projection(output,t*rows+row0+r,sum,half_output);
 }
-template<int Format,int Tokens,int OutputRows,int Warps=4,class Prepared=PreparedDot<Format>,bool WarpFirst=false>
+template<int Format,int Tokens,int OutputRows,int Warps=4,class Prepared=PreparedDot<Format>,bool WarpFirst=false,bool Prefetch=false>
 __global__ void __launch_bounds__(32*Warps) project_dense_cooperative_q8(
         const std::uint8_t* packed,int stride,int rows,int columns,int tokens,
         const block_q8_1* input,void* output,bool half_output) {
     __shared__ float partial[WarpFirst?Warps*warp_sums::capacity(OutputRows*Tokens):
         (Warps>1?Warps-1:1)*OutputRows*Tokens*32];
-    project_dense_cooperative_q8_body<Format,Tokens,OutputRows,Warps,Prepared,WarpFirst>(packed,stride,rows,columns,tokens,
+    project_dense_cooperative_q8_body<Format,Tokens,OutputRows,Warps,Prepared,WarpFirst,Warps,Prefetch>(packed,stride,rows,columns,tokens,
         input,output,half_output,blockIdx.x,partial);
 }
 }

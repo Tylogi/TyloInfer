@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace tyloi::cuda {
@@ -15,6 +16,21 @@ public:
     SharedGraphOwner(const SharedGraphOwner&) = delete;
     SharedGraphOwner& operator=(const SharedGraphOwner&) = delete;
     ~SharedGraphOwner() { clear(); }
+
+    // Variants replay serially on the owner's stream. Retain the shared
+    // upload packet across admission even if an older binding is retired.
+    template<class... Args>
+    std::shared_ptr<Binding> make_serial_variant(Args&&... args) const {
+        auto fresh = std::make_shared<Binding>();
+        fresh->resource = std::make_unique<Resource>(std::forward<Args>(args)...);
+        for (const auto& value : bindings_) {
+            if (auto previous = value.lock(); previous && previous->resource) {
+                fresh->resource->window.share_pool(previous->resource->window);
+                break;
+            }
+        }
+        return fresh;
+    }
 
     void bind(const std::shared_ptr<Binding>& binding) {
         std::erase_if(bindings_, [](const auto& value) { return value.expired(); });

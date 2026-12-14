@@ -31,7 +31,12 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
     const int q_offset = params[0];
     const int kL = params[1];
     const float scale2 = scale[0] * 1.44269504089f;
+#if TYLOINFER_QSA_TREE
+    const device int* path = paths + tq * 9;
+    const int p = q_offset + path[0] - 1;
+#else
     const int p = q_offset + tq;
+#endif
     const int complete = (p + 1) >> 2;
 #if TYLOINFER_QSA_PREFILL
     constexpr int nsel = TOPK;
@@ -119,6 +124,29 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
         krow[r] = uint(min(nrow_b[r] * 4 + (fm & 3), kL - 1));
 #endif
       }
+      // The history stays in place. Only the last, path-dependent rows
+      // come from the candidate buffer, in ancestor order.
+#if TYLOINFER_QSA_TREE
+      const device T* kr[4];
+      const device T* vr[4];
+      UNROLL for (short r = 0; r < 4; ++r) {
+        const uint slot = krow[r];
+        if (slot < uint(q_offset)) {
+          kr[r] = kb + slot * skl;
+          vr[r] = vb + slot * svl;
+        } else {
+          const int local = path[1 + min(int(slot) - q_offset, path[0] - 1)];
+          const int offset = (kvh * params[2] + local) * D + dh * 128 + fcol;
+          kr[r] = tree_k + offset;
+          vr[r] = tree_v + offset;
+        }
+      }
+#define TI_KEY_ROW(r) kr[r]
+#define TI_VALUE_ROW(r) vr[r]
+#else
+#define TI_KEY_ROW(r) (kb + krow[r] * skl)
+#define TI_VALUE_ROW(r) (vb + krow[r] * svl)
+#endif
       int nvis[2];
       UNROLL for (short f = 0; f < 2; ++f) {
         nvis[f] = ncol_n[f];
@@ -134,10 +162,10 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
       UNROLL for (short jj = 0; jj < TDH / 2; ++jj) {
         const vec<T, 8> qa = *(const device vec<T, 8>*)(qp0 + 32 * jj);
         const vec<T, 8> qb = r1_ok ? *(const device vec<T, 8>*)(qp1 + 32 * jj) : vec<T, 8>(0);
-        const vec<T, 8> a0 = *(const device vec<T, 8>*)(kb + (krow[0] * skl + 32 * jj));
-        const vec<T, 8> a1 = *(const device vec<T, 8>*)(kb + (krow[1] * skl + 32 * jj));
-        const vec<T, 8> a2 = *(const device vec<T, 8>*)(kb + (krow[2] * skl + 32 * jj));
-        const vec<T, 8> a3 = *(const device vec<T, 8>*)(kb + (krow[3] * skl + 32 * jj));
+        const vec<T, 8> a0 = *(const device vec<T, 8>*)(TI_KEY_ROW(0) + 32 * jj);
+        const vec<T, 8> a1 = *(const device vec<T, 8>*)(TI_KEY_ROW(1) + 32 * jj);
+        const vec<T, 8> a2 = *(const device vec<T, 8>*)(TI_KEY_ROW(2) + 32 * jj);
+        const vec<T, 8> a3 = *(const device vec<T, 8>*)(TI_KEY_ROW(3) + 32 * jj);
         UNROLL for (short j = 0; j < 4; ++j) {
           qa_ct[j] = qa[j];
           qa_ct[4 + j] = qb[j];
@@ -252,10 +280,10 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
 
 #if TYLOINFER_QSA_PREFILL
       UNROLL for (short id = 0; id < TDH; id += 2) {
-        const vec<T, 8> ra = *(const device vec<T, 8>*)(vb + (krow[0] * svl + 16 * id));
-        const vec<T, 8> rb = *(const device vec<T, 8>*)(vb + (krow[1] * svl + 16 * id));
-        const vec<T, 8> rc = *(const device vec<T, 8>*)(vb + (krow[2] * svl + 16 * id));
-        const vec<T, 8> rd = *(const device vec<T, 8>*)(vb + (krow[3] * svl + 16 * id));
+        const vec<T, 8> ra = *(const device vec<T, 8>*)(TI_VALUE_ROW(0) + 16 * id);
+        const vec<T, 8> rb = *(const device vec<T, 8>*)(TI_VALUE_ROW(1) + 16 * id);
+        const vec<T, 8> rc = *(const device vec<T, 8>*)(TI_VALUE_ROW(2) + 16 * id);
+        const vec<T, 8> rd = *(const device vec<T, 8>*)(TI_VALUE_ROW(3) + 16 * id);
         UNROLL for (short j = 0; j < 4; ++j) {
           vb_ct[j] = ra[j];
           vb_ct[4 + j] = rb[j];
@@ -294,8 +322,8 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
           }
         }
         UNROLL for (short id = 0; id < TDH; id += 2) {
-          const vec<T, 8> ra = *(const device vec<T, 8>*)(vb + (krow[2 * f] * svl + 16 * id));
-          const vec<T, 8> rb = *(const device vec<T, 8>*)(vb + (krow[2 * f + 1] * svl + 16 * id));
+          const vec<T, 8> ra = *(const device vec<T, 8>*)(TI_VALUE_ROW(2 * f) + 16 * id);
+          const vec<T, 8> rb = *(const device vec<T, 8>*)(TI_VALUE_ROW(2 * f + 1) + 16 * id);
           UNROLL for (short j = 0; j < 4; ++j) {
             vb_ct[j] = ra[j];
             vb_ct[4 + j] = rb[j];
@@ -365,4 +393,6 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
       }
     }
 
+#undef TI_KEY_ROW
+#undef TI_VALUE_ROW
 )TI_METAL";
