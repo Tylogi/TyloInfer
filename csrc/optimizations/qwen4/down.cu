@@ -1,5 +1,6 @@
 #include "dependent.cuh"
 #include "down.h"
+#include "engine/backends/cuda/kernels/moe/route_tiles.cuh"
 #include "engine/weights/encoding/gguf_quant.h"
 #include "ggml-cuda/common.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/decode.cuh"
@@ -16,11 +17,9 @@ namespace tyloi::optimizations::qwen4 {
 namespace {
 // One tile reuses decoded weights across the tokens routed to an expert.
 template<int Format, int Capacity>
-__global__ void project_down(const std::uint64_t* addresses, std::uint64_t stride,
+__device__ __forceinline__ void down_tile(int index, const std::uint64_t* addresses, std::uint64_t stride,
         int experts, int rows, int columns, const std::int64_t* ids, const cuda::RouteGroup* groups,
         const block_q8_1* input, float* output, bool preserve_missing) {
-    cuda::dependent_wait();
-    cuda::dependent_release();
     constexpr bool WholeAffine = Format == GGML_TYPE_Q4_K || Format == GGML_TYPE_Q5_K;
     constexpr bool WholeQ8 = WholeAffine || Format == GGML_TYPE_Q6_K;
     using F = std::conditional_t<WholeAffine, cuda::gguf::WholeAffineK<Format>,
@@ -30,8 +29,6 @@ __global__ void project_down(const std::uint64_t* addresses, std::uint64_t strid
     constexpr int Tile = 256 / Lanes, Parts = 32 / Lanes;
     const int tid = int(threadIdx.x), lane = tid % Lanes;
     const int row = int(blockIdx.x) * Tile + tid / Lanes;
-    const int index = int(blockIdx.y);
-    if (groups && index >= groups[0].count) return;
     const auto* group = groups ? groups + 1 + index : nullptr;
     const int count = group ? group->count : 1;
     const auto expert = group ? group->expert : ids[index];
@@ -91,6 +88,18 @@ __global__ void project_down(const std::uint64_t* addresses, std::uint64_t strid
     else if (count == 3) compute.template operator()<3>();
     else compute.template operator()<4>();
 }
+
+template<int Format, int Capacity>
+__global__ void project_down(const std::uint64_t* addresses, std::uint64_t stride,
+        int experts, int rows, int columns, const std::int64_t* ids, const cuda::RouteGroup* groups,
+        const block_q8_1* input, float* output, bool preserve_missing) {
+    cuda::dependent_wait();
+    cuda::dependent_release();
+    cuda::visit_route_tiles<Capacity>(groups, [&](int index) {
+        down_tile<Format, Capacity>(index, addresses, stride, experts, rows, columns, ids, groups,
+            input, output, preserve_missing);
+    });
+}
 }
 
 bool down_cuda(ggml_type type, const std::uint64_t* addresses, std::uint64_t stride,
@@ -114,7 +123,7 @@ bool down_cuda(ggml_type type, const std::uint64_t* addresses, std::uint64_t str
         if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
         if (shared > std::size_t(attributes.maxDynamicSharedSizeBytes) || attributes.maxThreadsPerBlock < 256) return false;
         constexpr int Tile = Format == GGML_TYPE_Q8_0 ? 16 : 32;
-        launch_dependent(kernel,dim3(unsigned((rows - 1) / Tile + 1), unsigned(tokens * routes)), 256, shared, stream,
+        launch_dependent(kernel,dim3(unsigned((rows - 1) / Tile + 1), cuda::route_grid_y<Capacity>(tokens, routes)), 256, shared, stream,
             addresses, stride, experts, rows, columns, ids, groups,
             static_cast<const block_q8_1*>(input), output, preserve_missing);
         if (cuda::dispatch_trace::enabled()) cuda::dispatch_trace::record(stream, "qwen4_package_down",

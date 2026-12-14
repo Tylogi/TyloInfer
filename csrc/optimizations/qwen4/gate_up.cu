@@ -1,5 +1,6 @@
 #include "dependent.cuh"
 #include "gate_up.h"
+#include "engine/backends/cuda/kernels/moe/route_tiles.cuh"
 #include "engine/weights/encoding/gguf_quant.h"
 #include "ggml-cuda/common.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/decode.cuh"
@@ -20,20 +21,16 @@ template<int Format,int Capacity,bool Fused>
 constexpr int projection_lanes=!Fused?32:(Capacity==1 && Format!=GGML_TYPE_IQ4_XS?8:16);
 
 template<int Format,int Capacity,bool Fused>
-__global__ void paired_gate_up(const std::uint64_t* gate,const std::uint64_t* up,
+__device__ __forceinline__ void gate_up_tile(int group_index,const std::uint64_t* gate,const std::uint64_t* up,
         std::uint64_t gate_stride,std::uint64_t up_stride,int experts,int rows,int columns,
         const std::int64_t* ids,const cuda::RouteGroup* groups,int routes,const block_q8_1* input,
         float* gate_output,float* up_output,block_q8_1* hidden) {
-    cuda::dependent_wait();
-    cuda::dependent_release();
     // Accumulate each Q8 block in integers before applying its scale. Every
     // token count uses the same reduction tree and FP16 SwiGLU boundaries.
     using F=std::conditional_t<Format==GGML_TYPE_IQ4_XS,
         tyloi::cuda::gguf::M1PreparedDot<Format>,tyloi::cuda::gguf::WholeAffineK<Format>>;
     constexpr int Lanes=projection_lanes<Format,Capacity,Fused>,Parts=32/Lanes,Tile=Fused?32:8;
     const int tid=int(threadIdx.x),lane=tid%Lanes,row=int(blockIdx.x)*Tile+tid/Lanes;
-    const int group_index=int(blockIdx.y);
-    if(groups && group_index>=groups[0].count)return;
     const auto* group=groups?groups+1+group_index:nullptr;
     const auto expert=group?group->expert:ids[group_index];
     const int count=group?group->count:1;
@@ -131,6 +128,19 @@ __global__ void paired_gate_up(const std::uint64_t* gate,const std::uint64_t* up
     else if(count==3)compute.template operator()<3>();
     else compute.template operator()<4>();
 }
+
+template<int Format,int Capacity,bool Fused>
+__global__ void paired_gate_up(const std::uint64_t* gate,const std::uint64_t* up,
+        std::uint64_t gate_stride,std::uint64_t up_stride,int experts,int rows,int columns,
+        const std::int64_t* ids,const cuda::RouteGroup* groups,int routes,const block_q8_1* input,
+        float* gate_output,float* up_output,block_q8_1* hidden) {
+    cuda::dependent_wait();
+    cuda::dependent_release();
+    cuda::visit_route_tiles<Capacity>(groups,[&](int index) {
+        gate_up_tile<Format,Capacity,Fused>(index,gate,up,gate_stride,up_stride,experts,rows,columns,
+            ids,groups,routes,input,gate_output,up_output,hidden);
+    });
+}
 }
 
 bool gate_up_cuda(ggml_type type,const std::uint64_t* gate,const std::uint64_t* up,
@@ -154,7 +164,7 @@ bool gate_up_cuda(ggml_type type,const std::uint64_t* gate,const std::uint64_t* 
         const auto status=cudaFuncGetAttributes(&attributes,kernel);
         if(status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(status));
         if(shared>std::size_t(attributes.maxDynamicSharedSizeBytes) || Tile*Lanes>attributes.maxThreadsPerBlock)return false;
-        launch_dependent(kernel,dim3(unsigned((rows-1)/Tile+1),unsigned(tokens*routes)),Tile*Lanes,shared,stream,
+        launch_dependent(kernel,dim3(unsigned((rows-1)/Tile+1),cuda::route_grid_y<Capacity>(tokens,routes)),Tile*Lanes,shared,stream,
             gate,up,gate_stride,up_stride,experts,rows,columns,ids,groups,routes,
             static_cast<const block_q8_1*>(input),gate_output,up_output,static_cast<block_q8_1*>(hidden));
         if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,

@@ -334,12 +334,13 @@ static void test_down(const models::qwen4::Layer& layer) {
     for (auto type : {GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q8_0})
     for (auto shape : {std::array<int, 2>{2048, 512}, {71, 256}, {1024, 1024}, {257, 2048}}) {
         const auto rows = shape[0], columns = shape[1];
-        const int experts = 16, routes = 8;
+        const int routes = 8, experts = rows == 71 ? 4 * routes : 16;
         auto tensor = quantized_residual_weight(experts * rows, columns, type, 27);
         const auto& weight = *tensor.representation<GgmlQuantizedTensor>();
         for (int tokens : {1, 2, 3, 4, 5, 7, 8, 9, 16, 32}) for (bool masked : {false, true}) try {
             auto ids_host = cuda::empty({tokens, routes}, TensorOptions{}.device(kCPU).dtype(kInt64));
-            for (int i = 0; i < tokens * routes; ++i) ids_host.data_ptr<int64_t>()[i] = (i % routes + 3 * (i / routes)) % experts;
+            for (int i = 0; i < tokens * routes; ++i)
+                ids_host.data_ptr<int64_t>()[i] = (i % routes + (rows == 71 ? routes : 3) * (i / routes)) % experts;
             if (masked) { ids_host.data_ptr<int64_t>()[0] = -1; ids_host.data_ptr<int64_t>()[1] = experts; }
             auto ids = ids_host.to(kCUDA);
             auto host = cuda::empty({experts}, ids_host.options());
@@ -472,14 +473,15 @@ static void test_gate_up(const models::qwen4::Layer& layer) {
     const auto options=TensorOptions{}.device(kCPU);
     for(auto type:{GGML_TYPE_Q4_K,GGML_TYPE_Q5_K,GGML_TYPE_IQ4_XS})for(auto shape:{std::array<int,2>{512,2048},{96,256},{37,768}}) {
         const auto rows=shape[0],columns=shape[1];
-        const int experts=16,routes=8;
+        const int routes=8,experts=rows==96?4*routes:16;
         auto wg=quantized_residual_weight(experts*rows,columns,type,11);
         auto wu=quantized_residual_weight(experts*rows,columns,type,37);
         const auto& gate_weight=*wg.representation<GgmlQuantizedTensor>();
         const auto& up_weight=*wu.representation<GgmlQuantizedTensor>();
         for(int tokens:{1,2,3,4,5,7,8,12,16,32})for(bool masked:{false,true}) {
             auto ids_host=cuda::empty({tokens,routes},options.dtype(kInt64));
-            for(int i=0;i<tokens*routes;++i)ids_host.data_ptr<int64_t>()[i]=(i%routes+3*(i/routes))%experts;
+            for(int i=0;i<tokens*routes;++i)
+                ids_host.data_ptr<int64_t>()[i]=(i%routes+(rows==96?routes:3)*(i/routes))%experts;
             if(masked){ids_host.data_ptr<int64_t>()[0]=-1;ids_host.data_ptr<int64_t>()[1]=experts;}
             auto ids=ids_host.to(kCUDA);
             auto ga_host=cuda::empty({experts},options.dtype(kInt64));
