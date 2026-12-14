@@ -1,6 +1,5 @@
 #include "ram.h"
 #include <algorithm>
-#include <cub/block/block_scan.cuh>
 #include <climits>
 #include <cstdint>
 #include <limits>
@@ -313,9 +312,12 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
     if(cache.sets && (!cache.slot_bytes || !cache.locks || !cache.frame || !cache.slots || !cache.payload ||
         std::size_t(cache.sets)*ram_cache_ways>cache.payload_bytes/cache.slot_bytes)) {asm volatile("trap;");return;}
     auto* hand=cache.locks;
-    using Scan=cub::BlockScan<int,1024>;
-    __shared__ typename Scan::TempStorage scan;
-    __shared__ int miss[1024],requested,cut;
+    // Cache admission consumes the same descriptors as the initial lookup.
+    // Keep them on chip rather than chasing selected -> source a second time.
+    __shared__ int miss[1024],ids[1024],requested,cut;
+    __shared__ std::uint64_t generation[1024];
+    __shared__ unsigned bytes[1024],key_bits[1024],value_bits[1024];
+    __shared__ int populations[32];
     __shared__ std::uint64_t frame;
     __shared__ unsigned revisit;
     const int tid=threadIdx.x;
@@ -376,7 +378,14 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
                 if(cache.sets && record.generation!=ram_uncached_generation &&
                         extent+record.value_bytes<=cache.slot_bytes) {
                     const int slot=atomicAdd(&requested,1);
-                    if(!Multi || slot<1024)miss[slot]=at;
+                    if(!Multi || slot<1024) {
+                        miss[slot]=at;
+                        ids[slot]=item.id;
+                        generation[slot]=record.generation;
+                        bytes[slot]=record.key_bytes;
+                        key_bits[slot]=record.image.key_bits;
+                        value_bits[slot]=record.image.value_bits;
+                    }
                 }
             }
         }
@@ -401,26 +410,43 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
     // sweep would cycle the entire pool before earlier layers can reuse it.
     const int limit=full?min(1024,slots):slots;
     for(int scanned=0;scanned<limit && placed<need;scanned+=1024) {
-        const int at=(cursor+tid)%slots,active=min(1024,slots-scanned);
+        const int active=min(1024,slots-scanned);
+        const int at=tid<slots-cursor?cursor+tid:tid-(slots-cursor);
         bool eligible=false;
         if(tid<active) {
             const auto entry=cache.slots[at];
             eligible=full?frame-entry.last_frame>revisit:entry.id<0;
         }
-        int rank,total;Scan(scan).ExclusiveSum(int(eligible),rank,total);
-        __syncthreads();if(!tid)cut=active;__syncthreads();
-        if(eligible && rank==need-placed-1)cut=tid+1;
+        // Each warp scans the same 32 counts. Its inclusive prefix minus
+        // eligible lanes at and after this lane is the exclusive slot rank.
+        const int lane=tid%32,warp=tid/32;
+        const unsigned mask=__ballot_sync(0xffffffffu,eligible);
+        if(!lane)populations[warp]=__popc(mask);
         __syncthreads();
-        if(eligible && rank<need-placed) {
-            const int chosen=miss[placed+rank];const auto item=selected[chosen];const auto record=source[item.id];
-            const auto extent=(std::size_t(record.key_bytes)+15)&~std::size_t(15);
-            auto* key=cache.payload+std::size_t(at)*cache.slot_bytes;
-            output[chosen]={reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(key)|1),key+extent,record.image.key_bits,record.image.value_bits};
-            cache.slots[at]={item.id,record.generation,frame,cache.owner};directory[item.id]=at;
+        int prefix=populations[lane];
+        #pragma unroll
+        for(int delta=1;delta<32;delta*=2) {
+            const int add=__shfl_up_sync(0xffffffffu,prefix,delta);
+            if(lane>=delta)prefix+=add;
         }
-        if(scanned+active==slots && total<=need-placed)full=true;
-        placed+=min(total,need-placed);cursor=(cursor+cut)%slots;
+        const int total=__shfl_sync(0xffffffffu,prefix,31);
+        const int rank=__shfl_sync(0xffffffffu,prefix,warp)-__popc(mask&(0xffffffffu<<lane));
+        const int remaining=need-placed;
+        if(eligible && rank==remaining-1)cut=tid+1;
+        if(eligible && rank<remaining) {
+            const int j=placed+rank;
+            const auto extent=(std::size_t(bytes[j])+15)&~std::size_t(15);
+            auto* key=cache.payload+std::size_t(at)*cache.slot_bytes;
+            output[miss[j]]={reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(key)|1),
+                key+extent,key_bits[j],value_bits[j]};
+            cache.slots[at]={ids[j],generation[j],frame,cache.owner};
+            directory[ids[j]]=at;
+        }
+        if(scanned+active==slots && total<=remaining)full=true;
         __syncthreads();
+        const int advance=total>=remaining?cut:active;
+        cursor=advance<slots-cursor?cursor+advance:advance-(slots-cursor);
+        placed+=min(total,remaining);
     }
     if(!tid && slots && need)*hand=unsigned(cursor)|(full?full_bit:0u);
     if constexpr(Multi) {
