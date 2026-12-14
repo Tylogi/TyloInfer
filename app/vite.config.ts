@@ -22,6 +22,11 @@ export default defineConfig({
   root: fileURLToPath(webRoot),
   resolve: { alias: { '@shared': fileURLToPath(new URL('../shared', webRoot)) } },
   plugins: [react()],
+  build: {
+    rollupOptions: {
+      output: { manualChunks: { react: ["react", "react-dom/client", "react-router"] } },
+    },
+  },
   define: {
     __TYLOINFER_STUDIO_BUILD__: JSON.stringify({
       version: release ? version : `${version}+dev.${revision || 'local'}${modified ? '.modified' : ''}`,

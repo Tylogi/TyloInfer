@@ -2,6 +2,7 @@
 #include "engine/models/source/model.h"
 #include "engine/models/source/mfq_source.h"
 #include "engine/weights/encoding/tq/rows.h"
+#include "engine/weights/source/read.h"
 
 #include <array>
 #include <cstring>
@@ -13,8 +14,7 @@ using nlohmann::json;
 
 json graph_json(const ModelSource& source) {
     if (source.has_asset(kModelGraphAsset)) {
-        const auto bytes = source.read_asset(kModelGraphAsset);
-        return json::parse(bytes.begin(), bytes.end());
+        return json::parse(read_asset_text(source, kModelGraphAsset));
     }
     const auto g = models::graph(source);
     auto components = json::array();

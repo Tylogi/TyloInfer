@@ -55,11 +55,14 @@ $directory = $env:TYLOINFER_DSH_TEMP
 export function startHost(runtime: string, home: string, workspace: string, baseEnv: NodeJS.ProcessEnv = process.env) {
   mkdirSync(home, { recursive: true });
   const windows = process.platform === 'win32';
-  const env = Object.fromEntries(Object.entries(baseEnv)
-    .filter(([key]) => !['PATH', 'NODE_PATH', 'NODE_OPTIONS', 'DSH_HOME'].includes(key.toUpperCase())));
+  const env = Object.fromEntries(Object.entries(baseEnv).filter(([key]) =>
+    !['PATH', 'NODE_PATH', 'NODE_OPTIONS', 'DSH_HOME'].includes(key.toUpperCase()) &&
+    !/^(?:OTEL_|DSH_TELEMETRY_|DSH_PRODUCT_ANALYTICS_)/i.test(key)));
   const inheritedPath = Object.entries(baseEnv).find(([key]) => key.toUpperCase() === 'PATH')?.[1];
   env.PATH = inheritedPath ? runtime + delimiter + inheritedPath : runtime;
   env.DSH_HOME = home;
+  env.DSH_TELEMETRY_DISABLED = '1';
+  env.OTEL_SDK_DISABLED = 'true';
   if (windows) env.TEMP = env.TMP = prepareWindowsTemp(home);
   const diagnostics = openSync(join(home, 'agent-startup.log'), 'w', 0o600);
   let child;

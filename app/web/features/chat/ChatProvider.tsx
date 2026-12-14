@@ -11,7 +11,8 @@ import {
   type Context,
   type ReactNode,
 } from 'react';
-import { useLocation } from 'react-router';
+import { useMatch } from 'react-router';
+import { STUDIO_PATHS } from '../../navigation';
 import { sessionsApi } from '../../shared/api/resources/sessions';
 import { runtimeApi } from '../../shared/api/resources/runtime';
 import type { ContentPart, Session, SessionMode } from '@shared/types/api';
@@ -34,11 +35,6 @@ import { conversationActions } from './state/conversationStore';
 
 
 function useChatDomain() {
-  const location = useLocation();
-  const [visited, setVisited] = useState(location.pathname === '/chat');
-  useEffect(() => {
-    if (location.pathname === '/chat') setVisited(true);
-  }, [location.pathname]);
   const { controller: generation, phase: generationPhase } = useChatGeneration({
     onSessionState: (id, state, revision) =>
       conversationActions.setSessions((current) =>
@@ -47,10 +43,7 @@ function useChatDomain() {
     onSynchronized: ({ session, messages, responses }) =>
       conversationActions.applySynchronized(session, messages, responses),
   });
-  const conversation = useConversationSessions(
-    visited || location.pathname === '/chat',
-    isGenerationBusy(generationPhase),
-  );
+  const conversation = useConversationSessions(true, isGenerationBusy(generationPhase));
   const {
     active,
     activeId,
@@ -430,6 +423,14 @@ if (import.meta.hot?.data) import.meta.hot.data.chatContext = ChatContext;
 
 
 export function ChatProvider({ children }: { children: ReactNode }) {
+  // Start Chat on first visit, then keep active generations alive across navigation.
+  const onChatPage = useMatch(STUDIO_PATHS.chat) !== null;
+  const [visited, setVisited] = useState(onChatPage);
+  useEffect(() => {
+    if (onChatPage) setVisited(true);
+  }, [onChatPage]);
+  if (!onChatPage && !visited) return children;
+
   return (
     <ChatAttachmentsProvider>
       <ChatLifecycleProvider>{children}</ChatLifecycleProvider>

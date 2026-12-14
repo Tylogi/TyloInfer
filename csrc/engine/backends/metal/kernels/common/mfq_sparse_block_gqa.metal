@@ -102,12 +102,12 @@ void mfq_sparse_block_gqa(
     constexpr int dimension_chunks = D / DC;
     constexpr int threads = WM * 32;
 
-    static_assert(GQA <= H_PAD);
-    static_assert(tq == 1);
-    static_assert(H_PAD % (warps * frag_size) == 0);
-    static_assert(BK % frag_size == 0);
-    static_assert(DC % frag_size == 0);
-    static_assert(D % DC == 0);
+    static_assert(GQA <= H_PAD, "Query group must fit in the padded head tile.");
+    static_assert(tq == 1, "Each SIMD group must process one query fragment.");
+    static_assert(H_PAD % (warps * frag_size) == 0, "Padded heads must divide evenly across SIMD groups.");
+    static_assert(BK % frag_size == 0, "Key tile must contain whole fragments.");
+    static_assert(DC % frag_size == 0, "Dimension chunk must contain whole fragments.");
+    static_assert(D % DC == 0, "Head dimension must contain whole chunks.");
 
     const int lane = int(simd_group_id * 32 + simd_lane_id);
     const int query_position = int(tid.x);

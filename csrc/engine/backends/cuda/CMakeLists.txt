@@ -415,7 +415,7 @@ if(BUILD_TESTING)
         )
         target_compile_options(${target} PRIVATE
             "$<$<COMPILE_LANGUAGE:CUDA>:-UNDEBUG>"
-            "$<$<COMPILE_LANGUAGE:CXX>:$<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>>")
+            "$<$<COMPILE_LANGUAGE:CXX>:$<IF:$<CXX_COMPILER_ID:MSVC>,/FI${PROJECT_SOURCE_DIR}/tests/assertions.h,-UNDEBUG>>")
         if(MSVC)
             target_compile_options(${target} PRIVATE
                 "$<$<COMPILE_LANGUAGE:CXX>:/utf-8>"

@@ -164,7 +164,7 @@ prepare_qk(::tyloi::DenseTensor query, ::tyloi::DenseTensor key,
     if (!(pos(positions) && pos(write_positions)))
         throw std::runtime_error("QK preparation positions differ");
     MfqCudaGuard guard(device);
-    auto output = ::tyloi::cuda::empty(query.sizes(), query.options().dtype(::tyloi::kFloat32));
+    ::tyloi::DenseTensor output = ::tyloi::cuda::empty(query.sizes(), query.options().dtype(::tyloi::kFloat32));
     const auto layout = [](const ::tyloi::DenseTensor &x) {
         return HeadLayout{x.stride(0), x.stride(1), x.stride(2)};
     };

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, mkdirSync, realpathSync } from 'node:fs';
-import { open, rename, unlink, type FileHandle } from 'node:fs/promises';
+import { lstat, open, rename, unlink, type FileHandle } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { Database } from '../db/database.ts';
 import { ServerError } from '../errors.ts';
@@ -78,15 +78,24 @@ export class Media {
 
   async open(id: string): Promise<FileHandle> {
     const record = this.get(id);
+    const path = this.path(id);
     let handle: FileHandle;
+    let entry;
     try {
-      handle = await open(this.path(id), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      if (!constants.O_NOFOLLOW) {
+        entry = await lstat(path, { bigint: true });
+        if (!entry.isFile()) throw new Error('Expected a regular media file.');
+      }
+      handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     } catch (error) {
       throw new ServerError(404, 'media_unavailable', `Media content is unavailable: ${(error as NodeJS.ErrnoException).code ?? 'read failed'}.`);
     }
     try {
-      const stat = await handle.stat();
-      if (!stat.isFile() || stat.size !== record.size) throw new ServerError(409, 'media_corrupt', 'Media content no longer matches its record.');
+      const stat = await handle.stat({ bigint: true });
+      if (entry && (entry.dev !== stat.dev || entry.ino !== stat.ino)) {
+        throw new ServerError(404, 'media_unavailable', 'Media file changed while opening.');
+      }
+      if (!stat.isFile() || stat.size !== BigInt(record.size)) throw new ServerError(409, 'media_corrupt', 'Media content no longer matches its record.');
       const hash = createHash('sha256');
       for await (const chunk of handle.createReadStream({ start: 0, autoClose: false })) hash.update(chunk);
       if (hash.digest('hex') !== id) throw new ServerError(409, 'media_corrupt', 'Media checksum verification failed.');

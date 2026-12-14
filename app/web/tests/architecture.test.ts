@@ -50,7 +50,7 @@ describe('业务职责边界', () => {
     const app = source('App.tsx');
     expect(app).not.toMatch(/\buseState\b|\buseEffect\b|\bapi\.|\bfetch\(|<form\b|<input\b/);
     expect(app.split('\n').length).toBeLessThan(100);
-    for (const route of ['models', 'runtime', 'resources', 'logs', 'model-hub']) {
+    for (const route of ['chat', 'models', 'runtime', 'resources', 'logs', 'model-hub']) {
       expect(app).toContain(`path="${route}"`);
     }
     expect(app).toContain('path="inference"');

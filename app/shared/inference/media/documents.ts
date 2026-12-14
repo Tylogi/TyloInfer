@@ -102,7 +102,10 @@ export class Documents {
     return { text: this.bounded(text), pages: null, extractor: 'docx' };
   }
 
-  private async pdf(data: Uint8Array): Promise<Omit<DocumentRecord, 'mediaId'>> {
+  private async pdf(data: Buffer): Promise<Omit<DocumentRecord, 'mediaId'>> {
+    if (!data.subarray(0, 1024).includes('%PDF-')) {
+      throw new ServerError(422, 'invalid_document', 'Missing PDF header.');
+    }
     const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
     const packageUrl = import.meta.resolve('pdfjs-dist/package.json');
     const assetDirectory = (name: string) => fileURLToPath(new URL(`./${name}/`, packageUrl)).replaceAll('\\', '/');

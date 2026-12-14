@@ -9,6 +9,8 @@ export default defineConfig({
   plugins: [react()],
   test: {
     environment: 'jsdom',
+    // Let jsdom provide per-window storage even when Node exposes Web Storage globals.
+    execArgv: ['--no-experimental-webstorage'],
     clearMocks: true,
     restoreMocks: true,
     unstubGlobals: true,

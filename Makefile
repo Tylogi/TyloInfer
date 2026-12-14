@@ -3,14 +3,19 @@
 
 BUILD_DIR  ?= build
 BUILD_TYPE ?= Release
-JOBS       ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu)
 
 TARGET := tyloi-host
 
+ifeq ($(OS),Windows_NT)
+  JOBS      ?= $(NUMBER_OF_PROCESSORS)
+  RUNTIME   := $(BUILD_DIR)/$(TARGET).exe
+else
+  JOBS      ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu)
 ifeq ($(shell uname -s),Darwin)
   RUNTIME   := $(BUILD_DIR)/metal/$(TARGET)
 else
   RUNTIME   := $(BUILD_DIR)/$(TARGET)
+endif
 endif
 
 .PHONY: all help configure engine server ui dev build package serve test clean
@@ -49,13 +54,13 @@ server: app/node_modules/.modules.yaml
 dev: engine server ui
 
 app/node_modules/.modules.yaml: app/pnpm-lock.yaml app/pnpm-workspace.yaml app/package.json
-	cd app && pnpm install --frozen-lockfile
+	cd app && pnpm install --frozen-lockfile --prod=false
 
 ui: app/node_modules/.modules.yaml
 	cd app && pnpm build:studio
 
-package:
-	node packaging/build.mjs --app "$(or $(filter studio agent,$(MAKECMDGOALS)),studio)" $(if $(filter --clean,$(MAKECMDGOALS)),--clean)
+package: app/node_modules/.modules.yaml
+	node packaging/build.ts --app "$(or $(filter studio agent,$(MAKECMDGOALS)),studio)" $(if $(filter --clean,$(MAKECMDGOALS)),--clean)
 
 # Start only; run make build first so the runtime and Web UI exist.
 serve:

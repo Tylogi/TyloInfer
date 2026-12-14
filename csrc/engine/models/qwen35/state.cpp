@@ -29,8 +29,8 @@ tyloi::engine::Metrics State::metrics() const {
     for (std::size_t i = 0; i < layers.size(); ++i) {
         if (const auto* linear = std::get_if<LinearState>(&layers[i])) {
             const auto prefix = "linear." + std::to_string(i) + ".";
-            result.emplace_back(prefix + "ffn_batches", linear->speculative_ffn_batches);
-            result.emplace_back(prefix + "projection_batches", linear->speculative_projection_batches);
+            result.emplace_back(prefix + "ffn_batches", double(linear->speculative_ffn_batches));
+            result.emplace_back(prefix + "projection_batches", double(linear->speculative_projection_batches));
         }
     }
     return result;

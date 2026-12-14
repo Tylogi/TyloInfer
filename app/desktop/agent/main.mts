@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, dialog } from 'electron';
 import { startHost } from './host.mts';
 import { coreDataDir, packagedRuntime, engineEnvironment } from '../../shared/desktop.ts';
 
@@ -26,28 +26,29 @@ app.on('before-quit', event => {
   });
 });
 
-await app.whenReady();
-const window = new BrowserWindow({
-  title: 'TyloInfer Agent',
-  width: 1280,
-  height: 820,
-  webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
-});
-let origin: string | undefined;
-function guardNavigation(event: { url: string; preventDefault(): void }) {
-  const allowed = origin ? URL.parse(event.url)?.origin === origin :
-    event.url === 'about:blank' || event.url === startingPage;
-  if (!allowed) event.preventDefault();
-}
-const contents = window.webContents;
-const home = join(app.getPath('appData'), appId, 'dsh');
-contents.on('will-frame-navigate', guardNavigation);
-contents.on('will-redirect', guardNavigation);
-contents.on('will-attach-webview', event => event.preventDefault());
-contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+async function main() {
+  const window = new BrowserWindow({
+    title: 'TyloInfer Agent',
+    width: 1280,
+    height: 820,
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+  });
+  let origin: string | undefined;
+  function guardNavigation(event: { url: string; preventDefault(): void }) {
+    const allowed = origin ? URL.parse(event.url)?.origin === origin :
+      event.url === 'about:blank' || event.url === startingPage;
+    if (!allowed) event.preventDefault();
+  }
+  const contents = window.webContents;
+  const home = join(app.getPath('appData'), appId, 'dsh');
+  contents.on('will-frame-navigate', guardNavigation);
+  contents.on('will-redirect', guardNavigation);
+  contents.on('will-attach-webview', event => event.preventDefault());
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
-try {
-  if (!window.isDestroyed() && !quitting) {
+  try {
+    await window.loadURL(startingPage);
+    if (window.isDestroyed() || quitting) return;
     const runtime = app.isPackaged ? join(resourceDir, 'agent-runtime') : join(resourceDir, '../packaging/build/agent/runtime');
     const engine = packagedRuntime({ fs, platform: process.platform, execPath: process.execPath, resourceDir, development: !app.isPackaged });
     if (app.isPackaged && !engine) throw new Error('The package is missing the TyloInfer engine.');
@@ -57,21 +58,26 @@ try {
     if (engine) env.TYLOINFER_RUNTIME = engine;
     host = startHost(runtime, home, app.getPath('home'), env);
     const { url } = await host.ready;
+    if (window.isDestroyed() || quitting) return;
+    origin = url.origin;
+    try {
+      await window.loadURL(url.href);
+    } catch {
+      throw new Error('Could not open the local DSH window.');
+    }
+  } catch (error) {
+    await host?.stop();
     if (!window.isDestroyed() && !quitting) {
-      origin = url.origin;
-      try {
-        await window.loadURL(url.href);
-      } catch {
-        throw new Error('Could not open the local DSH window.');
-      }
+      origin = undefined;
+      await window.loadURL(startingPage);
+      const message = `${error instanceof Error ? error.message : String(error)}\nStartup log: ${join(home, 'agent-startup.log')}`;
+      await contents.executeJavaScript(`document.getElementById('status').textContent = ${JSON.stringify(message)}`);
     }
   }
-} catch (error) {
-  await host?.stop();
-  if (!window.isDestroyed() && !quitting) {
-    origin = undefined;
-    await window.loadURL(startingPage);
-    const message = `${error instanceof Error ? error.message : String(error)}\nStartup log: ${join(home, 'agent-startup.log')}`;
-    await contents.executeJavaScript(`document.getElementById('status').textContent = ${JSON.stringify(message)}`);
-  }
 }
+
+// Electron finishes importing this module before it signals ready.
+app.whenReady().then(main).catch((error: unknown) => {
+  dialog.showErrorBox('TyloInfer Agent', error instanceof Error ? error.message : String(error));
+  app.quit();
+});

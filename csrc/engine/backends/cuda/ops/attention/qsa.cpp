@@ -71,8 +71,8 @@ class QsaCore {
                     index_reservation=manager->register_compact_index(c.device,host_indexer?0:bytes);
                 }
                 ResidentAllocationScope resident;
-                adaptive = std::make_shared<QsaTqCache>(c.maximum,c.heads,c.kv_heads,c.width,
-                    c.index_heads,c.index_width,c.budget,model.w_->query_norm.options().device(c.device),
+                adaptive = std::make_shared<QsaTqCache>(c.maximum, int(c.heads), int(c.kv_heads), int(c.width),
+                    int(c.index_heads), int(c.index_width), int(c.budget), model.w_->query_norm.options().device(c.device),
                     manager && manager->ssd_enabled(),bits,manager ? manager->policy().qsa_directory : std::string{},
                     manager && manager->policy().qsa_fixed_precision);
                 if(manager && manager->policy().preallocate_context)adaptive->preallocate_context();
@@ -107,9 +107,11 @@ class QsaCore {
         bool fused_projection = true, bool grouped_projection = true)
         : w_(std::move(weights)), c_(config), rotary_(std::move(rotary)), fused_projection_(fused_projection), grouped_projection_(grouped_projection)
           {
-        if (!(c_.heads > 0 && c_.kv_heads > 0 && c_.heads % c_.kv_heads == 0 &&
-                              c_.width > 0 && c_.index_heads > 0 && c_.pool > 0 && c_.budget > 0 &&
-                              c_.budget % c_.pool == 0 && rotary_ && w_->valid_input_projections()))
+        const auto valid_dim = [](int64_t n) { return n > 0 && n <= std::numeric_limits<int>::max(); };
+        if (!(valid_dim(c_.heads) && valid_dim(c_.kv_heads) && c_.heads % c_.kv_heads == 0 &&
+              valid_dim(c_.width) && valid_dim(c_.index_heads) && valid_dim(c_.index_width) &&
+              c_.pool > 0 && valid_dim(c_.budget) && c_.budget % c_.pool == 0 &&
+              rotary_ && w_->valid_input_projections()))
             throw std::runtime_error("invalid Qwen4 QSA configuration");
     }
     int64_t position(const State& request) const {

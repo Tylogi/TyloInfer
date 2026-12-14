@@ -28,6 +28,14 @@ int main() {
     check_resident_depth_policy();
     using namespace tyloi::engine::mtp;
     {
+        std::vector<std::int32_t> tokens;
+        assign_tokens(tokens, std::array<std::int64_t, 2>{0, 7}, 8);
+        require(tokens == std::vector<std::int32_t>{0, 7});
+        rejects([&] { assign_tokens(tokens, std::array<std::int64_t, 1>{-1}, 8); });
+        rejects([&] { assign_tokens(tokens, std::array<std::int64_t, 1>{8}, 8); });
+        rejects([&] { assign_tokens(tokens, std::array<std::int64_t, 1>{INT64_C(1) << 32}, INT64_MAX); });
+    }
+    {
         v1::BatchDepthPolicy policy({"unprofitable-width"}, 3);
         policy.set_probe_horizon(4096, 1);
         v1::BatchDepthPolicy::Clock::time_point now{};

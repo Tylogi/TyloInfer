@@ -517,12 +517,12 @@ template <class Ops> class ContinuousBatch : public Batch {
 
     Metrics metrics() const override {
         auto result = operations.metrics();
-        result.emplace_back("continuous_batching_active", state.active.size());
-        result.emplace_back("continuous_batching_prefilling", requests.size() - state.active.size());
-        result.emplace_back("continuous_batching_requests", admissions);
-        result.emplace_back("continuous_batching_admissions", admissions);
-        result.emplace_back("continuous_batching_prefill_chunks", prefill_chunks);
-        result.emplace_back("continuous_batching_prefill_yields", prefill_yields);
+        result.emplace_back("continuous_batching_active", double(state.active.size()));
+        result.emplace_back("continuous_batching_prefilling", double(requests.size() - state.active.size()));
+        result.emplace_back("continuous_batching_requests", double(admissions));
+        result.emplace_back("continuous_batching_admissions", double(admissions));
+        result.emplace_back("continuous_batching_prefill_chunks", double(prefill_chunks));
+        result.emplace_back("continuous_batching_prefill_yields", double(prefill_yields));
         return result;
     }
 };

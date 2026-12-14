@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes } from 'react-router';
 import { StudioUpdateProvider } from './features/settings/UpdateManager';
 import { RuntimeProvider } from './app/RuntimeProvider';
+import { ChatProvider } from './features/chat/ChatProvider';
 import { StudioShell } from './app/StudioShell';
 import { LabLayout } from './app/LabLayout';
 import { LoadingPage } from './app/LoadingPage';
@@ -10,6 +11,9 @@ import '@shared/ui/primitives.css';
 
 const OverviewPage = lazy(() =>
   import('./features/runtime/OverviewPage').then((module) => ({ default: module.OverviewPage })),
+);
+const ChatPage = lazy(() =>
+  import('./features/chat/ChatPage').then((module) => ({ default: module.ChatPage })),
 );
 const ModelsPage = lazy(() =>
   import('./features/models/ModelsPage').then((module) => ({ default: module.ModelsPage })),
@@ -47,9 +51,10 @@ export default function App() {
           }
         >
           <Routes>
-            <Route element={<StudioShell />}>
+            <Route element={<ChatProvider><StudioShell /></ChatProvider>}>
               <Route index element={<Navigate to="/inference" replace />} />
               <Route path="inference" element={<OverviewPage />} />
+              <Route path="chat" element={<ChatPage />} />
               <Route path="models" element={<ModelsPage />} />
               <Route path="runtime" element={<ConnectionsPage />} />
               <Route path="resources" element={<CachePage />} />

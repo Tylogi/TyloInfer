@@ -89,7 +89,8 @@ __global__ void normalized_down(BlendBranches branches, float* low, int tokens,
 template<bool Vector>
 __global__ void blend_up(BlendBranches branches, const float* low, float* output, int tokens,
     int width, int rank) {
-    constexpr int group = 8, mask = 0xffffffffu;
+    constexpr int group = 8;
+    constexpr unsigned mask = 0xffffffffu;
     const int branch = blockIdx.z, row = blockIdx.y;
     const int lane = threadIdx.x % group;
     const int col = blockIdx.x * (blockDim.x / group) + threadIdx.x / group;

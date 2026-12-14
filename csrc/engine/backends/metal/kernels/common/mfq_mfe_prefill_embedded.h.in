@@ -2,8 +2,13 @@
 
 namespace tyloi::metal::detail {
 
+// The runtime compiler has no include path. Offline builds use the same MLX text as system headers.
 inline constexpr char kSteelMmaSource[] = R"TI_STEEL(
+#ifdef TYLOINFER_METAL_AOT
+#include <mlx_steel_mma.h>
+#else
 @TYLOINFER_STEEL_MMA_SOURCE@
+#endif
 )TI_STEEL";
 
 inline constexpr char kSteelNaxSource[] = R"TI_NAX_STEEL(
@@ -11,7 +16,11 @@ inline constexpr char kSteelNaxSource[] = R"TI_NAX_STEEL(
 )TI_NAX_STEEL";
 
 inline constexpr char kSteelAttentionSource[] = R"TI_ATTN_STEEL(
+#ifdef TYLOINFER_METAL_AOT
+#include <mlx_steel_attn.h>
+#else
 @TYLOINFER_STEEL_ATTN_SOURCE@
+#endif
 )TI_ATTN_STEEL";
 
 inline constexpr char kMfePrefillSource[] = R"TI_MFE(
