@@ -418,7 +418,7 @@ static bool launch_prepare_resident_routes(const std::uint64_t* mapped,std::uint
         throw std::invalid_argument("routed resident preparation geometry");
     cudaFuncAttributes attributes{};
     unsigned threads = 0;
-    const auto function = route_tile(slots, [&]<int Words> {
+    const auto function = route_tile(slots, [&]<int Words>() {
         threads = 32 * Words;
         return prepare_resident<Id,Cached,Words>;
     });
@@ -604,7 +604,7 @@ static void submit_route_groups(const Id* ids, std::int64_t* wide_ids, std::int6
         throw std::invalid_argument("invalid routed group geometry");
     if(!slots)return;
     unsigned threads = 0;
-    const auto kernel = route_tile(slots, [&]<int Words> {
+    const auto kernel = route_tile(slots, [&]<int Words>() {
         threads = Words ? 32*Words : 128;
         return group_routes<Id,Words>;
     });
