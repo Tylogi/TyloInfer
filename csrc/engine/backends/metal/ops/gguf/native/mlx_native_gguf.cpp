@@ -44,6 +44,8 @@ const char* source_for(const std::string& name) {
     if (name.starts_with("gguf_decode_sg_") || name == "decode_linear_gguf_prepare" || name.starts_with("moe_expert_gguf_sg"))
         return native_gguf::register_source;
     if (name.starts_with("gguf_float")) return native_gguf::float_source;
+    if (name == "moe_expert_gguf_pack_chain" || name == "moe_expert_gguf_chain")
+        return native_gguf::chain_moe_source;
     if (name.starts_with("moe_native_pair_")) return native_gguf::pair_moe_source;
     if (name.starts_with("moe_native_vector_")) return native_gguf::vector_source;
     if (name.starts_with("moe_expert_gguf") || name.starts_with("moe_affine_vector_") ||
@@ -406,6 +408,50 @@ splash::DeviceCapabilities capabilities() {
 LinearScratch scratch(Graph& graph, const LinearScratchSize& size) {
     return {graph.temporary(size.input), graph.temporary(size.sums), graph.temporary(size.partials),
         graph.temporary(size.counters, true), graph.temporary(size.rotated)};
+}
+
+// A short verification tile has a single gate/up format (including the
+// codebook in threadgroup memory). Each of its (at most 32) down stripes can
+// be finished by the last producer if its consumer ran too early.
+bool supports_chained_moe(const MoePlan& plan, const BlockMoeWeights& block) {
+    const auto shape = plan.shape();
+    const auto gate = block.gate.routed.formatId, down = block.down.routed.formatId;
+    return plan.configuration().ggufTile == MoeGgufTile::Staged && plan.tileRows() == 8 &&
+        plan.rows() >= 3 && plan.rows() <= 32 && shape.hiddenSize <= 2048 && shape.hiddenSize % 256 == 0 &&
+        shape.expertIntermediateSize % 256 == 0 && gate == block.up.routed.formatId &&
+        block.gate.shared.formatId == GGUF_FMT_Q80 && block.up.shared.formatId == GGUF_FMT_Q80 &&
+        block.down.shared.formatId == GGUF_FMT_Q80 &&
+        (gate == GGUF_FMT_Q80 || gate == GGUF_FMT_Q4K || gate == GGUF_FMT_Q5K || gate == GGUF_FMT_IQ4XS) &&
+        (down == GGUF_FMT_Q80 || down == GGUF_FMT_Q5K || down == GGUF_FMT_Q6K);
+}
+
+void add_chained_moe(Graph& graph, const MoeBuffers& buffers, const BlockMoeWeights& block, const MoePlan& plan) {
+    const auto shape = plan.shape();
+    const uint32_t k = shape.hiddenSize, n = shape.expertIntermediateSize, tiles = plan.maximumTiles();
+    const uint32_t routes = shape.routesPerToken(), experts = shape.experts;
+    const auto& work = buffers.scratch;
+    MoE::addRouting(graph.commands, buffers, block, plan);
+    const auto flags = graph.temporary(std::size_t(tiles) * (1 + k / 64) * sizeof(uint32_t));
+    const auto dispatch = graph.temporary(3 * sizeof(uint32_t));
+    graph.commands.add("moe_expert_gguf_pack_chain",
+        {buffers.input, work.groupedRoutes, work.tileDescriptors, work.tileCount, work.groupedInput, flags, dispatch},
+        std::array{k, n, routes, 0u}, {tiles, k / 256, 1}, {256, 1, 1});
+    const auto& g = block.gate;
+    const auto& u = block.up;
+    const auto& d = block.down;
+    struct Params { MoeGgufGateUpParams upper; MoeGgufExpertParams lower; };
+    graph.commands.add("moe_expert_gguf_chain",
+        {work.groupedInput, work.tileDescriptors, work.tileCount, g.routed.plane0, g.routed.plane1Slot(),
+         g.routed.meta, g.shared.plane0, g.shared.plane1Slot(), g.shared.meta, u.routed.plane0,
+         u.routed.plane1Slot(), u.routed.meta, u.shared.plane0, u.shared.plane1Slot(), u.shared.meta,
+         work.expertIntermediate, block.slotTable, d.routed.plane0, d.routed.plane1Slot(), d.routed.meta,
+         d.shared.plane0, d.shared.plane1Slot(), d.shared.meta, work.expertOutput, flags},
+        Params{{k, n, experts, g.routed.formatId, g.shared.formatId, u.routed.formatId, u.shared.formatId},
+               {n, k, experts, d.routed.formatId, d.shared.formatId}},
+        {tiles * (n / 32 + k / 64), 1, 1}, splash::metal::IndirectGrid{dispatch, 0}, {64, 1, 1});
+    graph.commands.add("moe_combine",
+        {work.expertOutput, work.routeRows, work.routingWeights, buffers.residual, buffers.output},
+        MoeCombineParams{plan.rows(), k, routes}, {plan.rows(), k / 256, 1});
 }
 
 bool single_row_moe(const MlxNativeGgufMoe& weights, int actual) {
@@ -1061,8 +1107,12 @@ array mlx_native_gguf_moe(const MlxNativeGgufMoe& weights, const array& input,
             work.*field.buffer = result->temporary(plan.workspace().*field.bytes, field.buffer == &MoeScratch::routeRows);
         result->route_slot = work.selectedExperts.slot();
         const auto residual = result->temporary(std::size_t(rows) * width * 2, true);
-        MoE::add(result->commands, {.input = {0, x.nbytes()}, .residual = residual,
-            .output = {result->inputs, std::uint64_t(rows) * width * 2}, .scratch = work}, block, plan);
+        const MoeBuffers buffers{.input = {0, x.nbytes()}, .residual = residual,
+            .output = {result->inputs, std::uint64_t(rows) * width * 2}, .scratch = work};
+        if (short_expert_tiles && device.appleGpuFamily >= 10 && supports_chained_moe(plan, block))
+            add_chained_moe(*result, buffers, block, plan);
+        else
+            MoE::add(result->commands, buffers, block, plan);
         return result;
     });
     auto result = [&] {
