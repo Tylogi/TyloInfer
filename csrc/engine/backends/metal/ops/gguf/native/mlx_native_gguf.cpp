@@ -510,7 +510,10 @@ std::array<array, 2> mlx_native_gguf_hyper(const array& streams, const array& no
         (inject && (inject->dtype() != float32 || inject->size() != 4 * width)))
         throw std::invalid_argument("native hyper-connection geometry differs");
     const bool quantized_mix = hidden == 2048 && actual <= 2048 && mlx_native_gguf_q8_hyper_supported(down, up);
-    const int multiple = actual <= 32 ? 8 : quantized_mix ? 32 : 1;
+    // On large Apple10 GPUs a 16-row Q8 tile is faster even for a short
+    // tail. Normalization masks the padded rows before either projection.
+    const int decode_tile = quantized_mix && metal_apple_gpu_core_count() >= 32 ? 16 : 8;
+    const int multiple = actual <= 32 ? decode_tile : quantized_mix ? 32 : 1;
     const int rows = (actual + multiple - 1) / multiple * multiple;
     const bool short_dense_mix = actual >= 5 && actual <= 8 && down.outputs == 320 &&
         down.format == QuantizedSegment::kBFloat16 && up.format == QuantizedSegment::kBFloat16 &&
@@ -533,7 +536,9 @@ std::array<array, 2> mlx_native_gguf_hyper(const array& streams, const array& no
             // across fewer groups as more rows become available.
             const uint32_t tile = rows > 32 ? 32 : rows % 16 == 0 ? 16 : 8;
             const uint32_t groups = uint32_t(rows) / tile;
-            uint32_t splits = 32;
+            // The former three 8-row groups used 16 splits. Keep their K
+            // reduction order when packing those rows into two 16-row tiles.
+            uint32_t splits = actual > 16 && actual <= 24 ? 16 : 32;
             while (splits > 1 && groups * splits > 64) splits /= 2;
             auto result = std::make_shared<Graph>();
             result->inputs = inputs.size();
