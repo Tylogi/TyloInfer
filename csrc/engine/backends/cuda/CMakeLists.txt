@@ -706,6 +706,7 @@ if(BUILD_TESTING)
     mfq_add_cuda_test(tyloinfer-cuda-mtp-batch-graph-test
         ${TYLOINFER_CUDA_ROOT}/tests/mtp_batch_graph_test.cpp mfq-cuda-engine)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-mtp-batch-graph-test)
+    tyloinfer_rescan_cuda_test(tyloinfer-cuda-mtp-batch-graph-test)
     target_compile_definitions(tyloinfer-cuda-mtp-batch-graph-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     set_tests_properties(tyloinfer-cuda-mtp-batch-graph-test PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(tyloinfer-cuda-attention-mma-prefill-test ${TYLOINFER_CUDA_ROOT}/tests/attention_mma_prefill_test.cpp)

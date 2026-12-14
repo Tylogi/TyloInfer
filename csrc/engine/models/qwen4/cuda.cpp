@@ -460,7 +460,8 @@ StepSequence<std::vector<MtpStep>> Predictor::graph_batch_step(const CausalModel
     }
     const BatchTokenLayout tokens(widths);
     RoutedGraphRequirements experts;
-    if (!expert_graph_requirements(block.ffn, device, tokens.tokens(), &experts)) co_return;
+    // Attention consumes the history, but only one tail per request enters the FFN.
+    if (!expert_graph_requirements(block.ffn, device, count, &experts)) co_return;
     tyloi::ops::Qsa::Graph attention(std::move(attention_rows), true);
     if (!attention.eligible(true)) co_return;
     const auto stream = cuda::current_stream(device.index);
@@ -501,18 +502,17 @@ StepSequence<std::vector<MtpStep>> Predictor::graph_batch_step(const CausalModel
     const bool capture = !binding || !binding->resource;
     if (capture) {
         co_yield GraphPhase::ready;
+        auto& owner = *owners.front();
+        auto fresh = owner.participation.make_serial_variant(stream.stream());
+        auto& cell = *fresh->resource;
         std::vector<std::pair<Device, std::size_t>> fixed_pinned;
         auto fixed = DecodeWindow::fixed_growth(device, false, false, 0, &fixed_pinned);
         attention.add_indexer_capture_growth(fixed, fixed_pinned);
-        add_routed_graph_growth(fixed, device, experts, experts.peak_images, &fixed_pinned);
+        add_routed_graph_growth(fixed, device, experts, cell.window.routed_upload_growth(experts.peak_images), &fixed_pinned);
         add_growth(fixed, device, rows.front().hidden.nbytes() / std::size_t(widths.front()) +
             2 * sizeof(int64_t) + 3 * sizeof(int32_t), std::size_t(tokens.tokens()));
         co_yield GraphRequest{GraphPhase::before_discovery, nullptr, std::move(fixed), false, std::move(fixed_pinned)};
-        auto& owner = *owners.front();
         if (!owner.pool) owner.pool = GraphPoolLease::acquire(cuda::default_context(device.index), stream.stream());
-        auto fresh = std::make_shared<PredictorGraphs::BatchOwner::Binding>();
-        fresh->resource = std::make_unique<PredictorGraphs::BatchCell>(stream.stream());
-        auto& cell = *fresh->resource;
         cell.requests = requests;
         cell.pending = pending;
         cell.window.set_profile_geometry("predictor_batch", static_cast<int>(count));

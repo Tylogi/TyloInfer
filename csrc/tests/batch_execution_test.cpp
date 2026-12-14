@@ -13,28 +13,40 @@ void check_shared_graph_lifetime() {
         explicit Resource(int& retired) : retired(retired) {}
         ~Resource() { ++retired; }
         int& retired;
+        struct Window {
+            std::shared_ptr<int> packet = std::make_shared<int>();
+            void share_pool(Window& other) { packet = other.packet; }
+        } window;
     };
     using Owner = tyloi::cuda::SharedGraphOwner<Resource>;
     int retired = 0;
     Owner surviving;
-    auto binding = std::make_shared<Owner::Binding>();
-    binding->resource = std::make_unique<Resource>(retired);
+    auto binding = surviving.make_serial_variant(retired);
+    std::shared_ptr<Owner::Binding> next;
+    const auto packet = binding->resource->window.packet;
     {
         Owner departing;
         surviving.bind(binding);
         departing.bind(binding);
+        next = surviving.make_serial_variant(retired);
+        assert(next->resource->window.packet == packet);
         assert(binding->resource && retired == 0);
     }
     assert(!binding->resource && retired == 1);
-    surviving.clear();
-    assert(retired == 1);
-    auto replacement = std::make_shared<Owner::Binding>();
-    replacement->resource = std::make_unique<Resource>(retired);
+    assert(next->resource->window.packet == packet);
+    surviving.bind(next);
+    auto replacement = surviving.make_serial_variant(retired);
+    assert(replacement->resource->window.packet == packet);
     surviving.bind(replacement);
     surviving.clear();
-    assert(!replacement->resource && retired == 2);
+    assert(!next->resource && !replacement->resource && retired == 3);
     surviving.clear();
-    assert(retired == 2);
+    assert(retired == 3);
+    auto independent = surviving.make_serial_variant(retired);
+    assert(independent->resource->window.packet != packet);
+    surviving.bind(independent);
+    surviving.clear();
+    assert(!independent->resource && retired == 4);
 }
 
 using namespace tyloi::engine;
