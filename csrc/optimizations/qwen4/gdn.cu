@@ -254,7 +254,8 @@ bool tq_gdn_decode_cuda(const TyloInferQwen4GdnDecodeV1& a,cudaStream_t stream) 
     if((!legacy && a.struct_size!=sizeof(a)) || !a.qkv || !a.gate || !a.alpha || !a.beta ||
         !a.conv_state || !a.state || !a.weight || !a.dt_bias || !a.a_log || !a.norm ||
         (!a.output && (legacy || !a.quantized_output)) || !a.workspace || a.conv_out!=a.conv_state || a.state_out!=a.state)return false;
-    launch_dependent(gdn_static_kernel<8,float,float,128,4,true,2,false>,256,cuda::gdn_raw::decode_threads,0,stream,
+    constexpr int tiles=4;
+    launch_dependent(gdn_static_kernel<tiles,float,float,128,4,true,2,false>,32*tiles,cuda::gdn_raw::decode_threads,0,stream,
         a.qkv,a.gate,a.alpha,a.beta,a.conv_state,a.state,a.weight,a.dt_bias,a.a_log,a.norm,
         a.output,legacy?nullptr:static_cast<block_q8_1*>(a.quantized_output),a.conv_out,a.state_out,16,32,128,4,0,a.conv_eps,a.norm_eps,false,true,
         32,1,32,1,a.workspace,nullptr,8192,4096,true,nullptr,nullptr,true,a.tiled_heads,
