@@ -835,6 +835,16 @@ void matvec_group(const DenseProjection* projections,std::size_t count,std::int6
     submit();
 }
 
+template<int Format,int Count,int Outputs,int Warps,bool WarpFirst>
+static auto affine_group_kernel() {
+    if constexpr(Format==GGML_TYPE_Q5_K && Count<=4) {
+        return project_dense_streamed_q5<Count,Warps>;
+    } else {
+        using Prepared=std::conditional_t<Format==GGML_TYPE_Q5_K,DirectQ5Group,M1PreparedDot<GGML_TYPE_Q6_K>>;
+        return project_dense_cooperative_q8<Format,Count,Outputs,Warps,Prepared,WarpFirst>;
+    }
+}
+
 template<int Format,typename Output>
 bool try_dense_cooperative(const void* packed,std::uint64_t stride,std::int64_t rows,std::int64_t columns,
         const void* input,std::int64_t tokens,Output* output,cudaStream_t stream) {
@@ -856,16 +866,10 @@ bool try_dense_cooperative(const void* packed,std::uint64_t stride,std::int64_t 
             // Q6 reconstructs aligned words from its halfword-aligned blocks.
             const int warps=Format==GGML_TYPE_Q6_K?active_q8_k_warps(columns):whole_q8_k_warps(columns);
             const auto count=[&]<int Count>() {
-                constexpr int Outputs=Format==GGML_TYPE_Q6_K || Count<=4?2:1;
+                constexpr bool WarpFirst=Format==GGML_TYPE_Q6_K || Count<=4;
+                constexpr int Outputs=WarpFirst?2:1;
                 const auto run=[&]<int Warps>() {
-                    using Prepared=std::conditional_t<Format==GGML_TYPE_Q5_K,DirectQ5Group,M1PreparedDot<GGML_TYPE_Q6_K>>;
-                    // Exchange only each warp's reduced output values rather
-                    // than storing a full lane array for every token/row pair.
-                    constexpr bool WarpFirst=Format==GGML_TYPE_Q6_K || Count<=4;
-                    const auto function=[&] {
-                        if constexpr(Format==GGML_TYPE_Q5_K && Count<=4)return project_dense_streamed_q5<Count,Warps>;
-                        else return project_dense_cooperative_q8<Format,Count,Outputs,Warps,Prepared,WarpFirst>;
-                    }();
+                    const auto function=affine_group_kernel<Format,Count,Outputs,Warps,WarpFirst>();
                     function<<<unsigned((rows+Outputs-1)/Outputs),dim3(32,Warps),0,stream>>>(
                         static_cast<const std::uint8_t*>(packed),int(stride),int(rows),int(columns),int(tokens),
                         static_cast<const block_q8_1*>(input),output,std::is_same_v<Output,half>);
