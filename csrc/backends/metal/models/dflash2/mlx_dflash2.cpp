@@ -22,6 +22,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <queue>
 #include <stdexcept>
 #include <unordered_set>
@@ -515,7 +516,7 @@ void MlxDFlash2::append_context_batch(std::span<const ContextCommit> commits, bo
     const auto& c = config();
     struct Lane {
         int begin, retained, position, end_position;
-        array index;
+        std::optional<array> index;
         std::vector<MlxDFlash2Context::Layer> layers;
     };
     std::vector<Lane> lanes;
@@ -531,8 +532,13 @@ void MlxDFlash2::append_context_batch(std::span<const ContextCommit> commits, bo
             throw std::invalid_argument("DFlash2 context position or hidden features differ");
         const int count = hidden.shape(1), retained = std::min(count, c.window), offset = count - retained;
         features.push_back(astype(slice(hidden, {0, offset, 0}, {1, count, hidden.shape(2)}), bfloat16));
-        auto slots = remainder(arange(start + offset, start + count, int32), array(c.window, int32));
-        auto index = broadcast_to(reshape(slots, {1, 1, retained, 1}), {1, c.kv_heads, retained, c.head_dimension});
+        const int first = (start + offset) % c.window;
+        std::optional<array> index;
+        // Scatter also costs less for a single request committing just one token.
+        if ((commits.size() == 1 && retained == 1) || first > c.window - retained) {
+            auto slots = remainder(arange(start + offset, start + count, int32), array(c.window, int32));
+            index = broadcast_to(reshape(slots, {1, 1, retained, 1}), {1, c.kv_heads, retained, c.head_dimension});
+        }
         lanes.push_back({begin, retained, start + offset, start + count, std::move(index), {}});
         if (begin > std::numeric_limits<int>::max() - retained)
             throw std::invalid_argument("DFlash2 context batch is too large");
@@ -554,8 +560,15 @@ void MlxDFlash2::append_context_batch(std::span<const ContextCommit> commits, bo
             key = rotated(normalized(key, impl_->layers[layer]->k_norm, c.epsilon),
                 c.head_dimension, c.rope_theta, lane.position);
             auto value = transpose(reshape(part(projected[1], lane), shape), {0, 2, 1, 3});
-            auto keys = put_along_axis(*state.keys, lane.index, key, 2);
-            auto values = put_along_axis(*state.values, lane.index, value, 2);
+            // Accepted tree rows are a contiguous run in the ring except at wrap.
+            const auto append = [&](const array& ring, const array& update) {
+                if (lane.index) return put_along_axis(ring, *lane.index, update, 2);
+                const int first = lane.position % c.window;
+                return slice_update(ring, update, {0, 0, first, 0},
+                    {1, c.kv_heads, first + lane.retained, c.head_dimension});
+            };
+            auto keys = append(*state.keys, key);
+            auto values = append(*state.values, value);
             outputs.push_back(keys);
             outputs.push_back(values);
             lane.layers.push_back({std::move(keys), std::move(values)});

@@ -170,6 +170,26 @@ void check_tree_policy() {
     require(plain && reprobed, "Metal tree policy cannot leave anchor-only decode");
 }
 
+void check_ring(const mx::array& x, const mx::array& y, std::size_t i, std::int64_t position) {
+    require(x.shape() == y.shape(), "batched context changed ring geometry");
+    const auto reference = mx::astype(y, mx::float32);
+    const auto error = mx::abs(mx::astype(x, mx::float32) - reference);
+    const auto scale = std::max(1.f, mx::max(mx::abs(reference)).item<float>());
+    const auto relative = mx::sqrt(mx::sum(error * error) /
+        mx::maximum(mx::sum(reference * reference), mx::array(1e-12f))).item<float>();
+    // BF16 GEMV and packed GEMM may round before rotary cancellation.
+    // Bound both peak error and whole-ring relative error instead of
+    // dividing by individual near-zero rotated coordinates.
+    if (!(mx::max(error).item<float>() <= .02f * scale && relative <= .01f)) {
+        const auto index = mx::argmax(mx::reshape(error, {-1})).item<std::uint32_t>();
+        std::cerr << "context buffer=" << i << " position=" << position
+            << " max_error=" << mx::max(error).item<float>() << " relative=" << relative << " index=" << index
+            << " actual=" << mx::take(mx::reshape(mx::astype(x, mx::float32), {-1}), mx::array(index)).item<float>()
+            << " expected=" << mx::take(mx::reshape(mx::astype(y, mx::float32), {-1}), mx::array(index)).item<float>() << '\n';
+        require(false, "batched context changed ring keys or values");
+    }
+}
+
 void check_ring_attention() {
     const auto columns = [](int a, int b, int window = 2048) {
         return metal::detail::dflash2_history_columns(window, std::array{a, b});
@@ -300,6 +320,41 @@ void check(const std::filesystem::path& directory, metal::Executor& executor) {
     metal::MlxDFlash2Context context;
     core.reset(context);
     core.append_context(context, metal::as_array(hidden), 0);
+    // Both lanes reach position 17 in a 16-slot ring. The first write
+    // crosses the seam, while the second starts exactly at slot zero.
+    metal::MlxDFlash2Context crossing, aligned;
+    core.reset(crossing);
+    core.reset(aligned);
+    const auto features = [&](int begin, int end) {
+        return metal::as_array(ops::slice(hidden, 1, begin, end));
+    };
+    core.append_context(crossing, features(0, 15), 0);
+    core.append_context(aligned, features(0, 16), 0);
+    const auto aligned_prefix = aligned, crossing_prefix = crossing;
+    auto single = aligned;
+    core.append_context(single, features(16, 17), 16);
+    using Commit = metal::MlxDFlash2::ContextCommit;
+    const std::array updates{Commit{&crossing, features(15, 17), 15}, Commit{&aligned, features(16, 17), 16}};
+    core.append_context_batch(updates);
+    for (const auto* lane : {&crossing, &aligned, &single}) {
+        require(lane->position == 17, "incorrect DFlash2 ring position");
+        for (std::size_t i = 0; i < context.layers.size(); ++i) {
+            const auto& ring = lane->layers.at(i);
+            const auto& ref = context.layers[i];
+            check_ring(*ring.keys, *ref.keys, i, lane->position);
+            check_ring(*ring.values, *ref.values, i, lane->position);
+            // Only slots 15 and 0 (crossing) or slot 0 (aligned) change.
+            const auto& before = (lane == &crossing ? crossing_prefix : aligned_prefix).layers.at(i);
+            const auto untouched = [&](const mx::array& buffer) {
+                auto end = buffer.shape();
+                if (lane == &crossing) --end[2];
+                return mx::slice(buffer, {0, 0, 1, 0}, end);
+            };
+            require(mx::array_equal(untouched(*ring.keys), untouched(*before.keys)).item<bool>() &&
+                mx::array_equal(untouched(*ring.values), untouched(*before.values)).item<bool>(),
+                "DFlash2 update modified another ring slot");
+        }
+    }
     auto input = mx::concatenate({metal::as_array(anchor), mx::full({1, 7}, 18, mx::int64)}, 1);
     auto embeddings = metal::as_array(target->embedding(metal::tensor(input)));
     const auto head = [&](const mx::array& value) { return metal::as_array(target->logits(metal::tensor(value))); };
@@ -433,23 +488,7 @@ void check(const std::filesystem::path& directory, metal::Executor& executor) {
         require(actual.size() == expected.size(), "batch context storage count differs");
         for (std::size_t i = 0; i < actual.size(); ++i) {
             const auto x = metal::as_array(actual[i]), y = metal::as_array(expected[i]);
-            require(x.shape() == y.shape(), "batched context changed ring geometry");
-            const auto reference = mx::astype(y, mx::float32);
-            const auto error = mx::abs(mx::astype(x, mx::float32) - reference);
-            const auto scale = std::max(1.f, mx::max(mx::abs(reference)).item<float>());
-            const auto relative = mx::sqrt(mx::sum(error * error) /
-                mx::maximum(mx::sum(reference * reference), mx::array(1e-12f))).item<float>();
-            // BF16 GEMV and packed GEMM may round before rotary cancellation.
-            // Bound both peak error and whole-ring relative error instead of
-            // dividing by individual near-zero rotated coordinates.
-            if (mx::max(error).item<float>() > .02f * scale || relative > .01f) {
-                const auto index = mx::argmax(mx::reshape(error, {-1})).item<std::uint32_t>();
-                std::cerr << "context buffer=" << i << " position=" << left.position()
-                    << " max_error=" << mx::max(error).item<float>() << " relative=" << relative << " index=" << index
-                    << " actual=" << mx::take(mx::reshape(mx::astype(x, mx::float32), {-1}), mx::array(index)).item<float>()
-                    << " expected=" << mx::take(mx::reshape(mx::astype(y, mx::float32), {-1}), mx::array(index)).item<float>() << '\n';
-                require(false, "batched context changed ring keys or values");
-            }
+            check_ring(x, y, i, left.position());
         }
     };
     compare_context(*a, *b); compare_context(*c, *independent);
