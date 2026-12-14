@@ -1,4 +1,5 @@
 #include "dependent.cuh"
+#include "engine/backends/cuda/kernels/warp_sums.cuh"
 #include "optimizations/qwen4/router.h"
 #include <cuda_fp16.h>
 #include <type_traits>
@@ -69,28 +70,29 @@ __global__ void project_router(const Input* input, __half* prepared, const float
             }
         }
     }
+    // Divide tokens among lanes as the butterfly narrows, keeping the
+    // same pairwise summation order for every token.
+    constexpr int Capacity = cuda::warp_sums::capacity(Tokens);
+    const int lane = int(threadIdx.x) & 31;
+    const int token = cuda::warp_sums::index<Capacity>(lane);
     #pragma unroll
     for (int r = 0; r < Outputs; ++r) {
+        float values[Capacity]{};
         #pragma unroll
-        for (int t = 0; t < Tokens; ++t) {
-            #pragma unroll
-            for (int offset = 16; offset; offset /= 2)
-                sums[r][t] += __shfl_xor_sync(0xffffffff, sums[r][t], offset);
-            if (!(threadIdx.x & 31)) partial[r][t][threadIdx.x / 32] = sums[r][t];
-        }
+        for (int t = 0; t < Tokens; ++t) values[t] = sums[r][t];
+        const float sum = cuda::warp_sums::reduce<Capacity>(values, lane);
+        if (token < Tokens && lane == cuda::warp_sums::owner<Capacity>(token))
+            partial[r][token][threadIdx.x / 32] = sum;
     }
     __syncthreads();
-    if (threadIdx.x < 32) {
+    // Each group of eight lanes finishes one token's cross-warp sum.
+    const int t = int(threadIdx.x) / Warps, part = lane % Warps;
+    if (int(threadIdx.x) / 32 * (32 / Warps) < Tokens) {
         #pragma unroll
         for (int r = 0; r < Outputs; ++r) {
-            #pragma unroll
-            for (int t = 0; t < Tokens; ++t) {
-                float sum = threadIdx.x < Warps ? partial[r][t][threadIdx.x] : 0.f;
-                #pragma unroll
-                for (int offset = Warps / 2; offset; offset /= 2)
-                    sum += __shfl_xor_sync(0xffffffff, sum, offset);
-                if (threadIdx.x == 0 && expert + r < experts) output[t * experts + expert + r] = sum;
-            }
+            const float value = t < Tokens ? partial[r][t][part] : 0.f;
+            const float sum = cuda::warp_sums::plain<Warps / 2, Warps>(value);
+            if (!part && t < Tokens && expert + r < experts) output[t * experts + expert + r] = sum;
         }
     }
 }

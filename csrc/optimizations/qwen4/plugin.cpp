@@ -231,7 +231,7 @@ const void* TYLOINFER_PLUGIN_CALL get_interface(const char* name, uint32_t versi
         version == TYLOINFER_QWEN4_INTERFACE_VERSION ? &functions : nullptr;
 }
 const TyloInferPluginV1 plugin{sizeof(TyloInferPluginV1), TYLOINFER_PLUGIN_ABI,
-    TYLOINFER_PLUGIN_CUDA, CUDART_VERSION / 1000, "qwen4", "1.18.0", probe, get_interface};
+    TYLOINFER_PLUGIN_CUDA, CUDART_VERSION / 1000, "qwen4", "1.19.0", probe, get_interface};
 }
 extern "C" TYLOINFER_PLUGIN_EXPORT const TyloInferPluginV1* TYLOINFER_PLUGIN_CALL
 tyloinfer_optimization_query(const TyloInferPluginHostV1* host) noexcept {
