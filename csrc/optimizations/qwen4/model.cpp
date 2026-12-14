@@ -73,8 +73,8 @@ bool activation_mix(const GgmlQuantizedTensor& up, const DenseTensor& down,
     auto shape=normalized.sizes().vec();shape.back()=hidden;
     mixed=cuda::empty(shape,normalized.options());gate=cuda::empty_like(injection);
     for(const auto& value:{image,down,injection,normalized,mixed,gate})mfq_cuda_record_stream(value,stream);
-    // Repeated activation preparation costs more at wider token windows.
-    if(tokens<=2 && residual_activate_mix_q8_cuda(image.data_ptr(),up.row_bytes,int(hidden),int(rank),
+    // Short windows share the activation tile with the projection.
+    if(tokens<=3 && residual_activate_mix_q8_cuda(image.data_ptr(),up.row_bytes,int(hidden),int(rank),
             int(streams),int(tokens),down.data_ptr<float>(),injection.data_ptr<float>(),normalized.data_ptr<float>(),
             mixed.data_ptr<float>(),gate.data_ptr<float>(),stream.stream())) {
         TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();return true;

@@ -306,6 +306,15 @@ template<bool Multi>
 __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,const SelectedBlock* selected,TqBlockView* output,
         std::uint8_t* arena,int count,int capacity,std::size_t stride,const RamStageCache* descriptor,
         std::int32_t* directory,std::uint64_t* copied,std::uint64_t* hits,RamStageAppend append,std::uint32_t* owners) {
+    // A single query owns one selection per thread. Its slot lookup can
+    // overlap append publication, which changes sources but not the directory.
+    const int tid=threadIdx.x;
+    SelectedBlock first{};
+    int first_slot=-1;
+    if constexpr(!Multi)if(tid<count) {
+        first=selected[tid];
+        if(first.id>=0 && first.id<capacity && first.token_mask)first_slot=directory[first.id];
+    }
     const auto cache=*descriptor;
     // A fixed image occupies one slot. All selected hits are protected before
     // allocating any miss, including hits belonging to preceding layer calls.
@@ -320,20 +329,20 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
     __shared__ int populations[32];
     __shared__ std::uint64_t frame;
     __shared__ unsigned revisit;
-    const int tid=threadIdx.x;
     if(!tid) {
-        requested=0;frame=cache.frame?++*cache.frame:1;
+        requested=0;
         if(copied)*copied=0;
         if(hits)*hits=0;
-        revisit=1;
-        // Fixed staging needs only the first list head for the clock hand.
-        // Estimate the reuse interval of this layer across interleaved requests.
+    }
+    if(tid==32) {
+        // Reserve a separate warp for the clock and read both counters together.
         // Collisions affect eviction age only; hits still check the full owner.
-        if(cache.owner && cache.sets>1) {
-            auto& last=hand[1+cache.owner%unsigned(cache.sets-1)];
-            revisit=unsigned(frame)-last;
-            last=unsigned(frame);
-        }
+        auto* last=cache.owner && cache.sets>1?hand+1+cache.owner%unsigned(cache.sets-1):nullptr;
+        const unsigned prior=last?*last:0;
+        const auto current=cache.frame?++*cache.frame:1;
+        frame=current;
+        revisit=last?unsigned(current)-prior:1;
+        if(last)*last=unsigned(current);
     }
     if(append.tokens) {
         const auto start=append.position?*append.position:append.host_position;
@@ -348,17 +357,25 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
             if(item.id>=0 && item.id<capacity && item.token_mask)atomicExch(owners+item.id,unsigned(at));
         }
     }
+    const auto generation_at=[&](int slot,int id) {
+        if(slot<0 || slot>=cache.sets*ram_cache_ways)return ram_uncached_generation;
+        const auto& entry=cache.slots[slot];
+        return entry.id==id && entry.owner==cache.owner?entry.generation:ram_uncached_generation;
+    };
+    auto first_generation=ram_uncached_generation;
+    if constexpr(!Multi)first_generation=generation_at(first_slot,first.id);
+    // Source reads must use the newly published generation, including on replay.
     __syncthreads();
     for(int at=tid;at<(Multi?count:min(count,1024));at+=1024) {
-        const auto item=selected[at];
+        const auto item=Multi?selected[at]:first;
         if(item.id<0 || item.id>=capacity || !item.token_mask)output[at]={};
         else {
             if constexpr(Multi)if(owners[item.id]!=unsigned(at))continue;
             const auto record=source[item.id];const auto extent=(std::size_t(record.key_bytes)+15)&~std::size_t(15);
             if(extent+record.value_bytes>stride){asm volatile("trap;");return;}
-            const int sl=directory[item.id];
-            const bool cached=cache.sets && record.generation!=ram_uncached_generation && sl>=0 && sl<cache.sets*ram_cache_ways &&
-                cache.slots[sl].id==item.id && cache.slots[sl].owner==cache.owner && cache.slots[sl].generation==record.generation;
+            const int sl=Multi?directory[item.id]:first_slot;
+            const auto version=Multi?generation_at(sl,item.id):first_generation;
+            const bool cached=version!=ram_uncached_generation && version==record.generation;
             if(cached) {
                 cache.slots[sl].last_frame=frame;
                 const auto* key=cache.payload+std::size_t(sl)*cache.slot_bytes;

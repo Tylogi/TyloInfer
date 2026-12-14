@@ -299,15 +299,21 @@ bool launch_activate_mix_q8(const void* weight,std::uint64_t stride,int hidden,i
         (streams!=1 && streams!=2 && streams!=4) || stride<std::uint64_t(rank/32)*sizeof(block_q8_0))return false;
     const auto bytes=std::uint64_t(tokens)*(rank/32)*sizeof(block_q8_1);
     const auto launch=[&]<int M,int Streams>() {
+        // Cover two activation rows per CTA when sharing prefetched weights.
+        constexpr int tile_warps=M>1 && M<=4 ? 16 : 8;
+        int warps=8;
         auto kernel=activate_mix_q8<M,Streams,8,Injection>;
         if constexpr(M<=4) {
-            if(rank==PrefetchRank)kernel=activate_mix_q8<M,Streams,8,Injection,true>;
+            if(rank==PrefetchRank) {
+                warps=tile_warps;
+                kernel=activate_mix_q8<M,Streams,tile_warps,Injection,true>;
+            }
         }
         cudaFuncAttributes attributes{};
         const auto status=cudaFuncGetAttributes(&attributes,reinterpret_cast<const void*>(kernel));
         if(status!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(status));
         if(bytes>std::size_t(attributes.maxDynamicSharedSizeBytes))return false;
-        launch_dependent(kernel,unsigned((hidden-1)/8+1),dim3(32,8),std::size_t(bytes),stream,
+        launch_dependent(kernel,unsigned((hidden-1)/warps+1),dim3(32,warps),std::size_t(bytes),stream,
             static_cast<const std::uint8_t*>(weight),stride,hidden,rank,down,injection,normalized,output,gate);
         if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
             M<=4 && rank==PrefetchRank ? "qwen4_package_gr_mix_prefetched" : "qwen4_package_gr_activate_mix",

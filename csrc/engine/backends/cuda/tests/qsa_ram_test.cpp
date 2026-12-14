@@ -685,6 +685,7 @@ void fixed_cache_graph(int count,int sets,int& cases,bool appended=false,bool wi
     stage();check(cudaStreamSynchronize(graph.stream));
     check(cudaStreamBeginCapture(graph.stream,cudaStreamCaptureModeThreadLocal));stage();
     check(cudaStreamEndCapture(graph.stream,&graph.graph));check(cudaGraphInstantiate(&graph.exec,graph.graph,0));
+    bool replaced_cached_block=false;
     for(int replay=0;replay<31;++replay) {
         const int owner=(replay/2)%owners,offset=(replay/6)*71;
         auto current=(replay==0 || replay==20)?tq::RamStageCache{}:layout;
@@ -714,7 +715,10 @@ void fixed_cache_graph(int count,int sets,int& cases,bool appended=false,bool wi
         }
         const auto original=records;
         if(appended) {
-            const int first=std::min(capacity-3,ids.back().id),start=first*4+(replay&3);
+            // On a second visit, overwrite a previously cacheable selection.
+            // The directory may still point to its pre-append generation.
+            const int target=(replay&1)?ids[1].id:ids.back().id;
+            const int first=std::min(capacity-3,target),start=first*4+(replay&3);
             position.put({start});
             for(int id=first;id<(start+8)/4;++id) {
                 const auto base=(owner*capacity+id)*stride;
@@ -738,6 +742,10 @@ void fixed_cache_graph(int count,int sets,int& cases,bool appended=false,bool wi
             if(accounted[item.id])continue;
             accounted[item.id]=true;
             const auto& r=records[item.id];const int slot=hints[item.id];
+            if(appended && current.sets && slot>=0 && slot<slots_count &&
+                    r.generation==tq::ram_uncached_generation && original[item.id].generation!=r.generation &&
+                    before[slot].id==item.id && before[slot].owner==current.owner &&
+                    before[slot].generation==original[item.id].generation)replaced_cached_block=true;
             const bool hit=current.sets && r.generation!=tq::ram_uncached_generation && slot>=0 && slot<slots_count &&
                 before[slot].id==item.id && before[slot].owner==current.owner && before[slot].generation==r.generation;
             if(hit) {++expected_hits;records[item.id].image.key=records[item.id].image.value=nullptr;}
@@ -770,6 +778,8 @@ void fixed_cache_graph(int count,int sets,int& cases,bool appended=false,bool wi
         }
         ++cases;
     }
+    if(appended && slots_count>=count && !replaced_cached_block)
+        throw std::runtime_error("Append replay did not exercise a stale cache entry");
     if(!appended && sets>owners && slots_count>=count && slots_count<=count*(owners-1)) {
         // Interleaved layers share a pool smaller than their combined selections.
         check(cudaError_t(tq::tq_reset_ram_stage_cache(layout,graph.stream)));
