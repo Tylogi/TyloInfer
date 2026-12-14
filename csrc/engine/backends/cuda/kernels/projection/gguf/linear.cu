@@ -68,10 +68,14 @@ __global__ void snapshot_direct_cpu_plan(const std::uint64_t* source,const std::
     __syncthreads();
     stream_plan_detail::copy_payload(p,header);
 }
-template<typename Input>
+template<typename Input, bool Dependent>
 __global__ void quantize_q8(const Input* input, std::int64_t count, block_q8_1* output) {
+    if constexpr (Dependent) {
+        dependent_release();
+        dependent_wait();
+    }
     const auto i = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i < count)store_q8(input[i],i,output); // complete 32-lane blocks
+    if (i < count) store_q8<Dependent>(input[i],i,output); // complete 32-lane blocks
 }
 __global__ void quantize_gdn_q8(const float* input,block_q8_1* output) {
     dependent_release();
@@ -479,23 +483,34 @@ std::uint64_t q8_row_bytes(std::int64_t columns) {
     if (columns <= 0 || columns % 32) throw std::invalid_argument("GGUF Q8 activation requires complete 32-value blocks");
     return std::uint64_t(columns / 32) * sizeof(block_q8_1);
 }
-void quantize_input(const float* input, std::int64_t tokens, std::int64_t columns,
-    void* packed, cudaStream_t stream) {
+namespace {
+template<class Input>
+void submit_q8(const Input* input, std::int64_t tokens, std::int64_t columns,
+               void* packed, cudaStream_t stream) {
     q8_row_bytes(columns);
     if (!tokens) return;
-    quantize_q8<<<static_cast<unsigned>((tokens * columns + 255) / 256), 256, 0, stream>>>(
-        input, tokens * columns, static_cast<block_q8_1*>(packed));
+    const auto count=tokens*columns;
+    const auto blocks=static_cast<unsigned>((count+255)/256);
+    auto* output=static_cast<block_q8_1*>(packed);
+    // Single-row projections can prefetch immutable weights while the
+    // activation is encoded. Wider batches retain ordinary stream ordering.
+    if(tokens==1)
+        launch_dependent(true,quantize_q8<Input,true>,blocks,256,0,stream,input,count,output);
+    else
+        quantize_q8<Input,false><<<blocks,256,0,stream>>>(input,count,output);
     checked_launch();
+}
+} // namespace
+void quantize_input(const float* input, std::int64_t tokens, std::int64_t columns,
+    void* packed, cudaStream_t stream) {
+    submit_q8(input,tokens,columns,packed,stream);
 }
 void quantize_gdn_input(const float* input,void* packed,cudaStream_t stream) {
     launch_dependent(true,quantize_gdn_q8,8,256,0,stream,input,static_cast<block_q8_1*>(packed));
     checked_launch();
 }
 void quantize_input_f16(const void* input,std::int64_t tokens,std::int64_t columns,void* packed,cudaStream_t stream) {
-    q8_row_bytes(columns);if(!tokens)return;
-    quantize_q8<<<static_cast<unsigned>((tokens*columns+255)/256),256,0,stream>>>(
-        static_cast<const half*>(input),tokens*columns,static_cast<block_q8_1*>(packed));
-    checked_launch();
+    submit_q8(static_cast<const half*>(input),tokens,columns,packed,stream);
 }
 bool supports_interleaved_activation(ggml_type type,std::int64_t tokens) noexcept {
     return tokens>=2 && tokens<=4 &&

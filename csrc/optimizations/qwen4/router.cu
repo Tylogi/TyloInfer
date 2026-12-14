@@ -87,7 +87,7 @@ __global__ void project_router(const Input* input, __half* prepared, const float
             for (int t = 0; t < Tokens; ++t) {
                 float sum = threadIdx.x < Warps ? partial[r][t][threadIdx.x] : 0.f;
                 #pragma unroll
-                for (int offset = 16; offset; offset /= 2)
+                for (int offset = Warps / 2; offset; offset /= 2)
                     sum += __shfl_xor_sync(0xffffffff, sum, offset);
                 if (threadIdx.x == 0 && expert + r < experts) output[t * experts + expert + r] = sum;
             }
