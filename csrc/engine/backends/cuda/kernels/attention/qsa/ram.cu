@@ -465,7 +465,7 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
     }
 }
 
-__global__ void copy_planned_images(const RamBlockView* source,const SelectedBlock* selected,
+template<bool Paired> __global__ void copy_planned_images(const RamBlockView* source,const SelectedBlock* selected,
         TqBlockView* output,int count) {
     const int at=blockIdx.x;if(at>=count)return;
     const auto view=output[at];
@@ -473,8 +473,13 @@ __global__ void copy_planned_images(const RamBlockView* source,const SelectedBlo
     if(!(address&1u))return;
     const auto record=source[selected[at].id];
     auto* key=reinterpret_cast<std::uint8_t*>(address&~std::uintptr_t(1));
-    copy_image(key,record.image.key,record.key_bytes);
-    copy_image(const_cast<std::uint8_t*>(view.value),record.image.value,record.value_bytes);
+    if constexpr(Paired) {
+        if(threadIdx.x<32)copy_image<true>(key,record.image.key,record.key_bytes);
+        else copy_image<true>(const_cast<std::uint8_t*>(view.value),record.image.value,record.value_bytes);
+    } else {
+        copy_image(key,record.image.key,record.key_bytes);
+        copy_image(const_cast<std::uint8_t*>(view.value),record.image.value,record.value_bytes);
+    }
     __syncthreads();
     if(!threadIdx.x)output[at].key=key;
 }
@@ -815,9 +820,8 @@ int tq_stage_ram_selected_fixed(RamBlockView* sources,int capacity,
     plan<<<1,1024,0,stream>>>(sources,selected,output,static_cast<std::uint8_t*>(arena),
         count,capacity,stride,descriptor,directory,copied,hits,append,owners);
     auto error=cudaGetLastError();if(error!=cudaSuccess)return error;
-    // Two warps per block keep independent mapped reads in flight even
-    // when only a small fraction of the selected images missed the cache.
-    copy_planned_images<<<count,64,0,stream>>>(sources,selected,output,count);
+    // Overlap mapped key and value reads with one warp per payload.
+    copy_planned_images<true><<<count,64,0,stream>>>(sources,selected,output,count);
     return cudaGetLastError();
 }
 
@@ -854,7 +858,7 @@ int tq_stage_ram_selected_cached(const RamBlockView* sources,int capacity,
         stage_cache_misses<false,true,true,true><<<ctas,32,0,stream>>>(sources,selected,output,
             static_cast<std::uint8_t*>(arena),stride,cache,copied,device_cache,total,capacity);
         error=cudaGetLastError();if(error!=cudaSuccess)return error;
-        copy_planned_images<<<unsigned(total),256,0,stream>>>(sources,selected,output,total);
+        copy_planned_images<false><<<unsigned(total),256,0,stream>>>(sources,selected,output,total);
         return cudaGetLastError();
     }
     const auto grid=unsigned((std::int64_t(std::max(capacity,cache.sets))+255)/256);

@@ -652,9 +652,9 @@ void shared_cache_owners(int& cases) {
     ++cases;
 }
 
-void fixed_cache_graph(int count,int sets,int& cases,bool appended=false,bool window=false) {
+void fixed_cache_graph(int count,int sets,int& cases,bool appended=false,bool window=false,unsigned plane_bytes=0) {
     constexpr int capacity=2048,owners=3;
-    constexpr std::size_t stride=256;
+    const std::size_t stride=plane_bytes?2*((plane_bytes+15u)&~15u):256;
     const int slots_count=sets*tq::ram_cache_ways;
     Pinned payload(owners*capacity*stride);
     for(std::size_t i=0;i<owners*capacity*stride;++i)payload.host[i]=std::uint8_t(i*13+i/257);
@@ -698,6 +698,10 @@ void fixed_cache_graph(int count,int sets,int& cases,bool appended=false,bool wi
             auto& r=records[id];r={{payload.mapped+base+1,payload.mapped+base+133,
                 unsigned(i%3==0?0:i%3==1?254:4),tq::tq_precision_flags(255,12)},
                 unsigned(17+i%83),unsigned(11+i%97),std::uint64_t(replay/6+1)};
+            if(plane_bytes) {
+                r.image={payload.mapped+base,payload.mapped+base+stride/2,254,254};
+                r.key_bytes=r.value_bytes=plane_bytes;
+            }
             ids[i]={id,unsigned(i%15+1)};
             if(i%47==0)ids[i].id=-1;
             if(i%61==0)ids[i].id=capacity;
@@ -799,6 +803,8 @@ int main()try {
     if(!mapped){std::puts("SKIP: mapped host memory unavailable");return 77;}
     int cases=0;
     for(bool append:{false,true})fixed_cache_graph(4*513,65,cases,append,true);
+    // Aligned planes span multiple warp iterations and end in a byte tail.
+    fixed_cache_graph(33,1,cases,false,false,2072);
     if(std::getenv("TYLOINFER_TEST_RAM_FIXED_ONLY")) {
         // Include exact thread boundaries and a partial final clock-scan tile.
         for(int count:{32,33,512,513,1024})for(int sets:{1,65,128})fixed_cache_graph(count,sets,cases);
