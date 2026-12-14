@@ -917,16 +917,19 @@ void shared_cache_late_session() {
     auto scope=executor.enter();
     executor.init_kv({},true);
     const auto options=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
-    auto host=::tyloi::cuda::empty({1,int64_t(sizeof(tq::SelectedBlock))},options.device(::tyloi::kCPU));
-    *host.data_ptr<tq::SelectedBlock>()={0,15};
+    auto host=::tyloi::cuda::empty({2,int64_t(sizeof(tq::SelectedBlock))},options.device(::tyloi::kCPU));
+    for(int i=0;i<2;++i)host.data_ptr<tq::SelectedBlock>()[i]={0,15};
     const auto selected=host.to(options);
     constexpr int capacity=16,rows=4;
     const auto live=::tyloi::cuda::zeros({capacity,int64_t(sizeof(tq::TqBlockView))},options);
-    const auto stage=[&](tyloi::cuda::QsaRamCache& cache) {
-        const auto view=cache.stage(selected,1,1,live,{},4,0,false,true).to(::tyloi::kCPU);
-        return *view.data_ptr<tq::TqBlockView>();
+    const auto stage=[&](tyloi::cuda::QsaRamCache& cache,int queries=1) {
+        const auto view=cache.stage(selected.narrow(0,0,queries),queries,1,live,{},4,0,false,queries==1).to(::tyloi::kCPU);
+        const auto* values=view.data_ptr<tq::TqBlockView>();
+        if(queries==2 && (values[0].key!=values[1].key || values[0].value!=values[1].value))
+            throw std::runtime_error("Duplicate verification reads did not share one KV image");
+        return values[0];
     };
-    const auto bind=[&](tyloi::cuda::QsaRamCache& cache,std::uint8_t value) {
+    const auto bind=[&](tyloi::cuda::QsaRamCache& cache,std::uint8_t value,int queries) {
         std::vector<tq::MicroblockImage> images(1);
         images[0].key.assign(rows*512,value);
         images[0].value.assign(rows*512,value+1);
@@ -934,17 +937,17 @@ void shared_cache_late_session() {
         cache.append(std::move(images),1);
         cache.wait();
         cache.prepare();
-        const auto transient=stage(cache);
+        const auto transient=stage(cache,queries);
         cache.activate_graph_cache(executor.kv_memory(),0,cache.graph_cache_metadata().second);
-        const auto cached=stage(cache);
+        const auto cached=stage(cache,queries);
         if(!cached.key || cached.key==transient.key || cached.key!=stage(cache).key)
             throw std::runtime_error("A later QSA session did not reuse the shared stage cache");
         return cached.key;
     };
     tyloi::cuda::QsaRamCache first(capacity,rows,1,16,options,live,false,{},{},false);
-    const auto* a=bind(first,11);
+    const auto* a=bind(first,11,1);
     tyloi::cuda::QsaRamCache second(capacity,rows,1,16,options,live,false,{},{},false);
-    const auto* b=bind(second,29);
+    const auto* b=bind(second,29,2);
     std::uint8_t values[2]{};
     TYLOINFER_CUDA_CHECK(cudaMemcpy(values,a,1,cudaMemcpyDeviceToHost));
     TYLOINFER_CUDA_CHECK(cudaMemcpy(values+1,b,1,cudaMemcpyDeviceToHost));

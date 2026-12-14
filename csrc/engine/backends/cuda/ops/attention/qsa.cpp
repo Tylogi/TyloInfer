@@ -2304,7 +2304,9 @@ void Qsa::Graph::activate_ram_cache(std::size_t replay_growth) const {
     std::vector<cuda::QsaRamCache*> caches;
     std::unordered_map<int,std::size_t> directory_reserve;
     for(std::size_t i=0;i<impl_->requests.size();++i) {
-        if (impl_->width(i) != 1 || !(impl_->rows[i].pending_kind & 3) || (impl_->rows[i].pending_kind & 12)) continue;
+        // Verification can be a session's first graph. The staging owner
+        // records whether this window supports the shared cache at capture.
+        if (!(impl_->rows[i].pending_kind & 3) || (impl_->rows[i].pending_kind & 12)) continue;
         for(const auto& layer:impl_->requests[i].layers) {
             auto* ram=layer.second->impl_->cache.adaptive->ram();
             if(ram && std::find(caches.begin(),caches.end(),ram)==caches.end()) {
