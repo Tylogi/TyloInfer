@@ -1,5 +1,6 @@
 #include "../ffn/residual/bf16_activation.cuh"
 #include "dense.h"
+#include "../warp_sums.cuh"
 #include "engine/backends/cuda/kernels/moe/routed_snapshot.h"
 #include "engine/backends/cuda/native/context.h"
 #include <stdexcept>
@@ -100,15 +101,12 @@ __global__ __launch_bounds__(128) void dense_indexed_projection_kernel(
     }
 }
 
-template<bool Vectorized,int Rows=1,int QueryTiles=2>
+template<bool Vectorized,int Columns,bool Full>
 __global__ __launch_bounds__(256) void dense_f32_projection_kernel(
-        const float* __restrict__ input,const float* __restrict__ weight,float* output,int width,int outputs) {
- // Share each activation load across two outputs and weight loads across
- // queries. Query tiling changes occupancy, never a query's summation tree.
+        const float* __restrict__ input,const float* __restrict__ weight,float* output,int width,int outputs,int rows) {
+ // Two outputs share activation loads. The last query tile may be partial.
  constexpr int Tile=2;
- constexpr int Columns=(Rows+QueryTiles-1)/QueryTiles;
- const int row0=(blockIdx.x/QueryTiles)*Tile,first=(blockIdx.x%QueryTiles)*Columns;
- if(first>=Rows)return;
+ const int row0=blockIdx.x*Tile,first=blockIdx.y*Columns;
  const int lane=threadIdx.x&31,warp=threadIdx.x>>5;
  float sums[Tile][Columns]{};
  if constexpr(Vectorized) {
@@ -117,7 +115,7 @@ __global__ __launch_bounds__(256) void dense_f32_projection_kernel(
    #pragma unroll
    for(int r=0;r<Tile;++r)if(row0+r<outputs)w[r]=reinterpret_cast<const float4*>(weight+int64_t(row0+r)*width)[i];
    #pragma unroll
-   for(int m=0;m<Columns;++m)if(first+m<Rows) {
+   for(int m=0;m<Columns;++m)if(Full||first+m<rows) {
     const auto x=reinterpret_cast<const float4*>(input+int64_t(first+m)*width)[i];
     #pragma unroll
     for(int r=0;r<Tile;++r) {
@@ -132,7 +130,7 @@ __global__ __launch_bounds__(256) void dense_f32_projection_kernel(
    #pragma unroll
    for(int r=0;r<Tile;++r)if(row0+r<outputs)w[r]=weight[int64_t(row0+r)*width+i];
    #pragma unroll
-   for(int m=0;m<Columns;++m)if(first+m<Rows) {
+   for(int m=0;m<Columns;++m)if(Full||first+m<rows) {
     const float x=input[int64_t(first+m)*width+i];
     #pragma unroll
     for(int r=0;r<Tile;++r)sums[r][m]=fmaf(w[r],x,sums[r][m]);
@@ -140,26 +138,27 @@ __global__ __launch_bounds__(256) void dense_f32_projection_kernel(
   }
  }
  __shared__ float partial[Tile][Columns][8];
+ // Share the FP32 butterfly between lanes, then reduce eight warps per query.
+ namespace sums_op=tyloi::cuda::warp_sums;
+ constexpr int Capacity=sums_op::capacity(Columns);
+ const int token=sums_op::index<Capacity>(lane);
  #pragma unroll
  for(int r=0;r<Tile;++r) {
+  float values[Capacity]{};
   #pragma unroll
-  for(int m=0;m<Columns;++m) {
-   #pragma unroll
-   for(int step=16;step;step>>=1)sums[r][m]+=__shfl_xor_sync(0xffffffffu,sums[r][m],step);
-   if(lane==0)partial[r][m][warp]=sums[r][m];
-  }
+  for(int m=0;m<Columns;++m)values[m]=sums[r][m];
+  const float sum=sums_op::reduce<Capacity>(values,lane);
+  if(token<Columns && lane==sums_op::owner<Capacity>(token))
+   partial[r][token][warp]=sum;
  }
  __syncthreads();
- if(warp==0) {
+ const int m=threadIdx.x/8,part=lane%8;
+ if(warp*4<Columns) {
   #pragma unroll
   for(int r=0;r<Tile;++r) {
-   #pragma unroll
-   for(int m=0;m<Columns;++m) {
-    float sum=lane<8?partial[r][m][lane]:0.f;
-    #pragma unroll
-    for(int step=16;step;step>>=1)sum+=__shfl_xor_sync(0xffffffffu,sum,step);
-    if(lane==0&&row0+r<outputs&&first+m<Rows)output[int64_t(first+m)*outputs+row0+r]=sum;
-   }
+   const float x=m<Columns?partial[r][m][part]:0.f;
+   const float sum=sums_op::plain<4,8>(x);
+   if(!part&&row0+r<outputs&&m<Columns&&first+m<rows)output[int64_t(first+m)*outputs+row0+r]=sum;
   }
  }
 }
@@ -413,7 +412,7 @@ __global__ void __launch_bounds__(256) gr_bf16_up_mix_kernel(
     const auto rows=input.numel()/input.size(-1);
     // Fuse the existing short-window singleton calls with the same FMA and
     // reduction order. Larger windows retain the GEMM path below the adapter.
-    if(rows<1 || rows>8)return {};
+    if(rows<1 || rows>32)return {};
     static thread_local int cached_device=-1,sms=0;
     if(cached_device!=input.get_device()) {
         TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&sms,cudaDevAttrMultiProcessorCount,input.get_device()));
@@ -426,20 +425,24 @@ __global__ void __launch_bounds__(256) gr_bf16_up_mix_kernel(
     for(const auto& tensor:{input,weight,output})mfq_cuda_record_stream(tensor,stream);
     const bool vectorized=weight.size(1)%4==0 &&
         (reinterpret_cast<std::uintptr_t>(input.data_ptr())|reinterpret_cast<std::uintptr_t>(weight.data_ptr()))%16==0;
-    const auto launch=[&]<int M>() {
-        const auto queries=[&]<int Tiles>() {
-            const auto kernel=vectorized?dense_f32_projection_kernel<true,M,Tiles>:dense_f32_projection_kernel<false,M,Tiles>;
-            kernel<<<unsigned(((weight.size(0)+1)/2)*Tiles),256,0,stream.stream()>>>(input.data_ptr<float>(),weight.data_ptr<float>(),
-                output.data_ptr<float>(),int(weight.size(1)),int(weight.size(0)));
-            if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream.stream(),"dense_f32_projection",
-                reinterpret_cast<const void*>(kernel),"M="+std::to_string(M)+" N="+std::to_string(weight.size(0))+" K="+std::to_string(weight.size(1))+" output_tile=2 query_tiles="+std::to_string(Tiles));
+    // Keep the accumulator count bounded as more verification rows arrive.
+    const int columns=rows<=8 && (weight.size(0)+1)/2<int64_t(sms)*2
+        ? int((rows+1)/2) : std::min(int(rows),8);
+    const int tiles=(int(rows)+columns-1)/columns;
+    const auto launch=[&]<int Columns>() {
+        const auto select=[&]<bool Full>() {
+            return vectorized?dense_f32_projection_kernel<true,Columns,Full>
+                             :dense_f32_projection_kernel<false,Columns,Full>;
         };
-        // Retain two query tiles only when output tiles alone provide fewer
-        // than two CTAs per processor. Wider projections read weights once.
-        if(M==1 || (weight.size(0)+1)/2>=int64_t(sms)*2)queries.template operator()<1>();
-        else queries.template operator()<2>();
+        const auto kernel=rows%Columns==0?select.template operator()<true>():select.template operator()<false>();
+        kernel<<<dim3(unsigned((weight.size(0)+1)/2),tiles),256,0,stream.stream()>>>(
+            input.data_ptr<float>(),weight.data_ptr<float>(),output.data_ptr<float>(),
+            int(weight.size(1)),int(weight.size(0)),int(rows));
+        if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream.stream(),"dense_f32_projection",
+            reinterpret_cast<const void*>(kernel),"M="+std::to_string(rows)+" N="+std::to_string(weight.size(0))+
+            " K="+std::to_string(weight.size(1))+" output_tile=2 query_tiles="+std::to_string(tiles));
     };
-    switch(rows) {
+    switch(columns) {
         case 1:launch.template operator()<1>();break;case 2:launch.template operator()<2>();break;
         case 3:launch.template operator()<3>();break;case 4:launch.template operator()<4>();break;
         case 5:launch.template operator()<5>();break;case 6:launch.template operator()<6>();break;

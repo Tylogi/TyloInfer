@@ -1859,8 +1859,11 @@ private:
             for (const auto& request : requests)
                 maximum = std::min(maximum, request->depth->maximum_depth());
         if (!mtp_cohort_ || mtp_cohort_->requests() != ids || mtp_cohort_->ordinary_requests() != ordinary ||
-                (device_.is_metal() && mtp_cohort_->maximum() != maximum))
+                (device_.is_metal() && mtp_cohort_->maximum() != maximum)) {
             mtp_cohort_.emplace(std::move(ids), maximum, ordinary, device_.is_metal());
+            if (device_.is_cuda() && config_.cuda_graph && !ordinary && maximum > 1 && !mtp_->blockwise_drafting())
+                mtp_cohort_->begin_graph_calibration(weights_.activity().streamed_bytes);
+        }
         auto horizon = std::numeric_limits<std::int64_t>::max();
         for (const auto& request : requests) if (request->speculative)
             horizon = std::min({horizon, context - request->state->position(),
@@ -1887,6 +1890,7 @@ private:
                 depth ? static_cast<int>(row->accepted) : 0});
             ready &= !row->verified.initialized;
         }
+        mtp_cohort_->check_transfers([&] { return weights_.activity().streamed_bytes; });
         const auto parks = mtp_cohort_->parks();
         const bool was_parked = mtp_cohort_->remaining() != 0;
         mtp_cohort_->observe(depth, accepted, cohort_started_, mtp::DepthPolicy::Clock::now(), ready, false);

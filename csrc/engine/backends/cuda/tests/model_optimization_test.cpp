@@ -1712,7 +1712,7 @@ static void test_router_projection(const models::qwen4::Layer& optimized_layer) 
     ops::ExpertSpec original_experts;
     original_layer.configure_experts(original_experts);
     require(!original_experts.gate_up,"generic expert kernels changed");
-    for (int width : {37, 2048, 3073}) for (int experts : {17, 256}) for (int rows : {1, 2, 3, 4, 5, 6, 7, 8, 9}) {
+    for (int width : {37, 2048, 3073}) for (int experts : {17, 256}) for (int rows : {1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16, 24, 32}) {
         auto input = random_values({rows, width}, kFloat16, 13 + rows);
         auto weight = random_values({experts, width}, kFloat32, 37 + experts);
         const auto expected = original_layer.router_logits(input, weight);
@@ -1739,7 +1739,7 @@ static void test_router_projection(const models::qwen4::Layer& optimized_layer) 
             auto fallback = ops::cast(input, dtype);
             same(optimized_layer.router_logits(fallback, weight), original_layer.router_logits(fallback, weight));
         }
-        if (width == 2048 && experts == 256 && (rows <= 4 || rows == 8)) {
+        if (width == 2048 && experts == 256 && (rows <= 4 || rows % 4 == 0)) {
             const auto baseline = router_time(original_layer, input, weight);
             const auto optimized = router_time(optimized_layer, input, weight);
             std::cout << "router M=" << rows << " generic_us=" << baseline
