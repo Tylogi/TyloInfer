@@ -83,7 +83,7 @@ struct Residual::Impl {
     bool use_native(const mlx::core::array& value) const {
         const auto rows = value.size() / value.shape(-1);
         if (config.hidden == 2048)
-            return native && rows >= 3 && rows <= 32 &&
+            return native && rows >= 1 && rows <= 2048 &&
                 (value.dtype() == mlx::core::bfloat16 || value.dtype() == mlx::core::float32);
         const bool single = down.affine_weight_ref() || (down.dense_weight_ref() && injection);
         const bool small = injection && injection->dense_weight_ref() && down.dense_weight_ref() &&

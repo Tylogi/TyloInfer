@@ -5,7 +5,13 @@ kernel void hyper_norm_loaded(device const Input* input [[buffer(0)]],
     constant HyperConnectionParams& p [[buffer(5)]], uint row [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],
     uint sg [[simdgroup_index_in_threadgroup]]) {
-    if (row >= p.rows) return;
+    if (row >= p.rows) {
+        if constexpr (Hidden == 2048) {
+            for (uint col = tid; col < Hidden * kStreams; col += kRowThreads)
+                normalized[ulong(row) * Hidden * kStreams + col] = 0;
+        }
+        return;
+    }
     static_assert(Hidden % kRowThreads == 0, "a stream has a whole number of values per thread");
     constexpr uint width = kStreams * Hidden, Values = Hidden / kRowThreads;
     const auto source = input + ulong(row) * width;
@@ -50,7 +56,13 @@ kernel void hyper_norm_quarters(device const Input* input [[buffer(0)]],
     constant HyperConnectionParams& p [[buffer(5)]], uint row [[threadgroup_position_in_grid]],
     uint thread_id [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],
     uint sg [[simdgroup_index_in_threadgroup]]) {
-    if (row >= p.rows) return;
+    if (row >= p.rows) {
+        if constexpr (Hidden == 2048) {
+            for (uint col = thread_id; col < Hidden * kStreams; col += kRowThreads * kStreams)
+                normalized[ulong(row) * Hidden * kStreams + col] = 0;
+        }
+        return;
+    }
     static_assert(Hidden % kRowThreads == 0, "a stream has a whole number of values per thread");
     constexpr uint width = kStreams * Hidden, Values = Hidden / kRowThreads;
     const uint quarter = thread_id / kRowThreads, tid = thread_id % kRowThreads;
