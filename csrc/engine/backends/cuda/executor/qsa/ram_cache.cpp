@@ -981,13 +981,13 @@ struct QsaRamCache::Impl {
         const auto* private_cache=tyloi::cuda::env_lookup("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES");
         if(!ssd && (!private_cache || !*private_cache))
             shared_cache_bytes=setting("TYLOINFER_QSA_RAM_SHARED_VRAM_CACHE_BYTES",100ULL<<20);
-        if(shared_cache_bytes && !adaptive_precision && count<=1024 &&
+        const auto sets=std::min<std::size_t>(INT_MAX/qsa::ram_cache_ways,cache_bytes/cache_stride/qsa::ram_cache_ways);
+        if((shared_cache_bytes || sets) && !ssd && !adaptive_precision && count<=1024 &&
                 std::size_t(capacity)*sizeof(std::int32_t)<=(1u<<20) &&
                 tyloi::cuda::env_flag("TYLOINFER_QSA_FIXED_CACHE",true)) {
             cache_directory=::tyloi::cuda::empty({capacity},options.dtype(::tyloi::kInt32));
             check(cudaMemsetAsync(cache_directory.data_ptr(),0xff,cache_directory.nbytes(),mfq_current_cuda_stream()));
         }
-        const auto sets=std::min<std::size_t>(INT_MAX/qsa::ram_cache_ways,cache_bytes/cache_stride/qsa::ram_cache_ways);
         if(sets) {
             const auto payload_bytes=sets*qsa::ram_cache_ways*cache_stride;
             // RAM-only caches also acquire compressed tiers under pressure.
@@ -2367,15 +2367,14 @@ QsaRamCache::Tensor QsaRamCache::stage(const Tensor& selected,int queries,int co
         const auto* executor=Executor::active();
         if(executor && executor->kv_memory())s.shared_cache_stream=stream;
     }
-    const bool fixed_shared=!s.gpu_cache.sets && shared_sets && s.shared_cache_stream &&
-        *s.shared_cache_stream==stream && s.cache_directory.defined();
-    if(!split_copy && !fixed_shared)publish_append();
+    const bool use_shared=shared_sets && s.shared_cache_stream && *s.shared_cache_stream==stream;
+    // The descriptor and generation checks are identical for per-layer and
+    // shared fixed-width slots. Non-unique windows supply an ownership table.
+    const bool fixed=(unique || window) && s.cache_directory.defined() && (s.gpu_cache.sets || use_shared);
+    if(!split_copy && !fixed)publish_append();
     if(split_copy) {if(hydrate_missing)stage_step(qsa::RamStageStep::Hydrated);}
-    else if(s.gpu_cache.sets)check(qsa::tq_stage_ram_selected_cached(s.sources.data_ptr<qsa::RamBlockView>(),s.capacity,selected.data_ptr<qsa::SelectedBlock>(),queries,count,
-        a.first.data_ptr<std::uint32_t>(),a.views.data_ptr<qsa::TqBlockView>(),a.payload.data_ptr(),a.payload.numel(),a.stride,s.cache_envelope(),nullptr,nullptr,mfq_current_cuda_stream(),
-        static_cast<const qsa::RamStageCache*>(s.cache_parameters.data_ptr())));
-    else if(shared_sets && s.shared_cache_stream && *s.shared_cache_stream==stream) {
-        if(s.cache_directory.defined())check(qsa::tq_stage_ram_selected_fixed(
+    else if(fixed) {
+        check(qsa::tq_stage_ram_selected_fixed(
             s.sources.data_ptr<qsa::RamBlockView>(),s.capacity,selected.data_ptr<qsa::SelectedBlock>(),queries*count,
             a.views.data_ptr<qsa::TqBlockView>(),a.payload.data_ptr(),a.payload.numel(),a.stride,
             s.cache_parameters.data_ptr<qsa::RamStageCache>(),s.cache_directory.data_ptr<std::int32_t>(),
@@ -2383,14 +2382,15 @@ QsaRamCache::Tensor QsaRamCache::stage(const Tensor& selected,int queries,int co
                 position.defined()?position.data_ptr<int64_t>():nullptr,host_position,appended,
                 unsigned(s.fp16_bytes),unsigned(s.affine_bytes)}:qsa::RamStageAppend{},
                 window?a.first.data_ptr<std::uint32_t>():nullptr));
-        else {
-        qsa::RamStageCache envelope;
-        envelope.sets=int(shared_sets);
+    }
+    else if(s.gpu_cache.sets || use_shared) {
+        qsa::RamStageCache envelope{};
+        if(s.gpu_cache.sets)envelope=s.cache_envelope();
+        else envelope.sets=int(shared_sets);
         check(qsa::tq_stage_ram_selected_cached(s.sources.data_ptr<qsa::RamBlockView>(),s.capacity,
-            selected.data_ptr<qsa::SelectedBlock>(),queries,count,nullptr,a.views.data_ptr<qsa::TqBlockView>(),
-            a.payload.data_ptr(),a.payload.numel(),a.stride,envelope,nullptr,nullptr,stream,
-            static_cast<const qsa::RamStageCache*>(s.cache_parameters.data_ptr())));
-        }
+            selected.data_ptr<qsa::SelectedBlock>(),queries,count,unique?nullptr:a.first.data_ptr<std::uint32_t>(),
+            a.views.data_ptr<qsa::TqBlockView>(),a.payload.data_ptr(),a.payload.numel(),a.stride,
+            envelope,nullptr,nullptr,stream,s.cache_parameters.data_ptr<qsa::RamStageCache>()));
     }
     else {
         // Single-query graph top-k emits each complete block and the tail once.
@@ -2412,7 +2412,7 @@ QsaRamCache::Tensor QsaRamCache::stage(const Tensor& selected,int queries,int co
     copy_guard.pending=false;
     if(const auto* trace=tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
         static thread_local unsigned reported=0;const unsigned mask=1u<<(queries-1);
-        if(!(reported&mask)){reported|=mask;std::fprintf(stderr,"native_qsa_ram_stage actual_match=1 queries=%d bits=%d union_copy=1 cache_bytes=%zu shared_stream_arena=1\n",queries,s.bits,s.gpu_cache.payload_bytes);}
+        if(!(reported&mask)){reported|=mask;std::fprintf(stderr,"native_qsa_ram_stage actual_match=1 queries=%d bits=%d union_copy=1 cache_bytes=%zu shared_stream_arena=1 fixed_stage=%d\n",queries,s.bits,s.gpu_cache.payload_bytes,int(fixed));}
     }
     return a.views;
 }

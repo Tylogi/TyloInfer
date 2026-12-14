@@ -67,13 +67,14 @@ void setting(const char* name,const std::string& value) {
     if (value.empty()) tyloi::cuda::env_clear(name);
     else tyloi::cuda::env_set(name,value.c_str());
 }
-void run(int bits,int heads,int width,std::size_t cache_bytes,int initial_count=11,bool resident=false,bool async_history=false) {
+void run(int bits,int heads,int width,std::size_t cache_bytes,int initial_count=11,bool resident=false,
+         bool async_history=false,bool fixed_precision=false) {
     setting("TYLOINFER_QSA_RAM_KV_BITS",std::to_string(bits));
     setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES",std::to_string(cache_bytes));
     const auto f=::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32),h=f.dtype(::tyloi::kFloat16);
     constexpr int kh=2,iw=13,length=192;
     tyloi::cuda::QsaTqCache cache(192,heads,kh,width,3,iw,192,f,false,
-        resident?std::optional<int>(0):std::nullopt,{},resident);
+        resident?std::optional<int>(0):std::nullopt,{},resident || fixed_precision);
     if(resident)cache.set_budget(1);
     std::vector<float> source(length*kh*width);
     for(std::size_t i=0;i<source.size();++i)source[i]=.04f*std::sin(float(i)*.13f)+.01f*std::cos(float(i)*.007f);
@@ -2585,6 +2586,10 @@ int main(int argc,char** argv)try {
     for(int bits:{16,8,4})for(std::size_t bytes:{std::size_t(0),std::size_t(1)<<20}) {
         run(bits,6,63,bytes);run(bits,24,256,bytes);run(bits,12,257,bytes);
     }
+    // Force both eviction and a full working-set fit while replaying the
+    // same graph after a reset with new values at the old block indices.
+    for(std::size_t bytes:{std::size_t(96)<<10,std::size_t(1)<<20})
+        run(8,16,256,bytes,11,false,false,true);
     for(int bits:{16,8,4})snapshot_roundtrip(bits);
     ram_pressure_retained_graph();
     pressure(argc>1?argv[1]:(std::filesystem::current_path()/"qsa-ram-runtime-ssd-test-data").string());
