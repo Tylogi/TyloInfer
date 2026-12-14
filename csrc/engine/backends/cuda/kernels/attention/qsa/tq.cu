@@ -1250,6 +1250,7 @@ template<int W,bool Half,int PrefetchedParts=0> __global__ void merge_output(con
     void* output,float* log_norm,int width,int parts,const void* gate,bool gate_half,int heads,int64_t gt,int64_t gh,void* quantized_output,
     const SelectedBlock* selected,const int64_t* positions,float* hits,int count) {
     if(quantized_output) {tyloi::cuda::dependent_release();tyloi::cuda::dependent_wait();}
+    if constexpr(PrefetchedParts)parts=PrefetchedParts;
     const int d=threadIdx.x,row=blockIdx.x;
     // Each selection slot has one owner across this query's output heads.
     // RAM history needs these hits but no attention-mass reduction.
@@ -1262,28 +1263,47 @@ template<int W,bool Half,int PrefetchedParts=0> __global__ void merge_output(con
             if(block.id>=0 && (block.token_mask&mask))atomicAdd(hits+block.id,1.f);
         }
     }
-    float values[PrefetchedParts?PrefetchedParts:1];
-    if constexpr(PrefetchedParts) {
-        #pragma unroll
-        for(int p=0;p<PrefetchedParts;++p)values[p]=partial[(int64_t(row)*parts+p)*W+d];
-        __threadfence_block();
-    }
-    __shared__ float work[W],factors[128],denominator;
+    // Load each partition's maximum and mass once, before reading the output tiles.
+    constexpr int MaxParts=128;
+    static_assert(PrefetchedParts<=MaxParts);
+    __shared__ float work[W],factors[MaxParts],denominator;
     if (d<32) {
+        constexpr int rounds=((PrefetchedParts?PrefetchedParts:MaxParts)+31)/32;
+        float maxima[rounds],masses[rounds];
         float maximum=-CUDART_INF_F;
-        for(int p=d;p<parts;p+=32)maximum=fmaxf(maximum,stats[(int64_t(row)*parts+p)*2]);
+        #pragma unroll
+        for(int k=0;k<rounds;++k) {
+            const int p=d+k*32;
+            const auto at=(int64_t(row)*parts+p)*2;
+            maxima[k]=p<parts?stats[at]:-CUDART_INF_F;
+            masses[k]=p<parts?stats[at+1]:0.f;
+            maximum=fmaxf(maximum,maxima[k]);
+        }
         maximum=warp_max(maximum);
         float local_mass=0;
-        for(int p=d;p<parts;p+=32) {
-            const auto at=(int64_t(row)*parts+p)*2;
-            const float factor=isfinite(stats[at])?expf(stats[at]-maximum):0;
-            factors[p]=factor;local_mass+=factor*stats[at+1];
+        #pragma unroll
+        for(int k=0;k<rounds;++k) {
+            const int p=d+k*32;
+            if(p<parts) {
+                const float factor=isfinite(maxima[k])?expf(maxima[k]-maximum):0.f;
+                factors[p]=factor;local_mass+=factor*masses[k];
+            }
         }
         const float mass=warp_sum(local_mass);
         if(!d) {
             denominator=mass;
             if(log_norm)log_norm[row]=mass>0?maximum+logf(mass):-CUDART_INF_F;
         }
+    }
+
+    const float sign=d<width?signs[d]:0.f;
+    const float activation=gate && d<width?
+        1.f/(1.f+expf(-read_input(gate,gate_half,int64_t(row/heads)*gt+int64_t(row%heads)*gh+d))):1.f;
+    float values[PrefetchedParts?PrefetchedParts:1];
+    if constexpr(PrefetchedParts) {
+        #pragma unroll
+        for(int p=0;p<PrefetchedParts;++p)values[p]=partial[(int64_t(row)*parts+p)*W+d];
+        __threadfence_block();
     }
     __syncthreads();
     float sum=0;
@@ -1294,8 +1314,8 @@ template<int W,bool Half,int PrefetchedParts=0> __global__ void merge_output(con
     float x=denominator>0?sum/denominator:0;
     x=tyloi::cuda::hadamard::transform<W>(x,work);
     if (d<width) {
-        float value=x*signs[d]*rsqrtf(float(W));
-        if(gate)value*=1.f/(1.f+expf(-read_input(gate,gate_half,int64_t(row/heads)*gt+int64_t(row%heads)*gh+d)));
+        float value=x*sign*rsqrtf(float(W));
+        if(gate)value*=activation;
         if(quantized_output) {
             const float rounded=Half?__half2float(__float2half_rn(value)):value;
             tyloi::cuda::gguf::store_q8(rounded,int64_t(row)*width+d,static_cast<block_q8_1*>(quantized_output));
