@@ -17,6 +17,7 @@
 namespace tyloi::engine::mtp { struct ChainVerification; }
 namespace tyloi::metal {
 namespace detail {
+int dflash2_history_columns(int window, std::span<const int> positions);
 // Short, unwrapped DFlash2 ring attention for 32/8 and 16/2 query/KV heads.
 mlx::core::array dflash2_ring_attention(const mlx::core::array& query,
     const mlx::core::array& key, const mlx::core::array& value,

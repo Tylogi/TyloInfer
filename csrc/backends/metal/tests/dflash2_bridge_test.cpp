@@ -171,7 +171,13 @@ void check_tree_policy() {
 }
 
 void check_ring_attention() {
-    for (const int heads : {16, 32}) for (const int lanes : {2, 3, 4, 8}) {
+    const auto columns = [](int a, int b, int window = 2048) {
+        return metal::detail::dflash2_history_columns(window, std::array{a, b});
+    };
+    require(columns(0, 0) == 128 && columns(128, 3) == 128 && columns(1, 129) == 256 &&
+        columns(2047, 167) == 2048 && columns(0, 2048) == 2048 && columns(2049, 1) == 2048 &&
+        columns(16, 32, 512) == 512, "DFlash2 history width omitted a live or wrapped slot");
+    for (const int heads : {16, 32}) for (const int lanes : {1, 2, 3, 4, 8}) {
         const int kv = heads == 16 ? 2 : 8;
         const auto signal = [](mx::Shape shape, float offset) {
             int count = 1; for (const int size : shape) count *= size;
@@ -185,8 +191,7 @@ void check_ring_attention() {
             keys.push_back(signal({1, kv, 2048, 128}, lane * .3f));
             values.push_back(signal({1, kv, 2048, 128}, lane * .2f + 1.f));
         }
-        for (const int position : {0, 167, 2047}) {
-            if (lanes > 4 && position > 512) continue;
+        for (const int position : {0, 128, 129, 167, 513, 2047}) {
             std::vector<int> offsets;
             std::vector<mx::array> masks;
             for (int lane = 0; lane < lanes; ++lane) {
@@ -197,12 +202,41 @@ void check_ring_attention() {
                 masks.push_back(mx::reshape(mx::concatenate({(slots >= lower) & (slots < mx::array(end)),
                     mx::ones({8, 8}, mx::bool_)}, 1), {1, 1, 8, 2056}));
             }
+            const auto full_keys = mx::concatenate({mx::concatenate(keys, 0), key}, 2);
+            const auto full_values = mx::concatenate({mx::concatenate(values, 0), value}, 2);
+            const auto full_mask = mx::concatenate(masks, 0);
+            auto expected = mx::fast::scaled_dot_product_attention(query, full_keys, full_values,
+                1.f / std::sqrt(128.f), "", full_mask);
+            if (position != 2047) {
+                const int live = metal::detail::dflash2_history_columns(2048, offsets);
+                const auto pack = [&](const auto& history, const auto& next) {
+                    std::vector<mx::array> pieces;
+                    for (const auto& ring : history)
+                        pieces.push_back(mx::slice(ring, {0, 0, 0, 0}, {1, kv, live, 128}));
+                    return mx::concatenate({mx::concatenate(pieces, 0), next}, 2);
+                };
+                auto valid = mx::slice(full_mask, {0, 0, 0, 0}, {lanes, 1, 8, live});
+                auto mask = mx::concatenate({valid, mx::ones({lanes, 1, 8, 8}, mx::bool_)}, 3);
+                auto trimmed = mx::fast::scaled_dot_product_attention(query,
+                    pack(keys, key), pack(values, value), 1.f / std::sqrt(128.f), "", mask);
+                if (heads == 16) {
+                    const auto delta = mx::astype(trimmed, mx::float32) - mx::astype(expected, mx::float32);
+                    require(mx::max(mx::abs(delta)).item<float>() < .002f, "DFlash2 compact 16-head BF16 attention");
+                }
+                // The short and long BF16 attention paths can use different
+                // reductions. Check against the same full-window FP32 calculation.
+                const auto reference = mx::fast::scaled_dot_product_attention(mx::astype(query, mx::float32),
+                    mx::astype(full_keys, mx::float32), mx::astype(full_values, mx::float32),
+                    1.f / std::sqrt(128.f), "", full_mask);
+                const auto diff = mx::abs(mx::astype(trimmed, mx::float32) - reference);
+                const auto peak = mx::max(diff).item<float>();
+                const auto rms = std::sqrt(mx::mean(diff * diff).item<float>());
+                require(std::isfinite(peak) && peak <= .012f && rms <= .002f,
+                    "DFlash2 compact history differs from FP32 masked reference");
+            }
+            if (lanes == 1 || (lanes > 4 && position > 512)) continue;
             const auto actual = metal::detail::dflash2_ring_attention(query, key, value, keys, values,
                 mx::array(offsets.begin(), {lanes}, mx::int32));
-            auto expected = mx::fast::scaled_dot_product_attention(query,
-                mx::concatenate({mx::concatenate(keys, 0), key}, 2),
-                mx::concatenate({mx::concatenate(values, 0), value}, 2),
-                1.f / std::sqrt(128.f), "", mx::concatenate(masks, 0));
             expected = mx::reshape(mx::transpose(expected, {0, 2, 1, 3}), {lanes, 8, heads * 128});
             const auto error = mx::abs(mx::astype(actual, mx::float32) - mx::astype(expected, mx::float32));
             const float peak = mx::max(error).item<float>();
