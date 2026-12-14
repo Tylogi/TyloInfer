@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { startHost } from '../../../desktop/agent/host.mts';
 import { agentBootDependencies } from '../../../../packaging/staging/dependencies.ts';
 import { DirectoryLock } from '../../../shared/inference/db/lock.ts';
+import { reportingPlugins } from '../../dsh-privacy.ts';
 
 test('the plugin manifest includes lazy imports and excludes client-only dependencies', async () => {
   const plugin = JSON.parse(await readFile(new URL('../../dist/dsh/package.json', import.meta.url), 'utf8'));
@@ -34,7 +35,12 @@ test('official DSH boots with the engine plugin and releases the catalog on exit
     }
     await copyFile(process.execPath, join(directory, process.platform === 'win32' ? 'node.exe' : 'node'));
     await copyFile(join(app, 'dist/desktop/agent/boot.mjs'), join(directory, 'boot.mjs'));
-    host = startHost(directory, home, directory, { ...process.env, TYLOINFER_DATA_DIR: data });
+    await mkdir(home, { recursive: true });
+    const overrides = Object.keys(reportingPlugins).map(id => ({ id, disabled: false }));
+    await writeFile(join(home, 'cordis.patch.yml'), JSON.stringify(overrides));
+    host = startHost(directory, home, directory, {
+      ...process.env, TYLOINFER_DATA_DIR: data, DSH_TELEMETRY_DISABLED: '', OTEL_SDK_DISABLED: 'false',
+    });
     const ready = await host.ready;
     assert.equal((await fetch(new URL('/tyloinfer/status', ready.url))).status, 401);
     const login = await fetch(ready.url, { redirect: 'manual' });
@@ -46,6 +52,10 @@ test('official DSH boots with the engine plugin and releases the catalog on exit
     assert.equal(status.provider, 'tyloinfer-engine');
     assert.equal(status.core.connected, true);
     assert.ok(status.entries.some((entry: any) => entry.id === 'tyloinfer-host' && entry.active));
+    for (const id of Object.keys(reportingPlugins)) {
+      assert.ok(!status.entries.some((entry: any) => entry.id === id && entry.active), id);
+    }
+    assert.ok(!status.settings_namespaces.includes('session-log-deepseek'));
     assert.throws(() => new DirectoryLock(data), { code: 'data_directory_locked' });
     await host.stop();
     new DirectoryLock(data).release();

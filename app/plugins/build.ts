@@ -7,6 +7,7 @@ import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import app from '../package.json' with { type: 'json' };
+import { privacyPatch } from './dsh-privacy.ts';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const dsbot = process.argv.includes('--dsbot');
@@ -196,6 +197,12 @@ await cp(new URL('../dist/shared/inference/', import.meta.url), new URL('shared/
 await cp(new URL('../dist/shared/views/', import.meta.url), new URL('shared/views/', output), { recursive: true, filter: isRuntimeJsOrAsset });
 await cp(new URL('../dist/server/', import.meta.url), new URL('server/', output), { recursive: true, filter: isPackagedServerSource });
 await cp(new URL('./host/locale/', import.meta.url), new URL('host/locale/', output), { recursive: true });
-await copyFile(new URL(dsbot ? 'dsbot.patch.yml' : 'cordis.patch.yml', import.meta.url), new URL('cordis.patch.yml', output));
+if (dsbot) {
+  await copyFile(new URL('dsbot.patch.yml', import.meta.url), new URL('cordis.patch.yml', output));
+} else {
+  const patch = await readFile(new URL('cordis.patch.yml', import.meta.url), 'utf8');
+  await writeFile(new URL('cordis.patch.yml', output), patch.trimEnd() + '\n' + privacyPatch);
+  await writeFile(new URL('privacy.patch.yml', output), privacyPatch);
+}
 await writeFile(new URL('package.json', output), JSON.stringify(manifest, null, 2) + '\n');
 console.log('CLIENT_BUILD_OK external_react=true factory_count=1');

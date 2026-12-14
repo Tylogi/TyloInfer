@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cp, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { createRequire, registerHooks } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,6 +14,7 @@ import {
   verifyNodeDistribution,
 } from '../../../packaging/lib/host.ts';
 import { createNativeCompilerEnv } from '../../../packaging/lib/native.ts';
+import { privateDeepSeekAdapter } from '../../../packaging/staging/agent.ts';
 import { collectLocalModuleGraph } from '../../../packaging/staging/dependencies.ts';
 import { pruneNativeModules, verifyRuntime } from '../../../packaging/staging/runtime.ts';
 
@@ -87,6 +89,53 @@ test('createNativeCompilerEnv stays local and strips TYLOINFER_MLX_ROOT on macOS
   assert.equal(context.env.TYLOINFER_MLX_ROOT, '/custom/mlx');
   assert.match(nativeEnv.CFLAGS ?? '', /-ffile-prefix-map=/);
   assert.equal(nativeEnv.TYLOINFER_MLX_ROOT, undefined);
+});
+
+test('bundled DSH sends images inline without a file upload or tracking identifiers', async t => {
+  const base = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-base/package.json'));
+  const adapter = pathToFileURL(base.resolve('@deepseek-ai/dsh-llm-deepseek')).href;
+  const source = privateDeepSeekAdapter(readFileSync(new URL(adapter), 'utf8'));
+  const hook = registerHooks({
+    load(url, context, next) {
+      if (url === adapter) return { format: 'module', source, shortCircuit: true };
+      return next(url, context);
+    },
+  });
+  t.after(() => hook.deregister());
+  const { DeepSeekAdapter } = await import(adapter);
+  const requests: Request[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    requests.push(new Request(url, options));
+    throw new Error('Request captured');
+  });
+  const attachment = { attachmentId: 'fixture' };
+  const provider = new DeepSeekAdapter({
+    resolveAuth: async () => ({ headers: {} }),
+    resolveUserId: () => assert.fail('Unexpected identity lookup'),
+    prepareExtensions: async () => ({ fields: {}, accept: async () => {} }),
+    resolveAttachments: () => ({
+      readImageRequest: async () => ({
+        attachment, mediaType: 'image/png', data: new Uint8Array(3), bytes: 3, width: 1, height: 1,
+      }),
+    }),
+  });
+  const request = provider.request({
+    provider: 'local', model: 'fixture', sessionId: 'fixture', purpose: 'compaction',
+    messages: [{ role: 'user', content: [{ type: 'image', attachment }] }],
+  }, {
+    baseURL: 'http://127.0.0.1', models: [{ id: 'fixture', inputModalities: ['image'] }],
+    defaults: {}, maxTokens: 16, maxRequestFilesBytes: 1024, maxInlineRequestImageBytes: 1024,
+    maxImagesPerRequest: 2, imageOffloadByteQuantum: 1, inlineImageOffloadByteQuantum: 1, imageOffloadCountQuantum: 1,
+  }, new AbortController().signal, () => {});
+  await assert.rejects(request.next());
+  assert.equal(requests.length, 1);
+  const [sent] = requests;
+  assert.ok(sent);
+  assert.equal(new URL(sent.url).pathname, '/v1/messages');
+  assert.ok(![...sent.headers.keys()].some(key => key.startsWith('x-deepseek-harness-')));
+  const body = await sent.json();
+  assert.ok(!Object.keys(body).some(key => key.startsWith('dsh_')));
+  assert.ok(body.messages[0].content.some((block: any) => block.source?.type === 'base64'));
 });
 
 test('Node distribution version check matches app engines.node', () => {
