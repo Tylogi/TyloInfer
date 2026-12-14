@@ -303,11 +303,15 @@ void run_resident_group_geometry(int slots,int capacity,bool timing=false,bool g
     for(int i=0;i<repetitions;++i)if(!prepare())throw std::runtime_error("resident grouping rejected bounded routes");
     check(cudaStreamEndCapture(stream.value,&graph.value));
     check(cudaGraphInstantiate(&graph.executable,graph.value,0));
-    for(int pass=0;pass<(timing?1:4);++pass) {
+    for(int pass=0;pass<(timing?1:6);++pass) {
         std::vector<Id> selected(slots);
         for(int i=0;i<slots;++i) {
             selected[i]=pass==0?Id(i):pass==1?Id(3):Id((i*7+pass)%11-1);
             if constexpr(sizeof(Id)==8)if(pass==3 && i%5==0)selected[i]=Id(1)<<36;
+            if (pass >= 4) {
+                const Id edge = slots <= 128 ? 256 : 512;
+                selected[i] = i % 3 == 0 ? edge - 1 : i % 3 == 1 ? 0 : (pass == 4 ? edge - 2 : edge);
+            }
         }
         addresses[3*experts]=pass+1;
         for(int i=0;i<3*experts;++i)addresses[i]=(pass+1)*1000+i;

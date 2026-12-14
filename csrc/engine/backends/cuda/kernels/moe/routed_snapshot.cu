@@ -71,6 +71,28 @@ __device__ __forceinline__ RouteMask<Words> match_routes(Id expert, int count) {
         return result;
     }
 #endif
+    if constexpr (Words > 1) {
+        // Two columns per lane keep the table proportional to the route tile.
+        // An outlying ID sends the entire block through the full-width comparison.
+        constexpr int lanes = 32 * Words;
+        __shared__ unsigned masks[Words][2 * lanes];
+        const int slot = int(threadIdx.x);
+        #pragma unroll
+        for (int w = 0; w < Words; ++w) {
+            masks[w][slot] = 0;
+            masks[w][slot + lanes] = 0;
+        }
+        const int outside = __syncthreads_or(slot < count && (expert < 0 || expert >= 2 * lanes));
+        if (!outside) {
+            if (slot < count) atomicOr(&masks[slot / 32][expert], 1u << (slot % 32));
+            __syncthreads();
+            if (slot < count) {
+                #pragma unroll
+                for (int w = 0; w < Words; ++w) result.add(w, masks[w][expert]);
+            }
+            return result;
+        }
+    }
     __shared__ Id selected[32*Words];
     selected[threadIdx.x] = expert;
     __syncthreads();
