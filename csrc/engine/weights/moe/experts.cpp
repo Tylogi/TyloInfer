@@ -312,6 +312,12 @@ ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool 
                 TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
             }
         }
+        if (!snapshot && groups && ids.scalar_type() == kInt32 && ids.is_contiguous()) {
+            result.device_ids = cuda::empty(ids.sizes(), ids.options().dtype(kInt64));
+            cuda::prepare_route_groups(ids.data_ptr<std::int32_t>(), result.device_ids.data_ptr<std::int64_t>(),
+                slots, static_cast<int>(result.tokens), groups, stream.stream());
+            return result;
+        }
         result.device_ids = ids.to(kInt64).contiguous();
         const auto* selected = result.device_ids.data_ptr<std::int64_t>();
         if (snapshot) {

@@ -16,6 +16,8 @@ inline constexpr int route_group_capacity(int tokens) noexcept { return tokens <
 // Allocate slots+1 entries. Entry zero holds the number of compact groups.
 void prepare_route_groups(const std::int64_t* ids,std::int64_t slots,int tokens,
     RouteGroup* groups,cudaStream_t stream);
+void prepare_route_groups(const std::int32_t* ids, std::int64_t* wide_ids, std::int64_t slots,
+    int tokens, RouteGroup* groups, cudaStream_t stream);
 struct RoutePublication {
     std::int32_t* ids = nullptr;
     std::uint32_t* ready = nullptr;

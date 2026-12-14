@@ -265,7 +265,7 @@ void run_wide_resident_publication() {
 }
 
 template<class Id>
-void run_resident_group_geometry(int slots,int capacity,bool timing=false) {
+void run_resident_group_geometry(int slots,int capacity,bool timing=false,bool group_only=false) {
     using namespace tyloi::cuda;
     constexpr int experts=37;
     constexpr std::size_t table_bytes=3*experts*sizeof(std::uint64_t);
@@ -276,6 +276,15 @@ void run_resident_group_geometry(int slots,int capacity,bool timing=false) {
     Device groups((slots+2)*sizeof(RouteGroup));
     auto* addresses=reinterpret_cast<std::uint64_t*>(mapped.host);
     const auto prepare=[&] {
+        if (group_only) {
+            auto* output = static_cast<RouteGroup*>(groups.value);
+            if constexpr (sizeof(Id) == 8)
+                prepare_route_groups(static_cast<const std::int64_t*>(ids.value), slots, capacity, output, stream.value);
+            else
+                prepare_route_groups(static_cast<const std::int32_t*>(ids.value),
+                    static_cast<std::int64_t*>(wide.value), slots, capacity, output, stream.value);
+            return true;
+        }
         if constexpr(sizeof(Id)==8)return try_prepare_resident_routes_cached(
             reinterpret_cast<const std::uint64_t*>(mapped.device),static_cast<std::uint64_t*>(table.value),
             static_cast<const std::int64_t*>(ids.value),slots,experts,capacity,static_cast<RouteGroup*>(groups.value),
@@ -304,14 +313,22 @@ void run_resident_group_geometry(int slots,int capacity,bool timing=false) {
         for(int i=0;i<3*experts;++i)addresses[i]=(pass+1)*1000+i;
         if(slots)check(cudaMemcpyAsync(ids.value,selected.data(),slots*sizeof(Id),cudaMemcpyHostToDevice,stream.value));
         check(cudaMemsetAsync(groups.value,0xa5,(slots+2)*sizeof(RouteGroup),stream.value));
+        check(cudaMemsetAsync(wide.value,0xa5,slots*sizeof(std::int64_t),stream.value));
         check(cudaMemsetAsync(table.value,0xa5,table_bytes,stream.value));
         check(cudaGraphLaunch(graph.executable,stream.value));
         std::vector<RouteGroup> actual(slots+2);
         std::vector<std::uint64_t> actual_addresses(3*experts);
         check(cudaMemcpyAsync(actual.data(),groups.value,actual.size()*sizeof(RouteGroup),cudaMemcpyDeviceToHost,stream.value));
         check(cudaMemcpyAsync(actual_addresses.data(),table.value,table_bytes,cudaMemcpyDeviceToHost,stream.value));
+        std::vector<std::int64_t> widened(slots);
+        if constexpr (sizeof(Id) == 4)
+            if (slots) check(cudaMemcpyAsync(widened.data(), wide.value, slots*sizeof(std::int64_t),
+                cudaMemcpyDeviceToHost, stream.value));
         check(cudaStreamSynchronize(stream.value));
-        for(std::size_t i=0;i<actual_addresses.size();++i) {
+        if constexpr (sizeof(Id) == 4)
+            if (!std::equal(selected.begin(), selected.end(), widened.begin()))
+                throw std::runtime_error("route grouping changed widened IDs");
+        for(std::size_t i=0;!group_only && i<actual_addresses.size();++i) {
             const bool selected_expert=std::find(selected.begin(),selected.end(),Id(i%experts))!=selected.end();
             const auto expected=selected_expert?addresses[i]:UINT64_C(0xa5a5a5a5a5a5a5a5);
             if(actual_addresses[i]!=expected)
@@ -887,9 +904,13 @@ int main()try {
     run_resident_split_m1();
     run_cached_resident_views();
     run_wide_resident_publication();
-    for(int slots:{0,1,8,10,11,31,32,33,64})for(int capacity:{1,2,3,4,8}) {
+    for(int slots:{0,1,8,10,11,31,32,33,64,127,128,129,256,257})for(int capacity:{1,2,3,4,8}) {
         run_resident_group_geometry<std::int32_t>(slots,capacity);
         run_resident_group_geometry<std::int64_t>(slots,capacity);
+    }
+    for (int slots : {1, 13, 31, 32, 33, 64, 128, 129, 257}) for (int capacity : {2, 3, 4}) {
+        run_resident_group_geometry<std::int32_t>(slots, capacity, false, true);
+        run_resident_group_geometry<std::int64_t>(slots, capacity, false, true);
     }
     run_resident_group_upload();
     std::cout<<"Mapped route/input publication and notification: "<<cases<<" geometries, 16 retained Graph replays each PASS\n";
