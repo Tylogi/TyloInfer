@@ -1619,6 +1619,16 @@ void QsaRamCache::decline_decode_stage_reservation(int queries) noexcept {
 void QsaRamCache::prepare_decode_stage(int queries, bool require_mapped_selection) {
     if(queries<1 || queries>max_stage_queries)throw std::invalid_argument("Invalid QSA decode staging query count");
     auto& s=*impl_;
+    // A dependent graph (for example the draft head) may record before
+    // the main graph creates its cache. Join on the next preparation so
+    // captured kernels can see the shared descriptor without a recapture.
+    if (s.shared_cache_stream && !s.shared_cache && !s.shared_cache_attempted && !DecodeWindow::recording()) {
+        const auto* executor = Executor::active();
+        if (executor && executor->kv_memory()) {
+            const MfqCudaGuard guard(s.device);
+            bind_graph_cache(executor->kv_memory(), 0, 0, false);
+        }
+    }
     const auto check_selection=[&](const StageArena& arena) {
         if(require_mapped_selection && (!arena.mapped_missing || !arena.mapped_selected))
             throw MfqResourceExhausted("QSA SSD graph could not map its selection buffers");
@@ -1667,6 +1677,10 @@ std::pair<int,std::size_t> QsaRamCache::graph_cache_metadata() const {
 }
 void QsaRamCache::activate_graph_cache(const std::shared_ptr<KvMemoryManager>& manager, std::size_t replay_growth,
         std::size_t directory_reserve) {
+    bind_graph_cache(manager, replay_growth, directory_reserve, true);
+}
+void QsaRamCache::bind_graph_cache(const std::shared_ptr<KvMemoryManager>& manager, std::size_t replay_growth,
+        std::size_t directory_reserve, bool allow_creation) {
     auto& s=*impl_;
     if(!s.shared_cache_stream || *s.shared_cache_stream!=mfq_current_cuda_stream() || s.shared_cache)return;
     const auto stride=std::min(s.cache_stride,s.spill_stride);
@@ -1674,7 +1688,7 @@ void QsaRamCache::activate_graph_cache(const std::shared_ptr<KvMemoryManager>& m
     auto& entry=manager->qsa_stage_caches_[s.device];
     auto cache=entry.lock();
     if(!cache) {
-        if(s.shared_cache_attempted)return;
+        if(!allow_creation || s.shared_cache_attempted)return;
         s.shared_cache_attempted=true;
         const auto context=default_context(s.device);
         auto available=context->available_memory();

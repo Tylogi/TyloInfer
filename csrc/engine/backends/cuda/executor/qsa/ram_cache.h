@@ -110,6 +110,8 @@ public:
 private:
     struct WorkspaceProgress {std::size_t logical=0,physical=0;};
     WorkspaceProgress reclaim_shared_workspace();
+    void bind_graph_cache(const std::shared_ptr<KvMemoryManager>& manager, std::size_t replay_growth,
+        std::size_t directory_reserve, bool allow_creation);
     struct Impl;std::unique_ptr<Impl> impl_;
 };
 } // namespace tyloi::cuda

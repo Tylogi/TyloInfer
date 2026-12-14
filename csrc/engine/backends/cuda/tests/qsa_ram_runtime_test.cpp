@@ -938,7 +938,12 @@ void shared_cache_late_session() {
         cache.wait();
         cache.prepare();
         const auto transient=stage(cache,queries);
-        cache.activate_graph_cache(executor.kv_memory(),0,cache.graph_cache_metadata().second);
+        cache.prepare_decode_stage(queries);
+        if(queries==1) {
+            if(stage(cache).key!=transient.key)
+                throw std::runtime_error("Preparing a graph created a cache before admission");
+            cache.activate_graph_cache(executor.kv_memory(),0,cache.graph_cache_metadata().second);
+        }
         const auto cached=stage(cache,queries);
         if(!cached.key || cached.key==transient.key || cached.key!=stage(cache).key)
             throw std::runtime_error("A later QSA session did not reuse the shared stage cache");
