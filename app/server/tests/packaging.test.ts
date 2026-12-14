@@ -10,13 +10,32 @@ import {
   createContext, desktopConfig, nativeTestEnvironment, portablePayload,
 } from '../../../packaging/build.ts';
 import {
-  BuildLock, BuildLockedError, isMachOFile, isSupportedNodeVersion, NODE_RANGE, resolveSigningIdentity,
+  BuildLock, BuildLockedError, checkCudaTargets, isMachOFile, isSupportedNodeVersion, NODE_RANGE, resolveSigningIdentity,
   verifyNodeDistribution,
 } from '../../../packaging/lib/host.ts';
 import { createNativeCompilerEnv } from '../../../packaging/lib/native.ts';
 import { privateDeepSeekAdapter } from '../../../packaging/staging/agent.ts';
 import { collectLocalModuleGraph } from '../../../packaging/staging/dependencies.ts';
 import { pruneNativeModules, verifyRuntime } from '../../../packaging/staging/runtime.ts';
+
+test('Windows desktop releases keep existing CUDA targets and ship native Blackwell code', () => {
+  const codes = 'sm_80\r\nsm_86\r\nsm_89\r\nsm_120\r\n';
+  for (const app of ['studio', 'agent'] as const) {
+    const options = { app, target: 'windows', clean: false } as const;
+    const targets = createContext(options, {}).cudaArchitectures;
+    const entries = targets.split(';');
+    for (const sm of ['80', '86', '89', '120']) {
+      assert.ok(entries.includes(sm) || entries.includes(`${sm}-real`), `missing sm_${sm}`);
+    }
+    assert.ok(entries.includes('89') || entries.includes('89-virtual'));
+    checkCudaTargets(targets, codes);
+    assert.throws(() => checkCudaTargets(targets, codes.replace('sm_120', '')), /sm_120.*TYLOINFER_RELEASE_CUDA_ARCHITECTURES/);
+    const custom = createContext(options, { TYLOINFER_RELEASE_CUDA_ARCHITECTURES: '86-real;89-virtual' });
+    assert.equal(custom.cudaArchitectures, '86-real;89-virtual');
+    checkCudaTargets(custom.cudaArchitectures, 'sm_86');
+  }
+  checkCudaTargets('native', '');
+});
 
 for (const target of ['macos', 'windows'] as const) {
   test(`${target} Agent ships DSH and the engine without Server or model adapter`, () => {

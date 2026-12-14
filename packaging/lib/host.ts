@@ -10,6 +10,8 @@ export const PROJECT_DIR = dirname(PACKAGING_DIR);
 export const APP_DIR = join(PROJECT_DIR, 'app');
 export const DESKTOP_DIR = join(APP_DIR, 'desktop');
 export const SERVER_NAME = 'tyloinfer-server';
+// Keep Ada PTX for forward compatibility alongside native desktop GPU binaries.
+const WINDOWS_CUDA_ARCHITECTURES = '80-real;86-real;89;120-real';
 
 const THIN_MACH_O_MAGICS = new Set([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe]);
 const FAT_MACH_O_BIG = new Set([0xcafebabe, 0xcafebabf]);
@@ -172,7 +174,7 @@ export function createContext(
     hostSidecar: join(windows ? windowsRuntime : sidecars, `${hostTarget}${suffix}`),
     deploymentTarget: getEnv(env, 'TYLOINFER_RELEASE_MACOS_DEPLOYMENT_TARGET', windows) ?? '26.2',
     signingIdentity: resolveSigningIdentity(env, windows),
-    cudaArchitectures: getEnv(env, 'TYLOINFER_RELEASE_CUDA_ARCHITECTURES', windows) || '80-real;86-real;89',
+    cudaArchitectures: getEnv(env, 'TYLOINFER_RELEASE_CUDA_ARCHITECTURES', windows) || WINDOWS_CUDA_ARCHITECTURES,
     jobs,
   };
 }
@@ -270,6 +272,22 @@ export function verifyNodeDistribution(version = process.versions.node, execPath
   return license;
 }
 
+export function checkCudaTargets(architectures: string, gpuCodes: string): void {
+  const available = new Set(gpuCodes.split(/\s+/));
+  const missing: string[] = [];
+  for (const target of architectures.split(';')) {
+    // CMake expands symbolic targets and handles PTX-only entries separately.
+    const match = /^(\d+)(?:-real)?$/.exec(target.trim());
+    if (match && !available.has(`sm_${match[1]}`)) missing.push(`sm_${match[1]}`);
+  }
+  if (missing.length) {
+    throw new Error(
+      `nvcc cannot generate ${missing.join(', ')}. Select a newer CUDA Toolkit or set ` +
+      'TYLOINFER_RELEASE_CUDA_ARCHITECTURES to the targets supported by this release.',
+    );
+  }
+}
+
 export function preflight(context: ReleaseContext): { cudaRoot?: string } {
   const { windows, env } = context;
   if (windows && (process.platform !== 'win32' || process.arch !== 'x64')) {
@@ -299,6 +317,7 @@ export function preflight(context: ReleaseContext): { cudaRoot?: string } {
   if (!configuredNvcc || realpathSync(configuredNvcc).toLowerCase() !== realpathSync(nvcc).toLowerCase()) {
     throw new Error('nvcc on PATH must match CUDA_PATH; select one CUDA Toolkit in the build terminal');
   }
+  checkCudaTargets(context.cudaArchitectures, run([nvcc, '--list-gpu-code'], { env, capture: true }));
   const vcRedist = getEnv(env, 'VCToolsRedistDir', true);
   if (!vcRedist || !isDirectory(join(vcRedist, 'x64'))) {
     throw new Error('VCToolsRedistDir must point to the MSVC redistributables; use an x64 VS developer terminal');

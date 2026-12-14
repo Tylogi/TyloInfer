@@ -55,9 +55,11 @@ cmake --build build --target tyloinfer-opt-qwen4 --config Release
 cmake --install build --component qwen4-plugin --config Release --prefix staging
 ```
 
-The plugin target does not build or link Core. Its default CUDA targets inherit the build configuration.
-For distribution, set `TYLOINFER_PLUGIN_CUDA_ARCHITECTURES` explicitly to the GPU targets supported by the chosen
-toolkit. This option affects only plugin compilation. A local `native` build supports the detected GPU, not all GPUs.
+The plugin target does not build or link Core. It inherits the CUDA targets of its build tree.
+To match a [Windows desktop release](build.md), use `packaging/build/shared/runtime` as the build
+directory in all three commands above, using the same CUDA Toolkit. The default Windows release
+includes native Blackwell code. A standalone `native` build targets the detected GPU.
+Set `TYLOINFER_PLUGIN_CUDA_ARCHITECTURES` only to override the plugin targets independently.
 
 Create the ZIP with:
 
