@@ -1,5 +1,6 @@
 #include "dependent.cuh"
 #include "down.h"
+#include "engine/backends/cuda/kernels/async_copy.cuh"
 #include "engine/backends/cuda/kernels/moe/route_tiles.cuh"
 #include "engine/weights/encoding/gguf_quant.h"
 #include "ggml-cuda/common.cuh"
@@ -48,15 +49,17 @@ __device__ __forceinline__ void down_tile(int index, const std::uint64_t* addres
                 output[std::int64_t(group ? group->slots[t] : index) * rows + row] = 0.f;
         return;
     }
-    extern __shared__ unsigned words[];
+    extern __shared__ __align__(16) unsigned words[];
     const int input_words = columns / 32 * int(sizeof(block_q8_1) / sizeof(unsigned));
     if constexpr (Capacity > 1) {
         if (count > 1) for (int t = 0; t < count; ++t) {
             const int slot = group ? group->slots[t] : index;
             const auto* source = reinterpret_cast<const unsigned*>(input) + std::int64_t(slot) * input_words;
-            for (int j = tid; j < input_words; j += blockDim.x) words[t * input_words + j] = source[j];
+            for (int j = tid; j < input_words / 4; j += blockDim.x)
+                cuda_detail::copy_16_async(reinterpret_cast<half*>(words + t * input_words + j * 4),
+                    reinterpret_cast<const half*>(source + j * 4));
         }
-        if (count > 1) __syncthreads();
+        if (count > 1) cuda_detail::copy_async_commit();
     }
     const auto* staged = reinterpret_cast<const block_q8_1*>(words);
     const auto* weight = reinterpret_cast<const std::uint8_t*>(address) + std::uint64_t(row) * stride;
@@ -64,19 +67,38 @@ __device__ __forceinline__ void down_tile(int index, const std::uint64_t* addres
         const auto* activation = staged;
         if constexpr (Count == 1) activation = input + std::int64_t(group ? group->slots[0] : index) * (columns / 32);
         float sums[Count][Parts]{};
-        #pragma unroll
-        for (int p = 0; p < Parts; ++p)
-            for (int i = lane + p * Lanes; row < rows && i < columns / F::qk * F::parts; i += 32) {
-                const int block = i / F::parts, part = F::step * (i % F::parts);
-                const auto w = F::load(weight, block, part);
-                #pragma unroll
-                for (int t = 0; t < Count; ++t) {
-                    const auto* x = activation + t * (columns / 32) + block * (F::qk / 32);
-                    if constexpr (WholeQ8) sums[t][p] += F::apply_activation(w, F::load_activation(x, part));
-                    else sums[t][p] += F::apply(w, x);
-                }
-                if constexpr (SinglePass) break;
+        const auto accumulate = [&](const auto& w, int block, int part, int p) {
+            #pragma unroll
+            for (int t = 0; t < Count; ++t) {
+                const auto* x = activation + t * (columns / 32) + block * (F::qk / 32);
+                if constexpr (WholeQ8) sums[t][p] += F::apply_activation(w, F::load_activation(x, part));
+                else sums[t][p] += F::apply(w, x);
             }
+        };
+        const int extent = columns / F::qk * F::parts;
+        if constexpr (SinglePass) {
+            // Fetch the weight fragment while shared activation copies are in flight.
+            const int block = lane / F::parts, part = F::step * (lane % F::parts);
+            const bool active = row < rows && lane < extent;
+            using Weight = decltype(F::load(weight, block, part));
+            const auto w = active ? F::load(weight, block, part) : Weight{};
+            if constexpr (Count > 1) {
+                cuda_detail::copy_async_wait();
+                __syncthreads();
+            }
+            if (active) accumulate(w, block, part, 0);
+        } else {
+            if constexpr (Count > 1) {
+                cuda_detail::copy_async_wait();
+                __syncthreads();
+            }
+            #pragma unroll
+            for (int p = 0; p < Parts; ++p)
+                for (int i = lane + p * Lanes; row < rows && i < extent; i += 32) {
+                    const int block = i / F::parts, part = F::step * (i % F::parts);
+                    accumulate(F::load(weight, block, part), block, part, p);
+                }
+        }
         constexpr int Reduction = cuda::warp_sums::capacity(Count);
         float values[Reduction]{};
         #pragma unroll
@@ -125,6 +147,7 @@ bool down_cuda(ggml_type type, const std::uint64_t* addresses, std::uint64_t str
         type == GGML_TYPE_Q6_K ? sizeof(block_q6_K) : sizeof(block_q8_0);
     const auto block_elements = type == GGML_TYPE_Q8_0 ? 32 : 256;
     if (stride < std::uint64_t(columns / block_elements) * block_size) return false;
+    if (tokens > 1 && reinterpret_cast<std::uintptr_t>(input) % alignof(uint4)) return false;
     const auto launch = [&]<int Format, int Capacity>() {
         using Layout = DownLayout<Format>;
         using F = typename Layout::F;
