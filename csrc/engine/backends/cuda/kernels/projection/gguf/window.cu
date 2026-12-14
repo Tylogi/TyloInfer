@@ -168,6 +168,77 @@ bool supports_dense_split_window_q8(ggml_type type,const void* packed,std::uint6
     return !((reinterpret_cast<std::uintptr_t>(packed)|stride)&alignment);
 }
 
+namespace {
+int split_reduction_warps(std::int64_t columns) {
+    const auto groups = columns / 32, needed = (groups + 31) / 32;
+    return groups < 64 ? 1 : needed < 4 ? int(needed) : 4;
+}
+
+struct SplitGroup {
+    static constexpr int capacity = 8;
+    struct Entry {
+        const std::uint8_t* weight;
+        void* output;
+        int rows, stride;
+        unsigned begin, end;
+    } entries[capacity];
+};
+
+template<int Tokens, int Warps>
+__global__ void __launch_bounds__(32 * Warps) project_q8_split_packet(
+        SplitGroup group, int columns, const block_q8_1* input, bool half_output) {
+    using Reader = SplitWindow<GGML_TYPE_Q8_0, WholeWindowDot<GGML_TYPE_Q8_0>, Tokens>;
+    __shared__ float partial[Warps * warp_sums::capacity(2 * Tokens)];
+    int i = 0;
+    while (blockIdx.x >= group.entries[i].end) ++i;
+    const auto& entry = group.entries[i];
+    project_dense_cooperative_q8_body<GGML_TYPE_Q8_0, Tokens, 2, Warps, Reader, true, Warps, false>(
+        entry.weight, entry.stride, entry.rows, columns, Tokens, input, entry.output,
+        half_output, blockIdx.x - entry.begin, partial);
+}
+} // namespace
+
+void project_q8_split_group(const DenseProjection* projections, std::size_t count, std::int64_t columns,
+        const void* input, std::int64_t tokens, bool half_output, cudaStream_t stream) {
+    if (!projections || !input || !count) throw std::invalid_argument("Missing split projection group");
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& p = projections[i];
+        if (p.type != GGML_TYPE_Q8_0 || !p.output ||
+                !supports_dense_split_window_q8(p.type, p.packed, p.stride, p.rows, columns, tokens))
+            throw std::invalid_argument("Invalid split projection group geometry");
+    }
+    for (std::size_t start = 0; start < count;) {
+        SplitGroup group{};
+        unsigned blocks = 0;
+        int matrices = 0;
+        // Each matrix has at most INT_MAX / tokens rows. Eight two-row
+        // grids thus fit in grid.x throughout the five-to-eight token window.
+        while (matrices < SplitGroup::capacity && start < count) {
+            const auto& p = projections[start++];
+            const unsigned end = blocks + unsigned((p.rows + 1) / 2);
+            group.entries[matrices++] = {static_cast<const std::uint8_t*>(p.packed), p.output,
+                int(p.rows), int(p.stride), blocks, end};
+            blocks = end;
+        }
+        const auto submit = [&]<int Tokens>() {
+            dispatch_k_warps(split_reduction_warps(columns), [&]<int Warps>() {
+                const auto kernel = project_q8_split_packet<Tokens, Warps>;
+                kernel<<<blocks, dim3(32, Warps), 0, stream>>>(
+                    group, int(columns), static_cast<const block_q8_1*>(input), half_output);
+                if (dispatch_trace::enabled()) dispatch_trace::record(stream, "gguf_q8_split_group",
+                    reinterpret_cast<const void*>(kernel), "M=" + std::to_string(tokens) +
+                    " matrices=" + std::to_string(matrices) + " columns=" + std::to_string(columns));
+            });
+        };
+        if (tokens == 5) submit.template operator()<5>();
+        else if (tokens == 6) submit.template operator()<6>();
+        else if (tokens == 7) submit.template operator()<7>();
+        else submit.template operator()<8>();
+        const auto status = cudaGetLastError();
+        if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
+    }
+}
+
 bool project_dense_split_window_q8(ggml_type type,const void* packed,std::uint64_t stride,
         std::int64_t rows,std::int64_t columns,const void* input,std::int64_t tokens,
         void* output,bool half_output,cudaStream_t stream) {
@@ -190,8 +261,7 @@ bool project_dense_split_window_q8(ggml_type type,const void* packed,std::uint64
     };
     const auto count=[&]<int Count>() {
     if(type==GGML_TYPE_Q8_0 || type==GGML_TYPE_Q3_K || type==GGML_TYPE_IQ4_NL) {
-        const auto groups=columns/32,needed=(groups+31)/32;
-        const int warps=groups<64?1:needed<4?int(needed):4;
+        const int warps=split_reduction_warps(columns);
         const auto format=[&]<int Format>() {
             const auto run=[&]<int Warps>() {
                 launch.template operator()<Count,Format,WholeWindowDot<Format>,Warps,2,true>();

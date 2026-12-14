@@ -284,6 +284,23 @@ static void check_shared_projection_inputs() {
     tyloi::cuda::test::gguf_shared_projection_contract::verify_shared_projection_inputs();
 }
 
+static void check_split_projection_groups() {
+    using namespace tyloi;
+    for (int columns : {512, 1280, 2048, 3072, 8192}) {
+        std::vector<GgmlQuantizedTensor> weights;
+        for (int rows : {1, 13, 48, 17, 33, 5, 3, 7, 21})
+            weights.push_back(quantized_weight(GGML_TYPE_Q8_0, rows, columns, false));
+        for (int rows : {5, 6, 7, 8}) for (auto type : {kFloat16, kFloat32, kBFloat16}) {
+            const auto x = values({1, rows, columns}, type, .4f);
+            const auto grouped = gg::project_group(weights, x);
+            require(grouped.size() == weights.size(), "split projection group lost a matrix");
+            for (std::size_t i = 0; i < weights.size(); ++i)
+                same(grouped[i], gg::project_group({weights[i]}, x).front(),
+                     "split projection packet changed its reduction");
+        }
+    }
+}
+
 static void check_iq4_mixed_group() {
     using namespace tyloi;
     for (int columns : {256, 768, 4096, 6144})
@@ -500,6 +517,7 @@ int main(int argc,char** argv)try {
     }
     if (check == "--interleaved-projection-check" || check == "--iq4-decode-consistency-check") {
         check_interleaved_projections();
+        if (check == "--interleaved-projection-check") check_split_projection_groups();
         if (check == "--interleaved-projection-check") check_shared_projection_inputs();
         else check_iq4_mixed_group();
         TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());

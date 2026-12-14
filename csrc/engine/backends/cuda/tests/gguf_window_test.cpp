@@ -58,7 +58,7 @@ void run(ggml_type format,int rows,int columns,int tokens,bool half_output,int& 
     std::vector<std::uint8_t> output(output_bytes);
     Device<std::uint8_t> w(rows*stride+prefix),y(output_bytes);
     Device<float> x(input.size());Device<Q8> q8(packed.size());Graph graph;
-    const bool native_group=grouped && tokens>4;
+    const bool native_group=grouped && tokens>4 && !split;
     Device<std::uint8_t> split_q8(split || (grouped && !native_group) || position_major?gg::interleaved_activation_bytes(tokens,columns):1);
     const auto launch=[&] {
         if(position_major) {
@@ -67,7 +67,7 @@ void run(ggml_type format,int rows,int columns,int tokens,bool half_output,int& 
                 y.data+(half_output?2:4),half_output,graph.stream);
             return;
         }
-        if(split) {
+        if(split && !grouped) {
             gg::quantize_input_interleaved(x.data,false,tokens,columns,split_q8.data,q8.data,graph.stream);
             if(!gg::project_dense_split_window_q8(format,w.data+prefix,stride,rows,columns,
                     split_q8.data,tokens,y.data+(half_output?2:4),half_output,graph.stream))
@@ -84,7 +84,9 @@ void run(ggml_type format,int rows,int columns,int tokens,bool half_output,int& 
                     y.data+(std::size_t(begin)*tokens+1)*(half_output?2:4),format};
                 begin+=lengths[i];
             }
-            gg::matvec_group(projections,3,columns,q8.data,native_group?nullptr:split_q8.data,tokens,half_output,graph.stream);
+            if (split) gg::project_q8_split_group(projections, 3, columns, split_q8.data,
+                tokens, half_output, graph.stream);
+            else gg::matvec_group(projections,3,columns,q8.data,native_group?nullptr:split_q8.data,tokens,half_output,graph.stream);
             return;
         }
         gg::quantize_input(x.data,tokens,columns,q8.data,graph.stream);
@@ -260,6 +262,9 @@ int main(int argc,char** argv)try {
     int cases=0;
     const bool affine_only=argc==2 && std::string(argv[1])=="--q4-affine-check";
     if(!affine_only) {
+        for (int columns : {512, 1280, 2048, 3072, 4096, 8192})
+            for (int tokens : {5, 6, 7, 8}) for (bool half : {false, true})
+                run(GGML_TYPE_Q8_0, 33, columns, tokens, half, cases, 2, true, true, false, 2);
         for(auto format:{GGML_TYPE_Q8_0,GGML_TYPE_Q3_K,GGML_TYPE_IQ4_NL}) {
         for(int columns:{256,512,768,1280,4096,6144,8192,10240})for(int rows:{1,33})
             for(int tokens:{1,2,3,4,5,6,7,8})for(bool half:{false,true})for(int prefix:{0,2})

@@ -896,7 +896,14 @@ std::vector<::tyloi::DenseTensor> project_input(const ProjectionInput& prepared,
         return quad_ready(weight) && tyloi::cuda::gguf::supports_quad_small_m(weight.type,prepared.tokens);
     });
     const bool tiled=prepared.native.defined() && tiled_native_q8_group(weights,prepared.tokens);
-    if(weights.size()<2 || !prepared.tokens || (prepared.tokens>4 && !tiled) || direct_small_m) {
+    const bool split_group = prepared.interleaved.defined() && prepared.tokens > 4 && prepared.tokens <= 8 &&
+        weights.size() > 1 && std::all_of(weights.begin(), weights.end(), [&](const auto& w) {
+            return w.type == GGML_TYPE_Q8_0 && !w.quad_storage_rows && !w.correction && !w.rotation &&
+                w.neuron_len == weights.front().neuron_len && !original_input(w) &&
+                supports_dense_split_window_q8(w.type, w.packed.data_ptr(), w.row_bytes, w.out,
+                    w.neuron_len, prepared.tokens);
+        });
+    if(weights.size()<2 || !prepared.tokens || (prepared.tokens>4 && !tiled && !split_group) || direct_small_m) {
         for(const auto& weight:weights)output.push_back(project_prepared(prepared,weight));
         return output;
     }
@@ -991,13 +998,16 @@ std::vector<::tyloi::DenseTensor> project_input(const ProjectionInput& prepared,
         }
     };
     const auto batch=[&] {
-        if(prepared.aligned_m1)tyloi::cuda::gguf::matvec_group_m1_aligned(projections.data(),projections.size(),weights.front().neuron_len,
+        if (split_group) tyloi::cuda::gguf::project_q8_split_group(projections.data(), projections.size(),
+            weights.front().neuron_len, prepared.interleaved.data_ptr(), prepared.tokens, result_type == kFloat16,
+            stream.stream());
+        else if(prepared.aligned_m1)tyloi::cuda::gguf::matvec_group_m1_aligned(projections.data(),projections.size(),weights.front().neuron_len,
             prepared.native.data_ptr(),result_type==::tyloi::kFloat16,stream.stream());
         else tyloi::cuda::gguf::matvec_group(projections.data(),projections.size(),weights.front().neuron_len,
             prepared.native.defined()?prepared.native.data_ptr():nullptr,prepared.interleaved.defined()?prepared.interleaved.data_ptr():nullptr,
             prepared.tokens,result_type==::tyloi::kFloat16,stream.stream());
     };
-    const bool selected=tiled || mfq_gguf_dense_schedule::choose_batch(projections,weights.front().packed.get_device(),
+    const bool selected=split_group || tiled || mfq_gguf_dense_schedule::choose_batch(projections,weights.front().packed.get_device(),
         weights.front().neuron_len,prepared.tokens,result_type==::tyloi::kFloat16,stream.stream(),separate,batch,prepared.aligned_m1);
     if(selected)batch();else separate();
     if(const auto* trace=tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
