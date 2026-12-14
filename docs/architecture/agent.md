@@ -52,6 +52,6 @@ The official catalog starts from its local snapshot in the plugin. Refreshing re
 
 The build reads the product version from `app/package.json` and emits one lazy `window.__ModuleLoader__.load` factory. The Client takes common presentation controls and styles from `@shared` and sends requests through the Host. [Client source](../../app/plugins/client/) · [Build the plugin](../guide/agent.md#build-the-plugin)
 
-The app TypeScript configuration checks the Client logic and tests, and compiles the Host and Server. Vite builds the Client TSX views. [TypeScript configuration](../../app/tsconfig.json) · [Plugin build](../../app/plugins/build.mts)
+The app TypeScript configuration checks the Client logic and tests, and compiles the Host and Server. Vite builds the Client TSX views. [TypeScript configuration](../../app/tsconfig.json) · [Plugin build](../../app/plugins/build.ts)
 
 Host/client tests cover request validation, owner checks, direct stdio generation, cancellation, attachments, tool calls, uncertain writes, catalog locks, dedicated downloads and native shell mounting. These tests do not establish real-model inference, external Hub availability or visual acceptance in a running DSH/DS Bot installation.

@@ -103,6 +103,9 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   }
 }
 
+if (import.meta.main === undefined)
+  throw new Error("This Node.js version lacks import.meta.main. Check engines.node in app/package.json.");
+
 if (import.meta.main)
   main().catch((error) => {
     process.stderr.write(

@@ -8,7 +8,7 @@ the [TypeScript Server](server.md) and `--runtime`.
 
 ## Quick start
 
-Install CMake 3.26 or newer, a C++ toolchain, Node.js 24 and pnpm. CMake uses Node to generate the Unicode table for DeepSeek Engram.
+Install CMake 3.26 or newer, a C++ toolchain, Node.js (`^24.22.3 || >=26.13.1`) and pnpm. CMake uses Node to generate the Unicode table for DeepSeek Engram.
 
 ```shell
 cd /path/to/TyloInfer
@@ -187,7 +187,7 @@ the native build by default. To start from scratch, run `make package -- --clean
 or `make package agent -- --clean`. Only one release build can run per checkout
 because both products write to `app/dist` and the same native build directory.
 
-Packaging checks the official Node distribution (`>=24`) and
+Packaging checks the official Node distribution against [app/package.json](../../app/package.json) and verifies
 its license before compiling. It runs the product's test suites with
 `TYLOINFER_TEST_HOST` pointing to the staged executable. Runtime packages are
 selected from compiled imports and installed from the workspace lockfile.
@@ -287,8 +287,7 @@ node packaging/build.ts --app agent --target windows
 
 Agent uses the same Core build prerequisites as Studio, including the
 CUDA Toolkit on Windows or the Metal toolchain on macOS.
-Both products require an official Node.js archive matching `app/package.json`
-(`>=24`, with its LICENSE).
+Both products require an official Node.js archive matching `app/package.json`, including its LICENSE.
 
 The Agent staging script (`packaging/staging/agent.ts`) deploys the locked DSH production dependencies and checks
 the bundled manifests before Electron assembles the installer.

@@ -9,7 +9,8 @@ import {
   createContext, desktopConfig, nativeTestEnvironment, portablePayload,
 } from '../../../packaging/build.ts';
 import {
-  BuildLock, BuildLockedError, isMachOFile, isSupportedNodeVersion, resolveSigningIdentity,
+  BuildLock, BuildLockedError, isMachOFile, isSupportedNodeVersion, NODE_RANGE, resolveSigningIdentity,
+  verifyNodeDistribution,
 } from '../../../packaging/lib/host.ts';
 import { createNativeCompilerEnv } from '../../../packaging/lib/native.ts';
 import { collectLocalModuleGraph } from '../../../packaging/staging/dependencies.ts';
@@ -89,11 +90,14 @@ test('createNativeCompilerEnv stays local and strips TYLOINFER_MLX_ROOT on macOS
 });
 
 test('Node distribution version check matches app engines.node', () => {
-  for (const ok of ['24.0.0', '24.22.0', '24.24.0', '25.0.0', '26.13.1', '27.0.0']) {
+  const manifest = createRequire(import.meta.url)('../../package.json');
+  assert.equal(NODE_RANGE, manifest.engines.node);
+  for (const ok of ['24.22.3', 'v24.22.4', '24.23.0', '26.13.1', '26.14.0', '27.0.0']) {
     assert.equal(isSupportedNodeVersion(ok), true, ok);
   }
-  for (const bad of ['22.12.0', '23.9.0']) {
+  for (const bad of ['22.12.0', '24.0.0', '24.1.0', '24.22.2', '25.0.0', '26.13.0', '27.0.0-rc.1']) {
     assert.equal(isSupportedNodeVersion(bad), false, bad);
+    assert.throws(() => verifyNodeDistribution(bad), /Packaging requires official Node.js/);
   }
 });
 

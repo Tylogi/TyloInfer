@@ -175,7 +175,7 @@ directly. When loading files fails, voice requests return an error.
 
 ## 8. Runtime and delivery
 
-Node.js 24 or newer runs the TS Server. SQLite uses `node:sqlite`. The runtime keeps only the necessary WebSocket,
+The TS Server uses the Node.js versions listed in [app/package.json](../../app/package.json). SQLite uses `node:sqlite`. The runtime keeps only the necessary WebSocket,
 PDF, and DOCX dependencies.
 
 The desktop process starts Node. The package includes Node, compiled TS, dependencies, and the private model adapter. The desktop
