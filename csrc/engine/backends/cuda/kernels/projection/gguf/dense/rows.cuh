@@ -263,6 +263,10 @@ __device__ __forceinline__ void project_dense_cooperative_q8_body(
         if(warp*32+lane>=columns/F::qk)dependent_wait();
     }
     float sums[OutputRows][Tokens]{};
+    // Issue the next pair of weight fragments while the current pair is in
+    // use. Keep other readers at one iteration to limit register pressure.
+    constexpr int KSteps=Prefetch?2:1;
+    #pragma unroll KSteps
     for(int i=warp*32+lane;active && (Groups==1 || row0<rows) && i<columns/F::qk*F::parts;i+=32*Warps) {
         const int block=i/F::parts,part=F::step*(i%F::parts);
         if constexpr(OutputRows>2 && WarpFirst && Format==GGML_TYPE_Q5_K && requires {typename F::Activation;}) {
@@ -296,8 +300,8 @@ __device__ __forceinline__ void project_dense_cooperative_q8_body(
             // Keep two decoded weight fragments and retire each token's
             // activation immediately. Keeping all token activations alive
             // across output rows raises register pressure at small M.
-            // Clamp the partial final tile's second load to a valid row;
-            // its accumulator and store remain masked.
+            // The second load is clamped. Prefetched pairs can run both
+            // dots unconditionally and discard the padded row at the store.
             const auto first=F::load(packed+std::uint64_t(row0)*stride,block,part);
             const auto second=F::load(packed+std::uint64_t(min(row0+1,rows-1))*stride,block,part);
             if constexpr(Prefetch)if(i<32*Warps)dependent_wait();
@@ -305,7 +309,7 @@ __device__ __forceinline__ void project_dense_cooperative_q8_body(
             for(int t=0;t<Tokens;++t)if(t<tokens) {
                 const auto activation=window_activation<F>(input,columns,t,block,part);
                 sums[0][t]+=F::apply_activation(first,activation);
-                if(row0+1<rows)sums[1][t]+=F::apply_activation(second,activation);
+                if(Prefetch || row0+1<rows)sums[1][t]+=F::apply_activation(second,activation);
             }
         }else if constexpr(OutputRows>1 && requires {typename F::Activation;}) {
             // Reuse activation words, scales and affine correction sums
