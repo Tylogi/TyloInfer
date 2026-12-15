@@ -545,12 +545,13 @@ StepSequence<std::vector<Tensor>> Draft::draft_blocks(std::span<const MtpBlockRo
     co_yield finish_blocks(*this, rows, hidden);
 }
 
-Tensor Draft::conditional_scores(MtpState& value, const Tensor& anchor, int depth) const {
+Tensor Draft::conditional_scores(MtpState& value, const Tensor& anchor, int depth, bool greedy) const {
     auto& s = state<State>(value);
     if (!s.compact.defined() || s.row || depth < 1 || depth != s.compact.size(0) ||
         !anchor.defined() || anchor.numel() != 1 || anchor.scalar_type() != ScalarType::int64 ||
         anchor.device() != device)
         throw std::logic_error("invalid draft candidate block");
+    if (greedy) return walk(value, anchor, depth, true);
     const auto stream = cuda::current_stream(device.index);
     const auto count = config.candidates;
     auto edges = ops::empty({1 + (depth - 1) * count, count}, anchor.options());
@@ -593,23 +594,27 @@ StepSequence<MtpDraft> Draft::greedy_draft(const CausalModel& model, MtpRow inpu
         int depth, const ForwardOptions&) const {
     if (&model != &target || !input.state || !input.state->belongs_to(*this) ||
         input.ids.dim() != 2 || input.ids.size(0) != 1 || input.ids.size(1) != 1) co_return;
-    auto& request = state<State>(*input.state);
-    auto block = draft_block(request, input.ids, depth, true, input.context);
+    auto block = draft_block(*input.state, input.ids, depth, true, input.context);
     while (auto step = block.next())
         if (step.graph) co_yield std::move(*step.graph);
+    const std::array<Tensor, 2> window{input.ids, walk(*input.state, input.ids, depth, false)};
+    MtpDraft draft;
+    draft.ids = ops::cat(window, 1);
+    co_yield std::move(draft);
+}
+
+Tensor Draft::walk(MtpState& value, const Tensor& anchor, int depth, bool probabilities) const {
+    auto& request = state<State>(value);
     auto tokens = ops::empty({1, depth}, TensorOptions().device(device).dtype(kInt64));
     const auto stream = cuda::current_stream(device.index);
     const bool staged = successor.is_cpu();
     const auto& rows = staged ? request.successor_rows : successor;
-    record(stream, {request.compact, request.selector, input.ids.dense(), predecessor, rows, tokens.dense()});
+    record(stream, {request.compact, request.selector, anchor.dense(), predecessor, rows, tokens.dense()});
     raw::selector_greedy_walk(request.compact.data_ptr<std::int64_t>(), depth, config.candidates,
-        input.ids.dense().data_ptr<std::int64_t>(), predecessor.data_ptr<std::uint16_t>(),
+        anchor.dense().data_ptr<std::int64_t>(), predecessor.data_ptr<std::uint16_t>(),
         rows.data_ptr<std::uint16_t>(), request.selector.data_ptr<float>(),
-        tokens.dense().data_ptr<std::int64_t>(), config.rank, config.vocabulary, stream.stream(), staged);
+        tokens.dense().data_ptr<std::int64_t>(), config.rank, config.vocabulary, stream.stream(), staged, probabilities);
     request.row = depth;
-    const std::array<Tensor, 2> window{input.ids, tokens};
-    MtpDraft draft;
-    draft.ids = ops::cat(window, 1);
-    co_yield std::move(draft);
+    return tokens;
 }
 } // namespace tyloi::models::dflash2

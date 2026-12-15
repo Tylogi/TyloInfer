@@ -34,6 +34,7 @@
 #include <array>
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <cstdio>
 #include <exception>
 #include <limits>
@@ -1186,11 +1187,18 @@ private:
         };
         const bool blockwise = mtp_->blockwise_drafting();
         const auto* conditional = blockwise ? dynamic_cast<const models::ConditionalBlockDraft*>(mtp_) : nullptr;
-        // Streaming weights make a wide probe expensive. In that case retain the measured cost policy.
-        const bool adapt_block = conditional && config_.cuda_graph && !tree_round_ && !cohort_depth &&
+        // Only probe a full window when no streamed expert transfers are needed.
+        const bool probe = config_.cuda_graph && device_.is_cuda() && !tree_round_ && !cohort_depth &&
             requests.size() == 1 && requests.front()->speculative && !requests.front()->counts &&
             !requests.front()->depth->fixed_depth() && !requests.front()->depth->parked() &&
-            compact(*requests.front()) && weights_.has_full_routed_residency();
+            !requests.front()->token_constraint && weights_.has_full_routed_residency();
+        const bool adapt_block = conditional && probe &&
+            (compact(*requests.front()) || requests.front()->sampler->greedy());
+        const bool adapt_chain = !blockwise && probe &&
+            (compact(*requests.front()) || requests.front()->sampler->greedy()) &&
+            !mtp_->split_target_verification() && mtp_->predictor_history_merge_limit() > 1 &&
+            requests.front()->sampling.top_k <= 64;
+        float reach = 1.0f;
         std::vector<Row> active;
         const bool wide_three = tree_round_ && requests.size() == 3 && mtp_->calibrated_tree_costs() &&
             environment_enabled("TYLOINFER_METAL_DFLASH2_AUTO_TREE_ROWS", true) &&
@@ -1207,13 +1215,18 @@ private:
             if (!mtp_->session_boundary(request->state->position(), state.position() + pending) || !request->raw)
                 throw std::logic_error("batch MTP committed history mismatch");
             request->draft_initialized = false;
-            request->confidence_window = adapt_block;
+            request->confidence_window = adapt_block || adapt_chain;
             request->predictor_token = request->pending_token;
             const auto remaining=std::min<std::int64_t>(request->generation_limit-request->produced-1,
                 max_context()-request->state->position()-1);
-            const auto limit = (tree_round_ || adapt_block) ? request->depth->maximum_depth()
+            const auto limit = (tree_round_ || request->confidence_window) ? request->depth->maximum_depth()
                 : cohort_depth ? std::min(*cohort_depth, request->depth->maximum_depth()) : request->depth->depth();
-            const auto depth=std::max(0,int(std::min<std::int64_t>(limit,remaining)));
+            auto depth=std::max(0,int(std::min<std::int64_t>(limit,remaining)));
+            // Avoid capturing a new verification graph solely for the last few tokens.
+            if (adapt_block && depth < limit && depth > 1) {
+                const int middle = request->sampler->greedy() ? 3 : 2;
+                depth = depth >= middle ? middle : 1;
+            }
             if (!depth) continue;
             if (active.empty()) {
                 const auto weights_started = trace ? Clock::now() : Clock::time_point{};
@@ -1331,7 +1344,7 @@ private:
                 return;
             }
         }
-        if (active.size() == 1 && (active.front().ids.size(1) == 1 ||
+        if (!adapt_chain && !adapt_block && active.size() == 1 && (active.front().ids.size(1) == 1 ||
                 (!blockwise && device_.is_cuda() && mtp_->predictor_history_merge_limit() > 1)) &&
                 (config_.cuda_graph || mtp_->queues_greedy_draft()) &&
                 !mtp_->split_target_verification()) {
@@ -1371,19 +1384,24 @@ private:
                     : std::move(blocks[i]);
             }
             if (conditional && std::ranges::all_of(active, [&](const auto& row) {
-                    return !row.counts && !row.request->sampler->greedy() && compact(*row.request);
+                    return adapt_block || (!row.counts && !row.request->sampler->greedy() && compact(*row.request));
                 })) {
                 auto scope = ops::dense_scope(predictor_execution_, device_);
                 std::vector<Tensor> edges;
                 for (const auto& row : active)
-                    edges.push_back(conditional->conditional_scores(predictor(row.request), row.ids, row.depth));
+                    edges.push_back(conditional->conditional_scores(predictor(row.request), row.ids,
+                        row.depth, row.request->sampler->greedy()));
                 predictor_execution_->submit(edges);
                 int longest = 0;
                 for (std::size_t i = 0; i < active.size(); ++i) {
                     auto& request = *active[i].request;
-                    mtp::draw_conditional_block(edges[i], active[i].depth, vocab_size(),
-                        mtp_->draft_sampling(request.sampling, true), [&] { return request.sampler->next_uniform(); },
-                        request.drafts, request.compact_proposals, adapt_block);
+                    if (request.sampler->greedy()) {
+                        mtp::take_greedy_block(edges[i], active[i].depth, vocab_size(), request.drafts);
+                    } else {
+                        mtp::draw_conditional_block(edges[i], active[i].depth, vocab_size(),
+                            mtp_->draft_sampling(request.sampling, true), [&] { return request.sampler->next_uniform(); },
+                            request.drafts, request.compact_proposals, adapt_block);
+                    }
                     longest = std::max(longest, static_cast<int>(request.drafts.size()));
                     draft_rows_ += request.drafts.size();
                 }
@@ -1409,7 +1427,7 @@ private:
                     const auto sampling = mtp_->draft_sampling(row.request->sampling, compact(*row.request));
                     // Retained predictor graphs expose an optional 64-candidate packet.
                     // Penalties require ranking the adjusted logits instead.
-                    const bool ranked = !row.counts && compact(*row.request) && sampling.top_k <= 64;
+                    const bool ranked = adapt_chain || (!row.counts && compact(*row.request) && sampling.top_k <= 64);
                     rows.push_back({&state, row.hidden, row.ids, {}, {}, ranked});
                     merge_growth(growth, mtp_->growth(state, row.hidden, row.ids, {}, options));
                 }
@@ -1488,11 +1506,26 @@ private:
             for (std::size_t i = 0; i < active.size(); ++i) {
                 const auto& row = active[i];
                 const auto& output = outputs[i];
-                if (!row.counts && row.request->sampler->greedy() && output.greedy_token >= 0) {
+                const bool packed = !row.counts && output.sample_compact &&
+                    output.sample_compact.dim() == 2 && output.sample_compact.size(0) == 1 &&
+                    output.sample_compact.size(1) > 0 && parameters[i].top_k <= output.sample_compact.size(1);
+                if (adapt_chain && packed) {
+                    // Decide before drawing to preserve the proposal distribution.
+                    const auto [scores, ids] = ops::unpack_topk(output.sample_compact, output.sample_compact.size(1));
+                    float mass = 0;
+                    for (float x : scores) mass += std::exp(x - scores.front());
+                    reach *= 1.0f / mass;
+                    if (depth && reach < 0.30f) return;
+                    if (reach < 0.75f) active[i].depth = depth + 1;
+                    if (row.request->sampler->greedy()) {
+                        greedy_tokens[i] = ids.front();
+                    } else {
+                        proposals[i] = mtp::compact_distribution_from_topk(scores.data(), ids.data(),
+                            parameters[i].top_k, parameters[i].temperature, parameters[i].top_p);
+                    }
+                } else if (!row.counts && row.request->sampler->greedy() && output.greedy_token >= 0) {
                     greedy_tokens[i] = output.greedy_token;
-                } else if (!row.counts && compact(*row.request) && output.sample_compact &&
-                        output.sample_compact.dim() == 2 && output.sample_compact.size(0) == 1 &&
-                        parameters[i].top_k <= output.sample_compact.size(1)) {
+                } else if (packed && compact(*row.request)) {
                     proposals[i] = std::move(mtp::compact_rows_from_packed(output.sample_compact, parameters[i]).front());
                 } else unranked.push_back(i);
             }

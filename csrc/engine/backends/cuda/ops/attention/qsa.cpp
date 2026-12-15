@@ -539,14 +539,14 @@ class QsaCore {
             }else p=project(hidden,positions,true,{},{},{},std::move(projections));
             const auto rows=query_tail?1:tokens;
             const auto* q8_weight=w_->output.representation<GgmlQuantizedTensor>();
-            if(!w_->prepared_q8_output || !project_output || history_only || tokens!=1 || c_.width%32 ||
+            if(!w_->prepared_q8_output || !project_output || history_only || c_.width%32 ||
                 !q8_weight || !q8_weight->packed.is_cuda() || q8_weight->packed.device()!=hidden.device() ||
                 q8_weight->neuron_len!=c_.heads*c_.width || gguf::original_input(*q8_weight) ||
                 cuda::Executor::current().mmq().mode!=KlMmqMode::Default ||
                 (hidden.scalar_type()!=::tyloi::kFloat16 && hidden.scalar_type()!=::tyloi::kFloat32))q8_weight=nullptr;
             const auto* fused_q8=tyloi::cuda::env_lookup("TYLOINFER_QSA_OUTPUT_Q8");
             if(fused_q8 && fused_q8[0]=='0')q8_weight=nullptr;
-            auto packed=q8_weight?::tyloi::cuda::empty({int64_t(gguf::q8_row_bytes(c_.heads*c_.width))},hidden.options().dtype(::tyloi::kUInt8)):DenseTensor{};
+            auto packed=q8_weight?::tyloi::cuda::empty({rows,int64_t(gguf::q8_row_bytes(c_.heads*c_.width))},hidden.options().dtype(::tyloi::kUInt8)):DenseTensor{};
             auto output=std::move(output_row);
             if(!history_only && !output.defined())
                 output=::tyloi::cuda::empty({1,rows,c_.heads*c_.width},hidden.options().dtype(
@@ -559,7 +559,7 @@ class QsaCore {
                     return rotary_->pool_normalized(raw,w_->index_key_norm.dense(),absolute,c_.pool,c_.eps,physical,first,true);
                 },packed,ready);
             if(history_only)return {};
-            if(q8_weight)return gguf::project_q8(*q8_weight,packed,1,hidden.scalar_type(),false).reshape({1,1,q8_weight->out});
+            if(q8_weight)return gguf::project_q8(*q8_weight,packed,rows,hidden.scalar_type(),false).reshape({1,rows,q8_weight->out});
             output=output.to(hidden.scalar_type());
             return project_output?this->project_output(output):output;
         }

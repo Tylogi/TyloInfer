@@ -11,6 +11,7 @@
 namespace tyloi::engine::mtp {
 
 bool compact_sampling(const MfqSamplingParams& parameters, Device device) noexcept;
+void take_greedy_block(const Tensor& packed, int depth, std::int64_t vocabulary, std::vector<std::int32_t>& tokens);
 void draw_conditional_block(const Tensor& edges, int depth, std::int64_t vocabulary,
     const MfqSamplingParams& parameters, const std::function<double()>& uniform,
     std::vector<std::int32_t>& tokens, std::vector<CompactDistribution>& proposals, bool adapt_depth = false);

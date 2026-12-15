@@ -52,7 +52,8 @@ struct MtpBlockRow {
 // The first row uses the anchor. Each later row indexes the preceding set.
 struct ConditionalBlockDraft {
     virtual ~ConditionalBlockDraft() = default;
-    virtual Tensor conditional_scores(MtpState&, const Tensor& anchor, int depth) const = 0;
+    // A greedy walk returns one packed (probability, token) per step.
+    virtual Tensor conditional_scores(MtpState&, const Tensor& anchor, int depth, bool greedy = false) const = 0;
 };
 
 struct MtpDraft {

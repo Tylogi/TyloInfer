@@ -939,9 +939,9 @@ struct QsaTqCache::Impl {
                 scratch.indexer.defined()?scratch.indexer.nbytes():0));
             return;
         }
-        check(qsa_codec::indexer_affine16_scores(query.data_ptr<float>(),index.codes,
+        check(qsa_codec::indexer_affine16_rank(query.data_ptr<float>(),index.codes,
             index.scales,index.zero,positions.data_ptr<int64_t>(),
-            output.data_ptr<float>(),queries,index_heads,index_width,pools,mfq_current_cuda_stream()));
+            output.data_ptr<float>(),queries,index_heads,index_width,pools,std::min(budget/4,pools),mfq_current_cuda_stream()));
     }
 
     void select_host(const DenseTensor& query,const DenseTensor& positions,int queries,int pools,
@@ -1147,7 +1147,8 @@ struct QsaTqCache::Impl {
     }
     ::tyloi::DenseTensor forward_pending_batch(const ::tyloi::DenseTensor& query,const ::tyloi::DenseTensor& key,const ::tyloi::DenseTensor& value,const ::tyloi::DenseTensor& iq,
         const ::tyloi::DenseTensor& raw,const ::tyloi::DenseTensor& positions,const ::tyloi::DenseTensor& gate,::tyloi::DenseTensor output,
-        const QsaTqCache::Pool& pool,const ::tyloi::DenseTensor& absolute_positions,const SelectionReady& ready) {
+        const QsaTqCache::Pool& pool,const ::tyloi::DenseTensor& absolute_positions,const SelectionReady& ready,
+        const ::tyloi::DenseTensor& quantized_output) {
         const int n=int(key.size(1));
         if(!pending_graph || !batch_prepared || n!=graph_queries || !pool)
             throw std::logic_error("QSA batch graph was not prepared");
@@ -1251,7 +1252,8 @@ struct QsaTqCache::Impl {
             (ram || fixed_precision)?nullptr:a.block_mass_data(),(ram || fixed_precision)?nullptr:a.log_normalizer_data(),
             observe && (ram || !fixed_precision)?hits.data_ptr<float>():nullptr,observe && !ram && !fixed_precision?mass.data_ptr<float>():nullptr,rows,heads,kv_heads,width,padded,count,a.parts,
             q.stride(2),q.stride(1),mfq_current_cuda_stream(),true,g.data_ptr(),g.scalar_type()==::tyloi::kFloat16,output.scalar_type()==::tyloi::kFloat16,
-            g.stride(1),g.stride(2),q.scalar_type()==::tyloi::kFloat16,true,true));
+            g.stride(1),g.stride(2),q.scalar_type()==::tyloi::kFloat16,true,true,
+            quantized_output.defined()?quantized_output.data_ptr():nullptr));
         mark("qsa_cache_batch_attention_end");
         return output;
     }
@@ -1259,11 +1261,11 @@ struct QsaTqCache::Impl {
         const ::tyloi::DenseTensor& raw,const ::tyloi::DenseTensor& positions,const ::tyloi::DenseTensor& gate,::tyloi::DenseTensor output,
         const QsaTqCache::Pool& pool,const ::tyloi::DenseTensor& absolute_positions,
         const QsaTqCache::CompletePool& complete_pool,const ::tyloi::DenseTensor& quantized_output,const SelectionReady& ready) {
-        if(quantized_output.defined() && (key.size(1)!=1 || width%32 || quantized_output.scalar_type()!=::tyloi::kUInt8 ||
+        if(quantized_output.defined() && (!output.defined() || width%32 || quantized_output.scalar_type()!=::tyloi::kUInt8 ||
                 !quantized_output.is_contiguous() || quantized_output.device()!=key.device() ||
-                quantized_output.numel()<int64_t(heads)*width/32*36))
+                quantized_output.numel()<std::max(output.numel(),int64_t(heads)*width)/32*36))
             throw std::invalid_argument("QSA prepared Q8 output geometry mismatch");
-        if(key.size(1)>1)return forward_pending_batch(query,key,value,iq,raw,positions,gate,std::move(output),pool,absolute_positions,ready);
+        if(key.size(1)>1)return forward_pending_batch(query,key,value,iq,raw,positions,gate,std::move(output),pool,absolute_positions,ready,quantized_output);
         if(!pending_graph || key.size(1)!=1)throw std::logic_error("QSA device graph was not prepared");
         const auto mark=[](const char* phase){if(auto* window=DecodeWindow::recording())window->mark_current(phase);};
         mark("qsa_cache_begin");

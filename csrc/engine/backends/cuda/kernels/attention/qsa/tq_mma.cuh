@@ -45,8 +45,21 @@ template<int W,bool Snapshots,bool Staged=false,int HeadTiles=1> __global__ void
     const int tiles=(count+3)/4,begin=4*(part*tiles/parts),end=min(count,4*((part+1)*tiles/parts));
     const auto boundary=positions[token];
     for(int first=begin;first<end;first+=4) {
-        if(tid<4)chosen[tid]=first+tid<end?selected[int64_t(token)*count+first+tid]:SelectedBlock{};
-        __syncthreads();
+        bool live=false;
+        if(tid<4) {
+            const auto item=first+tid<end?selected[int64_t(token)*count+first+tid]:SelectedBlock{};
+            chosen[tid]=item;
+            live=item.id>=0 && item.token_mask && int64_t(item.id)*4<=boundary;
+        }
+        // A captured window includes padding up to its full selection budget.
+        // Empty tiles leave the running maximum, mass and value sum unchanged.
+        if(!__syncthreads_or(live)) {
+            if(block_log_mass && tid<4*TileHeads && base+tid/4<gqa && first+tid%4<end) {
+                const int head=kh*gqa+base+tid/4;
+                block_log_mass[(int64_t(token)*heads+head)*count+first+tid%4]=-CUDART_INF_F;
+            }
+            continue;
+        }
         if constexpr(Staged) {
             for(int at=4*tid;at<16*W;at+=256*4) {
                 const int token_row=at/W,b=token_row/4,d=at%W;

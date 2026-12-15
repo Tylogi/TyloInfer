@@ -68,7 +68,7 @@ public:
         return target > 0 && target == predictor;
     }
     int maximum_draft_depth() const noexcept override;
-    Tensor conditional_scores(MtpState&, const Tensor&, int) const override;
+    Tensor conditional_scores(MtpState&, const Tensor&, int, bool greedy = false) const override;
     MfqSamplingParams draft_sampling(MfqSamplingParams sampling, bool compact) const override {
         if (compact && sampling.temperature > 0.0) {
             sampling.temperature *= 0.4;
@@ -101,6 +101,7 @@ public:
     std::vector<Layer> layers;
 
 private:
+    Tensor walk(MtpState&, const Tensor&, int depth, bool probabilities) const;
     StepSequence<Tensor> draft_hidden(MtpState&, const Tensor&, int, bool graph, const Tensor& context) const;
     MtpSessionState capture_snapshot(const MtpState&, std::int64_t, const Tensor&, Device) const;
 };
