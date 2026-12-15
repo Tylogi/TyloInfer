@@ -1,6 +1,5 @@
 #pragma once
 
-#include "engine/backends/cuda/ops/vision/attention.h"
 #include "engine/backends/cuda/ops/projection/bias.h"
 #include "engine/backends/cuda/ops/norm/layer.h"
 #include "engine/weights/format.h"
@@ -74,7 +73,7 @@ struct MiniCPMO45VisionEncoder {
             auto q = split_heads(linear(query, normalized));
             auto k = split_heads(linear(key, normalized));
             auto v = split_heads(linear(value, normalized));
-            auto attended = tyloi::cuda::vision_non_causal_attention(std::move(q), std::move(k), std::move(v), mask, scale);
+            auto attended = tyloi::ops::attention(q, k, v, mask ? tyloi::Tensor(*mask) : tyloi::Tensor{}, scale).dense();
             auto branch = linear(output, attended.transpose(1, 2).reshape(
                 {batch, tokens, heads * head_dim}));
             input = (input + branch.to(input.scalar_type())).contiguous();

@@ -1,8 +1,10 @@
 #pragma once
 
 #include "backend.h"
+#include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/ops/attention/launch.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -20,8 +22,7 @@ inline ::tyloi::DenseTensor vision_non_causal_attention(
     if (additive_mask.has_value()) {
         scores = scores + additive_mask.value().to(scores.scalar_type());
     }
-    auto probabilities = ::tyloi::cuda::softmax(scores, -1, ::tyloi::kFloat32)
-                             .to(value.scalar_type());
+    auto probabilities = ::tyloi::cuda::softmax(scores, -1).to(value.scalar_type());
     return ::tyloi::cuda::matmul(probabilities, value).contiguous();
 }
 
@@ -89,32 +90,48 @@ inline DenseTensor segmented_attention(
     const DenseTensor& key,
     const DenseTensor& value,
     const std::vector<std::int32_t>& lengths) {
+    if (query.dim() != 3 || query.sizes() != key.sizes() || query.sizes() != value.sizes() ||
+        query.size(1) <= 0 || query.size(2) <= 0)
+        throw std::invalid_argument("vision attention requires matching [patches, heads, width] tensors");
+    std::int64_t remaining = query.size(0);
+    for (const auto length : lengths) {
+        if (length <= 0 || length > remaining)
+            throw std::invalid_argument("vision attention segment is invalid");
+        remaining -= length;
+    }
+    if (lengths.empty() || remaining)
+        throw std::invalid_argument("vision attention segments do not cover every patch");
+
+    const auto context = default_context(query.get_device());
+    const double scale = 1.0 / std::sqrt(static_cast<double>(query.size(2)));
     std::vector<DenseTensor> outputs;
     outputs.reserve(lengths.size());
     std::int64_t offset = 0;
-    for (const std::int32_t length : lengths) {
-        if (length <= 0 || offset + length > query.size(0)) {
-            throw std::runtime_error("vision attention segment is invalid");
-        }
+    for (const auto length : lengths) {
         const auto segment = [offset, length](const DenseTensor& input) {
-            return input.narrow(0, offset, length)
-                .transpose(0, 1)
-                .unsqueeze(0)
-                .contiguous();
+            return input.narrow(0, offset, length).transpose(0, 1).unsqueeze(0).contiguous().to(kFloat16);
         };
-        auto attended = attention_cuda(
-            segment(query).to(::tyloi::kFloat16),
-            segment(key).to(::tyloi::kFloat16),
-            segment(value).to(::tyloi::kFloat16),
-            1.0 / std::sqrt(static_cast<double>(query.size(2))),
-            false);
-        outputs.push_back(
-            attended.index({0}).transpose(0, 1).contiguous());
+        auto q = segment(query);
+        auto k = segment(key);
+        auto v = segment(value);
+        // Price one independent segment, including scores, softmax and scaling scratch.
+        const auto rows = std::size_t(length) * query.size(1);
+        const auto fits = [&] {
+            if (rows > SIZE_MAX / sizeof(std::uint16_t) / length) return false;
+            const auto bytes = rows * length * sizeof(std::uint16_t);
+            const std::vector<std::size_t> allocations{bytes, bytes, bytes, q.nbytes()};
+            // An idle pool can exceed the process limit after a budget change.
+            const auto budget = context->memory_stats();
+            const auto limit = budget.limit ? budget.limit - std::min(budget.limit, budget.allocated) : SIZE_MAX;
+            const auto reusable = std::min(limit, context->reusable_workspace_bytes());
+            return context->workspace_allocations_fit(allocations, reusable) ||
+                   (reusable < limit && context->workspace_allocations_fit(
+                       allocations, reusable + std::min(limit - reusable, context->available_memory())));
+        };
+        auto attended = fits() ? vision_non_causal_attention(q, k, v, mfq_nullopt, scale)
+                               : attention_cuda(q, k, v, scale, false);
+        outputs.push_back(attended.index({0}).transpose(0, 1).contiguous());
         offset += length;
-    }
-    if (outputs.empty() || offset != query.size(0)) {
-        throw std::runtime_error(
-            "vision attention segments do not cover every patch");
     }
     return outputs.size() == 1
         ? outputs.front()

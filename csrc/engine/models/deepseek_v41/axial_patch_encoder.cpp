@@ -2,7 +2,6 @@
 #include "engine/backends/cuda/ops/projection/bias.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/backends/cuda/ops/norm/layer.h"
-#include "engine/backends/cuda/ops/vision/attention.h"
 #include "engine/ops/ops.h"
 #include "engine/weights/fields.h"
 #include "engine/weights/loader.h"
