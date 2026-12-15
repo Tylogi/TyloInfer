@@ -1,6 +1,8 @@
 #include "qwen35_native_fixture.h"
 #include "engine/backends/metal/executor/executor.h"
 #include "engine/backends/metal/native/stream.h"
+#include "engine/backends/metal/ops/gguf/native/mlx_native_gguf.h"
+#include "engine/backends/metal/ops/mlx/mlx_affine.h"
 #include "engine/generation/mtp/sampling.h"
 #include "engine/models/dflash2/load.h"
 #include "engine/backends/metal/models/dflash2_tree_policy.h"
@@ -209,6 +211,44 @@ void check_ring(const mx::array& x, const mx::array& y, std::size_t i, std::int6
             << " actual=" << mx::take(mx::reshape(mx::astype(x, mx::float32), {-1}), mx::array(index)).item<float>()
             << " expected=" << mx::take(mx::reshape(mx::astype(y, mx::float32), {-1}), mx::array(index)).item<float>() << '\n';
         require(false, "batched context changed ring keys or values");
+    }
+}
+
+void check_draft_affine_projections() {
+    using namespace mx;
+    using namespace tyloi::metal;
+    const auto compare = [](const array& actual, const array& expected, float tolerance, const std::string& label) {
+        const auto error = max(abs(astype(actual, float32) - expected)).item<float>();
+        const auto scale = max(abs(expected)).item<float>();
+        if (actual.shape() != expected.shape() || actual.dtype() != bfloat16 || !(error <= tolerance * std::max(1.f, scale)))
+            throw std::runtime_error(label + " error=" + std::to_string(error) + " scale=" + std::to_string(scale));
+    };
+    constexpr int width = 512;
+    std::vector<array> dense;
+    std::vector<MlxNativeGgufWeight> weights;
+    for (const int outputs : {256, 256, 128}) {
+        const auto i = arange(outputs * width, float32);
+        const auto w = reshape(sin(i * .07352f + .18f * weights.size()) * cos(i * .11f) * .061f, {outputs, width});
+        const auto q = quantize(astype(w, bfloat16), 64, 4, "affine");
+        auto value = MlxAffineWeight::from_arrays(q[0], q[1], q[2], 4, 64);
+        dense.push_back(transpose(value.dequantize(float32)));
+        value.prepare_native(/*draft=*/true);
+        if (!value.native_weight_ref() || !value.native_weight_ref()->draft)
+            throw std::runtime_error("missing draft affine weight");
+        weights.push_back(*value.native_weight_ref());
+    }
+    // Include the decode boundary, a partial 16-row tile for each kernel, and the prefill fallback.
+    for (const int lanes : {4, 5, 6, 7, 8, 9}) {
+        const auto i = arange(lanes * 8 * width, float32);
+        const auto x = astype(reshape(cos(i * .0031f) * sin(i * .071f) + sin(i * .47f), {lanes, 8, width}), bfloat16);
+        const auto projections = mlx_native_gguf_project(weights, x);
+        std::vector<array> expected;
+        for (std::size_t j = 0; j < weights.size(); ++j) {
+            expected.push_back(matmul(astype(x, float32), dense[j]));
+            compare(projections.at(j), expected.back(), .01f, "draft affine QKV lanes=" + std::to_string(lanes));
+        }
+        compare(mlx_native_gguf_swiglu(weights[0], weights[1], x),
+            expected[0] * sigmoid(expected[0]) * expected[1], .025f, "draft affine Gate/Up lanes=" + std::to_string(lanes));
     }
 }
 
@@ -586,6 +626,7 @@ int main() {
         tyloi::metal::Executor executor(stream);
         auto scope = executor.enter();
         check_compact_sampling();
+        check_draft_affine_projections();
         check_ring_attention(); write_fixture(directory); check(directory, executor); executor.drain();
         std::filesystem::remove_all(directory);
         std::cout << "Metal DFlash2 shared factory: selector, request isolation and host/device prefix restore PASS\n";

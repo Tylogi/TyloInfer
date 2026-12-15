@@ -505,7 +505,9 @@ struct Loader {
         for (const auto& value : quantized) {
             bytes += value.nbytes(); tyloi::metal::AllocationScope::record(value); allocations.push_back(value);
         }
-        MlxLinear result(MlxAffineWeight::from_arrays(quantized[0], quantized[1], quantized[2], 4, 64));
+        auto weight = MlxAffineWeight::from_arrays(quantized[0], quantized[1], quantized[2], 4, 64);
+        weight.prepare_native(/*draft=*/true);
+        MlxLinear result(std::move(weight));
         bytes += result.affine_weight_ref()->packed_nbytes() - quantized[0].nbytes() - quantized[1].nbytes() - quantized[2].nbytes();
         return result;
     }

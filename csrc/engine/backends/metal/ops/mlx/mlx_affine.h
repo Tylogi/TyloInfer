@@ -36,7 +36,7 @@ private:
 class MlxAffineWeight {
 public:
     std::vector<std::shared_ptr<tyloi::TensorStorage>> backings() const;
-    void prepare_native();
+    void prepare_native(bool draft = false);
     const MlxNativeGgufWeight* native_weight_ref() const noexcept { return native_.get(); }
     static bool supports_native(const MfqContainer& model, const std::string& name);
     static MlxAffineWeight load(const MfqContainer& model, const std::string& name);

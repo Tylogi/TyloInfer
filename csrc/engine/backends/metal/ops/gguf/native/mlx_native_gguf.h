@@ -12,6 +12,7 @@ class MfqContainer;
 struct MlxNativeGgufWeight {
     std::array<mlx::core::array, 3> planes;
     int format, width, outputs, experts = 1, padded_outputs = 0;
+    bool draft = false;
     int storage_outputs() const noexcept { return padded_outputs ? padded_outputs : outputs; }
 };
 

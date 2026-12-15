@@ -36,6 +36,7 @@ array row_major_view(const array& input) {
 }
 
 const char* source_for(const std::string& name) {
+    if (name.starts_with("draft_affine_")) return native_gguf::draft_matrix_source;
     if (name.starts_with("dense_gguf_gate_up_pair")) return native_gguf::dense_pair_source;
     if (name.starts_with("dense_gguf_gate_up")) return native_gguf::dense_source;
     if (name.starts_with("hyper_connection") || name.starts_with("gguf_hyper_"))
@@ -750,6 +751,51 @@ MlxNativeGgufWeight mlx_native_affine_pack(const array& values, const array& sca
     return result;
 }
 
+namespace {
+// A draft lane contributes eight rows. Above four lanes the generic affine
+// path uses prefill tiles. These short batches can still hold all fragments
+// in registers on Apple10. Selection requires an explicit draft weight.
+bool draft_projection(const array& input, std::span<const MlxNativeGgufWeight> weights) {
+    if (!weights.front().draft || input.ndim() != 3 || input.shape(0) < 5 || input.shape(0) > 8 ||
+        input.shape(1) != 8 || input.dtype() != bfloat16) return false;
+    const auto device = capabilities();
+    return device.appleGpuFamily >= 10 && device.gpuCoreCount >= 32 &&
+        std::all_of(weights.begin(), weights.end(), [](const auto& w) {
+            return w.draft && w.experts == 1 && w.format == GGUF_FMT_AF4G64 &&
+                w.width % 256 == 0 && w.storage_outputs() % 64 == 0;
+        });
+}
+
+std::shared_ptr<Graph> draft_projection_graph(int count, std::span<const MlxNativeGgufWeight> weights, bool swiglu) {
+    auto result = std::make_shared<Graph>();
+    result->inputs = 1 + weights.size() * 3;
+    result->pooled = true;
+    // MPP reads full 16-row fragments. The caller zero-pads and slices back to count.
+    result->rows = (count + 15) / 16 * 16;
+    const auto rows = std::uint32_t(result->rows), width = std::uint32_t(weights.front().width);
+    std::uint32_t total = weights.front().storage_outputs();
+    if (!swiglu) for (const auto& w : weights.subspan(1)) total += w.storage_outputs();
+    const auto bytes = std::uint64_t(rows) * total * sizeof(std::uint16_t);
+    const MetalBuffer output{result->inputs, bytes};
+    const auto gate = swiglu ? result->temporary(bytes) : output;
+    const MetalBuffer x{0, std::uint64_t(rows) * width * sizeof(std::uint16_t)};
+    std::size_t slot = 1;
+    std::uint32_t offset = 0;
+    for (const auto& w : weights) {
+        const bool up = swiglu && slot != 1;
+        const auto segment = QuantizedSegment::planes(w.format, w.storage_outputs(), width,
+            {slot, w.planes[0].nbytes()}, {slot + 1, w.planes[1].nbytes()}, {slot + 2, w.planes[2].nbytes()});
+        const auto kernel = std::string(up ? "draft_affine_gate_m" : "draft_affine_m") + std::to_string(rows);
+        result->commands.add(kernel, {x, segment.plane0, segment.plane1Slot(), segment.meta,
+            swiglu && !up ? gate : output, up ? gate : x}, std::array{rows, width, total, offset},
+            {std::uint32_t(w.storage_outputs()) / 32, 1, 1}, {256, 1, 1});
+        slot += 3;
+        if (!swiglu) offset += w.storage_outputs();
+    }
+    return result;
+}
+} // namespace
+
 std::vector<array> mlx_native_gguf_project(std::span<const MlxNativeGgufWeight> weights, const array& input,
     std::optional<Dtype> output_dtype) {
     if (weights.empty() || input.ndim() < 1) throw std::invalid_argument("native GGUF projection requires matrices");
@@ -799,9 +845,11 @@ std::vector<array> mlx_native_gguf_project(std::span<const MlxNativeGgufWeight> 
         !(count > 2 && (width > total || total / 64 >= gpu_cores) &&
             std::all_of(weights.begin(), weights.end(), [](const auto& weight) { return weight.format >= 0; }) &&
             capabilities().appleGpuFamily >= 10);
-    auto key = graph_key(1, requested, weights); key.push_back(output_type == float32);
+    const bool matrix = result_dtype == bfloat16 && draft_projection(input, weights);
+    auto key = graph_key(matrix ? 5 : 1, requested, weights); key.push_back(output_type == float32);
     key.push_back(vector_decode); key.push_back(small_decode ? count : 0);
-    auto graph = cached_graph(std::move(key), count <= 32, [&] {
+    auto graph = cached_graph(std::move(key), count <= 32 || matrix, [&] {
+        if (matrix) return draft_projection_graph(count, weights, false);
         const auto device = capabilities();
         Linear linear(device);
         auto result = std::make_shared<Graph>(); result->inputs = inputs.size(); result->pooled = count <= 32;
@@ -918,8 +966,10 @@ static array native_gguf_swiglu_impl(const MlxNativeGgufWeight& gate, const MlxN
         !quant_affine_format(gate.format) && !quant_affine_format(up.format);
     const auto dtype = activation_dtype.value_or(input.dtype());
     const bool round_fp16 = bfloat_intermediate && column_decode && dtype == float16;
-    auto key = graph_key(2, requested, weights); key.push_back(column_decode ? count : 0); key.push_back(round_fp16);
-    auto graph = cached_graph(std::move(key), decode, [&] {
+    const bool matrix = dtype == bfloat16 && draft_projection(input, weights);
+    auto key = graph_key(matrix ? 6 : 2, requested, weights); key.push_back(column_decode ? count : 0); key.push_back(round_fp16);
+    auto graph = cached_graph(std::move(key), decode || matrix, [&] {
+        if (matrix) return draft_projection_graph(count, weights, true);
         if (column_decode) {
             auto result = std::make_shared<Graph>(); result->inputs = inputs.size(); result->pooled = true; result->rows = count;
             std::vector<MetalBuffer> buffers{{0, uint64_t(count) * width * 2}};

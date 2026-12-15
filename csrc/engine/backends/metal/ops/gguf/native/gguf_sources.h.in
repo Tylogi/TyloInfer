@@ -2,6 +2,9 @@
 
 namespace tyloi::metal::native_gguf {
 inline constexpr char staged_attention_source[] = R"TIGGUF(@TYLOINFER_NATIVE_STAGED_ATTENTION_SOURCE@)TIGGUF";
+inline constexpr char draft_matrix_source[] = R"TIGGUF(@TYLOINFER_NATIVE_DRAFT_QUANT@
+@TYLOINFER_NATIVE_DRAFT_TILE@
+@TYLOINFER_NATIVE_DRAFT_MATRIX@)TIGGUF";
 inline constexpr char linear_source[] = R"TIGGUF(@TYLOINFER_NATIVE_GGUF_LINEAR_SOURCE@)TIGGUF";
 inline constexpr char register_source[] = R"TIGGUF(@TYLOINFER_NATIVE_GGUF_REGISTER_SOURCE@)TIGGUF";
 inline constexpr char float_source[] = R"TIGGUF(@TYLOINFER_NATIVE_GGUF_FLOAT_SOURCE@)TIGGUF";
