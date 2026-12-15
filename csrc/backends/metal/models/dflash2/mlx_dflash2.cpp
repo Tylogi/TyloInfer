@@ -52,14 +52,14 @@ int detail::dflash2_history_columns(int window, std::span<const int> positions) 
 }
 
 std::optional<detail::DFlash2Tiles> detail::dflash2_tiles(std::span<const int> positions) {
-    // Merge one 32-key tile per SIMD lane, including the eight proposal
-    // tokens. All lanes still have a contiguous history at this length.
+    // A full ring and eight proposal tokens need at most 65 tiles.
+    // The reduction visits up to three tiles per SIMD lane.
     if (positions.empty() || positions.size() > 8 || mlx_metal_nax_disabled() ||
         std::getenv("MLX_SDPA_BLOCKS") || !metal_supports_nax() || !metal_threadgroup_supported(128, 14 * 1024))
         return std::nullopt;
     const auto [first, last] = std::minmax_element(positions.begin(), positions.end());
-    if (*first < 0 || *last > 32 * 32 - 8) return std::nullopt;
-    const int count = (*last + 8 + 31) / 32;
+    if (*first < 0) return std::nullopt;
+    const int count = (std::min(*last, 2048) + 8 + 31) / 32;
     std::array<int, 9> meta{count};
     std::copy(positions.begin(), positions.end(), meta.begin() + 1);
     return DFlash2Tiles{count, array(meta.begin(), {int(positions.size()) + 1}, uint32)};
@@ -87,7 +87,8 @@ using namespace mpp::tensor_ops;
         const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup;
         const uint3 group = threadgroup_position_in_grid;
         const uint b = group.z, head = group.y, kv = head / 2u, tile = group.x;
-        const uint history = meta[b + 1], begin = N * tile, end = history + 8u;
+        const uint position = meta[b + 1], history = min(position, 2048u);
+        const uint begin = N * tile, end = history + 8u;
         if (begin >= end) return;
         const device bfloat* old_k = (b == 0 ? k0 : b == 1 ? k1 : b == 2 ? k2 : b == 3 ? k3 :
                                       b == 4 ? k4 : b == 5 ? k5 : b == 6 ? k6 : k7) + kv * 2048u * D;
@@ -114,7 +115,7 @@ using namespace mpp::tensor_ops;
         auto stage = [&](const device bfloat* past, const device bfloat* next) {
             for (uint i = tid * 8u; i < N * D; i += 128u * 8u) {
                 const uint token = begin + i / D, dim = i % D;
-                const device bfloat* src = token < history ? past + token * D + dim :
+                const device bfloat* src = token < history ? past + ((position - history + token) & 2047u) * D + dim :
                     token < end ? next + current + (token - history) * D + dim : nullptr;
                 reinterpret_cast<threadgroup uint4*>(staged)[i / 8u] =
                     token < end ? *reinterpret_cast<const device uint4*>(src) : uint4(0);
@@ -131,17 +132,20 @@ using namespace mpp::tensor_ops;
         // 32-element score row across four lanes.
         stage(old_v, value);
         const uint row = tid / 4u, start = (lane & 3u) * 8u;
+        // Oldest visible key advances once per query. The eight proposal
+        // rows are always visible and never take part in the ring rotation.
+        const uint first = uint(max(0, int(history + row % 8u) - 2047));
         float high = -INFINITY, mass = 0.f;
         float logits[8];
         for (uint j = 0; j < 8; ++j) {
             const uint token = begin + start + j;
-            logits[j] = token < end ? scores[row * N + start + j] * 0.08838834764831845f : -INFINITY;
+            logits[j] = token >= first && token < end ? scores[row * N + start + j] * 0.08838834764831845f : -INFINITY;
             high = max(high, logits[j]);
         }
         high = max(high, simd_shuffle_xor(high, 1));
         high = max(high, simd_shuffle_xor(high, 2));
         for (uint j = 0; j < 8; ++j) {
-            const float w = begin + start + j < end ? fast::exp(logits[j] - high) : 0.f;
+            const float w = begin + start + j >= first && begin + start + j < end ? fast::exp(logits[j] - high) : 0.f;
             prob[row * N + start + j] = bfloat(w);
             mass += w;
         }
@@ -162,20 +166,31 @@ using namespace mpp::tensor_ops;
         constexpr uint M = 32, N = 32, D = 128;
         const uint3 g = threadgroup_position_in_grid;
         const uint lane = thread_index_in_simdgroup, row = g.x * 4u + simdgroup_index_in_threadgroup, b = g.z;
-        const uint slots = meta[0], count = (meta[b + 1] + 8u + N - 1u) / N;
+        const uint slots = meta[0], count = (min(meta[b + 1], 2048u) + 8u + N - 1u) / N;
         const uint start = (b * 4u + g.y) * slots;
         // A shorter request leaves its trailing tiles unwritten. Never
         // include those slots in either the softmax or its weighted sum.
-        const float2 s = lane < count ? reinterpret_cast<const device float2*>(stats)[(start + lane) * M + row]
-                                      : float2(-INFINITY, 0.f);
-        const float peak = simd_max(s.x);
-        const float w = lane < count ? fast::exp(s.x - peak) : 0.f;
-        const float den = simd_sum(s.y * w);
-        float4 acc = 0.f;
-        for (uint i = 0; i < count; ++i) {
-            const uint src = ((start + i) * M + row) * (D / 4u) + lane;
-            acc += simd_shuffle(w, ushort(i)) * reinterpret_cast<const device float4*>(parts)[src];
+        float2 local[3];
+        float peak = -INFINITY;
+        const uint runs = (count + 31u) / 32u;
+        for (uint j = 0; j < runs; ++j) {
+            const uint i = 32u * j + lane;
+            local[j] = i < count ? reinterpret_cast<const device float2*>(stats)[(start + i) * M + row]
+                                 : float2(-INFINITY, 0.f);
+            peak = max(peak, local[j].x);
         }
+        peak = simd_max(peak);
+        float den = 0.f;
+        float4 acc = 0.f;
+        for (uint j = 0; j < runs; ++j) {
+            const float w = 32u * j + lane < count ? fast::exp(local[j].x - peak) : 0.f;
+            den += local[j].y * w;
+            for (uint i = 32u * j; i < min(count, 32u * j + 32u); ++i) {
+                const uint src = ((start + i) * M + row) * (D / 4u) + lane;
+                acc += simd_shuffle(w, ushort(i & 31u)) * reinterpret_cast<const device float4*>(parts)[src];
+            }
+        }
+        den = simd_sum(den);
         const uint dst = ((b * 8u + row % 8u) * 16u + g.y * 4u + row / 8u) * (D / 4u) + lane;
         reinterpret_cast<device vec<bfloat, 4>*>(attended)[dst] = vec<bfloat, 4>(acc / den);
     )METAL");
