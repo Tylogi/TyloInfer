@@ -11,7 +11,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
-#include <string>
 #include <utility>
 #include <vector>
 
@@ -45,11 +44,8 @@ struct Norm {
 
 class Encoder {
   public:
-    static Encoder load(const ::tyloi::weights::Loader& weights, ::tyloi::weights::Cache& cache,
-                                      const GridVisionConfig &config);
-
-    tyloi::StepSequence<::tyloi::Tensor> encode(
-                                   ::tyloi::Tensor pixels, std::vector<GridShape> grids) const;
+    static Encoder load(const weights::Loader& weights, const GridVisionConfig& config);
+    StepSequence<Tensor> encode(Tensor pixels, std::vector<GridShape> grids) const;
 
     const GridVisionConfig &config() const noexcept { return config_; }
     bool host_weights() const noexcept {
@@ -127,10 +123,8 @@ class Encoder {
 
 class Vision {
   public:
-    static Vision
-    load(const ::tyloi::weights::Loader& weights, ::tyloi::weights::Cache& cache,
-         const GridVisionConfig &vision, int64_t image_token_id, int64_t video_token_id,
-         std::string input_contract, std::string position_policy, bool resident = false);
+    static Vision load(const weights::Loader& weights, const ModelGraphComponent& component,
+        const GridVisionConfig& vision, int64_t image_token_id, int64_t video_token_id, bool resident);
 
     bool supports_qwen_video(::tyloi::Device device) const noexcept {
         const auto& c = encoder_.config();
@@ -144,16 +138,11 @@ class Vision {
     StepSequence<Prepared> prepare(const CausalModel& language, cache::Media& images, Device target,
         const std::vector<int64_t>& token_ids, const MfqMultimodalInput& media) const;
 
-    const std::string &input_contract() const noexcept { return input_contract_; }
-    const std::string &position_policy() const noexcept { return position_policy_; }
-
   private:
     StepSequence<Tensor> encode(const MfqMultimodalInput& media, GridShape grid, Device target) const;
     Tensor project(const Tensor& patches, Device target) const;
-    Vision(::tyloi::weights::Cache& weights, Encoder encoder, Norm merger_norm,
-                                  tyloi::weights::BiasWeight merger_up, tyloi::weights::BiasWeight merger_down,
-                                  int64_t image_token_id, int64_t video_token_id,
-                                  std::string input_contract, std::string position_policy);
+    Vision(weights::Cache& weights, Encoder encoder, Norm merger_norm, weights::BiasWeight merger_up,
+        weights::BiasWeight merger_down, int64_t image_token_id, int64_t video_token_id);
 
     ::tyloi::weights::Cache& weights_;
     Encoder encoder_;
@@ -162,8 +151,6 @@ class Vision {
     weights::BiasWeight merger_down_;
     int64_t image_token_id_ = -1;
     int64_t video_token_id_ = -1;
-    std::string input_contract_;
-    std::string position_policy_;
 };
 
 } // namespace tyloi::models::grid

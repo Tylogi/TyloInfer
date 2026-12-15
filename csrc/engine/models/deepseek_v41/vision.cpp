@@ -1,6 +1,5 @@
 #include "vision.h"
 #include "engine/models/common/vision/prepare.h"
-#include "engine/models/deepseek_v41/axial_patch_encoder.h"
 #include "engine/ops/ops.h"
 #include "engine/state/session/prefix_blocks.h"
 
@@ -63,7 +62,18 @@ std::vector<Span> validate_media(
     }
     return spans;
 }
+
+axial_patch_vision::Config axial_config(const CommonConfig& config) {
+    const auto& vision = config.vision;
+    return {vision.hidden, vision.n_layers, vision.n_heads, vision.intermediate,
+        vision.patch_size, vision.downsample_ratio, config.hidden, vision.rope_theta, 1e-6};
+}
 } // namespace
+
+Vision::Vision(std::shared_ptr<const tyloi::ModelSource> source, tyloi::weights::Loader weights,
+    CommonConfig config)
+    : source_(std::move(source)), weights_(std::move(weights)), config_(std::move(config)),
+      encoder_(axial_patch_vision::Encoder::load(weights_, axial_config(config_))) {}
 
 Vision Vision::load(
     std::shared_ptr<const tyloi::ModelSource> source, tyloi::weights::Loader weights, const CommonConfig& config) {
@@ -71,9 +81,7 @@ Vision Vision::load(
             config.vision.hidden % config.vision.n_heads == 0 &&
             (config.vision.hidden / config.vision.n_heads) % 4 == 0))
         throw std::runtime_error("invalid DeepSeek-V4.1 CUDA vision config");
-    for (const auto* name : {"vision.patch_embedding.weight", "vision.output_norm.weight",
-             "vision.aligner.input.weight", "vision.aligner.output.weight", "vision.special_token.start",
-             "vision.special_token.newline", "vision.special_token.end"}) {
+    for (const auto* name : {"vision.special_token.start", "vision.special_token.newline", "vision.special_token.end"}) {
         if (!has_tensor(*source, name))
             throw std::runtime_error(std::string("DeepSeek-V4.1 vision tensor missing: ") + name);
     }
@@ -82,12 +90,8 @@ Vision Vision::load(
 
 tyloi::StepSequence<::tyloi::Tensor> Vision::encode(
     std::span<const float> pixels, int height, int width, Device device) const {
-    const auto& v = config_.vision;
-    const tyloi::models::axial_patch_vision::Config config{v.hidden, v.n_layers, v.n_heads, v.intermediate,
-        v.patch_size, v.downsample_ratio, config_.hidden, v.rope_theta, 1e-6};
-    auto tower = tyloi::cuda::axial_patch_vision::CudaAxialPatchVisionTower::load(weights_, config);
     auto patches = tyloi::ops::reshape(tyloi::ops::tensor(pixels, device), {int64_t(height) * width, -1});
-    auto steps = tower.encode_steps(tyloi::ops::cast(patches, kFloat16), height, width);
+    auto steps = encoder_.encode(std::move(patches), height, width);
     while (auto step = steps.next())
         co_yield std::move(step);
 }

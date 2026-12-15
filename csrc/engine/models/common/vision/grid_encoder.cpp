@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <string>
 
 namespace tyloi::models::grid {
 namespace {
@@ -38,8 +39,7 @@ Norm load_norm(const ::tyloi::weights::Loader& weights,
 
 } // namespace
 
-Encoder Encoder::load(const ::tyloi::weights::Loader& weights, ::tyloi::weights::Cache& cache,
-                                                  const GridVisionConfig &config) {
+Encoder Encoder::load(const weights::Loader& weights, const GridVisionConfig& config) {
     config.validate();
     const auto hidden = config.hidden_size;
     auto patch_weight = weights.tensor(grid_vision_canonical_name(GridVisionTensorRole::patch_weight));
@@ -100,7 +100,7 @@ Encoder Encoder::load(const ::tyloi::weights::Loader& weights, ::tyloi::weights:
         }
         blocks.push_back(std::move(block));
     }
-    return Encoder(cache, config, std::move(patch_weight), std::move(patch_bias),
+    return Encoder(weights.cache(), config, std::move(patch_weight), std::move(patch_bias),
                                  std::move(position_weight), std::move(blocks));
 }
 
@@ -233,26 +233,20 @@ Vision Vision::load_qwen4(const weights::Loader& weights, const ModelSource& sou
     if (vision.contains("rope_parameters"))
         config.rope_theta = vision.at("rope_parameters").value("rope_theta", config.rope_theta);
     config.layer_norm_eps = vision.value("layer_norm_eps", 1e-6);
-    config.validate();
     const auto image = document.at("image_token_id").get<int64_t>();
     const auto video = document.at("video_token_id").get<int64_t>();
     if (config.out_hidden_size != hidden ||
             image < 0 || video < 0 || image >= vocab || video >= vocab || image == video)
         throw std::runtime_error("invalid Qwen4 grid-ViT text geometry or placeholder IDs");
-    return load(weights, weights.cache(), config, image, video,
-        component.input_contract, component.position_policy, resident);
+    return load(weights, component, config, image, video, resident);
 }
 
-Vision Vision::load(
-    const ::tyloi::weights::Loader& weights, ::tyloi::weights::Cache& cache, const GridVisionConfig &vision,
-    int64_t image_token_id, int64_t video_token_id, std::string input_contract,
-    std::string position_policy, bool resident) {
-    if (input_contract != kGridVisionInputContract) {
-        throw std::invalid_argument("unsupported grid-Vision input contract: " + input_contract);
-    }
-    if (position_policy != kGridMropePositionPolicy) {
-        throw std::invalid_argument("unsupported grid-Vision position policy: " + position_policy);
-    }
+Vision Vision::load(const weights::Loader& weights, const ModelGraphComponent& component,
+        const GridVisionConfig& vision, int64_t image_token_id, int64_t video_token_id, bool resident) {
+    if (component.input_contract != kGridVisionInputContract)
+        throw std::invalid_argument("unsupported grid-Vision input contract: " + component.input_contract);
+    if (component.position_policy != kGridMropePositionPolicy)
+        throw std::invalid_argument("unsupported grid-Vision position policy: " + component.position_policy);
     if (image_token_id < 0 || video_token_id < 0 || image_token_id == video_token_id) {
         throw std::invalid_argument("invalid grid-Vision placeholder token IDs");
     }
@@ -275,24 +269,20 @@ Vision Vision::load(
         throw std::runtime_error("grid-Vision merger geometry mismatch");
     }
     return Vision(
-        cache, Encoder::load(placed, cache, vision), std::move(merger_norm),
-        std::move(merger_up), std::move(merger_down), image_token_id, video_token_id,
-        std::move(input_contract), std::move(position_policy));
+        weights.cache(), Encoder::load(placed, vision), std::move(merger_norm),
+        std::move(merger_up), std::move(merger_down), image_token_id, video_token_id);
 }
 
 Vision::Vision(
     ::tyloi::weights::Cache& weights, Encoder encoder, Norm merger_norm, tyloi::weights::BiasWeight merger_up,
-    tyloi::weights::BiasWeight merger_down, int64_t image_token_id, int64_t video_token_id,
-    std::string input_contract, std::string position_policy)
+    tyloi::weights::BiasWeight merger_down, int64_t image_token_id, int64_t video_token_id)
     : weights_(weights),
       encoder_(std::move(encoder)),
       merger_norm_(std::move(merger_norm)),
       merger_up_(std::move(merger_up)),
       merger_down_(std::move(merger_down)),
       image_token_id_(image_token_id),
-      video_token_id_(video_token_id),
-      input_contract_(std::move(input_contract)),
-      position_policy_(std::move(position_policy)) {}
+      video_token_id_(video_token_id) {}
 
 Tensor Vision::project(const Tensor& patches, Device target) const {
     const auto unit = encoder_.config().spatial_merge_size * encoder_.config().spatial_merge_size;
@@ -342,7 +332,7 @@ StepSequence<Prepared> Vision::prepare(const CausalModel& language, cache::Media
     const auto& split = video ? media.video_grid : media.image_grid;
     const auto& shape = video ? media.video_grid_shape : media.image_grid_shape;
     if (media.processor != MfqMultimodalProcessor::grid_vision ||
-        media.processor_name != input_contract_ ||
+        media.processor_name != kGridVisionInputContract ||
         media.vision_grid_shape != std::vector<int64_t>{1, 3} ||
         media.vision_grid.size() != 3 || split != media.vision_grid || shape != media.vision_grid_shape ||
         (video ? !language.capabilities().video_input || !media.image_grid.empty()
@@ -364,7 +354,7 @@ StepSequence<Prepared> Vision::prepare(const CausalModel& language, cache::Media
         video ? std::vector<GridShape>{} : std::vector<GridShape>{grid},
         video ? std::vector<GridShape>{grid} : std::vector<GridShape>{});
     std::string cache_key =
-        input_contract_ + '|' + position_policy_ + (video ? "|video|" : "|image|") +
+        media.processor_name + '|' + std::string(kGridMropePositionPolicy) + (video ? "|video|" : "|image|") +
         tyloi::cache::block_hash_hex(tyloi::cache::sha256(
             media.pixel_values.data(), media.pixel_values.size() * sizeof(float)));
     for (const auto value : media.pixel_shape) {

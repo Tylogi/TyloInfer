@@ -1,6 +1,7 @@
 #pragma once
 #include "engine/models/source/model.h"
 #include "engine/models/input.h"
+#include "engine/models/deepseek_v41/axial_patch_encoder.h"
 #include "ops.h"
 #include "engine/requests/media.h"
 #include "engine/generation/sequence.h"
@@ -22,14 +23,13 @@ public:
         const std::vector<int64_t>& tokens, const MfqMultimodalInput& media) const;
 private:
     Vision(std::shared_ptr<const tyloi::ModelSource> source, tyloi::weights::Loader weights,
-        CommonConfig config)
-        : source_(std::move(source)), weights_(std::move(weights)),
-          config_(std::move(config)) {}
+        CommonConfig config);
     tyloi::StepSequence<::tyloi::Tensor> encode(
         std::span<const float> pixels, int height, int width, Device device) const;
     std::shared_ptr<const tyloi::ModelSource> source_;
     tyloi::weights::Loader weights_;
     CommonConfig config_;
+    axial_patch_vision::Encoder encoder_;
 };
 
 } // namespace tyloi::cuda::deepseek_v41_runtime

@@ -191,8 +191,8 @@ Tensor attention(const Tensor& query_tensor, const Tensor& key_tensor, const Ten
             throw std::invalid_argument("attention query, key and value geometry is incompatible");
     }
     require_cuda(query);
-    const std::optional<DenseTensor> dense_mask = mask ? std::optional<DenseTensor>(dense(mask)) : std::nullopt;
-    return owner(cuda::ops::attention(query, key, value, dense_mask, scale));
+    MfqCudaGuard guard(query.device());
+    return owner(cuda::ops::vision_attention(query, key, value, mask ? &dense(mask) : nullptr, scale));
 }
 
 Tensor sparse_attention(const Tensor& query_tensor, const Tensor& cache_tensor,

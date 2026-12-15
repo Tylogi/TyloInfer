@@ -1,38 +1,23 @@
 #pragma once
 
 #include "backend.h"
-#include "engine/backends/cuda/native/context.h"
-#include "engine/backends/cuda/ops/attention/launch.h"
 
-#include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <optional>
 #include <stdexcept>
-#include <utility>
 #include <vector>
 
-namespace tyloi::cuda {
+namespace tyloi::cuda::ops {
 
-inline ::tyloi::DenseTensor vision_non_causal_attention(
-        ::tyloi::DenseTensor query, ::tyloi::DenseTensor key,
-        ::tyloi::DenseTensor value,
-        MfqOptional<::tyloi::DenseTensor> additive_mask, double scale) {
-    auto scores = ::tyloi::cuda::matmul(query, key.transpose(-2, -1)) * scale;
-    if (additive_mask.has_value()) {
-        scores = scores + additive_mask.value().to(scores.scalar_type());
-    }
-    auto probabilities = ::tyloi::cuda::softmax(scores, -1).to(value.scalar_type());
-    return ::tyloi::cuda::matmul(probabilities, value).contiguous();
+inline DenseTensor vision_attention(const DenseTensor& query, const DenseTensor& key,
+        const DenseTensor& value, const DenseTensor* mask, double scale) {
+    auto scores = cuda::matmul(query, key.transpose(-2, -1)) * scale;
+    if (mask) scores = scores + mask->to(scores.scalar_type());
+    auto probabilities = cuda::softmax(scores, -1).to(value.scalar_type());
+    return cuda::matmul(probabilities, value).contiguous();
 }
 
-} // namespace tyloi::cuda
-
-namespace tyloi::cuda::vision {
-
-using DenseTensor = ::tyloi::DenseTensor;
-
-inline DenseTensor apply_axial_rope(
+inline DenseTensor axial_rope(
     const DenseTensor& input,
     const std::vector<std::int32_t>& positions,
     double theta) {
@@ -41,6 +26,7 @@ inline DenseTensor apply_axial_rope(
         positions.size() != static_cast<std::size_t>(input.size(0) * 2)) {
         throw std::runtime_error("vision axial RoPE geometry mismatch");
     }
+    MfqCudaGuard guard(input.device());
     const std::int64_t tokens = input.size(0);
     const std::int64_t head_dim = input.size(2);
     const std::int64_t half = head_dim / 2;
@@ -102,7 +88,7 @@ inline DenseTensor segmented_attention(
     if (lengths.empty() || remaining)
         throw std::invalid_argument("vision attention segments do not cover every patch");
 
-    const auto context = default_context(query.get_device());
+    MfqCudaGuard guard(query.device());
     const double scale = 1.0 / std::sqrt(static_cast<double>(query.size(2)));
     std::vector<DenseTensor> outputs;
     outputs.reserve(lengths.size());
@@ -111,25 +97,7 @@ inline DenseTensor segmented_attention(
         const auto segment = [offset, length](const DenseTensor& input) {
             return input.narrow(0, offset, length).transpose(0, 1).unsqueeze(0).contiguous().to(kFloat16);
         };
-        auto q = segment(query);
-        auto k = segment(key);
-        auto v = segment(value);
-        // Price one independent segment, including scores, softmax and scaling scratch.
-        const auto rows = std::size_t(length) * query.size(1);
-        const auto fits = [&] {
-            if (rows > SIZE_MAX / sizeof(std::uint16_t) / length) return false;
-            const auto bytes = rows * length * sizeof(std::uint16_t);
-            const std::vector<std::size_t> allocations{bytes, bytes, bytes, q.nbytes()};
-            // An idle pool can exceed the process limit after a budget change.
-            const auto budget = context->memory_stats();
-            const auto limit = budget.limit ? budget.limit - std::min(budget.limit, budget.allocated) : SIZE_MAX;
-            const auto reusable = std::min(limit, context->reusable_workspace_bytes());
-            return context->workspace_allocations_fit(allocations, reusable) ||
-                   (reusable < limit && context->workspace_allocations_fit(
-                       allocations, reusable + std::min(limit - reusable, context->available_memory())));
-        };
-        auto attended = fits() ? vision_non_causal_attention(q, k, v, mfq_nullopt, scale)
-                               : attention_cuda(q, k, v, scale, false);
+        auto attended = vision_attention(segment(query), segment(key), segment(value), nullptr, scale);
         outputs.push_back(attended.index({0}).transpose(0, 1).contiguous());
         offset += length;
     }
@@ -138,23 +106,4 @@ inline DenseTensor segmented_attention(
         : ::tyloi::cuda::cat(outputs, 0);
 }
 
-} // namespace tyloi::cuda::vision
-
-namespace tyloi::cuda::ops {
-inline tyloi::DenseTensor attention(tyloi::DenseTensor query, tyloi::DenseTensor key, tyloi::DenseTensor value,
-                             const std::optional<tyloi::DenseTensor>& mask, double scale) {
-    std::optional<MfqCudaGuard> guard;
-    if (query.is_cuda()) guard.emplace(query.device().index);
-    return vision_non_causal_attention(query, key, value, mask, scale);
-}
-inline tyloi::DenseTensor axial_rope(tyloi::DenseTensor input, const std::vector<std::int32_t>& positions, double theta) {
-    MfqCudaGuard guard(input.device().index);
-    return vision::apply_axial_rope(input, positions, theta);
-}
-inline tyloi::DenseTensor segmented_attention(tyloi::DenseTensor query, tyloi::DenseTensor key, tyloi::DenseTensor value,
-                                       const std::vector<std::int32_t>& lengths) {
-    MfqCudaGuard guard(query.device().index);
-    return vision::segmented_attention(query, key,
-                                       value, lengths);
-}
-}
+} // namespace tyloi::cuda::ops

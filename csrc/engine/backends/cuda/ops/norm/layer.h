@@ -56,27 +56,4 @@ struct RmsNorm {
     }
 };
 
-struct LayerNorm {
-    ::tyloi::Tensor weight, bias;
-    double epsilon = 1e-6;
-
-    template <class Visitor>
-    void visit_tensors(Visitor visit) const {
-        if (weight && weight.defined()) ::tyloi::weights::fields::tensors(weight, visit);
-        if (bias && bias.defined()) ::tyloi::weights::fields::tensors(bias, visit);
-    }
-    void to_device(::tyloi::Device device) {
-        if (weight && weight.defined()) ::tyloi::weights::fields::to_device(weight, device);
-        if (bias && bias.defined()) ::tyloi::weights::fields::to_device(bias, device);
-    }
-
-    ::tyloi::Tensor operator()(const ::tyloi::Tensor& input) const {
-        if (input.dim() == 0 || !weight || !weight.defined() || input.size(-1) != weight.size(0))
-            throw std::runtime_error("grid-ViT LayerNorm input width mismatch");
-        if (!bias || !bias.defined())
-            throw std::runtime_error("grid-ViT LayerNorm bias is undefined");
-        return tyloi::ops::layer_norm(input, weight, bias, epsilon);
-    }
-};
-
 } // namespace tyloi::cuda::vision

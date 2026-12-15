@@ -446,6 +446,7 @@ if(BUILD_TESTING)
 
     mfq_add_cuda_test(tyloinfer-bidirectional-attention-test
         ${PROJECT_SOURCE_DIR}/tests/bidirectional_attention_test.cpp mfq-cuda-engine mfq-engine)
+    tyloinfer_rescan_cuda_test(tyloinfer-bidirectional-attention-test)
 
     mfq_add_cuda_test(tyloinfer-model-optimization-test
         ${TYLOINFER_CUDA_ROOT}/tests/model_optimization_test.cpp mfq-cuda-engine mfq-engine)

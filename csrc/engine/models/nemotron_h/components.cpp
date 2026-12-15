@@ -1,7 +1,7 @@
 #include "engine/models/nemotron_h/components.h"
 
 #include "engine/models/source/model_config.h"
-#include "engine/models/nemotron_h/model.h"
+#include "engine/models/nemotron_h/forward.h"
 #include "engine/models/nemotron_h/mtp.h"
 #include "engine/models/nemotron_h/state.h"
 #include "engine/models/load.h"
@@ -64,8 +64,7 @@ Components load_components(Model& model, const tyloi::weights::Loader& weights,
     if (const auto* component = model.graph.component("vision")) {
         const auto vision = tyloi::models::nemotron_h::RadioVisionConfig::from_json(
             tyloi::models::config_json(*model.source));
-        result.vision.emplace(Vision::load(
-            weights, vision, component->input_contract, component->position_policy));
+        result.vision.emplace(Vision::load(weights, *component, vision));
     }
     if (!native_predictor || !model.graph.has_component("predictor")) return result;
     if (!supports_speculation(model))
