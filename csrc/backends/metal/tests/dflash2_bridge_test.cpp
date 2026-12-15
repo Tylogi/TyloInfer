@@ -138,6 +138,28 @@ void check_tree_policy() {
         }
         return result;
     };
+    metal::DFlash2TreePolicy compact(true);
+    const auto kept = [&](float probability, int lanes = 8) {
+        std::vector<tyloi::models::MtpTree> batch(lanes, trees(probability).front());
+        compact.choose(batch, false, false, {});
+        int total = 0;
+        for (const auto& row : batch) total += int(row.tokens.size());
+        return total;
+    };
+    for (int lanes = 1; lanes < 8; ++lanes)
+        require(kept(.30f, lanes) == 8 * lanes, "compact pricing affected narrower probes");
+    require(kept(.30f) == 32, "compact pricing missed the verification tile boundary");
+    require(kept(.99f) == 64, "compact pricing must allow valuable wide rows");
+    for (int i = 0; i < 15; ++i)
+        require(kept(.0001f) == 8, "low-value compact rows survived");
+    require(kept(.0001f) == 64 && kept(.0001f) == 8, "compact anchor-only retry failed");
+    // A slow warmup at the wider shape must not force all subsequent
+    // requests down to their anchors at this width.
+    for (int i = 0; i < 3; ++i) {
+        compact.observe(8, 15, 22., false);
+        compact.observe(8, 32, 64., false);
+    }
+    require(kept(.9f) > 8, "warmup starved eight-lane draft verification");
     metal::DFlash2TreePolicy clean, cold;
     auto initializing = trees(.5f, true);
     cold.choose(initializing, false, false, {});
