@@ -5,7 +5,7 @@
 #include "mlx_tensor.h"
 #include "mlx_transformer.h"
 #include "models/nemotron_h/config.h"
-#include "models/nemotron_h/vision.h"
+#include "models/nemotron_h/vision_config.h"
 
 #include <optional>
 #include <string>

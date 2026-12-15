@@ -68,7 +68,7 @@ add_library(mfq-engine STATIC
     models/glm_dsa/config.cpp
     models/minicpmo45/config.cpp
     models/nemotron_h/config.cpp
-    models/nemotron_h/vision.cpp
+    models/nemotron_h/vision_config.cpp
     models/qwen35/config.cpp
     models/qwen35/batch.cpp
     models/qwen35/model.cpp

@@ -782,6 +782,7 @@ void State::rollback_speculative(std::int64_t accepted) {
 
 std::vector<::tyloi::Tensor> State::storage() const {
     std::vector<::tyloi::Tensor> result;
+    if (images.tensor().defined()) result.push_back(images.tensor());
     const auto append = [&result](const ::tyloi::Tensor& tensor) {
         if (tensor && tensor.defined()) result.push_back(tensor);
     };

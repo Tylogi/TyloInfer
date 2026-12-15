@@ -3,7 +3,7 @@
 #include "core/block.h"
 #include "core/vision_block.h"
 #include "engine/generation/sequence.h"
-#include "models/nemotron_h/vision.h"
+#include "models/nemotron_h/vision_config.h"
 #include "storage/weight_loader.h"
 
 #include "hip_execution.h"

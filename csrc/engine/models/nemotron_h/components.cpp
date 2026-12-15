@@ -21,13 +21,13 @@ tyloi::models::Info Model::info() const {
 }
 
 MfqModelCapabilities Model::capabilities() const {
-    const bool vision = parts && parts->radio_vision.has_value();
+    const bool vision = parts && parts->vision.has_value();
     return {graph.architecture, graph.has_component("text"), vision, false,
         false, false, false, predictor() != nullptr, "model"};
 }
 
 tyloi::engine::Metrics Model::metrics() const {
-    const bool vision = parts && parts->radio_vision.has_value();
+    const bool vision = parts && parts->vision.has_value();
     const bool vision_declared = graph.has_component("vision");
     const bool mtp_declared = graph.has_component("predictor");
     return {{"kv_memory_supported", 0.0}, {"kv_quantization_supported", 0.0},
@@ -48,12 +48,12 @@ std::unique_ptr<tyloi::models::State> Model::make_state() const {
 tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(
         const std::vector<std::int64_t>& tokens, const MfqMultimodalInput& media,
         tyloi::models::State& state_value) const {
-    const auto* state = dynamic_cast<const State*>(&state_value);
+    auto* state = dynamic_cast<State*>(&state_value);
     if (!state || !state->belongs_to(*this))
         throw std::invalid_argument("Nemotron-H state belongs to a different model");
-    if (!parts || !parts->radio_vision)
+    if (!parts || !parts->vision)
         throw std::invalid_argument("model has no multimodal component");
-    return parts->radio_vision->prepare(*this, primary, tokens, media);
+    return parts->vision->prepare(*this, state->images, tokens, media);
 }
 
 Components load_components(Model& model, const tyloi::weights::Loader& weights,
@@ -64,7 +64,7 @@ Components load_components(Model& model, const tyloi::weights::Loader& weights,
     if (const auto* component = model.graph.component("vision")) {
         const auto vision = tyloi::models::nemotron_h::RadioVisionConfig::from_json(
             tyloi::models::config_json(*model.source));
-        result.radio_vision.emplace(CudaRadioPromptComponent::load(
+        result.vision.emplace(Vision::load(
             weights, vision, component->input_contract, component->position_policy));
     }
     if (!native_predictor || !model.graph.has_component("predictor")) return result;
