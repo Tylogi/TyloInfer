@@ -2,6 +2,7 @@
 #include "engine/memory/budget.h"
 #include "engine/generation/decode.h"
 #include "engine/generation/prefill/prefill.h"
+#include "engine/generation/prefill/preparation.h"
 #include "engine/generation/prefill/activity.h"
 #include "engine/generation/batch/batch.h"
 #include "engine/generation/session.h"
@@ -575,7 +576,7 @@ Generation generate_prepared(Native ops, InferenceRequest& input, InferenceOutpu
     auto& executor = ops.executor;
     std::optional<models::Prepared> prepared;
     if (input.vision && !output.stopped()) {
-        auto preparation = ops.model.prepare(input.prompt, *input.vision, ops.state);
+        Preparation preparation(ops.model.prepare(input.prompt, *input.vision, ops.state), executor, ops.weights);
         while (!output.stopped()) {
             StepResult<models::Prepared> step;
             {

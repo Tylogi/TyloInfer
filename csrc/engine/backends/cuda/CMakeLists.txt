@@ -438,9 +438,11 @@ if(BUILD_TESTING)
     mfq_add_cuda_test(tyloinfer-cuda-build-smoke-test
         ${PROJECT_SOURCE_DIR}/tests/cuda_build_smoke_test.cpp mfq-cuda-engine mfq-engine)
 
-    mfq_add_cuda_test(tyloinfer-cuda-vision-attention-test
-        ${TYLOINFER_CUDA_ROOT}/tests/vision_attention_test.cpp mfq-cuda-engine mfq-engine)
-    tyloinfer_rescan_cuda_test(tyloinfer-cuda-vision-attention-test)
+    foreach(suite attention prepare)
+        mfq_add_cuda_test(tyloinfer-cuda-vision-${suite}-test
+            ${TYLOINFER_CUDA_ROOT}/tests/vision_${suite}_test.cpp mfq-cuda-engine mfq-engine)
+        tyloinfer_rescan_cuda_test(tyloinfer-cuda-vision-${suite}-test)
+    endforeach()
 
     mfq_add_cuda_test(tyloinfer-bidirectional-attention-test
         ${PROJECT_SOURCE_DIR}/tests/bidirectional_attention_test.cpp mfq-cuda-engine mfq-engine)

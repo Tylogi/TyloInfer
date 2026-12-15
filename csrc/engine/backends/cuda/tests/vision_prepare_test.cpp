@@ -1,0 +1,66 @@
+#include "execution_fixture.h"
+#include "engine/models/common/vision/prepare.h"
+#include "engine/ops/ops.h"
+
+#include <array>
+#include <cassert>
+#include <iostream>
+
+namespace {
+using namespace tyloi;
+
+StepSequence<Tensor> encode(Tensor features, int& calls) {
+    ++calls;
+    co_yield StepState::advanced;
+    co_yield std::move(features);
+}
+
+void invalid(auto operation) {
+    try {
+        operation();
+        assert(false);
+    } catch (const std::invalid_argument&) {}
+}
+} // namespace
+
+int main() try {
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
+    TestExecution execution;
+    namespace vision = models::vision;
+    const auto input = ops::tensor(std::vector<float>{1, 2, 3, 4}, execution.device);
+    const auto features = ops::reshape(input, {2, 2});
+    int calls = 0;
+    cache::Media cache;
+    Tensor output;
+    const auto prepare = [&](std::string key, int rows = 2) {
+        auto job = vision::encode_cached(encode(features, calls), cache, key, rows, 2, output);
+        while (auto step = job.next()) assert(!step.value);
+    };
+    prepare("image");
+    prepare("image");
+    assert(calls == 1 && output.same_view(features));
+    invalid([&] { prepare("bad layout", 3); });
+    assert(!cache.find("bad layout") && cache.find("image"));
+    prepare("video");
+    assert(calls == 3 && !cache.find("image"));
+
+    models::Prepared prompt;
+    prompt.token_ids.resize(5);
+    auto zeros = ops::tensor(std::vector<float>(10), execution.device);
+    prompt.embeddings = ops::cast(ops::reshape(zeros, {1, 5, 2}), kFloat16);
+    vision::inject(prompt, features, std::array<int64_t, 2>{0, 4});
+    vision::inject(prompt, features, 1, 3);
+    const std::vector<float> expected{1, 2, 1, 2, 3, 4, 0, 0, 3, 4};
+    assert(ops::read_floats(prompt.embeddings) == expected);
+    invalid([&] { vision::inject(prompt, features, -1, 1); });
+    invalid([&] { vision::inject(prompt, features, 3, 4); });
+    invalid([&] { vision::inject(prompt, features, 4, 6); });
+    invalid([&] { vision::inject(prompt, features, std::array<int64_t, 2>{1, 1}); });
+    invalid([&] { vision::inject(prompt, features, std::array<int64_t, 2>{1, 5}); });
+    invalid([&] { vision::inject(prompt, ops::reshape(input, {1, 4}), 0, 1); });
+    assert(ops::read_floats(prompt.embeddings) == expected);
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}

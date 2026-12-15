@@ -525,6 +525,7 @@ std::vector<std::pair<Device, std::size_t>> State::plan_growth(std::int64_t inpu
 std::vector<::tyloi::Tensor> State::storage() const {
     std::vector<::tyloi::Tensor> result;
     const auto add=[&](const ::tyloi::Tensor& value) { if(value.defined())result.push_back(value); };
+    add(images.tensor());
     add(positions);
     if (graph_registry) for (const auto& value : graph_registry->storage()) add(value);
     for (std::size_t i=0;i<model_.layers.size();++i) {

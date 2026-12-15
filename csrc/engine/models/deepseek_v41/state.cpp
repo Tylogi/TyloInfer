@@ -293,6 +293,7 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(
 
 std::vector<::tyloi::Tensor> State::storage() const {
     std::vector<::tyloi::Tensor> result;
+    if (images.tensor().defined()) result.push_back(images.tensor());
     for (const auto& block : model_.blocks) {
         const auto& state = shared->layers.at(static_cast<std::size_t>(block->layer));
         if (state.local_kv.defined()) result.push_back(std::make_shared<tyloi::DenseTensor>(state.local_kv));

@@ -4,7 +4,6 @@
 #include "engine/ops/ops.h"
 #include "engine/models/common/mtp.h"
 #include "engine/models/common/vision/grid_encoder.h"
-#include "engine/state/media.h"
 
 #include <memory>
 #include <optional>
@@ -19,17 +18,12 @@ struct Model;
 class State;
 
 struct Components {
-    std::optional<tyloi::models::grid::Vision> grid_vision;
+    std::optional<tyloi::models::grid::Vision> vision;
     std::unique_ptr<tyloi::models::Mtp> mtp;
 
     static constexpr bool streamed_kv() noexcept { return true; }
     tyloi::engine::Metrics profile_metrics(const Model&, const State&) const;
     std::optional<tyloi::engine::Metrics> memory_metrics(const Model&, const State&) const;
-    /** Prepare supported media using the request's cache and model weights. */
-    tyloi::StepSequence<tyloi::models::Prepared> prepare(
-        const Model& language, tyloi::cache::Media& images,
-        Device device,
-        const std::vector<int64_t>& tokens, const MfqMultimodalInput& media) const;
 };
 
 /** Load supported optional components using the model's configuration. */

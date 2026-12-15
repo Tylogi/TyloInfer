@@ -1,6 +1,12 @@
 #include "engine/models/common/vision/grid_encoder.h"
 
+#include "engine/models/causal_model.h"
+#include "engine/models/common/vision/prepare.h"
+#include "engine/models/source/model_config.h"
 #include "engine/models/source/model_graph.h"
+#include "engine/state/session/prefix_blocks.h"
+#include "engine/weights/cache/workspace.h"
+#include <nlohmann/json.hpp>
 #include "engine/weights/loader.h"
 
 #include <algorithm>
@@ -204,6 +210,39 @@ Encoder::Encoder(
       position_weight_(std::move(position_weight)),
       blocks_(std::move(blocks)) {}
 
+Vision Vision::load_qwen4(const weights::Loader& weights, const ModelSource& source,
+        const ModelGraphComponent& component, int64_t hidden, int64_t vocab, bool resident) {
+    const auto document = nlohmann::json::parse(
+        tyloi::models::config_json(source));
+    const auto& vision = document.at("vision_config");
+    if (vision.value("hidden_act", std::string("gelu_pytorch_tanh")) != "gelu_pytorch_tanh" ||
+            !vision.value("deepstack_visual_indexes", std::vector<int>{}).empty())
+        throw std::runtime_error("unsupported Qwen4 grid-ViT activation or deepstack");
+    tyloi::GridVisionConfig config;
+    config.hidden_size = vision.at("hidden_size").get<int64_t>();
+    config.intermediate_size = vision.at("intermediate_size").get<int64_t>();
+    config.depth = vision.at("depth").get<int64_t>();
+    config.num_heads = vision.at("num_heads").get<int64_t>();
+    config.in_channels = vision.value("in_channels", int64_t{3});
+    config.patch_size = vision.at("patch_size").get<int64_t>();
+    config.temporal_patch_size = vision.at("temporal_patch_size").get<int64_t>();
+    config.spatial_merge_size = vision.value("spatial_merge_size", int64_t{2});
+    config.out_hidden_size = vision.at("out_hidden_size").get<int64_t>();
+    config.num_position_embeddings = vision.at("num_position_embeddings").get<int64_t>();
+    config.rope_theta = vision.value("rope_theta", 10000.0);
+    if (vision.contains("rope_parameters"))
+        config.rope_theta = vision.at("rope_parameters").value("rope_theta", config.rope_theta);
+    config.layer_norm_eps = vision.value("layer_norm_eps", 1e-6);
+    config.validate();
+    const auto image = document.at("image_token_id").get<int64_t>();
+    const auto video = document.at("video_token_id").get<int64_t>();
+    if (config.out_hidden_size != hidden ||
+            image < 0 || video < 0 || image >= vocab || video >= vocab || image == video)
+        throw std::runtime_error("invalid Qwen4 grid-ViT text geometry or placeholder IDs");
+    return load(weights, weights.cache(), config, image, video,
+        component.input_contract, component.position_policy, resident);
+}
+
 Vision Vision::load(
     const ::tyloi::weights::Loader& weights, ::tyloi::weights::Cache& cache, const GridVisionConfig &vision,
     int64_t image_token_id, int64_t video_token_id, std::string input_contract,
@@ -254,5 +293,106 @@ Vision::Vision(
       video_token_id_(video_token_id),
       input_contract_(std::move(input_contract)),
       position_policy_(std::move(position_policy)) {}
+
+Tensor Vision::project(const Tensor& patches, Device target) const {
+    const auto unit = encoder_.config().spatial_merge_size * encoder_.config().spatial_merge_size;
+    if (!(unit > 0 && patches.size(0) > 0 && patches.size(0) % unit == 0))
+        throw std::runtime_error("grid-Vision patch count is not divisible by merge unit");
+    const auto merge = [&](const auto &norm, const auto &up, const auto &down) {
+        auto grouped = tyloi::ops::reshape(norm(patches),
+            {patches.size(0) / unit, unit * encoder_.config().hidden_size});
+        return tyloi::ops::affine(tyloi::ops::gelu(
+            tyloi::ops::affine(grouped, up.weight, up.bias)), down.weight, down.bias);
+    };
+    if (encoder_.host_weights()) {
+        const auto bytes = ::tyloi::weights::fields::bytes(merger_norm_) +
+                           ::tyloi::weights::fields::bytes(merger_up_) +
+                           ::tyloi::weights::fields::bytes(merger_down_);
+        tyloi::weights::Loan loan(weights_, bytes + patches.nbytes() * 12 + (std::size_t(16) << 20));
+        ::tyloi::Tensor output;
+        {
+            // Stage copies of the merger weights on the target device.
+            auto norm = merger_norm_;
+            auto up = merger_up_;
+            auto down = merger_down_;
+            ::tyloi::weights::fields::to_device(norm, target);
+            ::tyloi::weights::fields::to_device(up, target);
+            ::tyloi::weights::fields::to_device(down, target);
+            output = merge(norm, up, down);
+        }
+        loan.finish(output);
+        return output;
+    }
+    return merge(merger_norm_, merger_up_, merger_down_);
+}
+
+StepSequence<Tensor> Vision::encode(const MfqMultimodalInput& media, GridShape grid, Device target) const {
+    auto pixels = ops::reshape(ops::tensor(media.pixel_values, target), media.pixel_shape);
+    co_yield StepState::advanced;
+    auto encoding = encoder_.encode(std::move(pixels), {grid});
+    while (auto step = encoding.next()) {
+        if (step.value) co_yield project(*step.value, target);
+        else co_yield std::move(step);
+    }
+}
+
+StepSequence<Prepared> Vision::prepare(const CausalModel& language, cache::Media& images, Device target,
+        const std::vector<int64_t>& token_ids, const MfqMultimodalInput& media) const {
+    const bool video = media.vision_types == std::vector<int32_t>{2};
+    const auto& split = video ? media.video_grid : media.image_grid;
+    const auto& shape = video ? media.video_grid_shape : media.image_grid_shape;
+    if (media.processor != MfqMultimodalProcessor::grid_vision ||
+        media.processor_name != input_contract_ ||
+        media.vision_grid_shape != std::vector<int64_t>{1, 3} ||
+        media.vision_grid.size() != 3 || split != media.vision_grid || shape != media.vision_grid_shape ||
+        (video ? !language.capabilities().video_input || !media.image_grid.empty()
+               : media.vision_types != std::vector<int32_t>{1} || !media.video_grid.empty())) {
+        throw std::invalid_argument("grid-Vision requires one supported image or video");
+    }
+    const GridShape grid{split[0], split[1], split[2]};
+    const auto width = encoder_.config().patch_width();
+    const auto rows = static_cast<int64_t>(media.pixel_values.size()) / width;
+    if (grid.temporal <= 0 || grid.height <= 0 || grid.width <= 0 || (!video && grid.temporal != 1) ||
+        rows % grid.temporal || rows / grid.temporal != int64_t(grid.height) * grid.width ||
+        media.pixel_shape != std::vector<int64_t>{rows, width} ||
+        media.pixel_values.size() != static_cast<size_t>(rows * width))
+        throw std::invalid_argument("grid-Vision pixel geometry is invalid");
+
+    // Validate every span before allocating or running the vision encoder.
+    auto semantic = build_grid_mrope_positions(token_ids, image_token_id_, video_token_id_,
+        static_cast<int32_t>(encoder_.config().spatial_merge_size),
+        video ? std::vector<GridShape>{} : std::vector<GridShape>{grid},
+        video ? std::vector<GridShape>{grid} : std::vector<GridShape>{});
+    std::string cache_key =
+        input_contract_ + '|' + position_policy_ + (video ? "|video|" : "|image|") +
+        tyloi::cache::block_hash_hex(tyloi::cache::sha256(
+            media.pixel_values.data(), media.pixel_values.size() * sizeof(float)));
+    for (const auto value : media.pixel_shape) {
+        cache_key.push_back('|');
+        cache_key += std::to_string(value);
+    }
+    for (const auto value : media.vision_grid) {
+        cache_key.push_back('|');
+        cache_key += std::to_string(value);
+    }
+
+    std::vector<int64_t> placeholders;
+    const auto placeholder = video ? video_token_id_ : image_token_id_;
+    for (size_t i = 0; i < token_ids.size(); ++i)
+        if (token_ids[i] == placeholder)
+            placeholders.push_back(static_cast<int64_t>(i));
+    Tensor features;
+    auto encoding = vision::encode_cached(encode(media, grid, target), images, cache_key,
+        int64_t(placeholders.size()), encoder_.config().out_hidden_size, features);
+    while (auto step = encoding.next()) co_yield std::move(step);
+
+    auto prompt = vision::embed(language, token_ids, target);
+    vision::inject(prompt, features, placeholders);
+    auto positions = ops::reshape(ops::tensor(semantic.values, target), {3, semantic.token_count});
+    prompt.positions = ops::cast(positions, kInt64);
+    prompt.decode_position_delta = semantic.decode_delta;
+    prompt.cache_key = std::move(cache_key);
+    co_yield std::move(prompt);
+}
 
 } // namespace tyloi::models::grid
