@@ -365,6 +365,14 @@ public:
         // Layer outputs are live while the final packed feature tensor is written.
         return 2 * rows * bytes;
     }
+    PrefillChunk fit_prefill(const Request& request, PrefillChunk chunk) {
+        return budget_->batch(device_, batch_->prefill_row_bytes(), chunk, [&](std::int64_t count) {
+            auto workspace = request.state->prefill_workspace_bytes(count);
+            workspace.ordinary = primary_growth_bytes(request.state->prefill_growth_bytes(count),
+                prefill_budget_add(workspace.ordinary, target_tap_workspace(request, count)));
+            return workspace;
+        }, batch_->supports_prefill_workspace_loan());
+    }
     PrefillChunk prefill_chunk(const std::shared_ptr<Request>& request, PrefillChunk chunk) {
         auto scope = executor_.enter();
         const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
@@ -376,12 +384,7 @@ public:
         weights::Cache::Routes planning;
         if (chunk.count > 8 && chunk.count <= INT_MAX)
             planning.begin_prefill(weights_, static_cast<int>(chunk.count));
-        auto planned = budget_->batch(device_, batch_->prefill_row_bytes(), chunk, [&](std::int64_t count) {
-            auto workspace = request->state->prefill_workspace_bytes(count);
-            workspace.ordinary = primary_growth_bytes(request->state->prefill_growth_bytes(count),
-                prefill_budget_add(workspace.ordinary, target_tap_workspace(*request, count)));
-            return workspace;
-        }, batch_->supports_prefill_workspace_loan());
+        auto planned = fit_prefill(*request, chunk);
         planning.detach_prefill();
         request->planned_prefill_routes.emplace(std::move(planning));
         if (weights_.dense_bytes_borrowed() != borrowed)
@@ -399,7 +402,7 @@ public:
         finish_prefill_workspace();
     }
 
-    PrefillBatchResult<Sample> prefill(const std::shared_ptr<Request>& request, PrefillChunk chunk) {
+    PrefillBatchResult<Sample> prefill(const std::shared_ptr<Request>& request, PrefillChunk& chunk) {
         decode_residency_dirty_ = true;
         try {
             auto scope = executor_.enter();
@@ -407,15 +410,31 @@ public:
             initialize(request, chunk);
             auto timer = executor_.timer();
             weights::Cache::Routes routes;
-            const int rows = chunk.count > 8 && chunk.count <= INT_MAX ? static_cast<int>(chunk.count) : 0;
-            const bool publish = routes.begin_prefill(weights_,
-                rows ? std::span<const int>{&rows, 1} : std::span<const int>{}) && rows;
-            inherit_prefill_displacements(routes, *request);
             std::unique_ptr<weights::Loan> loan;
-            auto scratch = request->state->prefill_workspace_bytes(chunk.count);
-            scratch.ordinary = prefill_budget_add(scratch.ordinary, target_tap_workspace(*request, chunk.count));
-            const auto workspace = plan_prefill_workspace(loan, chunk.count,
-                request->state->prefill_growth_bytes(chunk.count), scratch);
+            Budget::BatchWorkspace workspace;
+            bool publish = false;
+            for (;;) {
+                const int rows = chunk.count > 8 && chunk.count <= INT_MAX ? static_cast<int>(chunk.count) : 0;
+                publish = routes.begin_prefill(weights_,
+                    rows ? std::span<const int>{&rows, 1} : std::span<const int>{}) && rows;
+                inherit_prefill_displacements(routes, *request);
+                auto scratch = request->state->prefill_workspace_bytes(chunk.count);
+                scratch.ordinary = prefill_budget_add(scratch.ordinary, target_tap_workspace(*request, chunk.count));
+                try {
+                    workspace = plan_prefill_workspace(loan, chunk.count,
+                        request->state->prefill_growth_bytes(chunk.count), scratch);
+                    break;
+                } catch (const InferenceInputError& error) {
+                    // Replan only before executing the first layer. Preserve any
+                    // evictions when rebinding the route journal to the new span.
+                    if (error.code != InferenceInputErrorCode::ContextLength) throw;
+                    const auto smaller = fit_prefill(*request, chunk);
+                    if (smaller.count >= chunk.count) throw;
+                    routes.detach_prefill();
+                    request->planned_prefill_routes.emplace(std::move(routes));
+                    chunk = smaller;
+                }
+            }
             if (!loan) loan = open_prefill_workspace(workspace);
             weights::Cache::PrefillReservation reservation(weights_, device_, workspace.bytes);
             std::vector<models::BatchState*> states{request->state.get()};
@@ -446,7 +465,7 @@ public:
     }
 
     std::vector<PrefillBatchResult<Sample>> prefill_batch(
-        const std::vector<std::pair<std::shared_ptr<Request>, PrefillChunk>>& items) {
+        std::vector<std::pair<std::shared_ptr<Request>, PrefillChunk>>& items) {
         auto scope = executor_.enter();
         const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
         decode_residency_dirty_ |= !items.empty();
@@ -1165,7 +1184,7 @@ private:
     int draft_depth(const Request& request) const {
         return request.tree ? request.tree_depth : int(request.drafts.size());
     }
-    void draft(const std::vector<std::shared_ptr<Request>>& requests, std::optional<int> cohort_depth) {
+    void draft(const std::vector<std::shared_ptr<Request>>& requests, std::optional<int>& cohort_depth) {
         const bool trace = environment_enabled("TYLOINFER_PROFILE_MTP", false) && (environment_enabled("TYLOINFER_PROFILE_MTP_ALL_STEPS", false) || mtp_batches_ % 32 == 0);
         using Clock = std::chrono::steady_clock;
         const auto started = trace ? Clock::now() : Clock::time_point{};
@@ -1405,13 +1424,24 @@ private:
                 // vocabulary and synchronizing once per draft position.
                 std::vector<std::int64_t> walks;
                 if (greedy_walk) walks = ops::read_integers(edges.size() == 1 ? edges.front() : ops::cat(edges, 1));
+                int shared_width = 0;
+                if (greedy_walk && cohort_depth && *cohort_depth > 1 && !tree_round_ &&
+                        config_.cuda_graph && device_.is_cuda() && active.size() == requests.size() &&
+                        weights_.has_full_routed_residency() &&
+                        std::ranges::all_of(active, [&](const auto& row) {
+                            return row.depth == *cohort_depth && row.depth == row.request->depth->maximum_depth();
+                        })) {
+                    shared_width = mtp::greedy_block_width(walks, *cohort_depth,
+                        mtp_cohort_->cost(*cohort_depth / 2), mtp_cohort_->cost(*cohort_depth));
+                    cohort_depth = shared_width;
+                }
                 std::size_t offset = 0;
                 int longest = 0;
                 for (std::size_t i = 0; i < active.size(); ++i) {
                     auto& request = *active[i].request;
                     if (greedy_walk) {
                         const auto depth = std::size_t(active[i].depth);
-                        mtp::take_greedy_block(std::span(walks).subspan(offset, depth), vocab_size(),
+                        mtp::take_greedy_block(std::span(walks).subspan(offset, shared_width ? shared_width : depth), vocab_size(),
                             request.drafts, adapt_block);
                         offset += depth;
                     } else {
@@ -1791,7 +1821,7 @@ private:
         }
         tree_round_ = tree_eligible(requests);
         if (tree_round_) mtp_cohort_.reset();
-        const auto cohort_depth = tree_round_ ? std::optional<int>{} : select_cohort_depth(requests);
+        auto cohort_depth = tree_round_ ? std::optional<int>{} : select_cohort_depth(requests);
         cohort_started_ = mtp::DepthPolicy::Clock::now();
         const auto draft_started = cohort_started_;
         draft(requests, cohort_depth);

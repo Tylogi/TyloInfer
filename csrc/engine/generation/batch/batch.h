@@ -245,7 +245,8 @@ template <class Ops> class ContinuousBatch : public Batch {
                 PrefillActivity activity;
                 elapsed += work->sample().timing.llm_ms;
             }
-            offset += chunk.count;
+            // Admission may shorten a queued chunk after another lane grows.
+            offset = work->request->prefill_offset;
             co_yield PrefillProgress{
                 {static_cast<std::size_t>(offset - reused), elapsed, 0.0, elapsed},
                 false, !has_custom_decode && offset == prompt_tokens};
@@ -403,7 +404,7 @@ template <class Ops> class ContinuousBatch : public Batch {
                     for (auto& result : results) append(std::move(result));
                 }
                 if (samples.empty()) {
-                    const auto& [request,chunk]=items.front();
+                    auto& [request,chunk]=items.front();
                     append(operations.prefill(request, chunk));
                 }
                 prefilling_operation = false;

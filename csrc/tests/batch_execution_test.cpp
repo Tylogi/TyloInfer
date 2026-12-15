@@ -56,6 +56,7 @@ struct BatchLog {
     enum class Failure { none, prefill_row, prefill_group, decode_growth, raw_growth, numerical };
     Failure failure = Failure::none;
     bool fail_retire = false, fail_recover = false;
+    std::int64_t admission_limit = 0;
     std::vector<std::vector<std::string>> decode;
     std::vector<std::pair<std::string, std::int64_t>> prefill;
     std::vector<std::pair<std::string, bool>> published;
@@ -85,15 +86,19 @@ struct NumericalOps {
         if (std::exchange(log.fail_retire, false)) throw std::runtime_error("injected retire failure");
         for (const auto& row : rows) log.retired.push_back(row->id);
     }
-    Sample prefill(const Row& row, PrefillChunk chunk) {
+    Sample prefill(const Row& row, PrefillChunk& chunk) {
         assert(chunk.offset == row->prefill_offset);
+        if (log.admission_limit && chunk.count > log.admission_limit) {
+            chunk.count = log.admission_limit;
+            chunk.last = false;
+        }
         log.prefill.emplace_back(row->id, chunk.offset);
         return {.token = 10, .timing = {std::size_t(chunk.count), 1, 0, 1}};
     }
     std::vector<PrefillBatchResult<Sample>> prefill_batch(
-            const std::vector<std::pair<Row, PrefillChunk>>& chunks) {
+            std::vector<std::pair<Row, PrefillChunk>>& chunks) {
         std::vector<PrefillBatchResult<Sample>> results;
-        for (const auto& [row, chunk] : chunks) {
+        for (auto& [row, chunk] : chunks) {
             auto publish = [this, id = row->id](bool commit) { log.published.emplace_back(id, commit); };
             if (row->id == "pressure" && log.failure == BatchLog::Failure::prefill_group)
                 throw InferenceInputError(InferenceInputErrorCode::ContextLength, "prefill limit");
@@ -176,6 +181,16 @@ void tick(BatchHarness& batch, std::initializer_list<Lane*> lanes) {
     for (auto* lane : lanes) if (!lane->done) eligible.push_back(lane->id);
     batch.step(eligible);
     for (auto* lane : lanes) lane->advance();
+}
+
+void check_shortened_admission() {
+    BatchLog log{.admission_limit = 3};
+    BatchHarness batch(8, 8, log);
+    Lane lane(batch, "resized", 8, 3);
+    for (int step = 0; step < 30 && !lane.done; ++step) tick(batch, {&lane});
+    assert(lane.done && !lane.failed && batch.empty());
+    assert((log.prefill == decltype(log.prefill){{"resized", 0}, {"resized", 3}, {"resized", 6}}));
+    assert((lane.tokens == std::vector<std::int64_t>{10, 11, 12}));
 }
 
 void check_staggered_decode() {
@@ -316,6 +331,7 @@ void check_compatible_verification_groups() {
 
 int main() {
     check_shared_graph_lifetime();
+    check_shortened_admission();
     check_staggered_decode();
     check_packed_failure(BatchLog::Failure::prefill_row);
     check_packed_failure(BatchLog::Failure::prefill_group);

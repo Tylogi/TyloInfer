@@ -45,6 +45,13 @@ int main() {
         require(tokens == std::vector<std::int32_t>({9}));
         rejects([&] { take_greedy_block(rows, 9, tokens, false); });
         rejects([&] { take_greedy_block({}, 10, tokens, false); });
+        const std::array walks{packed(1.f, 1), packed(1.f, 2), packed(1.f, 3),
+                               packed(1.f, 4), packed(.1f, 5), packed(.1f, 6)};
+        require(greedy_block_width(walks, 3, 10., 16.) == 1);
+        require(greedy_block_width(walks, 3, 10., 13.) == 3);
+        require(greedy_block_width(std::span(walks).first(3), 3, {}, {}) == 3);
+        require(greedy_block_width(std::span(walks).last(3), 3, {}, {}) == 1);
+        rejects([&] { greedy_block_width(walks, 4, {}, {}); });
     }
     {
         require(block_tail_depth(6, 7, 7, true, true) == 7);
