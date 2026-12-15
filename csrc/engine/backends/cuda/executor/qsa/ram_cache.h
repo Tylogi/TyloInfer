@@ -50,6 +50,7 @@ public:
     void prepare_decode_stage(int queries, bool require_mapped_selection = false);
     static int maximum_decode_queries() noexcept;
     int decode_stage_capacity() const noexcept;
+    bool independent_stage(int queries) const noexcept;
     bool can_reserve_decode_stage(int queries) const noexcept;
     void decline_decode_stage_reservation(int queries) noexcept;
     static std::pair<std::size_t,std::size_t> graph_growth(std::span<QsaRamCache* const> caches,

@@ -2433,7 +2433,9 @@ bool QsaTqCache::graph_branch_safe(bool mapped_indexer)const {
     // These arenas are prepared on the batch stream and shared by sequential
     // requests/layers. A second stream would overwrite another attention's
     // selected KV views or single-query score workspace during graph replay.
-    if(impl_->ram || (impl_->graph_queries==1 && impl_->shared_pending_attention))return false;
+    if(impl_->ram && (!impl_->ram->independent_stage(impl_->graph_queries) ||
+            impl_->graph_ssd_task || impl_->host_indexer))return false;
+    if(impl_->graph_queries==1 && impl_->shared_pending_attention)return false;
     return impl_->pending_graph && !impl_->graph_host_boundary &&
         (!impl_->host_indexer || mapped_indexer);
 }

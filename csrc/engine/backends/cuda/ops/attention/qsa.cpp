@@ -820,13 +820,13 @@ class QsaCore {
         auto* window=DecodeWindow::recording();
         const bool parallel=window && rows.size()>1 &&
             window->allows_managed_branches(executor.options().projection.parallel);
-        const bool pipeline=parallel && std::ranges::all_of(rows,[](const GraphRow& row) {
-            return row.state->adaptive && row.state->adaptive->graph_selection_pipeline_safe();
-        });
-        const bool independent=parallel && !pipeline && std::ranges::all_of(rows,[&](const GraphRow& row) {
+        const bool independent=parallel && std::ranges::all_of(rows,[&](const GraphRow& row) {
             const auto& state=*row.state;
             return state.adaptive ? state.adaptive->graph_branch_safe(window->allows_mapped_qsa_indexer()) :
                 !state.offload && !(state.memory && state.memory->offload);
+        });
+        const bool pipeline=parallel && !independent && std::ranges::all_of(rows,[](const GraphRow& row) {
+            return row.state->adaptive && row.state->adaptive->graph_selection_pipeline_safe();
         });
         if(pipeline || independent) {
             auto& branch=executor.branches().side(hidden.get_device());
@@ -840,8 +840,8 @@ class QsaCore {
                     const auto address=reinterpret_cast<std::uintptr_t>(stream.stream());
                     for(const auto* tensor:std::array<const DenseTensor*,8>{&hidden,&all.gate,&all.query,&all.key,&all.value,&all.iq,&all.raw,&joined})
                         if(tensor->defined())tensor->record_stream(address,stream.lifetime());
-                    // Keep the indexer on the producer stream. Only the
-                    // parent may use the shared KV staging arena and LRU.
+                    // Overlap selection only when the two streams cannot
+                    // use disjoint KV staging windows.
                     std::vector<DenseTensor> retained;
                     if(pipeline)retained.reserve(5*rows.size());
                     for(std::size_t i=pipeline?0:1;i<rows.size();i+=pipeline?1:2) {

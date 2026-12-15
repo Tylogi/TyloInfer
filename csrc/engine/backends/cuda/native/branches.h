@@ -81,6 +81,10 @@ public:
             TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(parent_.stream(), branch_.done_.get(), 0));
         }
 
+        static bool on_side_stream(cudaStream_t stream) noexcept {
+            return active_ && active_->branch_.stream().stream() == stream;
+        }
+
         static void join_for_segment(cudaStream_t parent) {
             for (auto* branch = active_; branch; branch = branch->previous_)
                 if (branch->parent_.stream() == parent) branch->wait_for_branch();
