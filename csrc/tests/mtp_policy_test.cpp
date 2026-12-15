@@ -1,6 +1,8 @@
 #include "engine/generation/mtp/policy.h"
 #include "engine/generation/mtp/cohort_policy.h"
+#include "engine/generation/mtp/sampling.h"
 #include <array>
+#include <bit>
 #include <iostream>
 #include <source_location>
 
@@ -27,6 +29,23 @@ int main() {
     check_probability_depth_policy();
     check_resident_depth_policy();
     using namespace tyloi::engine::mtp;
+    {
+        const auto packed = [](float probability, std::uint32_t token) {
+            return std::int64_t((std::uint64_t(std::bit_cast<std::uint32_t>(probability)) << 32) | token);
+        };
+        const std::array rows{packed(.9f, 9), packed(.1f, 4), packed(.8f, 5), packed(.99f, 0)};
+        std::vector<std::int32_t> tokens;
+        take_greedy_block(std::span(rows).first(3), 10, tokens, false);
+        require(tokens == std::vector<std::int32_t>({9, 4, 5}));
+        tokens.clear();
+        take_greedy_block(std::span(rows).last(1), 10, tokens, false);
+        require(tokens == std::vector<std::int32_t>({0}));
+        tokens.clear();
+        take_greedy_block(rows, 10, tokens, true);
+        require(tokens == std::vector<std::int32_t>({9}));
+        rejects([&] { take_greedy_block(rows, 9, tokens, false); });
+        rejects([&] { take_greedy_block({}, 10, tokens, false); });
+    }
     {
         // Graph initialization never prices a window. Only a changing
         // expert cache requires the extra ordinary baseline before widening.
@@ -315,6 +334,32 @@ int main() {
             require(tried[2] == (length > 160));
             require(tried[3] == (length > 160));
         }
+    }
+    {
+        using Clock = v1::BatchDepthPolicy::Clock;
+        v1::BatchDepthPolicy resident({"a", "b"}, 5);
+        Clock::time_point now{};
+        const auto observe = [&](int width, int first, int second, bool stable) {
+            const auto begin = now;
+            now += std::chrono::milliseconds(width ? 9 : 4);
+            resident.observe(width, std::array{first, second}, begin, now, stable, false);
+        };
+        resident.set_probe_horizon(96, 5, true);
+        require(resident.depth() == 5);
+        observe(5, 5, 5, false);
+        observe(5, 5, 5, true);
+        require(resident.depth() == 5 && resident.depth(2) == 2 && resident.depth(0) == 0);
+        require(!resident.cost(0) && resident.cost(5) == 9.);
+        observe(5, 0, 4, false);
+        for (int i = 0; i < 3; ++i) {
+            resident.set_probe_horizon(78 - i, 5, true);
+            require(resident.depth() == 0);
+            observe(0, 0, 0, true);
+        }
+        require(resident.depth() == 5 && resident.cost(0) == 4.);
+        v1::BatchDepthPolicy mixed({"a"}, 5, 1);
+        mixed.set_probe_horizon(96, 5, true);
+        require(mixed.depth() == 0);
     }
     {
         using Clock = v1::BatchDepthPolicy::Clock;

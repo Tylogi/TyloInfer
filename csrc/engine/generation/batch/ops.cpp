@@ -2,6 +2,7 @@
 #include "engine/engine.h"
 
 #if TYLOINFER_HAS_CUDA
+#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/ops/sampling/launch.h"
 #include "engine/backends/cuda/ops/tensor.h"
 #endif
@@ -1315,7 +1316,8 @@ private:
             if (!active.empty()) { ++draft_batches_; draft_rows_ += active.size(); }
             return;
         }
-        if (!active.empty() && std::ranges::all_of(active, [](const auto& row) { return row.ids.size(1) == 1; }) &&
+        if (active.empty()) return;
+        if (std::ranges::all_of(active, [](const auto& row) { return row.ids.size(1) == 1; }) &&
                 mtp_->queues_greedy_draft() && !mtp_->split_target_verification() &&
                 std::ranges::all_of(active, [](const auto& row) { return row.request->sampler->greedy() && !row.counts; })) {
             std::vector<models::MtpGreedyRow> rows;
@@ -1383,20 +1385,36 @@ private:
                         row.ids, row.depth, config_.cuda_graph, {}, row.request->draft_initialized)
                     : std::move(blocks[i]);
             }
-            if (conditional && std::ranges::all_of(active, [&](const auto& row) {
-                    return adapt_block || (!row.counts && !row.request->sampler->greedy() && compact(*row.request));
-                })) {
+            const bool greedy_walk = conditional && std::ranges::all_of(active, [](const auto& row) {
+                return !row.counts && !row.request->token_constraint && row.request->sampler->greedy();
+            });
+            if (conditional && (greedy_walk || std::ranges::all_of(active, [&](const auto& row) {
+                    return !row.counts && !row.request->sampler->greedy() && compact(*row.request);
+                }))) {
                 auto scope = ops::dense_scope(predictor_execution_, device_);
                 std::vector<Tensor> edges;
-                for (const auto& row : active)
+                for (const auto& row : active) {
                     edges.push_back(conditional->conditional_scores(predictor(row.request), row.ids,
-                        row.depth, row.request->sampler->greedy()));
+                        row.depth, greedy_walk));
+                    if (greedy_walk && (edges.back().dim() != 2 || edges.back().size(0) != 1 ||
+                            edges.back().size(1) != row.depth))
+                        throw std::logic_error("invalid greedy draft block dimensions");
+                }
                 predictor_execution_->submit(edges);
+                // A greedy block already contains the entire conditional walk.
+                // Read every lane in one transfer instead of ranking the full
+                // vocabulary and synchronizing once per draft position.
+                std::vector<std::int64_t> walks;
+                if (greedy_walk) walks = ops::read_integers(edges.size() == 1 ? edges.front() : ops::cat(edges, 1));
+                std::size_t offset = 0;
                 int longest = 0;
                 for (std::size_t i = 0; i < active.size(); ++i) {
                     auto& request = *active[i].request;
-                    if (request.sampler->greedy()) {
-                        mtp::take_greedy_block(edges[i], active[i].depth, vocab_size(), request.drafts);
+                    if (greedy_walk) {
+                        const auto depth = std::size_t(active[i].depth);
+                        mtp::take_greedy_block(std::span(walks).subspan(offset, depth), vocab_size(),
+                            request.drafts, adapt_block);
+                        offset += depth;
                     } else {
                         mtp::draw_conditional_block(edges[i], active[i].depth, vocab_size(),
                             mtp_->draft_sampling(request.sampling, true), [&] { return request.sampler->next_uniform(); },
@@ -1935,10 +1953,12 @@ private:
         for (const auto& request : requests) if (request->speculative)
             horizon = std::min({horizon, context - request->state->position(),
                 std::int64_t(request->generation_limit) - request->produced});
-        // Verification width grows with every active request. Establish the
-        // shallow cost before paying to install wider programs; the policy
-        // can expand when measured savings cover their installation cost.
-        mtp_cohort_->set_probe_horizon(horizon, 1);
+        const bool resident_block = !ordinary && maximum > 1 && device_.is_cuda() &&
+            config_.cuda_graph && mtp_->blockwise_drafting() && weights_.has_full_routed_residency() &&
+            std::ranges::all_of(requests, [maximum](const auto& request) {
+                return !request->token_constraint && request->depth->maximum_depth() == maximum;
+            });
+        mtp_cohort_->set_probe_horizon(horizon, resident_block ? maximum : 1, resident_block);
         if (ordinary) return mtp_cohort_->depth();
         // Reuse a measured width near the end instead of introducing a new graph.
         const auto limit = static_cast<int>(std::clamp<std::int64_t>(horizon - 1, 0, maximum));
@@ -2167,6 +2187,10 @@ private:
     std::vector<models::Decoded> run_prefill(std::vector<models::BatchState*> states, std::vector<Tensor> ids,
             std::span<const models::VerificationRow> verification = {}, weights::Loan* loan = nullptr,
             std::optional<std::size_t>* deferred_workspace = nullptr) {
+#if TYLOINFER_HAS_CUDA
+        const cuda::options::VerificationFfnScope ffn(device_.is_cuda() && config_.cuda_graph &&
+            !verification.empty() && weights_.has_full_routed_residency());
+#endif
         return tyloi::engine::prefill_batch(*batch_,executor_,weights_,*budget_,device_,std::move(states),std::move(ids),
             verification,loan,deferred_workspace);
     }

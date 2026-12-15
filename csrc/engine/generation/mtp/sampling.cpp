@@ -33,23 +33,6 @@ bool compact_sampling(const MfqSamplingParams& parameters, Device device) noexce
         parameters.top_k <= ops::compact_topk_limit(device);
 }
 
-void take_greedy_block(const Tensor& packed, int depth, std::int64_t vocabulary, std::vector<std::int32_t>& tokens) {
-    const auto walk = ops::read_integers(packed);
-    if (depth < 1 || walk.size() != std::size_t(depth))
-        throw std::invalid_argument("invalid greedy draft dimensions");
-    double confidence = 1.0;
-    for (int step = 0; step < depth; ++step) {
-        const auto word = std::uint64_t(walk[step]);
-        const auto probability = std::bit_cast<float>(std::uint32_t(word >> 32));
-        const auto token = std::uint32_t(word);
-        if (token >= vocabulary || !(probability > 0 && probability <= 1))
-            throw std::runtime_error("invalid greedy draft candidate");
-        confidence *= probability;
-        if ((step == 1 && confidence < 0.24) || (step == 3 && confidence < 0.40)) break;
-        tokens.push_back(static_cast<std::int32_t>(token));
-    }
-}
-
 void draw_conditional_block(const Tensor& edges, int depth, std::int64_t vocabulary,
         const MfqSamplingParams& parameters, const std::function<double()>& uniform,
         std::vector<std::int32_t>& tokens, std::vector<CompactDistribution>& proposals, bool adapt_depth) {

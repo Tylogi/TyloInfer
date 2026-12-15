@@ -52,12 +52,19 @@ public:
             standard_warmup_ = 2;
         }
     }
-    void set_probe_horizon(std::int64_t tokens, int first_depth = 1) noexcept {
-        if (!horizon_) current_ = first_depth_ = std::clamp(first_depth, 1, maximum_);
+    void set_probe_horizon(std::int64_t tokens, int first_depth = 1, bool resident_block = false) noexcept {
+        if (!horizon_) {
+            current_ = first_depth_ = std::clamp(first_depth, 1, maximum_);
+            // A block proposal pays for all its positions at once. Until a
+            // draft is rejected, probing prefixes only discards useful work.
+            defer_standard_ = resident_block && first_depth_ > 1 && !ordinary_requests_ && !remaining_;
+            if (defer_standard_) standard_warmup_ = 0;
+        }
         horizon_ = std::max<std::int64_t>(0, tokens);
     }
     void interrupt() noexcept { finished_.reset(); last_depth_ = -1; }
     int depth(int limit = kMaximumReportedDraftDepth) const noexcept {
+        if (defer_standard_) return std::clamp(limit, 0, current_);
         if (standard_warmup_ || standard_.size() < 3 || remaining_) return 0;
         if (current_ <= limit) return current_;
         int best = 0;
@@ -81,6 +88,9 @@ public:
     void observe(int depth, std::span<const int> accepted, Clock::time_point started,
         Clock::time_point finished, bool stable, bool interrupted) {
         if (interrupted) { interrupt(); return; }
+        if (defer_standard_ && (!depth || accepted.empty() ||
+                std::ranges::any_of(accepted, [depth](int n) { return n < depth; })))
+            defer_standard_ = false;
         ++yield_epoch_;
         // A completed window still supplies valid accepted tokens when its
         // timing includes graph initialization or cache maintenance. Exclude
@@ -158,6 +168,7 @@ public:
         }
         append(samples, ms);
         last_seen_[depth] = elapsed_ms_;
+        if (standard_.size() < 3) return;
         if (horizon_) {
             if (const auto plain = cost(0))
                 saved_ms_ = std::max(0., saved_ms_ + *plain * yield(depth) - ms);
@@ -259,6 +270,7 @@ public:
         }
     }
     void start_parked(std::uint64_t remaining, std::uint64_t next = 0) {
+        defer_standard_ = false;
         remaining_ = remaining;
         confirm_loss_ = false;
         recheck_without_workspace_ = false;
@@ -368,7 +380,7 @@ private:
     std::size_t ordinary_requests_;
     int maximum_, current_, first_depth_ = 1, standard_warmup_ = 2, losing_ = 0, clear_losing_ = 0, last_depth_ = -1;
     bool refresh_yields_, confirm_loss_ = false, recheck_without_workspace_ = false, verification_retired_ = false;
-    bool verification_release_checked_ = false;
+    bool verification_release_checked_ = false, defer_standard_ = false;
     std::optional<double> previous_standard_ms_;
     std::optional<std::uint64_t> initial_transfer_bytes_;
     std::array<double, kMaximumReportedDraftDepth + 1> committed_mean_{};
