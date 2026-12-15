@@ -300,6 +300,10 @@ template<bool AllowMissing=false,bool Dynamic=false,bool Unique=false,bool Defer
     }
 }
 
+// A window uses at most 32768 selections. Keep the copy flag in its owner
+// table so every block can read the final image descriptor concurrently.
+constexpr unsigned copy_image_bit=1u<<31;
+
 // Resolve a selected window cooperatively, then copy independent PCIe
 // images in parallel. The directory avoids scanning hash ways on every hit.
 template<bool Multi>
@@ -370,7 +374,11 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
         const auto item=Multi?selected[at]:first;
         if(item.id<0 || item.id>=capacity || !item.token_mask)output[at]={};
         else {
-            if constexpr(Multi)if(owners[item.id]!=unsigned(at))continue;
+            if constexpr(Multi) {
+                // The owner may already have marked a miss while other warps
+                // are still checking this ID. Its index never changes.
+                if((atomicAdd(owners+item.id,0u)&~copy_image_bit)!=unsigned(at))continue;
+            }
             const auto record=source[item.id];const auto extent=(std::size_t(record.key_bytes)+15)&~std::size_t(15);
             if(extent+record.value_bytes>stride){asm volatile("trap;");return;}
             const int sl=Multi?directory[item.id]:first_slot;
@@ -390,7 +398,8 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
             }else {
                 if(!record.image.key || !record.image.value){asm volatile("trap;");return;}
                 auto* key=arena+std::size_t(at)*stride;
-                output[at]={reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(key)|1),key+extent,record.image.key_bits,record.image.value_bits};
+                if constexpr(Multi)atomicOr(owners+item.id,copy_image_bit);
+                output[at]={Multi?key:reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(key)|1),key+extent,record.image.key_bits,record.image.value_bits};
                 if(copied)atomicAdd(reinterpret_cast<unsigned long long*>(copied),static_cast<unsigned long long>(record.key_bytes)+record.value_bytes);
                 if(cache.sets && record.generation!=ram_uncached_generation &&
                         extent+record.value_bytes<=cache.slot_bytes) {
@@ -411,7 +420,7 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
     // Extra misses already have transient arena slots. Admit at most one
     // page per window, after marking hits from every query as protected.
     const int need=Multi?min(requested,1024):requested;
-    if(!Multi && !need)return;
+    if(!need)return;
     // Fixed slots never become empty except at cache reset. Remember a
     // completed empty-slot sweep in the high bit of the existing clock hand;
     // a full cache can then start at the age pass without rescanning all slots.
@@ -454,7 +463,7 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
             const int j=placed+rank;
             const auto extent=(std::size_t(bytes[j])+15)&~std::size_t(15);
             auto* key=cache.payload+std::size_t(at)*cache.slot_bytes;
-            output[miss[j]]={reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(key)|1),
+            output[miss[j]]={Multi?key:reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(key)|1),
                 key+extent,key_bits[j],value_bits[j]};
             cache.slots[at]={ids[j],generation[j],frame,cache.owner};
             directory[ids[j]]=at;
@@ -465,29 +474,25 @@ __global__ __launch_bounds__(1024) void plan_fixed_cache(RamBlockView* source,co
         cursor=advance<slots-cursor?cursor+advance:advance-(slots-cursor);
         placed+=min(total,remaining);
     }
-    if(!tid && slots && need)*hand=unsigned(cursor)|(full?full_bit:0u);
-    if constexpr(Multi) {
-        // Both the initial lookup and each placement round end in a block
-        // barrier. All destinations are now final. Only the owner keeps the
-        // copy bit, so duplicates can point directly at its destination.
-        for(int at=tid;at<count;at+=blockDim.x) {
-            const auto item=selected[at];
-            if(item.id<0 || item.id>=capacity || !item.token_mask)continue;
-            const unsigned owner=owners[item.id];
-            if(owner==unsigned(at))continue;
-            auto view=output[owner];
-            view.key=reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(view.key)&~std::uintptr_t(1));
-            output[at]=view;
-        }
-    }
+    if(!tid && slots)*hand=unsigned(cursor)|(full?full_bit:0u);
 }
 
-template<bool Paired> __global__ void copy_planned_images(const RamBlockView* source,const SelectedBlock* selected,
-        TqBlockView* output,int count) {
+template<bool Paired,bool Multi=false> __global__ void copy_planned_images(const RamBlockView* source,const SelectedBlock* selected,
+        TqBlockView* output,int count,const std::uint32_t* owners=nullptr,int capacity=0) {
     const int at=blockIdx.x;if(at>=count)return;
+    if constexpr(Multi) {
+        const auto item=selected[at];
+        if(item.id<0 || item.id>=capacity || !item.token_mask)return;
+        const auto entry=owners[item.id],owner=entry&~copy_image_bit;
+        if(owner!=unsigned(at)) {
+            if(!threadIdx.x)output[at]=output[owner];
+            return;
+        }
+        if(!(entry&copy_image_bit))return;
+    }
     const auto view=output[at];
     const auto address=reinterpret_cast<std::uintptr_t>(view.key);
-    if(!(address&1u))return;
+    if constexpr(!Multi)if(!(address&1u))return;
     const auto record=source[selected[at].id];
     auto* key=reinterpret_cast<std::uint8_t*>(address&~std::uintptr_t(1));
     if constexpr(Paired) {
@@ -497,8 +502,10 @@ template<bool Paired> __global__ void copy_planned_images(const RamBlockView* so
         copy_image(key,record.image.key,record.key_bytes);
         copy_image(const_cast<std::uint8_t*>(view.value),record.image.value,record.value_bytes);
     }
-    __syncthreads();
-    if(!threadIdx.x)output[at].key=key;
+    if constexpr(!Multi) {
+        __syncthreads();
+        if(!threadIdx.x)output[at].key=key;
+    }
 }
 
 __global__ void collect_missing(const RamBlockView* source,const SelectedBlock* selected,
@@ -838,7 +845,8 @@ int tq_stage_ram_selected_fixed(RamBlockView* sources,int capacity,
         count,capacity,stride,descriptor,directory,copied,hits,append,owners);
     auto error=cudaGetLastError();if(error!=cudaSuccess)return error;
     // Overlap mapped key and value reads with one warp per payload.
-    copy_planned_images<true><<<count,64,0,stream>>>(sources,selected,output,count);
+    const auto copy=owners?copy_planned_images<true,true>:copy_planned_images<true>;
+    copy<<<count,64,0,stream>>>(sources,selected,output,count,owners,capacity);
     return cudaGetLastError();
 }
 

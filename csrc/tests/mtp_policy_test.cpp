@@ -66,6 +66,25 @@ int main() {
         rejects([&] { assign_tokens(tokens, std::array<std::int64_t, 1>{INT64_C(1) << 32}, INT64_MAX); });
     }
     {
+        // The first draft has already paid for its graph. With little output
+        // left, the second cannot recoup a new graph even at full acceptance.
+        using Clock = v1::BatchDepthPolicy::Clock;
+        v1::BatchDepthPolicy policy({"a", "b"}, 3);
+        Clock::time_point now{};
+        bool installed = false;
+        for (int step = 0; step < 18; ++step) {
+            policy.set_probe_horizon(18);
+            const auto depth = policy.depth();
+            require(depth <= 1);
+            const auto start = now;
+            const bool cold = depth && !installed;
+            now += std::chrono::milliseconds((depth ? 54 : 50) + (cold ? 200 : 0));
+            policy.observe(depth, std::array<int,2>{depth,depth}, start, now, !cold, false);
+            installed |= cold;
+        }
+        require(installed && policy.cost(1) == 54.);
+    }
+    {
         v1::BatchDepthPolicy policy({"unprofitable-width"}, 3);
         policy.set_probe_horizon(4096, 1);
         v1::BatchDepthPolicy::Clock::time_point now{};

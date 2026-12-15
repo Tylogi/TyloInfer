@@ -2466,10 +2466,17 @@ void QsaRamCache::wait(){
     }
 }
 void QsaRamCache::truncate(std::size_t blocks){
+    truncate(blocks,false);
+}
+void QsaRamCache::truncate(std::size_t blocks,bool undo_append){
     if (!blocks) impl_->declined_decode_queries = 0;
     impl_->prefill.valid_blocks=std::min(impl_->prefill.valid_blocks,blocks);
     impl_->wait();impl_->store->truncate(blocks);impl_->update_account();impl_->drain();
-    impl_->worker->budget();
+    // Undoing a speculative append can only shrink the working set. Use
+    // the same sampling interval and pressure trigger as canonical append.
+    if (!undo_append || !blocks || !impl_->budget_sampled ||
+            impl_->account->logical.load()>impl_->sampled_budget)
+        impl_->worker->budget();
 }
 bool QsaRamCache::graph_safe() const {
     return (!impl_->ssd_enabled || !impl_->maintenance.valid()) && !impl_->store->has_spilled_blocks();

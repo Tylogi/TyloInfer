@@ -44,7 +44,10 @@ bool InferenceOutput::stopped() const noexcept {
 
 void InferenceOutput::parse(std::string piece, bool partial, TokenOutput& output) {
     if (!tokenizer_) return;
-    if (!request_.chat) {
+    // With no grammar or assistant prefix the parser only copies the input.
+    const auto& parser = request_.chat_parser;
+    if (!request_.chat || (parser.parser.empty() && parser.generation_prompt.empty() &&
+            parser.format == COMMON_CHAT_FORMAT_CONTENT_ONLY && !parser.is_continuation && !parser.debug)) {
         result.text += piece;
         if (!piece.empty()) {
             common_chat_msg_diff diff;
@@ -71,6 +74,8 @@ void InferenceOutput::parse(std::string piece, bool partial, TokenOutput& output
 
 TokenOutput InferenceOutput::append(const std::vector<std::int64_t>& tokens) {
     TokenOutput output;
+    const bool group = request_.chat && tokens.size() > 1 && !request_.chat_parser.parser.empty();
+    bool pending = false;
     for (auto token : tokens) {
         if (stopped()) break;
         ++result.completion_tokens;
@@ -82,12 +87,15 @@ TokenOutput InferenceOutput::append(const std::vector<std::int64_t>& tokens) {
         }
         if (!tokenizer_) continue;
         emitter_.append(tokenizer_->piece(token, request_.preserved_tokens.count(token)));
-        parse(emitter_.take(), true, output);
+        if (group) pending = true;
+        else parse(emitter_.take(), true, output);
         if (emitter_.stopped()) {
             stopped_ = true;
             result.finish_reason = "stop";
         }
     }
+    // A speculative window publishes a single delta. Stop checks still run per token.
+    if (pending) parse(emitter_.take(), true, output);
     metrics.mark_token(output.token_ids.size());
     return output;
 }

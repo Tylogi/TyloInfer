@@ -1516,7 +1516,10 @@ private:
                     for (float x : scores) mass += std::exp(x - scores.front());
                     reach *= 1.0f / mass;
                     if (depth && reach < 0.30f) return;
-                    if (reach < 0.75f) active[i].depth = depth + 1;
+                    // Each additional chain step requires another predictor pass.
+                    // Require stronger evidence before paying for a third draft.
+                    const float extend = depth == 0 ? 0.75f : 0.94f;
+                    if (reach < extend) active[i].depth = depth + 1;
                     if (row.request->sampler->greedy()) {
                         greedy_tokens[i] = ids.front();
                     } else {

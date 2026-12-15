@@ -325,10 +325,16 @@ private:
         const auto draft = cost(reference);
         if (!plain || !draft) return false;
         const auto time_per_token = *draft / yield(reference);
-        // Avoid spending another graph installation on a short response
-        // before the current width has earned back the measured setup cost.
-        return (saved_ms_ >= setup_ms_ && *horizon_ * (*plain - time_per_token) >= setup_ms_) ||
-            (*horizon_ * time_per_token >= 5000. && elapsed_ms_ - last_probe_ms_ >= 1000.);
+        // Long requests can periodically explore even if the current width lost.
+        if (*horizon_ * time_per_token >= 5000. && elapsed_ms_ - last_probe_ms_ >= 1000.) return true;
+        if (saved_ms_ < setup_ms_ || *horizon_ * (*plain - time_per_token) < setup_ms_) return false;
+        if (candidate <= reference) return true;
+        // A wider graph must pay for itself over the already installed width.
+        // Even free, always-accepted extra drafts can only extend a window
+        // by one token per extra draft on each speculative lane.
+        const auto extra = tokens_per_lane(candidate - reference) - 1.;
+        const auto optimistic = *draft / (yield(reference) + extra);
+        return *horizon_ * (time_per_token - optimistic) >= setup_ms_;
     }
     bool can_reinstall(bool single_probe) const {
         const auto plain = cost(0), verify = cost(current_);

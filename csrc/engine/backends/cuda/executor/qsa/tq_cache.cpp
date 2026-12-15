@@ -2114,13 +2114,19 @@ struct QsaTqCache::Impl {
             return;
         }
         finish_history();
-        if(ram)ram->wait();else cache->wait();drain();
         const auto complete=keep/4,remainder=keep%4;
-        // Tail-only rollback keeps every encoded block owner. Its copies,
-        // zeroes and descriptor publication are ordered on the model stream.
-        // Crossing a block boundary may release RAM backing still read by GPU.
-        if(keep && complete!=tokens/4)check(cudaStreamSynchronize(mfq_current_cuda_stream()));
-        if(remainder && rollback_queries>1 && tokens==rollback_end && keep>=rollback_start) {
+        const bool replay_tail=rollback_queries>1 && tokens==rollback_end && keep>=rollback_start;
+        // RAM truncation joins outstanding work before removing any records.
+        // Only reconstruction from the archive needs a separate read barrier.
+        if(!ram || !replay_tail) {
+            if(ram)ram->wait();else cache->wait();
+            drain();
+        }
+        // A completed RAM verification window retains its raw tail in batch_append.
+        // Removed RAM images stay leased through the stream-ordered publication.
+        if(keep && complete!=tokens/4 && !(replay_tail && ram))
+            check(cudaStreamSynchronize(mfq_current_cuda_stream()));
+        if(remainder && replay_tail) {
             const auto& batch=batch_append.at(std::size_t(rollback_queries-2));
             const auto offset=complete*4-(rollback_start/4)*4;
             tail_k=tail_storage_k.narrow(1,0,remainder);
@@ -2150,11 +2156,11 @@ struct QsaTqCache::Impl {
             if(index->size()!=index_archive_bytes())throw std::runtime_error("QSA raw index archive length changed");
             std::memcpy(host.data_ptr(),index->data(),8*index_width);tail_index=host.to(options.dtype(::tyloi::kFloat32)).narrow(1,0,remainder).contiguous();
         }else {tail_k={};tail_v={};tail_index={};}
-        if(ram)ram->truncate(complete);else cache->truncate(complete);
+        if(ram)ram->truncate(complete,replay_tail);else cache->truncate(complete);
         index_archive.resize(complete);
         {std::lock_guard<std::mutex> lock(queue_mutex);queued.clear();resident_append_begin=resident_append_end=0;}
         for(std::size_t i=std::size_t(complete);i<owners.size();++i)owners[i].reset();
-        if(rollback_queries>1 && tokens==rollback_end && keep>=rollback_start)
+        if(replay_tail)
             rollback_end=keep;
         else rollback_queries=0;
         tokens=keep;clear_observations();
