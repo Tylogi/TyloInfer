@@ -704,15 +704,33 @@ void MlxDFlash2::append_context_batch(std::span<const ContextCommit> commits, bo
         if (!lane.begin && lane.retained == packed.shape(1)) return packed;
         return slice(packed, {0, lane.begin, 0}, {1, lane.begin + lane.retained, packed.shape(2)});
     };
+    // As in Splash's draft_context_kv_commit, normalize and rotate accepted
+    // keys together. Give each token its own absolute RoPE offset. The ring
+    // writes below still use the request's own slot and wrap boundary.
+    std::optional<array> key_positions;
+    if (lanes.size() > 1 && std::size_t(begin) <= lanes.size() * c.block_size) {
+        std::vector<int32_t> offsets;
+        offsets.reserve(begin);
+        for (const auto& lane : lanes)
+            for (int pos = lane.position; pos < lane.end_position; ++pos) offsets.push_back(pos);
+        key_positions.emplace(offsets.begin(), Shape{begin}, int32);
+    }
     for (int layer = 0; layer < c.layers; ++layer) {
         auto projected = impl_->layers[layer]->kv(hidden);
+        if (key_positions) {
+            auto keys = reshape(projected[0], {begin, c.kv_heads, 1, c.head_dimension});
+            keys = normalized(keys, impl_->layers[layer]->k_norm, c.epsilon);
+            keys = fast::rope(keys, c.head_dimension, false, c.rope_theta, 1.f, *key_positions);
+            projected[0] = reshape(keys, {1, begin, c.kv_heads * c.head_dimension});
+        }
         for (std::size_t i = 0; i < lanes.size(); ++i) {
             auto& lane = lanes[i];
             const auto& state = commits[i].context->layers[layer];
             const Shape shape{1, lane.retained, c.kv_heads, c.head_dimension};
             auto key = transpose(reshape(part(projected[0], lane), shape), {0, 2, 1, 3});
-            key = rotated(normalized(key, impl_->layers[layer]->k_norm, c.epsilon),
-                c.head_dimension, c.rope_theta, lane.position);
+            if (!key_positions)
+                key = rotated(normalized(key, impl_->layers[layer]->k_norm, c.epsilon),
+                    c.head_dimension, c.rope_theta, lane.position);
             auto value = transpose(reshape(part(projected[1], lane), shape), {0, 2, 1, 3});
             // Accepted tree rows are a contiguous run in the ring except at wrap.
             const auto append = [&](const array& ring, const array& update) {

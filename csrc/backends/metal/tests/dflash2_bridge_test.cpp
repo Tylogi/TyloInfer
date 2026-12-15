@@ -394,6 +394,38 @@ void check(const std::filesystem::path& directory, metal::Executor& executor) {
                 "DFlash2 update modified another ring slot");
         }
     }
+    // Different start positions and acceptance lengths must keep their own
+    // absolute RoPE offsets, even when the first request wraps its ring.
+    const std::array prefixes{crossing_prefix, aligned_prefix, context};
+    auto packed_contexts = prefixes;
+    const std::array suffixes{features(0, 5), features(6, 7), features(8, 11)};
+    std::vector<Commit> commits_by_lane;
+    int total = 0;
+    for (std::size_t i = 0; i < prefixes.size(); ++i) {
+        commits_by_lane.push_back({&packed_contexts[i], suffixes[i], prefixes[i].position});
+        total += suffixes[i].shape(1);
+    }
+    core.append_context_batch(commits_by_lane);
+    for (std::size_t i = 0; i < prefixes.size(); ++i) {
+        // Match the projection size so GEMV/GEMM rounding cannot obscure an
+        // offset error. Compare just the suffix, excluding the reference padding.
+        auto reference = prefixes[i];
+        const int start = reference.position, count = suffixes[i].shape(1);
+        const auto padded = mx::concatenate({suffixes[i], features(0, total - count)}, 1);
+        core.append_context(reference, padded, start);
+        require(packed_contexts[i].position == start + count, "packed context advanced a different lane");
+        const auto window = core.config().window;
+        const auto slots = mx::remainder(mx::arange(start, start + count, mx::int32), mx::array(window, mx::int32));
+        for (std::size_t j = 0; j < context.layers.size(); ++j) {
+            const auto& actual = packed_contexts[i].layers[j];
+            const auto& expected = reference.layers[j];
+            const auto compare_slots = [&](const mx::array& x, const mx::array& y) {
+                check_ring(mx::take(x, slots, 2), mx::take(y, slots, 2), j, start + count);
+            };
+            compare_slots(*actual.keys, *expected.keys);
+            compare_slots(*actual.values, *expected.values);
+        }
+    }
     auto input = mx::concatenate({metal::as_array(anchor), mx::full({1, 7}, 18, mx::int64)}, 1);
     auto embeddings = metal::as_array(target->embedding(metal::tensor(input)));
     const auto head = [&](const mx::array& value) { return metal::as_array(target->logits(metal::tensor(value))); };
