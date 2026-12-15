@@ -84,6 +84,7 @@ struct BatchRow : BatchRequest {
     Tensor predictor_history_and_anchor;
     std::size_t accepted = 0, route_offset = 0;
     bool draft_initialized = false;
+    bool confidence_window = false;
     bool unresolved = false;
 };
 
@@ -1184,6 +1185,12 @@ private:
             Tensor block;
         };
         const bool blockwise = mtp_->blockwise_drafting();
+        const auto* conditional = blockwise ? dynamic_cast<const models::ConditionalBlockDraft*>(mtp_) : nullptr;
+        // Streaming weights make a wide probe expensive. In that case retain the measured cost policy.
+        const bool adapt_block = conditional && config_.cuda_graph && !tree_round_ && !cohort_depth &&
+            requests.size() == 1 && requests.front()->speculative && !requests.front()->counts &&
+            !requests.front()->depth->fixed_depth() && !requests.front()->depth->parked() &&
+            compact(*requests.front()) && weights_.has_full_routed_residency();
         std::vector<Row> active;
         const bool wide_three = tree_round_ && requests.size() == 3 && mtp_->calibrated_tree_costs() &&
             environment_enabled("TYLOINFER_METAL_DFLASH2_AUTO_TREE_ROWS", true) &&
@@ -1200,11 +1207,12 @@ private:
             if (!mtp_->session_boundary(request->state->position(), state.position() + pending) || !request->raw)
                 throw std::logic_error("batch MTP committed history mismatch");
             request->draft_initialized = false;
+            request->confidence_window = adapt_block;
             request->predictor_token = request->pending_token;
             const auto remaining=std::min<std::int64_t>(request->generation_limit-request->produced-1,
                 max_context()-request->state->position()-1);
-            const auto limit = tree_round_ ? request->depth->maximum_depth() : cohort_depth ? std::min(*cohort_depth, request->depth->maximum_depth())
-                                            : request->depth->depth();
+            const auto limit = (tree_round_ || adapt_block) ? request->depth->maximum_depth()
+                : cohort_depth ? std::min(*cohort_depth, request->depth->maximum_depth()) : request->depth->depth();
             const auto depth=std::max(0,int(std::min<std::int64_t>(limit,remaining)));
             if (!depth) continue;
             if (active.empty()) {
@@ -1323,7 +1331,9 @@ private:
                 return;
             }
         }
-        if (active.size() == 1 && active.front().ids.size(1) == 1 && (config_.cuda_graph || mtp_->queues_greedy_draft()) &&
+        if (active.size() == 1 && (active.front().ids.size(1) == 1 ||
+                (!blockwise && device_.is_cuda() && mtp_->predictor_history_merge_limit() > 1)) &&
+                (config_.cuda_graph || mtp_->queues_greedy_draft()) &&
                 !mtp_->split_target_verification()) {
             auto& row = active.front();
             auto& request = *row.request;
@@ -1337,6 +1347,9 @@ private:
                         throw std::logic_error("invalid queued batch predictor output");
                     mtp::assign_tokens(request.drafts, std::span(ids).subspan(1), vocab_size());
                     request.draft_initialized = queued.initialized;
+                    request.predictor_history.clear();
+                    request.predictor_history_ids.clear();
+                    request.predictor_history_and_anchor = {};
                     ++draft_batches_;
                     ++draft_rows_;
                     return;
@@ -1356,6 +1369,26 @@ private:
                     ? mtp::run_block_draft(*mtp_, predictor(row.request), *predictor_execution_, weights_, *budget_, device_,
                         row.ids, row.depth, config_.cuda_graph, {}, row.request->draft_initialized)
                     : std::move(blocks[i]);
+            }
+            if (conditional && std::ranges::all_of(active, [&](const auto& row) {
+                    return !row.counts && !row.request->sampler->greedy() && compact(*row.request);
+                })) {
+                auto scope = ops::dense_scope(predictor_execution_, device_);
+                std::vector<Tensor> edges;
+                for (const auto& row : active)
+                    edges.push_back(conditional->conditional_scores(predictor(row.request), row.ids, row.depth));
+                predictor_execution_->submit(edges);
+                int longest = 0;
+                for (std::size_t i = 0; i < active.size(); ++i) {
+                    auto& request = *active[i].request;
+                    mtp::draw_conditional_block(edges[i], active[i].depth, vocab_size(),
+                        mtp_->draft_sampling(request.sampling, true), [&] { return request.sampler->next_uniform(); },
+                        request.drafts, request.compact_proposals, adapt_block);
+                    longest = std::max(longest, static_cast<int>(request.drafts.size()));
+                    draft_rows_ += request.drafts.size();
+                }
+                draft_batches_ += longest;
+                return;
             }
         }
         for (int depth=0;!active.empty();++depth) {
@@ -2019,8 +2052,8 @@ private:
             for (int i=0;i<depth;++i) ++stats.position_drafted.at(i);
             for (std::size_t i=0;i<accepted;++i) ++stats.position_accepted.at(i);
             if (!depth) ++stats.standard_tokens;
-            stats.selected_depth = request->tree ? depth : mtp_cohort_ ? std::min(mtp_cohort_->depth(), request->depth->maximum_depth())
-                                               : request->depth->depth();
+            stats.selected_depth = (request->tree || request->confidence_window) ? depth
+                : mtp_cohort_ ? std::min(mtp_cohort_->depth(), request->depth->maximum_depth()) : request->depth->depth();
             stats.rollback_ms+=std::chrono::duration<double,std::milli>(finished-started).count();
             for (int i=0;i<=request->depth->maximum_depth();++i)
                 if (auto cost = mtp_cohort_ ? mtp_cohort_->cost(i) : request->depth->measured_cycle_ms(i))

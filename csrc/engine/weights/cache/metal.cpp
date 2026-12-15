@@ -206,6 +206,7 @@ Cache::Activity Cache::activity() const {
     return {bytes, 0};
 }
 Cache::Routing Cache::routing() const { return {}; }
+bool Cache::has_full_routed_residency() const { return false; }
 RoutedTimings Cache::routed_timings() const { return {}; }
 ExpertActivitySnapshot Cache::expert_activity() const {
     ExpertActivitySnapshot result;

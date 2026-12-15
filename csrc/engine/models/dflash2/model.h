@@ -48,7 +48,7 @@ struct State final : MtpState {
     int row = 0;
 };
 
-class Draft final : public Mtp {
+class Draft final : public Mtp, public ConditionalBlockDraft {
 public:
     Draft(const CausalModel& target, Config config, Device device)
         : target(target), config(std::move(config)), device(device) {}
@@ -68,6 +68,14 @@ public:
         return target > 0 && target == predictor;
     }
     int maximum_draft_depth() const noexcept override;
+    Tensor conditional_scores(MtpState&, const Tensor&, int) const override;
+    MfqSamplingParams draft_sampling(MfqSamplingParams sampling, bool compact) const override {
+        if (compact && sampling.temperature > 0.0) {
+            sampling.temperature *= 0.4;
+            sampling.top_p = 1.0;
+        }
+        return sampling;
+    }
     std::span<const std::int64_t> target_layers() const noexcept override { return config.target_layers; }
     std::int64_t target_context_window() const noexcept override { return config.window; }
     MtpSessionState capture_session_state(const MtpState&, std::int64_t, const Tensor&) const override;

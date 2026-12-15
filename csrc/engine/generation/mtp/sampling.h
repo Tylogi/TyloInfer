@@ -5,11 +5,15 @@
 #include "engine/tensor/tensor.h"
 
 #include <span>
+#include <functional>
 #include <vector>
 
 namespace tyloi::engine::mtp {
 
 bool compact_sampling(const MfqSamplingParams& parameters, Device device) noexcept;
+void draw_conditional_block(const Tensor& edges, int depth, std::int64_t vocabulary,
+    const MfqSamplingParams& parameters, const std::function<double()>& uniform,
+    std::vector<std::int32_t>& tokens, std::vector<CompactDistribution>& proposals, bool adapt_depth = false);
 std::vector<float> probabilities(const Tensor& logits, const MfqSamplingParams& parameters);
 std::vector<CompactDistribution> compact_rows(
     const Tensor& logits, const MfqSamplingParams& parameters, bool force_compact = false);

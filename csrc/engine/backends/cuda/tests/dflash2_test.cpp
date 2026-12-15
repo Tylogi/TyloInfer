@@ -409,6 +409,13 @@ void check_greedy_selector_walk() {
                 TYLOINFER_CUDA_CHECK(cudaGraphLaunch(executable,stream));
                 const auto actual=selected.cpu();
                 auto previous=anchor.clone();
+                auto edges=::tyloi::cuda::empty({1+(rows-1)*count,count},anchor.options());
+                df::selector_edges(compact.data_ptr<int64_t>(),rows,count,anchor.data_ptr<int64_t>(),
+                    static_cast<const uint16_t*>(pred.data_ptr()),static_cast<const uint16_t*>(packed?staged.data_ptr():succ.data_ptr()),
+                    hidden.data_ptr<float>(),edges.data_ptr<int64_t>(),rank,vocabulary,stream,packed);
+                const auto transitions=edges.cpu();
+                int edge_row=0;
+                if(pass==2)require(transitions.data_ptr<int64_t>()[0]==-1,"invalid predecessor must invalidate its edges");
                 for(int row=0;row<rows;++row) {
                     auto logits=::tyloi::cuda::full({vocabulary},-std::numeric_limits<float>::infinity(),hidden.options());
                     df::selector_logits(compact.data_ptr<int64_t>()+row*count,count,previous.data_ptr<int64_t>(),
@@ -416,6 +423,18 @@ void check_greedy_selector_walk() {
                         hidden.data_ptr<float>()+int64_t(row)*rank,logits.data_ptr<float>(),rank,vocabulary,stream,packed);
                     const auto scores=logits.cpu();int64_t best=0;float value=-std::numeric_limits<float>::infinity();
                     for(int token=0;token<vocabulary;++token)if(scores.data_ptr<float>()[token]>value){best=token;value=scores.data_ptr<float>()[token];}
+                    if(pass!=2) {
+                        int next_row=0;
+                        for(int c=0;c<count;++c) {
+                            const auto token=ids[row*count+c];
+                            const auto word=uint64_t(transitions.data_ptr<int64_t>()[edge_row*count+c]);
+                            require(uint32_t(word)==uint32_t(token) &&
+                                uint32_t(word>>32)==std::bit_cast<uint32_t>(scores.data_ptr<float>()[token]),
+                                "conditional candidate differs from sequential selector");
+                            if(token==best)next_row=1+row*count+c;
+                        }
+                        edge_row=next_row;
+                    }
                     const auto packet=uint64_t(actual.data_ptr<int64_t>()[row]);
                     require(int64_t(uint32_t(packet))==best,"DFlash2 GPU greedy walk differs from sequential dense selector or vocabulary tie rule");
                     if(probability) {

@@ -545,6 +545,26 @@ StepSequence<std::vector<Tensor>> Draft::draft_blocks(std::span<const MtpBlockRo
     co_yield finish_blocks(*this, rows, hidden);
 }
 
+Tensor Draft::conditional_scores(MtpState& value, const Tensor& anchor, int depth) const {
+    auto& s = state<State>(value);
+    if (!s.compact.defined() || s.row || depth < 1 || depth != s.compact.size(0) ||
+        !anchor.defined() || anchor.numel() != 1 || anchor.scalar_type() != ScalarType::int64 ||
+        anchor.device() != device)
+        throw std::logic_error("invalid draft candidate block");
+    const auto stream = cuda::current_stream(device.index);
+    const auto count = config.candidates;
+    auto edges = ops::empty({1 + (depth - 1) * count, count}, anchor.options());
+    const bool staged = successor.is_cpu();
+    const auto& rows = staged ? s.successor_rows : successor;
+    record(stream, {s.compact, s.selector, anchor.dense(), predecessor, rows, edges.dense()});
+    raw::selector_edges(s.compact.data_ptr<std::int64_t>(), depth, count,
+        anchor.dense().data_ptr<std::int64_t>(), predecessor.data_ptr<std::uint16_t>(),
+        rows.data_ptr<std::uint16_t>(), s.selector.data_ptr<float>(), edges.dense().data_ptr<std::int64_t>(),
+        config.rank, config.vocabulary, stream.stream(), staged);
+    s.row = depth;
+    return edges;
+}
+
 Tensor Draft::draft_next(MtpState& value, const Tensor& logits, const Tensor& previous) const {
     auto& s = state<State>(value);
     const auto& c = config;
@@ -588,6 +608,8 @@ StepSequence<MtpDraft> Draft::greedy_draft(const CausalModel& model, MtpRow inpu
         tokens.dense().data_ptr<std::int64_t>(), config.rank, config.vocabulary, stream.stream(), staged);
     request.row = depth;
     const std::array<Tensor, 2> window{input.ids, tokens};
-    co_yield MtpDraft{ops::cat(window, 1)};
+    MtpDraft draft;
+    draft.ids = ops::cat(window, 1);
+    co_yield std::move(draft);
 }
 } // namespace tyloi::models::dflash2

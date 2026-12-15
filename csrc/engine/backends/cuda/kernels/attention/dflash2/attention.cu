@@ -291,22 +291,35 @@ __global__ void select_greedy_walk(const std::int64_t* compact,int rows,int coun
         __syncthreads();
     }
 }
-template<bool CompactSuccessor>
+template<bool CompactSuccessor, bool Edges = false>
 __global__ void select(const std::int64_t* compact, int count, const std::int64_t* previous,
     const std::uint16_t* predecessor, const std::uint16_t* successor, const float* hidden,
-    float* output, int rank, int vocabulary) {
+    float* output, int rank, int vocabulary, std::int64_t* edges = nullptr) {
     const int candidate = blockIdx.x * 4 + threadIdx.y, lane = threadIdx.x;
     if (candidate >= count) return;
+    const int pair = Edges ? int(blockIdx.y) : 0;
+    const int row = pair ? 1 + (pair - 1) / count : 0;
+    const auto prev = pair ? std::int64_t(std::uint32_t(compact[pair - 1])) : previous[0];
+    compact += row * count;
+    hidden += row * rank;
+    if (CompactSuccessor) successor += std::int64_t(row) * count * rank;
     const auto packed = std::uint64_t(compact[candidate]);
     const int token = int(packed & 0xffffffffu);
-    const auto prev = previous[0];
-    if (token < 0 || token >= vocabulary || prev < 0 || prev >= vocabulary) return;
+    if (token < 0 || token >= vocabulary || prev < 0 || prev >= vocabulary) {
+        if (Edges && !lane) edges[pair * count + candidate] = -1;
+        return;
+    }
     float edge = 0.f;
     for (int d = lane; d < rank; d += 32)
         edge += (__uint_as_float(std::uint32_t(predecessor[prev * rank + d]) << 16) * hidden[d]) *
             __uint_as_float(std::uint32_t(successor[std::int64_t(CompactSuccessor?candidate:token) * rank + d]) << 16);
     edge = warp_sum(edge);
-    if (!lane) output[token] = __uint_as_float(std::uint32_t(packed >> 32)) + edge;
+    if (!lane) {
+        const float score = __uint_as_float(std::uint32_t(packed >> 32)) + edge;
+        if constexpr (Edges)
+            edges[pair * count + candidate] = (std::uint64_t(__float_as_uint(score)) << 32) | std::uint32_t(token);
+        else output[token] = score;
+    }
 }
 }
 void prepare_draft_inputs(const int64_t* anchor,int64_t* ids,int64_t* positions,int rows,int64_t start,cudaStream_t stream) {
@@ -446,6 +459,20 @@ void selector_greedy_walk(const std::int64_t* compact,int rows,int candidates,co
         throw std::invalid_argument("DFlash2 greedy selector geometry differs");
     if(successor_is_compact)select_greedy_walk<true><<<1,256,0,stream>>>(compact,rows,candidates,previous,predecessor,successor,hidden,output,rank,vocabulary,pack_probability);
     else select_greedy_walk<false><<<1,256,0,stream>>>(compact,rows,candidates,previous,predecessor,successor,hidden,output,rank,vocabulary,pack_probability);
+    check();
+}
+void selector_edges(const std::int64_t* compact, int rows, int candidates, const std::int64_t* anchor,
+    const std::uint16_t* predecessor, const std::uint16_t* successor, const float* hidden,
+    std::int64_t* output, int rank, int vocabulary, cudaStream_t stream, bool successor_is_compact) {
+    if (rows < 1 || candidates < 1 || candidates > 64 || rows - 1 > 65534 / candidates)
+        throw std::invalid_argument("invalid draft candidate dimensions");
+    const dim3 grid((candidates + 3) / 4, 1 + (rows - 1) * candidates);
+    const auto launch = [&]<bool Compact>() {
+        select<Compact, true><<<grid, dim3(32, 4), 0, stream>>>(compact, candidates, anchor, predecessor,
+            successor, hidden, nullptr, rank, vocabulary, output);
+    };
+    if (successor_is_compact) launch.template operator()<true>();
+    else launch.template operator()<false>();
     check();
 }
 void selector_logits(const std::int64_t* compact, int candidates, const std::int64_t* previous,

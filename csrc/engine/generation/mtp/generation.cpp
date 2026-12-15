@@ -1315,6 +1315,14 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
                     commit_context();
                     const auto& block = block_result;
                     auto scope = ops::dense_scope(&ops.predictor_execution, ops.device);
+                    if (const auto* conditional = dynamic_cast<const models::ConditionalBlockDraft*>(&mtp);
+                            conditional && compact_stochastic && !penalties) {
+                        auto edges = conditional->conditional_scores(predictor, anchor, requested_depth);
+                        ops.predictor_execution.submit(std::span<const Tensor>{&edges, 1});
+                        mtp::draw_conditional_block(edges, requested_depth, metadata.vocab_size, draft_sampling,
+                            [&] { return sampler.next_uniform(); }, result.tokens, result.compact_probabilities);
+                        return result;
+                    }
                     auto previous = std::move(anchor);
                     for (int position = 0; position < requested_depth; ++position) {
                         auto logits = mtp.draft_next(predictor, ops.slice(block, 1, position, 1), previous);

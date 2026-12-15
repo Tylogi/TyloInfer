@@ -62,6 +62,9 @@ void selector_greedy_walk(const std::int64_t* compact,int rows,int candidates,co
     const std::uint16_t* predecessor,const std::uint16_t* successor,const float* hidden,
     std::int64_t* output,int rank,int vocabulary,cudaStream_t stream,bool successor_is_compact=false,
     bool pack_probability=false);
+void selector_edges(const std::int64_t* compact, int rows, int candidates, const std::int64_t* anchor,
+    const std::uint16_t* predecessor, const std::uint16_t* successor, const float* hidden,
+    std::int64_t* output, int rank, int vocabulary, cudaStream_t stream, bool successor_is_compact);
 void selector_logits(const std::int64_t* compact, int candidates, const std::int64_t* previous,
     const std::uint16_t* predecessor, const std::uint16_t* successor, const float* hidden,
     float* output, int rank, int vocabulary, cudaStream_t stream,bool successor_is_compact=false);
