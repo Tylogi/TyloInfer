@@ -18,6 +18,52 @@ namespace tyloi::models {
 namespace {
 using json = nlohmann::json;
 
+std::string vision_name(const std::string& name) {
+    if (name == "v.position_embd.weight") return "vision.position_embedding.weight";
+    if (name == "v.patch_embd.bias") return "vision.patch_embedding.bias";
+    const auto dot = name.rfind('.');
+    if (dot == std::string::npos || (name.substr(dot) != ".weight" && name.substr(dot) != ".bias"))
+        throw std::runtime_error("unsupported Qwen4 mmproj tensor: " + name);
+    const auto stem = name.substr(0, dot);
+    const auto suffix = name.substr(dot);
+    if (stem == "v.post_ln") return "vision.merger.norm" + suffix;
+    if (stem == "mm.0") return "vision.merger.mlp.up" + suffix;
+    if (stem == "mm.2") return "vision.merger.mlp.down" + suffix;
+    if (stem.starts_with("v.blk.")) {
+        static const std::map<std::string, std::string> roles{
+            {"ln1", "norm1"}, {"ln2", "norm2"}, {"attn_qkv", "attention.qkv"},
+            {"attn_out", "attention.output"}, {"ffn_up", "mlp.up"}, {"ffn_down", "mlp.down"}};
+        const auto end = stem.find('.', 6);
+        if (end != std::string::npos && roles.contains(stem.substr(end + 1)))
+            return "vision.block." + stem.substr(6, end - 6) + "." + roles.at(stem.substr(end + 1)) + suffix;
+    }
+    throw std::runtime_error("unsupported Qwen4 mmproj tensor: " + name);
+}
+
+gguf::Record vision_patch(const gguf::ShardTensorInfo& first, const gguf::ShardTensorInfo& second,
+                          std::int64_t hidden) {
+    if (hidden <= 0 || hidden > 16384 || first.shape != std::vector<std::int64_t>{hidden, 3, 16, 16} ||
+            first.shape != second.shape || first.type != second.type || first.nbytes != second.nbytes ||
+            !first.nbytes || first.nbytes % (hidden * 3) ||
+            (first.type != GGML_TYPE_F32 && first.type != GGML_TYPE_F16 && first.type != GGML_TYPE_BF16))
+        throw std::runtime_error("invalid Qwen4 mmproj temporal patches");
+    auto result = gguf::prepare(first, "vision.patch_embedding.weight", {hidden, 3, 2, 16, 16});
+    result.inline_bytes = result.prefix;
+    result.inline_bytes.resize(result.prefix.size() + first.nbytes * 2);
+    const auto stride = first.nbytes / (hidden * 3);
+    // GGUF splits the two frames. The encoder expects [out, channel, time, y, x].
+    std::vector<std::byte> frame(first.nbytes);
+    for (const auto* part : {&first, &second}) {
+        const auto record = gguf::prepare(*part, part->name, part->shape);
+        record.read(record.prefix.size(), frame.data(), frame.size());
+        auto* dst = result.inline_bytes.data() + result.prefix.size() + (part == &first ? 0 : stride);
+        for (std::size_t offset = 0; offset < frame.size(); offset += stride)
+            std::copy_n(frame.data() + offset, stride, dst + 2 * offset);
+    }
+    result.tensor.nbytes = result.inline_bytes.size();
+    return result;
+}
+
 struct Nextn {
     std::int64_t backbone = 0, layers = 0;
 };
@@ -204,6 +250,8 @@ GgufSource::GgufSource(const std::filesystem::path& path,
     const auto io = source::model_read_policy(weight_files);
 
     json meta = json::object(), shapes = json::object();
+    json vision;
+    std::optional<std::int64_t> image_id, video_id;
     Nextn primary_nextn;
     auto add_record = [&](std::string name, gguf::Record record) {
         if (impl_->records.contains(name)) throw std::runtime_error("duplicate GGUF tensor: " + name);
@@ -224,6 +272,10 @@ GgufSource::GgufSource(const std::filesystem::path& path,
             meta = source.metadata();
             if (!meta.contains("general.architecture")) throw std::runtime_error("GGUF has no architecture");
             impl_->arch = meta["general.architecture"].get<std::string>();
+            if (impl_->arch == "qwen4exp" && !companions.empty()) {
+                image_id = source.token_id("<|image_pad|>");
+                video_id = source.token_id("<|video_pad|>");
+            }
             impl_->asset_data[kTokenizerGgufAsset] = source.tokenizer();
             if (impl_->arch == "qwen35" || impl_->arch == "qwen4exp" || impl_->arch == "sensenova_loop" || impl_->arch == "hy_v4_flash") {
                 primary_nextn = nextn_geometry(meta.at(impl_->arch + ".block_count"),
@@ -232,6 +284,36 @@ GgufSource::GgufSource(const std::filesystem::path& path,
         }
         const bool primary = shard < model_shards;
         const auto companion_arch = primary ? json{} : source.scalar("general.architecture");
+        if (companion_arch == "clip" && impl_->arch == "qwen4exp") {
+            const auto clip = source.metadata();
+            const auto& deepstack = clip.at("clip.vision.is_deepstack_layers");
+            if (!image_id || !video_id || clip.at("clip.projector_type") != "qwen3vl_merger" ||
+                    clip.at("clip.has_vision_encoder") != true || clip.at("clip.vision.patch_size") != 16 ||
+                    clip.at("clip.vision.spatial_merge_size") != 2 ||
+                    clip.at("clip.vision.projection_dim") != meta.at("qwen4exp.embedding_length") ||
+                    !deepstack.is_array() || std::ranges::any_of(deepstack, [](const json& v) { return v != false; }))
+                throw std::runtime_error("incompatible Qwen4 vision projector");
+            std::optional<gguf::ShardTensorInfo> first, second;
+            for (std::int64_t i = 0; i < source.count(); ++i) {
+                const auto raw = source.tensor(i);
+                if (raw.name == "v.patch_embd.weight") first = raw;
+                else if (raw.name == "v.patch_embd.weight.1") second = raw;
+                else {
+                    const auto name = vision_name(raw.name);
+                    add_record(name, gguf::prepare(raw, name, raw.shape));
+                }
+            }
+            if (!first || !second) throw std::runtime_error("missing Qwen4 mmproj temporal patch");
+            const auto hidden = clip.at("clip.vision.embedding_length").get<std::int64_t>();
+            add_record("vision.patch_embedding.weight", vision_patch(*first, *second, hidden));
+            vision = {{"hidden_size", hidden}, {"intermediate_size", clip.at("clip.vision.feed_forward_length")},
+                {"depth", clip.at("clip.vision.block_count")}, {"num_heads", clip.at("clip.vision.attention.head_count")},
+                {"patch_size", 16}, {"temporal_patch_size", 2}, {"spatial_merge_size", 2},
+                {"out_hidden_size", clip.at("clip.vision.projection_dim")},
+                {"layer_norm_eps", clip.at("clip.vision.attention.layer_norm_epsilon")},
+                {"num_position_embeddings", shapes.at("vision.position_embedding.weight").at(0)}};
+            continue;
+        }
         auto nextn = primary ? primary_nextn : Nextn{};
         bool nextn_companion = false;
         if (companion_arch == "qwen35" || companion_arch == "qwen4exp") {
@@ -469,7 +551,12 @@ GgufSource::GgufSource(const std::filesystem::path& path,
             }
         }
     }
-    const auto model_config = gguf_config(meta, shapes, impl_->arch);
+    auto model_config = gguf_config(meta, shapes, impl_->arch);
+    if (!vision.is_null()) {
+        model_config["vision_config"] = std::move(vision);
+        model_config["image_token_id"] = *image_id;
+        model_config["video_token_id"] = *video_id;
+    }
     if (model_config.value("model_type", std::string{}) == "qwen4_moe_text")
         impl_->family = "qwen4_moe";
     if (impl_->arch == "deepseek41") {

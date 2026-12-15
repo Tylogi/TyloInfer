@@ -4,6 +4,7 @@
 #include "engine/config.h"
 #include "engine/engine.h"
 #include "engine/generation/mtp/limits.h"
+#include "engine/io/path.h"
 #include "engine/load.h"
 #if TYLOINFER_CLI_METAL
 #include "engine/backends/metal/native/device.h"
@@ -262,14 +263,15 @@ int run_transport_runtime(RuntimeOptions& options) {
         throw std::runtime_error(
             "model runtime does not accept an external model config");
     }
+    const auto model_path = path_from_utf8(options.model_path);
     bool d1 = false;
 #if TYLOINFER_CLI_CUDA
     if (options.device.is_cuda())
-        d1 = models::lfm3::d1::has_model_config(std::filesystem::u8path(options.model_path));
+        d1 = models::lfm3::d1::has_model_config(model_path);
 #endif
     std::shared_ptr<const ModelSource> source;
     if (!d1) {
-        source = tyloi::open_model_source(options.model_path, options.gguf_companions);
+        source = tyloi::open_model_source(model_path, options.gguf_companions);
         if (!source->has_asset(tyloi::kModelConfigAsset) ||
                 (!source->has_asset(tyloi::kTokenizerGgufAsset) && options.tokenizer_model.empty() &&
                     !tyloi::engine::has_embedded_hf_tokenizer(*source))) {
@@ -352,7 +354,7 @@ int run_transport_runtime(RuntimeOptions& options) {
 int execute_runtime(RuntimeOptions options) {
     return with_command_errors([&]() -> int {
         if (options.inspect_model_json) {
-            const auto result = host::inspect(*open_model_source(options.model_path, options.gguf_companions), options.config_path);
+            const auto result = host::inspect(*open_model_source(path_from_utf8(options.model_path), options.gguf_companions), options.config_path);
             std::cout << result.dump() << '\n';
             return 0;
         }

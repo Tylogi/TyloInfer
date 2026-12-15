@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Runtime } from '../../shared/inference/runtime.ts';
+import { InferenceService } from '../../shared/inference/service.ts';
 import { executable, native } from './fixtures/native-host.ts';
 
 function uint(value: number, bytes = 4) {
@@ -46,14 +46,14 @@ function checkpoint() {
 
 test('Host reads legacy config and per-row TQ precision without Python or a worker', native, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-analysis-'));
-  let runtime: Runtime | undefined;
+  let runtime: InferenceService | undefined;
   t.after(async () => {
     try { await runtime?.close(); }
     finally { await rm(root, { recursive: true, force: true }); }
   });
   const path = join(root, 'fixture.tq');
   await writeFile(path, checkpoint());
-  runtime = await Runtime.open({ directory: root, executable });
+  runtime = await InferenceService.open({ directory: root, executable });
   const model = await runtime.models.register(path);
   const result = await model.analysis();
   assert.equal((result.config as { model_type: string }).model_type, 'qwen3_5');

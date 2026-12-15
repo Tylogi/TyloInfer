@@ -1,3 +1,4 @@
+import { validateVideoInput } from '../../shared/inference/media/video.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { ServerError, errorMessage } from '../../shared/inference/errors.ts';
 import type { Message } from '../../shared/inference/types.ts';
@@ -49,6 +50,8 @@ export class Session {
     this.sessions.media.requireReferences(input);
     return this.sessions.database.transaction(() => {
       this.writable(expectedRevision);
+      if (input.some(message => Array.isArray(message.content) && message.content.some(part => part.type !== 'text')))
+        validateVideoInput([...this.messages(), ...input], this.sessions.media);
       const messages = this.insertMessages(input);
       this.advance();
       return { session: this.snapshot(), messages };
@@ -79,9 +82,11 @@ export class Session {
         if (this.sessions.database.connection.prepare("SELECT 1 FROM session_requests WHERE session_id=? AND state='running'").get(this.id)) {
           throw new ServerError(409, 'session_busy', 'This session already has an active generation.');
         }
+        const history = this.messages().map(({ id: _id, createdAt: _createdAt, ...message }) => message);
+        history.push(...input.messages);
+        validateVideoInput(history, this.sessions.media, input.options?.enableVision);
         const appended = this.insertMessages(input.messages);
         if (appended.length) this.advance();
-        const history = this.messages().map(({ id: _id, createdAt: _createdAt, ...message }) => message);
         if (!history.length) throw new ServerError(400, 'empty_messages', 'Generation requires at least one message.');
         this.sessions.database.connection.prepare(`INSERT INTO session_requests
           (session_id,request_id,fingerprint,model,state,input_ids,output_ids,snapshot,created_at) VALUES(?,?,?,?,'running',?,'[]',?,?)`)

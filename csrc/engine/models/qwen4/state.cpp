@@ -486,8 +486,8 @@ std::vector<std::pair<Device, std::size_t>> State::plan_growth(std::int64_t inpu
     } else {
         shape = {tokens};
     }
-    if (positions) {
-        std::vector<int64_t> current_shape = input.positions ? shape_of(input.positions) : std::vector<int64_t>{tokens};
+    if (positions && input.positions) {
+        auto current_shape = shape_of(input.positions);
         if (current_shape.size() > 1 && current_shape.front() == 4) current_shape.front() = 3;
         if (current_shape.size() != shape.size() || current_shape.empty() || current_shape.back() != tokens ||
             !std::equal(current_shape.begin(), current_shape.end() - 1, shape.begin()))

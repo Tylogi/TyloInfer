@@ -18,6 +18,7 @@ public:
     struct Limits {
         std::size_t events = 64, bytes = 1024 * 1024;
         std::size_t requests = 64, input_bytes = 16 * 1024 * 1024, commands = 128;
+        std::size_t pixel_bytes = 2ull << 30; // Match the prepared media tensor limit.
     };
     explicit Scheduler(Engine& engine);
     Scheduler(Engine& engine, Limits limits);
@@ -40,7 +41,12 @@ public:
 
 private:
     friend class Engine;
-    struct Submit { EngineRequest input; std::shared_ptr<Output> outbox; std::promise<void> reply; std::size_t input_bytes = 0; };
+    struct Submit {
+        EngineRequest input;
+        std::shared_ptr<Output> outbox;
+        std::promise<void> reply;
+        std::size_t input_bytes, pixel_bytes;
+    };
     struct Cancel { std::string id; bool session = false, all = false; std::promise<bool> reply; };
     struct Control { ControlRequest request; std::promise<ControlResult> reply; };
     struct Session { SessionCommand request; std::promise<SessionResult> reply; };
@@ -72,7 +78,7 @@ private:
     std::condition_variable reload_wake_;
     std::optional<Engine::Reload> reload_job_;
     mutable std::deque<Command> mailbox_;
-    mutable std::size_t input_bytes_ = 0, request_count_ = 0;
+    mutable std::size_t input_bytes_ = 0, pixel_bytes_ = 0, request_count_ = 0;
     EngineInfo info_;
     Engine::Snapshot snapshot_;
     std::optional<RequestActivity> last_activity_;

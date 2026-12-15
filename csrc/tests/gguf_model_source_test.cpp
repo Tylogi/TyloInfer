@@ -448,12 +448,53 @@ void qwen4_source(const std::filesystem::path& directory) {
     require(gguf_write_to_file(companion, table_path.string().c_str(), false), "Qwen4 PLE write failed");
     const auto qwen4_path = directory / "qwen4-tokenizer.gguf";
     gguf_set_val_str(main, "tokenizer.ggml.pre", "qwen4");
+    const char* tokens[]{"a", "<|video_pad|>", "<|image_pad|>"};
+    gguf_set_arr_str(main, "tokenizer.ggml.tokens", tokens, 3);
     require(gguf_write_to_file(main, qwen4_path.string().c_str(), false), "Qwen4 tokenizer fixture write failed");
     {
         tyloi::models::GgufSource qwen4_source(qwen4_path, {table_path});
         const auto qwen4_config = nlohmann::json::parse(tyloi::models::config_json(qwen4_source));
         require(qwen4_source.architecture() == "qwen4_moe" && qwen4_config["model_type"] == "qwen4_moe_text",
             "Qwen4 tokenizer was routed into Flash-Next");
+        require(!qwen4_config.contains("vision_config"), "text-only GGUF gained vision");
+    }
+    {
+        const auto path = directory / "mmproj.gguf";
+        auto* clip = gguf_init_empty();
+        gguf_set_val_str(clip, "general.architecture", "clip");
+        gguf_set_val_str(clip, "clip.projector_type", "qwen3vl_merger");
+        gguf_set_val_bool(clip, "clip.has_vision_encoder", true);
+        gguf_set_val_u32(clip, "clip.vision.projection_dim", 256);
+        gguf_set_val_u32(clip, "clip.vision.patch_size", 16);
+        gguf_set_val_u32(clip, "clip.vision.spatial_merge_size", 2);
+        gguf_set_val_u32(clip, "clip.vision.embedding_length", 4);
+        gguf_set_val_u32(clip, "clip.vision.feed_forward_length", 8);
+        gguf_set_val_u32(clip, "clip.vision.block_count", 1);
+        gguf_set_val_u32(clip, "clip.vision.attention.head_count", 1);
+        gguf_set_val_f32(clip, "clip.vision.attention.layer_norm_epsilon", 1e-6f);
+        const bool deepstack[]{false};
+        gguf_set_arr_data(clip, "clip.vision.is_deepstack_layers", GGUF_TYPE_BOOL, deepstack, 1);
+        for (int frame = 0; frame < 2; ++frame) {
+            auto* patch = ggml_new_tensor_4d(tensors, GGML_TYPE_F32, 16, 16, 3, 4);
+            ggml_set_name(patch, frame ? "v.patch_embd.weight.1" : "v.patch_embd.weight");
+            for (int i = 0; i < 12; ++i)
+                std::memset(static_cast<float*>(patch->data) + 256 * i, 2 * i + frame, 256 * sizeof(float));
+            gguf_add_tensor(clip, patch);
+        }
+        auto* pos = ggml_new_tensor_2d(tensors, GGML_TYPE_F32, 4, 9);
+        ggml_set_name(pos, "v.position_embd.weight");
+        gguf_add_tensor(clip, pos);
+        require(gguf_write_to_file(clip, path.string().c_str(), false), "mmproj write failed");
+        gguf_free(clip);
+        const tyloi::models::GgufSource multimodal(qwen4_path, {table_path, path});
+        const auto cfg = nlohmann::json::parse(tyloi::models::config_json(multimodal));
+        require(cfg["video_token_id"] == 1 && cfg["image_token_id"] == 2 &&
+                cfg["vision_config"]["num_position_embeddings"] == 9, "mmproj config mismatch");
+        const auto data = read_tensor(multimodal, "vision.patch_embedding.weight");
+        const auto header = sizeof(uint32_t) + 5 * sizeof(int64_t);
+        require(data.size() == header + 24 * 256 * sizeof(float), "mmproj patch extent mismatch");
+        for (std::size_t i = header; i < data.size(); ++i)
+            require(data[i] == std::byte((i - header) / (256 * sizeof(float))), "mmproj temporal order mismatch");
     }
     gguf_set_val_str(main, "tokenizer.ggml.pre", "qwen35");
     gguf_free(main); gguf_free(companion); ggml_free(tensors);

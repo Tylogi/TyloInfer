@@ -115,7 +115,7 @@ export class Token2Wav {
       const directory = await mkdtemp(join(tmpdir(), 'tylo-media-'));
       try {
         const wav = await readFile(join(this.#assets, 'system_ref_audio.wav'));
-        await decodeMedia(directory, 0, 'input_audio', wav, 'minicpmo', 16000 * 600 * 4);
+        await decodeMedia(directory, 0, 'input_audio', wav, 16000 * 600 * 4);
         const data = await readFile(join(directory, '0.raw'));
         ref = new Float32Array(data.buffer, data.byteOffset, data.length / 4);
       } finally {

@@ -331,6 +331,15 @@ test("auth scopes, origin checks and uploaded active content stay isolated", asy
     assert.equal((await f.call("/api/optimizations", "GET", undefined, key.token)).status, 403);
     assert.equal((await f.call("/api/optimizations/qwen4", "POST", { version: "1" }, key.token)).status, 403);
     assert.deepEqual(await (await f.call("/api/optimizations")).json(), { data: [], backend: "metal" });
+    const generate = await (await f.call("/api/keys", "POST", {
+      name: "generation only", scopes: ["generate"],
+    })).json();
+    const denied = await fetch(f.url + "/v1/chat/completions", {
+      method: "POST",
+      headers: { authorization: "Bearer " + generate.token, "X-TyloInfer-Session-Id": "private" },
+      body: "{}",
+    });
+    assert.equal(denied.status, 403);
     const keys = await (await f.call("/api/keys")).text();
     assert.ok(!keys.includes(key.token));
     assert.ok(!keys.includes("root-test"));
@@ -512,4 +521,57 @@ test("output budget overrides client defaults and rejects invalid limits", async
       assert.equal(response.status, expected, await response.text());
     }
   } finally { await f.close(); }
+});
+
+test("OpenAI and native sessions share a single video across text follow-ups", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const { models: [record] } = await (await f.call("/api/models")).json();
+  const model = await f.models.get(record.id);
+  const session = f.sessions.create({});
+  const video = { type: "video_url", video_url: { url: "data:video/mp4;base64,YWJj" } };
+  const chat = (content: unknown, stream = false) => fetch(f.url + "/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-TyloInfer-Session-Id": session.id },
+    body: JSON.stringify({ model: record.id, messages: [{ role: "user", content }], stream }),
+  });
+  const histories: unknown[] = [];
+  t.mock.method(model, "generate", async function* (messages, options) {
+    assert.equal(options.sessionId, session.id);
+    histories.push(messages);
+    yield { event: "delta", delta: { content: "red" } };
+    yield { event: "complete", finish_reason: "stop" };
+  });
+  for (const invalid of [
+    [video, video],
+    [video, { type: "image_url", image_url: { url: "data:image/png;base64,YWJj" } }],
+    [{ type: "video_url", video_url: { url: "https://example.invalid/clip.mp4" } }],
+    [{ type: "video_url", video_url: { url: "data:video/mp4;base64,abc" } }],
+  ]) {
+    assert.equal((await chat(invalid)).status, 400);
+    assert.equal(session.messages().length, 0);
+  }
+  const first = await chat([video, { type: "text", text: "What color?" }]);
+  assert.equal((await first.json()).choices[0].message.content, "red");
+  const revision = session.snapshot().revision;
+  assert.equal((await chat([video])).status, 400);
+  const duplicate = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
+    model: record.id, requestId: "duplicate", expectedRevision: revision,
+    messages: [{ role: "user", content: [video] }],
+  });
+  assert.equal(duplicate.status, 400);
+  assert.equal(session.snapshot().revision, revision);
+  assert.equal(session.messages().length, 2);
+  const followup = await chat("And next?", true);
+  const stream = await followup.text();
+  assert.match(stream, /chat.completion.chunk/);
+  assert.match(stream, /data: \[DONE\]/);
+  assert.doesNotMatch(stream, /event: accepted/);
+  assert.equal(histories.length, 2);
+  assert.deepEqual(histories[1], [
+    { role: "user", content: [video, { type: "text", text: "What color?" }] },
+    { role: "assistant", content: "red" },
+    { role: "user", content: "And next?" },
+  ]);
+  assert.equal(session.messages().length, 4);
 });

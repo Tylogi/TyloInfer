@@ -1,6 +1,6 @@
 # TyloInfer architecture
 
-Studio's TypeScript Server and the Agent plugin both use [the shared Runtime](../../app/shared/inference/runtime.ts) to manage models and run inference. It connects to [Native Host](native-host.md) for inspection, media preparation and inference. [Run the TypeScript Server](../guide/server.md)
+Studio's TypeScript Server and the Agent plugin both use [the shared inference service](../../app/shared/inference/service.ts) to manage models and run inference. It connects to [Native Host](native-host.md) for inspection, media preparation and inference. [Run the TypeScript Server](../guide/server.md)
 
 ## Application layout
 
@@ -14,7 +14,7 @@ Studio's TypeScript Server and the Agent plugin both use [the shared Runtime](..
 | [`app/desktop/agent/`](../../app/desktop/agent/) | Agent desktop launcher and DSH host startup. |
 | [`csrc/`](../../csrc/) | Native inference engine, scheduler, transport, and CUDA, Metal, and HIP backends. |
 
-Studio and the plugin use separate entry points and transports. Both may import shared code via `@shared`. Shared code has no dependency on either product's private code. Studio uses HTTP directly. The plugin Client calls its DSH Host over RPC. The plugin Host invokes the shared Runtime directly for local inference.
+Studio and the plugin use separate entry points and transports. Both may import shared code via `@shared`. Shared code has no dependency on either product's private code. Studio uses HTTP directly. The plugin Client calls its DSH Host over RPC. The plugin Host invokes the shared inference service directly for local inference.
 
 The [app workspace](../../app/package.json) owns the frontend lockfile, TypeScript configuration, and build scripts. `build:studio` produces Studio's web assets. `build:plugins` and `build:dsbot` produce the plugin bundles. CMake builds the native components. [Build the plugin](../guide/agent.md#build-the-plugin) · [Package a release](../guide/build.md#desktop-packaging)
 

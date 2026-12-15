@@ -44,7 +44,7 @@ flowchart LR
     model -->|"controls"| serverEngine["TypeScript Engine"]
     serverEngine -->|"dual-channel NDJSON"| nativeHost["C++ Host"]
     nativeHost -->|"dual-channel NDJSON"| engine["C++ Engine"]
-    model -->|"prepares input with"| adapter["Model Adapter"]
+    model -->|"prepares input with"| processor["C++ media::Processor"]
     model -->|"sends HTTP requests to"| remote["Remote Server"]
     api -->|"creates and queries"| download["Download"]
     voice["Voice"] -->|"obtains files through"| download
@@ -115,10 +115,10 @@ are read from the designated environment variable.
 After a remote failure, local fallback may be chosen only when no increment has been sent to the client yet. Body, thinking, and
 tool calls all count as increments. When a remote model has no local files, local deletion or load operations are rejected explicitly.
 
-The [shared adapter](../../app/shared/inference/model-adapter.ts) performs request validation, cache budget, and output parsing
-in-process. The Host handles hardware probing, model analysis, and cache decoding. The Engine handles model assets, tokenization,
-and the DeepSeek template. TypeScript calls FFmpeg to decode media; the Host calls the shared C++ preprocessing code to write tensor
-files with random tokens, and TypeScript deletes the directory after generation completes or fails.
+[Model.generate](../../app/shared/inference/models/model.ts) checks media references and the loaded model's capabilities.
+The [C++ media processor](../../csrc/engine/requests/media/prepare.h) selects frames and constructs model-specific tensors
+and placeholders. Node runs FFmpeg and removes temporary files after completion, cancellation or failure.
+See [single-video sessions](qwen4-video.md) for the two model paths.
 
 Realtime voice uses the `/api/models/:id/realtime` WebSocket connection. Authentication uses a subprotocol and does not put keys
 in the URL. Model wraps the native channel; C++ computes Mel features, and TypeScript converts audio tokens to PCM through ONNX
@@ -178,7 +178,7 @@ directly. When loading files fails, voice requests return an error.
 The TS Server uses the Node.js versions listed in [app/package.json](../../app/package.json). SQLite uses `node:sqlite`. The runtime keeps only the necessary WebSocket,
 PDF, and DOCX dependencies.
 
-The desktop process starts Node. The package includes Node, compiled TS, dependencies, and the private model adapter. The desktop
+The desktop process starts Node. The package includes Node, compiled TS, dependencies, and the native host. The desktop
 verifies the process it started through the service UUID and PID. Closing stdin triggers a normal exit.
 
 Standalone startup uses `~/.tyloinfer-ts` by default. The desktop uses a new `ts` subdirectory under the original application data

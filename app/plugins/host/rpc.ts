@@ -1,6 +1,6 @@
 import { validPayload, fields, id, object } from './validation.js';
 import { randomUUID } from 'node:crypto';
-import type { Runtime } from '../../shared/inference/runtime.ts';
+import type { InferenceService } from '../../shared/inference/service.ts';
 import { ServerError } from '../../shared/inference/errors.ts';
 import { resolveCoreRead } from './page-reads.js';
 import { resolvePageAction } from './page-actions.js';
@@ -12,11 +12,11 @@ import { resolveStudioRead, studioReads } from './studio-reads.js';
 import { resolveServiceCall, type PluginService } from './service.js';
 import { Operations } from './operations.js';
 
-export function createRpcHandler(runtime: Runtime, version: string, timeoutMs = 5000, maintenanceTimeoutMs = 300000, service?: PluginService): RpcHandler {
+export function createRpcHandler(inference: InferenceService, version: string, timeoutMs = 5000, maintenanceTimeoutMs = 300000, service?: PluginService): RpcHandler {
   const identity = { id: randomUUID(), version };
-  const { models, downloads, hub } = runtime;
-  const studio = studioReads(runtime);
-  const operations = new Operations(runtime);
+  const { models, downloads, hub } = inference;
+  const studio = studioReads(inference);
+  const operations = new Operations(inference);
 
   async function dispatch(endpoint: string, payload: any) {
     if (endpoint === 'operations/list') return { jobs: await operations.list() };
@@ -118,7 +118,7 @@ export function createRpcHandler(runtime: Runtime, version: string, timeoutMs = 
       if (!call) return { ok: false, error: { code: 'tyloinfer/bad-request', message: 'Choose a supported resource and request', details: {} } };
       const signal = AbortSignal.any([callerSignal ?? new AbortController().signal, AbortSignal.timeout('maintenance' in call && call.maintenance ? maintenanceTimeoutMs : timeoutMs)]);
       signal.throwIfAborted();
-      runtime.models.assertOpen();
+      inference.models.assertOpen();
       submitted = call.kind === 'write';
       const value = await untilAborted(operations.run(endpoint, payload, () => dispatch(endpoint, payload)), signal);
       if (!call.validResult(value)) throw new Error('Invalid local inference result');

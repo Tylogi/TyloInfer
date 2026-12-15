@@ -208,6 +208,18 @@ test('protocol failure and process exit reject active streams', async () => {
   }
 });
 
+test('empty device selection preserves CUDA visibility and explicit IDs override it', async t => {
+  const f = await fixture({ runtimeEnvironment: { CUDA_VISIBLE_DEVICES: '2' } });
+  t.after(() => f.close());
+  await writeFile(f.executable, fakeEngine.replace('active:active.size', 'devices:process.env.CUDA_VISIBLE_DEVICES'));
+  const model = await f.models.get('fixture');
+  await model.load({ deviceIds: [] });
+  assert.equal((await model.status()).runtime?.devices, '2');
+  await model.unload();
+  await model.load({ deviceIds: ['1', '0'] });
+  assert.equal((await model.status()).runtime?.devices, '1,0');
+});
+
 test('Models reuses object identities and getting a model does not load it', async () => {
   const f = await fixture();
   try {
@@ -447,29 +459,19 @@ test('a missing complete frame is not recorded as a successful generation', asyn
   }
 });
 
-test('native input preparation and output transformation are request scoped and cleaned', async () => {
+test('native input preparation and output transformation are request scoped and cleaned', async t => {
   let cleanup = 0;
-  const f = await fixture({
-    inputAdapter: {
-      async prepare(record, messages) {
-        assert.equal(record.architecture, 'fixture');
-        return {
-          messages,
-          prompt: 'prepared',
-          async transform(event) {
-            return event.event === 'delta'
-              ? [{ ...event, delta: { content: 'adapted' } }]
-              : [event];
-          },
-          async cleanup() {
-            cleanup++;
-          },
-        };
-      },
-    },
-  });
+  const f = await fixture();
   try {
     const model = await f.models.get('fixture');
+    t.mock.method(model, 'prepareInput', async messages => ({
+      messages,
+      prompt: 'prepared',
+      async transform(event) {
+        return event.event === 'delta' ? [{ ...event, delta: { content: 'adapted' } }] : [event];
+      },
+      async cleanup() { cleanup++; },
+    }));
     const events: GenerationEvent[] = [];
     for await (const event of model.generate([{ role: 'user', content: 'input' }]))
       events.push(event);
@@ -525,27 +527,22 @@ test('analysis runs native inspector and realtime owns its model request slot', 
 test('realtime adapter preserves input ordering, transforms output and closes before releasing its slot', async () => {
   let cleaned = false;
   const f = await fixture({
-    inputAdapter: {
-      async prepare(_record, messages) {
-        return { messages, async cleanup() {} };
-      },
-      async realtime() {
-        return {
-          async input(frame) {
-            return [
-              { sequence: 1, ...frame },
-              { sequence: 2, ...frame },
-            ];
-          },
-          async output(event) {
-            return [{ type: 'response.audio.delta', audio: event.input }];
-          },
-          async close() {
-            await new Promise((resolve) => setTimeout(resolve, 20));
-            cleaned = true;
-          },
-        };
-      },
+    async realtime() {
+      return {
+        async input(frame) {
+          return [
+            { sequence: 1, ...frame },
+            { sequence: 2, ...frame },
+          ];
+        },
+        async output(event) {
+          return [{ type: 'response.audio.delta', audio: event.input }];
+        },
+        async close() {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          cleaned = true;
+        },
+      };
     },
   });
   try {
@@ -664,28 +661,23 @@ test('automatic context uses the global fair memory share before native loading'
         devices: [],
       };
     },
-    inputAdapter: {
-      async prepare(_record, messages) {
-        return { messages, async cleanup() {} };
-      },
-      async profile() {
-        return {
-          max_context: 10000,
-          fixed_bytes: 0,
-          fixed_components: [],
-          components: [
-            {
-              name: 'raw_kv',
-              bytes_per_row: 1,
-              tokens_per_row: 1,
-              allocation: 'exact',
-              minimum_rows: 0,
-              row_rounding: 'ceil',
-              active_after: 0,
-            },
-          ],
-        };
-      },
+    async profile() {
+      return {
+        max_context: 10000,
+        fixed_bytes: 0,
+        fixed_components: [],
+        components: [
+          {
+            name: 'raw_kv',
+            bytes_per_row: 1,
+            tokens_per_row: 1,
+            allocation: 'exact',
+            minimum_rows: 0,
+            row_rounding: 'ceil',
+            active_after: 0,
+          },
+        ],
+      };
     },
   });
   try {
@@ -754,13 +746,8 @@ test('Model loads QSA with payload RAM minus mandatory working memory without pe
         ],
       };
     },
-    inputAdapter: {
-      async prepare(_record, messages) {
-        return { messages, async cleanup() {} };
-      },
-      async profile() {
-        return profile;
-      },
+    async profile() {
+      return profile;
     },
   });
   try {
@@ -880,14 +867,9 @@ test('a paired Jev worker keeps its own context independent of the primary model
         host: { totalBytes: 8 * 2 ** 30, availableBytes: 8 * 2 ** 30 },
       };
     },
-    inputAdapter: {
-      async prepare(_record, messages) {
-        return { messages, async cleanup() {} };
-      },
-      async profile(record) {
-        assert.match(record.path ?? '', /jev\.tq$/);
-        return { max_context: 262144, fixed_bytes: 0, fixed_components: [], components: [] };
-      },
+    async profile(record) {
+      assert.match(record.path ?? '', /jev\.tq$/);
+      return { max_context: 262144, fixed_bytes: 0, fixed_components: [], components: [] };
     },
   });
   t.after(() => f.close());
@@ -923,12 +905,9 @@ test('automatic context loads standalone and paired streamed weights larger than
         devices: [{ id: '0', name: 'fixture', totalBytes: 8 * GiB, availableBytes: 8 * GiB, unified: false }],
       };
     },
-    inputAdapter: {
-      async prepare(_record, messages) { return { messages, async cleanup() {} }; },
-      async profile() {
-        return { max_context: 262144, fixed_bytes: 0, fixed_components: [], components: [],
-          weight_memory: { stream_vram_bytes: 2 * GiB, stream_ram_bytes: 40 * GiB, resident_vram_bytes: 40 * GiB } };
-      },
+    async profile() {
+      return { max_context: 262144, fixed_bytes: 0, fixed_components: [], components: [],
+        weight_memory: { stream_vram_bytes: 2 * GiB, stream_ram_bytes: 40 * GiB, resident_vram_bytes: 40 * GiB } };
     },
   });
   t.after(() => f.close());
@@ -946,4 +925,39 @@ test('automatic context loads standalone and paired streamed weights larger than
   f.models.options.runtimeEnvironment!.TYLOINFER_LAYER_WEIGHT_STREAMING = '1';
   await jev.load();
   assert.equal(jev.describe().state, 'loaded');
+});
+
+test('DeepSeek separates reasoning and final text during generation', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  await writeFile(f.executable, fakeEngine.replaceAll("model_type:'fixture'", "model_type:'deepseek_v4'"));
+  const model = await f.models.get('fixture');
+  const events = await Array.fromAsync(model.generate([{ role: 'user', content: 'reason</think>answer' }]));
+  assert.equal(events.map(event => event.delta?.reasoning_content).join(''), 'reason');
+  assert.equal(events.map(event => event.delta?.content).join(''), 'answer');
+});
+
+test('Qwen returns structured tool calls during generation', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  await writeFile(f.executable, fakeEngine.replaceAll("model_type:'fixture'", "model_type:'qwen3_5'"));
+  const model = await f.models.get('fixture');
+  const content = '<tool_call><function=weather><parameter=city>上海</parameter></function></tool_call>';
+  const events = await Array.fromAsync(model.generate([{ role: 'user', content }], {
+    tools: [{ type: 'function', function: { name: 'weather', parameters: { type: 'object' } } }],
+    template: { enable_thinking: false },
+  }));
+  const call = events.find(event => event.delta?.tool_calls)?.delta?.tool_calls?.[0];
+  assert.equal(call?.function.name, 'weather');
+  assert.deepEqual(JSON.parse(call!.function.arguments), { city: '上海' });
+  assert.equal(events.find(event => event.event === 'complete')?.finish_reason, 'tool_calls');
+});
+
+test('a text-only model rejects video before attempting to decode it', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  const content = [{ type: 'video_url', video_url: { url: 'data:video/mp4;base64,YWJj' } }];
+  await assert.rejects(model.generate([{ role: 'user', content }]).next(), { code: 'video_unavailable' });
+  assert.equal(model.describe().activeRequests, 0);
 });

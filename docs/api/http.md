@@ -680,6 +680,34 @@ The `X-TyloInfer-Output-Budget` header overrides the output limit: `default` (no
 1..2147483647; an invalid value returns `400 invalid_output_budget`. It replaces `max_tokens`/
 `max_completion_tokens`.
 
+**Video input.** Qwen4 on CUDA and MiniCPM-o 4.5 accept one video in a user message when
+the loaded model reports `video_available`. This endpoint accepts the SGLang `video_url` extension.
+Replace the model alias and base64 payload below with your own values.
+
+```json
+{
+  "model": "qwen4",
+  "messages": [{"role": "user", "content": [
+    {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,<BASE64>"}},
+    {"type": "text", "text": "What happens first?"}
+  ]}],
+  "max_tokens": 256
+}
+```
+
+- The request body limit is 8 MiB. Only inline data URLs are accepted. For larger videos upload the bytes
+  once with `POST /api/media` and use `{"type":"video","mediaId":"<id>"}` in place of the video URL.
+  The uploaded file and decoded RGB frames each have a 512 MiB limit.
+- Without a session header, send the full conversation on every turn. For persistent history create a session
+  with `POST /api/sessions` and send `X-TyloInfer-Session-Id: <id>` on every chat request. Send only
+  new messages, including just the text question on a follow-up. This TyloInfer extension requires
+  both `generate` and `sessions` scopes. Uploading requires `media`.
+- Only text may accompany the video. A second video anywhere in the history returns 400. Start a new
+  session or rewind past the video to change it. A failed or cancelled generation keeps the committed input.
+- Install FFmpeg and ffprobe on the inference node. Both models ignore the soundtrack. Qwen4 samples
+  about two frames per second across the video in pairs. MiniCPM samples about once per second from
+  the start and stops at 64 frames. See [video handling](../architecture/qwen4-video.md).
+
 Streaming responses are plain SSE data frames (no event line). Each chunk:
 
 ```text

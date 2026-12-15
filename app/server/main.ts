@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
 import { resolve, join } from "node:path";
 import { homedir } from "node:os";
-import { Runtime } from "../shared/inference/runtime.ts";
+import { InferenceService } from "../shared/inference/service.ts";
 import { Sessions } from "./sessions/sessions.ts";
 import { Api } from "./api/server.ts";
 
@@ -34,7 +34,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     return;
   }
   const directory = resolve(values["data-dir"]);
-  let runtime: Runtime | undefined;
+  let inference: InferenceService | undefined;
   let api: Api | undefined;
   let closing: Promise<void> | undefined;
   const onSignal = (): void => {
@@ -49,13 +49,13 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
         process.stdin.pause();
         process.stdin.destroy();
       }
-      for (const resource of [api, runtime]) {
+      for (const resource of [api, inference]) {
         try { await resource?.close(); }
         catch (error) { process.stderr.write(`Shutdown: ${String(error)}\n`); }
       }
     })());
   try {
-    runtime = await Runtime.open({
+    inference = await InferenceService.open({
       directory,
       roots: values.models,
       executable: values.runtime,
@@ -64,7 +64,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
       maxRequests: values["max-requests"] === undefined ? undefined : Number(values["max-requests"]),
       memoryBudgetBytes: values["memory-budget"] === undefined ? undefined : Number(values["memory-budget"]),
     });
-    const { database, models, media, downloads, voice, hardware, hub } = runtime;
+    const { database, models, media, downloads, voice, hardware, hub } = inference;
     const sessions = new Sessions(database, media);
     api = new Api({
       id: values.id,

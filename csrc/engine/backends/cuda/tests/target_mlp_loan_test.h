@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <cstring>
 #include <stdexcept>
 #include <utility>
 
@@ -28,8 +27,9 @@ inline void verify_target_mlp_loan() {
     RoutedLoaderSource source;
     const auto header = dense::prefix({width, width});
     for (const auto* name : {"mlp.gate.weight", "mlp.up.weight", "mlp.down.weight"}) {
-        RoutedLoaderSource::Bytes bytes(header.size() + width * width * sizeof(std::uint16_t));
-        std::memcpy(bytes.data(), header.data(), header.size());
+        RoutedLoaderSource::Bytes bytes;
+        for (auto byte : header) bytes.push_back(static_cast<std::uint8_t>(byte));
+        bytes.insert(bytes.end(), width * width * sizeof(std::uint16_t), 0);
         for (auto index = header.size() + 1; index < bytes.size(); index += sizeof(std::uint16_t))
             bytes[index] = 0x1c;
         source.add(name, "F16", {width, width}, std::move(bytes));

@@ -7,6 +7,7 @@ import type {
   Usage,
 } from "../../shared/inference/types.ts";
 import type { Models } from "../../shared/inference/models/models.ts";
+import type { BeginGeneration } from "../sessions/types.ts";
 import type { Sessions } from "../sessions/sessions.ts";
 import { HttpRequest } from "./http.ts";
 import {
@@ -124,44 +125,54 @@ export class GenerationController {
     );
     if (input.stream !== undefined && typeof input.stream !== "boolean")
       throw new ServerError(400, "invalid_stream", "stream must be boolean");
+    const result = new GenerationResult();
+    const record = await this.runSession(
+      http, sessionId,
+      { requestId, expectedRevision, model: modelId, messages: history, options },
+      result,
+      async event => {
+        if (input.stream && event.event !== "complete") await http.event(event.event, event);
+      },
+      !!input.stream,
+    );
+    const session = this.#sessions.get(sessionId);
+    const output = {
+      request: record,
+      session: session.snapshot(),
+      messages: session.messages(),
+      ...(result.completed ? { result: result.json() } : {}),
+    };
+    if (input.stream) {
+      await http.event("complete", output);
+      http.response.end();
+    } else http.send(output);
+  }
+
+  private async runSession(
+    http: HttpRequest,
+    sessionId: string,
+    input: BeginGeneration,
+    result: GenerationResult,
+    onEvent: (event: GenerationEvent) => Promise<void>,
+    emitAccepted = false,
+  ) {
     http.signal.throwIfAborted();
     const session = this.#sessions.get(sessionId);
-    const accepted = session.begin({
-      requestId,
-      expectedRevision,
-      model: modelId,
-      messages: history,
-      options,
-    });
-    if (!accepted.started) {
-      const output = {
-        request: accepted.record,
-        session: session.snapshot(),
-        messages: session.messages(),
-      };
-      if (input.stream) {
-        await http.event("complete", output);
-        http.response.end();
-      } else http.send(output);
-      return;
-    }
-    const result = new GenerationResult();
+    const { requestId } = input;
+    const accepted = session.begin(input);
+    if (!accepted.started) return accepted.record;
     try {
       const signal = AbortSignal.any([http.signal, accepted.signal!]);
-      const model = await this.#models.get(modelId);
-      if (input.stream)
-        await http.event("accepted", {
-          requestId,
-          session: session.snapshot(),
-        });
+      const model = await this.#models.get(input.model);
+      if (emitAccepted)
+        await http.event("accepted", { requestId, session: session.snapshot() });
       for await (const event of model.generate(accepted.messages, {
-        ...options,
+        ...input.options,
         sessionId,
         signal,
       })) {
         result.accept(event);
-        if (input.stream && event.event !== "complete")
-          await http.event(event.event, event);
+        await onEvent(event);
       }
       result.check();
       const record = session.complete(requestId, result.message, {
@@ -174,16 +185,7 @@ export class GenerationController {
           "generation_cancelled",
           "Generation was cancelled before its output was committed",
         );
-      const output = {
-        request: record,
-        session: session.snapshot(),
-        messages: session.messages(),
-        result: result.json(),
-      };
-      if (input.stream) {
-        await http.event("complete", output);
-        http.response.end();
-      } else http.send(output);
+      return record;
     } catch (error) {
       if (http.signal.aborted || accepted.signal?.aborted)
         session.cancel(requestId);
@@ -290,24 +292,33 @@ export class GenerationController {
         "invalid_stream_options",
         "include_usage must be boolean",
       );
-    const model = await this.#models.get(modelId);
     const result = new GenerationResult();
     const base = {
       id: `chatcmpl-${randomUUID()}`,
       created: Math.floor(Date.now() / 1000),
       model: modelId,
     };
-    for await (const event of model.generate(history, {
-      ...options,
-      signal: http.signal,
-    })) {
-      result.accept(event);
+    const writeDelta = async (event: GenerationEvent) => {
       if (input.stream && event.event === "delta")
         await http.data({
           ...base,
           object: "chat.completion.chunk",
           choices: [{ index: 0, delta: event.delta, finish_reason: null }],
         });
+    };
+    const header = http.request.headers["x-tyloinfer-session-id"];
+    if (header !== undefined) {
+      const sessionId = string(header, "X-TyloInfer-Session-Id", 128);
+      const { revision } = this.#sessions.get(sessionId).snapshot();
+      await this.runSession(http, sessionId, {
+        requestId: base.id, expectedRevision: revision, model: modelId, messages: history, options,
+      }, result, writeDelta);
+    } else {
+      const model = await this.#models.get(modelId);
+      for await (const event of model.generate(history, { ...options, signal: http.signal })) {
+        result.accept(event);
+        await writeDelta(event);
+      }
     }
     result.check();
     if (input.stream) {

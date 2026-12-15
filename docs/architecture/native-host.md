@@ -25,29 +25,29 @@ Hardware inspection remains available after the last model is unloaded.
 
 ## 1. Who starts whom
 
-Each local TypeScript `Runtime` starts one lightweight `tyloi-host`. The Host stays resident with the Runtime and
+Each local TypeScript `InferenceService` starts one lightweight `tyloi-host`. The Host stays resident with the InferenceService and
 starts and reclaims `tyloi-engine` child processes on demand. This Host is a native process, separate from the
 [DSH Host](agent.md) that runs the Agent plugin. Remote models continue to use the existing remote interfaces.
 
 ```mermaid
 flowchart TD
-    Studio["Studio → TypeScript Server"] --> Runtime["Shared code app/shared/inference"]
-    Agent["Agent → DSH plugin"] --> Runtime
-    Runtime <-->|"control channel"| Host["tyloi-host"]
-    Runtime <-->|"inference channel"| Host
+    Studio["Studio → TypeScript Server"] --> InferenceService["Shared code app/shared/inference"]
+    Agent["Agent → DSH plugin"] --> InferenceService
+    InferenceService <-->|"control channel"| Host["tyloi-host"]
+    InferenceService <-->|"inference channel"| Host
     Host --> Inspector["hardware sampling and model inspection"]
     Host <-->|"separate control and inference channels"| A["tyloi-engine instance A"]
     Host <-->|"separate control and inference channels"| B["tyloi-engine instance B"]
 ```
 
-The two entry points in the diagram reuse the same Runtime code; each Runtime they open owns its own Host.
+The two entry points in the diagram reuse the same InferenceService code; each InferenceService they open owns its own Host.
 The first version does not introduce a machine-wide shared daemon. Two Hosts may observe the free memory of the same card,
 but each reservation ledger only covers the Engines it started. Other processes may take device memory at any time;
 the device's actual allocation result is authoritative.
 
 | Module | Decision and state ownership |
 | --- | --- |
-| TypeScript Runtime | Authentication, model catalog, downloads, sessions, user settings, remote routing, and load policy. Decides when to request load/unload and the resource limits to allow. |
+| TypeScript InferenceService | Authentication, model catalog, downloads, sessions, user settings, remote routing, and load policy. Decides when to request load/unload and the resource limits to allow. |
 | C++ Host | Reads machine and model information, verifies and reserves budgets per device, creates, monitors, and reclaims Engines, forwards requests, and aggregates status. |
 | C++ Engine | Owns weights, device context, KV cache, and request scheduling. Completes template rendering, tokenization, prefill, decode, and sampling in-process. |
 
@@ -59,9 +59,9 @@ execution group can run in the same process.
 
 ## 2. A load and unload cycle
 
-1. **Start**. The Runtime starts the Host after holding the data directory lock. The Runtime passes startup information over
+1. **Start**. The InferenceService starts the Host after holding the data directory lock. The InferenceService passes startup information over
    stdin, and the Host declares its version, role, and capabilities on both connections.
-   The Runtime only allows local requests after both channels complete the handshake. Zero Engines are allowed when the Host is ready.
+   The InferenceService only allows local requests after both channels complete the handshake. Zero Engines are allowed when the Host is ready.
 2. **Inspect**. TypeScript can query hardware and models directly. The Host returns facts such as device identity, available
    memory, model context limits, and KV layout.
    TypeScript's `LoadPlanner` estimates the cost of different configurations from these. Missing data is marked with a reason;
@@ -136,7 +136,7 @@ Resource release notices on the control channel are handled separately; see the 
 
 | Channel | Representative operations | Handling |
 | --- | --- | --- |
-| Control | `hardware.status`, `model.inspect`, `model.decode_tokens`, `model.prepare`, `engine.load`, `engine.status`, `engine.unload`, `request.cancel` | Fast queries read snapshots. Long operations run asynchronously and return progress by request ID. Model inspection returns a summary by default. Paginate with `offset` and `limit`, at most 1024 items per page. Load planning uses `include_tensors: true`, capped at 16 MiB. |
+| Control | `hardware.status`, `model.inspect`, `model.decode_tokens`, `model.plan_media`, `model.prepare`, `engine.load`, `engine.status`, `engine.unload`, `request.cancel` | Fast queries read snapshots. Long operations run asynchronously and return progress by request ID. Model inspection returns a summary by default. Paginate with `offset` and `limit`, at most 1024 items per page. Load planning uses `include_tensors: true`, capped at 16 MiB. |
 | Inference | `generate`, `decide`, realtime audio data | Forwarded per instance. Each request queues independently, preserves event order, and is written out with fair rotation across requests. |
 
 From the first phase onward, managed mode uses two channels. A single pipe can have a large frame half-written that blocks
@@ -144,7 +144,7 @@ subsequent responses. Use Unix domain sockets on macOS and Linux,
 and named pipes on Windows. The two connections are read and written independently; isolation is required from TypeScript to Host
 and from Host to each Engine. Splitting only the first hop still lets cancellation get stuck behind Engine output.
 
-The Runtime creates two private connections per start, passes endpoints and one-time credentials over stdin, and verifies
+The InferenceService creates two private connections per start, passes endpoints and one-time credentials over stdin, and verifies
 version, role, and capabilities one by one. After the handshake completes, it closes the listening endpoints; stdin is used
 only to detect parent process exit. When the Host creates an Engine, it passes a pair of connected bidirectional endpoints
 directly; the child process takes over the handles and redirects ordinary output to stderr. Neither hop listens on a TCP port.
@@ -236,7 +236,8 @@ follow-up independent work; the current desktop package still needs the model ad
 | 5. Native model preparation | The Host inspects models, decodes caches, and prepares media in the background. Model loading and template rendering are performed by the Engine. | Test Host, Studio, and Agent with the external interpreter disabled. |
 
 `model.inspect` with `analysis: true` returns analysis data. `model.decode_tokens` uses a model path and a token array to browse the
-cache of an unloaded model, preserving control tokens. `model.prepare` reads only the media directory created by TypeScript through the
+cache of an unloaded model, preserving control tokens. `model.plan_media` validates media types and returns the selected frame indices and separator.
+`model.prepare` reads only the media directory created by TypeScript through the
 private control channel and returns placeholders and tensor descriptions. The three operations share two background task slots.
 
 The Host migration does not change the public HTTP, DSH RPC, or session data formats.
@@ -256,6 +257,6 @@ templates, token sequences, and tool-call fragments.
 | Terminate TypeScript, Host, and Engine separately | No orphaned Engines, leaked reservations, or temporary files; no duplicate generation. |
 
 After building, run `node --test app/server/tests/native-host.test.ts`. The test creates a single-layer synthetic model and checks
-the real Runtime, Host, and Engine, including concurrent cancellation, reload, crash, and recovery. For a non-default build directory,
+the real InferenceService, Host, and Engine, including concurrent cancellation, reload, crash, and recovery. For a non-default build directory,
 set `TYLOINFER_TEST_HOST` to the absolute path of the Host. It is skipped by default when there are no build artifacts.
 Sampling intervals are initial configuration; control latency metrics should be measured on real devices before being finalized.

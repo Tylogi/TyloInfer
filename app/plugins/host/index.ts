@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import z from '@deepseek-ai/schemastery';
-import { Runtime } from '../../shared/inference/runtime.ts';
+import { InferenceService } from '../../shared/inference/service.ts';
 import { EngineAdapter, PROVIDER } from './engine.ts';
 import { createRpcHandler } from './rpc.ts';
 import { PluginService } from './service.ts';
@@ -24,15 +24,15 @@ export const Config = z.object({
 
 // shortcut: ctx is the official Cordis context; type it when Cordis becomes a direct dependency.
 export async function apply(ctx: any, config: HostConfig) {
-  const runtime = await Runtime.open({
+  const inference = await InferenceService.open({
     directory: process.env.TYLOINFER_DATA_DIR || join(homedir(), '.tyloinfer-ts'),
     executable: process.env.TYLOINFER_RUNTIME,
   });
-  const service = new PluginService(runtime);
+  const service = new PluginService(inference);
   try { await service.start(); }
-  catch (error) { await runtime.close(); throw error; }
-  ctx.effect(() => () => service.close().finally(() => runtime.close()));
-  ctx.llm.registerAdapter([PROVIDER], new EngineAdapter(runtime.models, async (ref, signal) => {
+  catch (error) { await inference.close(); throw error; }
+  ctx.effect(() => () => service.close().finally(() => inference.close()));
+  ctx.llm.registerAdapter([PROVIDER], new EngineAdapter(inference.models, async (ref, signal) => {
     const attachments = ctx.get('attachments');
     if (!attachments) throw new Error('Image input requires the attachment service');
     return attachments.readImage(ref, signal);
@@ -42,7 +42,7 @@ export async function apply(ctx: any, config: HostConfig) {
   let discoveryRunning = false;
   let discoveryRequested = false;
   async function syncProviderModels() {
-    const available = (await runtime.models.list()).filter(model => model.state === 'loaded' || model.source === 'remote');
+    const available = (await inference.models.list()).filter(model => model.state === 'loaded' || model.source === 'remote');
     const defaults = ctx.get('agentDefaultModel');
     const selection = defaults?.currentSelection();
     if (available.length && selection?.provider === PROVIDER && !selection.model) {
@@ -70,11 +70,11 @@ export async function apply(ctx: any, config: HostConfig) {
   void ctx.loader.await().then(() => scheduleDiscovery()).catch((error: Error) => ctx.logger.error(error));
   const status = async () => ({
     plugin: manifest.name, version: manifest.version, dsh_compatibility: manifest.engines.dsh, dsh_version: dshVersion,
-    core: { connected: true, reason: null }, provider: PROVIDER, configured_models: (await runtime.models.list()).length,
+    core: { connected: true, reason: null }, provider: PROVIDER, configured_models: (await inference.models.list()).length,
     settings_namespaces: ctx.settings.describe({ redactSecrets: true }).map((row: any) => row.ns),
     entries: [...ctx.loader.entries()].map((entry: any) => ({ id: entry.options.id, active: entry.fiber?.state === ACTIVE_STATE })),
   });
-  const invoke = createRpcHandler(runtime, manifest.version, config.requestTimeoutMs, config.maintenanceTimeoutMs, service);
+  const invoke = createRpcHandler(inference, manifest.version, config.requestTimeoutMs, config.maintenanceTimeoutMs, service);
   ctx.effect(() => ctx.connection.rpc.handle('/tyloinfer', async (endpoint: string, payload: any, signal: AbortSignal, peer: any) => {
     const result = await invoke(endpoint, payload, signal, peer);
     if (!result.ok) return result;

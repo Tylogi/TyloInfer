@@ -340,11 +340,12 @@ class Host {
         ++inspections;
         std::thread([this, id, params, op] {
             try {
-                if (op == "model.prepare") reply(id, media::prepare(params));
+                if (op == "model.plan_media") reply(id, media::plan(params));
+                else if (op == "model.prepare") reply(id, media::prepare(params));
                 else if (op == "model.decode_tokens") reply(id, decode_cache(params));
                 else reply(id, inspect_model(params));
             } catch (const std::exception& e) {
-                error(id, op == "model.prepare" ? "media_invalid" :
+                error(id, (op == "model.prepare" || op == "model.plan_media") ? "media_invalid" :
                           op == "model.decode_tokens" ? "cache_decode_failed" : "model_inspection_failed", e.what(), 422);
             }
             --inspections;
@@ -390,7 +391,7 @@ class Host {
             return error(id, "runtime_protocol", "Invalid host request", 400);
         if (!commands && (op == "request.cancel" || op == "shutdown"))
             return error(id, "runtime_protocol", "Control command on inference channel", 400);
-        if (commands && (op == "model.prepare" || op == "model.inspect" || op == "model.decode_tokens"))
+        if (commands && (op == "model.plan_media" || op == "model.prepare" || op == "model.inspect" || op == "model.decode_tokens"))
             return model_request(id, params, op);
         std::lock_guard lock(mutex);
         if (stopping)

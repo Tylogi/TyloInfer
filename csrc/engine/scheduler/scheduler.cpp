@@ -46,7 +46,7 @@ std::size_t request_bytes(const EngineRequest& request) {
     if (input.media) {
         const auto& m = *input.media;
         const auto count = [](const auto& values) { return values.size() * sizeof(typename std::decay_t<decltype(values)>::value_type); };
-        bytes += sizeof(m) + m.processor_name.size() + count(m.pixel_values) + count(m.pixel_shape) +
+        bytes += sizeof(m) + m.processor_name.size() + count(m.pixel_shape) +
             count(m.patch_mask) + count(m.patch_mask_shape) + count(m.target_sizes) + count(m.target_sizes_shape) +
             count(m.vision_grid) + count(m.vision_grid_shape) + count(m.vision_types) + count(m.image_grid) +
             count(m.image_grid_shape) + count(m.video_grid) + count(m.video_grid_shape) + count(m.image_bounds) +
@@ -193,13 +193,15 @@ void Scheduler::enqueue(Command command) const {
     if (stopping_) throw std::runtime_error("scheduler is stopping");
     if (mailbox_.size() >= limits_.commands) throw MfqResourceExhausted("scheduler command queue is full");
     if (const auto* submit = std::get_if<Submit>(&command)) {
-        if (request_count_ >= limits_.requests || submit->input_bytes > limits_.input_bytes - input_bytes_)
+        if (request_count_ >= limits_.requests || submit->input_bytes > limits_.input_bytes - input_bytes_ ||
+                submit->pixel_bytes > limits_.pixel_bytes - pixel_bytes_)
             throw MfqResourceExhausted("scheduler request or input budget is exhausted");
     }
     mailbox_.push_back(std::move(command));
     if (const auto* submit = std::get_if<Submit>(&mailbox_.back())) {
         ++request_count_;
         input_bytes_ += submit->input_bytes;
+        pixel_bytes_ += submit->pixel_bytes;
     }
     wake_->notify_one();
 }
@@ -235,7 +237,7 @@ Engine::Snapshot Scheduler::snapshot() const {
     }
     auto result = snapshot_;
     result.requests = request_count_;
-    result.input_bytes = input_bytes_;
+    result.input_bytes = input_bytes_ + pixel_bytes_;
     return result;
 }
 void Scheduler::refresh_snapshot(bool healthy, bool blocked, bool metrics) {
@@ -284,7 +286,8 @@ std::shared_ptr<Output> Scheduler::submit(EngineRequest input) const {
     auto outbox = std::make_shared<Output>();
     outbox->wake_ = wake_;
     const auto bytes = request_bytes(input);
-    Submit command{std::move(input), outbox, {}, bytes};
+    const auto pixels = input.input.media ? input.input.media->pixel_values.size() * sizeof(float) : 0;
+    Submit command{std::move(input), outbox, {}, bytes, pixels};
     auto result = command.reply.get_future();
     enqueue(std::move(command));
     result.get();
@@ -542,6 +545,7 @@ void Scheduler::loop() noexcept {
                             throw std::invalid_argument("session already has an active request");
                     requests_.try_emplace(id, std::move(input), std::move(value.outbox));
                     requests_.at(id).input_bytes = value.input_bytes;
+                    requests_.at(id).pixel_bytes = value.pixel_bytes;
                     try { order_.push_back(id); }
                     catch (...) { requests_.erase(id); throw; }
                     value.reply.set_value();
@@ -615,6 +619,7 @@ void Scheduler::loop() noexcept {
                     std::lock_guard lock(mutex_);
                     --request_count_;
                     input_bytes_ -= value.input_bytes;
+                    pixel_bytes_ -= value.pixel_bytes;
                 }
                 value.reply.set_exception(std::current_exception());
             }
@@ -737,7 +742,12 @@ void Scheduler::loop() noexcept {
             auto box = requests_.at(*it).outbox;
             std::lock_guard lock(box->mutex_);
             if (box->terminal_) {
-                { std::lock_guard lock(mutex_); --request_count_; input_bytes_ -= requests_.at(*it).input_bytes; }
+                {
+                    std::lock_guard lock(mutex_);
+                    --request_count_;
+                    input_bytes_ -= requests_.at(*it).input_bytes;
+                    pixel_bytes_ -= requests_.at(*it).pixel_bytes;
+                }
                 requests_.erase(*it); it = order_.erase(it);
             }
             else ++it;

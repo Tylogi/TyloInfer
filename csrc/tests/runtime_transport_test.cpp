@@ -1,5 +1,6 @@
 #include "engine/scheduler/scheduler.h"
 #include "engine/generation/step.h"
+#include "components/error.h"
 #include "components/protocol/protocol.h"
 #include <array>
 #include <atomic>
@@ -309,6 +310,26 @@ int main() {
     test_benchmark_input_contract();
     test_token_count_contract();
     test_decode_timing();
+    {
+        FakeEngine engine;
+        Scheduler::Limits limits;
+        limits.input_bytes = 64 * 1024;
+        limits.pixel_bytes = 128 * 1024;
+        TestScheduler scheduler(engine, limits);
+        auto input = request(0, 1);
+        auto& pixels = input.input.media.emplace().pixel_values;
+        pixels.resize(limits.pixel_bytes / sizeof(float));
+        drain(scheduler.submit(input));
+        pixels.push_back(0);
+        try { scheduler.submit(input); assert(false); }
+        catch (const MfqResourceExhausted&) {}
+        pixels.pop_back();
+        input.input.prompt.resize(limits.input_bytes);
+        try { scheduler.submit(input); assert(false); }
+        catch (const MfqResourceExhausted&) {}
+        input.input.prompt.clear();
+        drain(scheduler.submit(input));
+    }
     {
         FakeEngine engine;
         TestScheduler scheduler(engine);

@@ -36,7 +36,8 @@ tyloi::models::Info Model::info() const {
 
 MfqModelCapabilities Model::capabilities() const {
     const bool vision = parts && parts->grid_vision.has_value();
-    return {graph.architecture, graph.has_component("text"), vision, vision,
+    return {graph.architecture, graph.has_component("text"), vision,
+        vision && parts->grid_vision->supports_qwen_video(device),
         false, false, false, predictor() != nullptr, "model"};
 }
 

@@ -1,6 +1,6 @@
 import { Api } from '../../server/api/server.ts';
 import { Sessions } from '../../server/sessions/sessions.ts';
-import type { Runtime } from '../../shared/inference/runtime.ts';
+import type { InferenceService } from '../../shared/inference/service.ts';
 import { ServerError } from '../../shared/inference/errors.ts';
 import { fields, object, integer } from './validation.ts';
 import type { RpcCall } from './types.ts';
@@ -8,13 +8,13 @@ import type { RpcCall } from './types.ts';
 /** Exposes the host's existing models through the same API as Studio. */
 export class PluginService {
   readonly api: Api;
-  readonly runtime: Runtime;
-  constructor(runtime: Runtime) {
-    this.runtime = runtime;
-    this.api = new Api({ ...runtime, sessions: new Sessions(runtime.database, runtime.media) });
+  readonly inference: InferenceService;
+  constructor(inference: InferenceService) {
+    this.inference = inference;
+    this.api = new Api({ ...inference, sessions: new Sessions(inference.database, inference.media) });
   }
   async start() {
-    const saved = this.runtime.database.getSetting<{ port: number } | null>('listener', null);
+    const saved = this.inference.database.getSetting<{ port: number } | null>('listener', null);
     try { await this.api.listen('127.0.0.1', saved?.port ?? 8090); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;

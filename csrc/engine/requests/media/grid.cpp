@@ -180,8 +180,8 @@ std::pair<int, int> glm_content(int frames, int h, int w, int target_height, int
 
 // Resizes one frame to the family's target and returns its normalized plane.
 std::vector<float> prepare_frame(const Image& image, const Family& family, bool glm, int content_height,
-                                 int content_width, int target_height, int target_width) {
-    auto resized = resize(image, content_width, content_height);
+                                 int content_width, int target_height, int target_width, bool quantize = true) {
+    auto resized = resize(image, content_width, content_height, quantize);
     auto normalized = normalize(resized, family);
     if (glm)
         return pad(normalized, content_height, content_width, target_height, target_width, family);
@@ -189,6 +189,17 @@ std::vector<float> prepare_frame(const Image& image, const Family& family, bool 
 }
 
 } // namespace
+
+std::vector<int> qwen4_frames(std::span<const double> times, double fps) {
+    // SGLang smart_nframes followed by linspace(...).round(), including both endpoints.
+    const int target = int(std::clamp(times.size() * 2.0 / fps, 4.0, 768.0));
+    const int count = std::min(int(times.size()), target) / kTemporal * kTemporal;
+    require(count >= kTemporal, "Qwen4 requires at least two video frames");
+    std::vector<int> result(count);
+    for (int i = 0; i < count; ++i)
+        result[i] = int(round_half_even(double(i) * (times.size() - 1) / (count - 1)));
+    return result;
+}
 
 void grid(const std::string& architecture, const std::vector<Input>& inputs, Output& output) {
     const bool glm = architecture == "glm5_next";
@@ -217,6 +228,16 @@ void grid(const std::string& architecture, const std::vector<Input>& inputs, Out
                 glm_resize(video ? int(count) : kTemporal, h, w, video ? 240000 : 0);
             std::tie(content_height, content_width) =
                 glm_content(video ? int(count) : kTemporal, h, w, target_height, target_width);
+        } else if (video && architecture == "qwen4_exp") {
+            // Qwen-VL budgets each temporal group in merged 32x32 patches.
+            require(count >= 2 && count <= 768 && count % kTemporal == 0,
+                    "Qwen4 video needs complete frame pairs");
+            constexpr int area = kQwen.patch * kQwen.patch * kMerge * kMerge;
+            const auto max_pixels = std::min<int64_t>(768 * area, 115200LL * area * kTemporal / count);
+            std::tie(target_height, target_width) =
+                qwen_resize(kTemporal, h, w, true, max_pixels * kTemporal, 128 * area * kTemporal);
+            content_height = target_height;
+            content_width = target_width;
         } else {
             std::tie(target_height, target_width) = video
                                                         ? qwen_resize(int(count), h, w, true, 25165824, 4096)
@@ -239,7 +260,7 @@ void grid(const std::string& architecture, const std::vector<Input>& inputs, Out
                 auto image = input.frame(i);
                 require(image.width == w && image.height == h, "Video changes dimensions between frames");
                 auto normalized = prepare_frame(image, family, glm, content_height, content_width,
-                                                target_height, target_width);
+                                                target_height, target_width, architecture != "qwen4_exp");
                 if (i % 2) {
                     patchify(pixels, first, normalized, family, grid_height, grid_width);
                 } else {

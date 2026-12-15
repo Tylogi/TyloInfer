@@ -36,6 +36,20 @@ beforeEach(() => {
   }));
 });
 
+it('keeps the third local model loadable under the host inspection limit', async () => {
+  let active = 0;
+  handler = async path => {
+    if (path === '/api/models') return { models: ['a', 'b', 'c'].map(id => ({ ...model, id })) };
+    if (active >= 2) throw new Error('Too many model inspections');
+    active++;
+    await Promise.resolve();
+    active--;
+    return inspection;
+  };
+  const artifacts = await modelsApi.modelArtifacts();
+  expect(artifacts.filter(m => m.loadable).map(m => m.id)).toEqual(['a', 'b', 'c']);
+});
+
 it('uses the same encoded QSA precision for the load preview and actual loading', async () => {
   const base = handler;
   handler = (path, method, body) => {

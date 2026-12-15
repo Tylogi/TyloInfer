@@ -132,17 +132,44 @@ class Vision {
          const GridVisionConfig &vision, int64_t image_token_id, int64_t video_token_id,
          std::string input_contract, std::string position_policy, bool resident = false);
 
+    bool supports_qwen_video(::tyloi::Device device) const noexcept {
+        const auto& c = encoder_.config();
+        return device.is_cuda() && c.in_channels == 3 && c.patch_size == 16 &&
+               c.temporal_patch_size == 2 && c.spatial_merge_size == 2;
+    }
+
     template <typename Model>
     tyloi::StepSequence<tyloi::models::Prepared> prepare(
         const Model &language, tyloi::cache::Media &images,
         ::tyloi::Device target,
         const std::vector<int64_t> &token_ids, const MfqMultimodalInput &media) const {
+        const bool video = media.vision_types == std::vector<int32_t>{2};
+        const auto& split = video ? media.video_grid : media.image_grid;
+        const auto& shape = video ? media.video_grid_shape : media.image_grid_shape;
         if (media.processor != MfqMultimodalProcessor::grid_vision ||
-            media.processor_name != input_contract_)
-            throw std::invalid_argument("incompatible grid vision processor");
-        auto prompt = prepare_grid_prompt(media, token_ids, image_token_id_, video_token_id_, encoder_.config());
+            media.processor_name != input_contract_ ||
+            media.vision_grid_shape != std::vector<int64_t>{1, 3} ||
+            media.vision_grid.size() != 3 || split != media.vision_grid || shape != media.vision_grid_shape ||
+            (video ? !language.capabilities().video_input || !media.image_grid.empty()
+                   : media.vision_types != std::vector<int32_t>{1} || !media.video_grid.empty())) {
+            throw std::invalid_argument("grid-Vision requires one supported image or video");
+        }
+        const GridShape grid{split[0], split[1], split[2]};
+        const auto width = encoder_.config().patch_width();
+        const auto rows = static_cast<int64_t>(media.pixel_values.size()) / width;
+        if (grid.temporal <= 0 || grid.height <= 0 || grid.width <= 0 || (!video && grid.temporal != 1) ||
+            rows % grid.temporal || rows / grid.temporal != int64_t(grid.height) * grid.width ||
+            media.pixel_shape != std::vector<int64_t>{rows, width} ||
+            media.pixel_values.size() != static_cast<size_t>(rows * width))
+            throw std::invalid_argument("grid-Vision pixel geometry is invalid");
+
+        // Validate every span before allocating or running the vision encoder.
+        auto semantic = build_grid_mrope_positions(token_ids, image_token_id_, video_token_id_,
+            static_cast<int32_t>(encoder_.config().spatial_merge_size),
+            video ? std::vector<GridShape>{} : std::vector<GridShape>{grid},
+            video ? std::vector<GridShape>{grid} : std::vector<GridShape>{});
         std::string cache_key =
-            input_contract_ + '|' + position_policy_ + '|' +
+            input_contract_ + '|' + position_policy_ + (video ? "|video|" : "|image|") +
             tyloi::cache::block_hash_hex(tyloi::cache::sha256(
                 media.pixel_values.data(), media.pixel_values.size() * sizeof(float)));
         for (const auto value : media.pixel_shape) {
@@ -154,10 +181,6 @@ class Vision {
             cache_key += std::to_string(value);
         }
 
-        for (const auto type : media.vision_types) {
-            cache_key.push_back('|');
-            cache_key += std::to_string(type);
-        }
         auto merged = images.find(cache_key);
         if (!merged) {
             auto pixels = tyloi::ops::from_blob(
@@ -167,7 +190,7 @@ class Vision {
             pixels = tyloi::ops::cast(pixels, tyloi::ScalarType::float32, target);
             co_yield tyloi::StepState::advanced;
             auto encoding = encoder_.encode(
-                std::move(pixels), std::move(prompt.grids));
+                std::move(pixels), {grid});
             ::tyloi::Tensor patches;
             while (auto step = encoding.next()) {
                 if (step.value)
@@ -212,12 +235,16 @@ class Vision {
         auto ids = tyloi::ops::tensor(token_ids, target);
         auto shaped = tyloi::ops::reshape(ids, {1, -1});
         auto embeddings = tyloi::ops::contiguous(language.embedding(shaped, target.index));
-        if (static_cast<int64_t>(prompt.placeholders.size()) != merged.size(0))
-            throw std::invalid_argument("placeholder count disagrees with merged vision patches");
-        auto index = tyloi::ops::tensor(prompt.placeholders, embeddings.device());
+        std::vector<int64_t> placeholders;
+        const auto placeholder = video ? video_token_id_ : image_token_id_;
+        for (size_t i = 0; i < token_ids.size(); ++i)
+            if (token_ids[i] == placeholder)
+                placeholders.push_back(static_cast<int64_t>(i));
+        if (static_cast<int64_t>(placeholders.size()) != merged.size(0))
+            throw std::invalid_argument("placeholders disagree with merged vision patches");
+        auto index = tyloi::ops::tensor(placeholders, embeddings.device());
         tyloi::ops::index_copy(embeddings, 1, index,
             tyloi::ops::unsqueeze(tyloi::ops::cast(merged, embeddings.scalar_type()), 0));
-        const auto& semantic = prompt.positions;
         auto positions = tyloi::ops::tensor(semantic.values, tyloi::Device{tyloi::DeviceType::cpu, 0});
         positions = tyloi::ops::reshape(positions, {3, semantic.token_count});
         positions = tyloi::ops::cast(positions, ::tyloi::kInt32, target);

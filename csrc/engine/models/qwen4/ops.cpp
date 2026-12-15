@@ -70,6 +70,11 @@ Tensor Model::forward(Input input, models::State& state_value, const ForwardOpti
         : state->decode_position_delta == 0 ? cache_positions : ops::add(cache_positions, state->decode_position_delta);
     if ((current.dim() == 2 || current.dim() == 3) && current.size(0) == 4)
         current = ops::slice(current, 0, 1, 4);
+    // Generated text advances all three axes together after a visual prompt.
+    if (!input.positions && state->positions && state->positions.dim() > 1) {
+        current = ops::contiguous(state->positions.dim() == 2
+            ? ops::expand(current, {3, tokens}) : ops::expand(current, {3, batch, tokens}));
+    }
     Tensor full_positions;
     {
         weights::Resident resident;

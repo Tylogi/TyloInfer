@@ -2,6 +2,7 @@
 #include "engine/io/path.h"
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <stdexcept>
 
 namespace tyloi::media {
@@ -152,6 +153,72 @@ void Output::finish() {
     file.close();
 }
 
+namespace {
+Processor processor_for(std::string arch) {
+    for (char& c : arch)
+        c = std::isalnum(static_cast<unsigned char>(c)) ? char(std::tolower(static_cast<unsigned char>(c))) : '_';
+    const std::vector<std::string_view> qwen = {
+        "<|vision_start|>", "<|image_pad|>", "<|video_pad|>", "<|vision_end|>"};
+    const auto qwen_grid = [](const auto& in, auto& out) { grid("qwen4_exp", in, out); };
+    if (arch == "qwen4" || arch.starts_with("qwen4_moe") || arch.starts_with("qwen4_exp"))
+        return {.prepare = qwen_grid, .frames = qwen4_frames, .reserved = qwen, .system_image = false};
+    if (arch.starts_with("minicpmo"))
+        return {.prepare = minicpm, .frames = minicpm_frames, .separator = "\n",
+                .reserved = {"<image_id>", "</image_id>", "<image>", "</image>", "<slice>", "</slice>",
+                             "<audio>", "</audio>", "<|audio_start|>", "<|audio_end|>"},
+                .audio = true};
+    if (arch.starts_with("qwen3_5") || arch.starts_with("qwen35"))
+        return {.prepare = [](const auto& in, auto& out) { grid("qwen3_5", in, out); }, .reserved = qwen};
+    if (arch.starts_with("qwen3_6") || arch.starts_with("qwen36") ||
+        arch.starts_with("qwen3_8") || arch.starts_with("qwen38"))
+        return {.prepare = qwen_grid, .reserved = qwen, .system_image = false};
+    if (arch.starts_with("deepseek_v4") || arch.starts_with("deepseekv4")) {
+        const auto suffix = arch.substr(arch.find("v4") + 2);
+        const bool v41 = suffix.starts_with("_1") || suffix.starts_with("1");
+        return {.prepare = [v41](const auto& in, auto& out) { deepseek(v41, in, out); },
+                .separator = "\n\n", .reserved = {"<｜deepseek_image｜>"}};
+    }
+    if (arch.starts_with("glm5") || arch.starts_with("glm_5"))
+        return {.prepare = [](const auto& in, auto& out) { grid("glm5_next", in, out); },
+                .reserved = {"<|image|>", "<|video|>", "<|begin_of_image|>", "<|end_of_image|>",
+                             "<|begin_of_video|>", "<|end_of_video|>"}};
+    if (arch.starts_with("nemotron_h"))
+        return {.prepare = radio, .reserved = {"<img>", "</img>", "<image>"}};
+    throw std::runtime_error("Unsupported media architecture");
+}
+
+void validate(const Processor& processor, const std::string& type, size_t count) {
+    require(type == "image_url" || (type == "input_audio" && processor.audio) ||
+            (type == "video_url" && processor.frames && count == 1), "Unsupported media for this model");
+}
+} // namespace
+
+Json plan(const Json& request) {
+    const auto processor = processor_for(request.at("architecture").get<std::string>());
+    const auto& inputs = request.at("inputs");
+    require(inputs.is_array() && !inputs.empty() && inputs.size() <= 64, "Invalid media count");
+    for (const auto& text : request.at("texts")) {
+        const auto& value = text.get_ref<const std::string&>();
+        for (const auto marker : processor.reserved)
+            require(value.find(marker) == std::string::npos, "Media placeholder tokens cannot be supplied as text");
+    }
+    Json result = {{"separator", processor.separator}};
+    for (const auto& item : inputs) {
+        const auto type = item.at("type").get<std::string>();
+        validate(processor, type, inputs.size());
+        require(item.at("role") != "system" || processor.system_image, "Unsupported system media");
+        if (type != "video_url") continue;
+        require(item.at("role") == "user", "Video requires a user message");
+        const double fps = request.at("fps");
+        const auto times = request.at("times").get<std::vector<double>>();
+        require(std::isfinite(fps) && fps > 0 && !times.empty() && times.size() <= INT32_MAX &&
+                std::all_of(times.begin(), times.end(), [](double t) { return std::isfinite(t); }),
+                "Invalid video timestamps");
+        result["indices"] = processor.frames(times, fps);
+    }
+    return result;
+}
+
 Json prepare(const Json& request) {
     auto dir = fs::canonical(path_from_utf8(request.at("directory").get<std::string>()));
     require(dir.filename().string().starts_with("tylo-media-") &&
@@ -184,16 +251,11 @@ Json prepare(const Json& request) {
         auto features = mel(inputs.front().audio(), request.value("fixed_floor", false));
         out.add("features", {80, int64_t(features.size() / 80)}, features);
         out.placeholders.emplace_back();
-    } else if (arch == "minicpmo")
-        minicpm(inputs, out);
-    else if (arch == "nemotron_h")
-        radio(inputs, out);
-    else if (arch == "deepseek_v4" || arch == "deepseek_v41")
-        deepseek(arch == "deepseek_v41", inputs, out);
-    else if (arch == "qwen3_5" || arch == "qwen4" || arch == "qwen4_exp" || arch == "glm5_next")
-        grid(arch, inputs, out);
-    else
-        throw std::runtime_error("Unsupported media architecture");
+    } else {
+        const auto processor = processor_for(arch);
+        for (const auto& input : inputs) validate(processor, input.type, inputs.size());
+        processor.prepare(inputs, out);
+    }
     out.finish();
     require(out.placeholders.size() == inputs.size(), "Incorrect media placeholder count");
     return {{"media", std::move(out.tensors)}, {"placeholders", std::move(out.placeholders)}};

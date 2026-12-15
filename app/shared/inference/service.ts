@@ -7,15 +7,16 @@ import { Models, type ModelsOptions } from './models/models.ts';
 import { Downloads } from './models/downloads/index.ts';
 import { Hub } from './models/hub.ts';
 import { Media } from './media/media.ts';
-import { ModelAdapter } from './model-adapter.ts';
+import { profileFor } from './models/launch.ts';
+import { openAudio } from './realtime-audio.ts';
 import { Voice } from './voice.ts';
 
-export interface RuntimeOptions extends Partial<ModelsOptions> {
+export interface InferenceOptions extends Partial<ModelsOptions> {
   directory: string;
 }
 
 /** Owns one catalog and its native workers, independently of HTTP or DSH. */
-export class Runtime {
+export class InferenceService {
   readonly database;
   readonly models;
   readonly downloads;
@@ -27,7 +28,7 @@ export class Runtime {
   private readonly host?: NativeHost;
   private closing?: Promise<void>;
 
-  private constructor(options: RuntimeOptions) {
+  private constructor(options: InferenceOptions) {
     const directory = resolve(options.directory);
     this.lock = new DirectoryLock(directory);
     let database: Database | undefined;
@@ -41,7 +42,6 @@ export class Runtime {
       this.voice = new Voice(database, this.downloads);
       if (options.executable && /^tyloi-host(?:\.exe)?$/i.test(basename(options.executable)))
         this.host = new NativeHost();
-      const adapter = new ModelAdapter(this.host, () => this.voice.assets());
       this.hardware = options.hardware ?? (() =>
         this.host?.hardware() ?? standaloneHardware(options.executable, options.runtimeEnvironment));
       this.models = new Models(database, {
@@ -49,7 +49,8 @@ export class Runtime {
         maxRequests: options.maxRequests ?? (process.platform === 'darwin' ? 8 : /hip/i.test(options.executable ?? '') ? 1 : 4),
         roots: options.roots?.length ? options.roots : [join(directory, 'models')],
         cacheDirectory: options.cacheDirectory ?? join(directory, 'cache'),
-        inputAdapter: options.inputAdapter ?? adapter,
+        profile: options.profile ?? profileFor,
+        realtime: options.realtime ?? (status => openAudio(this.host, () => this.voice.assets(), status)),
         host: this.host,
         hardware: this.hardware,
         media: this.media,
@@ -62,14 +63,14 @@ export class Runtime {
     }
   }
 
-  static async open(options: RuntimeOptions) {
-    const runtime = new Runtime(options);
+  static async open(options: InferenceOptions) {
+    const inference = new InferenceService(options);
     try {
-      await runtime.host?.start(options.executable!,options.runtimeEnvironment);
-      await runtime.downloads.start();
-      return runtime;
+      await inference.host?.start(options.executable!, options.runtimeEnvironment);
+      await inference.downloads.start();
+      return inference;
     } catch (error) {
-      await runtime.close();
+      await inference.close();
       throw error;
     }
   }
@@ -81,7 +82,7 @@ export class Runtime {
       try { this.database.close(); }
       finally { this.lock.release(); }
       const failures = results.filter(result => result.status === 'rejected');
-      if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Could not close inference runtime');
+      if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Could not close inference service');
     })();
   }
 }

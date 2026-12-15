@@ -9,17 +9,21 @@ import { startOperation } from './operations';
 export const inspect = (id: string) => cached(`analysis:${id}`, () => modelObjects.analysis(id), 60000);
 export async function modelArtifacts(refresh = false, _includeComponents = false): Promise<ModelArtifact[]> {
   if (refresh) invalidateNativeState();
-  return Promise.all((await modelObjects.list(refresh)).filter(m => m.source === 'local').map(async m => {
+  const artifacts: ModelArtifact[] = [];
+  // Leave one of the host's two inspection slots free for interactive requests.
+  for (const m of await modelObjects.list(refresh)) {
+    if (m.source !== 'local') continue;
     try {
       const value = await inspect(m.id), cfg = record(value.config), details = record(value);
       const weight = details.structured_decisions ? decisionWeightMemory(cfg, details) : undefined;
-      return { ...artifactView(m, details), structured_decisions: !!details.structured_decisions, jev_weight_memory: weight } as ModelArtifact;
+      artifacts.push({ ...artifactView(m, details), structured_decisions: !!details.structured_decisions, jev_weight_memory: weight } as ModelArtifact);
     } catch (error) {
       const asset = artifactView(m);
-      return { ...asset, complete: asset.asset_kind !== 'model', loadable: false,
-        error: asset.asset_kind === 'model' ? error instanceof Error ? error.message : String(error) : null } as ModelArtifact;
+      artifacts.push({ ...asset, complete: asset.asset_kind !== 'model', loadable: false,
+        error: asset.asset_kind === 'model' ? error instanceof Error ? error.message : String(error) : null } as ModelArtifact);
     }
-  }));
+  }
+  return artifacts;
 }
 export async function checkpointAnalysis(id: string, _signal?: AbortSignal): Promise<CheckpointAnalysis> {
   return analysisView(await modelObjects.get(id), await inspect(id) as unknown as Record<string, unknown>) as CheckpointAnalysis;

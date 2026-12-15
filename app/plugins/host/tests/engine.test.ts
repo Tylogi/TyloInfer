@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Runtime } from '../../dist/dsh/shared/inference/runtime.js';
+import { InferenceService } from '../../dist/dsh/shared/inference/service.js';
 import { EngineAdapter, PROVIDER } from '../../dist/dsh/lib/host/engine.js';
 import { createRpcHandler } from '../../dist/dsh/lib/host/rpc.js';
 import { PluginService } from '../../dist/dsh/lib/host/service.js';
@@ -53,18 +53,18 @@ async function fixture(t: any) {
     directory, executable: process.execPath,
     runtimeArguments: [fileURLToPath(new URL('../../../server/tests/fixtures/engine.mjs', import.meta.url))],
     hardware, startupTimeoutMs: 2000,
-    inputAdapter: { async prepare(_record: any, messages: any, options: any) {
-      prepared.push({ messages, options });
-      return { messages: messages.map((message: any) => ({ ...message, content: Array.isArray(message.content) ? 'prepared image' : message.content })), async cleanup() { cleaned++; } };
-    } },
   };
-  const runtime = await Runtime.open(options);
+  const runtime = await InferenceService.open(options);
   t.after(async () => { try { await runtime.close(); } finally { await rm(directory, { recursive: true, force: true }); } });
   const path = join(directory, 'fixture.tq');
   await writeFile(path, 'weights');
   const rpc = createRpcHandler(runtime, 'test');
   const call = (endpoint: string, payload: any, signal?: AbortSignal, peer: any = owner) => rpc(endpoint, payload, signal, peer);
   const model = await runtime.models.register(path);
+  t.mock.method(model, 'prepareInput', async (messages: any, options: any) => {
+      prepared.push({ messages, options });
+      return { messages: messages.map((message: any) => ({ ...message, content: Array.isArray(message.content) ? 'prepared image' : message.content })), async cleanup() { cleaned++; } };
+  });
   return { runtime, options, path, model, call, prepared, cleaned: () => cleaned };
 }
 const request = (model: string, text: string) => ({ provider: PROVIDER, model, messages: [{ role: 'user' as const, content: [{ type: 'text' as const, text }] }] });
@@ -189,7 +189,7 @@ test('RPC rejects untrusted, invalid and canceled requests without writes', asyn
 
 test('RPC preserves uncertain writes and runtime locks survive until cleanup', async t => {
   const f = await fixture(t);
-  await assert.rejects(Runtime.open(f.options), { code: 'data_directory_locked' });
+  await assert.rejects(InferenceService.open(f.options), { code: 'data_directory_locked' });
   const original = f.runtime.models.discover.bind(f.runtime.models);
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -205,7 +205,7 @@ test('RPC preserves uncertain writes and runtime locks survive until cleanup', a
   await method.mock.calls[0]!.result;
   await f.runtime.close();
   await f.runtime.close();
-  const reopened = await Runtime.open(f.options);
+  const reopened = await InferenceService.open(f.options);
   try { assert.equal((await reopened.models.get(f.model.id)).describe().state, 'unloaded'); }
   finally { await reopened.close(); }
 });

@@ -1,14 +1,28 @@
 import { stat, statfs } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { Engine, type Realtime } from '../engine.ts';
+import { validateVideoInput } from '../media/video.ts';
 import { ServerError } from '../errors.ts';
 import type { GenerationEvent, GenerationOptions, Message, Usage } from '../types.ts';
-import type { ModelRecord, Models, RemoteNode, PreparedInput, RealtimeAdapter } from './models.ts';
+import type { ModelRecord, Models, RemoteNode, RealtimeAdapter } from './models.ts';
+import { launchOptions } from './launch.ts';
+import { analyzeInspection } from './analysis.ts';
+import { prepareMedia } from '../media/prepare.ts';
+import { modelOutput, outputDialect } from '../model-output.ts';
 import { ModelCache } from './cache.ts';
 import { LoadPlanner } from './load-plan.ts';
 
 import type { LoadOptions, ModelDescription, ModelStatus, CacheQuery } from './types.ts';
 export type { LoadOptions, ModelDescription } from './types.ts';
+
+type PreparedInput = {
+  messages: Message[];
+  media?: Record<string, unknown>;
+  prompt?: string;
+  reasoningFormat?: string;
+  transform?(event: GenerationEvent): Promise<GenerationEvent[]>;
+  cleanup(): Promise<void>;
+};
 
 function mergeLoadSettings(saved: LoadOptions, options: LoadOptions): LoadOptions {
   const settings = { ...saved, ...options };
@@ -23,6 +37,7 @@ export class Model {
   private record: ModelRecord;
   private engine: Engine | undefined;
   private progress: ModelDescription['loadProgress'];
+  private videoAvailable = false;
   private loading: Promise<void> | undefined;
   private unloading: Promise<void> | undefined;
   private state: ModelDescription['state'] = 'unloaded';
@@ -338,14 +353,14 @@ export class Model {
           );
         args.push('--dflash2-draft', draft.record.path);
       }
-      const prepared = await this.models.options.inputAdapter?.runtime?.(this.record, command);
+      const prepared = await launchOptions(this.record, command);
       if (prepared?.arguments) args.push(...prepared.arguments);
       const environment: NodeJS.ProcessEnv = {
         ...this.models.policy.environment(),
         ...prepared?.environment,
         ...this.models.options.runtimeEnvironment,
       };
-      if (settings.deviceIds) environment.CUDA_VISIBLE_DEVICES = settings.deviceIds.join(',');
+      if (settings.deviceIds?.length) environment.CUDA_VISIBLE_DEVICES = settings.deviceIds.join(',');
       const variables: Record<string, unknown> = {
         TYLOINFER_LOAD_NATIVE_MTP: settings.loadNativeMtp === undefined ? undefined : settings.loadNativeMtp ? 1 : 0,
         TYLOINFER_KV_TURBOQUANT_BITS: settings.kvQuantizationBits,
@@ -423,8 +438,13 @@ export class Model {
             'Native engine did not enable the requested KV precision',
           );
       }
-      if (typeof health.model_type === 'string')
-        this.record = { ...this.record, architecture: health.model_type };
+      const capabilities = health.model_capabilities as {
+        architecture_family?: string;
+        features?: { video_input?: boolean };
+      } | undefined;
+      this.videoAvailable = health.video_available === true && capabilities?.features?.video_input === true;
+      const architecture = this.videoAvailable ? capabilities?.architecture_family ?? health.model_type : health.model_type;
+      if (typeof architecture === 'string') this.record = { ...this.record, architecture };
       this.models.saveSettings(this.id, savedSettings);
       this.state = 'loaded';
       await this.models.policy.applyWeightBudget(this.id);
@@ -530,6 +550,7 @@ export class Model {
     let complete = false;
     let prepared: PreparedInput | undefined;
     try {
+      const video = validateVideoInput(messages, this.models.options.media, options.enableVision);
       let snapshot = structuredClone(messages);
       if (options.systemPrompt !== undefined)
         snapshot = [
@@ -538,12 +559,12 @@ export class Model {
         ];
       if (options.includeReasoningHistory === false)
         for (const message of snapshot) delete message.reasoning_content;
-      snapshot = await this.resolveMedia(snapshot);
       if (!snapshot.length)
         throw new ServerError(400, 'empty_messages', 'Generation requires messages');
       const candidates = this.record.nodeId
         ? [{ node: this.models.node(this.record.nodeId), modelId: this.record.remoteId! }]
         : await this.models.candidates(this.id);
+      if (candidates.length) snapshot = await this.resolveMedia(snapshot);
       for (const candidate of candidates) {
         let emitted = false;
         try {
@@ -581,29 +602,21 @@ export class Model {
       }
       await this.load();
       controller.signal.throwIfAborted();
-      if (this.models.options.inputAdapter)
-        prepared = await this.models.options.inputAdapter.prepare(this.record, snapshot, {
-          ...options,
-          signal: controller.signal,
-        });
-      const input = prepared?.messages ?? snapshot;
-      for (const message of input) {
-        if (Array.isArray(message.content) && message.content.some((part) => part.type !== 'text'))
-          throw new ServerError(
-            422,
-            'model_media_adapter_required',
-            'This model requires an input adapter for media',
-          );
-      }
+      if (video && !this.videoAvailable)
+        throw new ServerError(422, 'video_unavailable', 'The loaded model does not support video input');
+      // A local video can be read as bytes without a second, larger base64 copy.
+      if (!candidates.length && !video) snapshot = await this.resolveMedia(snapshot);
+      prepared = await this.prepareInput(snapshot, { ...options, signal: controller.signal });
+      const input = prepared.messages;
       const params = this.generationParameters(input, {
         ...options,
-        reasoningFormat: prepared?.reasoningFormat ?? options.reasoningFormat,
+        reasoningFormat: prepared.reasoningFormat ?? options.reasoningFormat,
       });
-      if (prepared?.media) params.media = prepared.media;
-      if (prepared?.prompt)
+      if (prepared.media) params.media = prepared.media;
+      if (prepared.prompt)
         (params.input as Record<string, unknown>).preformatted_prompt = prepared.prompt;
       for await (const raw of this.engine!.stream('generate', params, controller.signal)) {
-        const events = prepared?.transform
+        const events = prepared.transform
           ? await prepared.transform(generationEvent(raw))
           : [generationEvent(raw)];
         for (const event of events) {
@@ -637,6 +650,20 @@ export class Model {
         this.release(controller);
       }
     }
+  }
+
+  private async prepareInput(messages: Message[], options: GenerationOptions): Promise<PreparedInput> {
+    options.signal?.throwIfAborted();
+    const dialect = outputDialect(this.record.architecture);
+    const output = dialect ? modelOutput(dialect, options) : {};
+    const parts = messages.flatMap(({ content }) => Array.isArray(content) ? content : []);
+    if (!parts.some(part => part.type !== 'text')) return { messages, ...output, async cleanup() {} };
+    if (options.enableVision === false && parts.some(part => part.type === 'image_url'))
+      throw new ServerError(422, 'media_invalid', 'Vision is disabled for this request');
+    const { host, media } = this.models.options;
+    if (!host) throw new ServerError(503, 'media_unavailable', 'Media input requires the native host');
+    const input = await prepareMedia(host, this.record.architecture, messages, options.signal, media);
+    return { ...input, ...output };
   }
 
   private async resolveMedia(messages: Message[]): Promise<Message[]> {
@@ -895,10 +922,7 @@ export class Model {
     try {
       await this.load();
       controller.signal.throwIfAborted();
-      adapter = await this.models.options.inputAdapter?.realtime?.(
-        this.record,
-        await this.engine!.request('status'),
-      );
+      adapter = await this.models.options.realtime?.(await this.engine!.request('status'));
       const connection = new ModelRealtime(await this.engine!.realtime(), controller, adapter);
       void connection.finished.finally(() => this.release(controller));
       return connection;
@@ -965,9 +989,7 @@ export class Model {
   }
   async analysis(): Promise<Record<string, unknown>> {
     const inspection = await this.models.inspect(this.record, true);
-    return this.models.options.inputAdapter?.analysis
-      ? await this.models.options.inputAdapter.analysis(this.record, inspection)
-      : inspection;
+    return analyzeInspection(inspection);
   }
 
   async loadPlan(options: LoadOptions = {}, streamLayerWeights?: boolean) {
@@ -978,7 +1000,7 @@ export class Model {
     if (reservation !== null) settings.residentMemoryBytes = reservation;
     const inspection = await this.models.inspect(this.record, false, settings);
     const profile =
-      (await this.models.options.inputAdapter?.profile?.(this.record, inspection)) ?? null;
+      (await this.models.options.profile?.(this.record, inspection)) ?? null;
     const hardware = await this.models.options.hardware?.();
     const cuda =
       /cuda|hip/i.test(this.models.options.executable ?? '') || process.platform !== 'darwin';
@@ -1016,11 +1038,11 @@ export class Model {
         'cache_unconfigured',
         'The model cache directory is not configured',
       );
-    const adapter = this.models.options.inputAdapter;
+    const { host } = this.models.options;
     return new ModelCache(
       this.models.options.cacheDirectory,
       this.record.path,
-      adapter?.decode ? (tokens) => adapter.decode!(this.record, tokens) : undefined,
+      host ? tokens => host.decodeTokens(this.record.path!, tokens) : undefined,
     );
   }
 

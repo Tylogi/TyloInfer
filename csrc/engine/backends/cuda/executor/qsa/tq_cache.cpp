@@ -2378,6 +2378,7 @@ std::vector<std::pair<tyloi::Device,std::size_t>> QsaTqCache::graph_growth(int64
             (!s.history_transfer.host.defined() || s.history_transfer.host.numel()<history_elements))
         host+=history_elements*sizeof(float);
     std::vector<std::pair<tyloi::Device,std::size_t>> result;
+    if(gpu && host)result.reserve(2);
     if(gpu)result.emplace_back(s.ks.device(),gpu);
     if(host)result.emplace_back(tyloi::Device{tyloi::DeviceType::cpu,0},host);
     // The archive and history transfer both use pinned tensors.

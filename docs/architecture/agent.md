@@ -10,7 +10,7 @@ Server → shared/inference → tyloi-host → tyloi-engine (dual IPC channels)
 Web    → Server
 ```
 
-`shared/inference` contains the engine process protocol, model catalog, loading, cache, downloads, media and numerical adapter. Its `Runtime` opens one catalog and holds its directory lock until workers and downloads close. Server-only HTTP, authentication and sessions stay in `app/server`; common browser controls and contracts stay in `app/shared`. [Shared runtime](../../app/shared/inference/runtime.ts)
+`shared/inference` contains the engine process protocol, model catalog, loading, cache, downloads, media and cache sizing. Its `InferenceService` opens one catalog and holds its directory lock until workers and downloads close. Server-only HTTP, authentication and sessions stay in `app/server`; common browser controls and contracts stay in `app/shared`. [Shared inference service](../../app/shared/inference/service.ts)
 
 ### DSH engine adapter
 

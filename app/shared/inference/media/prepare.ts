@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { ServerError } from '../errors.ts';
-import { outputDialect } from '../model-output.ts';
+import { validateVideoInput } from './video.ts';
+import type { ModelsOptions } from '../models/models.ts';
 import type { NativeHost } from '../native-host.ts';
 import type { Message, MessagePart } from '../types.ts';
 import { MAX_MEDIA_BYTES } from './media.ts';
@@ -16,32 +17,6 @@ const formats =
   'png_pipe,jpeg_pipe,bmp_pipe,webp_pipe,tiff_pipe,gif,apng,avi,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mpeg,mpegts,flv,ogg,mp3,wav,flac,aac,aiff';
 const invalid = (message: string): never => {
   throw new ServerError(422, 'media_invalid', message);
-};
-
-function family(id = '') {
-  switch (outputDialect(id)) {
-    case 'dsml':
-      return 'deepseek_v4';
-    case 'dsml41':
-      return 'deepseek_v41';
-    case 'glm':
-      return 'glm5_next';
-    case 'qwen':
-      return /^qwen3[_.-]?5/i.test(id) ? 'qwen3_5' : 'qwen4_exp';
-  }
-  if (/^nemotron[_-]h/i.test(id)) return 'nemotron_h';
-  if (/^minicpmo/i.test(id)) return 'minicpmo';
-  return invalid('Model does not support media');
-}
-
-const reserved = {
-  deepseek_v4: /<｜deepseek_image｜>/,
-  deepseek_v41: /<｜deepseek_image｜>/,
-  nemotron_h: /<\/?img>|<image>/,
-  minicpmo: /<\/?(image_id|image|slice|audio)>/,
-  glm5_next: /<\|(begin_of_|end_of_)?(image|video)\|>/,
-  qwen3_5: /<\|(vision_start|image_pad|video_pad|vision_end)\|>/,
-  qwen4_exp: /<\|(vision_start|image_pad|video_pad|vision_end)\|>/,
 };
 
 function encoded(part: MessagePart) {
@@ -72,47 +47,14 @@ async function execute(name: string, args: string[], signal?: AbortSignal) {
   }
 }
 
-function frames(architecture: string, times: number[], fps: number, duration: number) {
-  const total = times.length;
-  if (architecture === 'minicpmo') {
-    const result: number[] = [];
-    let next = 0;
-    for (let i = 0; i < total && result.length < 64; ++i)
-      if (times[i]! >= next) {
-        result.push(i);
-        next = times[i]! + 1;
-      }
-    return result;
-  }
-  const glm = architecture === 'glm5_next';
-  const count = glm
-    ? Math.min(2048, Math.max(1, Math.floor(duration * 2)))
-    : Math.min(total, 768, Math.max(4, Math.floor((total / fps) * 2)));
-  let result: number[] = [];
-  if (glm && total >= count) {
-    for (let i = 0; i < total; ++i) {
-      if (i / fps >= result.length / 2) result.push(i);
-      if (result.length / 2 >= Math.floor(duration)) break;
-    }
-  }
-  if (result.length !== count) {
-    const last = result.length < count ? (result.at(-1) ?? total - 1) : total - 1;
-    result = Array.from({ length: count }, (_, i) => {
-      const n = (i * last) / Math.max(1, count - 1);
-      return glm || n % 2 === 0.5 ? Math.floor(n) : Math.round(n);
-    });
-  }
-  return [...new Set(result)];
-}
-
 export async function decodeMedia(
   directory: string,
   index: number,
   type: string,
   data: Buffer,
-  architecture: string,
   budget: number,
   signal?: AbortSignal,
+  selectFrames?: (times: number[], fps: number) => Promise<number[]>,
 ) {
   const source = join(directory, index + '.input');
   const output = join(directory, index + '.raw');
@@ -183,9 +125,12 @@ export async function decodeMedia(
     : [0];
   if (!times.length || !times.every(Number.isFinite)) invalid('Invalid video timestamps');
   const duration = Number(seconds) > 0 ? Number(seconds) : times.length / fps;
-  const indices = video ? frames(architecture, times, fps, duration) : [0];
+  const indices = video ? await selectFrames?.(times, fps) : [0];
+  if (!indices?.length || indices.some((n, i) =>
+    !Number.isInteger(n) || n < 0 || n >= times.length || (i > 0 && n <= indices[i - 1]!)))
+    return invalid('Invalid video frame selection');
   const size = width * height * 3 * indices.length;
-  if (!size || size > budget) invalid('Decoded video or image exceeds its limit');
+  if (size > budget) throw new ServerError(413, 'media_too_large', 'Decoded video or image exceeds its limit');
   const select = video ? ['-vf', 'select=' + indices.map((i) => 'eq(n\\,' + i + ')').join('+')] : [];
   await execute(
     'ffmpeg',
@@ -211,7 +156,6 @@ export async function decodeMedia(
     signal,
   );
   if ((await stat(output)).size !== size) invalid('Incomplete video or image');
-  if (video && architecture === 'glm5_next' && indices.length % 2) indices.push(indices.at(-1)!);
   return { type, width, height, fps, duration, indices, timestamps: indices.map((i) => i / fps), size };
 }
 
@@ -220,60 +164,68 @@ export async function prepareMedia(
   model: string | undefined,
   messages: Message[],
   signal?: AbortSignal,
+  storage?: ModelsOptions['media'],
 ) {
-  const architecture = family(model);
+  const video = validateVideoInput(messages, storage);
+  const texts: string[] = [];
+  const parts: MessagePart[] = [];
+  const inputs = [];
+  for (const { content, role } of messages) {
+    if (typeof content === 'string') texts.push(content);
+    if (!Array.isArray(content)) continue;
+    for (const part of content) {
+      if (part.type === 'text') texts.push(part.text ?? '');
+      else {
+        parts.push(part);
+        inputs.push({ type: part.type === 'video' ? 'video_url' : part.type, role });
+      }
+    }
+  }
+  const metadata = { architecture: model ?? '', inputs, texts };
+  let separator = '';
+  const plan = async (times?: number[], fps?: number) => {
+    const result = await host.request('model.plan_media', { ...metadata, times, fps });
+    signal?.throwIfAborted();
+    if (typeof result.separator !== 'string' || (video && !Array.isArray(result.indices)))
+      throw new ServerError(502, 'runtime_protocol', 'Invalid media plan');
+    separator = result.separator;
+    return (result.indices ?? []) as number[];
+  };
+  if (!video) await plan();
   const directory = await mkdtemp(join(tmpdir(), 'tylo-media-'));
   const cleanup = () => rm(directory, { recursive: true, force: true });
   try {
-    const inputs = [];
+    const decoded = [];
     let budget = MAX_MEDIA_BYTES;
     let encodedBytes = 0;
-    const check = (text: string) => {
-      if (reserved[architecture].test(text)) invalid('Media placeholder tokens cannot be supplied as text');
-    };
-    for (const { content, role } of messages) {
-      if (typeof content === 'string') check(content);
-      if (!Array.isArray(content)) continue;
-      for (const part of content) {
-        if (part.type === 'text') {
-          check(part.text ?? '');
-          continue;
-        }
-        const { type } = part;
-        if (
-          inputs.length >= 64 ||
-          (role === 'system' && architecture === 'qwen4_exp') ||
-          !(
-            type === 'image_url' ||
-            (type === 'input_audio' && architecture === 'minicpmo') ||
-            (type === 'video_url' && !architecture.startsWith('deepseek') && architecture !== 'nemotron_h')
-          )
-        )
-          invalid('Unsupported media for this model');
-        signal?.throwIfAborted();
+    for (const part of parts) {
+      signal?.throwIfAborted();
+      let data: Buffer;
+      if (part.type === 'video') {
+        if (!storage || !part.mediaId)
+          throw new ServerError(503, 'media_unavailable', 'Video requires a stored media reference');
+        data = await storage.read(part.mediaId);
+      } else {
         const value = encoded(part);
-        if (
-          !value ||
-          value.length > Math.ceil(MAX_MEDIA_BYTES / 3) * 4 ||
-          value.length % 4 ||
-          !/^[A-Za-z0-9+/]+={0,2}$/.test(value)
-        )
+        if (!value || value.length > Math.ceil(MAX_MEDIA_BYTES / 3) * 4 || value.length % 4 ||
+            !/^[A-Za-z0-9+/]+={0,2}$/.test(value))
           return invalid('Expected base64 media data');
-        const data = Buffer.from(value, 'base64');
-        encodedBytes += data.length;
-        if (encodedBytes > MAX_MEDIA_BYTES) invalid('Media inputs exceed the request size limit');
-        const input = await decodeMedia(
-          directory,
-          inputs.length,
-          type,
-          data,
-          architecture,
-          budget,
-          signal,
-        );
-        inputs.push(input);
-        budget -= input.size;
+        data = Buffer.from(value, 'base64');
       }
+      encodedBytes += data.length;
+      if (encodedBytes > MAX_MEDIA_BYTES)
+        throw new ServerError(413, 'media_too_large', 'Media inputs exceed the request size limit');
+      const input = await decodeMedia(
+        directory,
+        decoded.length,
+        inputs[decoded.length]!.type,
+        data,
+        budget,
+        signal,
+        plan,
+      );
+      decoded.push(input);
+      budget -= input.size;
     }
     signal?.throwIfAborted();
     await writeFile(join(directory, 'mfq-multimodal-input.bin'), '', { flag: 'wx', mode: 0o600 });
@@ -281,9 +233,9 @@ export async function prepareMedia(
       'model.prepare',
       {
         directory,
-        architecture,
+        architecture: metadata.architecture,
         token: randomBytes(32).toString('hex'),
-        inputs,
+        inputs: decoded,
       },
       120000,
     );
@@ -296,7 +248,6 @@ export async function prepareMedia(
       placeholders.some((token) => typeof token !== 'string')
     )
       throw new ServerError(502, 'runtime_protocol', 'Invalid prepared media');
-    const separator = architecture === 'minicpmo' ? '\n' : architecture.startsWith('deepseek') ? '\n\n' : '';
     let index = 0;
     return {
       cleanup,

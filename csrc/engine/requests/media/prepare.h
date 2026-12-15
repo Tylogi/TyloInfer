@@ -3,9 +3,11 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <nlohmann/json.hpp>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace tyloi::media {
@@ -50,5 +52,17 @@ void grid(const std::string& architecture, const std::vector<Input>& inputs, Out
 void deepseek(bool v41, const std::vector<Input>& inputs, Output& output);
 void radio(const std::vector<Input>& inputs, Output& output);
 void minicpm(const std::vector<Input>& inputs, Output& output);
+// Each family owns both frame selection and the corresponding tensor layout.
+struct Processor {
+    std::function<void(const std::vector<Input>&, Output&)> prepare;
+    std::vector<int> (*frames)(std::span<const double>, double fps) = nullptr;
+    const char* separator = "";
+    std::vector<std::string_view> reserved;
+    bool audio = false;
+    bool system_image = true;
+};
+std::vector<int> qwen4_frames(std::span<const double> times, double fps);
+std::vector<int> minicpm_frames(std::span<const double> times, double fps);
+Json plan(const Json& request);
 Json prepare(const Json& request);
 } // namespace tyloi::media

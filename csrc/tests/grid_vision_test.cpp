@@ -76,6 +76,23 @@ int main() {
             }
             require(rejected, "mismatched video placeholders were accepted");
         }
+        const auto video = tyloi::make_grid_vision_layout({{2, 4, 4}}, 2);
+        require(video.patch_count == 32 && video.segment_lengths == std::vector<int32_t>{16, 16},
+                "video temporal groups must be independent attention segments");
+        const auto timeline = tyloi::build_grid_mrope_positions(
+            {7, 101, 101, 101, 101, 8, 9, 101, 101, 101, 101, 10}, 100, 101, 2, {}, {{2, 4, 4}});
+        require(timeline.token_count == 12 && timeline.decode_delta == -4 &&
+                timeline.values == std::vector<int32_t>{
+                    0,1,1,1,1,3,4,5,5,5,5,7, 0,1,1,2,2,3,4,5,5,6,6,7, 0,1,2,1,2,3,4,5,6,5,6,7},
+                "video M-RoPE timestamp or decode position mismatch");
+        rejected = false;
+        try {
+            (void)tyloi::build_grid_mrope_positions(
+                {101, 101, 101, 101, 101, 101, 101, 101}, 100, 101, 2, {}, {{2, 4, 4}});
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        require(rejected, "video groups without separate placeholder spans were accepted");
         std::cout << "grid-Vision core tests passed\n";
         return 0;
     } catch (const std::exception& error) {

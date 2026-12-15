@@ -343,7 +343,7 @@ export class Api {
           "access-control-allow-methods":
             "GET, POST, PUT, PATCH, DELETE, OPTIONS",
           "access-control-allow-headers":
-            "authorization, content-type, x-file-name, x-tyloinfer-server, last-event-id, x-api-key, anthropic-version",
+            "authorization, content-type, x-file-name, x-tyloinfer-server, x-tyloinfer-session-id, last-event-id, x-api-key, anthropic-version",
         });
         response.end();
         return;
@@ -427,6 +427,7 @@ export class Api {
     }
     if (path === "/v1/chat/completions" && method === "POST") {
       this.scope(request, "generate");
+      if (request.headers["x-tyloinfer-session-id"] !== undefined) this.scope(request, "sessions");
       await this.#generation.openai(http);
       return;
     }

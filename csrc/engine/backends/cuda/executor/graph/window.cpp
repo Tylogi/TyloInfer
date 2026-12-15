@@ -951,6 +951,7 @@ std::vector<std::pair<Device,std::size_t>> DecodeWindow::fixed_growth(
         gpu+=clock_bytes;host+=clock_bytes;
     }
     std::vector<std::pair<Device,std::size_t>> result;
+    if(gpu && host)result.reserve(2);
     if(gpu)result.emplace_back(device,gpu);
     if(host)result.emplace_back(Device{kCPU,0},host);
     return result;

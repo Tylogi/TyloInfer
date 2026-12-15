@@ -47,6 +47,7 @@ public:
     std::int64_t count() const;
     nlohmann::json scalar(std::string_view key) const;
     nlohmann::json metadata() const;
+    std::optional<std::int64_t> token_id(std::string_view token) const;
     std::vector<std::byte> tokenizer() const;
     std::vector<std::string> names() const;
     ShardTensorInfo tensor(std::int64_t index) const;

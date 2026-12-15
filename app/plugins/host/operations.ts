@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Runtime } from '../../shared/inference/runtime.ts';
+import type { InferenceService } from '../../shared/inference/service.ts';
 import { ServerError } from '../../shared/inference/errors.ts';
 
 const kinds: Record<string, string> = { 'models/load': 'model.load', 'models/unload': 'model.unload',
@@ -11,8 +11,8 @@ type Operation = { id: string; kind: string; status: string; progress: number; p
 /** Keeps bounded maintenance history without storing prompts or credentials. */
 export class Operations {
   private readonly records = new Map<string, Operation>();
-  private readonly runtime: Runtime;
-  constructor(runtime: Runtime) { this.runtime = runtime; }
+  private readonly inference: InferenceService;
+  constructor(inference: InferenceService) { this.inference = inference; }
   async run<T>(endpoint: string, payload: Record<string, unknown>, work: () => Promise<T>): Promise<T> {
     const kind = kinds[endpoint];
     if (!kind) return work();
@@ -33,7 +33,7 @@ export class Operations {
   async list() {
     return Promise.all([...this.records.values()].map(async job => {
       if (job.kind === 'model.load' && job.status === 'running' && typeof job.payload.instance_id === 'string') {
-        const value = (await this.runtime.models.get(job.payload.instance_id)).describe().loadProgress;
+        const value = (await this.inference.models.get(job.payload.instance_id)).describe().loadProgress;
         if (value) { job.progress = value.total ? value.completed / value.total : 0; job.progress_data = { completed_layers: value.completed, total_layers: value.total }; }
       }
       return { ...job };

@@ -9,7 +9,6 @@ import { Database } from '../db/database.ts';
 import { ServerError } from '../errors.ts';
 import { Model, type LoadOptions, type ModelDescription } from './model.ts';
 import { ModelPolicy } from './policy.ts';
-import type { GenerationEvent, GenerationOptions, Message } from '../types.ts';
 import type {
   CacheProfile,
   ModelsConfiguration,
@@ -22,34 +21,6 @@ import { isNativeMtpHead } from './components.ts';
 
 const execute = promisify(execFile);
 
-export interface PreparedInput {
-  messages: Message[];
-  media?: Record<string, unknown>;
-  prompt?: string;
-  reasoningFormat?: string;
-  transform?(event: GenerationEvent): Promise<GenerationEvent[]>;
-  cleanup(): Promise<void>;
-}
-
-export interface ModelInputAdapter {
-  decode?(record: ModelRecord, tokens: number[]): Promise<string>;
-  profile?(record: ModelRecord, inspection: Record<string, unknown>): Promise<CacheProfile | null>;
-  analysis?(
-    record: ModelRecord,
-    inspection: Record<string, unknown>,
-  ): Promise<Record<string, unknown>>;
-  realtime?(record: ModelRecord, status: NativeRuntimeStatus): Promise<RealtimeAdapter>;
-  runtime?(
-    record: ModelRecord,
-    executable: string,
-  ): Promise<{ arguments?: string[]; environment?: Record<string, string> }>;
-  prepare(
-    record: ModelRecord,
-    messages: Message[],
-    options: GenerationOptions,
-  ): Promise<PreparedInput>;
-}
-
 export interface RealtimeAdapter {
   input(frame: Record<string, unknown>): Promise<Record<string, unknown>[]>;
   output(event: Record<string, unknown>): Promise<Record<string, unknown>[]>;
@@ -58,7 +29,8 @@ export interface RealtimeAdapter {
 
 export interface ModelsOptions {
   roots: string[];
-  inputAdapter?: ModelInputAdapter;
+  profile?(record: ModelRecord, inspection: Record<string, unknown>): Promise<CacheProfile | null>;
+  realtime?(status: NativeRuntimeStatus): Promise<RealtimeAdapter>;
   media?: {
     get(id: string): { mimeType: string; size: number };
     read(id: string): Promise<Buffer>;

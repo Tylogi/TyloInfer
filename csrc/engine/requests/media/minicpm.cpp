@@ -123,6 +123,17 @@ struct Patch {
 
 } // namespace
 
+std::vector<int> minicpm_frames(std::span<const double> times, double) {
+    std::vector<int> result;
+    double next = 0;
+    for (size_t i = 0; i < times.size() && result.size() < 64; ++i) {
+        if (times[i] < next) continue;
+        result.push_back(int(i));
+        next = times[i] + 1;
+    }
+    return result;
+}
+
 void minicpm(const std::vector<Input>& inputs, Output& output) {
     std::vector<Patch> patches;
     std::vector<std::vector<float>> audio; // flat [80, frames] each

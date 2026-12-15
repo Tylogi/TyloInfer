@@ -1,28 +1,47 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Api } from '../api/server.ts';
 import { Sessions } from '../sessions/sessions.ts';
 import { executable, native } from './fixtures/native-host.ts';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Runtime } from '../../shared/inference/runtime.ts';
+import { InferenceService } from '../../shared/inference/service.ts';
 import { NativeHost } from '../../shared/inference/native-host.ts';
 import { Engine } from '../../shared/inference/engine.ts';
 
 // One full-attention layer with a tiny vocabulary, no downloads or Python.
-async function checkpoint(path: string) {
+async function checkpoint(path: string, video = false) {
+  const architecture = video ? 'qwen4' : 'qwen3_5';
+  const vocabSize = video ? 36 : 32;
   await mkdir(path);
   const save = (file: string, value: unknown) => writeFile(join(path, file), JSON.stringify(value));
   await save('config.json', {
-    model_type: 'qwen3_5',
+    model_type: architecture,
+    ...(video && {
+      image_token_id: 32, video_token_id: 33, vision_start_token_id: 34, vision_end_token_id: 35,
+      vision_config: {
+        hidden_size: 64, intermediate_size: 128, depth: 1, num_heads: 1,
+        patch_size: 16, temporal_patch_size: 2, spatial_merge_size: 2,
+        out_hidden_size: 64, num_position_embeddings: 256,
+      },
+    }),
     text_config: {
-      model_type: 'qwen3_5_text',
-      vocab_size: 32,
+      model_type: architecture + '_text',
+      vocab_size: vocabSize,
+      ...(video && {
+        full_attention_interval: 1, hc_count: 1, hc_lowrank: 8,
+        linear_num_key_heads: 1, linear_num_value_heads: 1, linear_key_head_dim: 64,
+        linear_value_head_dim: 64, linear_conv_kernel_dim: 4,
+        indexer_n_heads: 1, indexer_head_dim: 64, indexer_compress_ratio: 4, indexer_budget: 2048,
+        indexer_kv_heads: 1, ple_conv_kernel_size: 4, ngram_size: 2, heads_per_ngram: 1,
+        split_ngram_parts: 1, ngram_vocab_size_base: 32, ple_embed_dim: 64,
+        rope_parameters: { mrope_section: [12, 10, 10], mrope_interleaved: true },
+      }),
       hidden_size: 64,
       intermediate_size: 128,
       num_hidden_layers: 1,
@@ -30,7 +49,7 @@ async function checkpoint(path: string) {
       num_key_value_heads: 1,
       head_dim: 64,
       rms_norm_eps: 1e-6,
-      max_position_embeddings: 512,
+      max_position_embeddings: video ? 2048 : 512,
       layer_types: ['full_attention'],
       eos_token_id: 4,
       tie_word_embeddings: false,
@@ -42,9 +61,10 @@ async function checkpoint(path: string) {
     bos_token: '<bos>',
     eos_token: '<eos>',
     pad_token: '<bos>',
-    chat_template: '{{ messages[0].content }}',
+    chat_template: '{% for m in messages %}{{ m.content }}{% endfor %}',
     add_bos_token: false,
   });
+  const markers = video ? ['<|image_pad|>', '<|video_pad|>', '<|vision_start|>', '<|vision_end|>'] : [];
   await save('tokenizer.json', {
     model: {
       type: 'BPE',
@@ -53,12 +73,12 @@ async function checkpoint(path: string) {
         b: 1,
         ab: 2,
         'Ċ': 5, // Byte-level BPE newline.
-        ...Object.fromEntries(Array.from({ length: 26 }, (_, i) => ['token' + (i + 6), i + 6])),
+        ...Object.fromEntries(Array.from({ length: 26 }, (_, i) => ['<>.0123456789Ġsecond'[i] ?? 'token' + (i + 6), i + 6])),
       },
       merges: [['a', 'b']],
     },
-    added_tokens: ['<bos>', '<eos>'].map((content, i) => ({
-      id: i + 3,
+    added_tokens: ['<bos>', '<eos>', ...markers].map((content, i) => ({
+      id: i < 2 ? i + 3 : i + 30,
       content,
       special: true,
       single_word: false,
@@ -72,11 +92,11 @@ async function checkpoint(path: string) {
   function weight(name: string, ...shape: number[]) {
     const start = size;
     size += shape.reduce((a, b) => a * b) * 2;
-    tensors[name + '.weight'] = { dtype: 'F16', shape, data_offsets: [start, size] };
+    tensors[name.endsWith('.bias') ? name : name + '.weight'] = { dtype: 'F16', shape, data_offsets: [start, size] };
   }
   const model = 'model.language_model.';
-  weight(model + 'embed_tokens', 32, 64);
-  weight('lm_head', 32, 64);
+  weight(model + 'embed_tokens', vocabSize, 64);
+  weight('lm_head', vocabSize, 64);
   weight(model + 'norm', 64);
   const block = model + 'layers.0.';
   for (const name of ['input_layernorm', 'post_attention_layernorm', 'self_attn.q_norm', 'self_attn.k_norm'])
@@ -85,6 +105,24 @@ async function checkpoint(path: string) {
   weight(block + 'mlp.gate_proj', 128, 64);
   weight(block + 'mlp.up_proj', 128, 64);
   weight(block + 'mlp.down_proj', 64, 128);
+  if (video) {
+    weight(block + 'self_attn.indexer.q_layernorm', 64);
+    weight(block + 'self_attn.indexer.k_layernorm', 64);
+    weight(block + 'self_attn.indexer.index_qk_proj', 128, 64);
+    function visual(name: string, output: number, ...shape: number[]) {
+      weight('model.visual.' + name, output, ...shape);
+      weight('model.visual.' + name + '.bias', output);
+    }
+    visual('patch_embed.proj', 64, 3, 2, 16, 16);
+    weight('model.visual.pos_embed', 256, 64);
+    for (const name of ['blocks.0.norm1', 'blocks.0.norm2', 'merger.norm']) visual(name, 64);
+    visual('blocks.0.attn.qkv', 192, 64);
+    visual('blocks.0.attn.proj', 64, 64);
+    visual('blocks.0.mlp.linear_fc1', 128, 64);
+    visual('blocks.0.mlp.linear_fc2', 64, 128);
+    visual('merger.linear_fc1', 256, 256);
+    visual('merger.linear_fc2', 64, 256);
+  }
   const header = Buffer.from(JSON.stringify(tensors));
   const length = Buffer.alloc(8);
   length.writeBigUInt64LE(BigInt(header.length));
@@ -96,14 +134,14 @@ test(
   native,
   async (t) => {
     const root = await mkdtemp(join(tmpdir(), 'tylo-host-'));
-    let runtime: Runtime | undefined;
+    let runtime: InferenceService | undefined;
     t.after(async () => {
       try { await runtime?.close(); }
       finally { await rm(root, { recursive: true, force: true }); }
     });
     const path = join(root, '小模型');
     await checkpoint(path);
-    runtime = await Runtime.open({
+    runtime = await InferenceService.open({
       directory: root,
       executable,
       maxRequests: 2,
@@ -135,9 +173,9 @@ test(
     assert.equal(first.instance_id, first.activity.instance_id);
     await model.unload();
     assert.equal(runtime.models.resources().loadedModels, 0);
-    const adapter = runtime.models.options.inputAdapter!;
-    assert.equal(await adapter.decode!(model.record, [3, 2, 0, 4]), '<bos>aba<eos>');
-    await assert.rejects(adapter.decode!(model.record, [32]), { code: 'cache_decode_failed' });
+    const host = runtime.models.options.host!;
+    assert.equal(await host.decodeTokens(path, [3, 2, 0, 4]), '<bos>aba<eos>');
+    await assert.rejects(host.decodeTokens(path, [32]), { code: 'cache_decode_failed' });
     assert.equal((await runtime.hardware()).engines, 0);
     await model.load();
     await sleep(550);
@@ -208,7 +246,7 @@ test(
 
 test('live acceptance checks the Server and unloads only the model it started', native, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-live-'));
-  let runtime: Runtime | undefined;
+  let runtime: InferenceService | undefined;
   let api: Api | undefined;
   t.after(async () => {
     try { await api?.close(); }
@@ -219,7 +257,7 @@ test('live acceptance checks the Server and unloads only the model it started', 
   });
   const path = join(directory, 'tiny');
   await checkpoint(path);
-  runtime = await Runtime.open({ directory, executable });
+  runtime = await InferenceService.open({ directory, executable });
   const model = await runtime.models.register(path);
   const { database, models, media, downloads, hub } = runtime;
   api = new Api({ database, models, media, downloads, hub, sessions: new Sessions(database, media) });
@@ -238,5 +276,46 @@ test('live acceptance checks the Server and unloads only the model it started', 
     for (const name of ['chat_cold', 'chat_warm_sse', 'agent_anthropic_sse']) assert.ok(passed.includes(name));
     assert.equal(passed.includes('model_unload'), !preloaded);
     assert.equal(model.describe().state, preloaded ? 'loaded' : 'unloaded');
+  }
+});
+
+test('Qwen4 CUDA decodes a video and a text follow-up through Chat Completions', native, async t => {
+  if (process.platform === 'darwin' || ['ffmpeg', 'ffprobe'].some(name => spawnSync(name, ['-version']).status !== 0))
+    return t.skip('requires CUDA, ffmpeg and ffprobe');
+  const directory = await mkdtemp(join(tmpdir(), 'tylo-video-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'tiny');
+  await checkpoint(path, true);
+  const runtime = await InferenceService.open({ directory, executable });
+  const { database, models, media, downloads, hub } = runtime;
+  const sessions = new Sessions(database, media);
+  const api = new Api({ database, models, media, downloads, hub, sessions });
+  try {
+    const model = await models.register(path);
+    await model.load({ contextSize: 2048, qsaMode: 'legacy' });
+    const { port } = await api.listen('127.0.0.1', 0);
+    const session = sessions.create({});
+    const file = join(directory, 'test.mp4');
+    execFileSync('ffmpeg', [
+      '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=512x256:rate=10:duration=3', '-c:v', 'mpeg4', file,
+    ]);
+    const video = await media.put(await readFile(file), { name: 'test.mp4', mimeType: 'video/mp4' });
+    let previous = 0;
+    for (const content of [[{ type: 'video', mediaId: video.id }, { type: 'text', text: 'a' }], 'b']) {
+      const response = await fetch('http://127.0.0.1:' + port + '/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-TyloInfer-Session-Id': session.id },
+        body: JSON.stringify({ model: model.id, messages: [{ role: 'user', content }], max_tokens: 4, top_k: 1 }),
+      });
+      const result = await response.json();
+      assert.equal(response.status, 200, JSON.stringify(result));
+      assert.ok(result.usage.prompt_tokens > Math.max(384, previous));
+      assert.equal(result.usage.completion_tokens, 4);
+      previous = result.usage.prompt_tokens;
+    }
+    assert.equal(session.messages().length, 4);
+  } finally {
+    try { await api.close(); }
+    finally { await runtime.close(); }
   }
 });
