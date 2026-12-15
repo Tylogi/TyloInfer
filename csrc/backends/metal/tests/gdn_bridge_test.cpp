@@ -169,9 +169,10 @@ void linear(bool transposed) {
 }
 void trees(mx::Dtype dtype, bool tiled) {
     Gdn mixer(weights(tiled), nk, nv, width, 4, 1e-6, true, device);
-    const std::array<std::vector<int>, 4> parents{{{-1, 0, 0, 1, 2, 3}, {-1, 0, 1},
-        {-1, 0, 0, 2, 3}, {-1, 0, 1, 1}}};
-    for (const int lanes : {1, 3, 4, 5}) {
+    const std::array<std::vector<int>, 8> parents{{{-1, 0, 0, 1, 2, 3}, {-1, 0, 1},
+        {-1, 0, 0, 2, 3}, {-1, 0, 1, 1}, {-1, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 11},
+        {-1}, {-1, 0, 1, 2, 2, 3, 4, 5, 6}, {-1, 0, 0, 2, 3, 4, 5, 6}}};
+    for (const int lanes : {1, 2, 3, 4, 5, 6, 7, 8, 9}) {
         std::vector<Gdn::State> states;
         std::vector<Gdn::TreeRow> rows;
         states.reserve(lanes);
@@ -182,7 +183,7 @@ void trees(mx::Dtype dtype, bool tiled) {
                 projections(int(p.size()), dtype, float(lane)), p});
         }
         std::vector<Tensor> packed;
-        if (lanes > 1) for (int field = 0; field < 4; ++field) {
+        if (lanes > 1 && lanes != 2 && lanes != 7) for (int field = 0; field < 4; ++field) {
             std::vector<Tensor> parts;
             for (const auto& row : rows) parts.push_back(row.projections[field]);
             packed.push_back(ops::cat(parts, 1));
