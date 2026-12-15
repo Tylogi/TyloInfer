@@ -1108,6 +1108,10 @@ void MlxDFlash2::prepare(const std::function<array(const array&)>& output_head, 
                 preparation->add(detail::dflash2_ring_attention(zeros({8, c.query_heads, 8, 128}, bfloat16), kv, kv,
                     past, past, zeros({8}, int32)));
             }
+            // One gate/up pair prepares both plain and gated draft kernels
+            // for the 48- and 64-row tiles without allocating extra KV rings.
+            for (int lanes : {6, 8})
+                preparation->add(impl_->layers.front()->ffn.swiglu(zeros({lanes, c.block_size, c.hidden}, bfloat16)));
             std::array<MlxDFlash2Context, 4> state;
             std::array<const MlxDFlash2Context*, 4> contexts;
             std::array<std::int32_t, 4> anchors{};
