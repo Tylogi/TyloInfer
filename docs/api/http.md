@@ -704,9 +704,9 @@ Replace the model alias and base64 payload below with your own values.
   both `generate` and `sessions` scopes. Uploading requires `media`.
 - Only text may accompany the video. A second video anywhere in the history returns 400. Start a new
   session or rewind past the video to change it. A failed or cancelled generation keeps the committed input.
-- Install FFmpeg and ffprobe on the inference node. Both models ignore the soundtrack. Qwen4 samples
-  about two frames per second across the video in pairs. MiniCPM samples about once per second from
-  the start and stops at 64 frames. See [video handling](../architecture/qwen4-video.md).
+- For video handling, install FFmpeg and ffprobe on the inference node. Both models ignore the soundtrack.
+  Qwen4 samples about two frames per second across the video in pairs. MiniCPM samples about once per
+  second from the start and stops at 64 frames.
 
 Streaming responses are plain SSE data frames (no event line). Each chunk:
 

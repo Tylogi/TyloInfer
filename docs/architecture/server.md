@@ -118,7 +118,7 @@ tool calls all count as increments. When a remote model has no local files, loca
 [Model.generate](../../app/shared/inference/models/model.ts) checks media references and the loaded model's capabilities.
 The [C++ media processor](../../csrc/engine/requests/media/prepare.h) selects frames and constructs model-specific tensors
 and placeholders. Node runs FFmpeg and removes temporary files after completion, cancellation or failure.
-See [single-video sessions](qwen4-video.md) for the two model paths.
+Qwen4 on CUDA and MiniCPM-o 4.5 support single-video sessions.
 
 Realtime voice uses the `/api/models/:id/realtime` WebSocket connection. Authentication uses a subprotocol and does not put keys
 in the URL. Model wraps the native channel; C++ computes Mel features, and TypeScript converts audio tokens to PCM through ONNX

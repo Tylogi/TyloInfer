@@ -17,7 +17,7 @@ Model and feature support for CUDA, Metal, and ROCm (HIP).
 | Architecture family | CUDA C++ | Metal C++ | HIP C++ | Current scope |
 | --- | --- | --- | --- | --- |
 | Qwen3.5–3.8 | Native C++ | Native C++ | Native C++ (dense) | Hybrid full/GDN attention; graph-declared MTP when predictor weights are present |
-| Qwen Flash-Next / Qwen4-style | Native C++ | Native C++ | Partial | Routed MoE, PLE, sparse attention, and graph-declared MTP; bounded expert storage on Metal. Qwen4 supports [one video per session](../architecture/qwen4-video.md) on CUDA with compatible vision weights |
+| Qwen Flash-Next / Qwen4-style | Native C++ | Native C++ | Partial | Routed MoE, PLE, sparse attention, and graph-declared MTP; bounded expert storage on Metal. Qwen4 supports one video per session on CUDA with compatible vision weights |
 | DeepSeek V4 Flash Series | Native C++ | Native C++ | — | Compression, indexer, sparse attention, mHC, and routed MoE; Vision and DSpark availability depends on the artifact and backend |
 | DeepSeek V4.1 Flash | Native C++ | Native C++ | — | Engram, routed MoE, mHC, and graph-declared DSpark; native Metal Vision and raw-HF loading |
 | MiniCPM-o 4.5 | Native C++ | Native C++ | — | Text, image, sampled video frames (up to 64), audio input, audio output, and duplex serving |
