@@ -123,6 +123,8 @@ kernel void NAME(device const bfloat* input [[buffer(0)]], device uchar* w0 [[bu
   threadgroup float parts[8 * 512]; \
   draft_matrix::project<EP, FRAGMENTS>(input, w0, w1, meta, output, gate, shape, pos.x, sg, lane, parts); \
 }
+DRAFT_MATRIX(draft_affine_m32, EpNone, 2)
+DRAFT_MATRIX(draft_affine_gate_m32, EpUpWithGate, 2)
 DRAFT_MATRIX(draft_affine_m48, EpNone, 3)
 DRAFT_MATRIX(draft_affine_gate_m48, EpUpWithGate, 3)
 DRAFT_MATRIX(draft_affine_m64, EpNone, 4)

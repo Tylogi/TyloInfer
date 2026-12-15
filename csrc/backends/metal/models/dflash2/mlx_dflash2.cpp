@@ -1109,8 +1109,8 @@ void MlxDFlash2::prepare(const std::function<array(const array&)>& output_head, 
                     past, past, zeros({8}, int32)));
             }
             // One gate/up pair prepares both plain and gated draft kernels
-            // for the 48- and 64-row tiles without allocating extra KV rings.
-            for (int lanes : {6, 8})
+            // for each matrix tile without allocating extra KV rings.
+            for (int lanes : {3, 6, 8})
                 preparation->add(impl_->layers.front()->ffn.swiglu(zeros({lanes, c.block_size, c.hidden}, bfloat16)));
             std::array<MlxDFlash2Context, 4> state;
             std::array<const MlxDFlash2Context*, 4> contexts;

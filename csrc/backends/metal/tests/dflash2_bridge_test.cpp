@@ -214,7 +214,7 @@ void check_ring(const mx::array& x, const mx::array& y, std::size_t i, std::int6
     }
 }
 
-void check_draft_affine_projections() {
+void check_draft_affine_projections(int width) {
     using namespace mx;
     using namespace tyloi::metal;
     const auto compare = [](const array& actual, const array& expected, float tolerance, const std::string& label) {
@@ -223,7 +223,6 @@ void check_draft_affine_projections() {
         if (actual.shape() != expected.shape() || actual.dtype() != bfloat16 || !(error <= tolerance * std::max(1.f, scale)))
             throw std::runtime_error(label + " error=" + std::to_string(error) + " scale=" + std::to_string(scale));
     };
-    constexpr int width = 512;
     std::vector<array> dense;
     std::vector<MlxNativeGgufWeight> weights;
     for (const int outputs : {256, 256, 128}) {
@@ -231,14 +230,17 @@ void check_draft_affine_projections() {
         const auto w = reshape(sin(i * .07352f + .18f * weights.size()) * cos(i * .11f) * .061f, {outputs, width});
         const auto q = quantize(astype(w, bfloat16), 64, 4, "affine");
         auto value = MlxAffineWeight::from_arrays(q[0], q[1], q[2], 4, 64);
-        dense.push_back(transpose(value.dequantize(float32)));
+        // A float32 output alone still rounds the affine multiply and add
+        // with BF16 coefficients. Promote both operands before dequantizing.
+        auto reference = dequantize(q[0], astype(q[1], float32), astype(q[2], float32), 64, 4, "affine");
+        dense.push_back(transpose(reference));
         value.prepare_native(/*draft=*/true);
         if (!value.native_weight_ref() || !value.native_weight_ref()->draft)
             throw std::runtime_error("missing draft affine weight");
         weights.push_back(*value.native_weight_ref());
     }
     // Include the decode boundary, a partial 16-row tile for each kernel, and the prefill fallback.
-    for (const int lanes : {4, 5, 6, 7, 8, 9}) {
+    for (const int lanes : {2, 3, 4, 5, 6, 7, 8, 9}) {
         const auto i = arange(lanes * 8 * width, float32);
         const auto x = astype(reshape(cos(i * .0031f) * sin(i * .071f) + sin(i * .47f), {lanes, 8, width}), bfloat16);
         const auto projections = mlx_native_gguf_project(weights, x);
@@ -626,7 +628,8 @@ int main() {
         tyloi::metal::Executor executor(stream);
         auto scope = executor.enter();
         check_compact_sampling();
-        check_draft_affine_projections();
+        check_draft_affine_projections(512);
+        check_draft_affine_projections(2048);
         check_ring_attention(); write_fixture(directory); check(directory, executor); executor.drain();
         std::filesystem::remove_all(directory);
         std::cout << "Metal DFlash2 shared factory: selector, request isolation and host/device prefix restore PASS\n";

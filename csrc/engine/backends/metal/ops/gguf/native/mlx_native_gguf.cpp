@@ -756,8 +756,13 @@ namespace {
 // path uses prefill tiles. These short batches can still hold all fragments
 // in registers on Apple10. Selection requires an explicit draft weight.
 bool draft_projection(const array& input, std::span<const MlxNativeGgufWeight> weights) {
-    if (!weights.front().draft || input.ndim() != 3 || input.shape(0) < 5 || input.shape(0) > 8 ||
+    if (!weights.front().draft || input.ndim() != 3 || input.shape(0) < 3 || input.shape(0) > 8 ||
         input.shape(1) != 8 || input.dtype() != bfloat16) return false;
+    // The 24-row draft benefits from the padded 32-row tile. Keep the
+    // existing full 32-row decode path for four concurrent requests.
+    if (input.shape(0) == 4) return false;
+    if (input.shape(0) == 3 && weights.front().width != 2048 && weights.front().outputs != 2048)
+        return false;
     const auto device = capabilities();
     return device.appleGpuFamily >= 10 && device.gpuCoreCount >= 32 &&
         std::all_of(weights.begin(), weights.end(), [](const auto& w) {
