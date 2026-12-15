@@ -158,7 +158,10 @@ __global__ void prepare_resident(const std::uint64_t* mapped,std::uint64_t* devi
     }
     const auto slot=std::int64_t(threadIdx.x);
     const auto expert=slot<slots?ids[slot]:-1;
-    if (publish.ready) {
+    // The host mailbox and the resident snapshot only share read-only IDs.
+    // Publish in a separate block so the system release can overlap the
+    // mapped generation read. Both blocks finish before the copy-stream fork.
+    if (publish.ready && !blockIdx.x) {
         if (slot < slots) {
             if (publish.wide_ids) reinterpret_cast<std::int64_t*>(publish.ids)[slot] = expert;
             else publish.ids[slot] = static_cast<std::int32_t>(expert);
@@ -172,6 +175,7 @@ __global__ void prepare_resident(const std::uint64_t* mapped,std::uint64_t* devi
             }
             detail::store_system_release(publish.ready, 1);
         }
+        if (gridDim.x > 1) return;
     }
     std::uint64_t epoch = 0;
     if constexpr (CacheViews) {
@@ -197,10 +201,12 @@ __global__ void prepare_resident(const std::uint64_t* mapped,std::uint64_t* devi
         // fetch the other projections concurrently instead of issuing three
         // serial mapped-memory reads. The ballot joins each owner's upload wait.
         const auto changed_slots=__ballot_sync(0xffffffffu,changed);
-        const int at=int(threadIdx.x),owner=slots?at%slots:0;
+        const int at=int(threadIdx.x);
+        const int role=int(at>=slots)+int(at>=2*slots);
+        const int owner=at<3*slots?at-role*int(slots):0;
         const auto selected=__shfl_sync(0xffffffffu,expert,owner);
         if(at<3*slots && (changed_slots&(1u<<owner))) {
-            const auto index=(at/slots)*experts+selected;
+            const auto index=role*experts+selected;
             device[index]=mapped[index];
         }
     }else if(changed) {
@@ -427,7 +433,8 @@ static bool launch_prepare_resident_routes(const std::uint64_t* mapped,std::uint
     if(slots>attributes.maxThreadsPerBlock)return false;
     if (!threads) threads = unsigned((slots + 31) / 32) * 32;
     if(threads>unsigned(attributes.maxThreadsPerBlock))return false;
-    function<<<1,threads,0,stream>>>(mapped,device,ids,wide_ids,slots,experts,capacity,
+    const int blocks=Cached && publish.ready && !admission_ready ? 2 : 1;
+    function<<<blocks,threads,0,stream>>>(mapped,device,ids,wide_ids,slots,experts,capacity,
         groups,admission_ready,start_clock,upload_ready,generation,cached_generations,publish);
     const auto launched=cudaGetLastError();
     if(launched!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(launched));
@@ -436,7 +443,7 @@ static bool launch_prepare_resident_routes(const std::uint64_t* mapped,std::uint
         "slots="+std::to_string(slots)+" groups="+std::to_string(groups!=nullptr)+
         " clock="+std::to_string(start_clock!=nullptr)+" layer_admission_guard="+std::to_string(admission_ready!=nullptr)+
         " widen_ids="+std::to_string(wide_ids!=nullptr)+" cached_views="+std::to_string(Cached)+
-        " publish_routes="+std::to_string(publish.ready!=nullptr));
+        " publish_routes="+std::to_string(publish.ready!=nullptr)+" parallel_publish="+std::to_string(blocks>1));
     return true;
 }
 
