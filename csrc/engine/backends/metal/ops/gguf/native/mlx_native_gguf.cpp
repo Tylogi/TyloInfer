@@ -413,16 +413,31 @@ LinearScratch scratch(Graph& graph, const LinearScratchSize& size) {
 // A short verification tile has a single gate/up format (including the
 // codebook in threadgroup memory). Each of its (at most 32) down stripes can
 // be finished by the last producer if its consumer ran too early.
-bool supports_chained_moe(const MoePlan& plan, const BlockMoeWeights& block) {
-    const auto shape = plan.shape();
-    const auto gate = block.gate.routed.formatId, down = block.down.routed.formatId;
-    return plan.configuration().ggufTile == MoeGgufTile::Staged && plan.tileRows() == 8 &&
-        plan.rows() >= 3 && plan.rows() <= 32 && shape.hiddenSize <= 2048 && shape.hiddenSize % 256 == 0 &&
-        shape.expertIntermediateSize % 256 == 0 && gate == block.up.routed.formatId &&
-        block.gate.shared.formatId == GGUF_FMT_Q80 && block.up.shared.formatId == GGUF_FMT_Q80 &&
-        block.down.shared.formatId == GGUF_FMT_Q80 &&
+bool chained_formats(const MlxNativeGgufMoe& weights) {
+    const auto gate = weights.routed[0].format, down = weights.routed[2].format;
+    return gate == weights.routed[1].format &&
+        std::all_of(weights.shared.begin(), weights.shared.end(),
+            [](const auto& weight) { return weight.format == GGUF_FMT_Q80; }) &&
         (gate == GGUF_FMT_Q80 || gate == GGUF_FMT_Q4K || gate == GGUF_FMT_Q5K || gate == GGUF_FMT_IQ4XS) &&
         (down == GGUF_FMT_Q80 || down == GGUF_FMT_Q5K || down == GGUF_FMT_Q6K);
+}
+
+bool supports_chained_moe(const MoePlan& plan, const MlxNativeGgufMoe& weights) {
+    const auto shape = plan.shape();
+    return plan.configuration().ggufTile == MoeGgufTile::Staged && plan.tileRows() == 8 &&
+        plan.rows() >= 3 && plan.rows() <= 64 && shape.hiddenSize <= 2048 && shape.hiddenSize % 256 == 0 &&
+        shape.expertIntermediateSize % 256 == 0 && chained_formats(weights);
+}
+
+// With up to eight verification lanes the 256-expert grid stays sparse
+// enough to chain another 32 rows on large Apple10 GPUs. Keep the regular
+// plan for other shapes, quantizations and ordinary prefill.
+bool wide_verification_tiles(const MlxNativeGgufMoe& weights) {
+    const auto& gate = weights.routed[0];
+    if (gate.width != 2048 || gate.outputs != 512 || gate.experts != 256 ||
+        weights.top_k != 8 || !chained_formats(weights)) return false;
+    const auto device = capabilities();
+    return device.appleGpuFamily >= 10 && device.gpuCoreCount >= 32;
 }
 
 void add_chained_moe(Graph& graph, const MoeBuffers& buffers, const BlockMoeWeights& block, const MoePlan& plan) {
@@ -984,7 +999,9 @@ array mlx_native_gguf_moe(const MlxNativeGgufMoe& weights, const array& input,
                 uniform_expert_rows, false, begin == 0 ? selected_experts : nullptr));
         return reshape(concatenate(chunks, 0), input.shape());
     }
-    const bool short_expert_tiles = uniform_expert_rows && use_short_expert_tiles && actual <= 32;
+    const bool short_expert_tiles = uniform_expert_rows && use_short_expert_tiles &&
+        (actual <= 32 || (actual <= 64 && wide_verification_tiles(weights)));
+    const bool pool = actual <= 32 || short_expert_tiles;
     const bool single = !uniform_expert_rows && single_row_moe(weights, actual);
     const bool vector = single && std::all_of(weights.routed.begin(), weights.routed.end(),
         [](const auto& weight) { return quant_affine_format(weight.format); }) &&
@@ -1008,7 +1025,7 @@ array mlx_native_gguf_moe(const MlxNativeGgufMoe& weights, const array& input,
     key.insert(key.end(), {std::uint64_t(weights.top_k), std::uint64_t(weights.router.dtype() == bfloat16),
         weights.router.nbytes(), weights.scalar_gate.nbytes(), weights.slots.nbytes(), std::uint64_t(actual == 1),
         std::uint64_t(uniform_expert_rows), std::uint64_t(short_expert_tiles)});
-    auto graph = cached_graph(std::move(key), actual <= 32, [&] {
+    auto graph = cached_graph(std::move(key), pool, [&] {
         const auto device = capabilities();
         Linear linear(device);
         MoeShape shape{uint32_t(width), uint32_t(weights.routed[0].experts), uint32_t(weights.top_k),
@@ -1036,7 +1053,7 @@ array mlx_native_gguf_moe(const MlxNativeGgufMoe& weights, const array& input,
             auto& projection = i == 0 ? block.gate : i == 1 ? block.up : block.down;
             projection.routed = bind(weights.routed[i], true); projection.shared = bind(weights.shared[i], false);
         }
-        auto result = std::make_shared<Graph>(); result->inputs = inputs.size(); result->pooled = actual <= 32;
+        auto result = std::make_shared<Graph>(); result->inputs = inputs.size(); result->pooled = pool;
         if (actual == 1) result->direct_tile_bound = shape.routesPerToken();
         result->sparse_weight_inputs = sparse_weight_inputs;
         if (single || pair) {
@@ -1116,7 +1133,7 @@ array mlx_native_gguf_moe(const MlxNativeGgufMoe& weights, const array& input,
         const auto residual = result->temporary(std::size_t(rows) * width * 2, true);
         const MoeBuffers buffers{.input = {0, x.nbytes()}, .residual = residual,
             .output = {result->inputs, std::uint64_t(rows) * width * 2}, .scratch = work};
-        if (short_expert_tiles && device.appleGpuFamily >= 10 && supports_chained_moe(plan, block))
+        if (short_expert_tiles && device.appleGpuFamily >= 10 && supports_chained_moe(plan, weights))
             add_chained_moe(*result, buffers, block, plan);
         else
             MoE::add(result->commands, buffers, block, plan);

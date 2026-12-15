@@ -1082,7 +1082,8 @@ void fused_moe(bool combined, ggml_type upper = GGML_TYPE_Q6_K, ggml_type lower 
     require(!ops::Ffn::prepare_moe(gu, down, router, top, unnormalized, shared, shared_down, scalar, {}),
         "fused MoE accepted incompatible routing semantics");
     const auto full_budget = owner.budget();
-    for (int rows : {1, 2, 3, 4, 5, 8, 16, 17, 24, 32, 33}) {
+    // This smaller bank must keep its ordinary plan above 32 rows.
+    for (int rows : {1, 2, 3, 4, 5, 8, 16, 17, 24, 32, 33, 64, 65}) {
         if (!short_tiles && rows > 5 && rows != 17) continue;
         const auto data = values(rows * width, .7f);
         auto input = metal::tensor(mx::astype(mx::array(data.data(), {rows, width}), mx::bfloat16));
