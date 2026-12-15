@@ -1,8 +1,8 @@
 #include "prepare.h"
+#include "profile.h"
 #include "engine/io/path.h"
 #include <algorithm>
 #include <cmath>
-#include <cctype>
 #include <stdexcept>
 
 namespace tyloi::media {
@@ -154,35 +154,31 @@ void Output::finish() {
 }
 
 namespace {
-Processor processor_for(std::string arch) {
-    for (char& c : arch)
-        c = std::isalnum(static_cast<unsigned char>(c)) ? char(std::tolower(static_cast<unsigned char>(c))) : '_';
+Processor processor_for(const std::string& arch) {
+    const auto profile = profile_for(arch);
     const std::vector<std::string_view> qwen = {
         "<|vision_start|>", "<|image_pad|>", "<|video_pad|>", "<|vision_end|>"};
     const auto qwen_grid = [](const auto& in, auto& out) { grid("qwen4_exp", in, out); };
-    if (arch == "qwen4" || arch.starts_with("qwen4_moe") || arch.starts_with("qwen4_exp"))
-        return {.prepare = qwen_grid, .frames = qwen4_frames, .reserved = qwen, .system_image = false};
-    if (arch.starts_with("minicpmo"))
+    if (profile.layout == Layout::qwen4)
+        return {.prepare = qwen_grid, .frames = profile.video ? qwen4_frames : nullptr,
+                .reserved = qwen, .system_image = false};
+    if (profile.layout == Layout::minicpm)
         return {.prepare = minicpm, .frames = minicpm_frames, .separator = "\n",
                 .reserved = {"<image_id>", "</image_id>", "<image>", "</image>", "<slice>", "</slice>",
                              "<audio>", "</audio>", "<|audio_start|>", "<|audio_end|>"},
                 .audio = true};
-    if (arch.starts_with("qwen3_5") || arch.starts_with("qwen35"))
+    if (profile.layout == Layout::qwen35)
         return {.prepare = [](const auto& in, auto& out) { grid("qwen3_5", in, out); }, .reserved = qwen};
-    if (arch.starts_with("qwen3_6") || arch.starts_with("qwen36") ||
-        arch.starts_with("qwen3_8") || arch.starts_with("qwen38"))
-        return {.prepare = qwen_grid, .reserved = qwen, .system_image = false};
-    if (arch.starts_with("deepseek_v4") || arch.starts_with("deepseekv4")) {
-        const auto suffix = arch.substr(arch.find("v4") + 2);
-        const bool v41 = suffix.starts_with("_1") || suffix.starts_with("1");
+    if (profile.layout == Layout::deepseek_v4 || profile.layout == Layout::deepseek_v41) {
+        const bool v41 = profile.layout == Layout::deepseek_v41;
         return {.prepare = [v41](const auto& in, auto& out) { deepseek(v41, in, out); },
                 .separator = "\n\n", .reserved = {"<｜deepseek_image｜>"}};
     }
-    if (arch.starts_with("glm5") || arch.starts_with("glm_5"))
+    if (profile.layout == Layout::glm5)
         return {.prepare = [](const auto& in, auto& out) { grid("glm5_next", in, out); },
                 .reserved = {"<|image|>", "<|video|>", "<|begin_of_image|>", "<|end_of_image|>",
                              "<|begin_of_video|>", "<|end_of_video|>"}};
-    if (arch.starts_with("nemotron_h"))
+    if (profile.layout == Layout::radio)
         return {.prepare = radio, .reserved = {"<img>", "</img>", "<image>"}};
     throw std::runtime_error("Unsupported media architecture");
 }

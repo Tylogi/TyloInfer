@@ -65,6 +65,7 @@ export interface NativeRuntimeStatus {
   };
   model_capabilities?: { features?: Record<string, boolean> };
   vision_available?: boolean;
+  video_available?: boolean;
   mtp_available?: boolean;
   duplex_available?: boolean;
 }

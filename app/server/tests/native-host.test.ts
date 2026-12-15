@@ -293,6 +293,15 @@ test('Qwen4 CUDA decodes a video and a text follow-up through Chat Completions',
   try {
     const model = await models.register(path);
     await model.load({ contextSize: 2048, qsaMode: 'legacy' });
+    const health = await model.capabilities();
+    assert.equal(health.vision_available, true);
+    assert.equal(health.video_available, true);
+    const features = (health.model_capabilities as { features: Record<string, boolean> }).features;
+    assert.equal(features.image_input, health.vision_available);
+    assert.equal(features.video_input, health.video_available);
+    const { runtime: status } = await model.status();
+    assert.equal(status?.vision_available, health.vision_available);
+    assert.equal(status?.video_available, health.video_available);
     const { port } = await api.listen('127.0.0.1', 0);
     const session = sessions.create({});
     const file = join(directory, 'test.mp4');

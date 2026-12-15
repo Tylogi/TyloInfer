@@ -953,10 +953,12 @@ test('Qwen returns structured tool calls during generation', async t => {
   assert.equal(events.find(event => event.event === 'complete')?.finish_reason, 'tool_calls');
 });
 
-test('a text-only model rejects video before attempting to decode it', async t => {
+test('a text-only model rejects images and video before decoding', async t => {
   const f = await fixture();
   t.after(() => f.close());
   const model = await f.models.get('fixture');
+  const image = [{ type: 'image_url', image_url: { url: 'data:image/png;base64,YWJj' } }];
+  await assert.rejects(model.generate([{ role: 'user', content: image }]).next(), { code: 'image_unavailable' });
   const content = [{ type: 'video_url', video_url: { url: 'data:video/mp4;base64,YWJj' } }];
   await assert.rejects(model.generate([{ role: 'user', content }]).next(), { code: 'video_unavailable' });
   assert.equal(model.describe().activeRequests, 0);

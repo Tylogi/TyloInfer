@@ -1,6 +1,7 @@
 import { stat, statfs } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { Engine, type Realtime } from '../engine.ts';
+import { visionInputs } from '../media/capabilities.ts';
 import { validateVideoInput } from '../media/video.ts';
 import { ServerError } from '../errors.ts';
 import type { GenerationEvent, GenerationOptions, Message, Usage } from '../types.ts';
@@ -37,7 +38,7 @@ export class Model {
   private record: ModelRecord;
   private engine: Engine | undefined;
   private progress: ModelDescription['loadProgress'];
-  private videoAvailable = false;
+  private inputs = visionInputs({});
   private loading: Promise<void> | undefined;
   private unloading: Promise<void> | undefined;
   private state: ModelDescription['state'] = 'unloaded';
@@ -438,12 +439,8 @@ export class Model {
             'Native engine did not enable the requested KV precision',
           );
       }
-      const capabilities = health.model_capabilities as {
-        architecture_family?: string;
-        features?: { video_input?: boolean };
-      } | undefined;
-      this.videoAvailable = health.video_available === true && capabilities?.features?.video_input === true;
-      const architecture = this.videoAvailable ? capabilities?.architecture_family ?? health.model_type : health.model_type;
+      this.inputs = visionInputs(health);
+      const { architecture } = this.inputs;
       if (typeof architecture === 'string') this.record = { ...this.record, architecture };
       this.models.saveSettings(this.id, savedSettings);
       this.state = 'loaded';
@@ -602,7 +599,7 @@ export class Model {
       }
       await this.load();
       controller.signal.throwIfAborted();
-      if (video && !this.videoAvailable)
+      if (video && !this.inputs.video_input)
         throw new ServerError(422, 'video_unavailable', 'The loaded model does not support video input');
       // A local video can be read as bytes without a second, larger base64 copy.
       if (!candidates.length && !video) snapshot = await this.resolveMedia(snapshot);
@@ -658,8 +655,12 @@ export class Model {
     const output = dialect ? modelOutput(dialect, options) : {};
     const parts = messages.flatMap(({ content }) => Array.isArray(content) ? content : []);
     if (!parts.some(part => part.type !== 'text')) return { messages, ...output, async cleanup() {} };
-    if (options.enableVision === false && parts.some(part => part.type === 'image_url'))
-      throw new ServerError(422, 'media_invalid', 'Vision is disabled for this request');
+    if (parts.some(part => part.type === 'image_url')) {
+      if (options.enableVision === false)
+        throw new ServerError(422, 'media_invalid', 'Vision is disabled for this request');
+      if (!this.inputs.image_input)
+        throw new ServerError(422, 'image_unavailable', 'The loaded model does not support image input');
+    }
     const { host, media } = this.models.options;
     if (!host) throw new ServerError(503, 'media_unavailable', 'Media input requires the native host');
     const input = await prepareMedia(host, this.record.architecture, messages, options.signal, media);

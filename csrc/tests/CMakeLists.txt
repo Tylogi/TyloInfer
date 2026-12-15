@@ -166,6 +166,8 @@ add_test(NAME tyloinfer-gguf-cpu-activation-test
 add_test(NAME tyloinfer-gguf-cpu-hidden-quantize-test
     COMMAND tyloinfer-gguf-cpu-arithmetic-test --cpu-quantize-check)
 
+tyloinfer_add_core_test(tyloinfer-media-profile-test media_profile_test.cpp)
+target_compile_features(tyloinfer-media-profile-test PRIVATE cxx_std_20)
 tyloinfer_add_core_test(tyloinfer-grid-vision-test grid_vision_test.cpp)
 target_link_libraries(tyloinfer-grid-vision-test PRIVATE mfq-engine)
 

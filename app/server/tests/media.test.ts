@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { zipSync, strToU8 } from 'fflate';
 import { Database } from '../../shared/inference/db/database.ts';
+import { visionInputs } from '../../shared/inference/media/capabilities.ts';
 import { Media } from '../../shared/inference/media/media.ts';
 
 async function fixture(t: TestContext) {
@@ -14,6 +15,19 @@ async function fixture(t: TestContext) {
   t.after(async () => { database.close(); await rm(directory, { recursive: true, force: true }); });
   return { directory, database, media };
 }
+
+test('media availability follows loaded components even when the model family supports more', () => {
+  const health = {
+    model_type: 'qwen4_text',
+    model_capabilities: { architecture_family: 'qwen4', features: { image_input: true, video_input: true } },
+  };
+  assert.deepEqual(visionInputs({ ...health, vision_available: false, video_available: false }),
+    { architecture: 'qwen4_text', image_input: false, video_input: false });
+  assert.deepEqual(visionInputs({ ...health, vision_available: 1 }),
+    { architecture: 'qwen4', image_input: true, video_input: false });
+  assert.deepEqual(visionInputs({ ...health, vision_available: true, video_available: true }),
+    { architecture: 'qwen4', image_input: true, video_input: true });
+});
 
 test('uploads are content addressed, streamed, and bounded', async (t) => {
   const { media } = await fixture(t);

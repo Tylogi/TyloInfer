@@ -1,5 +1,6 @@
 #include "host/ipc.h"
 #include "protocol.h"
+#include "media.h"
 #include "decision.h"
 #include "transport.h"
 #include "components/error.h"
@@ -141,19 +142,10 @@ public:
         const json chat_template_capabilities =
             chat_template_capabilities_json(
                 engine.chat_template_capabilities());
-        const auto capability_profile = config_.model_capabilities
-            ? *config_.model_capabilities
-            : architecture_capability_profile(config_.model_type);
-        const json model_capabilities =
-            model_capability_profile_json(capability_profile);
-        const bool vision_supported = capability_profile.image_input ||
-            capability_profile.video_input;
-        const bool vision_available =
-            engine.supports_multimodal_generation() &&
-            capability_profile.image_input;
-        const bool video_available =
-            engine.supports_multimodal_generation() &&
-            capability_profile.video_input;
+        const auto loaded = config_.model_capabilities.value_or(engine.info().capabilities);
+        const auto capabilities = tyloi::media::available_inputs(loaded, engine.supports_multimodal_generation());
+        const json model_capabilities = model_capability_profile_json(capabilities);
+        const bool vision_supported = loaded.image_input || loaded.video_input;
 
         RuntimeRequestMetrics request_metrics_store;
         std::atomic<int64_t> active_context{config_.max_context};
@@ -263,9 +255,7 @@ public:
                 {"decisions_available", decisions.info().decisions},
                 {"model_capabilities", model_capabilities},
                 {"vision_supported", vision_supported},
-                {"vision_available", vision_available},
-                {"video_available", video_available},
-                {"mtp_supported", capability_profile.mtp},
+                {"mtp_supported", capabilities.mtp},
                 {"mtp_available", engine.info().mtp_available},
                 {"vision_enabled_default", sampling_defaults.enable_vision},
                 {"mtp_enabled_default", sampling_defaults.enable_mtp},
@@ -279,6 +269,7 @@ public:
                 {"chat_template_capabilities", chat_template_capabilities},
             };
             add_runtime_metrics(value);
+            write_media_capabilities(value, capabilities);
             return value;
         };
         const auto status = [&] {
@@ -293,9 +284,7 @@ public:
                 chat_template_capabilities;
             value["model_capabilities"] = model_capabilities;
             value["vision_supported"] = vision_supported;
-            value["vision_available"] = vision_available;
-            value["video_available"] = video_available;
-            value["mtp_supported"] = capability_profile.mtp;
+            value["mtp_supported"] = capabilities.mtp;
             value["mtp_available"] = engine.info().mtp_available;
             value["vision_enabled_default"] =
                 sampling_defaults.enable_vision;
@@ -303,6 +292,7 @@ public:
             value["duplex_available"] = static_cast<bool>(duplex);
             value["duplex_active"] = duplex_active();
             add_runtime_metrics(value, true);
+            write_media_capabilities(value, capabilities);
             return value;
         };
         const auto reap_tasks = [&](bool all) {
@@ -991,20 +981,8 @@ public:
                 const json body = runtime_generate_body(params, config_.model_type);
                 auto input = parse_input(
                     body, true, sampling_defaults);
-                if (body.contains("mfq_multimodal")) {
-                    if (!input.sampling.enable_vision) {
-                        throw ApiError(
-                            400, "invalid_request_error",
-                            "vision is disabled for this request");
-                    }
-                    if (!engine.supports_multimodal_generation()) {
-                        throw ApiError(
-                            501, "unsupported_parameter",
-                            "the loaded model has no native vision runtime");
-                    }
-                    input.media = parse_mfq_vision(
-                        body["mfq_multimodal"]);
-                }
+                if (body.contains("mfq_multimodal"))
+                    input.media = parse_media(body["mfq_multimodal"], input.sampling.enable_vision, capabilities);
                 RequestWork work = std::move(input);
                 auto done = std::make_shared<std::atomic<bool>>(false);
                 auto submitted = std::make_shared<std::atomic<bool>>(false);

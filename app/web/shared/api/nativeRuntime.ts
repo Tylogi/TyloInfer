@@ -1,3 +1,4 @@
+import { visionInputs } from '@shared/inference/media/capabilities';
 import { servingView, resourceView } from '@shared/views/telemetry';
 import type { RuntimeCapabilities, RuntimeInstance, RuntimeStatus, RuntimeResources, ServingStatistics } from '@shared/types/api';
 import { request } from './client';
@@ -21,11 +22,12 @@ export async function runtimeCapabilities(id?: string | null): Promise<RuntimeCa
   const model = (await nativeModels()).find(m => id ? m.id === id || m.name === id : m.state === 'loaded');
   const c = model ? await modelObjects.capabilities(model.id) : {};
   const capability = record(c.model_capabilities);
+  const { image_input, video_input } = visionInputs(c);
   return { ...c, model: model?.name ?? '', model_type: String(c.model_type ?? ''),
-    vision_available: !!c.vision_available, mtp_available: !!c.mtp_available, duplex_available: !!c.duplex_available,
-    model_capabilities: { architecture_family: '', source: '', ...capability, features: { text: true, image_input: !!c.vision_available,
-      video_input: false, audio_input: !!c.duplex_available, audio_output: !!c.duplex_available, full_duplex: !!c.duplex_available, mtp: !!c.mtp_available,
-      ...record(capability.features) } } as RuntimeCapabilities['model_capabilities'] };
+    vision_available: image_input, mtp_available: !!c.mtp_available, duplex_available: !!c.duplex_available,
+    model_capabilities: { architecture_family: '', source: '', ...capability, features: { text: true,
+      audio_input: !!c.duplex_available, audio_output: !!c.duplex_available, full_duplex: !!c.duplex_available, mtp: !!c.mtp_available,
+      ...record(capability.features), image_input, video_input } } as RuntimeCapabilities['model_capabilities'] };
 }
 export async function runtimeResources(signal?: AbortSignal): Promise<RuntimeResources> {
   const [h, sample] = await Promise.all([hardware(), request<{ sampledAt: number; intervalMs: number; cpuPercent: number | null; gpuPercent: Record<string, number> }>('/api/resources/monitor', { signal })]);
