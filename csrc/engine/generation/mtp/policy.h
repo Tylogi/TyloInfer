@@ -26,11 +26,44 @@ struct DepthCost {
     bool periodic_transfers = true;
 };
 
+// Compare the extra accepted tokens with the cost of a longer chain on
+// this request. Keep occasional probes so a change of topic can recover.
+inline bool chain_extension_pays(const GenerationStats& stats, std::size_t depth) {
+    if (!depth || depth >= stats.position_drafted.size() || stats.cycles % 16 == 0)
+        return true;
+    const auto trials = stats.position_drafted[depth];
+    if (trials < 32 || stats.depth_cycles[depth] < 8 || stats.depth_cycles[depth + 1] < 8)
+        return true;
+    const double cost = stats.measured_depth_ms[depth];
+    const double extra = stats.measured_depth_ms[depth + 1] - cost;
+    if (!(cost > 0 && extra > 0)) return true;
+    const double expected = 1.0 + double(stats.accepted_tokens) / stats.cycles;
+    const double yield = double(stats.position_accepted[depth]) / trials;
+    return yield * cost >= expected * extra;
+}
+
 struct ChainVerification {
     std::size_t accepted_drafts = 0;
     int32_t next_token = -1;
     bool bonus = false;
 };
+
+inline int block_tail_depth(int available, int limit, std::int64_t context_room,
+                            bool greedy, bool full_seen) {
+    if (available >= limit || available <= 1) return available;
+    const int middle = greedy ? 3 : 2;
+    // Reuse a verified width only if the whole window still fits in KV.
+    if (greedy && full_seen && available > middle && context_room >= limit) return limit;
+    return available >= middle ? middle : 1;
+}
+
+inline void bound_verified_output(ChainVerification& result,
+        std::span<const std::int32_t> drafts, std::size_t remaining) {
+    if (!remaining) throw std::logic_error("no room for verified output");
+    if (result.accepted_drafts >= remaining) {
+        result = {remaining - 1, drafts[remaining - 1], false};
+    }
+}
 
 inline void assign_tokens(std::vector<std::int32_t>& tokens, std::span<const std::int64_t> ids,
                           std::int64_t vocab_size) {

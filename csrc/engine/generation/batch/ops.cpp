@@ -1224,10 +1224,9 @@ private:
                 : cohort_depth ? std::min(*cohort_depth, request->depth->maximum_depth()) : request->depth->depth();
             auto depth=std::max(0,int(std::min<std::int64_t>(limit,remaining)));
             // Avoid capturing a new verification graph solely for the last few tokens.
-            if (adapt_block && depth < limit && depth > 1) {
-                const int middle = request->sampler->greedy() ? 3 : 2;
-                depth = depth >= middle ? middle : 1;
-            }
+            if (adapt_block && depth < limit && depth > 1)
+                depth = mtp::block_tail_depth(depth, limit, max_context() - request->state->position() - 1,
+                    request->sampler->greedy(), request->mtp_stats.depth_cycles.at(limit) != 0);
             if (!depth) continue;
             if (active.empty()) {
                 const auto weights_started = trace ? Clock::now() : Clock::time_point{};
@@ -1537,7 +1536,9 @@ private:
                     // Each additional chain step requires another predictor pass.
                     // Require stronger evidence before paying for a third draft.
                     const float extend = depth == 0 ? 0.75f : 0.94f;
-                    if (reach < extend) active[i].depth = depth + 1;
+                    if (reach < extend || (row.depth > depth + 1 &&
+                            !mtp::chain_extension_pays(row.request->mtp_stats, depth + 1)))
+                        active[i].depth = depth + 1;
                     if (row.request->sampler->greedy()) {
                         greedy_tokens[i] = ids.front();
                     } else {
@@ -1773,6 +1774,7 @@ private:
         }
         if (result.accepted_drafts>count || result.next_token<0 || result.next_token>=vocab_size())
             throw std::logic_error("invalid batch MTP verification result");
+        mtp::bound_verified_output(result, value.drafts, value.generation_limit - value.produced);
         value.accepted=result.accepted_drafts;
         value.candidates.assign(value.drafts.begin(),value.drafts.begin()+value.accepted);
         value.candidates.push_back(result.next_token);
@@ -1854,7 +1856,8 @@ private:
             window.insert(window.end(),request->drafts.begin(),request->drafts.end());
             if (request->tree) window = request->tree->tokens;
             verification.push_back({std::move(window), request->generation_limit-request->produced,
-                maximum_verification_width(*request), request->tree ? request->tree->parents : std::vector<int>{},
+                std::max(maximum_verification_width(*request), std::int64_t(request->drafts.size() + 1)),
+                request->tree ? request->tree->parents : std::vector<int>{},
                 request->tree && mtp_->calibrated_tree_costs() ? int(request->maximum_tree_width) : 0});
             verification.back().compact_sampling = !request->counts && !request->token_constraint &&
                 !request->drafts.empty() && compact(*request) && request->sampling.top_k <= 64;

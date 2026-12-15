@@ -47,6 +47,49 @@ int main() {
         rejects([&] { take_greedy_block({}, 10, tokens, false); });
     }
     {
+        require(block_tail_depth(6, 7, 7, true, true) == 7);
+        require(block_tail_depth(6, 7, 6, true, true) == 3);
+        require(block_tail_depth(6, 7, 7, true, false) == 3);
+        require(block_tail_depth(6, 7, 7, false, true) == 2);
+        require(block_tail_depth(2, 7, 7, true, true) == 1);
+        require(block_tail_depth(0, 7, 7, true, true) == 0);
+        const std::array<std::int32_t, 7> drafts{1, 2, 3, 4, 5, 6, 7};
+        for (std::size_t keep = 1; keep <= drafts.size() + 1; ++keep) {
+            for (std::size_t accepted = 0; accepted <= drafts.size(); ++accepted) {
+                ChainVerification result{accepted, 8, accepted == drafts.size()};
+                bound_verified_output(result, drafts, keep);
+                require(result.accepted_drafts == std::min(keep - 1, accepted));
+                require(result.next_token == (accepted < keep ? 8 : drafts[keep - 1]));
+                require(result.bonus == (accepted == drafts.size() && keep > accepted));
+            }
+        }
+        ChainVerification result{};
+        rejects([&] { bound_verified_output(result, drafts, 0); });
+    }
+    {
+        GenerationStats stats;
+        require(chain_extension_pays(stats, 2));
+        stats.cycles = 100;
+        stats.accepted_tokens = 150;
+        stats.depth_cycles[2] = 60;
+        stats.depth_cycles[3] = 40;
+        stats.position_drafted[2] = 40;
+        stats.position_accepted[2] = 10;
+        stats.measured_depth_ms[2] = 6.;
+        require(chain_extension_pays(stats, 2));
+        stats.measured_depth_ms[3] = 7.;
+        require(!chain_extension_pays(stats, 2));
+        stats.position_accepted[2] = 20;
+        require(chain_extension_pays(stats, 2));
+        stats.position_accepted[2] = 0;
+        stats.cycles = 112;
+        require(chain_extension_pays(stats, 2));
+        stats.cycles = 113;
+        stats.position_drafted[2] = 8;
+        require(chain_extension_pays(stats, 2));
+        require(chain_extension_pays(stats, stats.position_drafted.size()));
+    }
+    {
         // Graph initialization never prices a window. Only a changing
         // expert cache requires the extra ordinary baseline before widening.
         struct Trial { int transfer_step, ordinary_steps, shallow_steps; };
