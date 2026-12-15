@@ -36,6 +36,7 @@ array row_major_view(const array& input) {
 }
 
 const char* source_for(const std::string& name) {
+    if (name.starts_with("gguf_gdn_q80_")) return native_gguf::gdn_projection_source;
     if (name.starts_with("draft_affine_")) return native_gguf::draft_matrix_source;
     if (name.starts_with("dense_gguf_gate_up_pair")) return native_gguf::dense_pair_source;
     if (name.starts_with("dense_gguf_gate_up")) return native_gguf::dense_source;
@@ -800,6 +801,89 @@ std::shared_ptr<Graph> draft_projection_graph(int count, std::span<const MlxNati
     return result;
 }
 } // namespace
+
+std::vector<array> mlx_native_gguf_gdn_project(std::span<const MlxNativeGgufWeight> weights,
+    const array& input) {
+    constexpr int width = 2048, beta = 32, wide = 8192 + 4096 + 64;
+    constexpr int columns[] = {8192, 4096, 32, 32};
+    if (weights.size() != 4 || input.ndim() < 1 || input.shape(-1) != width ||
+        input.size() < 5 * width || input.size() > 32 * width) return {};
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+        const auto& w = weights[i];
+        if (w.width != width || w.experts != 1 || w.draft || w.format != GGUF_FMT_Q80 ||
+            w.outputs != columns[i] || w.storage_outputs() != std::max(columns[i], 64)) return {};
+    }
+    const auto device = capabilities();
+    if (device.appleGpuFamily < 10 || device.gpuCoreCount < 32) return {};
+
+    const int count = int(input.size() / width), lanes = (count + 7) / 8;
+    auto graph = cached_graph(graph_key(7, lanes, weights), true, [&] {
+        auto result = std::make_shared<Graph>();
+        // Match the ordinary three-segment wide plan and the independent
+        // register tile for beta, including its split-K reduction order.
+        const auto plane = [&](std::size_t i, std::size_t p) {
+            return MetalBuffer{1 + 3 * i + p, weights[i].planes[p].nbytes()};
+        };
+        const auto plan = [&](std::size_t first, std::size_t end) {
+            std::vector<QuantizedSegment> segments;
+            int offset = 0;
+            for (auto i = first; i < end; ++i) {
+                const auto& w = weights[i];
+                auto segment = QuantizedSegment::planes(w.format, w.storage_outputs(), width,
+                    plane(i, 0), plane(i, 1), plane(i, 2));
+                segment.columnOffset = offset;
+                segments.push_back(std::move(segment));
+                offset += w.storage_outputs();
+            }
+            Projection projection(offset, width, BlockWeights{std::move(segments)});
+            return Linear(device).decodePlan(projection, lanes);
+        };
+        auto main = plan(0, 3);
+        const auto tail = plan(3, 4);
+        auto config = main.configuration();
+        if (config.tile != LinearTile::GgufStaged || tail.configuration().tile != LinearTile::GgufRegister)
+            return result;
+        config.splits = 1;
+        main = Linear::plan(main.workload(), config, main.destination());
+        const auto rows = main.storageRows();
+        const std::uint32_t splits = tail.configuration().splits;
+        if ((rows != 8 && rows != 16 && rows != 32) || rows < tail.storageRows() || !splits || splits > 32)
+            return result;
+        result->rows = rows;
+        result->pooled = true;
+        result->inputs = 1 + 3 * weights.size();
+        auto partials = result->temporary(std::size_t(rows) * beta * splits * sizeof(float));
+        auto counter = result->temporary(sizeof(std::uint32_t), true);
+        result->commands.add("gguf_gdn_q80_" + std::to_string(rows),
+            {{0, std::size_t(rows) * width * 2}, plane(0, 0), plane(0, 2), plane(1, 0), plane(1, 2),
+             plane(2, 0), plane(2, 2), plane(3, 0), plane(3, 2),
+             {result->inputs, std::size_t(rows) * (wide + beta) * 2}, partials, counter},
+            std::array{splits, std::uint32_t(config.spread)}, {wide / 64 + splits, 1, 1}, {64, 1, 1});
+        return result;
+    });
+    const int rows = graph->rows;
+    if (!rows) return {};
+    auto x = reshape(row_major_view(astype(input, bfloat16)), {count, width});
+    if (rows > count) x = concatenate({x, zeros({rows - count, width}, bfloat16)}, 0);
+    std::vector<array> inputs{x};
+    inputs.reserve(graph->inputs);
+    for (const auto& w : weights) inputs.insert(inputs.end(), w.planes.begin(), w.planes.end());
+    auto all = execute(graph, std::move(inputs), {rows, wide + beta}, bfloat16);
+    auto parts = mlx::core::split(reshape(all, {-1}), Shape{rows * wide}, 0);
+    auto group = reshape(parts[0], {rows, wide});
+    std::vector<array> result;
+    int offset = 0;
+    for (const auto& w : weights.first(3)) {
+        auto shape = input.shape();
+        shape.back() = w.outputs;
+        result.push_back(reshape(slice(group, {0, offset}, {count, offset + w.outputs}), shape));
+        offset += w.storage_outputs();
+    }
+    auto shape = input.shape();
+    shape.back() = beta;
+    result.push_back(reshape(slice(reshape(parts[1], {rows, beta}), {0, 0}, {count, beta}), shape));
+    return result;
+}
 
 std::vector<array> mlx_native_gguf_project(std::span<const MlxNativeGgufWeight> weights, const array& input,
     std::optional<Dtype> output_dtype) {

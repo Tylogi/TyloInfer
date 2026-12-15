@@ -38,6 +38,9 @@ MlxNativeGgufWeight mlx_native_gguf_pack(const mlx::core::array& packed,
 MlxNativeGgufWeight mlx_native_affine_pack(const mlx::core::array& values,
     const mlx::core::array& scales, const mlx::core::array& biases, int bits, int group_size);
 bool mlx_native_affine_supported(int bits, int group_size, int outputs, int width) noexcept;
+// Returns no arrays when the regular projection segments should be used.
+std::vector<mlx::core::array> mlx_native_gguf_gdn_project(
+    std::span<const MlxNativeGgufWeight> weights, const mlx::core::array& input);
 std::vector<mlx::core::array> mlx_native_gguf_project(
     std::span<const MlxNativeGgufWeight> weights, const mlx::core::array& input,
     std::optional<mlx::core::Dtype> output_dtype = std::nullopt);

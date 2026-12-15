@@ -1,5 +1,10 @@
 #include "engine/backends/metal/executor/executor.h"
 #include "engine/backends/metal/native/stream.h"
+#include "engine/backends/metal/native/device.h"
+#include "engine/backends/metal/native/env.h"
+#include "engine/backends/metal/ops/gguf/native/mlx_native_gguf.h"
+#include "ggml.h"
+#include <mlx/backend/metal/utils.h>
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/backends/metal/ops/common/mlx_linear_attention.h"
 #include "engine/ops/gdn.h"
@@ -246,6 +251,49 @@ void shared_graph(metal::Executor& executor) {
         compare(results[i], metal::tensor(mx::arange(4096, mx::float32) * 2.0f + float(i + 1)),
             "shared lazy graph lost its input owner", 1e-6f);
 }
+
+void q8_projections() {
+    constexpr int hidden = 2048, row_bytes = 34 * hidden / 32;
+    std::vector<metal::MlxNativeGgufWeight> weights;
+    std::uint32_t seed = 6395;
+    for (int outputs : {8192, 4096, 32, 32}) {
+        std::vector<std::uint8_t> bytes(outputs * row_bytes);
+        for (std::size_t i = 0; i < bytes.size(); i += 34) {
+            bytes[i + 1] = i % 68 ? 0x20 : 0x9c;
+            for (int k = 2; k < 34; ++k) {
+                seed = seed * 1664525 + 1013904223;
+                bytes[i + k] = static_cast<std::uint8_t>(seed >> 24);
+            }
+        }
+        weights.push_back(metal::mlx_native_gguf_pack(mx::array(bytes.begin(), {int(bytes.size())}, mx::uint8),
+            GGML_TYPE_Q8_0, outputs, hidden, row_bytes));
+    }
+    auto full = mx::reshape(mx::astype(mx::cos(mx::arange(33 * (hidden + 2), mx::float32) * .0791f),
+        mx::bfloat16), {1, 33, hidden + 2});
+    const bool supported = metal::metal_apple_gpu_core_count() >= 32 && !metal::mlx_metal_nax_disabled() &&
+        mx::metal::device(mx::Device::gpu).mtl_device()->supportsFamily(MTL::GPUFamilyApple10);
+    for (int rows : {4, 5, 15, 16, 17, 24, 32, 33}) {
+        auto x = mx::slice(full, {0, 0, 1}, {1, rows, hidden + 1});
+        auto actual = metal::mlx_native_gguf_gdn_project(weights, x);
+        if (!supported || rows < 5 || rows > 32) {
+            require(actual.empty(), "unexpected GDN projection tile");
+            continue;
+        }
+        require(actual.size() == 4, "missing four-way GDN projection");
+        const auto all = std::span(weights);
+        auto reference = metal::mlx_native_gguf_project(all.first(3), x);
+        reference.push_back(metal::mlx_native_gguf_project(all.last(1), x).front());
+        mx::eval(actual);
+        mx::eval(reference);
+        for (int i = 0; i < 4; ++i) {
+            require(actual[i].shape() == reference[i].shape(), "GDN projection shape");
+            require(mx::array_equal(actual[i], reference[i]).item<bool>(), "GDN projection changed");
+        }
+    }
+    weights.back().draft = true;
+    auto x = mx::slice(full, {0, 0, 1}, {1, 8, hidden + 1});
+    require(metal::mlx_native_gguf_gdn_project(weights, x).empty(), "GDN projection accepted draft");
+}
 } // namespace
 int main() {
     try {
@@ -255,7 +303,7 @@ int main() {
         auto scope = executor.enter();
         for (auto dtype : {mx::float16, mx::bfloat16})
             for (bool tiled : {false, true}) { gdn(dtype, tiled); trees(dtype, tiled); }
-        linear(false); linear(true); shared_graph(executor);
+        linear(false); linear(true); shared_graph(executor); q8_projections();
         executor.drain();
         std::cout << "Metal GDN: fused sequence, independent rows, partial acceptance and shared ownership PASS\n";
     } catch (const std::exception& error) {
