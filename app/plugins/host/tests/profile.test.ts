@@ -11,7 +11,7 @@ import { reportingPlugins } from '../../dsh-privacy.ts';
 test('the plugin manifest includes lazy imports and excludes client-only dependencies', async () => {
   const plugin = JSON.parse(await readFile(new URL('../../dist/dsh/package.json', import.meta.url), 'utf8'));
   const app = JSON.parse(await readFile(new URL('../../../package.json', import.meta.url), 'utf8'));
-  for (const name of ['pdfjs-dist', 'fflate', 'ws', '@deepseek-ai/dsh-llm']) {
+  for (const name of ['pdfjs-dist', 'fflate', 'fastify', '@fastify/websocket', '@deepseek-ai/dsh-llm']) {
     assert.equal(plugin.dependencies[name], app.dependencies[name], name);
   }
   assert.ok(!('react' in plugin.dependencies));

@@ -1,6 +1,6 @@
 # TyloInfer Server HTTP API
 
-The TyloInfer TypeScript Server provides a persistent HTTP interface for Studio, scripts, and SDKs.
+The TyloInfer TypeScript Server uses Fastify to provide a persistent HTTP interface for Studio, scripts, and SDKs.
 This document is the interface contract itself: fields, constraints, response shapes, and lifecycle semantics are all specified here.
 The server does not publish a machine-readable schema, and there is no `/openapi.json` or Swagger entry point.
 
@@ -39,7 +39,7 @@ Scopes:
 |---|---|
 | `models:read` | Read model catalog, aliases, profiles, resources, metrics, hardware, and service identity |
 | `models:write` | Model registration, aliases, profiles, load/unload, and other non-generating model writes |
-| `generate` | Inference: `/v1/chat/completions`, `/v1/messages`, model `generate`/`decide`, session `generate`, realtime WebSocket |
+| `generate` | Inference: `/v1/chat/completions`, `/v1/messages`, `/v1/systemone`, model `generate`/`decide`, session `generate`, realtime WebSocket |
 | `sessions` | Sessions, messages, requests, and presets |
 | `media` | Media upload/retrieval and document extraction |
 | `downloads` | Downloads and Hub access |
@@ -48,7 +48,7 @@ Scopes:
 | Route area | Required scope |
 |---|---|
 | `GET /v1/models`, `GET /v1/models/{id}`, `GET /api/server`, `GET /api/hardware`, `GET /api/voice`, `GET /api/resources`, `GET /api/metrics` | `models:read` |
-| `POST /v1/chat/completions`, `POST /v1/messages`, realtime WebSocket | `generate` |
+| `POST /v1/chat/completions`, `POST /v1/messages`, `POST /v1/systemone`, `POST /v1/decisions`, realtime WebSocket | `generate` |
 | `/api/models` | `models:read` for GET; `generate` for `generate`/`decide`; `models:write` for other writes |
 | `/api/aliases`, `/api/profiles` | `models:read` for GET; `models:write` for writes |
 | `/api/sessions`, `/api/presets` | `sessions`; `POST /api/sessions/{id}/generate` requires `generate` |
@@ -68,7 +68,7 @@ returns `409 server_changed` and the client must reconnect before sending anothe
 | Notation | Meaning |
 |---|---|
 | JSON body | `Content-Type` must end with `/json`, otherwise `415 content_type` |
-| Body cap | 8 MiB by default, `413 body_too_large`; exceptions: model `decide` 16 MiB, session import 768 MiB, media raw stream 512 MiB |
+| Body cap | 8 MiB by default, `413 body_too_large`; exceptions: Jev and model `decide` 16 MiB, session import 768 MiB, media raw stream 512 MiB |
 | String | Non-empty after trim, at most 4096 characters by default (per-field caps noted below), no NUL; violation `400 invalid_field` |
 | Integer | JavaScript safe integer within the stated range; violation `400 invalid_field` |
 | UUID | Standard UUID string; generated server-side for sessions, keys, downloads, and presets |
@@ -651,7 +651,7 @@ generations verify that every referenced media item exists.
 
 ## 6. The `/v1` compatibility layer
 
-`/v1` serves OpenAI and Anthropic clients directly. `/v1/messages` is always Anthropic; `/v1/models` and
+`/v1` serves OpenAI, Anthropic and Jev clients directly. `/v1/messages` is always Anthropic; `/v1/models` and
 `/v1/models/{id}` return the Anthropic shape when the request carries an `Anthropic-Version` or `X-Api-Key`
 header, and the OpenAI shape otherwise. `/v1/chat/completions` is always OpenAI. There is no
 `/v1/messages/count_tokens` endpoint and no service-advertisement root; unknown `/v1` paths return
@@ -814,7 +814,28 @@ Streaming events: `message_start` (initial `usage` is 0), then per content block
 stream, as `content_block_start` + `input_json_delta` + `content_block_stop`; then `message_delta` (final
 `usage` and `stop_reason`) and `message_stop`.
 
-### 6.4 Error envelopes
+### 6.4 `POST /v1/systemone`
+
+The Jev endpoint and its alias `POST /v1/decisions` use the same listener and `generate` scope
+as chat. Set `model` to a registered ID, alias or unambiguous name. For a paired Jev model,
+use the primary model's ID. The response contains one `answers` object keyed by question ID.
+
+```json
+{
+  "model": "d3",
+  "state": "The traffic light is red.",
+  "questions": {
+    "stop": {"type": "noul", "instructions": "Should the driver stop?"}
+  }
+}
+```
+
+D1 and D3 accept `images` and `videos` as arrays of base64 data URLs, with images first.
+For uploaded files or interleaved input, use the ordered `media` array described in section 3.3
+instead. You may omit `state` when including media. Each request carries complete files or
+references and returns one JSON response. The JSON limit is 16 MiB.
+
+### 6.5 Error envelopes
 
 `/v1` errors use the envelopes in 1.3. For OpenAI-shaped requests the error object is
 `{"error": {"code", "message", "type", "param": null}}`; for Anthropic-shaped requests it is

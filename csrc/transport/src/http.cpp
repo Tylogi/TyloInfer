@@ -853,19 +853,18 @@ int run_mfq_http_transport(
         catch (const std::exception& error) { set_json(res, error_body(error.what(), "server_error"), 500); }
     });
 
-    const auto decide = [&](const httplib::Request& req, httplib::Response& res) {
+    server.Post("/runtime/decide", [&](const httplib::Request& req, httplib::Response& res) {
         if (!authorized(req, res, config.api_key)) return;
         try {
             const auto info = engine.info();
             if (!info.decisions)
                 throw ApiError(501, "decisions_unavailable", "decision reads are unavailable for this model");
             auto body = parse_body(req);
-            const bool internal = req.path == "/runtime/decide";
             tyloi::engine::EngineRequest work;
             auto decision = info.model_type == "lfm3_d1"
-                ? parse_runtime_decision(work, nlohmann::ordered_json::parse(req.body), internal,
+                ? parse_runtime_decision(work, nlohmann::ordered_json::parse(req.body),
                                          decision_inputs, parse_d1_decision_request)
-                : parse_runtime_decision(work, std::move(body), internal, decision_inputs, parse_decision_request);
+                : parse_runtime_decision(work, std::move(body), decision_inputs, parse_decision_request);
             if (!decision.model.empty() && decision.model != config.model_name)
                 throw ApiError(404, "model_not_found", "the requested decision model is not served", "model");
             const auto id = work.id = request_id("decide-");
@@ -877,10 +876,7 @@ int run_mfq_http_transport(
         } catch (const ApiError& error) { handle_api_error(res, error); }
         catch (const std::invalid_argument& error) { set_json(res, error_body(error.what(), "invalid_request_error"), 400); }
         catch (const std::exception& error) { set_json(res, error_body(error.what(), "server_error"), 500); }
-    };
-    server.Post("/runtime/decide", decide);
-    server.Post("/v1/decisions", decide);
-    server.Post("/v1/systemone", decide);
+    });
 
     server.Post("/runtime/score", [&](const httplib::Request& req, httplib::Response& res) {
         if (!authorized(req, res, config.api_key)) return;

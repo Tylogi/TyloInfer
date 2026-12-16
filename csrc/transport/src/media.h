@@ -38,10 +38,10 @@ inline MfqModelCapabilities decision_capabilities(const engine::EngineInfo& info
 
 // Keep tensor descriptors out of the model's prompt, including D1's ordered JSON.
 template<class Json>
-DecisionRequest parse_runtime_decision(engine::EngineRequest& work, Json body, bool internal,
+DecisionRequest parse_runtime_decision(engine::EngineRequest& work, Json body,
                                        const MfqModelCapabilities& capabilities,
                                        DecisionRequest (*parse)(const Json&, bool)) {
-    if (!internal || !body.contains("mfq_multimodal")) return parse(body, internal);
+    if (!body.contains("mfq_multimodal")) return parse(body, true);
     if (!body.contains("media_prompt") || !body["media_prompt"].is_string() ||
         body["media_prompt"].template get_ref<const std::string&>().empty())
         throw ApiError(400, "invalid_request_error", "expected prepared media placeholders", "media_prompt");
@@ -49,7 +49,7 @@ DecisionRequest parse_runtime_decision(engine::EngineRequest& work, Json body, b
     auto tensors = std::move(body["mfq_multimodal"]);
     body.erase("media_prompt");
     body.erase("mfq_multimodal");
-    auto decision = parse(body, internal);
+    auto decision = parse(body, true);
     if (!tensors.is_object() || !tensors.contains("processor") || tensors["processor"] != "grid_vision" ||
         tensors.contains("cached_video_hashes"))
         throw ApiError(400, "invalid_request_error", "expected complete vision grids", "mfq_multimodal");

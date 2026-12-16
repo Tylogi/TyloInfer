@@ -45,13 +45,12 @@ test('plugin HTTP API shares models, listener changes, and authentication with t
 
 const owner = { principal: { kind: 'owner' } };
 const hardware = async () => ({ cpuName: 'fixture', cpuCores: 1, memoryArchitecture: 'unknown' as const, host: { totalBytes: 2 ** 30, availableBytes: 2 ** 30 }, devices: [] });
-async function fixture(t: any) {
+async function fixture(t: any, ...args: string[]) {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-plugin-'));
-  const prepared: any[] = [];
   let cleaned = 0;
   const options = {
     directory, executable: process.execPath,
-    runtimeArguments: [fileURLToPath(new URL('../../../server/tests/fixtures/engine.mjs', import.meta.url))],
+    runtimeArguments: [fileURLToPath(new URL('../../../server/tests/fixtures/engine.mjs', import.meta.url)), ...args],
     hardware, startupTimeoutMs: 2000,
   };
   const runtime = await InferenceService.open(options);
@@ -61,11 +60,11 @@ async function fixture(t: any) {
   const rpc = createRpcHandler(runtime, 'test');
   const call = (endpoint: string, payload: any, signal?: AbortSignal, peer: any = owner) => rpc(endpoint, payload, signal, peer);
   const model = await runtime.models.register(path);
-  t.mock.method(model, 'prepareInput', async (messages: any, options: any) => {
-      prepared.push({ messages, options });
-      return { messages: messages.map((message: any) => ({ ...message, content: Array.isArray(message.content) ? 'prepared image' : message.content })), async cleanup() { cleaned++; } };
+  const generate = t.mock.method(model, 'generate').mock;
+  t.mock.method(model, 'prepareInput', async (messages: any) => {
+    return { messages: messages.map((message: any) => ({ ...message, content: Array.isArray(message.content) ? 'prepared image' : message.content })), async cleanup() { cleaned++; } };
   });
-  return { runtime, options, path, model, call, prepared, cleaned: () => cleaned };
+  return { runtime, options, path, model, call, generate, cleaned: () => cleaned };
 }
 const request = (model: string, text: string) => ({ provider: PROVIDER, model, messages: [{ role: 'user' as const, content: [{ type: 'text' as const, text }] }] });
 async function collect(stream: AsyncIterable<any>) { const result = []; for await (const item of stream) result.push(item); return result; }
@@ -113,10 +112,11 @@ test('plugin manages models and generates through stdio with HTTP unavailable', 
   const chunks = await collect(adapter.stream({ ...request(f.model.id, '你好'), maxTokens: 17, temperature: 0.25, system: 'Be concise', sessionId: 'conversation-1' }));
   assert.deepEqual(chunks.find(chunk => chunk.type === 'block-end').block, { type: 'text', text: '你好' });
   assert.deepEqual(chunks.at(-1), { type: 'finish', reason: { kind: 'stop' } });
-  assert.deepEqual(f.prepared[0].messages[0], { role: 'system', content: 'Be concise' });
-  assert.equal(f.prepared[0].options.maxTokens, 17);
-  assert.equal(f.prepared[0].options.temperature, 0.25);
-  assert.equal(f.prepared[0].options.sessionId, 'conversation-1');
+  const [messages, options] = f.generate.calls[0].arguments;
+  assert.deepEqual(messages[0], { role: 'system', content: 'Be concise' });
+  assert.equal(options.maxTokens, 17);
+  assert.equal(options.temperature, 0.25);
+  assert.equal(options.sessionId, 'conversation-1');
   assert.equal(f.cleaned(), 1);
   assert.equal((await f.call('models/unload', { id: f.model.id })).ok, true);
   assert.equal(f.model.describe().state, 'unloaded');
@@ -130,15 +130,16 @@ test('engine adapter preserves reasoning, tool fragments, token usage and tool h
   assert.deepEqual(blocks, [{ type: 'reasoning', text: 'Thinking' }, { type: 'tool-call', id: 'call-1', name: 'weather', arguments: '{"city":"上海"}' }]);
   assert.deepEqual(chunks.find(chunk => chunk.type === 'usage').usage, { inputTokens: 1, outputTokens: 3, totalTokens: 5, cacheReadTokens: 1 });
   assert.deepEqual(chunks.at(-1).reason, { kind: 'tool-calls' });
-  assert.equal(f.prepared[0].options.tools[0].function.name, 'weather');
+  assert.equal(f.generate.calls[0].arguments[1].tools[0].function.name, 'weather');
   const history: any = [
     { role: 'assistant', content: blocks },
     { role: 'tool', toolCallId: 'call-1', content: [{ type: 'text', text: '晴天' }] },
   ];
   await collect(adapter.stream({ provider: PROVIDER, model: f.model.id, messages: history }));
-  assert.equal(f.prepared[1].messages[0].reasoning_content, 'Thinking');
-  assert.equal(f.prepared[1].messages[0].tool_calls[0].function.arguments, '{"city":"上海"}');
-  assert.equal(f.prepared[1].messages[1].tool_call_id, 'call-1');
+  const [messages] = f.generate.calls[1].arguments;
+  assert.equal(messages[0].reasoning_content, 'Thinking');
+  assert.equal(messages[0].tool_calls[0].function.arguments, '{"city":"上海"}');
+  assert.equal(messages[1].tool_call_id, 'call-1');
   const limited = await collect(adapter.stream(request(f.model.id, 'fixture:length')));
   assert.deepEqual(limited.at(-1).reason, { kind: 'max-tokens' });
   const truncated = await collect(adapter.stream(request(f.model.id, 'fixture:truncated-tool')));
@@ -147,14 +148,14 @@ test('engine adapter preserves reasoning, tool fragments, token usage and tool h
 });
 
 test('image input reads the DSH attachment and cancellation releases the model', async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, '--fixture-vision');
   const attachment: any = { id: 'image', mediaType: 'image/png' };
   const adapter = new EngineAdapter(f.runtime.models, async ref => {
     assert.equal(ref, attachment);
     return { ref, data: Buffer.from('fixture-image') };
   });
   await collect(adapter.stream({ provider: PROVIDER, model: f.model.id, messages: [{ role: 'user', content: [{ type: 'image', attachment }] }] }));
-  assert.equal(f.prepared[0].messages[0].content[0].image_url.url, 'data:image/png;base64,' + Buffer.from('fixture-image').toString('base64'));
+  assert.equal(f.generate.calls[0].arguments[0][0].content[0].image_url.url, 'data:image/png;base64,' + Buffer.from('fixture-image').toString('base64'));
   const controller = new AbortController();
   const stream = adapter.stream({ ...request(f.model.id, 'wait'), signal: controller.signal });
   await stream.next();
@@ -184,7 +185,7 @@ test('RPC rejects untrusted, invalid and canceled requests without writes', asyn
   const result = await f.call('models/load', { id: f.model.id, options: {} }, AbortSignal.abort());
   assert.equal(result.ok, false);
   assert.equal(f.model.describe().state, 'unloaded');
-  assert.equal(f.prepared.length, 0);
+  assert.equal(f.generate.callCount(), 0);
 });
 
 test('RPC preserves uncertain writes and runtime locks survive until cleanup', async t => {

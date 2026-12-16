@@ -75,6 +75,7 @@ Writes are serialized and response frames are multiplexed by ID. EOF cancels
 unfinished generation and closes realtime state. Large multimodal tensors stay
 out of band in the existing controlled temporary files.
 
+The application Server handles `POST /v1/systemone` and calls `model.decide()` over the same local IPC connection as generation.
 For `decide`, use the worker's `health.decision_capabilities` profile. A paired decision
 model can use a different media processor from the primary model. The server prepares
 the ordered attachments through `model.plan_media` and `model.prepare` and sends both the

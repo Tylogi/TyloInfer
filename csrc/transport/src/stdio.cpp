@@ -937,8 +937,8 @@ public:
                     tyloi::engine::EngineRequest work;
                     auto decision = info.model_type == "lfm3_d1"
                         ? parse_runtime_decision(work, std::move(nlohmann::ordered_json::parse(line).at("params")),
-                                                 true, decision_inputs, parse_d1_decision_request)
-                        : parse_runtime_decision(work, std::move(params), true, decision_inputs, parse_decision_request);
+                                                 decision_inputs, parse_d1_decision_request)
+                        : parse_runtime_decision(work, std::move(params), decision_inputs, parse_decision_request);
                     if (!decision.model.empty() && decision.model != config_.model_name)
                         throw ApiError(404, "model_not_found", "the requested decision model is not served", "model");
                     auto done = std::make_shared<std::atomic<bool>>(false);

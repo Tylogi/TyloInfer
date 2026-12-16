@@ -12,6 +12,7 @@ import { Downloads } from "../../shared/inference/models/downloads/index.ts";
 import { Hub } from "../../shared/inference/models/hub.ts";
 import { Api } from "../api/server.ts";
 import { request as httpRequest } from "node:http";
+import { WebSocket } from "ws";
 
 async function fixture(token?: string) {
   const directory = await mkdtemp(join(tmpdir(), "tylo-api-"));
@@ -151,6 +152,44 @@ test("decision media accepts only image and video parts", async (t) => {
   ]) assert.equal((await f.call(path, "POST", { state: "x", ...input })).status, 400);
 });
 
+test("System One uses the selected model, generate scope and shared decision media", async t => {
+  const f = await fixture("root-test");
+  t.after(() => f.close());
+  const model = await f.models.get("fixture");
+  const input = { model: model.describe().name, state: "red", questions: { red: { type: "noul" } } };
+  const path = "/v1/systemone";
+  const read = f.api.auth.create("reader", ["models:read"]);
+  const key = f.api.auth.create("judge", ["generate"]);
+  assert.equal((await f.call(path, "POST", input, "")).status, 401);
+  assert.equal((await f.call(path, "POST", input, read.token)).status, 403);
+  assert.equal((await f.call(path, "POST", { ...input, model: "missing" })).status, 404);
+  for (const invalid of [
+    { model: undefined }, { questions: undefined }, { questions: {} }, { images: "file" },
+    { videos: ["file:///tmp/video"] }, { videos: ["data:video/mp4;base64,AQ=="], media: [] },
+    { mfq_multimodal: {}, media_prompt: "fake" }, { prefix_cache: true },
+  ]) assert.equal((await f.call(path, "POST", { ...input, ...invalid })).status, 400);
+
+  const answers = { red: { noul: 0.99 } };
+  const decide = t.mock.method(model, "decide", async () => ({ answers }));
+  const image = "data:image/png;base64,AQ==";
+  const video = "data:video/mp4;base64,Ag==";
+  const response = await f.call(path, "POST", {
+    ...input, state: undefined, images: [image], videos: [video],
+  }, key.token);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { answers });
+  const [body, options] = decide.mock.calls[0]!.arguments;
+  assert.deepEqual(body, {
+    ...input, state: "", media: [
+      { type: "image_url", image_url: { url: image } },
+      { type: "video_url", video_url: { url: video } },
+    ],
+  });
+  assert.ok(options?.signal instanceof AbortSignal);
+  assert.equal((await f.call("/v1/decisions", "POST", input, key.token)).status, 200);
+  assert.deepEqual(decide.mock.calls[1]!.arguments[0], input);
+});
+
 test("HTTP uses model objects, native generation and standard chat protocols", async () => {
   const f = await fixture();
   try {
@@ -268,7 +307,9 @@ test("cancel reaches the running engine and never persists a partial assistant m
     const reader = response.body!.getReader();
     await reader.read();
     const cancelled = await (
-      await f.call(`/api/sessions/${session.id}/requests/cancel/cancel`, "POST")
+      await fetch(f.url + `/api/sessions/${session.id}/requests/cancel/cancel`, {
+        method: "POST", headers: { "content-type": "application/json" },
+      })
     ).json();
     assert.equal(cancelled.state, "cancelled");
     while (!(await reader.read()).done) {
@@ -277,6 +318,10 @@ test("cancel reaches the running engine and never persists a partial assistant m
     assert.equal(session.messages().length, 1);
     assert.equal(session.request("cancel").state, "cancelled");
     assert.equal((await f.models.get(model.id)).describe().activeRequests, 0);
+    const deleted = await fetch(f.url + `/api/sessions/${session.id}`, {
+      method: "DELETE", headers: { "content-type": "application/json" },
+    });
+    assert.equal(deleted.status, 200);
   } finally {
     await f.close();
   }
@@ -323,6 +368,27 @@ test("removed routes and old option names are rejected, even with a web UI", asy
   } finally {
     await f.close();
   }
+});
+
+test("API hooks preserve preflight, JSON errors and raw uploads", async t => {
+  const f = await fixture("root-test");
+  t.after(() => f.close());
+  const headers = { authorization: "Bearer root-test", "content-type": "application/json" };
+  const options = await fetch(f.url + "/v1/systemone", {
+    method: "OPTIONS", headers: { origin: f.url },
+  });
+  assert.equal(options.status, 204);
+  assert.equal(options.headers.get("access-control-allow-origin"), f.url);
+  const invalid = await fetch(f.url + "/v1/systemone", { method: "POST", headers, body: "{" });
+  assert.equal(invalid.status, 400);
+  assert.equal((await invalid.json()).error.code, "invalid_json");
+  const upload = await fetch(f.url + "/api/media", { method: "POST", headers, body: "{" });
+  assert.equal(upload.status, 201);
+  const file = await f.call("/api/media/" + (await upload.json()).id);
+  assert.equal(await file.text(), "{");
+  const badPath = await f.call("/api/models/%zz");
+  assert.equal(badPath.status, 400);
+  assert.equal((await badPath.json()).error.code, "invalid_path");
 });
 
 test("auth scopes, origin checks and uploaded active content stay isolated", async () => {
@@ -591,4 +657,48 @@ test("OpenAI and native sessions preserve media across text follow-ups", async t
     { role: "user", content: "And next?" },
   ]);
   assert.equal(session.messages().length, 8);
+});
+
+test("realtime WebSocket checks origin, query and scope before upgrade", async t => {
+  const f = await fixture("root-test");
+  t.after(() => f.close());
+  const model = await f.models.get("fixture");
+  const base = f.url.replace(/^http/, "ws");
+  const path = `/api/models/${model.id}/realtime`;
+  const protocols = (key: string) => ["tyloinfer", `auth.${Buffer.from(key).toString("base64url")}`];
+  const auth = protocols("root-test");
+  const read = f.api.auth.create("reader", ["models:read"]);
+
+  const status = (route: string, protocols: string[], origin?: string) =>
+    new Promise<number>((resolve, reject) => {
+      const socket = new WebSocket(base + route, protocols, { origin });
+      socket.once("open", () => {
+        socket.close();
+        reject(new Error("WebSocket unexpectedly opened"));
+      });
+      socket.once("unexpected-response", (_request, response) => {
+        response.resume();
+        resolve(response.statusCode ?? 0);
+      });
+      socket.once("error", reject);
+    });
+
+  assert.equal(await status("/health", auth), 404);
+  assert.equal(await status(path + "?unexpected=true", auth), 404);
+  assert.equal(await status(path, ["other"]), 400);
+  assert.equal(await status(path, ["tyloinfer"]), 401);
+  assert.equal(await status(path, auth, "https://untrusted.example"), 403);
+  assert.equal(await status(path, protocols(read.token)), 403);
+
+  t.mock.method(model, "realtime", async () => ({
+    async *events() { yield { type: "ready" }; },
+    async send() {},
+    async close() {},
+  }));
+  const received = await new Promise<unknown>((resolve, reject) => {
+    const socket = new WebSocket(base + path, auth);
+    socket.once("message", data => resolve(JSON.parse(data.toString())));
+    socket.once("error", reject);
+  });
+  assert.deepEqual(received, { type: "ready" });
 });

@@ -11,11 +11,13 @@ import type { BeginGeneration } from "../sessions/types.ts";
 import type { Sessions } from "../sessions/sessions.ts";
 import { HttpRequest } from "./http.ts";
 import {
+  decision,
   generationOptions,
   integer,
   messages,
   object,
   string,
+  systemOne,
 } from "./validation.ts";
 import { errorMessage, ServerError } from "../../shared/inference/errors.ts";
 
@@ -86,8 +88,14 @@ export class GenerationController {
     this.#sessions = sessions;
   }
 
+  async decide(http: HttpRequest, modelId?: string) {
+    const input = modelId === undefined ? systemOne(http.request.body) : decision(http.request.body);
+    const model = await this.#models.get(modelId ?? string(input.model, "model", 512));
+    return model.decide(input, { signal: http.signal });
+  }
+
   async generate(http: HttpRequest, modelId: string): Promise<void> {
-    const input = object(await http.json(), ["messages", "options", "stream"]);
+    const input = object(http.request.body, ["messages", "options", "stream"]);
     const history = messages(input.messages);
     const options = generationOptions(input.options);
     if (input.stream !== undefined && typeof input.stream !== "boolean")
@@ -102,12 +110,12 @@ export class GenerationController {
       if (input.stream) await http.event(event.event, event);
     }
     result.check();
-    if (input.stream) http.response.end();
-    else http.send(result.json());
+    if (input.stream) http.reply.raw.end();
+    else http.reply.send(result.json());
   }
 
   async session(http: HttpRequest, sessionId: string): Promise<void> {
-    const input = object(await http.json(), [
+    const input = object(http.request.body, [
       "requestId",
       "expectedRevision",
       "model",
@@ -144,8 +152,8 @@ export class GenerationController {
     };
     if (input.stream) {
       await http.event("complete", output);
-      http.response.end();
-    } else http.send(output);
+      http.reply.raw.end();
+    } else http.reply.send(output);
   }
 
   private async runSession(
@@ -197,7 +205,7 @@ export class GenerationController {
   }
 
   async openai(http: HttpRequest): Promise<void> {
-    const input = object(await http.json(), [
+    const input = object(http.request.body, [
       "model",
       "messages",
       "stream",
@@ -335,9 +343,9 @@ export class GenerationController {
           usage: result.usage,
         });
       await http.data("[DONE]");
-      http.response.end();
+      http.reply.raw.end();
     } else
-      http.send({
+      http.reply.send({
         ...base,
         object: "chat.completion",
         choices: [
@@ -352,7 +360,7 @@ export class GenerationController {
   }
 
   async anthropic(http: HttpRequest): Promise<void> {
-    const input = object(await http.json(), [
+    const input = object(http.request.body, [
       "model",
       "messages",
       "system",
@@ -638,7 +646,7 @@ export class GenerationController {
       output_tokens: result.usage?.completion_tokens ?? 0,
     };
     if (!input.stream) {
-      http.send({
+      http.reply.send({
         id,
         type: "message",
         role: "assistant",
@@ -671,6 +679,6 @@ export class GenerationController {
       usage,
     });
     await emit("message_stop", {});
-    http.response.end();
+    http.reply.raw.end();
   }
 }

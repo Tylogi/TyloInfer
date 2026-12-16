@@ -9,7 +9,7 @@ const send = frame => process.stdout.write(JSON.stringify(frame) + '\n');
 send({ type: 'ready' });
 createInterface({ input: process.stdin }).on('line', line => {
   const { id, op, params = {} } = JSON.parse(line);
-  if (op === 'health') send({ id, type: 'result', data: { status: 'ok', model, model_type: 'fixture' } });
+  if (op === 'health') send({ id, type: 'result', data: { status: 'ok', model, model_type: 'fixture', vision_available: process.argv.includes('--fixture-vision') } });
   else if (op === 'generate') {
     const text = params.input.messages.at(-1).content;
     if (text === 'fixture:tools' || text === 'fixture:truncated-tool') {

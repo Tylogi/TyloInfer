@@ -356,7 +356,7 @@ protected:
     }
     void prepare_request(engine::Request& request, bool) override {
         if (!request.submitted.decision)
-            throw std::invalid_argument("d1 is a decision model; use /v1/systemone");
+            throw std::invalid_argument("d1 is a decision model; use the decide operation");
         request.decisions.emplace();
         request.output.emplace(request.input, nullptr, request.submitted.id);
     }
