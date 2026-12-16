@@ -190,7 +190,7 @@ Json prepare(const Json& request) {
         radio(inputs, out);
     else if (arch == "deepseek_v4" || arch == "deepseek_v41")
         deepseek(arch == "deepseek_v41", inputs, out);
-    else if (arch == "qwen3_5" || arch == "qwen4_exp" || arch == "glm5_next")
+    else if (arch == "qwen3_5" || arch == "qwen4" || arch == "qwen4_exp" || arch == "glm5_next")
         grid(arch, inputs, out);
     else
         throw std::runtime_error("Unsupported media architecture");

@@ -192,7 +192,8 @@ std::vector<float> prepare_frame(const Image& image, const Family& family, bool 
 
 void grid(const std::string& architecture, const std::vector<Input>& inputs, Output& output) {
     const bool glm = architecture == "glm5_next";
-    require(glm || architecture == "qwen3_5" || architecture == "qwen4_exp", "Unsupported grid architecture");
+    require(glm || architecture == "qwen3_5" || architecture == "qwen4" || architecture == "qwen4_exp",
+            "Unsupported grid architecture");
     const Family& family = glm ? kGlm : kQwen;
     const int columns = 3 * kTemporal * family.patch * family.patch;
     std::vector<float> pixels;

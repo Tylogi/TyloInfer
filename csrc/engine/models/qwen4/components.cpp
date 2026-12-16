@@ -36,7 +36,7 @@ tyloi::models::Info Model::info() const {
 
 MfqModelCapabilities Model::capabilities() const {
     const bool vision = parts && parts->grid_vision.has_value();
-    return {graph.architecture, graph.has_component("text"), vision, false,
+    return {graph.architecture, graph.has_component("text"), vision, vision,
         false, false, false, predictor() != nullptr, "model"};
 }
 

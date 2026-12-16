@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+struct MfqMultimodalInput;
+
 namespace tyloi {
 
 // Backend-neutral geometry and canonical tensor roles for grid_vit components.
@@ -96,6 +98,16 @@ struct GridMropePositions {
     std::int64_t token_count = 0;
     int decode_delta = 0;
 };
+
+struct GridVisionPrompt {
+    std::vector<GridShape> grids;
+    std::vector<std::int64_t> placeholders;
+    GridMropePositions positions;
+};
+
+GridVisionPrompt prepare_grid_prompt(
+    const MfqMultimodalInput& media, const std::vector<std::int64_t>& tokens,
+    std::int64_t image_id, std::int64_t video_id, const GridVisionConfig& config);
 
 GridMropePositions build_grid_mrope_positions(
     const std::vector<std::int64_t>& token_ids,

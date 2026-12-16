@@ -33,7 +33,7 @@ Tensor Model::decision_logits(const Tensor& hidden, const Tensor& labels) const 
 }
 
 MfqModelCapabilities Model::capabilities() const {
-    return {graph.architecture, graph.has_component("text"), vision.has_value(), false,
+    return {graph.architecture, graph.has_component("text"), vision.has_value(), vision.has_value(),
             false, false, false, bool(mtp), "model-graph"};
 }
 
