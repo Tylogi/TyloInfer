@@ -373,4 +373,36 @@ template <typename T, int D>
     }
   }
 }
+
+// One SIMD group owns eight channels of one sparse tree attention row.
+// A lane merges the same two partitions as in the 32x32 reduction. Reading
+// by partition directly avoids transposing each channel in threadgroup memory.
+kernel void mfq_qsa_tree_reduce_f16_64(
+    device const float4* partials [[buffer(0)]],
+    device const float* sums [[buffer(1)]],
+    device const float* maxs [[buffer(2)]],
+    device half* out [[buffer(3)]],
+    constant int& partitions [[buffer(4)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    constexpr uint channels = 256, groups = channels / 8;
+    const uint row = group / groups, first = (group % groups) * 8;
+    const uint split = row * uint(partitions) + lane;
+    const float a = maxs[split], b = maxs[split + 32];
+    const float peak = simd_max(max(a, b));
+    const float wa = fast::exp(a - peak), wb = fast::exp(b - peak);
+    const float mass = simd_sum(wa * sums[split] + wb * sums[split + 32]);
+    constexpr uint next = 32 * (channels / 4);
+    partials += split * (channels / 4) + first / 4;
+    const float4 lo = wa * partials[0] + wb * partials[next];
+    const float4 hi = wa * partials[1] + wb * partials[next + 1];
+    out += row * channels + first;
+    for (uint i = 0; i < 4; ++i) {
+        const float x = simd_sum(lo[i]), y = simd_sum(hi[i]);
+        if (lane == 0) {
+            out[i] = mass > 0.f ? half(x / mass) : half(0);
+            out[i + 4] = mass > 0.f ? half(y / mass) : half(0);
+        }
+    }
+}
 )TI_SDPA";

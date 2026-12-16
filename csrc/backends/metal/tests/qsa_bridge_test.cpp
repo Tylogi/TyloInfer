@@ -75,12 +75,17 @@ void sparse_branches(int heads) {
         paths[row * 9] = int(path.size());
         std::copy(path.begin(), path.end(), paths.begin() + row * 9 + 1);
         for (int kv = 0; kv < 2; ++kv) {
-            std::fill_n(values.begin() + (kv * count + row) * 256, 256, float(row + 1 + kv));
             double sum = 0.;
             for (int node : path) sum += node + 1 + kv;
             const int selected = 2048 + (history + int(path.size())) % 4;
             const double average = sum / (path.size() + (selected - path.size()) * std::exp(-8.));
-            std::fill_n(expected.begin() + (row * heads + kv * heads / 2) * 256, heads / 2 * 256, float(average));
+            // Distinguish each channel, including the two halves of an eight-channel tile.
+            for (int d = 0; d < 256; ++d) {
+                const float factor = ((d * 73) % 256 + 1) / 256.f;
+                values[(kv * count + row) * 256 + d] = (row + 1 + kv) * factor;
+                for (int h = 0; h < heads / 2; ++h)
+                    expected[(row * heads + kv * heads / 2 + h) * 256 + d] = float(average) * factor;
+            }
         }
     }
     const auto q = mx::ones({1, heads, count, 256}, mx::float16);
