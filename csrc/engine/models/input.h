@@ -2,6 +2,7 @@
 
 #include "engine/tensor/tensor.h"
 #include "engine/ops/ops.h"
+#include "engine/state/session/media.h"
 
 #include <cstdint>
 #include <chrono>
@@ -112,6 +113,7 @@ struct Prepared {
     Tensor positions;
     int decode_position_delta = 0;
     std::string cache_key;
+    std::vector<MediaSpan> media_spans;
     Tensor image_mask;
 
     bool transformed() const noexcept {

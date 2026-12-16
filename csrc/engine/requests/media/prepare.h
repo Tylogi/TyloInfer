@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -12,6 +13,7 @@
 
 namespace tyloi::media {
 using Json = nlohmann::ordered_json;
+inline constexpr std::array<uint8_t, 8> tensor_file_magic{'M', 'F', 'Q', 'M', 'M'};
 
 // Decoded frames use interleaved RGB, in [0, 255].
 struct Image {
@@ -60,6 +62,7 @@ struct Processor {
     std::vector<std::string_view> reserved;
     bool audio = false;
     bool system_image = true;
+    bool interleaved_vision = false;
 };
 std::vector<int> qwen4_frames(std::span<const double> times, double fps);
 std::vector<int> minicpm_frames(std::span<const double> times, double fps);

@@ -194,7 +194,7 @@ void check_sidecar_publication() {
 void check_ancestry_eviction() {
     using namespace tyloi::cache;
     const auto root = temporary_directory();
-    constexpr std::uint64_t file_bytes = 156 + 4;
+    constexpr std::uint64_t file_bytes = 152 + 4;
     PrefixBlockStoreConfig config{root, "durable-prefix-ancestry", 4, 4096, 0, 8};
     config.min_disk_free_bytes = 0;
     config.max_pending_bytes = 0;
@@ -582,7 +582,7 @@ int main() try {
         std::ifstream record(text, std::ios::binary);
         std::array<char, 8> magic{};
         record.read(magic.data(), magic.size());
-        require(std::string(magic.data(), 7) == "MFQTXT1", "token record has incorrect header");
+        require(std::string(magic.data(), 6) == "MFQTXT", "token record has incorrect header");
         record.seekg(108);
         for (const auto token : sequence) {
             std::array<unsigned char, 8> bytes{};

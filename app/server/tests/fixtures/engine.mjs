@@ -5,7 +5,7 @@ if (process.argv.includes('--runtime-info-json')) {
 }
 const model = process.argv[process.argv.indexOf('--model-name') + 1];
 const pending = new Set();
-const send = frame => process.stdout.write(JSON.stringify({ v: 1, ...frame }) + '\n');
+const send = frame => process.stdout.write(JSON.stringify(frame) + '\n');
 send({ type: 'ready' });
 createInterface({ input: process.stdin }).on('line', line => {
   const { id, op, params = {} } = JSON.parse(line);

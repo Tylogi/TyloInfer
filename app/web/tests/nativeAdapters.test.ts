@@ -15,7 +15,7 @@ import type { ModelDescription } from '../shared/api/resources/modelObjects';
 const model: ModelDescription = { id: 'model-a', name: 'Sample', format: 'gguf', source: 'local', bytes: 1000,
   state: 'unloaded', activeRequests: 0, settings: {} };
 const inspection = { architecture: 'example', config: { model_type: 'qwen4_exp', num_hidden_layers: 1 },
-  qsa_cache_layout: { version: 1 }, sparse_attention: true, tensors: {}, experts: [], graph: {} };
+  qsa_cache_layout: { tokens_per_block: 4 }, sparse_attention: true, tensors: {}, experts: [], graph: {} };
 const calls: { path: string; method: string; body: any }[] = [];
 let handler: (path: string, method: string, body: any) => unknown | Promise<unknown>;
 beforeEach(() => {
@@ -157,7 +157,7 @@ it.each([[true, 262144], [false, 32768]])('uses the displayed default context fo
   const base = handler;
   handler = (path, method, body) => {
     if (path === '/api/models/model-a/analysis') return { ...inspection, sparse_attention: sparse,
-      qsa_cache_layout: sparse ? { version: 1 } : undefined };
+      qsa_cache_layout: sparse ? { tokens_per_block: 4 } : undefined };
     if (path.endsWith('/load')) return { ...model, state: 'loaded' };
     return base(path, method, body);
   };

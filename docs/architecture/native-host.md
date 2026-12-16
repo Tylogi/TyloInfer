@@ -60,7 +60,7 @@ execution group can run in the same process.
 ## 2. A load and unload cycle
 
 1. **Start**. The InferenceService starts the Host after holding the data directory lock. The InferenceService passes startup information over
-   stdin, and the Host declares its version, role, and capabilities on both connections.
+   stdin, and the Host declares its role and capabilities on both connections.
    The InferenceService only allows local requests after both channels complete the handshake. Zero Engines are allowed when the Host is ready.
 2. **Inspect**. TypeScript can query hardware and models directly. The Host returns facts such as device identity, available
    memory, model context limits, and KV layout.
@@ -100,7 +100,6 @@ written only after one frame is fully written. Logs go to stderr only. TypeScrip
 
 | Field | Convention |
 | --- | --- |
-| `v` | Protocol major version. Incompatible versions are rejected at handshake; new optional capabilities are declared through the capability list. |
 | `id` | Allocated by TypeScript and unique across all channels of that Host connection. All responses return the original ID. |
 | `params.instance_id` | The operation target. Machine-level queries do not need this field. The Host verifies instance ownership and state before forwarding. |
 | `params.target_id` | The original request a cancellation points to. The cancellation command itself also has an independent ID. |
@@ -113,18 +112,18 @@ The `data.request_id` in generated content is for business records; transport di
 The following is an example of the target protocol. The model instance is `e7`; TypeScript first starts generation, then queries machine status.
 
 ```jsonl
-{"v":1,"id":"g1","op":"generate","params":{"instance_id":"e7","input":{"messages":[{"role":"user","content":"你好"}]},"stream":true}}
-{"v":1,"id":"h1","op":"hardware.status","params":{}}
+{"id":"g1","op":"generate","params":{"instance_id":"e7","input":{"messages":[{"role":"user","content":"你好"}]},"stream":true}}
+{"id":"h1","op":"hardware.status","params":{}}
 ```
 
 TypeScript may receive responses in the following order. The example omits business fields unrelated to dispatch.
 
 ```jsonl
-{"v":1,"id":"g1","type":"event","data":{"event":"delta","delta":{"content":"你"}}}
-{"v":1,"id":"h1","type":"result","data":{"available_bytes":8589934592,"sample_age_ms":42,"stale":false}}
-{"v":1,"id":"g1","type":"event","data":{"event":"delta","delta":{"content":"好"}}}
-{"v":1,"id":"g1","type":"event","data":{"event":"complete","finish_reason":"stop"}}
-{"v":1,"id":"g1","type":"done"}
+{"id":"g1","type":"event","data":{"event":"delta","delta":{"content":"你"}}}
+{"id":"h1","type":"result","data":{"available_bytes":8589934592,"sample_age_ms":42,"stale":false}}
+{"id":"g1","type":"event","data":{"event":"delta","delta":{"content":"好"}}}
+{"id":"g1","type":"event","data":{"event":"complete","finish_reason":"stop"}}
+{"id":"g1","type":"done"}
 ```
 
 The query `h1` completes first; the two fragments of `g1` are still concatenated in their original order.
@@ -144,8 +143,8 @@ subsequent responses. Use Unix domain sockets on macOS and Linux,
 and named pipes on Windows. The two connections are read and written independently; isolation is required from TypeScript to Host
 and from Host to each Engine. Splitting only the first hop still lets cancellation get stuck behind Engine output.
 
-The InferenceService creates two private connections per start, passes endpoints and one-time credentials over stdin, and verifies
-version, role, and capabilities one by one. After the handshake completes, it closes the listening endpoints; stdin is used
+The InferenceService creates two private connections per start, passes endpoints and one-time credentials over stdin, and checks
+the credential, channel role and capabilities on each connection. After the handshake completes, it closes the listening endpoints; stdin is used
 only to detect parent process exit. When the Host creates an Engine, it passes a pair of connected bidirectional endpoints
 directly; the child process takes over the handles and redirects ordinary output to stderr. Neither hop listens on a TCP port.
 Credentials are not placed on the command line or in logs. Public HTTP clients cannot specify executables,
@@ -179,10 +178,10 @@ The first line is sent by the Host, the second by TypeScript, and the last two b
 original generation request `g1` are tracked separately.
 
 ```jsonl
-{"v":1,"id":"g1","type":"event","data":{"event":"request.registered","instance_id":"e7"}}
-{"v":1,"id":"c1","op":"request.cancel","params":{"target_id":"g1","instance_id":"e7"}}
-{"v":1,"id":"c1","type":"result","data":{"accepted":true}}
-{"v":1,"id":"g1","type":"event","data":{"event":"request.released","instance_id":"e7"}}
+{"id":"g1","type":"event","data":{"event":"request.registered","instance_id":"e7"}}
+{"id":"c1","op":"request.cancel","params":{"target_id":"g1","instance_id":"e7"}}
+{"id":"c1","type":"result","data":{"accepted":true}}
+{"id":"g1","type":"event","data":{"event":"request.released","instance_id":"e7"}}
 ```
 
 TypeScript consumes the above control notices internally and must not turn them into chat content. Normal generation waits for both

@@ -77,7 +77,7 @@ private:
 };
 
 // A graph-selected prompt component. It owns the media tower and translates
-// the shared grid_vision.v1 contract into the shared PreparedPrompt contract;
+// the shared grid_vision contract into the shared PreparedPrompt contract;
 // the language model remains unaware of image/video preprocessing details.
 class MlxGridVisionPromptComponent {
 public:

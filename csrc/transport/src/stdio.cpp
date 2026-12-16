@@ -49,14 +49,13 @@ struct WorkerChannels {
         if (!tyloi::ipc::write_line(0, frame.dump())) std::_Exit(1);
     }
     void notify(const std::string& id, const char* event) {
-        send({{"v",1},{"id",id},{"type","event"},{"data",{{"event",event}}}});
+        send({{"id",id},{"type","event"},{"data",{{"event",event}}}});
     }
     void listen() {
         tyloi::ipc::Reader reader(0);
         std::string line;
         while (reader.next(line)) {
             const auto frame = json::parse(line);
-            if (frame.at("v") != 1) break;
             if (frame.at("op") == "shutdown") std::_Exit(0);
             std::function<void(const json&)> handle;
             { std::lock_guard lock(requests); handle = dispatch; }
@@ -170,10 +169,7 @@ public:
         };
         std::vector<Task> tasks;
 
-        const auto send = [](json frame) {
-            frame["v"] = 1;
-            return write_stdio_protocol(frame);
-        };
+        const auto send = [](json frame) { return write_stdio_protocol(frame); };
         const auto send_result = [&](const std::string & id, json data) {
             return send({
                 {"id", id},
@@ -357,7 +353,7 @@ public:
                             engine.cancel_async(target);
                             if (jev_) jev_->cancel_async(target);
                         } catch (const std::exception& e) {
-                            worker->send({{"v",1},{"id",id},{"type","error"},{"error",{
+                            worker->send({{"id",id},{"type","error"},{"error",{
                                 {"code","runtime_cancel_failed"},{"message",e.what()},{"status_code",503}}}});
                             return;
                         }
@@ -365,7 +361,7 @@ public:
                 } else if (op == "health") data = health();
                 else if (op == "status") data = status();
                 else throw std::runtime_error("Unsupported worker control command");
-                worker->send({{"v",1},{"id",id},{"type","result"},{"data",std::move(data)}});
+                worker->send({{"id",id},{"type","result"},{"data",std::move(data)}});
             };
         }
         if (worker) send({{"type", "ready"}, {"transport", "dual"}});
@@ -384,10 +380,10 @@ public:
                         "stdio frame exceeds 64 MiB");
                 }
                 const json request = json::parse(line);
-                if (!request.is_object() || request.value("v", 0) != 1) {
+                if (!request.is_object()) {
                     throw ApiError(
                         400, "backend_protocol_error",
-                        "stdio request requires protocol version 1");
+                        "stdio request must be an object");
                 }
                 if (request.contains("id")) {
                     if (!request["id"].is_string()) {
@@ -1125,7 +1121,7 @@ void prepare_mfq_ipc_transport() {
 }
 
 void report_stdio_load_progress(std::size_t completed, std::size_t total) {
-    write_stdio_protocol({{"v", 1}, {"type", "load_progress"}, {"completed", completed}, {"total", total}});
+    write_stdio_protocol({{"type", "load_progress"}, {"completed", completed}, {"total", total}});
 }
 
 void prepare_mfq_stdio_transport() {

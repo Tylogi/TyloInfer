@@ -1,4 +1,5 @@
 #include "engine/models/qwen4/session_codec.h"
+#include "engine/models/session/codec.h"
 
 #include "engine/models/session/snapshot.h"
 #include "engine/models/qwen4/ram_session.h"
@@ -11,19 +12,16 @@
 
 namespace tyloi::models::qwen4 {
 namespace {
-constexpr std::array<uint8_t,8> qwen4_magic{'M','F','Q','C','U','D','6',0};
-constexpr std::array<uint8_t,8> legacy_magic{'M','F','Q','C','U','D','2',0};
-struct Qwen4PagedHeader { uint32_t start,count,layers;bool exact,mtp; uint32_t version; };
+struct Qwen4PagedHeader { uint32_t start,count,layers;bool exact,mtp; };
 Qwen4PagedHeader read_qwen4_header(SessionBlockReader& reader) {
     std::array<uint8_t,8> magic{};reader.raw(magic.data(),magic.size(),"magic");
-    const auto version=reader.scalar<uint32_t>("version");
-    if((magic!=qwen4_magic && magic!=legacy_magic) || (version!=1 && version!=2 && version!=3))
+    if(magic!=SessionBlockMagic::qwen4)
         throw CudaSessionStateError("unsupported Qwen4 prefix cache payload");
     const auto start=reader.scalar<uint32_t>("start"), count=reader.scalar<uint32_t>("count"),
         layers=reader.scalar<uint32_t>("layers"), flags=reader.scalar<uint32_t>("exact boundary");
-    if (version >= 3 ? (flags > 3 || flags == 2) : flags > 1)
+    if (flags > 3 || flags == 2)
         throw CudaSessionStateError("invalid Qwen4 checkpoint flags");
-    Qwen4PagedHeader header{start,count,layers,flags!=0,version>=3 && (flags&2)!=0,version};
+    Qwen4PagedHeader header{start,count,layers,flags!=0,(flags&2)!=0};
     if(!header.count || !header.layers || header.layers>4096)throw CudaSessionStateError("invalid Qwen4 prefix geometry");
     return header;
 }
@@ -50,7 +48,7 @@ void read_recurrent(SessionBlockReader& reader,tyloi::models::qwen4::LayerSnapsh
     if(count>65536)throw CudaSessionStateError("invalid Qwen4 PLE history");
     for(uint32_t i=0;i<count;++i)layer.ple_tokens.push_back(reader.scalar<int64_t>("PLE token"));
 }
-void write_qwen4_mtp(SessionBlockWriter& writer,const MtpSessionState& state,uint32_t version) {
+void write_qwen4_mtp(SessionBlockWriter& writer,const MtpSessionState& state) {
     const auto* snapshot=std::get_if<tyloi::models::qwen4::MtpSnapshot>(&state.payload);
     if(!snapshot || snapshot->positions.size()!=snapshot->layers.size() ||
         snapshot->lengths.size()!=snapshot->layers.size() ||
@@ -61,18 +59,15 @@ void write_qwen4_mtp(SessionBlockWriter& writer,const MtpSessionState& state,uin
     writer.scalar<uint32_t>(uint32_t(snapshot->layers.size()));
     for(std::size_t i=0;i<snapshot->layers.size();++i) {
         const auto& layer=snapshot->layers[i];
-        if(version>=3) {
-            writer.scalar<int64_t>(snapshot->lengths[i]);writer.scalar<uint32_t>(layer.ram?1:0);
-        }
+        writer.scalar<int64_t>(snapshot->lengths[i]);writer.scalar<uint32_t>(layer.ram?1:0);
         if(layer.ram) {
-            if(version<3 || snapshot->lengths[i]<=0 || layer.ram->tokens!=snapshot->lengths[i] || layer.keys || layer.values || layer.index)
+            if(snapshot->lengths[i]<=0 || layer.ram->tokens!=snapshot->lengths[i] || layer.keys || layer.values || layer.index)
                 throw CudaSessionStateError("invalid Qwen4 MTP RAM QSA state");
             write_ram_page(writer,*layer.ram,0,size_t(snapshot->lengths[i]),true);
         } else {
             write_optional(writer,layer.keys,layer.devices[0]);write_optional(writer,layer.values,layer.devices[1]);write_optional(writer,layer.index,layer.devices[2]);
         }
         write_recurrent(writer,layer);write_optional(writer,snapshot->positions[i],snapshot->positions_devices.empty() ? std::nullopt : snapshot->positions_devices[i]);
-        if(version<3)writer.scalar<int64_t>(snapshot->lengths[i]);
     }
 }
 std::size_t qwen4_layer_bytes(const tyloi::models::qwen4::LayerSnapshot& layer) {
@@ -83,7 +78,7 @@ std::size_t qwen4_layer_bytes(const tyloi::models::qwen4::LayerSnapshot& layer) 
     return bytes;
 }
 using PageSource = std::shared_ptr<const tyloinfer::qsa::RamKvReadSource>;
-MtpSessionState read_qwen4_mtp(SessionBlockReader& reader,uint32_t version,const PageSource& source) {
+MtpSessionState read_qwen4_mtp(SessionBlockReader& reader,const PageSource& source) {
     MtpSessionState state;state.cache_pos=reader.scalar<int64_t>("MTP position");
     std::optional<::tyloi::Device> hidden_device; auto hidden=read_optional(reader,hidden_device);
     if(hidden)state.bytes=session_tensor_bytes(hidden);
@@ -93,8 +88,8 @@ MtpSessionState read_qwen4_mtp(SessionBlockReader& reader,uint32_t version,const
     auto& snapshot=state.payload.emplace<tyloi::models::qwen4::MtpSnapshot>();snapshot.hidden_device=hidden_device;
     for(uint32_t i=0;i<count;++i) {
         tyloi::models::qwen4::LayerSnapshot layer;
-        const auto length=version>=3 ? reader.scalar<int64_t>("MTP layer position") : int64_t(0);
-        const auto kind=version>=3 ? reader.scalar<uint32_t>("MTP layer kind") : 0;
+        const auto length=reader.scalar<int64_t>("MTP layer position");
+        const auto kind=reader.scalar<uint32_t>("MTP layer kind");
         if(kind>1)throw CudaSessionStateError("invalid Qwen4 MTP layer kind");
         if(kind) {
             if(length<=0 || uint64_t(length)>SIZE_MAX)throw CudaSessionStateError("invalid Qwen4 MTP RAM QSA length");
@@ -105,9 +100,9 @@ MtpSessionState read_qwen4_mtp(SessionBlockReader& reader,uint32_t version,const
         }
         read_recurrent(reader,layer);state.bytes+=qwen4_layer_bytes(layer);snapshot.layers.push_back(std::move(layer));
         std::optional<::tyloi::Device> device; auto positions=read_optional(reader,device);if(positions)state.bytes+=session_tensor_bytes(positions);snapshot.positions.push_back(std::move(positions));snapshot.positions_devices.push_back(device);
-        snapshot.lengths.push_back(version>=3 ? length : reader.scalar<int64_t>("MTP layer position"));
+        snapshot.lengths.push_back(length);
     }
-    // Older DFlash2 snapshots used the Qwen4 envelope for [window, heads, width] rings.
+    // DFlash2 snapshots use the same MTP envelope with ring-shaped KV tensors.
     if(std::all_of(snapshot.layers.begin(),snapshot.layers.end(),[&](const auto& layer) {
         const auto i=std::size_t(&layer-snapshot.layers.data());
         return layer.keys && layer.values && layer.keys.dim()==3 && layer.values.dim()==3 &&
@@ -130,13 +125,13 @@ MtpSessionState read_qwen4_mtp(SessionBlockReader& reader,uint32_t version,const
     return state;
 }
 
-void write_dflash_mtp(SessionBlockWriter& writer,const MtpSessionState& state,uint32_t version) {
+void write_dflash_mtp(SessionBlockWriter& writer,const MtpSessionState& state) {
     const auto& rings=std::get<std::vector<KvSnapshot>>(state.payload);
     if(rings.empty() || rings.size()>64)throw CudaSessionStateError("invalid DFlash2 session layers");
-    MtpSessionState legacy;
-    legacy.cache_pos=state.cache_pos;
-    legacy.last_target_hidden=state.last_target_hidden;
-    auto& snapshot=legacy.payload.emplace<MtpSnapshot>();
+    MtpSessionState converted;
+    converted.cache_pos=state.cache_pos;
+    converted.last_target_hidden=state.last_target_hidden;
+    auto& snapshot=converted.payload.emplace<MtpSnapshot>();
     snapshot.hidden_device=rings.front().target_device();
     for(const auto& ring:rings) {
         validate_kv(ring);
@@ -151,7 +146,7 @@ void write_dflash_mtp(SessionBlockWriter& writer,const MtpSessionState& state,ui
         snapshot.positions.emplace_back();
         snapshot.lengths.push_back(state.cache_pos);
     }
-    write_qwen4_mtp(writer,legacy,version);
+    write_qwen4_mtp(writer,converted);
 }
 }
 
@@ -164,14 +159,12 @@ SessionBlockPayload encode_block(const TextSessionState& state,size_t block_size
     const bool exact=start+count==state.tokens.size();
     const bool dflash=state.mtp && std::holds_alternative<std::vector<KvSnapshot>>(state.mtp->payload);
     const auto* mtp=state.mtp?std::get_if<MtpSnapshot>(&state.mtp->payload):nullptr;
-    const auto has_ram=[](const auto& layers) { return std::any_of(layers.begin(),layers.end(),[](const auto& layer){return bool(layer.ram);}); };
-    const uint32_t version=has_ram(snapshot->layers) || (mtp && has_ram(mtp->layers)) ? 3 : 2;
-    SessionBlockWriter writer;writer.raw(qwen4_magic.data(),qwen4_magic.size());writer.scalar<uint32_t>(version);
+    SessionBlockWriter writer;writer.raw(SessionBlockMagic::qwen4.data(),SessionBlockMagic::qwen4.size());
     writer.scalar<uint32_t>(uint32_t(start));writer.scalar<uint32_t>(uint32_t(count));
     writer.scalar<uint32_t>(uint32_t(snapshot->layers.size()));
-    writer.scalar<uint32_t>(exact ? (version>=3 && state.mtp ? 3 : 1) : 0);
+    writer.scalar<uint32_t>(exact ? (state.mtp ? 3 : 1) : 0);
     for(const auto& layer:snapshot->layers) {
-        if(version>=3)writer.scalar<uint32_t>(layer.ram?1:0);
+        writer.scalar<uint32_t>(layer.ram?1:0);
         if(layer.ram) {
             if(layer.ram->tokens!=state.cache_pos || layer.keys || layer.values || layer.index)
                 throw CudaSessionStateError("invalid Qwen4 RAM QSA state");
@@ -190,17 +183,18 @@ SessionBlockPayload encode_block(const TextSessionState& state,size_t block_size
     }
     if(exact) {
         write_optional(writer,snapshot->positions,snapshot->positions_device);writer.scalar<int64_t>(state.decode_position_delta);
-        if(version<3)writer.scalar<uint32_t>(state.mtp?1:0);
         if(state.mtp) {
-            if(dflash)write_dflash_mtp(writer,*state.mtp,version);
-            else write_qwen4_mtp(writer,*state.mtp,version);
+            if(dflash)write_dflash_mtp(writer,*state.mtp);
+            else write_qwen4_mtp(writer,*state.mtp);
         }
     }
     return std::move(writer).finish();
 }
 
-bool exact(const SessionBlockPayload& payload) {
-    SessionBlockReader reader(*payload);return read_qwen4_header(reader).exact;
+bool exact(const SessionBlockPayload& payload, bool predictor) {
+    SessionBlockReader reader(*payload);
+    const auto header = read_qwen4_header(reader);
+    return header.exact && (!predictor || header.mtp);
 }
 
 bool checkpoint_needs_update(const SessionBlockPayload& payload,const TextSessionState& state) {
@@ -208,30 +202,12 @@ bool checkpoint_needs_update(const SessionBlockPayload& payload,const TextSessio
     SessionBlockReader reader(*payload);
     const auto header=read_qwen4_header(reader);
     if(!header.exact)return true;
-    if(!state.mtp)return false;
-    if(header.version>=3)return !header.mtp;
-    const auto skip_optional=[&] {
-        const auto present=reader.scalar<uint32_t>("tensor presence");
-        if(present>1)throw CudaSessionStateError("invalid Qwen4 tensor presence");
-        if(present)reader.skip_tensor();
-    };
-    for(uint32_t layer=0;layer<header.layers;++layer) {
-        for(int field=0;field<6;++field)skip_optional();
-        (void)reader.scalar<int64_t>("PLE batch");
-        const auto count=reader.scalar<uint32_t>("PLE history length");
-        if(count>65536)throw CudaSessionStateError("invalid Qwen4 PLE history");
-        for(uint32_t i=0;i<count;++i)(void)reader.scalar<int64_t>("PLE token");
-    }
-    skip_optional();
-    if(header.version>=2)(void)reader.scalar<int64_t>("position delta");
-    const auto mtp=reader.scalar<uint32_t>("MTP presence");
-    if(mtp>1)throw CudaSessionStateError("invalid Qwen4 predictor presence");
-    return !mtp;
+    return state.mtp && !header.mtp;
 }
 
 template<class Load>
 static TextSessionState decode_pages(std::size_t count, Load load,
-    const std::vector<int64_t>& tokens,size_t block_size,bool legacy_adaptive = false) {
+    const std::vector<int64_t>& tokens,size_t block_size) {
     TextSessionState state;state.tokens=tokens;state.cache_pos=int64_t(tokens.size());
     tyloi::models::qwen4::Snapshot snapshot;
     auto& layers=snapshot.layers;
@@ -242,20 +218,18 @@ static TextSessionState decode_pages(std::size_t count, Load load,
         const auto [page,source]=load(i);
         if(!page)throw CudaSessionStateError("null Qwen4 prefix payload");
         SessionBlockReader reader(*page);const auto header=read_qwen4_header(reader);
-        if (legacy_adaptive && (header.version != 2 || header.exact != (i+1 == count)))
-            throw CudaSessionStateError("invalid legacy packed Qwen4 checkpoint chain");
         if(header.start!=position || header.count>tokens.size()-position ||
             header.count>block_size || (i+1<count && header.count!=block_size) ||
             (i && header.layers!=layers.size()))throw CudaSessionStateError("incompatible Qwen4 prefix chain");
         if(!i){layers.resize(header.layers);ram.resize(header.layers);kinds.resize(header.layers);}
         position+=header.count;
         for(size_t layer=0;layer<layers.size();++layer) {
-            const auto kind=header.version>=3 || legacy_adaptive ? reader.scalar<uint32_t>("QSA layer kind") : 0;
+            const auto kind=reader.scalar<uint32_t>("QSA layer kind");
             if(kind>1 || (i && kinds[layer]!=kind))throw CudaSessionStateError("inconsistent Qwen4 QSA layer kind");
             kinds[layer]=kind;
             if(kind) {
                 if(!ram[layer])ram[layer]=std::make_shared<::tyloi::state::qsa::Session>();
-                read_ram_page(reader,*ram[layer],header.start,header.count,header.exact,source,legacy_adaptive);
+                read_ram_page(reader,*ram[layer],header.start,header.count,header.exact,source);
             } else {
                 auto& saved = layers[layer];
                 const std::array<::tyloi::Tensor*, 3> fields{&saved.keys, &saved.values, &saved.index};
@@ -280,11 +254,9 @@ static TextSessionState decode_pages(std::size_t count, Load load,
         }
         if(header.exact) {
             snapshot.positions_device.reset(); snapshot.positions=read_optional(reader,snapshot.positions_device);
-            state.decode_position_delta=header.version>=2 && !legacy_adaptive ? reader.scalar<int64_t>("position delta") : 0;
+            state.decode_position_delta=reader.scalar<int64_t>("position delta");
             state.mtp.reset();
-            const auto mtp=header.version>=3 ? uint32_t(header.mtp) : reader.scalar<uint32_t>("MTP presence");
-            if(mtp>1 || (legacy_adaptive && mtp))throw CudaSessionStateError("invalid Qwen4 prefix predictor state");
-            if(mtp)state.mtp=read_qwen4_mtp(reader,header.version,source);
+            if(header.mtp)state.mtp=read_qwen4_mtp(reader,source);
         }
         if(i+1==count && !header.exact)throw CudaSessionStateError("Qwen4 prefix has no exact recurrent checkpoint");
         reader.expect_end();
@@ -303,21 +275,6 @@ static TextSessionState decode_pages(std::size_t count, Load load,
     state.payload=std::move(snapshot);return state;
 }
 
-TextSessionState decode_legacy_ram_prefix(std::size_t pages, const LegacyPageReader& load,
-        const std::vector<int64_t>& tokens, std::size_t block_size) {
-    if (!load || !block_size || tokens.empty()) throw CudaSessionStateError("missing legacy RAM QSA input");
-    auto state = decode_pages(pages, load, tokens, block_size, true);
-    const auto& snapshot = std::get<Snapshot>(state.payload);
-    if (std::none_of(snapshot.layers.begin(), snapshot.layers.end(), [](const auto& layer) {return bool(layer.ram);}) ||
-        !snapshot.positions_device || !snapshot.positions_device->is_cuda() ||
-        snapshot.positions.scalar_type() != kInt64 || snapshot.positions.dim() != 1)
-        throw CudaSessionStateError("legacy RAM QSA prefix requires ordinary linear text positions");
-    const auto* positions = snapshot.positions.dense().data_ptr<int64_t>();
-    for (int64_t position = 0; position < state.cache_pos; ++position)
-        if (positions[position] != position) throw CudaSessionStateError("legacy Qwen4 position offset is unavailable");
-    return state;
-}
-
 TextSessionState decode_session(const std::vector<SessionBlockPayload>& payloads,
         const std::vector<int64_t>& tokens,std::size_t block_size) {
     return decode_pages(payloads.size(),[&](std::size_t i) {
@@ -334,7 +291,7 @@ TextSessionState decode_prefix(tyloi::cache::PrefixBlockStore& cache,
     for(std::size_t i=0;i<blocks.size();++i) {
         SessionBlockPayload prefix;
         if(const auto& lease=leases[i]) {
-            constexpr std::size_t header_bytes=qwen4_magic.size()+5*sizeof(std::uint32_t);
+            constexpr std::size_t header_bytes=SessionBlockMagic::qwen4.size()+4*sizeof(std::uint32_t);
             prefix=std::make_shared<const std::vector<std::uint8_t>>(
                 lease->read_range(0,std::min(header_bytes,lease->payload_bytes)));
         } else {

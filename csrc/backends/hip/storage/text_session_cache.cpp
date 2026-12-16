@@ -33,9 +33,9 @@ namespace mfq::cuda::internal {
 static std::string cuda_prefix_cache_compatibility_key(
     const mfq::ModelSource &source, int64_t max_position_embeddings) {
     std::ostringstream key;
-    key << "mfq-cuda-prefix-v1\n"
-        << "codec=" << (source.architecture()=="qwen4_exp" ? "cuda-qwen4-session-v1" :
-            source.architecture()=="deepseek_v41" ? "cuda-deepseek-v41-session-v1" : "cuda-full-attention-kv-v1") << '\n'
+    key << "mfq-cuda-prefix\n"
+        << "codec=" << (source.architecture()=="qwen4_exp" ? "cuda-qwen4-session" :
+            source.architecture()=="deepseek_v41" ? "cuda-deepseek-v41-session" : "cuda-full-attention-kv") << '\n'
         << "context=" << max_position_embeddings << '\n'
         << "architecture=" << source.architecture() << '\n';
     const auto quantization=mfq::cuda::cuda_kv_quantization_tag();
@@ -96,10 +96,12 @@ struct CudaSessionOps {
     static auto decode(
         const Payloads &payloads, const std::vector<int64_t> &tokens, size_t block_size) {
         if(payloads.empty())throw CudaSessionStateError("empty HIP prefix chain");
-        if(payloads.front() && payloads.front()->size()>6 && (*payloads.front())[6]=='2')
-            return decode_cuda_qwen4_paged_session(payloads,tokens,block_size);
-        if(payloads.front() && payloads.front()->size()>6 && (*payloads.front())[6]=='3')
-            return decode_cuda_deepseek_v41_paged_session(payloads,tokens,block_size);
+        if (mfq::cuda::paged_session::has_magic(
+                payloads.front(), mfq::cuda::paged_session::qwen4_magic))
+            return decode_cuda_qwen4_paged_session(payloads, tokens, block_size);
+        if (mfq::cuda::paged_session::has_magic(
+                payloads.front(), mfq::cuda::paged_session::deepseek_v41_magic))
+            return decode_cuda_deepseek_v41_paged_session(payloads, tokens, block_size);
         return decode_cuda_paged_session(payloads, tokens, block_size);
     }
     static auto encode(const Snapshot &state, size_t block_size, size_t index) {
@@ -284,10 +286,10 @@ size_t CudaPagedReader::remaining() const { return static_cast<size_t>(end_ - cu
 std::vector<CudaPagedPayload> encode_cuda_paged_session(const TextSessionState &state,
                                                         size_t block_size, size_t first_block,
                                                         size_t maximum_blocks) {
-    static constexpr std::array<uint8_t, 8> magic{'M', 'F', 'Q', 'C', 'U', 'D', '1', 0};
+    constexpr auto &magic = mfq::cuda::paged_session::full_attention_magic;
     const auto *layers = std::get_if<std::vector<FullBlockSessionState>>(&state.payload);
     // Paged prefixes are text-only; media positions are not block-sliceable.
-    if (state.kind() != TextSessionStateKind::FullAttention || state.decode_position_delta != 0 ||
+    if (!block_size || state.kind() != TextSessionStateKind::FullAttention || state.decode_position_delta != 0 ||
         !state.input_key.empty() || state.cache_pos <= 0 || layers == nullptr || layers->empty() ||
         state.tokens.size() != static_cast<size_t>(state.cache_pos)) {
         throw std::runtime_error("CUDA session state is not block-sliceable");
@@ -304,7 +306,6 @@ std::vector<CudaPagedPayload> encode_cuda_paged_session(const TextSessionState &
         const int64_t start = static_cast<int64_t>(block_index * block_size);
         CudaPagedWriter writer;
         writer.raw(magic.data(), magic.size());
-        writer.scalar<uint32_t>(1);
         writer.scalar<uint32_t>(static_cast<uint32_t>(start));
         writer.scalar<uint32_t>(static_cast<uint32_t>(block_size));
         writer.scalar<uint32_t>(static_cast<uint32_t>(layers->size()));
@@ -333,11 +334,11 @@ CudaPagedPayload encode_cuda_paged_block(const TextSessionState &state, size_t b
 }
 
 CudaDecodedPagedBlock decode_cuda_paged_block(const std::vector<uint8_t> &payload) {
-    static constexpr std::array<uint8_t, 8> magic{'M', 'F', 'Q', 'C', 'U', 'D', '1', 0};
+    constexpr auto &magic = mfq::cuda::paged_session::full_attention_magic;
     CudaPagedReader reader(payload);
     std::array<uint8_t, 8> found_magic{};
     reader.raw(found_magic.data(), found_magic.size(), "magic");
-    if (found_magic != magic || reader.scalar<uint32_t>("version") != 1) {
+    if (found_magic != magic) {
         throw CudaSessionStateError("unsupported CUDA paged cache payload");
     }
     CudaDecodedPagedBlock block;

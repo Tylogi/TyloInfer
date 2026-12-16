@@ -66,8 +66,7 @@ json describe(const Plan& plan) {
 void check_description(const Plan& plan) {
     const auto graph = tyloi::ModelGraph::from_json(describe(plan).dump());
     const auto* text = graph.component("text");
-    require(graph.schema_version == 1 && graph.tensor_naming_version == 1 &&
-            graph.architecture == plan.backbone && graph.backbone == plan.backbone &&
+    require(graph.architecture == plan.backbone && graph.backbone == plan.backbone &&
             graph.graph_kind == "causal_lm" &&
             graph.tensor_namespace == tyloi::kCanonicalTensorNamespace &&
             graph.topology.text_layers == 4 && text && text->policy == "decoder" &&
@@ -155,11 +154,11 @@ int main() try {
             Plan{"qwen4_exp", {}, {}, {}, "next_token_prediction"},
             Plan{"glm5_next", {}, {}, {}, "next_token_prediction"},
             Plan{"gemma4", {}, {}, {}, {}},
-            Plan{"minicpmo45", "minicpmo45_vision", "minicpmo45_vision.v1", {}, {}},
+            Plan{"minicpmo45", "minicpmo45_vision", "minicpmo45", {}, {}},
             Plan{"nemotron_h", "radio", tyloi::kRadioCpeInputContract, {},
                  "next_token_prediction"},
             Plan{"deepseek_v4", {}, {}, {}, "dspark"},
-            Plan{"deepseek_v41", "deepseek_v41_vision", "deepseek_v41_vision.v1",
+            Plan{"deepseek_v41", "deepseek_v41_vision", "deepseek_v41_vision",
                  "deepseek_v41_positions", "deepseek_v41_dspark"},
             Plan{"unknown_experimental", {}, {}, {}, {}}}) {
         check_description(plan);

@@ -99,7 +99,6 @@ void deepseek(bool v41, const std::vector<Input>& inputs, Output& output) {
         std::fill_n(mask.begin() + i * maximum, rows * cols, 1);
         output.placeholders.emplace_back("<｜deepseek_image｜>");
     }
-    output.tensors["version"] = 2;
     output.tensors["processor"] = v41 ? "deepseek_v41" : "deepseek_v4";
     output.add("pixel_values", {n, maximum, channels}, pixels);
     output.add("patch_mask", {n, maximum}, mask);
@@ -142,8 +141,7 @@ void radio(const std::vector<Input>& inputs, Output& output) {
         output.placeholders.push_back(placeholder + "</img>");
     }
     const int64_t n = inputs.size();
-    output.tensors["version"] = 3;
-    output.tensors["processor"] = "radio_cpe.v1";
+    output.tensors["processor"] = "radio_cpe";
     output.add("pixel_values", {int64_t(pixels.size() / 768), 768}, pixels);
     output.add("vision_grid_thw", {n, 3}, grids);
     output.add("vision_types", {n}, std::vector<int32_t>(n, 1));

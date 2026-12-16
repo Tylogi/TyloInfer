@@ -129,7 +129,7 @@ it('retains loading options when toggling the draft on a loaded model', async ()
 it.each([false, true])('only sends decision-model streaming settings when supported (%s)', async structured => {
   const unloaded = { ...model, state: 'unloaded' };
   const artifact = { ...catalog.data[0], structured_decisions: structured, jev_weight_policy: structured,
-    qsa_cache_layout_version: 1 };
+    qsa_cache_supported: true };
   const load = vi.fn().mockResolvedValue(true);
   render(wrap(<ModelsContent state={{ models: [unloaded] }} actions={{ load }} api={{ cacheProfile: async () => null }} write={{}}
     refresh={vi.fn()} tr={tr} directoryOpen={false} onDirectoryChange={vi.fn()}

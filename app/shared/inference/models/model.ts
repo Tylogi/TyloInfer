@@ -1,8 +1,8 @@
 import { stat, statfs } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { Engine, type Realtime } from '../engine.ts';
-import { visionInputs } from '../media/capabilities.ts';
-import { validateVideoInput } from '../media/video.ts';
+import { validateMediaCapabilities, visionInputs } from '../media/capabilities.ts';
+import { validateMediaInput } from '../media/validation.ts';
 import { ServerError } from '../errors.ts';
 import type { GenerationEvent, GenerationOptions, Message, Usage } from '../types.ts';
 import type { ModelRecord, Models, RemoteNode, RealtimeAdapter } from './models.ts';
@@ -63,6 +63,12 @@ export class Model {
   }
   get transitioning(): boolean {
     return !!this.loading || !!this.unloading || this.configuring || this.deleting;
+  }
+
+  /** A read-only snapshot for transaction-time session validation. */
+  get mediaCapabilities(): ReturnType<typeof visionInputs> | undefined {
+    return this.state === 'loaded' && !this.record.nodeId && !this.models.candidates(this.id).length
+      ? this.inputs : undefined;
   }
 
   describe(): ModelDescription {
@@ -547,7 +553,7 @@ export class Model {
     let complete = false;
     let prepared: PreparedInput | undefined;
     try {
-      const video = validateVideoInput(messages, this.models.options.media, options.enableVision);
+      const media = validateMediaInput(messages, this.models.options.media, options.enableVision);
       let snapshot = structuredClone(messages);
       if (options.systemPrompt !== undefined)
         snapshot = [
@@ -560,8 +566,8 @@ export class Model {
         throw new ServerError(400, 'empty_messages', 'Generation requires messages');
       const candidates = this.record.nodeId
         ? [{ node: this.models.node(this.record.nodeId), modelId: this.record.remoteId! }]
-        : await this.models.candidates(this.id);
-      if (candidates.length) snapshot = await this.resolveMedia(snapshot);
+        : this.models.candidates(this.id);
+      await this.resolveMedia(snapshot, candidates.length > 0);
       for (const candidate of candidates) {
         let emitted = false;
         try {
@@ -599,10 +605,7 @@ export class Model {
       }
       await this.load();
       controller.signal.throwIfAborted();
-      if (video && !this.inputs.video_input)
-        throw new ServerError(422, 'video_unavailable', 'The loaded model does not support video input');
-      // A local video can be read as bytes without a second, larger base64 copy.
-      if (!candidates.length && !video) snapshot = await this.resolveMedia(snapshot);
+      validateMediaCapabilities(media, this.inputs);
       prepared = await this.prepareInput(snapshot, { ...options, signal: controller.signal });
       const input = prepared.messages;
       const params = this.generationParameters(input, {
@@ -655,35 +658,25 @@ export class Model {
     const output = dialect ? modelOutput(dialect, options) : {};
     const parts = messages.flatMap(({ content }) => Array.isArray(content) ? content : []);
     if (!parts.some(part => part.type !== 'text')) return { messages, ...output, async cleanup() {} };
-    if (parts.some(part => part.type === 'image_url')) {
-      if (options.enableVision === false)
-        throw new ServerError(422, 'media_invalid', 'Vision is disabled for this request');
-      if (!this.inputs.image_input)
-        throw new ServerError(422, 'image_unavailable', 'The loaded model does not support image input');
-    }
     const { host, media } = this.models.options;
     if (!host) throw new ServerError(503, 'media_unavailable', 'Media input requires the native host');
     const input = await prepareMedia(host, this.record.architecture, messages, options.signal, media);
     return { ...input, ...output };
   }
 
-  private async resolveMedia(messages: Message[]): Promise<Message[]> {
+  private async resolveMedia(messages: Message[], remote: boolean): Promise<void> {
     for (const message of messages) {
       if (!Array.isArray(message.content)) continue;
       for (const part of message.content) {
         if (!part.mediaId) continue;
         if (!this.models.options.media)
           throw new ServerError(503, 'media_unavailable', 'Media storage is not configured');
+        // Local decoders read the original bytes directly from storage.
+        if (!remote && part.type !== 'document') continue;
         const media = this.models.options.media.get(part.mediaId);
-        if (media.size > 512 * 1024 * 1024)
-          throw new ServerError(413, 'media_too_large', 'Media exceeds the input limit');
         const bytes = await this.models.options.media.read(part.mediaId);
         if (bytes.length !== media.size)
-          throw new ServerError(
-            409,
-            'media_changed',
-            'Media size differs from its stored metadata',
-          );
+          throw new ServerError(409, 'media_changed', 'Media size differs from its stored metadata');
         if (part.type === 'document') {
           const document = await this.models.options.media.extractDocument(part.mediaId);
           part.type = 'text';
@@ -710,7 +703,6 @@ export class Model {
         delete part.mediaId;
       }
     }
-    return messages;
   }
 
   private admit(signal?: AbortSignal): AbortController {

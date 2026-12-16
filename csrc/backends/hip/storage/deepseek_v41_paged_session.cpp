@@ -6,11 +6,11 @@
 
 namespace {
 namespace tb=mfq_tensor_backend;
-constexpr std::array<uint8_t,8> magic{'M','F','Q','C','U','D','3',0};
+constexpr auto &magic = mfq::cuda::paged_session::deepseek_v41_magic;
 struct Header { uint32_t start,count,layers,flags; };
 Header header(CudaPagedReader& reader) {
     std::array<uint8_t,8> value{};reader.raw(value.data(),value.size(),"magic");
-    if(value!=magic || reader.scalar<uint32_t>("version")!=1)
+    if(value!=magic)
         throw CudaSessionStateError("unsupported DeepSeek-V4.1 prefix payload");
     Header result{reader.scalar<uint32_t>("start"),reader.scalar<uint32_t>("count"),
         reader.scalar<uint32_t>("layers"),reader.scalar<uint32_t>("flags")};
@@ -54,7 +54,7 @@ CudaPagedPayload encode_cuda_deepseek_v41_paged_block(
         throw std::runtime_error("invalid DeepSeek-V4.1 paged session");
     const auto start=index*block_size,count=std::min(block_size,state.tokens.size()-start),end=start+count;
     const bool exact=end==state.tokens.size();
-    CudaPagedWriter writer;writer.raw(magic.data(),magic.size());writer.scalar<uint32_t>(1);
+    CudaPagedWriter writer;writer.raw(magic.data(),magic.size());
     for(const auto value:{start,count,layers->size(),size_t(exact?(state.mtp?3:1):0)})
         writer.scalar<uint32_t>(uint32_t(value));
     for(const auto& layer:*layers) {

@@ -10,7 +10,6 @@ export interface ApiErrorBody {
 }
 
 export interface RealtimeFrame {
-  protocol_version: '1.0';
   session_id: string;
   sequence: number;
   timestamp: string;

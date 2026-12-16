@@ -5,6 +5,7 @@
 #include <array>
 #include <cassert>
 #include <iostream>
+#include <string>
 
 namespace {
 using namespace tyloi;
@@ -33,17 +34,35 @@ int main() try {
     int calls = 0;
     cache::Media cache;
     Tensor output;
-    const auto prepare = [&](std::string key, int rows = 2) {
-        auto job = vision::encode_cached(encode(features, calls), cache, key, rows, 2, output);
+    const auto prepare = [&](std::string key, int rows = 2, bool multi_media = false) {
+        auto job = vision::encode_cached(encode(features, calls), cache, key, rows, 2, output, multi_media);
         while (auto step = job.next()) assert(!step.value);
     };
     prepare("image");
     prepare("image");
     assert(calls == 1 && output.same_view(features));
     invalid([&] { prepare("bad layout", 3); });
-    assert(!cache.find("bad layout") && cache.find("image"));
+    assert(!cache.find("bad layout") && !cache.find("image"));
     prepare("video");
-    assert(calls == 3 && !cache.find("image"));
+    assert(calls == 3 && !cache.find("image") && cache.find("video") && cache.storage().size() == 1);
+    prepare("image", 2, true);
+    assert(calls == 4 && cache.find("image") && cache.find("video") && cache.storage().size() == 2);
+    prepare("image", 2, true);
+    assert(calls == 4 && output.same_view(features));
+
+    cache.clear();
+    calls = 0;
+    const auto turn = [&](std::vector<std::string> keys, int expected) {
+        cache.retain(keys);
+        for (const auto& key : keys) prepare(key, 2, true);
+        assert(calls == expected);
+    };
+    turn({"A", "A"}, 1);
+    turn({"A", "B"}, 2);
+    turn({"A", "B"}, 2);
+    turn({"B", "A"}, 2);
+    turn({"A", "C"}, 3);
+    assert(!cache.find("B") && cache.storage().size() == 2);
 
     models::Prepared prompt;
     prompt.token_ids.resize(5);

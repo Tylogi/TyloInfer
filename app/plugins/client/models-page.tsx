@@ -69,7 +69,7 @@ export function ModelsContent({ state, actions, api, write, refresh, tr, directo
       context_management: managed, pin: pinned, idle_ttl_seconds: pinned ? null : ttl, device_ids: devices,
       gguf_companions: companions }), ...(draftChanged ? draftLoadOptions(draftSelection) : {}) };
     if (context.context_size == null) result.contextSize = Math.min(artifact?.default_context_size ?? 32768, artifact?.context_capacity || Infinity);
-    if (artifact?.qsa_cache_layout_version === 1 && result.kvPlacement !== 'vram' && result.kvAllocation !== 'dynamic') {
+    if (artifact?.qsa_cache_supported === true && result.kvPlacement !== 'vram' && result.kvAllocation !== 'dynamic') {
       if (!result.qsaMode || result.qsaMode === 'legacy') result.qsaMode = result.kvQuantizationBits === 4 ? 'tq4' : 'affine8';
       delete result.kvQuantizationBits;
     }

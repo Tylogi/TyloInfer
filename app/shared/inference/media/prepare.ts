@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { ServerError } from '../errors.ts';
-import { validateVideoInput } from './video.ts';
+import { inlineData } from './validation.ts';
 import type { ModelsOptions } from '../models/models.ts';
 import type { NativeHost } from '../native-host.ts';
 import type { Message, MessagePart } from '../types.ts';
@@ -18,15 +18,6 @@ const formats =
 const invalid = (message: string): never => {
   throw new ServerError(422, 'media_invalid', message);
 };
-
-function encoded(part: MessagePart) {
-  if (part.type === 'input_audio') return part.input_audio?.data;
-  const image = part.type === 'image_url';
-  const url = image ? part.image_url?.url : part.video_url?.url;
-  if (!url?.startsWith(image ? 'data:image/' : 'data:video/')) return;
-  const separator = url.indexOf(';base64,');
-  if (separator > 0) return url.slice(separator + 8);
-}
 
 async function execute(name: string, args: string[], signal?: AbortSignal) {
   const bundled = join(dirname(process.execPath), process.platform === 'win32' ? name + '.exe' : name);
@@ -166,7 +157,6 @@ export async function prepareMedia(
   signal?: AbortSignal,
   storage?: ModelsOptions['media'],
 ) {
-  const video = validateVideoInput(messages, storage);
   const texts: string[] = [];
   const parts: MessagePart[] = [];
   const inputs = [];
@@ -177,21 +167,30 @@ export async function prepareMedia(
       if (part.type === 'text') texts.push(part.text ?? '');
       else {
         parts.push(part);
-        inputs.push({ type: part.type === 'video' ? 'video_url' : part.type, role });
+        inputs.push({
+          type: part.type === 'video' ? 'video_url' : part.type === 'image' ? 'image_url' :
+            part.type === 'audio' ? 'input_audio' : part.type,
+          role,
+        });
       }
     }
   }
   const metadata = { architecture: model ?? '', inputs, texts };
   let separator = '';
-  const plan = async (times?: number[], fps?: number) => {
-    const result = await host.request('model.plan_media', { ...metadata, times, fps });
+  const plan = async (videoIndex?: number, times?: number[], fps?: number) => {
+    const result = await host.request('model.plan_media', {
+      ...metadata,
+      ...(videoIndex === undefined ? {} : { video_index: videoIndex }),
+      times,
+      fps,
+    });
     signal?.throwIfAborted();
-    if (typeof result.separator !== 'string' || (video && !Array.isArray(result.indices)))
+    if (typeof result.separator !== 'string' || (videoIndex !== undefined && !Array.isArray(result.indices)))
       throw new ServerError(502, 'runtime_protocol', 'Invalid media plan');
     separator = result.separator;
     return (result.indices ?? []) as number[];
   };
-  if (!video) await plan();
+  if (!inputs.some(input => input.type === 'video_url')) await plan();
   const directory = await mkdtemp(join(tmpdir(), 'tylo-media-'));
   const cleanup = () => rm(directory, { recursive: true, force: true });
   try {
@@ -201,28 +200,28 @@ export async function prepareMedia(
     for (const part of parts) {
       signal?.throwIfAborted();
       let data: Buffer;
-      if (part.type === 'video') {
-        if (!storage || !part.mediaId)
-          throw new ServerError(503, 'media_unavailable', 'Video requires a stored media reference');
+      const inputIndex = decoded.length;
+      if (part.mediaId) {
+        if (!storage) throw new ServerError(503, 'media_unavailable', 'Media storage is not configured');
         data = await storage.read(part.mediaId);
+        if (data.length !== storage.get(part.mediaId).size)
+          throw new ServerError(409, 'media_changed', 'Media size differs from its stored metadata');
       } else {
-        const value = encoded(part);
-        if (!value || value.length > Math.ceil(MAX_MEDIA_BYTES / 3) * 4 || value.length % 4 ||
-            !/^[A-Za-z0-9+/]+={0,2}$/.test(value))
-          return invalid('Expected base64 media data');
-        data = Buffer.from(value, 'base64');
+        data = Buffer.from(inlineData(part), 'base64');
       }
       encodedBytes += data.length;
       if (encodedBytes > MAX_MEDIA_BYTES)
         throw new ServerError(413, 'media_too_large', 'Media inputs exceed the request size limit');
       const input = await decodeMedia(
         directory,
-        decoded.length,
-        inputs[decoded.length]!.type,
+        inputIndex,
+        inputs[inputIndex]!.type,
         data,
         budget,
         signal,
-        plan,
+        part.type === 'video' || part.type === 'video_url'
+          ? (times, fps) => plan(inputIndex, times, fps)
+          : undefined,
       );
       decoded.push(input);
       budget -= input.size;

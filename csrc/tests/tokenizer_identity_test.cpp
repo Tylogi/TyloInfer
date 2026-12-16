@@ -50,7 +50,7 @@ std::vector<std::uint8_t> fixture(const std::vector<std::string>& names) {
 int main() try {
     std::vector<std::string> golden_tokens{"<unk>", "\xc4\xa0hello", "\xe4\xbd\xa0\xe5\xa5\xbd", "[PAD3]"};
     const auto golden = tyloi::tokenizer_identity_bytes(4, [&](auto id) { return golden_tokens[id]; });
-    const char expected[] = "mfq.tokenizer-vocabulary.v1\0\x04\0\0\0"
+    const char expected[] = "mfq.tokenizer-vocabulary\0\x04\0\0\0"
         "\x05\0\0\0<unk>\x07\0\0\0\xc4\xa0hello"
         "\x06\0\0\0\xe4\xbd\xa0\xe5\xa5\xbd\x06\0\0\0[PAD3]";
     require(golden == std::string(expected, sizeof(expected) - 1), "canonical mapping encoding differs");

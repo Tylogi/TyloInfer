@@ -28,7 +28,7 @@ struct MlxPagedSessionCodec<MlxDeepseekV41TextSessionState> {
     static constexpr bool available = true;
     static constexpr bool refresh_final_block = true;
     static constexpr bool supports_tail_blocks = true;
-    static constexpr std::string_view name = "deepseek-v41-csa2-engram-dspark-v1";
+    static constexpr std::string_view name = "deepseek-v41-csa2-engram-dspark";
 
     static MlxPagedPayload encode_block(const MlxDeepseekV41TextSessionState& state,
         std::size_t block_size, std::size_t index);
@@ -43,7 +43,7 @@ struct MlxPagedSessionCodec<MlxDeepseekV41TextSessionState> {
 template <>
 struct MlxPagedSessionCodec<MlxMiniCPMO45TextSessionState> {
     static constexpr bool available = true;
-    static constexpr std::string_view name = "minicpmo45-qwen3-kv-v1";
+    static constexpr std::string_view name = "minicpmo45-qwen3-kv";
 
     static std::vector<MlxPagedPayload> encode(
         const MlxMiniCPMO45TextSessionState& state,
@@ -64,7 +64,7 @@ struct MlxPagedSessionCodec<MlxInkling2TextSessionState> {
     static constexpr bool available = true;
     static constexpr bool refresh_final_block = true;
     static constexpr bool supports_tail_blocks = true;
-    static constexpr std::string_view name = "inkling2-loop-kv-conv-v1";
+    static constexpr std::string_view name = "inkling2-loop-kv-conv";
 
     static MlxPagedPayload encode_block(const MlxInkling2TextSessionState& state,
         std::size_t block_size, std::size_t index);
@@ -77,7 +77,7 @@ struct MlxPagedSessionCodec<MlxHy4TextSessionState> {
     static constexpr bool available = true;
     static constexpr bool refresh_final_block = true;
     static constexpr bool supports_tail_blocks = true;
-    static constexpr std::string_view name = "hy4-flash-indexpool-mla-v1";
+    static constexpr std::string_view name = "hy4-flash-indexpool-mla";
 
     static MlxPagedPayload encode_block(const MlxHy4TextSessionState& state,
         std::size_t block_size, std::size_t index);
@@ -90,7 +90,7 @@ struct MlxPagedSessionCodec<MlxQwen35TextSessionState> {
     static constexpr bool available = true;
     static constexpr bool refresh_final_block = true;
     static constexpr bool supports_tail_blocks = true;
-    static constexpr std::string_view name = "qwen35-hybrid-kv-v3";
+    static constexpr std::string_view name = "qwen35-hybrid-kv";
 
     static std::vector<MlxPagedPayload> encode(
         const MlxQwen35TextSessionState& state,
@@ -116,7 +116,7 @@ struct MlxPagedSessionCodec<MlxQwen4TextSessionState> {
     static constexpr bool available = true;
     static constexpr bool refresh_final_block = true;
     static constexpr bool supports_tail_blocks = true;
-    static constexpr std::string_view name = "qwen4-hybrid-qsa-ple-v2";
+    static constexpr std::string_view name = "qwen4-hybrid-qsa-ple";
 
     static MlxPagedPayload encode_block(const MlxQwen4TextSessionState& state,
         std::size_t block_size, std::size_t block_index);

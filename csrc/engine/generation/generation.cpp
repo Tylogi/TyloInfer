@@ -30,7 +30,7 @@ namespace tyloi::engine {
 
 state::SessionRestore take_live_session(models::State& state, const state::Sessions& sessions,
         const std::string& session, const std::vector<std::int64_t>& prompt, std::size_t limit,
-        const std::string& input_key, models::Mtp* mtp) {
+        const std::string& input_key, models::Mtp* mtp, std::span<const MediaSpan> media) {
     auto saved = std::exchange(state.live_session, std::nullopt);
     if (environment_enabled("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH", false))
         std::fprintf(stderr, "runtime_live_session retained=%d position=%lld tokens=%zu limit=%zu speculative=%d\n",
@@ -40,13 +40,14 @@ state::SessionRestore take_live_session(models::State& state, const state::Sessi
             (mtp && (!state.predictor || !state.predictor->belongs_to(*mtp) ||
                 !mtp->session_boundary(state.position(), state.predictor->position()))) ||
             !saved->matches(state.position(), prompt, limit, session, input_key, sessions.revision(),
-                mtp, mtp ? state.predictor->position() : 0)) return {};
+                mtp, mtp ? state.predictor->position() : 0, media)) return {};
     return {saved->tokens.size(), std::move(saved->last_hidden)};
 }
 
 void retain_live_session(models::State& state, const state::Sessions& sessions,
         const std::string& session, const std::vector<std::int64_t>& history,
-        const std::string& input_key, models::Mtp* mtp, const Tensor& last_hidden) {
+        const std::string& input_key, models::Mtp* mtp, const Tensor& last_hidden,
+        std::span<const MediaSpan> media) {
     state.live_session.reset();
     const auto position = state.position();
     if (environment_enabled("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH", false))
@@ -54,11 +55,12 @@ void retain_live_session(models::State& state, const state::Sessions& sessions,
             static_cast<long long>(position), static_cast<long long>(mtp && state.predictor ? state.predictor->position() : -1),
             int(bool(last_hidden)));
     if (position <= 0 || std::uint64_t(position) > history.size() || state.speculating() ||
+            (!media.empty() && media.front().begin >= static_cast<std::size_t>(position)) ||
             (mtp && (!state.predictor || !state.predictor->belongs_to(*mtp) || !last_hidden ||
                 !mtp->session_boundary(position, state.predictor->position())))) return;
     state.live_session = state::LiveSession{
         {history.begin(), history.begin() + position}, session, input_key, sessions.revision(),
-        mtp, mtp ? state.predictor->position() : 0, last_hidden};
+        mtp, mtp ? state.predictor->position() : 0, last_hidden, media_prefix(media, position)};
 }
 
 namespace {
@@ -75,12 +77,15 @@ bool trace_session_timing(const Config& config) {
     return level && level[0] == '2' && level[1] == '\0';
 }
 
-std::size_t save_session_at(models::State& state, state::Sessions& sessions,
+} // namespace
+
+std::size_t save_session(models::State& state, state::Sessions& sessions,
         const std::string& session, const std::vector<std::int64_t>& history,
         const std::string& input_key, models::Mtp* mtp, const Tensor& last_hidden,
-        const char* timing_phase) {
+        std::span<const MediaSpan> media, const char* timing_phase) {
     const auto position = state.position();
     if (position <= 0 || static_cast<std::size_t>(position) > history.size()) return 0;
+    if (!media.empty() && media.front().begin >= static_cast<std::size_t>(position)) return 0;
     if (mtp && (!last_hidden || !last_hidden.defined() || position <= 1)) return 0;
     if (sessions.host_snapshots() && !sessions.persistent_prefix_enabled()) return 0;
     const auto started = timing_phase ? SessionClock::now() : SessionClock::time_point{};
@@ -90,6 +95,12 @@ std::size_t save_session_at(models::State& state, state::Sessions& sessions,
             (sessions.prefer_host_capture() && state.supports_host_text_session_state());
         auto saved = host ? state.capture_host_text_session_state(tokens) : state.capture_text_session_state(tokens);
         saved.input_key = input_key;
+        if (!media.empty()) {
+            saved.media_spans = media_prefix(media, position);
+            saved.decode_position_delta = media_position_delta(saved.media_spans);
+            saved.bytes += saved.media_spans.capacity() * sizeof(MediaSpan);
+            for (const auto& item : saved.media_spans) saved.bytes += item.key.size();
+        }
         if (mtp) {
             if (host) saved.mtp = mtp->capture_host_session_state(*state.predictor, position, last_hidden);
             // Host target capture does not imply host predictor support. Keep
@@ -110,14 +121,6 @@ std::size_t save_session_at(models::State& state, state::Sessions& sessions,
         std::cerr << "runtime_session_cache action=skip error=" << error.what() << '\n';
     }
     return 0;
-}
-
-} // namespace
-
-std::size_t save_session(models::State& state, state::Sessions& sessions,
-        const std::string& session, const std::vector<std::int64_t>& history,
-        const std::string& input_key, models::Mtp* mtp, const Tensor& last_hidden) {
-    return save_session_at(state, sessions, session, history, input_key, mtp, last_hidden, nullptr);
 }
 
 namespace {
@@ -456,9 +459,11 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
     const auto& sampling = request.sampling;
     const auto& cache_plan = request.cache_plan;
     const std::string input_key = prepared ? prepared->cache_key : std::string{};
+    std::span<const MediaSpan> media;
+    if (prepared) media = prepared->media_spans;
     const bool caching =
         state.supports_text_session_state() &&
-        (!prepared || !prepared->transformed() || !input_key.empty()) &&
+        (!prepared || !prepared->transformed() || !input_key.empty() || !media.empty()) &&
         plan.stable_prefix_tokens > 0 &&
         (!cache_plan.session_id.empty() || session_cache.persistent_prefix_enabled());
     const bool use_mtp = mtp && sampling.enable_mtp && sampling.max_tokens > 1;
@@ -472,11 +477,11 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
     if (caching) {
         const auto started = trace_timing ? SessionClock::now() : SessionClock::time_point{};
         restored = take_live_session(state, session_cache, cache_plan.session_id, prompt,
-            plan.stable_prefix_tokens, input_key, use_mtp ? mtp : nullptr);
+            plan.stable_prefix_tokens, input_key, use_mtp ? mtp : nullptr, media);
         continued = restored.tokens != 0;
         if (!continued)
             restored = session_cache.restore_best(state, ops.executor, ops.weights, ops.budget,
-                use_mtp ? mtp : nullptr, cache_plan.session_id, prompt, plan.stable_prefix_tokens, input_key);
+                use_mtp ? mtp : nullptr, cache_plan.session_id, prompt, plan.stable_prefix_tokens, input_key, {}, media);
         if (trace_timing) {
             const auto finished = SessionClock::now();
             std::cerr << "runtime_session_timing action=restore requested_tokens=" << prompt.size()
@@ -496,8 +501,8 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
         if (!caching || output.result.cancelled ||
             static_cast<std::size_t>(position) == last_snapshot)
             return;
-        const auto saved = save_session_at(state, session_cache, cache_plan.session_id,
-            history, input_key, use_mtp ? mtp : nullptr, last_target_hidden, trace_timing ? phase : nullptr);
+        const auto saved = save_session(state, session_cache, cache_plan.session_id,
+            history, input_key, use_mtp ? mtp : nullptr, last_target_hidden, media, trace_timing ? phase : nullptr);
         if (saved) last_snapshot = saved;
     };
     auto sequence = use_mtp
@@ -533,7 +538,7 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
     snapshot(traced_decode_boundary ? "after_first_token" : "finish_without_token");
     if (caching && !output.result.cancelled)
         retain_live_session(state, session_cache, cache_plan.session_id, history, input_key,
-            use_mtp ? mtp : nullptr, last_target_hidden);
+            use_mtp ? mtp : nullptr, last_target_hidden, media);
 }
 
 Generation generate_request(Native& ops, InferenceRequest& request, InferenceOutput& output) {

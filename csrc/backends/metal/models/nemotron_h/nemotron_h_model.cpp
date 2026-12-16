@@ -51,7 +51,7 @@ NemotronHComponents resolve_nemotron_h_components(const MfqContainer& model) {
         if (vision.implementation != "radio" ||
             vision.input_contract != tyloi::kRadioCpeInputContract) {
             throw std::runtime_error(
-                "Nemotron-H Metal vision requires the radio/radio_cpe.v1 vision component");
+                "Nemotron-H Metal vision requires the radio/radio_cpe vision component");
         }
         if (!vision.policy.empty() && vision.policy != "optional") {
             throw std::runtime_error(

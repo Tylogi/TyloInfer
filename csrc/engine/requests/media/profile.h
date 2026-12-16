@@ -13,6 +13,7 @@ enum class Layout { none, qwen35, qwen4, minicpm, deepseek_v4, deepseek_v41, glm
 struct Profile {
     Layout layout = Layout::none;
     bool video = false;
+    bool interleaved_vision = false;
 };
 
 inline Profile profile_for(std::string arch) {
@@ -21,7 +22,7 @@ inline Profile profile_for(std::string arch) {
         c = std::isalnum(ch) ? char(std::tolower(ch)) : '_';
     }
     if (arch == "qwen4" || arch.starts_with("qwen4_moe") || arch.starts_with("qwen4_exp"))
-        return {Layout::qwen4, true};
+        return {Layout::qwen4, true, true};
     if (arch.starts_with("minicpmo")) return {Layout::minicpm, true};
     if (arch.starts_with("qwen3_5") || arch.starts_with("qwen35")) return {Layout::qwen35};
     if (arch.starts_with("qwen3_6") || arch.starts_with("qwen36") ||
@@ -40,6 +41,7 @@ inline MfqModelCapabilities available_inputs(MfqModelCapabilities loaded, bool m
     const auto profile = profile_for(loaded.family);
     loaded.image_input &= multimodal && profile.layout != Layout::none;
     loaded.video_input &= multimodal && profile.video;
+    loaded.interleaved_vision = profile.interleaved_vision && loaded.image_input && loaded.video_input;
     return loaded;
 }
 

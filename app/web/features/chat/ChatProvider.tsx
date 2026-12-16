@@ -31,7 +31,7 @@ import { useChatInference } from './hooks/useChatInference';
 import { useMessageActions } from './hooks/useMessageActions';
 import { useVoiceConversation } from '../voice/useVoiceConversation';
 import { isGenerationBusy } from './state/generationController';
-import { conversationActions } from './state/conversationStore';
+import { conversationActions, useConversationStore } from './state/conversationStore';
 
 
 function useChatDomain() {
@@ -192,6 +192,11 @@ function useChatDomain() {
           return;
         }
         if (active.mode !== 'text' && controller?.active) await controller.stop();
+        const mediaError = currentInference.mediaCombinationError(
+          useConversationStore.getState().messages,
+          attachments.getAttachments(),
+        );
+        if (mediaError) throw new Error(mediaError);
         const parts = await attachments.uploadAttachments();
         if (!isCurrent()) return;
         if (text) parts.push({ type: 'text', text });

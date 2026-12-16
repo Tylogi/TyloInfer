@@ -623,7 +623,7 @@ struct MlxDFlash2::Impl {
         bytes = loader.bytes;
         allocations = std::move(loader.allocations);
 #ifdef TYLOINFER_METAL_PAGED_PREFIX_CACHE
-        prefix_key = "dflash2-ring-v1:" + tyloi::cache::block_hash_hex(tyloi::cache::sha256(loader.fingerprint));
+        prefix_key = "dflash2-ring:" + tyloi::cache::block_hash_hex(tyloi::cache::sha256(loader.fingerprint));
 #endif
     }
     void validate_context(const MlxDFlash2Context& context) const {

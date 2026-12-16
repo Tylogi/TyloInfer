@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { ServerError } from './errors.ts';
 
 type JsonObject = Record<string, unknown>;
-type Frame = { bytes?: number; v: 1; type: string; id?: string; data?: unknown; error?: JsonObject };
+type Frame = { bytes?: number; type: string; id?: string; data?: unknown; error?: JsonObject };
 
 export interface EngineOptions {
   command: string;
@@ -245,8 +245,7 @@ export class Engine {
         if (!value || typeof value !== 'object' || Array.isArray(value))
           throw new Error('Runtime frame must be an object');
         const frame = value as Frame;
-        if (frame.v !== 1 || typeof frame.type !== 'string')
-          throw new Error('Runtime frame requires protocol version 1 and a type');
+        if (typeof frame.type !== 'string') throw new Error('Runtime frame requires a type');
         if (frame.type === 'load_progress' && frame.id === undefined) {
           const { completed, total } = value as Record<string, number>;
           if (
@@ -315,7 +314,7 @@ export class Engine {
       } else await this.options.managed.host.send(op, target, id);
       return;
     }
-    const encoded = JSON.stringify({ v: 1, ...(id ? { id } : {}), op, params }) + '\n';
+    const encoded = JSON.stringify({ ...(id ? { id } : {}), op, params }) + '\n';
     if (Buffer.byteLength(encoded) > (this.options.maxFrameBytes ?? 64 * 1024 * 1024))
       throw new ServerError(413, 'runtime_frame_size', 'Runtime request exceeds the frame size limit');
     const previous = this.writeTail;

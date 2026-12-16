@@ -22,7 +22,7 @@ if(process.argv.includes('--inspect-model-json')) {
 }
 const active = new Map();
 const refuseCancel = new Set();
-const send = value => process.stdout.write(JSON.stringify({v:1,...value})+'\n');
+const send = value => process.stdout.write(JSON.stringify(value)+'\n');
 if(process.env.TYLOINFER_REPORT_LOAD_PROGRESS) send({type:'load_progress',completed:1,total:2});
 if(process.env.TEST_PAIR) setTimeout(()=>send({type:'ready'}),200);
 else send({type:'ready'});
@@ -39,7 +39,7 @@ readline.createInterface({input:process.stdin}).on('line',line => {
   if(text==='error') {send({id,type:'error',error:{status_code:422,code:'invalid_input',message:'bad input'}});return;}
   const data={event:'delta',delta:{content:typeof text==='string'?text:text.map(part=>part.text??'').join('')}};
   if(text==='tool') data.delta={tool_calls:[{index:0,id:'call-1',type:'function',function:{name:'weather',arguments:'{"city":"上海"}'}}]};
-  const frame=Buffer.from(JSON.stringify({v:1,id,type:'event',data})+'\n');
+  const frame=Buffer.from(JSON.stringify({id,type:'event',data})+'\n');
   const middle=frame.indexOf(Buffer.from('好'))+1;
   if(middle>1) {process.stdout.write(frame.subarray(0,middle));process.stdout.write(frame.subarray(middle));}
   else process.stdout.write(frame);
@@ -365,7 +365,7 @@ import readline from 'node:readline';
 const name = process.argv[process.argv.indexOf('--model-name') + 1];
 const limit = Number(process.argv[process.argv.indexOf('--continuous-batching') + 1]);
 const active = new Map(), waiting = new Map();
-const send = value => process.stdout.write(JSON.stringify({v:1,...value})+'\n');
+const send = value => process.stdout.write(JSON.stringify(value)+'\n');
 function finish(id) {
  clearTimeout(active.get(id));
  active.delete(id); waiting.delete(id); send({id,type:'done'}); pump();
@@ -710,7 +710,6 @@ test('Model loads QSA with payload RAM minus mandatory working memory without pe
     },
     tensors: { weight: { nbytes: 4 } },
     qsa_cache_layout: {
-      version: 1,
       tokens_per_block: 4,
       quantize_tokens: 2048,
       gpu_view_bytes: 72,

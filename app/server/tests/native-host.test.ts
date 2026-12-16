@@ -279,7 +279,7 @@ test('live acceptance checks the Server and unloads only the model it started', 
   }
 });
 
-test('Qwen4 CUDA decodes a video and a text follow-up through Chat Completions', native, async t => {
+test('Qwen4 CUDA reuses a video prefix across mixed attachments and text follow-ups', native, async t => {
   if (process.platform === 'darwin' || ['ffmpeg', 'ffprobe'].some(name => spawnSync(name, ['-version']).status !== 0))
     return t.skip('requires CUDA, ffmpeg and ffprobe');
   const directory = await mkdtemp(join(tmpdir(), 'tylo-video-'));
@@ -299,6 +299,7 @@ test('Qwen4 CUDA decodes a video and a text follow-up through Chat Completions',
     const features = (health.model_capabilities as { features: Record<string, boolean> }).features;
     assert.equal(features.image_input, health.vision_available);
     assert.equal(features.video_input, health.video_available);
+    assert.equal(features.interleaved_vision, true);
     const { runtime: status } = await model.status();
     assert.equal(status?.vision_available, health.vision_available);
     assert.equal(status?.video_available, health.video_available);
@@ -309,8 +310,20 @@ test('Qwen4 CUDA decodes a video and a text follow-up through Chat Completions',
       '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=512x256:rate=10:duration=3', '-c:v', 'mpeg4', file,
     ]);
     const video = await media.put(await readFile(file), { name: 'test.mp4', mimeType: 'video/mp4' });
+    const second = join(directory, 'second.mp4');
+    execFileSync('ffmpeg', [
+      '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:size=256x256:rate=6:duration=1', '-c:v', 'mpeg4', second,
+    ]);
+    const other = await media.put(await readFile(second), { name: 'second.mp4', mimeType: 'video/mp4' });
+    const image = await media.put(execFileSync('ffmpeg', [
+      '-v', 'error', '-f', 'lavfi', '-i', 'color=green:size=256x256', '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-',
+    ]), { name: 'green.png', mimeType: 'image/png' });
     let previous = 0;
-    for (const content of [[{ type: 'video', mediaId: video.id }, { type: 'text', text: 'a' }], 'b']) {
+    for (const content of [
+      [{ type: 'video', mediaId: video.id }, { type: 'text', text: 'a' }],
+      [{ type: 'image', mediaId: image.id }, { type: 'video', mediaId: other.id }, { type: 'text', text: 'a' }],
+      'b',
+    ]) {
       const response = await fetch('http://127.0.0.1:' + port + '/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-TyloInfer-Session-Id': session.id },
@@ -319,10 +332,11 @@ test('Qwen4 CUDA decodes a video and a text follow-up through Chat Completions',
       const result = await response.json();
       assert.equal(response.status, 200, JSON.stringify(result));
       assert.ok(result.usage.prompt_tokens > Math.max(384, previous));
+      if (previous) assert.ok(result.usage.prompt_tokens_details.cached_tokens >= previous - 1, JSON.stringify(result.usage));
       assert.equal(result.usage.completion_tokens, 4);
       previous = result.usage.prompt_tokens;
     }
-    assert.equal(session.messages().length, 4);
+    assert.equal(session.messages().length, 6);
   } finally {
     try { await api.close(); }
     finally { await runtime.close(); }

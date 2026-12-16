@@ -32,7 +32,7 @@ Model read(std::shared_ptr<const tyloi::ModelSource> source, std::string_view de
     if (vision || audio || tts) {
         if (!vision || !audio || !tts ||
                 vision->implementation != "minicpmo45_vision" || vision->tensor_root != "vision" ||
-                vision->input_contract != "minicpmo45.v1" ||
+                vision->input_contract != "minicpmo45" ||
                 vision->position_policy != "minicpmo45_positions" ||
                 audio->implementation != "minicpmo45_audio" || audio->tensor_root != "audio" ||
                 tts->implementation != "minicpmo45_tts" || tts->tensor_root != "tts")
@@ -269,7 +269,8 @@ void State::reset(int64_t next_batch) {
 }
 std::vector<::tyloi::Tensor> State::storage() const {
     std::vector<::tyloi::Tensor> result;
-    if (images.tensor().defined()) result.push_back(images.tensor());
+    for (const auto& value : images.storage())
+        if (value.defined()) result.push_back(value);
     for (const auto& cache : layers) {
         if (cache.paged()) {
             if (cache.key_chunk_ptrs.defined()) result.push_back(cache.key_chunk_ptrs);

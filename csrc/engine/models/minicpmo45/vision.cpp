@@ -55,8 +55,9 @@ StepSequence<models::Prepared> Model::prepare(const std::vector<int64_t>& tokens
                 throw std::invalid_argument("MiniCPM-o image bound does not match encoded length");
         }
         Tensor features;
+        const auto key = media_cache_key(media);
         auto encoding = vision::encode_cached(encode(*this, media, device), state->images,
-            media_cache_key(media), count * queries, config.hidden_size, features);
+            key, count * queries, config.hidden_size, features);
         while (auto step = encoding.next()) co_yield std::move(step);
         for (const auto& bound : images) {
             auto first = bound.source * queries;

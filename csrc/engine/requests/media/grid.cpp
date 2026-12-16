@@ -322,8 +322,7 @@ void grid(const std::string& architecture, const std::vector<Input>& inputs, Out
         output.add("image_grid_thw", {int64_t(image_grids.size() / 3), 3}, image_grids);
     if (!video_grids.empty())
         output.add("video_grid_thw", {int64_t(video_grids.size() / 3), 3}, video_grids);
-    output.tensors["version"] = 3;
-    output.tensors["processor"] = "grid_vision.v1";
+    output.tensors["processor"] = "grid_vision";
 }
 
 } // namespace tyloi::media

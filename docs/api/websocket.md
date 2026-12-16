@@ -97,7 +97,6 @@ messages. Clients using this format send and receive UTF-8 text frames:
 
 ```json
 {
-  "protocol_version": "1.0",
   "session_id": "00000000-0000-0000-0000-000000000000",
   "sequence": 0,
   "timestamp": "2026-08-18T12:00:00+00:00",
@@ -110,7 +109,6 @@ messages. Clients using this format send and receive UTF-8 text frames:
 
 | Envelope field | Type | Required | Description |
 |---|---|---:|---|
-| `protocol_version` | String | No | Fixed at `1.0`; defaults to `1.0` when omitted. |
 | `session_id` | UUID | Yes | TyloInfer session associated with the realtime connection. |
 | `sequence` | Integer | Yes | Non-negative, monotonically increasing transport sequence. |
 | `timestamp` | DateTime | Yes | Timezone-aware message timestamp. |

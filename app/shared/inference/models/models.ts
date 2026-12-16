@@ -151,6 +151,15 @@ export class Models {
   async get(idOrAlias: string): Promise<Model> {
     if (this.closed) throw new ServerError(503, 'models_closed', 'Models are shutting down');
     if (!this.initialized) await this.refresh();
+    return this.object(this.lookup(idOrAlias));
+  }
+
+  mediaCapabilities(idOrAlias: string) {
+    if (!this.initialized) return;
+    return this.instances.get(this.lookup(idOrAlias).id)?.mediaCapabilities;
+  }
+
+  private lookup(idOrAlias: string): ModelRecord {
     let record = this.record(idOrAlias);
     if (!record) {
       const alias = this.database.connection
@@ -165,7 +174,7 @@ export class Models {
       record = matches[0];
     }
     if (!record) throw new ServerError(404, 'model_not_found', `Unknown model: ${idOrAlias}`);
-    return this.object(record);
+    return record;
   }
 
   private object(record: ModelRecord): Model {
@@ -698,16 +707,18 @@ export class Models {
     await rmdir(path);
   }
 
+  private storedNodes(): RemoteNode[] {
+    return (
+      this.database.connection.prepare('SELECT record FROM model_nodes').all() as Array<{ record: string }>
+    ).map((row) => JSON.parse(row.record) as RemoteNode);
+  }
+
   async listNodes(
     refresh = false,
   ): Promise<
     Array<RemoteNode & { health?: { healthy: boolean; error?: string; checkedAt: string } }>
   > {
-    const nodes = (
-      this.database.connection.prepare('SELECT record FROM model_nodes').all() as Array<{
-        record: string;
-      }>
-    ).map((row) => JSON.parse(row.record) as RemoteNode);
+    const nodes = this.storedNodes();
     if (refresh)
       await Promise.all(nodes.filter((node) => node.enabled).map((node) => this.refreshNode(node)));
     return nodes.map((node) => ({ ...node, health: this.remoteHealth.get(node.id) }));
@@ -883,10 +894,10 @@ export class Models {
     }
   }
 
-  async candidates(id: string): Promise<Array<{ node: RemoteNode; modelId: string }>> {
+  candidates(id: string): Array<{ node: RemoteNode; modelId: string }> {
     if (!this.configuration().preferRemote) return [];
-    return (await this.listNodes())
-      .filter((node) => node.enabled && node.models?.[id] && node.health?.healthy !== false)
+    return this.storedNodes()
+      .filter((node) => node.enabled && node.models?.[id] && this.remoteHealth.get(node.id)?.healthy !== false)
       .sort((a, b) => (this.remoteActive.get(a.id) ?? 0) - (this.remoteActive.get(b.id) ?? 0))
       .map((node) => ({ node, modelId: node.models![id]! }));
   }

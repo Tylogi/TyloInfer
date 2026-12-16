@@ -45,7 +45,7 @@ test('native image tensors preserve patch geometry and file framing', native, as
       };
     };
     const bytes = await readFile(path);
-    assert.equal(bytes.toString('ascii', 0, 8), 'MFQMM01\0');
+    assert.equal(bytes.toString('ascii', 0, 8), 'MFQMM\0\0\0');
     assert.equal(bytes.toString('hex', 8, 40), token);
     assert.equal(media.binary_file.size, bytes.length);
     assert.equal(media.binary_file.token, token);
@@ -85,11 +85,10 @@ test('media is local, validated and removed after generation', native, async (t)
     );
   await assert.rejects(prepare('file:///etc/hosts'), /base64/);
   await assert.rejects(prepare('https://example.invalid/image.png'), /base64/);
-  await assert.rejects(prepare('', '<|vision_start|>'), /placeholder/);
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  await assert.rejects(prepare(png, '<|vision_start|>'), /placeholder/);
   if (['ffmpeg', 'ffprobe'].some((name) => spawnSync(name, ['-version']).status !== 0)) return;
-  const input = await prepare(
-    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
-  );
+  const input = await prepare(png);
   const path = (input.media!.binary_file as { path: string }).path;
   try {
     assert.match(String(input.messages[0]!.content), /^describe<\|vision_start\|>/);
@@ -206,4 +205,23 @@ test('native media planning limits frames and rejects unsupported video inputs',
   await assert.rejects(plan('minicpmo', 30, 'assistant'), /user message/);
   for (const model of ['qwen3_5', 'glm5_next', 'nemotron_h'])
     await assert.rejects(plan(model, 30), /Unsupported media/);
+
+  const inputs = [
+    { type: 'image_url', role: 'user' },
+    { type: 'video_url', role: 'user' },
+    { type: 'video_url', role: 'user' },
+  ];
+  const request = (video_index?: number) => host.request('model.plan_media', {
+    architecture: 'qwen4', inputs, texts: [], fps: 10,
+    times: Array.from({ length: 30 }, (_, i) => i / 10),
+    ...(video_index === undefined ? {} : { video_index }),
+  });
+  assert.deepEqual((await request(1)).indices, [0, 6, 12, 17, 23, 29]);
+  for (const index of [-1, 1.5, 3, 2 ** 32 + 1]) await assert.rejects(request(index), /Invalid video index/);
+  await assert.rejects(request(), /Multiple videos require video_index/);
+  await assert.rejects(request(0), /video_index must point to a video/);
+  await assert.rejects(host.request('model.plan_media', {
+    architecture: 'minicpmo', inputs, texts: [], video_index: 1,
+    fps: 10, times: Array.from({ length: 30 }, (_, i) => i / 10),
+  }), /Unsupported media/);
 });

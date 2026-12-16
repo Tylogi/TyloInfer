@@ -257,7 +257,7 @@ void minicpm(const std::vector<Input>& inputs, Output& output) {
         output.add("audio_features", {int64_t(audio.size()), 80, int64_t(max_frames)}, padded);
         output.add("audio_lengths", {int64_t(audio.size())}, lengths);
     }
-    output.tensors["version"] = 1;
+    output.tensors["processor"] = "minicpmo";
 }
 
 } // namespace tyloi::media

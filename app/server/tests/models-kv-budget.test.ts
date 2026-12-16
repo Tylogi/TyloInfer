@@ -110,10 +110,9 @@ async function compareCases(cases: OracleCase[]): Promise<void> {
   cases.forEach((input, index) => compare(input, results[index]!));
 }
 
-// These v1 geometry values are also used by the existing Python numerical tests.
+// These geometry values are also used by the existing Python numerical tests.
 // Shared/private cache capacities are explicit inputs from native inspection.
 const layout = {
-  version: 1,
   tokens_per_block: 4,
   quantize_tokens: 2048,
   gpu_view_bytes: 72,
@@ -324,7 +323,7 @@ test('QSA fails for absent layout, unsupported geometry and a GPU budget below s
       operation: 'qsa',
       context: 4096,
       mode: 'auto',
-      inspection: inspection({}, { qsa_cache_layout: { ...layout, version: 2 } }),
+      inspection: inspection({}, { qsa_cache_layout: { ...layout, tokens_per_block: 8 } }),
     },
     { operation: 'qsa', context: 0, mode: 'auto', inspection: inspection() },
     { operation: 'qsa', context: 4096, mode: 'auto', inspection: inspection({ head_dim: 1025 }) },

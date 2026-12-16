@@ -29,7 +29,7 @@ void read(Model& model, std::shared_ptr<const tyloi::ModelSource> model_source,
         throw std::runtime_error("model backbone does not match the requested causal model");
     if (const auto* vision = model.graph.component("vision")) {
         if (!(vision->tensor_root == "vision" && vision->implementation == "deepseek_v41_vision" &&
-            vision->input_contract == "deepseek_v41_vision.v1" &&
+            vision->input_contract == "deepseek_v41_vision" &&
             vision->position_policy == "deepseek_v41_positions"))
             throw std::runtime_error("unsupported DeepSeek-V4.1 vision component declaration");
     }

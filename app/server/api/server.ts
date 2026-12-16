@@ -1477,7 +1477,7 @@ export class Api {
     } catch {
       if (
         extname(pathname) ||
-        !/^\/(?:inference|models|runtime|resources|logs|versions|analysis|model-hub)(?:\/|$)/.test(
+        !/^\/(?:inference|chat|models|runtime|resources|logs|versions|analysis|model-hub)(?:\/|$)/.test(
           pathname,
         )
       )

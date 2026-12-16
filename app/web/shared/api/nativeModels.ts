@@ -46,7 +46,7 @@ export async function registerModelDirectory(directoryId: string) {
 }
 export async function nativeLoadOptions(id: string, options: LoadOptions): Promise<LoadOptions> {
   const inspection = await inspect(id), result = { ...options };
-  if (record(record(inspection).qsa_cache_layout).version === 1 && result.kvPlacement !== 'vram' && result.kvAllocation !== 'dynamic') {
+  if (record(record(inspection).qsa_cache_layout).tokens_per_block === 4 && result.kvPlacement !== 'vram' && result.kvAllocation !== 'dynamic') {
     if (result.qsaMode && result.qsaMode !== 'legacy') delete result.kvQuantizationBits;
     if (result.kvQuantizationBits === 8 || result.kvQuantizationBits === 4) {
       result.qsaMode = result.kvQuantizationBits === 8 ? 'affine8' : 'tq4';

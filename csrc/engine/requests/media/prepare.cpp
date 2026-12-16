@@ -110,13 +110,13 @@ Output::Output(const fs::path& path, const std::string& token) {
             "Expected a private empty media file");
     file.exceptions(std::ios::badbit | std::ios::failbit);
     file.open(path, std::ios::binary);
-    char header[64] = "MFQMM01";
+    char header[64]{};
+    std::copy(tensor_file_magic.begin(), tensor_file_magic.end(), header);
     for (size_t i = 0; i < 32; ++i)
-        header[8 + i] = char(std::stoi(token.substr(2 * i, 2), nullptr, 16));
+        header[tensor_file_magic.size() + i] = char(std::stoi(token.substr(2 * i, 2), nullptr, 16));
     file.write(header, 64);
     auto utf8 = path.u8string();
-    tensors = {{"version", 1},
-               {"binary_file", {{"path", std::string(utf8.begin(), utf8.end())}, {"token", token}}}};
+    tensors = {{"binary_file", {{"path", std::string(utf8.begin(), utf8.end())}, {"token", token}}}};
 }
 
 void Output::write(const std::string& name, std::vector<int64_t> shape, const char* dtype, const void* data,
@@ -161,7 +161,8 @@ Processor processor_for(const std::string& arch) {
     const auto qwen_grid = [](const auto& in, auto& out) { grid("qwen4_exp", in, out); };
     if (profile.layout == Layout::qwen4)
         return {.prepare = qwen_grid, .frames = profile.video ? qwen4_frames : nullptr,
-                .reserved = qwen, .system_image = false};
+                .reserved = qwen, .system_image = false,
+                .interleaved_vision = profile.interleaved_vision};
     if (profile.layout == Layout::minicpm)
         return {.prepare = minicpm, .frames = minicpm_frames, .separator = "\n",
                 .reserved = {"<image_id>", "</image_id>", "<image>", "</image>", "<slice>", "</slice>",
@@ -185,7 +186,8 @@ Processor processor_for(const std::string& arch) {
 
 void validate(const Processor& processor, const std::string& type, size_t count) {
     require(type == "image_url" || (type == "input_audio" && processor.audio) ||
-            (type == "video_url" && processor.frames && count == 1), "Unsupported media for this model");
+            (type == "video_url" && processor.frames &&
+             (count == 1 || processor.interleaved_vision)), "Unsupported media for this model");
 }
 } // namespace
 
@@ -199,12 +201,21 @@ Json plan(const Json& request) {
             require(value.find(marker) == std::string::npos, "Media placeholder tokens cannot be supplied as text");
     }
     Json result = {{"separator", processor.separator}};
-    for (const auto& item : inputs) {
+    const auto index = request.find("video_index");
+    if (index != request.end()) {
+        require(index->is_number_integer() && index->get<uint64_t>() < inputs.size(), "Invalid video index");
+        require(inputs[index->get<size_t>()].at("type") == "video_url",
+                "video_index must point to a video input");
+    }
+    for (size_t input_index = 0; input_index < inputs.size(); ++input_index) {
+        const auto& item = inputs[input_index];
         const auto type = item.at("type").get<std::string>();
         validate(processor, type, inputs.size());
         require(item.at("role") != "system" || processor.system_image, "Unsupported system media");
         if (type != "video_url") continue;
         require(item.at("role") == "user", "Video requires a user message");
+        if (index != request.end() && input_index != index->get<size_t>()) continue;
+        require(!result.contains("indices"), "Multiple videos require video_index");
         const double fps = request.at("fps");
         const auto times = request.at("times").get<std::vector<double>>();
         require(std::isfinite(fps) && fps > 0 && !times.empty() && times.size() <= INT32_MAX &&
@@ -246,6 +257,7 @@ Json prepare(const Json& request) {
         require(inputs.size() == 1 && inputs.front().type == "input_audio", "Expected a single waveform");
         auto features = mel(inputs.front().audio(), request.value("fixed_floor", false));
         out.add("features", {80, int64_t(features.size() / 80)}, features);
+        out.tensors["processor"] = "minicpmo";
         out.placeholders.emplace_back();
     } else {
         const auto processor = processor_for(arch);

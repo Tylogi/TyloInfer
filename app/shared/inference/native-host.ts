@@ -9,7 +9,6 @@ import type { Hardware } from './hardware.ts';
 type Json = Record<string, unknown>;
 type Channel = 'control' | 'inference';
 export type HostFrame = {
-  v: 1;
   type: string;
   id: string;
   instance_id?: string;
@@ -144,7 +143,7 @@ class HostSession {
       child.once('close', () => fail(failure('Native host exited')));
       child.stdin.on('error', fail);
       child.stdin.write(
-        JSON.stringify({ v: 1, token, control: endpoint('control'), inference: endpoint('inference') }) +
+        JSON.stringify({ token, control: endpoint('control'), inference: endpoint('inference') }) +
           '\n',
       );
       await started.promise;
@@ -185,7 +184,7 @@ class HostSession {
           size = 0;
           start = end + 1;
           const frame = JSON.parse(line);
-          if (frame?.v !== 1 || typeof frame.type !== 'string') throw failure('Invalid host frame');
+          if (!frame || typeof frame !== 'object' || typeof frame.type !== 'string') throw failure('Invalid host frame');
           if (!ready) {
             if (
               frame.type !== 'ready' ||
@@ -256,7 +255,7 @@ class HostSession {
       : 'inference';
     const socket = this.sockets.get(role);
     if (!socket || socket.destroyed) throw failure('Host channel is unavailable');
-    const line = JSON.stringify({ v: 1, id, op, params }) + '\n';
+    const line = JSON.stringify({ id, op, params }) + '\n';
     if (Buffer.byteLength(line) > limit)
       throw new ServerError(413, 'runtime_frame_size', 'Request too large');
     if (socket.writableLength > limit)

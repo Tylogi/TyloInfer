@@ -440,7 +440,7 @@ void NemotronHModel::adapter_validate_components(const mfq::ModelGraph& graph) c
     if (graph.component("vision") != nullptr &&
         cuda_model_plan(graph).vision != CudaVisionAdapter::radio)
         throw std::runtime_error(
-            "Nemotron-H CUDA vision requires the radio/radio_cpe.v1 vision component");
+            "Nemotron-H CUDA vision requires the radio/radio_cpe vision component");
     if (graph.component("predictor") != nullptr &&
         cuda_model_plan(graph).predictor != CudaPredictorAdapter::nemotron_h)
         throw std::runtime_error(

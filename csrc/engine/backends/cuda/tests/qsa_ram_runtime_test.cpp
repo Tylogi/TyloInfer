@@ -369,7 +369,7 @@ struct RecordingSessions final : tyloi::state::Sessions {
     tyloi::state::SessionRestore restore_best(tyloi::models::State&, tyloi::Executor&,
         tyloi::weights::Cache&, tyloi::engine::Budget&, tyloi::models::Mtp*,
         const std::string&, const std::vector<std::int64_t>&, std::size_t, const std::string&,
-        const std::function<void()>&) override {
+        const std::function<void()>&, std::span<const tyloi::MediaSpan>) override {
         return {};
     }
     void store(const std::string&, TextSessionState) override {}

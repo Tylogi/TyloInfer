@@ -2,6 +2,7 @@
 #include "engine/models/causal_model.h"
 #include "engine/ops/ops.h"
 
+#include <array>
 #include <stdexcept>
 
 namespace tyloi::models::vision {
@@ -24,7 +25,12 @@ Tensor as_embeddings(const Prepared& prompt, const Tensor& features, std::int64_
 } // namespace
 
 StepSequence<Prepared> encode_cached(StepSequence<Tensor> encoder, cache::Media& images,
-        std::string key, std::int64_t rows, std::int64_t width, Tensor& features) {
+        std::string key, std::int64_t rows, std::int64_t width, Tensor& features,
+        bool multi_media) {
+    if (!multi_media) {
+        const std::array<std::string, 1> current{key};
+        images.retain(current);
+    }
     features = images.find(key);
     if (features) {
         validate(features, rows, width);

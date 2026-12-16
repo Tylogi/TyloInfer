@@ -8,6 +8,15 @@
 #include <utility>
 
 namespace tyloi {
+std::int32_t GridShape::patch_count(std::int32_t merge, bool image) const {
+    if (merge <= 0 || temporal <= 0 || height <= 0 || width <= 0 ||
+        height % merge || width % merge || (image && temporal != 1))
+        throw std::invalid_argument("invalid grid-ViT dimensions or merge size");
+    if (temporal > std::numeric_limits<std::int32_t>::max() / height / width)
+        throw std::invalid_argument("grid-ViT patch count exceeds native limits");
+    return temporal * height * width;
+}
+
 namespace {
 
 int checked_int(std::int64_t value, const char* name) {
@@ -15,19 +24,6 @@ int checked_int(std::int64_t value, const char* name) {
         throw std::invalid_argument(std::string("invalid grid-ViT ") + name);
     }
     return static_cast<int>(value);
-}
-
-void validate_grid(const GridShape& grid, std::int32_t merge, bool image = false) {
-    if (merge <= 0 || grid.temporal <= 0 || grid.height <= 0 || grid.width <= 0 ||
-        grid.height % merge != 0 || grid.width % merge != 0 ||
-        (image && grid.temporal != 1)) {
-        throw std::invalid_argument(
-            "grid-ViT THW must be positive and spatially divisible by merge size");
-    }
-    const auto area = static_cast<std::int64_t>(grid.height) * grid.width;
-    if (area > std::numeric_limits<int>::max() / grid.temporal) {
-        throw std::invalid_argument("grid-ViT patch count exceeds native limits");
-    }
 }
 
 std::vector<std::pair<std::int32_t, std::int32_t>> spatial_positions(
@@ -122,7 +118,7 @@ GridVisionLayout make_grid_vision_layout(
     }
     GridVisionLayout result;
     for (const auto& grid : grids) {
-        validate_grid(grid, spatial_merge_size);
+        grid.patch_count(spatial_merge_size);
         const auto spatial = spatial_positions(grid, spatial_merge_size);
         for (std::int32_t frame = 0; frame < grid.temporal; ++frame) {
             result.segment_lengths.push_back(grid.height * grid.width);
@@ -146,7 +142,7 @@ LearnedPositionInterpolation make_learned_position_interpolation(
     }
     LearnedPositionInterpolation result;
     for (const auto& grid : grids) {
-        validate_grid(grid, spatial_merge_size);
+        grid.patch_count(spatial_merge_size);
         const auto spatial = spatial_positions(grid, spatial_merge_size);
         for (std::int32_t frame = 0; frame < grid.temporal; ++frame) {
             for (const auto [row, column] : spatial) {
@@ -200,12 +196,12 @@ GridMropePositions build_grid_mrope_positions(
         video_token_id < 0 || image_token_id == video_token_id) {
         throw std::invalid_argument("invalid multimodal position-policy configuration");
     }
-    for (const auto& grid : image_grids) validate_grid(grid, spatial_merge_size, true);
+    for (const auto& grid : image_grids) grid.patch_count(spatial_merge_size, true);
     std::vector<GridShape> video_frames;
     for (const auto& grid : video_grids) {
-        validate_grid(grid, spatial_merge_size);
+        grid.patch_count(spatial_merge_size);
         if (std::size_t(grid.temporal) > token_ids.size() - video_frames.size())
-            throw std::invalid_argument("more video frames than prompt tokens");
+            throw std::invalid_argument("video has more frame groups than prompt tokens");
         video_frames.insert(
             video_frames.end(), static_cast<std::size_t>(grid.temporal),
             GridShape{1, grid.height, grid.width});
@@ -256,6 +252,7 @@ GridMropePositions build_grid_mrope_positions(
                 throw std::invalid_argument(
                     "multimodal placeholder span disagrees with its grid");
             }
+            result.frames.push_back({begin, end});
             std::size_t index = 0;
             for (int temporal = 0; temporal < grid.temporal; ++temporal) {
                 for (int row = 0; row < rows; ++row) {
@@ -300,10 +297,9 @@ GridVisionPrompt prepare_grid_prompt(
         if (type != 1 && type != 2) throw std::invalid_argument("invalid vision modality");
         const auto* row = media.vision_grid.data() + 3 * i;
         const GridShape grid{row[0], row[1], row[2]};
-        validate_grid(grid, merge, type == 1);
+        const auto size = grid.patch_count(merge, type == 1);
         result.grids.push_back(grid);
         (type == 1 ? images : videos).push_back(grid);
-        const auto size = grid.temporal * grid.height * grid.width;
         patches += size;
         if (patches > std::numeric_limits<int>::max())
             throw std::invalid_argument("combined vision grid exceeds native limits");

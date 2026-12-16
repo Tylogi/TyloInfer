@@ -15,6 +15,8 @@ struct GridShape {
     std::int32_t height = 0;
     std::int32_t width = 0;
 
+    std::int32_t patch_count(std::int32_t merge, bool image = false) const;
+
     bool operator==(const GridShape& other) const noexcept {
         return temporal == other.temporal && height == other.height &&
             width == other.width;
@@ -94,6 +96,8 @@ LearnedPositionInterpolation make_learned_position_interpolation(
     std::int32_t position_side);
 
 struct GridMropePositions {
+    struct Frame { std::size_t begin, end; };
+    std::vector<Frame> frames;
     std::vector<std::int32_t> values; // axis-major [3, tokens]
     std::int64_t token_count = 0;
     int decode_delta = 0;

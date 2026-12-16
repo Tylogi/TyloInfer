@@ -159,7 +159,7 @@ export class GenerationController {
     http.signal.throwIfAborted();
     const session = this.#sessions.get(sessionId);
     const { requestId } = input;
-    const accepted = session.begin(input);
+    const accepted = session.begin(input, () => this.#models.mediaCapabilities(input.model));
     if (!accepted.started) return accepted.record;
     try {
       const signal = AbortSignal.any([http.signal, accepted.signal!]);

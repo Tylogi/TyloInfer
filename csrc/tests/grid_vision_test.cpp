@@ -81,6 +81,9 @@ int main() {
                 "video temporal groups must be independent attention segments");
         const auto timeline = tyloi::build_grid_mrope_positions(
             {7, 101, 101, 101, 101, 8, 9, 101, 101, 101, 101, 10}, 100, 101, 2, {}, {{2, 4, 4}});
+        require(timeline.frames.size() == 2 && timeline.frames[0].begin == 1 &&
+                timeline.frames[0].end == 5 && timeline.frames[1].begin == 7 && timeline.frames[1].end == 11,
+                "video spans must exclude timestamps");
         require(timeline.token_count == 12 && timeline.decode_delta == -4 &&
                 timeline.values == std::vector<int32_t>{
                     0,1,1,1,1,3,4,5,5,5,5,7, 0,1,1,2,2,3,4,5,5,6,6,7, 0,1,2,1,2,3,4,5,6,5,6,7},
@@ -93,6 +96,13 @@ int main() {
             rejected = true;
         }
         require(rejected, "video groups without separate placeholder spans were accepted");
+        rejected = false;
+        try {
+            tyloi::GridShape{INT32_MAX, INT32_MAX, INT32_MAX}.patch_count(1);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        require(rejected, "oversized grid overflow was accepted");
         std::cout << "grid-Vision core tests passed\n";
         return 0;
     } catch (const std::exception& error) {

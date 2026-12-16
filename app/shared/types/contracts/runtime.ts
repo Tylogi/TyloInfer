@@ -6,6 +6,7 @@ export interface ModelFeatureSet {
   text: boolean;
   image_input: boolean;
   video_input: boolean;
+  interleaved_vision?: boolean;
   audio_input: boolean;
   audio_output: boolean;
   full_duplex: boolean;

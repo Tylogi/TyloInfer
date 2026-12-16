@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/models/session/state.h"
+#include "engine/state/session/media.h"
 #include "engine/models/deepseek_v4/snapshot.h"
 #include "engine/models/deepseek_v41/snapshot.h"
 #include "engine/models/glm_dsa/snapshot.h"
@@ -53,6 +54,7 @@ using TextSessionPayload = std::variant<
 struct TextSessionState {
     std::vector<int64_t> tokens;
     std::string input_key;
+    std::vector<tyloi::MediaSpan> media_spans;
     TextSessionPayload payload;
     std::optional<MtpSessionState> mtp;
     int64_t cache_pos = 0;

@@ -110,7 +110,7 @@ inline CudaModelPlan cuda_model_plan(
     const auto* audio = graph.component("audio_input");
     if(result.backbone==CudaBackbone::deepseek_v41 && vision && vision->tensor_root=="vision" &&
             vision->implementation=="deepseek_v41_vision" &&
-            vision->input_contract=="deepseek_v41_vision.v1" &&
+            vision->input_contract=="deepseek_v41_vision" &&
             vision->position_policy=="deepseek_v41_positions")result.vision=CudaVisionAdapter::deepseek_v41;
     const auto* tts = graph.component("audio_output");
     // The current CUDA MiniCPM adapter is one composite implementation.  Do

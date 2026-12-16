@@ -96,7 +96,7 @@ void load_components(
     }
     if (!load_options.dflash2_draft_path.empty()) {
         auto draft = dflash2::load_predictor(model, load_options.dflash2_draft_path, model.device,
-            model.hidden_size(), model.metadata.vocab_size, model.num_hidden_layers(), "\nattention-input-v1");
+            model.hidden_size(), model.metadata.vocab_size, model.num_hidden_layers(), "\nattention-input");
         if (draft->target_layers().back() + 1 >= model.num_hidden_layers())
             throw std::invalid_argument("Qwen4 draft taps require a following attention layer");
         result.mtp = std::move(draft);

@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -139,7 +140,7 @@ class Vision {
         const std::vector<int64_t>& token_ids, const MfqMultimodalInput& media) const;
 
   private:
-    StepSequence<Tensor> encode(const MfqMultimodalInput& media, GridShape grid, Device target) const;
+    StepSequence<Tensor> encode(std::span<const float> pixels, GridShape grid, Device target) const;
     Tensor project(const Tensor& patches, Device target) const;
     Vision(weights::Cache& weights, Encoder encoder, Norm merger_norm, weights::BiasWeight merger_up,
         weights::BiasWeight merger_down, int64_t image_token_id, int64_t video_token_id);

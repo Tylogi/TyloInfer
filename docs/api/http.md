@@ -680,8 +680,11 @@ The `X-TyloInfer-Output-Budget` header overrides the output limit: `default` (no
 1..2147483647; an invalid value returns `400 invalid_output_budget`. It replaces `max_tokens`/
 `max_completion_tokens`.
 
-**Video input.** Qwen4 on CUDA and MiniCPM-o 4.5 accept one video in a user message when
-the loaded model reports `video_available`. This endpoint accepts the SGLang `video_url` extension.
+**Video input.** Check the loaded model’s `video_available` flag before sending a video in a user message.
+CUDA Qwen4 and Qwen4 Exp allow multiple videos, images and text in any order when
+`model_capabilities.features.interleaved_vision` is true. You can send them together or add new
+attachments on later turns. MiniCPM-o 4.5 allows a single video with text across the entire conversation.
+This endpoint accepts the SGLang `video_url` extension.
 Replace the model alias and base64 payload below with your own values.
 
 ```json
@@ -697,13 +700,15 @@ Replace the model alias and base64 payload below with your own values.
 
 - The request body limit is 8 MiB. Only inline data URLs are accepted. For larger videos upload the bytes
   once with `POST /api/media` and use `{"type":"video","mediaId":"<id>"}` in place of the video URL.
-  The uploaded file and decoded RGB frames each have a 512 MiB limit.
+  The complete history is limited to 64 media items, 512 MiB of original media and 512 MiB of decoded
+  data. Repeated references count each time.
 - Without a session header, send the full conversation on every turn. For persistent history create a session
   with `POST /api/sessions` and send `X-TyloInfer-Session-Id: <id>` on every chat request. Send only
   new messages, including just the text question on a follow-up. This TyloInfer extension requires
   both `generate` and `sessions` scopes. Uploading requires `media`.
-- Only text may accompany the video. A second video anywhere in the history returns 400. Start a new
-  session or rewind past the video to change it. A failed or cancelled generation keeps the committed input.
+- Video cannot be combined with separate audio or document attachments. When the server knows that the
+  loaded model rejects a combination, it rejects the turn before saving it. An execution error or cancellation
+  after the input is committed keeps that input. Rewind to remove it before sending a replacement.
 - For video handling, install FFmpeg and ffprobe on the inference node. Both models ignore the soundtrack.
   Qwen4 samples about two frames per second across the video in pairs. MiniCPM samples about once per
   second from the start and stops at 64 frames.

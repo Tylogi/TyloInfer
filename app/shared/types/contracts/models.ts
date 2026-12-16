@@ -16,6 +16,7 @@ export interface ModelArtifact {
   gguf_companion_required?: boolean;
   structured_decisions?: boolean;
   sparse_attention?: boolean;
+  qsa_cache_supported?: boolean;
   manual_kv_settings?: boolean;
   jev_weight_policy?: boolean;
   jev_weight_memory?: {

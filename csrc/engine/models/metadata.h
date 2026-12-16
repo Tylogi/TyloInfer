@@ -15,6 +15,7 @@ struct MfqModelCapabilities {
     bool full_duplex = false;
     bool mtp = false;
     std::string source;
+    bool interleaved_vision = false;
 };
 
 namespace tyloi::models {

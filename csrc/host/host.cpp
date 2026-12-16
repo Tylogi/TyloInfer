@@ -65,8 +65,7 @@ int connect_channel(const json& hello, const std::string& role) {
         connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0)
         throw std::runtime_error("Cannot connect to host socket");
 #endif
-    json frame{{"v", 1},
-               {"type", "ready"},
+    json frame{{"type", "ready"},
                {"role", role},
                {"token", hello.at("token")},
                {"capabilities", {"request.registered", "request.released"}}};
@@ -96,7 +95,7 @@ struct Instance {
         request.since = Clock::now();
         if (request.registered)
             control->send(
-                {{"v", 1}, {"op", "request.cancel"}, {"id", "@cancel"}, {"params", {{"target_id", id}}}});
+                {{"op", "request.cancel"}, {"id", "@cancel"}, {"params", {{"target_id", id}}}});
     }
     json snapshot;
     Clock::time_point captured, loaded;
@@ -121,12 +120,11 @@ class Host {
     uint64_t sample_sequence = 0;
 
     void reply(const std::string& id, json data) {
-        control.send({{"v", 1}, {"type", "result"}, {"id", id}, {"data", std::move(data)}});
+        control.send({{"type", "result"}, {"id", id}, {"data", std::move(data)}});
     }
     void error(const std::string& id, const std::string& code, const std::string& message, int status = 409) {
         control.send(
-            {{"v", 1},
-             {"type", "error"},
+            {{"type", "error"},
              {"id", id},
              {"error",
               {{"code", code}, {"message", message}, {"status_code", status}, {"retryable", status >= 500}}}});
@@ -153,8 +151,6 @@ class Host {
         try {
             while (reader.next(line)) {
                 auto frame = json::parse(line);
-                if (frame.at("v") != 1)
-                    break;
                 const auto id = frame.value("id", "");
                 const auto type = frame.at("type").get<std::string>();
                 frame["instance_id"] = w->id;
@@ -169,7 +165,7 @@ class Host {
                 if (type == "ready") {
                     if (frame.value("transport", "") != "dual" || w->ready)
                         break;
-                    w->control->send({{"v", 1}, {"op", "health"}, {"id", "@health"}});
+                    w->control->send({{"op", "health"}, {"id", "@health"}});
                 } else if (type == "load_progress") {
                     frame["id"] = w->load;
                     control.send(frame);
@@ -179,7 +175,7 @@ class Host {
                         break;
                     if (w->stopping)
                         break;
-                    w->control->send({{"v", 1}, {"op", "status"}, {"id", "@snapshot"}});
+                    w->control->send({{"op", "status"}, {"id", "@snapshot"}});
                 } else if (id == "@snapshot") {
                     w->snapshot = std::move(frame.at("data"));
                     w->captured = Clock::now();
@@ -196,8 +192,7 @@ class Host {
                             auto& request = w->active.at(id);
                             request.registered = true;
                             if (request.cancelled)
-                                w->control->send({{"v", 1},
-                                                  {"op", "request.cancel"},
+                                w->control->send({{"op", "request.cancel"},
                                                   {"id", "@cancel"},
                                                   {"params", {{"target_id", id}}}});
                             continue;
@@ -206,7 +201,7 @@ class Host {
                             frame["data"]["instance_id"] = w->id;
                             w->active.erase(id);
                             if (w->stopping && w->active.empty())
-                                w->control->send({{"v", 1}, {"op", "shutdown"}});
+                                w->control->send({{"op", "shutdown"}});
                         }
                     }
                     control.send(frame);
@@ -221,7 +216,7 @@ class Host {
         auto data = json::object();
         for (const auto& [key, w] : instances)
             data[w->model] = w->bytes ? json(w->bytes) : json(nullptr);
-        control.send({{"v", 1}, {"type", "reservations"}, {"data", std::move(data)}});
+        control.send({{"type", "reservations"}, {"data", std::move(data)}});
     }
     void supervise(Worker w, json params) {
         try {
@@ -257,8 +252,7 @@ class Host {
                 if (count <= 0)
                     return;
 
-                control.send({{"v", 1},
-                              {"type", "log"},
+                control.send({{"type", "log"},
                               {"id", w->load},
                               {"instance_id", w->id},
                               {"data", std::string(buffer, count)}});
@@ -274,7 +268,7 @@ class Host {
         if (!w->ready)
             error(w->load, "runtime_start_failed", "Engine failed to start or confirm model identity", 503);
         else
-            control.send({{"v", 1}, {"type", "exit"}, {"instance_id", w->id}, {"code", code}});
+            control.send({{"type", "exit"}, {"instance_id", w->id}, {"code", code}});
         if (!w->unload.empty())
             reply(w->unload, {{"status", "ok"}});
     }
@@ -387,7 +381,7 @@ class Host {
         const auto id = frame.at("id").get<std::string>();
         const auto op = frame.at("op").get<std::string>();
         auto& params = frame.at("params");
-        if (frame.at("v") != 1 || id.empty() || id.front() == '@' || !params.is_object())
+        if (id.empty() || id.front() == '@' || !params.is_object())
             return error(id, "runtime_protocol", "Invalid host request", 400);
         if (!commands && (op == "request.cancel" || op == "shutdown"))
             return error(id, "runtime_protocol", "Control command on inference channel", 400);
@@ -432,7 +426,7 @@ class Host {
             w->stopping = true;
             w->unload = id;
             if (w->active.empty())
-                w->control->send({{"v", 1}, {"op", "shutdown"}});
+                w->control->send({{"op", "shutdown"}});
             else
                 for (const auto& [target, request] : w->active)
                     w->cancel(target);
@@ -461,8 +455,7 @@ class Host {
                 data["stale"] = age > 500;
                 if (data.contains("activity"))
                     data["activity"]["instance_id"] = w->id;
-                control.send({{"v", 1},
-                              {"type", "result"},
+                control.send({{"type", "result"},
                               {"id", id},
                               {"instance_id", w->id},
                               {"data", std::move(data)}});
@@ -472,16 +465,14 @@ class Host {
         } else if (op == "generate" || op == "decide") {
             if (!w->active.try_emplace(id).second)
                 return error(id, "duplicate_request", "Duplicate request ID");
-            control.send({{"v", 1},
-                          {"id", id},
+            control.send({{"id", id},
                           {"type", "event"},
                           {"instance_id", w->id},
                           {"data", {{"event", "request.registered"}, {"instance_id", w->id}}}});
         }
         if (!(commands ? w->control : w->inference)->send(frame, std::move(ordered))) {
             w->active.erase(id);
-            control.send({{"v", 1},
-                          {"type", "error"},
+            control.send({{"type", "error"},
                           {"id", id},
                           {"instance_id", w->id},
                           {"rejected", true},
@@ -542,7 +533,7 @@ public:
                                 break;
                             }
                         }
-                        w->control->send({{"v", 1}, {"op", "status"}, {"id", "@snapshot"}});
+                        w->control->send({{"op", "status"}, {"id", "@snapshot"}});
                     }
                     refresh = Clock::now() - sampled >= 500ms;
                 }
@@ -569,8 +560,6 @@ int serve(const std::string& engine) {
     if (!std::getline(std::cin, line))
         return 1;
     auto hello = json::parse(line);
-    if (hello.at("v") != 1)
-        throw std::runtime_error("Unsupported host protocol");
     Host(engine, hello).run();
 }
 } // namespace tyloi::host

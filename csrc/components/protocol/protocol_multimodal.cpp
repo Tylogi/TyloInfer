@@ -3,6 +3,7 @@
 #include "nlohmann/json.hpp"
 #include "chat.h"
 #include "engine/generation/mtp/metrics.h"
+#include "engine/requests/media/prepare.h"
 
 #include <algorithm>
 #include <array>
@@ -253,10 +254,9 @@ public:
         std::array<uint8_t, 64> header{};
         try {read_exact(0, header.data(), header.size(), parameter);}
         catch(...) {close_descriptor();throw;}
-        constexpr std::array<uint8_t, 8> magic{
-            'M', 'F', 'Q', 'M', 'M', '0', '1', 0};
+        const auto& magic = tyloi::media::tensor_file_magic;
         if (!std::equal(magic.begin(), magic.end(), header.begin()) ||
-            !std::equal(token.begin(), token.end(), header.begin() + 8)) {
+            !std::equal(token.begin(), token.end(), header.begin() + magic.size())) {
             close_descriptor();
             throw ApiError(
                 400, "invalid_request_error",
@@ -504,30 +504,10 @@ static MfqMultimodalInput parse_deepseek_multimodal(
 
     return result;
 }
-static bool valid_processor_identity(const std::string & value) {
-    if (value.empty() || value.size() > 64) return false;
-    return std::all_of(
-        value.begin(), value.end(), [](unsigned char item) {
-            return std::isalnum(item) || item == '_' || item == '-' || item == '.';
-        });
-}
 static MfqMultimodalInput parse_grid_vision_multimodal(
         const json & value,
-        TensorFileReader * file_reader) {
-    if (!value.contains("processor") || !value["processor"].is_string()) {
-        throw ApiError(
-            400, "invalid_request_error",
-            "grid-vision payload requires a processor identity",
-            "mfq_multimodal.processor");
-    }
-    const auto processor = value["processor"].get<std::string>();
-    if (!valid_processor_identity(processor)) {
-        throw ApiError(
-            400, "invalid_request_error",
-            "grid-vision processor identity is invalid",
-            "mfq_multimodal.processor");
-    }
-
+        TensorFileReader * file_reader,
+        const std::string& processor) {
     auto pixels = decode_tensor<float>(
         value, "pixel_values", "float32", file_reader);
     auto grid = decode_tensor<int32_t>(
@@ -644,46 +624,34 @@ MfqMultimodalInput parse_mfq_vision(const json & value) {
             400, "invalid_request_error",
             "mfq_multimodal must be an object", "mfq_multimodal");
     }
-    if (!value.contains("version") || !value["version"].is_number_integer()) {
+    if (!value.contains("processor") || !value["processor"].is_string()) {
         throw ApiError(
             400, "invalid_request_error",
-            "mfq_multimodal.version must be an integer", "mfq_multimodal.version");
+            "mfq_multimodal requires a processor identity",
+            "mfq_multimodal.processor");
     }
+    const auto processor = value["processor"].get<std::string>();
 
     std::unique_ptr<TensorFileReader> file_reader;
     if (value.contains("binary_file")) {
         file_reader = std::make_unique<TensorFileReader>(value);
     }
-    const int version = value["version"].get<int>();
-    if (version == 3) {
-        return parse_grid_vision_multimodal(value, file_reader.get());
+    if (processor == "grid_vision" || processor == "radio_cpe") {
+        return parse_grid_vision_multimodal(value, file_reader.get(), processor);
     }
-    if (version == 2) {
-        if (!value.contains("processor") ||
-            !value["processor"].is_string()) {
-            throw ApiError(
-                400, "invalid_request_error",
-                "mfq_multimodal version 2 requires a DeepSeek processor",
-                "mfq_multimodal.processor");
-        }
-        const auto processor = value["processor"].get<std::string>();
-        if (processor != "deepseek_v4" && processor != "deepseek_v41") {
-            throw ApiError(
-                400, "invalid_request_error",
-                "unsupported DeepSeek multimodal processor",
-                "mfq_multimodal.processor");
-        }
+    if (processor == "deepseek_v4" || processor == "deepseek_v41") {
         return parse_deepseek_multimodal(
             value, file_reader.get(), processor == "deepseek_v41");
     }
-    if (version != 1) {
+    if (processor != "minicpmo") {
         throw ApiError(
             400, "invalid_request_error",
-            "unsupported mfq_multimodal.version", "mfq_multimodal.version");
+            "unsupported multimodal processor", "mfq_multimodal.processor");
     }
 
     MfqMultimodalInput result;
     result.processor = MfqMultimodalProcessor::minicpmo;
+    result.processor_name = processor;
     const bool has_any_image_tensor =
         value.contains("pixel_values") || value.contains("patch_mask") ||
         value.contains("target_sizes");

@@ -1,4 +1,5 @@
-import { validateVideoInput } from '../../shared/inference/media/video.ts';
+import { validateMediaCapabilities, visionInputs } from '../../shared/inference/media/capabilities.ts';
+import { validateMediaInput } from '../../shared/inference/media/validation.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { ServerError, errorMessage } from '../../shared/inference/errors.ts';
 import type { Message } from '../../shared/inference/types.ts';
@@ -51,14 +52,14 @@ export class Session {
     return this.sessions.database.transaction(() => {
       this.writable(expectedRevision);
       if (input.some(message => Array.isArray(message.content) && message.content.some(part => part.type !== 'text')))
-        validateVideoInput([...this.messages(), ...input], this.sessions.media);
+        validateMediaInput([...this.messages(), ...input], this.sessions.media);
       const messages = this.insertMessages(input);
       this.advance();
       return { session: this.snapshot(), messages };
     });
   }
 
-  begin(input: BeginGeneration): PreparedGeneration {
+  begin(input: BeginGeneration, inputs?: () => ReturnType<typeof visionInputs> | undefined): PreparedGeneration {
     object(input, 'Generation request');
     text(input.requestId, 'Request ID', 128);
     text(input.model, 'Model ID', 512);
@@ -84,7 +85,9 @@ export class Session {
         }
         const history = this.messages().map(({ id: _id, createdAt: _createdAt, ...message }) => message);
         history.push(...input.messages);
-        validateVideoInput(history, this.sessions.media, input.options?.enableVision);
+        const media = validateMediaInput(history, this.sessions.media, input.options?.enableVision);
+        const capabilities = (media.images || media.videos) ? inputs?.() : undefined;
+        if (capabilities) validateMediaCapabilities(media, capabilities);
         const appended = this.insertMessages(input.messages);
         if (appended.length) this.advance();
         if (!history.length) throw new ServerError(400, 'empty_messages', 'Generation requires at least one message.');

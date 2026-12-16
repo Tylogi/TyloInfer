@@ -10,7 +10,8 @@ import { useChatInference } from '../features/chat/hooks/useChatInference';
 import { ChatToolbar } from '../features/chat/components/ChatToolbar';
 import { useConversationSelector } from '../features/chat/state/conversationStore';
 import { DOCUMENT_ACCEPT } from '../features/chat/attachments';
-import type { RuntimeCapabilities, RuntimeInstance } from '@shared/types/api';
+import type { Message, RuntimeCapabilities, RuntimeInstance } from '@shared/types/api';
+import type { PendingAttachment } from '../features/chat/attachments';
 
 vi.mock('../app/RuntimeProvider', () => ({ useRuntime: vi.fn() }));
 vi.mock('../features/settings/SettingsProvider', () => ({ useSettings: vi.fn() }));
@@ -156,6 +157,28 @@ describe('useChatInference', () => {
     expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
       temperature: 0.25, enableVision: false, inheritModelDefaults: false, preset: 'custom',
     }));
+  });
+
+  it('上传前按历史与待发附件校验视频组合能力', () => {
+    runtime.capabilities = capabilities({ image_input: true, video_input: true });
+    const history: Message[] = [{
+      id: 'old', role: 'user', parent_id: null, created_at: '',
+      parts: [{ type: 'video', media: { id: 'a', sha256: 'a', mime_type: 'video/mp4', byte_size: 1 } }],
+    }];
+    const pending: PendingAttachment[] = [{
+      id: 'new', kind: 'video', file: new File([], 'new.mp4', { type: 'video/mp4' }), previewUrl: '',
+    }];
+    const { result, rerender } = renderHook(() => useChatInference('text'));
+    expect(result.current.mediaCombinationError(history, pending)).toContain('one video');
+    runtime.capabilities = capabilities({ image_input: true, video_input: true, interleaved_vision: true });
+    rerender();
+    expect(result.current.mediaCombinationError(history, pending)).toBeUndefined();
+    runtime.selectedModel = 'unloaded';
+    rerender();
+    expect(result.current.attachmentAccept).not.toContain('video/*');
+    history[0]!.parts.push({ type: 'generated_audio', channels: 1, sample_rate_hz: 16000,
+      media: { id: 'b', sha256: 'b', mime_type: 'audio/wav', byte_size: 1 } });
+    expect(result.current.mediaCombinationError(history, pending)).toContain('text or images');
   });
 });
 

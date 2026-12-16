@@ -54,8 +54,8 @@ int main() {
         const auto qsa = parse_kv_precision("q8", "").resolve(KvPrecisionCapability::compact_archive);
         require(!qsa.enabled(), "raw dtype disabled the existing compact-QSA affine8 path");
         require(tyloi::state::kv_quantization_key({}).empty() &&
-            tyloi::state::kv_quantization_key(parse_kv_precision("q8", "").resolve(packed)) == "-tq-v1-k8v8" &&
-            tyloi::state::kv_quantization_key(structured.resolve(packed)) == "-tq-v1-k2v3",
+            tyloi::state::kv_quantization_key(parse_kv_precision("q8", "").resolve(packed)) == "-tq-k8v8" &&
+            tyloi::state::kv_quantization_key(structured.resolve(packed)) == "-tq-k2v3",
             "actual KV encoding is absent from session compatibility");
         for (const auto bad : {"fp32", "Q8", "q4"}) rejects([&] { parse_kv_precision(bad, ""); });
         for (const auto bad : {"1", "5", "nan", "8x"}) rejects([&] { parse_kv_precision("", bad); });

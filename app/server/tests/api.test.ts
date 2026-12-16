@@ -271,6 +271,7 @@ test("cancel reaches the running engine and never persists a partial assistant m
 test("removed routes and old option names are rejected, even with a web UI", async () => {
   const f = await fixture();
   try {
+    assert.equal(await (await f.call("/chat")).text(), "<html>Studio</html>");
     for (const route of [
       "/api/v1/jobs",
       "/api/jobs",
@@ -523,7 +524,7 @@ test("output budget overrides client defaults and rejects invalid limits", async
   } finally { await f.close(); }
 });
 
-test("OpenAI and native sessions share a single video across text follow-ups", async t => {
+test("OpenAI and native sessions preserve media across text follow-ups", async t => {
   const f = await fixture();
   t.after(() => f.close());
   const { models: [record] } = await (await f.call("/api/models")).json();
@@ -543,8 +544,6 @@ test("OpenAI and native sessions share a single video across text follow-ups", a
     yield { event: "complete", finish_reason: "stop" };
   });
   for (const invalid of [
-    [video, video],
-    [video, { type: "image_url", image_url: { url: "data:image/png;base64,YWJj" } }],
     [{ type: "video_url", video_url: { url: "https://example.invalid/clip.mp4" } }],
     [{ type: "video_url", video_url: { url: "data:video/mp4;base64,abc" } }],
   ]) {
@@ -553,25 +552,29 @@ test("OpenAI and native sessions share a single video across text follow-ups", a
   }
   const first = await chat([video, { type: "text", text: "What color?" }]);
   assert.equal((await first.json()).choices[0].message.content, "red");
+  assert.equal((await chat([video])).status, 200);
   const revision = session.snapshot().revision;
-  assert.equal((await chat([video])).status, 400);
   const duplicate = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
     model: record.id, requestId: "duplicate", expectedRevision: revision,
     messages: [{ role: "user", content: [video] }],
   });
-  assert.equal(duplicate.status, 400);
-  assert.equal(session.snapshot().revision, revision);
-  assert.equal(session.messages().length, 2);
+  assert.equal(duplicate.status, 200);
+  assert.ok(session.snapshot().revision > revision);
+  assert.equal(session.messages().length, 6);
   const followup = await chat("And next?", true);
   const stream = await followup.text();
   assert.match(stream, /chat.completion.chunk/);
   assert.match(stream, /data: \[DONE\]/);
   assert.doesNotMatch(stream, /event: accepted/);
-  assert.equal(histories.length, 2);
-  assert.deepEqual(histories[1], [
+  assert.equal(histories.length, 4);
+  assert.deepEqual(histories[3], [
     { role: "user", content: [video, { type: "text", text: "What color?" }] },
+    { role: "assistant", content: "red" },
+    { role: "user", content: [video] },
+    { role: "assistant", content: "red" },
+    { role: "user", content: [video] },
     { role: "assistant", content: "red" },
     { role: "user", content: "And next?" },
   ]);
-  assert.equal(session.messages().length, 4);
+  assert.equal(session.messages().length, 8);
 });

@@ -118,7 +118,17 @@ tool calls all count as increments. When a remote model has no local files, loca
 [Model.generate](../../app/shared/inference/models/model.ts) checks media references and the loaded model's capabilities.
 The [C++ media processor](../../csrc/engine/requests/media/prepare.h) selects frames and constructs model-specific tensors
 and placeholders. Node runs FFmpeg and removes temporary files after completion, cancellation or failure.
-Qwen4 on CUDA and MiniCPM-o 4.5 support single-video sessions.
+For a loaded local model, the session checks the entire history against a snapshot of the model’s media
+capabilities before committing a new turn. The execution node checks again before decoding. For a cold
+or remote model the execution node determines which combinations it supports.
+CUDA Qwen4 and Qwen4 Exp advertise `features.interleaved_vision` when both inputs are available.
+Each video uses its own frame plan. MiniCPM-o 4.5 accepts one video with text per conversation.
+
+Qwen caches visual features by media content and grid geometry. Each occurrence has its own position
+in the prompt. Live state and in-memory checkpoints match both the token prefix and the media spans it
+covers. Appending a video can reuse earlier KV. Replacing a video with one of the same shape invalidates
+checkpoints that include any part of the changed video. Qwen visual checkpoints stay out of the paged
+text cache. The execution node still decodes historical media to compute the feature keys.
 
 Realtime voice uses the `/api/models/:id/realtime` WebSocket connection. Authentication uses a subprotocol and does not put keys
 in the URL. Model wraps the native channel; C++ computes Mel features, and TypeScript converts audio tokens to PCM through ONNX
@@ -144,7 +154,7 @@ directly as resident memory size.
 
 `LoadPlanner` checks GPU, RAM, and SSD capacity separately. The private `KvBudget` computes layered budgets for ordinary KV and QSA.
 Automatic context selection uses the same budget formula at every step. QSA depends on the engine's `qsa_cache_layout` output; when
-the layout is missing or the version is unsupported, the estimate is rejected explicitly and sizes are not guessed. SSD capacity comes
+the layout is missing or invalid, the planner rejects the estimate. SSD capacity comes
 from the free space of the volume holding the cache directory.
 
 Numeric regression tests compare TS budget results with fixed reference results item by item. Formula agreement does not mean a real

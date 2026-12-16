@@ -66,7 +66,7 @@ public:
         std::sort(files.begin(), files.end());
         files.push_back(source.root() / "config.json");
         std::ostringstream identity;
-        identity << "-dflash2-metal-affine4-bf16-ring-v2";
+        identity << "-dflash2-metal-affine4-bf16-ring";
         for (const auto& file : files) {
             const auto path = std::filesystem::canonical(file);
             identity << '\n' << path.string() << ':' << std::filesystem::file_size(path) << ':'

@@ -123,6 +123,27 @@ test('exports and imports referenced media with a new session identity', async (
   assert.equal(sessions.list().length, 2);
 });
 
+test('visual history is checked before a new turn and preserved across replay, import and rewind', async t => {
+  const { media, sessions } = await fixture(t);
+  const session = sessions.create();
+  const file = await media.put(Buffer.from('video'), { name: 'video.mp4', mimeType: 'video/mp4' });
+  const video = { type: 'video', mediaId: file.id };
+  const [first] = session.append([{ role: 'user', content: [video] }], 0).messages;
+  const input = request({ expectedRevision: 1, messages: [{ role: 'user', content: [video] }] });
+  const capabilities = { architecture: 'minicpmo', image_input: true, video_input: true, interleaved_vision: false };
+  assert.throws(() => session.begin(input, () => capabilities), { code: 'multiple_videos' });
+  assert.equal(session.snapshot().revision, 1);
+  assert.equal(session.messages().length, 1);
+  session.begin(input, () => ({ ...capabilities, architecture: 'qwen4', interleaved_vision: true }));
+  session.complete('first', { role: 'assistant', content: 'same video' }, {});
+  session.release('first');
+  assert.equal(session.begin(input, () => assert.fail('replay consulted the model')).started, false);
+  const imported = await sessions.import(await session.export());
+  assert.deepEqual(imported.messages().map(m => m.content), [[video], [video], 'same video']);
+  session.rewind(first!.id, session.snapshot().revision);
+  assert.deepEqual(session.messages().map(m => m.content), [[video]]);
+});
+
 test('import rolls back the session and messages when an append fails', async (t) => {
   const { database, sessions } = await fixture(t);
   database.connection.exec("CREATE TRIGGER reject_message BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT,'reject message'); END;");

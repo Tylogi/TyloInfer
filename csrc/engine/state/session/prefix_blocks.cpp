@@ -64,11 +64,10 @@ void set_prefix_text_write_probe_for_test(const std::function<void()>* probe) no
 namespace {
 
 constexpr std::array<std::uint8_t, 8> kMagic{
-    'M', 'F', 'Q', 'K', 'V', 'B', '1', 0};
-constexpr std::uint32_t kFormatVersion = 1;
+    'M', 'F', 'Q', 'K', 'V', 'B', 0, 0};
 constexpr std::uint64_t kHeaderBytes =
-    8 + 4 + 32 + 32 + 32 + 4 + 4 + 8 + 32;
-constexpr std::string_view kHashDomain = "mfq-paged-prefix-v1";
+    8 + 32 + 32 + 32 + 4 + 4 + 8 + 32;
+constexpr std::string_view kHashDomain = "mfq-paged-prefix";
 constexpr std::uint64_t kDiskSafeDenominator = 10;
 
 std::string hex(const std::uint8_t* data, std::size_t size) {
@@ -648,8 +647,7 @@ struct RawPrefixHeader {
 bool read_raw_header(std::istream& input, RawPrefixHeader& header) {
     std::array<std::uint8_t, 8> magic{};
     input.read(reinterpret_cast<char*>(magic.data()), static_cast<std::streamsize>(magic.size()));
-    std::uint32_t version = 0;
-    if (!input || magic != kMagic || !read_little_endian(input, version) || version != kFormatVersion)
+    if (!input || magic != kMagic)
         return false;
     input.read(reinterpret_cast<char*>(header.compatibility.data()), 32);
     input.read(reinterpret_cast<char*>(header.hash.data()), 32);
@@ -687,7 +685,7 @@ RawTextRecord read_text_record(const std::filesystem::path& block,
     std::error_code error;
     const auto total = std::filesystem::file_size(side, error);
     if (error || total < kTextHeaderBytes || total > (64u << 20) ||
-        std::memcmp(header.data(), "MFQTXT1\0", 8) != 0 ||
+        std::memcmp(header.data(), "MFQTXT\0\0", 8) != 0 ||
         hex(reinterpret_cast<const std::uint8_t*>(header.data()) + 8, 32) != space ||
         hex(reinterpret_cast<const std::uint8_t*>(header.data()) + 40, 32) != digest)
         return result;
@@ -733,7 +731,7 @@ PrefixIdentity read_identity(const std::filesystem::path& directory,
     if (text.size() > 32768) return result;
     std::istringstream lines(text);
     std::string line;
-    if (!std::getline(lines, line) || line != "mfq-cache-identity-v1") return result;
+    if (!std::getline(lines, line) || line != "mfq-cache-identity") return result;
     if (!std::getline(lines, line) || line != "namespace=" + std::string(space)) return result;
     while (std::getline(lines, line)) {
         const auto split = line.find('=');
@@ -1690,7 +1688,7 @@ private:
         const auto checksum = sha256(bytes.data(), bytes.size());
         std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
         if (!output) return;
-        output.write("MFQTXT1\0", 8);
+        output.write("MFQTXT\0\0", 8);
         output.write(reinterpret_cast<const char*>(compatibility_hash_.data()), 32);
         output.write(reinterpret_cast<const char*>(request.hash.data()), 32);
         write_little_endian(output, static_cast<std::uint32_t>(request.tokens.size()));
@@ -1789,7 +1787,6 @@ private:
         output.write(
             reinterpret_cast<const char*>(kMagic.data()),
             static_cast<std::streamsize>(kMagic.size()));
-        write_little_endian(output, kFormatVersion);
         output.write(
             reinterpret_cast<const char*>(compatibility_hash_.data()), 32);
         output.write(reinterpret_cast<const char*>(request.hash.data()), 32);
@@ -1869,7 +1866,7 @@ private:
         std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
         if (!output) return;
         const auto end = config_.compatibility_key.find("\ntensor=");
-        output << "mfq-cache-identity-v1\nnamespace=" << block_hash_hex(compatibility_hash_) << '\n'
+        output << "mfq-cache-identity\nnamespace=" << block_hash_hex(compatibility_hash_) << '\n'
             << config_.compatibility_key.substr(0, std::min<std::size_t>(end, 30000)) << '\n';
         const auto model = config_.model_path.string();
         if (model.find_first_of("\r\n") == std::string::npos) output << "model_path=" << model << '\n';

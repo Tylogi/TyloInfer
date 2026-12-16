@@ -1,4 +1,5 @@
 #include "engine/models/session/state.h"
+#include "engine/models/session/codec.h"
 #include "engine/models/session/snapshot.h"
 #include "engine/ops/ops.h"
 
@@ -9,25 +10,23 @@
 
 namespace {
 
-constexpr std::array<uint8_t, 8> hybrid_magic{'M', 'F', 'Q', 'C', 'U', 'D', '4', 0};
 using HybridKind = HybridBlockSessionStateKind;
 
 struct HybridPage {
-    uint32_t version, start, count, layers;
+    uint32_t start, count, layers;
     bool exact, predictor;
 };
 
 HybridPage hybrid_page(SessionBlockReader& reader) {
     std::array<uint8_t, 8> magic{};
     reader.raw(magic.data(), magic.size(), "magic");
-    const auto version = reader.scalar<uint32_t>("version");
-    if (magic != hybrid_magic || version < 1 || version > 3)
+    if (magic != SessionBlockMagic::hybrid)
         throw CudaSessionStateError("unsupported hybrid prefix block");
     const auto start = reader.scalar<uint32_t>("start"), count = reader.scalar<uint32_t>("count");
     const auto layers = reader.scalar<uint32_t>("layers"), flags = reader.scalar<uint32_t>("flags");
-    if (!count || !layers || layers > 4096 || (flags != 0 && flags != 1 && (version != 3 || flags != 3)))
+    if (!count || !layers || layers > 4096 || flags > 3 || flags == 2)
         throw CudaSessionStateError("invalid hybrid prefix block");
-    return {version, start, count, layers, bool(flags & 1), bool(flags & 2)};
+    return {start, count, layers, bool(flags & 1), bool(flags & 2)};
 }
 
 bool hybrid_attention(HybridKind kind) {
@@ -143,10 +142,11 @@ std::optional<MtpSessionState> read_kv_predictor(SessionBlockReader& reader, std
 std::vector<SessionBlockPayload> encode_paged_session(const TextSessionState &state,
                                                         size_t block_size, size_t first_block,
                                                         size_t maximum_blocks) {
-    static constexpr std::array<uint8_t, 8> magic{'M', 'F', 'Q', 'C', 'U', 'D', '1', 0};
+    const auto& magic = SessionBlockMagic::full;
     const auto *layers = std::get_if<std::vector<KvSnapshot>>(&state.payload);
     // Paged prefixes are text-only; media positions are not block-sliceable.
-    if (state.kind() != TextSessionStateKind::FullAttention || state.decode_position_delta != 0 ||
+    if (!block_size || !state.media_spans.empty() || state.kind() != TextSessionStateKind::FullAttention ||
+        state.decode_position_delta != 0 ||
         !state.input_key.empty() || state.cache_pos <= 0 || layers == nullptr || layers->empty() ||
         state.tokens.size() != static_cast<size_t>(state.cache_pos)) {
         throw std::runtime_error("CUDA session state is not block-sliceable");
@@ -163,7 +163,6 @@ std::vector<SessionBlockPayload> encode_paged_session(const TextSessionState &st
         const int64_t start = static_cast<int64_t>(block_index * block_size);
         SessionBlockWriter writer;
         writer.raw(magic.data(), magic.size());
-        writer.scalar<uint32_t>(1);
         writer.scalar<uint32_t>(static_cast<uint32_t>(start));
         writer.scalar<uint32_t>(static_cast<uint32_t>(block_size));
         writer.scalar<uint32_t>(static_cast<uint32_t>(layers->size()));
@@ -194,11 +193,11 @@ SessionBlockPayload encode_paged_block(const TextSessionState &state, size_t blo
 }
 
 DecodedSessionBlock decode_paged_block(const std::vector<uint8_t> &payload) {
-    static constexpr std::array<uint8_t, 8> magic{'M', 'F', 'Q', 'C', 'U', 'D', '1', 0};
+    const auto& magic = SessionBlockMagic::full;
     SessionBlockReader reader(payload);
     std::array<uint8_t, 8> found_magic{};
     reader.raw(found_magic.data(), found_magic.size(), "magic");
-    if (found_magic != magic || reader.scalar<uint32_t>("version") != 1) {
+    if (found_magic != magic) {
         throw CudaSessionStateError("unsupported CUDA paged cache payload");
     }
     DecodedSessionBlock block;
@@ -308,12 +307,10 @@ SessionBlockPayload encode_hybrid_paged_block(
         throw CudaSessionStateError("invalid hybrid prefix checkpoint");
     const auto start = block_index * block_size, count = std::min(block_size, state.tokens.size() - start);
     const bool exact = start + count == state.tokens.size();
-    const std::size_t version = state.mtp ? 3 : 1 + std::ranges::any_of(*layers,
-        [](const auto& layer) { return layer.kind == HybridKind::Recurrent; });
     const std::size_t flags = exact ? (state.mtp ? 3 : 1) : 0;
     SessionBlockWriter writer;
-    writer.raw(hybrid_magic.data(), hybrid_magic.size());
-    for (const auto field : {version, start, count, layers->size(), flags})
+    writer.raw(SessionBlockMagic::hybrid.data(), SessionBlockMagic::hybrid.size());
+    for (const auto field : {start, count, layers->size(), flags})
         writer.scalar<uint32_t>(static_cast<uint32_t>(field));
     for (const auto& layer : *layers) {
         writer.scalar<uint32_t>(static_cast<uint32_t>(layer.kind));
@@ -379,7 +376,7 @@ TextSessionState decode_hybrid_paged_session(
             auto& kv = layer.full_attention;
             auto& parts = fragments[i];
             const auto kind = static_cast<HybridKind>(reader.scalar<uint32_t>("layer kind"));
-            const bool recurrent = kind == HybridKind::Recurrent && header.version >= 2;
+            const bool recurrent = kind == HybridKind::Recurrent;
             if ((!hybrid_attention(kind) && !recurrent && kind != HybridKind::Stateless) ||
                     (page && kind != layer.kind))
                 throw CudaSessionStateError("invalid hybrid prefix layer kind");

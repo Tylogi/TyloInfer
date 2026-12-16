@@ -1,22 +1,22 @@
 
 import { useCallback, useMemo } from 'react';
+import { mediaInputError } from '@shared/inference/media/capabilities';
 import { useRuntime } from '../../../app/RuntimeProvider';
 import { useSettings } from '../../settings/SettingsProvider';
 import { modeTemplateSettings, type GenerationSettings } from '../../settings/configuration';
 import { DOCUMENT_ACCEPT } from '../attachments';
 import { runtimeModelNames } from '@shared/features/runtime/modelSelection';
-import type { SessionMode, SamplingParams } from '@shared/types/api';
+import type { Message, SessionMode, SamplingParams } from '@shared/types/api';
+import type { PendingAttachment } from '../attachments';
 import { useJobStore } from '../../../stores/jobStore';
 
 const EMPTY_REASONING_VALUES: string[] = [];
-
 
 export function useChatInference(mode: SessionMode) {
   const runtimeContext = useRuntime();
   const {
     runtime,
     realtime,
-    capabilities,
     selectedModel: model,
     instances,
     models,
@@ -41,18 +41,43 @@ export function useChatInference(mode: SessionMode) {
   const thinkingSupported = runtime?.chat_template_capabilities?.thinking?.supported === true;
   const reasoningValues =
     runtime?.chat_template_capabilities?.reasoning_effort?.values ?? EMPTY_REASONING_VALUES;
+  const capabilities = runtimeContext.capabilities?.model === model ? runtimeContext.capabilities : null;
   const visionSupported = Boolean(
     capabilities?.model_capabilities.features.image_input ||
     capabilities?.model_capabilities.features.video_input,
   );
   const visionAvailable = Boolean(capabilities?.vision_available || visionSupported);
+  const mediaCombinationError = useCallback(
+    (history: Message[], pending: PendingAttachment[]): string | undefined => {
+      const counts = { images: 0, videos: 0, audio: 0, documents: 0 };
+      for (const message of history) {
+        for (const part of message.parts) {
+          if (part.type === 'image') counts.images++;
+          else if (part.type === 'video') counts.videos++;
+          else if (part.type === 'audio' || part.type === 'generated_audio') counts.audio++;
+          else if (part.type === 'document') counts.documents++;
+        }
+      }
+      for (const attachment of pending) {
+        if (attachment.kind === 'image') counts.images++;
+        else if (attachment.kind === 'video') counts.videos++;
+        else if (attachment.kind === 'audio') counts.audio++;
+        else counts.documents++;
+      }
+      const features = capabilities?.model_capabilities.features;
+      if (features && counts.images + counts.videos > 0 && !effectiveSettings.enableVision)
+        return 'Vision input is disabled for this request.';
+      return mediaInputError(counts, features)?.message;
+    },
+    [capabilities, effectiveSettings.enableVision],
+  );
   const mtpSupported =
     instance?.mtp_supported ??
-    (capabilities?.model === model && capabilities?.model_capabilities.features.mtp === true);
+    (capabilities?.model_capabilities.features.mtp === true);
   const mtpServiceEnabled = runtime?.mtp_service_enabled !== false;
   const mtpAvailable = mtpServiceEnabled && (
     instance?.mtp_available ??
-    (capabilities?.model === model && capabilities?.mtp_available === true));
+    (capabilities?.mtp_available === true));
   const attachmentAccept = [
     effectiveSettings.enableVision && capabilities?.model_capabilities.features.image_input
       ? 'image/*'
@@ -101,12 +126,14 @@ export function useChatInference(mode: SessionMode) {
   return useMemo(
     () => ({
       ...runtimeContext,
+      capabilities,
       effectiveSettings,
       sampling,
       thinkingSupported,
       reasoningValues,
       visionSupported,
       visionAvailable,
+      mediaCombinationError,
       mtpSupported,
       mtpAvailable,
       mtpServiceEnabled,
@@ -124,6 +151,7 @@ export function useChatInference(mode: SessionMode) {
       reasoningValues,
       visionSupported,
       visionAvailable,
+      mediaCombinationError,
       mtpSupported,
       mtpAvailable,
       mtpServiceEnabled,

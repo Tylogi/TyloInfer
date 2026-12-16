@@ -29,13 +29,13 @@ json graph_json(const ModelSource& source) {
     auto optional = json::object();
     for (const auto* kind : {"vision", "predictor", "audio_input", "audio_output", "duplex"})
         optional[kind] = g.has_component(kind);
-    return {{"schema_version", g.schema_version}, {"architecture", g.architecture},
+    return {{"architecture", g.architecture},
             {"graph", {{"kind", g.graph_kind}, {"backbone", g.backbone}}},
             {"topology", {{"text_layers", g.topology.text_layers}, {"vision_layers", g.topology.vision_layers},
                           {"predictor_layers", g.topology.predictor_layers}}},
             {"components", std::move(components)}, {"capabilities", g.capabilities},
             {"optional_components", std::move(optional)},
-            {"canonical_naming", {{"namespace", g.tensor_namespace}, {"version", g.tensor_naming_version},
+            {"canonical_naming", {{"namespace", g.tensor_namespace},
                                   {"component_roots", g.component_roots}}}};
 }
 

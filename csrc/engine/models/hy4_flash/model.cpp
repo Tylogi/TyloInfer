@@ -297,7 +297,7 @@ std::unique_ptr<MtpState> Request::make_predictor(const Mtp& draft) {
 }
 
 std::string Request::session_cache_key() const {
-    return std::string(model.device.is_metal() ? ";hy4-latent-metal-v1=" : ";hy4-latent-v1=") + (model.offload() ? std::to_string(model.latent_bits) : "fp16");
+    return std::string(model.device.is_metal() ? ";hy4-latent-metal=" : ";hy4-latent=") + (model.offload() ? std::to_string(model.latent_bits) : "fp16");
 }
 
 void Request::reset(std::int64_t count) {

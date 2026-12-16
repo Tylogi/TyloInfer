@@ -61,7 +61,7 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
     validate(options);
     const auto quantization = kv_quantization();
     const auto kv_fingerprint = quantization.enabled()
-        ? "tq-v1-k" + std::to_string(quantization.key_bits()) +
+        ? "tq-k" + std::to_string(quantization.key_bits()) +
             "v" + std::to_string(quantization.value_bits())
         : std::string{};
     auto config = resolve_config(options);

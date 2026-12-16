@@ -130,7 +130,7 @@ void configure_qsa_kv_memory(engine::KvOptions& policy, const engine::KvLoadOpti
 
 std::string qsa_session_key(const engine::KvOptions& policy) {
     if (!policy.qsa_ram_bits) return {};
-    return ";qsa-ram-session-v3=" + std::to_string(*policy.qsa_ram_bits) +
+    return ";qsa-ram-session=" + std::to_string(*policy.qsa_ram_bits) +
         (policy.qsa_fixed_precision ? "-fixed" : "");
 }
 

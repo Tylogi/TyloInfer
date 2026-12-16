@@ -58,7 +58,7 @@ inline KvPrecisionPolicy parse_kv_precision(std::string_view dtype, std::string_
 }
 
 inline std::string kv_quantization_key(KvQuantization quantization) {
-    return quantization.enabled() ? "-tq-v1-k"+std::to_string(quantization.key_bits())+
+    return quantization.enabled() ? "-tq-k"+std::to_string(quantization.key_bits())+
         "v"+std::to_string(quantization.value_bits()) : std::string{};
 }
 

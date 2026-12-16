@@ -184,7 +184,6 @@ public:
             }
             q.failed = !terminal;
             auto error = json{
-                {"v", 1},
                 {"id", id},
                 {"type", "error"},
                 {"error",

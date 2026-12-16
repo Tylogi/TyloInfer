@@ -3,11 +3,13 @@
 #include <array>
 
 namespace {
-constexpr std::array<uint8_t,8> qwen4_magic{'M','F','Q','C','U','D','2',0};
+constexpr auto &qwen4_magic = mfq::cuda::paged_session::qwen4_magic;
+constexpr auto &full_magic = mfq::cuda::paged_session::full_attention_magic;
+constexpr auto &deepseek_magic = mfq::cuda::paged_session::deepseek_v41_magic;
 struct Qwen4PagedHeader { uint32_t start,count,layers;bool exact; };
 Qwen4PagedHeader read_qwen4_header(CudaPagedReader& reader) {
     std::array<uint8_t,8> magic{};reader.raw(magic.data(),magic.size(),"magic");
-    if(magic!=qwen4_magic || reader.scalar<uint32_t>("version")!=1)
+    if(magic!=qwen4_magic)
         throw CudaSessionStateError("unsupported Qwen4 prefix cache payload");
     Qwen4PagedHeader header{reader.scalar<uint32_t>("start"),reader.scalar<uint32_t>("count"),
         reader.scalar<uint32_t>("layers"),false};
@@ -81,7 +83,7 @@ CudaPagedPayload encode_cuda_qwen4_paged_block(const TextSessionState& state,siz
     if(state.decode_position_delta!=0)throw std::runtime_error("Qwen4 paged text sessions require zero position offset");
     const auto start=index*block_size,count=std::min(block_size,state.tokens.size()-start);
     const bool exact=start+count==state.tokens.size();
-    CudaPagedWriter writer;writer.raw(qwen4_magic.data(),qwen4_magic.size());writer.scalar<uint32_t>(1);
+    CudaPagedWriter writer;writer.raw(qwen4_magic.data(),qwen4_magic.size());
     writer.scalar<uint32_t>(uint32_t(start));writer.scalar<uint32_t>(uint32_t(count));
     writer.scalar<uint32_t>(uint32_t(layers->size()));writer.scalar<uint32_t>(exact?1:0);
     for(const auto& layer:*layers) {
@@ -99,9 +101,7 @@ CudaPagedPayload encode_cuda_qwen4_paged_block(const TextSessionState& state,siz
 size_t cuda_paged_payload_tokens(const CudaPagedPayload& payload) {
     if(!payload)throw CudaSessionStateError("null CUDA prefix block");
     CudaPagedReader reader(*payload);std::array<uint8_t,8> magic{};reader.raw(magic.data(),magic.size(),"magic");
-    constexpr std::array<uint8_t,8> full_magic{'M','F','Q','C','U','D','1',0};
-    constexpr std::array<uint8_t,8> deepseek_magic{'M','F','Q','C','U','D','3',0};
-    if((magic!=qwen4_magic && magic!=full_magic && magic!=deepseek_magic) || reader.scalar<uint32_t>("version")!=1)
+    if(magic!=qwen4_magic && magic!=full_magic && magic!=deepseek_magic)
         throw CudaSessionStateError("invalid CUDA prefix block header");
     (void)reader.scalar<uint32_t>("start");return reader.scalar<uint32_t>("count");
 }
@@ -109,11 +109,11 @@ size_t cuda_paged_decodable_blocks(const std::vector<CudaPagedPayload>& payloads
     for(size_t count=payloads.size();count>0;--count) {
         const auto& payload=payloads[count-1];
         (void)cuda_paged_payload_tokens(payload);
-        if((*payload)[6]=='1')return count;
-        if((*payload)[6]=='3') {
+        if(mfq::cuda::paged_session::has_magic(payload, deepseek_magic)) {
             if(cuda_deepseek_v41_paged_exact(payload))return count;
             continue;
         }
+        if(mfq::cuda::paged_session::has_magic(payload, full_magic))return count;
         CudaPagedReader reader(*payload);if(read_qwen4_header(reader).exact)return count;
     }
     return 0;
@@ -149,7 +149,9 @@ TextSessionState decode_cuda_qwen4_paged_session(const std::vector<CudaPagedPayl
         }
         if(header.exact) {
             state.qwen4_positions=read_optional(reader);
-            state.mtp.reset();if(reader.scalar<uint32_t>("MTP presence"))state.mtp=read_qwen4_mtp(reader);
+            const auto present=reader.scalar<uint32_t>("MTP presence");
+            if(present>1)throw CudaSessionStateError("invalid Qwen4 MTP presence");
+            state.mtp.reset();if(present)state.mtp=read_qwen4_mtp(reader);
         }
         if(i+1==payloads.size() && !header.exact)throw CudaSessionStateError("Qwen4 prefix has no exact recurrent checkpoint");
         reader.expect_end();

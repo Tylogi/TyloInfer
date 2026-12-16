@@ -123,7 +123,7 @@ nlohmann::json qsa_cache_layout() {
         sizeof(std::weak_ptr<const qsa_codec::RamKvImage>) + sizeof(std::shared_ptr<const qsa_codec::RamKvBacking>);
     const auto* private_cache = env_lookup("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES");
     const auto shared = private_cache && *private_cache ? 0 : option("TYLOINFER_QSA_RAM_SHARED_VRAM_CACHE_BYTES", 100ULL << 20);
-    return {{"version", 1}, {"tokens_per_block", 4}, {"quantize_tokens", 2048},
+    return {{"tokens_per_block", 4}, {"quantize_tokens", 2048},
             {"gpu_view_bytes", views}, {"host_block_metadata_bytes", metadata},
             {"shared_vram_cache_bytes", shared}, {"dense_shared_vram_cache_bytes", shared},
             {"private_vram_cache_bytes_per_layer", option("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", 0)},
