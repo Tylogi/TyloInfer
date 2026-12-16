@@ -482,6 +482,13 @@ void check(const std::filesystem::path& directory, metal::Executor& executor) {
     auto input = mx::concatenate({metal::as_array(anchor), mx::full({1, 7}, 18, mx::int64)}, 1);
     auto embeddings = metal::as_array(target->embedding(metal::tensor(input)));
     const auto head = [&](const mx::array& value) { return metal::as_array(target->logits(metal::tensor(value))); };
+    // The 19-token fixture leaves empty shards. Equal scores must return
+    // the lowest 16 IDs in order, including at the selection boundary.
+    const auto tied = core.block(context, embeddings, [](const mx::array& value) {
+        return mx::zeros({value.shape(0), value.shape(1), 19}, mx::bfloat16);
+    });
+    const auto top = mx::broadcast_to(mx::arange(16, mx::uint32), {7, 16});
+    require(mx::array_equal(tied.candidates, top).item<bool>(), "Metal DFlash2 candidate tie order differs");
     const auto native = core.propose(context, 3, embeddings, head);
     compare(ops::slice(expected, 1, 1, 8), metal::tensor(mx::reshape(mx::astype(native.tokens, mx::int64), {1, 7})),
         "shared draft differs from rebased core selector");

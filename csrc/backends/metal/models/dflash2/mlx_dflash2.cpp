@@ -373,54 +373,84 @@ output[index] = bfloat(result);
 std::pair<array, array> candidates(const array& logits, int rows, int vocabulary) {
     static const auto kernel = tyloi::metal::custom_kernel("tinfer_dflash2_top16",
         {"values", "ids", "params"}, {"scores", "tokens"}, R"METAL(
-const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
-const uint shards = params[1], row = threadgroup_position_in_grid.x / (FIRST ? shards : 1u);
+const uint lane = thread_index_in_simdgroup;
+const uint width = params[0], shards = params[1];
+const uint row = threadgroup_position_in_grid.x / (FIRST ? shards : 1u);
 const uint shard = FIRST ? threadgroup_position_in_grid.x % shards : 0u;
-const uint width = FIRST ? params[0] : shards * 16u;
-const uint begin = FIRST ? width * shard / shards : 0u;
-const uint end = FIRST ? width * (shard + 1u) / shards : width;
+const uint begin = uint(ulong(width) * shard / shards);
+const uint end = uint(ulong(width) * (shard + 1u) / shards);
 float best[16]; uint best_id[16];
-for (uint rank = 0u; rank < 16u; ++rank) { best[rank] = -INFINITY; best_id[rank] = 0xffffffffu; }
-for (uint position = begin + tid; position < end; position += 128u) {
-    const ulong at = ulong(row) * width + position;
-    float score = float(values[at]); uint id = FIRST ? position : ids[at];
-    if (score < best[15] || (score == best[15] && id >= best_id[15])) continue;
-    for (uint rank = 0u; rank < 16u; ++rank) {
-        if (score > best[rank] || (score == best[rank] && id < best_id[rank])) {
-            float displaced = best[rank]; best[rank] = score; score = displaced;
-            uint displaced_id = best_id[rank]; best_id[rank] = id; id = displaced_id;
+#pragma unroll
+for (uint rank = 0; rank < 16; ++rank) { best[rank] = -INFINITY; best_id[rank] = 0xffffffffu; }
+if (FIRST) {
+    float floor_score = -INFINITY;
+    for (uint chunk = begin; chunk < end; chunk += 32u * 16) {
+        float block[16];
+        float peak = -INFINITY;
+#pragma unroll
+        for (uint i = 0; i < 16; ++i) {
+            const uint pos = chunk + lane + 32u * i;
+            block[i] = pos < end ? float(values[ulong(row) * width + pos]) : -INFINITY;
+            peak = max(peak, block[i]);
+        }
+        // Splash draft_select_top16_sharded: at least sixteen distinct tokens
+        // attain or beat the sixteenth highest lane maximum. Preserve ties.
+        uint above = 0;
+#pragma unroll
+        for (ushort other = 0; other < 32; ++other)
+            above += uint(simd_shuffle(peak, other) > peak);
+        floor_score = max(floor_score, simd_min(above < 16u ? peak : INFINITY));
+#pragma unroll
+        for (uint i = 0; i < 16; ++i) {
+            const uint id = chunk + lane + 32u * i;
+            const float score = block[i];
+            if (id >= end || !(score >= floor_score) || score < best[15] ||
+                (score == best[15] && id >= best_id[15])) continue;
+            // Token IDs in this lane arrive in increasing order.
+            bool take = true;
+#pragma unroll
+            for (uint j = 15; j > 0; --j) {
+                const bool higher = score > best[j - 1] || (score == best[j - 1] && id < best_id[j - 1]);
+                if (take) {
+                    best[j] = higher ? best[j - 1] : score;
+                    best_id[j] = higher ? best_id[j - 1] : id;
+                }
+                take = higher;
+            }
+            if (take) { best[0] = score; best_id[0] = id; }
         }
     }
+} else {
+    // Read one sorted list per lane. All sixteen rounds merge sorted heads.
+    const ulong start = (ulong(row) * shards + lane) * 16u;
+#pragma unroll
+    for (uint i = 0; i < 16; ++i) {
+        best[i] = values[start + i];
+        best_id[i] = ids[start + i];
+    }
 }
-threadgroup float group_score[4]; threadgroup uint group_id[4];
-for (uint rank = 0u; rank < 16u; ++rank) {
+for (uint rank = 0; rank < 16; ++rank) {
     float score = simd_max(best[0]);
     uint id = simd_min(best[0] == score ? best_id[0] : 0xffffffffu);
-    if (lane == 0u) { group_score[sg] = score; group_id[sg] = id; }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    score = group_score[0]; id = group_id[0];
-    for (uint other = 1u; other < 4u; ++other)
-        if (group_score[other] > score || (group_score[other] == score && group_id[other] < id)) {
-            score = group_score[other]; id = group_id[other];
-        }
-    if (tid == 0u) {
+    if (lane == rank) {
         const ulong at = (ulong(row) * (FIRST ? shards : 1u) + shard) * 16u + rank;
         scores[at] = score; tokens[at] = id;
     }
     if (best_id[0] == id) {
-        for (uint local = 0u; local < 15u; ++local) { best[local] = best[local + 1u]; best_id[local] = best_id[local + 1u]; }
+#pragma unroll
+        for (uint i = 0; i < 15; ++i) { best[i] = best[i + 1]; best_id[i] = best_id[i + 1]; }
         best[15] = -INFINITY; best_id[15] = 0xffffffffu;
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
 }
 )METAL");
-    const int shards = std::min(8, std::max(1, (vocabulary + 255) / 256));
+    // One SIMD group per shard, then one sorted shard per lane in the merge.
+    constexpr int shards = 32;
     const auto params = array({uint32_t(vocabulary), uint32_t(shards)});
     auto partial = kernel({logits, zeros({1}, uint32), params},
         {{rows, shards, 16}, {rows, shards, 16}}, {float32, uint32},
-        {rows * shards * 128, 1, 1}, {128, 1, 1}, {{"FIRST", 1}}, std::nullopt, false, {});
+        {rows * shards * 32, 1, 1}, {32, 1, 1}, {{"FIRST", 1}}, std::nullopt, false, {});
     auto result = kernel({partial[0], partial[1], params}, {{rows, 16}, {rows, 16}}, {float32, uint32},
-        {rows * 128, 1, 1}, {128, 1, 1}, {{"FIRST", 0}}, std::nullopt, false, {});
+        {rows * shards, 1, 1}, {shards, 1, 1}, {{"FIRST", 0}}, std::nullopt, false, {});
     return {std::move(result[0]), std::move(result[1])};
 }
 
