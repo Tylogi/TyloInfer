@@ -55,16 +55,17 @@ Gdn::State state(bool duplicate = false) {
     if (duplicate) { result.conv = doubled(result.conv); result.recurrent = doubled(result.recurrent); }
     return result;
 }
-ops::GdnWeights weights(bool tiled) {
+ops::GdnWeights weights(bool tiled, int key_heads = nk, int value_heads = nv) {
+    const int input_width = (2 * key_heads + value_heads) * width;
     ops::GdnWeights result;
-    result.conv = data({channels, 4}, 1.1f);
-    result.dt_bias = data({nv}, 2.3f);
-    result.a_log = data({nv}, 3.1f);
+    result.conv = data({input_width, 4}, 1.1f);
+    result.dt_bias = data({value_heads}, 2.3f);
+    result.a_log = data({value_heads}, 3.1f);
     result.norm = metal::tensor(mx::ones({width}));
-    result.output = data({16, nv * width}, 4.1f, mx::float16);
-    result.input_projection = {data({channels, 16}, .2f, mx::float16),
-        data({nv * width, 16}, .3f, mx::float16), data({nv, 16}, .4f, mx::float16),
-        data({nv, 16}, .5f, mx::float16)};
+    result.output = data({16, value_heads * width}, 4.1f, mx::float16);
+    result.input_projection = {data({input_width, 16}, .2f, mx::float16),
+        data({value_heads * width, 16}, .3f, mx::float16), data({value_heads, 16}, .4f, mx::float16),
+        data({value_heads, 16}, .5f, mx::float16)};
     result.tiled_heads = tiled;
     return result;
 }
@@ -206,6 +207,49 @@ void single_tree_groups() {
     }
 }
 
+// Compare a changing batch against independent single-request trees. Consume
+// some states between rounds, leaving the rest lazy for combined execution.
+void changing_trees(mx::Dtype dtype, bool tiled) {
+    constexpr int keys = 16, heads = 32, total = (2 * keys + heads) * width;
+    Gdn mixer(weights(tiled, keys, heads), keys, heads, width, 4, 1e-6, true, device);
+    const std::array<std::vector<int>, 5> trees{{{-1}, {-1, 0, 1}, {-1, 0, 1, 1, 0},
+        {-1, 0, 1, 2, 3, 4, 5, 6}, {-1, 0, 1, 2, 3, 4, 5, 6, 5}}};
+    std::array<Gdn::State, 8> batched, single;
+    for (int i = 0; i < 8; ++i) {
+        single[i].conv = batched[i].conv = data({1, 3, total}, float(i));
+        single[i].recurrent = batched[i].recurrent = data({1, heads, width, width}, float(i), mx::float32, .01f);
+    }
+    int round = 0;
+    for (int count : {8, 8, 7, 5, 4, 1, 3, 8, 2, 8, 8, 8, 6, 8}) {
+        std::vector<Gdn::TreeRow> rows;
+        for (int j = 0; j < count; ++j) {
+            const int i = (j + round) % 8;
+            const auto& tree = trees[round == 3 && j == 1 ? 4 : (round + i) % 4];
+            const int n = int(tree.size());
+            const float seed = .53f * i + .71f * round;
+            rows.push_back({&batched[i], data({1, n, 16}, seed, dtype),
+                {data({1, n, total}, seed, dtype), data({1, n, heads * width}, seed + 1, dtype),
+                 data({1, n, heads}, seed + 2, dtype), data({1, n, heads}, seed + 3, dtype)}, tree});
+        }
+        auto outputs = mixer.forward_tree_batch(rows, false);
+        for (int j = 0; j < count; ++j) {
+            const int i = (j + round) % 8;
+            auto row = rows[j];
+            row.state = &single[i];
+            auto reference = mixer.forward_tree_batch(std::span(&row, 1), false);
+            compare(outputs[j], reference.front(), "GDN changing batch output");
+            const int node = round < 9 && (round + j) % 5 == 0 ? -1 : int(row.parents.size()) - 1;
+            mixer.resolve_tree(batched[i], node);
+            mixer.resolve_tree(single[i], node);
+            if ((round < 9 && j == 1) || round == 13) {
+                compare(batched[i].conv, single[i].conv, "GDN retained history", 1e-5f);
+                compare(batched[i].recurrent, single[i].recurrent, "GDN retained state", 1e-5f);
+            }
+        }
+        ++round;
+    }
+}
+
 void trees(mx::Dtype dtype, bool tiled) {
     Gdn mixer(weights(tiled), nk, nv, width, 4, 1e-6, true, device);
     const std::array<std::vector<int>, 8> parents{{{-1, 0, 0, 1, 2, 3}, {-1, 0, 1},
@@ -338,6 +382,8 @@ int main() {
         for (auto dtype : {mx::float16, mx::bfloat16})
             for (bool tiled : {false, true}) { gdn(dtype, tiled); trees(dtype, tiled); }
         linear(false); linear(true); shared_graph(executor); q8_projections(); single_tree_groups();
+        changing_trees(mx::bfloat16, true);
+        changing_trees(mx::float16, false);
         executor.drain();
         std::cout << "Metal GDN: fused sequence, independent rows, partial acceptance and shared ownership PASS\n";
     } catch (const std::exception& error) {

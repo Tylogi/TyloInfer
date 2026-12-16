@@ -1,3 +1,4 @@
+#include "engine/backends/metal/native/device.h"
 #include "engine/ops/gdn.h"
 #include "engine/ops/ops.h"
 #include "engine/ops/tree.h"
@@ -10,6 +11,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
+#include <memory>
+#include <string_view>
 #include <limits>
 #include <map>
 #include <optional>
@@ -55,6 +59,14 @@ struct Gdn::State::Impl {
         mx::array qk, value, keys, values, decay, beta;
     };
     std::optional<Tree> tree;
+    struct BatchTree {
+        std::vector<int> parents;
+        metal::MlxGatedDeltaTreeState packed;
+    };
+    std::optional<BatchTree> batch_tree;
+    std::weak_ptr<mx::Primitive> carry;
+    std::vector<int> path;
+    int slot = 0, first = 0;
 };
 struct Gdn::Impl {
     GdnWeights weights;
@@ -125,7 +137,9 @@ Gdn::Gdn(GdnWeights weights, std::int64_t key_heads, std::int64_t value_heads,
                 }
             }
             if (supports_tree()) for (const int lanes : {1, 2, 3, 4}) for (const int tokens : {1, 3, 8, 16}) {
-                if (tokens == 16 && lanes != 3) continue;
+                if (tokens == 16 && lanes != 3 &&
+                        !(lanes > 1 && impl_->keys == 16 && impl_->values == 32 &&
+                          metal::mlx_apple_chip_is("Apple M5 Max"))) continue;
                 std::vector<State> states(lanes);
                 std::vector<int> parents(tokens);
                 for (int i = 0; i < tokens; ++i) parents[i] = i ? std::min(i - 1, 6) : -1;
@@ -153,6 +167,9 @@ Gdn::ProjectionScope::~ProjectionScope() { projection_rows = previous_; }
 void Gdn::commit(State& state) const {
     state.impl_->journal.reset();
     state.impl_->tree.reset();
+    state.impl_->batch_tree.reset();
+    state.impl_->carry.reset();
+    state.impl_->path.clear();
     state.saved_conv = {}; state.saved_state = {};
     state.saved_prefix_conv.clear(); state.saved_prefix_state.clear(); state.saved_prefix_position = -1;
 }
@@ -260,6 +277,7 @@ std::vector<Tensor> Gdn::storage(const State& state) const {
         for (const auto* value : {&journal->qk, &journal->value, &journal->gate, &journal->beta})
             if (*value) result.push_back(metal::tensor(**value));
     }
+    if (const auto& tree = state.impl_->batch_tree) result.push_back(metal::tensor(tree->packed.tape));
     if (const auto& tree = state.impl_->tree)
         for (const auto* value : {&tree->qk, &tree->value, &tree->keys, &tree->values, &tree->decay, &tree->beta})
             result.push_back(metal::tensor(*value));
@@ -306,7 +324,7 @@ Tensor Gdn::forward_chunk(State& state, const Tensor& input, bool cache,
         std::vector<Tensor> projections, bool project_result, Tensor checkpoint_conv,
         Tensor checkpoint_state, bool* snapshot_written) const {
     if (snapshot_written) *snapshot_written = false;
-    if (state.impl_->tree) throw std::logic_error("resolve the previous GDN tree");
+    if (state.impl_->tree || state.impl_->batch_tree) throw std::logic_error("resolve the previous GDN tree");
     require_metal(input, "GDN input must be on Metal");
     if (input.dim() != 3 || input.size(0) <= 0 || input.size(1) <= 0 ||
         input.size(0) > INT32_MAX || input.size(1) > INT32_MAX)
@@ -446,7 +464,7 @@ std::vector<Tensor> Gdn::forward_batch(std::span<const RequestRow> rows, bool pr
         require_metal(row.input, "GDN batch input must be on Metal");
         if (row.confirmed && row.position > INT32_MAX - row.input.size(1))
             throw std::overflow_error("GDN checkpoint position exceeds int32");
-        if (row.state->saved_conv || row.state->impl_->journal || row.state->impl_->tree)
+        if (row.state->saved_conv || row.state->impl_->journal || row.state->impl_->tree || row.state->impl_->batch_tree)
             throw std::logic_error("resolve the previous GDN checkpoint");
         if (row.confirmed == row.input.size(1)) {
             result[i] = forward_chunk(*row.state, row.input, true, row.projections, project_result);
@@ -522,7 +540,8 @@ std::vector<Tensor> Gdn::forward_tree_batch(std::span<const TreeRow> rows, bool 
                 row.input.scalar_type() != rows.front().input.scalar_type())
             throw std::invalid_argument("invalid independent GDN tree row");
         const auto& state = *row.state;
-        if (!state.conv || !state.recurrent || state.saved_conv || state.impl_->journal || state.impl_->tree)
+        if (!state.conv || !state.recurrent || state.saved_conv || state.impl_->journal ||
+                state.impl_->tree || state.impl_->batch_tree)
             throw std::logic_error("GDN tree requires a committed recurrent state");
         if (packed_projections.empty()) {
             auto projected = row.projections.empty() ? project_inputs(row.input) : row.projections;
@@ -542,8 +561,23 @@ std::vector<Tensor> Gdn::forward_tree_batch(std::span<const TreeRow> rows, bool 
         if (!packed_projections.empty()) return metal::as_array(packed_projections[index]);
         return fields[index].size() == 1 ? fields[index].front() : mx::concatenate(fields[index], 1);
     };
-    auto qkv = mx::split(field(0), mx::Shape{int(2 * impl_->keys * impl_->width)}, -1);
-    const std::vector<mx::array> packed{qkv[0], qkv[1], field(1), field(2), field(3)};
+    // Keep the projection packed. The previous accepted path and the new
+    // tree share a state read in each value head's threadgroup.
+    const auto* gates = std::getenv("TYLOINFER_METAL_GDN_GATES");
+    // During load, collect both the folded and the unfused small tree.
+    // A wide sibling may need the latter after splitting a mixed batch.
+    const bool prepare_split = metal::MlxKernelPreparation::collecting() && rows.front().parents.size() == 3;
+    const bool fuse = !prepare_split && rows.size() >= 2 && rows.size() <= 8 && impl_->keys == 16 && impl_->values == 32 &&
+        (!gates || std::string_view(gates) != "0") && metal::mlx_apple_chip_is("Apple M5 Max") &&
+        metal::metal_threadgroup_supported(256, 20864) &&
+        std::ranges::all_of(rows, [](const auto& row) { return row.parents.size() <= 8; });
+    std::vector<mx::array> packed;
+    if (fuse) {
+        packed = {field(0), field(1), field(2), field(3)};
+    } else {
+        auto qkv = mx::split(field(0), mx::Shape{int(2 * impl_->keys * impl_->width)}, -1);
+        packed = {qkv[0], qkv[1], field(1), field(2), field(3)};
+    }
     const auto view = [&](const mx::array& array, std::size_t begin, std::size_t end) {
         if (!begin && end == rows.size()) return array;
         return mx::slice(array, {0, offsets[begin], 0}, {1, offsets[end], array.shape(2)});
@@ -553,13 +587,45 @@ std::vector<Tensor> Gdn::forward_tree_batch(std::span<const TreeRow> rows, bool 
     // wider batches packed and leave the final projection over all rows.
     // Split a five-lane tail 3+2 to avoid an extra single-lane kernel.
     const auto dtype = metal::as_array(rows.front().input).dtype();
+
+    std::vector<metal::MlxGatedDeltaPending> pending;
+    std::vector<metal::MlxGatedDeltaTreeState> parts;
+    if (fuse) {
+        pending.reserve(rows.size());
+        parts.reserve(rows.size());
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const auto& request = *rows[i].state->impl_;
+            auto& lane = lanes[i];
+            // Only unwrap our own still-lazy pair. Another consumer may have
+            // evaluated either output, or replaced it during prefix restore.
+            const auto fold = request.carry.lock();
+            if (fold && lane.convolution.status() == mx::array::Status::unscheduled &&
+                    lane.recurrent.status() == mx::array::Status::unscheduled &&
+                    lane.convolution.primitive_ptr() == fold && lane.recurrent.primitive_ptr() == fold &&
+                    lane.recurrent.inputs().size() == 4) {
+                const auto& inputs = lane.recurrent.inputs();
+                pending.push_back({inputs[2], request.path, request.slot, request.first});
+                lane.convolution = inputs[0];
+                auto state = inputs[1];
+                lane.recurrent = std::move(state);
+            } else {
+                // The zero-length path never reads this buffer.
+                pending.push_back({lane.convolution, {}});
+            }
+        }
+    }
     std::vector<metal::MlxGatedDeltaTreeResult> tapes;
     tapes.reserve(rows.size());
     std::vector<Tensor> outputs;
     outputs.reserve((rows.size() + 3) / 4);
     for (std::size_t begin = 0; begin < rows.size();) {
         const auto count = rows.size() - begin;
-        const auto end = begin + std::min<std::size_t>(4, count == 5 ? 3 : count);
+        // Each launch binds at most four distinct sets of state buffers.
+        // Reuse whole blocks when requests arrive from the same prior batch.
+        auto end = begin + std::min<std::size_t>(4, count == 5 ? 3 : count);
+        if (fuse && count > 4 && metal::gated_delta_blocks(
+                std::span(lanes).subspan(begin), std::span(pending).subspan(begin)).count <= 4)
+            end = rows.size();
         std::vector<mx::array> chunk;
         if (begin || end < rows.size()) {
             chunk.reserve(packed.size());
@@ -570,8 +636,14 @@ std::vector<Tensor> Gdn::forward_tree_batch(std::span<const TreeRow> rows, bool 
             metal::as_array(impl_->weights.conv), metal::as_array(impl_->weights.dt_bias),
             metal::as_array(impl_->decay), metal::as_array(impl_->weights.norm),
             int(impl_->keys), int(impl_->values), float(impl_->eps), impl_->silu_gate,
-            impl_->weights.tiled_heads, dtype);
+            impl_->weights.tiled_heads, dtype, fuse
+                ? std::span(pending).subspan(begin, end - begin) : std::span<metal::MlxGatedDeltaPending>{});
         outputs.push_back(metal::tensor(std::move(output.output)));
+        if (output.next) {
+            for (std::size_t i = begin; i < end; ++i)
+                parts.push_back({output.next->history, output.next->recurrent, output.next->tape,
+                    int(i - begin), offsets[i] - offsets[begin]});
+        }
         for (auto& tape : output.tapes) tapes.push_back(std::move(tape));
         begin = end;
     }
@@ -583,6 +655,24 @@ std::vector<Tensor> Gdn::forward_tree_batch(std::span<const TreeRow> rows, bool 
     for (std::size_t i = 0; i < rows.size(); ++i)
         result.push_back(slice_rows(projected, offsets[i], offsets[i + 1] - offsets[i]));
     for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (fuse) {
+            auto& state = *rows[i].state;
+            state.impl_->batch_tree.emplace(State::Impl::BatchTree{
+                {rows[i].parents.begin(), rows[i].parents.end()}, parts[i]});
+            state.impl_->carry.reset();
+            state.impl_->path.clear();
+            // A snapshot or a rejected tree must also see a single lane.
+            const auto part = [](const mx::array& v, int index) {
+                auto last = v.shape();
+                mx::Shape first(last.size(), 0);
+                first[0] = index;
+                last[0] = index + 1;
+                return metal::tensor(mx::slice(v, first, last));
+            };
+            state.conv = part(parts[i].history, parts[i].slot);
+            state.recurrent = part(parts[i].recurrent, parts[i].slot);
+            continue;
+        }
         auto& tape = tapes[i];
         rows[i].state->impl_->tree.emplace(State::Impl::Tree{
             {rows[i].parents.begin(), rows[i].parents.end()}, view(packed[0], i, i + 1),
@@ -593,6 +683,23 @@ std::vector<Tensor> Gdn::forward_tree_batch(std::span<const TreeRow> rows, bool 
 }
 
 void Gdn::resolve_tree(State& state, int node) const {
+    if (state.impl_->batch_tree) {
+        const auto& tape = *state.impl_->batch_tree;
+        auto path = tree_path(tape.parents, node);
+        if (!path.empty()) {
+            auto folded = metal::fold_packed_gated_delta_tree(
+                {tape.packed.history, tape.packed.recurrent}, {tape.packed.tape, path, tape.packed.slot, tape.packed.first},
+                int(impl_->keys), int(impl_->values), impl_->weights.tiled_heads);
+            state.impl_->carry = folded.recurrent.primitive_ptr();
+            state.impl_->path = std::move(path);
+            state.impl_->slot = tape.packed.slot;
+            state.impl_->first = tape.packed.first;
+            state.conv = metal::tensor(std::move(folded.convolution));
+            state.recurrent = metal::tensor(std::move(folded.recurrent));
+        }
+        state.impl_->batch_tree.reset();
+        return;
+    }
     if (!state.impl_->tree) {
         if (node == -1) return;
         throw std::logic_error("GDN has no verification tree");

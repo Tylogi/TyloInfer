@@ -1571,13 +1571,140 @@ MlxGatedDeltaDecodeResult gated_delta_decode_step(
         convolution_eps, norm_eps, output_gate_silu, tiled_heads, output_dtype, transposed_state, round_fp16).front();
 }
 
+namespace {
+// Adapted from Splash 1.8.1 runtime/metal/kernels/common/gdn_decode.h.
+// A row is raw QKV, normalized K, V, decay and beta, all FP32. The lazy
+// standalone fold and the next verification use identical arithmetic.
+constexpr auto fold_prologue = R"METAL(
+constexpr uint K = uint(HK * 128), S = C + K + V + 2u * uint(HV);
+const uint taken = layout[path];
+alignas(16) threadgroup float fk[8 * 128], fv[8 * 128];
+threadgroup float fdecay[8], fbeta[8];
+if (group < taken) {
+    const uint p = layout[path + 1u + group] * S + C;
+    for (uint t = lane; t < 128u; t += 32u) {
+        fk[group * 128u + t] = prev[p + kh * 128u + t];
+        fv[group * 128u + t] = prev[p + K + head * 128u + t];
+    }
+    if (lane == 0u) {
+        fdecay[group] = prev[p + K + V + head];
+        fbeta[group] = prev[p + K + V + uint(HV) + head];
+    }
+}
+if (group < 3u) {
+    const uint old = taken + group;
+    const uint raw = old < 3u ? 0u : layout[path + old - 2u] * S;
+    for (uint i = lane; i < 128u; i += 32u) {
+        for (uint j = key_writer ? 0u : 2u; j < 3u; ++j) {
+            const uint c = (j == 2u ? QK + head * 128u : j * K + kh * 128u) + i;
+            conv_out[(3u * request + group) * C + c] = old < 3u ? history[old * C + c] : prev[raw + c];
+        }
+    }
+}
+)METAL";
+
+constexpr auto fold_scan = R"METAL(
+    float4 committed[4];
+#pragma unroll
+    for (uint c = 0; c < 4; ++c)
+        committed[c] = float4(reinterpret_cast<device const packed_float4*>(state)[(head * 128u + base + c) * 32u + lane]);
+    for (uint t = 0; t < taken; ++t) {
+        const float4 k = reinterpret_cast<threadgroup float4*>(fk)[t * 32u + lane];
+        float4 sums = 0.f;
+#pragma unroll
+        for (uint c = 0; c < 4; ++c) {
+            committed[c] *= fdecay[t];
+#pragma unroll
+            for (uint i = 0; i < 4; ++i) sums[c] += committed[c][i] * k[i];
+        }
+        const float4 v = reinterpret_cast<threadgroup float4*>(fv)[t * 32u + base / 4u];
+        const float4 delta = (v - simd_sum(sums)) * fbeta[t];
+#pragma unroll
+        for (uint c = 0; c < 4; ++c) committed[c] += k * delta[c];
+    }
+#pragma unroll
+    for (uint c = 0; c < 4; ++c)
+        reinterpret_cast<device float4*>(state_out)[((request * uint(HV) + head) * 128u + base + c) * 32u + lane] = committed[c];
+)METAL";
+} // namespace
+
+MlxGatedDeltaDecodeState fold_packed_gated_delta_tree(const MlxGatedDeltaDecodeState& state,
+    const MlxGatedDeltaPending& pending, int key_heads, int value_heads, bool tiled_heads) {
+    if (pending.path.empty() || pending.path.size() > 8 || key_heads <= 0 || value_heads <= 0 ||
+            value_heads % key_heads || pending.tape.ndim() != 2 || pending.tape.dtype() != mlx::core::float32 ||
+            pending.tape.shape(1) != (3 * key_heads + 2 * value_heads) * 128 + 2 * value_heads ||
+            state.convolution.ndim() != 3 || pending.slot < 0 || pending.slot >= state.convolution.shape(0) ||
+            state.convolution.shape(1) != 3 || state.convolution.shape(2) != (2 * key_heads + value_heads) * 128 ||
+            state.recurrent.shape() != Shape{state.convolution.shape(0), value_heads, 128, 128})
+        throw std::invalid_argument("invalid GDN packed tree fold");
+    for (const auto* a : {&state.convolution, &state.recurrent, &pending.tape})
+        if (a->dtype() != mlx::core::float32 || !a->flags().row_contiguous)
+            throw std::invalid_argument("GDN fold requires contiguous FP32 state");
+    std::array<int, 10> indices{int(pending.path.size())};
+    for (std::size_t i = 0; i < pending.path.size(); ++i) {
+        if (pending.first < 0 || pending.path[i] < 0 || pending.path[i] >= pending.tape.shape(0) - pending.first)
+            throw std::invalid_argument("invalid GDN packed tree node");
+        indices[i + 1] = pending.first + pending.path[i];
+    }
+    indices[9] = pending.slot;
+    static const auto fold = tyloi::metal::custom_kernel("tyloinfer_gdn_fold_packed_tree",
+        {"histories", "states", "prev", "layout"}, {"conv_out", "state_out"}, std::string(R"METAL(
+const uint lane = thread_index_in_simdgroup, group = simdgroup_index_in_threadgroup;
+const uint head = threadgroup_position_in_grid.x, request = 0u, path = 0u;
+const uint kh = TILED ? head % uint(HK) : head / uint(HV / HK);
+const bool key_writer = TILED ? head < uint(HK) : head % uint(HV / HK) == 0u;
+constexpr uint QK = uint(2 * HK * 128), V = uint(HV * 128), C = QK + V;
+const device float* history = histories + uint(layout[9]) * 3u * C;
+const device float* state = states + uint(layout[9]) * uint(HV) * 128u * 128u;
+)METAL") + fold_prologue + R"METAL(
+threadgroup_barrier(mem_flags::mem_threadgroup);
+for (uint base = group * 16u; base < (group + 1u) * 16u; base += 4u) {
+)METAL" + fold_scan + "}\n", "", false);
+    // The first three inputs are recovered only while both outputs still
+    // refer to this unscheduled operation.
+    auto result = fold({state.convolution, state.recurrent, pending.tape,
+        array(indices.data(), {10}, mlx::core::int32)},
+        {{1, 3, state.convolution.shape(2)}, {1, value_heads, 128, 128}},
+        {mlx::core::float32, mlx::core::float32},
+        {value_heads * 256, 1, 1}, {256, 1, 1},
+        {{"HK", key_heads}, {"HV", value_heads}, {"TILED", static_cast<int>(tiled_heads)}}, std::nullopt, false, {});
+    return {std::move(result[0]), std::move(result[1])};
+}
+
+MlxGatedDeltaBlocks gated_delta_blocks(std::span<const MlxGatedDeltaTreeLane> lanes,
+        std::span<const MlxGatedDeltaPending> pending) {
+    MlxGatedDeltaBlocks result;
+    if (lanes.empty() || lanes.size() > result.block.size() ||
+            (!pending.empty() && pending.size() != lanes.size()))
+        throw std::invalid_argument("invalid GDN block count");
+    for (std::size_t i = 0; i < lanes.size(); ++i) {
+        auto block = result.count;
+        if (!pending.empty()) {
+            for (std::size_t k = 0; k < result.count; ++k) {
+                const auto j = result.first_lane[k];
+                if (lanes[i].convolution.id() == lanes[j].convolution.id() &&
+                        lanes[i].recurrent.id() == lanes[j].recurrent.id() &&
+                        pending[i].tape.id() == pending[j].tape.id()) {
+                    block = k;
+                    break;
+                }
+            }
+        }
+        if (block == result.count) result.first_lane[result.count++] = i;
+        result.block[i] = block;
+    }
+    return result;
+}
+
 MlxGatedDeltaPackedTreeResult gated_delta_decode_packed_trees(
     const std::vector<array>& projections, std::span<const MlxGatedDeltaTreeLane> lanes,
     const array& convolution_weight, const array& dt_bias, const array& decay_scale,
     const array& norm_weight, int key_heads, int value_heads,
-    float norm_eps, bool silu_gate, bool tiled_heads, Dtype output_dtype) {
+    float norm_eps, bool silu_gate, bool tiled_heads, Dtype output_dtype,
+    std::span<const MlxGatedDeltaPending> pending) {
+    const bool combined = !pending.empty();
     constexpr int dimension = 128;
-    if (lanes.empty() || lanes.size() > 4 || projections.size() != 5 ||
+    if (lanes.empty() || lanes.size() > (combined ? 8u : 4u) || projections.size() != (combined ? 4u : 5u) ||
         key_heads < 1 || value_heads < 1 || value_heads % key_heads)
         throw std::invalid_argument("invalid GDN verification tree geometry");
     const int key_width = key_heads * dimension, value_width = value_heads * dimension;
@@ -1589,13 +1716,17 @@ MlxGatedDeltaPackedTreeResult gated_delta_decode_packed_trees(
     std::vector<int> taps;
     paths.reserve(16 * lanes.size());
     taps.reserve(64 * lanes.size());
-    layout.reserve(2 * lanes.size() + 1);
+    layout.reserve((combined ? 13 : 2) * lanes.size() + 2);
+    const auto blocks = gated_delta_blocks(lanes, pending);
+    if (blocks.count > 4) throw std::invalid_argument("too many independent GDN tree blocks");
+    if (combined) layout.push_back(static_cast<std::uint32_t>(lanes.size()));
     int longest = 0;
     for (const auto& lane : lanes) {
         const int rows = static_cast<int>(lane.parents.size());
         if (rows < 1 || rows > 16 || lane.parents.front() != -1 ||
-            lane.convolution.shape() != Shape{1, 3, channels} ||
-            lane.recurrent.shape() != Shape{1, value_heads, dimension, dimension})
+            lane.convolution.ndim() != 3 || (!combined && lane.convolution.shape(0) != 1) ||
+            lane.convolution.shape(1) != 3 || lane.convolution.shape(2) != channels ||
+            lane.recurrent.shape() != Shape{lane.convolution.shape(0), value_heads, dimension, dimension})
             throw std::invalid_argument("invalid GDN verification tree geometry");
         const auto begin = paths.size();
         layout.push_back(static_cast<std::uint32_t>(begin));
@@ -1620,7 +1751,34 @@ MlxGatedDeltaPackedTreeResult gated_delta_decode_packed_trees(
     }
     const int total_rows = static_cast<int>(paths.size());
     layout.push_back(static_cast<std::uint32_t>(total_rows));
-    if (projections[0].shape() != Shape{1, total_rows, 2 * key_width} ||
+    // Combined execution consumes the unsplit QKV projection. The tape
+    // stores raw convolution inputs, normalized K/V and both gates per row.
+    const int stride = channels + key_width + value_width + 2 * value_heads;
+    if (combined) {
+        if (pending.size() != lanes.size() || longest > 8 ||
+            projections[0].shape() != Shape{1, total_rows, channels} ||
+            projections[1].shape() != Shape{1, total_rows, value_width} ||
+            projections[2].shape() != Shape{1, total_rows, value_heads} ||
+            projections[3].shape() != projections[2].shape())
+            throw std::invalid_argument("invalid GDN pending tree geometry");
+        for (std::size_t i = 0; i < pending.size(); ++i) {
+            const auto& row = pending[i];
+            if (row.slot < 0 || row.slot >= lanes[i].convolution.shape(0) || row.first < 0)
+                throw std::invalid_argument("invalid GDN block slot");
+            layout.push_back(static_cast<std::uint32_t>(blocks.block[i]));
+            layout.push_back(static_cast<std::uint32_t>(row.slot));
+            if (row.path.size() > 8 || (!row.path.empty() && (row.tape.dtype() != mlx::core::float32 ||
+                    row.tape.ndim() != 2 || row.tape.shape(1) != stride)))
+                throw std::invalid_argument("invalid GDN pending tape");
+            layout.push_back(static_cast<std::uint32_t>(row.path.size()));
+            for (int node : row.path) {
+                if (node < 0 || node >= row.tape.shape(0) - row.first)
+                    throw std::invalid_argument("invalid GDN pending node");
+                layout.push_back(static_cast<std::uint32_t>(row.first + node));
+            }
+            layout.insert(layout.end(), 8 - row.path.size(), 0);
+        }
+    } else if (projections[0].shape() != Shape{1, total_rows, 2 * key_width} ||
         projections[1].shape() != Shape{1, total_rows, value_width} ||
         projections[2].shape() != projections[1].shape() ||
         projections[3].shape() != Shape{1, total_rows, value_heads} ||
@@ -1630,37 +1788,59 @@ MlxGatedDeltaPackedTreeResult gated_delta_decode_packed_trees(
     const bool allow_gates = !gates_setting || std::string_view(gates_setting) != "0";
     // One tree has only one workgroup per value head. Give each group
     // twice as many SIMD groups to cover the recurrent state columns.
-    const bool single = lanes.size() == 1 && allow_gates && key_heads == 16 && value_heads == 32 &&
+    const bool single = !combined && lanes.size() == 1 && allow_gates && key_heads == 16 && value_heads == 32 &&
         metal_apple_gpu_core_count() >= 32;
-    const bool fuse_gates = single || (lanes.size() > 1 && allow_gates);
+    const bool fuse_gates = combined || single || (lanes.size() > 1 && allow_gates);
     const int threads = single ? 512 : 256;
     auto gates = fuse_gates
-        ? MlxGatedDeltaGates{real_contiguous(projections[3]), real_contiguous(projections[4])}
+        ? MlxGatedDeltaGates{real_contiguous(projections[combined ? 2 : 3]), real_contiguous(projections[combined ? 3 : 4])}
         : gated_delta_gates(projections[3], projections[4], dt_bias, decay_scale);
     auto decay = fuse_gates ? gates.gate : mlx::core::exp(gates.gate);
     // As in Splash, a threadgroup verifies one value head of one request.
     // Keep its projected key/value and gate rows for the accepted-path fold.
     static const auto kernels = [] {
-        const auto make_decode = [](bool wide) {
-            std::vector<std::string> inputs{"qk", "value", "history0", "state0", "history1", "state1"};
+        const auto make_decode = [](bool wide, bool fold) {
+            std::vector<std::string> inputs = fold ? std::vector<std::string>{"qkv"} : std::vector<std::string>{"qk", "value"};
+            inputs.insert(inputs.end(), {"history0", "state0", "history1", "state1"});
             if (wide) inputs.insert(inputs.end(), {"history2", "state2", "history3", "state3"});
             inputs.insert(inputs.end(), {"weight", "taps", "paths", "alpha", "beta", "gate", "norm", "eps", "layout", "bias", "scale"});
-            const auto state_select = wide ? R"METAL(const device float* history = request < 2u ? (request == 0u ? history0 : history1)
-    : (request == 2u ? history2 : history3);
-const device float* state = request < 2u ? (request == 0u ? state0 : state1)
-    : (request == 2u ? state2 : state3);
-)METAL" : R"METAL(const device float* history = request == 0u ? history0 : history1;
-const device float* state = request == 0u ? state0 : state1;
+            if (fold) {
+                inputs.insert(inputs.end(), {"tape0", "tape1"});
+                if (wide) inputs.insert(inputs.end(), {"tape2", "tape3"});
+            }
+            const auto previous = !fold ? "" : wide
+                ? "const device float* prev = which == 0 ? tape0 : which == 1 ? tape1 : which == 2 ? tape2 : tape3;\n"
+                : "const device float* prev = which == 0 ? tape0 : tape1;\n";
+            const auto state_select = wide ? R"METAL(const device float* histBlock = which < 2u ? (which == 0u ? history0 : history1)
+    : (which == 2u ? history2 : history3);
+const device float* stateBlock = which < 2u ? (which == 0u ? state0 : state1)
+    : (which == 2u ? state2 : state3);
+)METAL" : R"METAL(const device float* histBlock = which == 0u ? history0 : history1;
+const device float* stateBlock = which == 0u ? state0 : state1;
 )METAL";
             const auto source = std::string(R"METAL(
 const uint lane = thread_index_in_simdgroup, group = simdgroup_index_in_threadgroup;
 const uint request = threadgroup_position_in_grid.y;
-const uint begin = layout[2u * request], rows = layout[2u * request + 1u];
-const uint head = threadgroup_position_in_grid.x, total = layout[2u * LANES];
-)METAL") + state_select + R"METAL(const uint kh = TILED ? head % uint(HK) : head / uint(HV / HK);
+// A combined kernel reads the live width from the layout, so request
+// arrivals and departures reuse the same pipelines as at load time.
+const uint start = LANES == 0 ? 1u : 0u;
+const uint count = LANES == 0 ? layout[0] : uint(LANES);
+const uint begin = layout[start + 2u * request], rows = layout[start + 2u * request + 1u];
+const uint head = threadgroup_position_in_grid.x, total = layout[start + 2u * count];
+const uint index = start + 2u * count + 1u + request * 11u;
+const uint which = LANES == 0 ? layout[index] : request;
+)METAL") + previous + state_select + R"METAL(const uint kh = TILED ? head % uint(HK) : head / uint(HV / HK);
 const bool key_writer = TILED ? head < uint(HK) : head % uint(HV / HK) == 0u;
 constexpr uint QK = uint(2 * HK * 128), V = uint(HV * 128), C = QK + V;
-threadgroup float query[CAP * 128], key[CAP * 128], val[CAP * 128], coef[CAP * CAP];
+)METAL" + (fold ? std::string(R"METAL(
+const uint path = index + 2u;
+const uint slot = layout[index + 1u];
+const device float* history = histBlock + 3u * C * slot;
+const device float* state = stateBlock + slot * uint(HV) * 128u * 128u;
+)METAL") + fold_prologue + "alignas(16) " : R"METAL(
+const device float* history = histBlock;
+const device float* state = stateBlock;
+)METAL") + R"METAL(threadgroup float query[CAP * 128], key[CAP * 128], val[CAP * 128], coef[CAP * CAP];
 threadgroup float decay_cache[CAP], beta_cache[CAP];
 constexpr uint groups = uint(GROUPS);
 const auto load_gate = [&](uint row) {
@@ -1676,9 +1856,15 @@ const auto load_gate = [&](uint row) {
         const float b = float(beta[src]), tail = 1.f / (1.f + metal::precise::exp(abs(b)));
         decay_cache[row] = metal::precise::exp(log_decay);
         beta_cache[row] = b < 0.f ? tail : 1.f - tail;
+)METAL" + (fold ? R"METAL(
+        const uint dst = (begin + row) * S + C + K + V + head;
+        current[dst] = decay_cache[row];
+        current[dst + uint(HV)] = beta_cache[row];
+)METAL" : R"METAL(
         const uint dst = begin * uint(HV) + head * rows + row;
         decays[dst] = decay_cache[row];
         betas[dst] = beta_cache[row];
+)METAL") + R"METAL(
     } else {
         decay_cache[row] = float(alpha[head * total + begin + row]);
         beta_cache[row] = float(beta[head * total + begin + row]);
@@ -1695,8 +1881,14 @@ for (uint row = group; row < rows; row += groups) {
             float sum = 0.f;
             for (uint tap = 0; tap < 4; ++tap) {
                 const uint src = uint(taps[(begin + row) * 4u + tap]);
+)METAL" + (fold ? R"METAL(
+                const uint old = taken + src;
+                const float x = src >= 3u ? float(qkv[(begin + src - 3u) * C + c]) :
+                    old < 3u ? history[old * C + c] : prev[layout[path + old - 2u] * S + c];
+)METAL" : R"METAL(
                 const float x = src < 3u ? history[src * C + c] : c < QK ?
                     float(qk[(begin + src - 3u) * QK + c]) : float(value[(begin + src - 3u) * V + c - QK]);
+)METAL") + R"METAL(
                 sum += x * weight[c * 4u + tap];
             }
             vector[component][i] = sum / (1.f + exp(-sum));
@@ -1710,8 +1902,20 @@ for (uint row = group; row < rows; row += groups) {
         query[at] = vector[0][i] * q_norm;
         key[at] = vector[1][i] * k_norm;
         val[at] = vector[2][i];
+)METAL" + (fold ? R"METAL(
+        const uint dst = (begin + row) * S, src = (begin + row) * C;
+        const uint k = kh * 128u + dim, v = head * 128u + dim;
+        if (key_writer) {
+            current[dst + k] = float(qkv[src + k]);
+            current[dst + K + k] = float(qkv[src + K + k]);
+            current[dst + C + k] = key[at];
+        }
+        current[dst + QK + v] = float(qkv[src + QK + v]);
+        current[dst + C + K + v] = val[at];
+)METAL" : R"METAL(
         if (key_writer) keys[(begin * uint(HK) + kh * rows + row) * 128u + dim] = key[at];
         values[(begin * uint(HV) + head * rows + row) * 128u + dim] = val[at];
+)METAL") + R"METAL(
     }
 }
 threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -1735,6 +1939,20 @@ for (uint row = group; row < rows; row += groups) {
 }
 threadgroup_barrier(mem_flags::mem_threadgroup);
 for (uint base = group * (128u / groups); base < (group + 1u) * (128u / groups); base += 4u) {
+)METAL" + (fold ? std::string(fold_scan) + R"METAL(
+    for (uint row = 0; row < rows; ++row) {
+        const float4 q = reinterpret_cast<threadgroup float4*>(query)[row * 32u + lane];
+        float4 sums = lane < rows ? coef[row * uint(CAP) + lane] *
+            reinterpret_cast<threadgroup float4*>(val)[lane * 32u + base / 4u] : 0.f;
+#pragma unroll
+        for (uint c = 0; c < 4; ++c) {
+#pragma unroll
+            for (uint i = 0; i < 4; ++i) sums[c] += committed[c][i] * q[i];
+        }
+        sums = simd_sum(sums);
+        if (lane == 0u) reinterpret_cast<threadgroup float4*>(key)[row * 32u + base / 4u] = sums * rsqrt(128.f);
+    }
+)METAL" : R"METAL(
     float committed[4][4];
     for (uint c = 0; c < 4; ++c)
         for (uint i = 0; i < 4; ++i)
@@ -1748,6 +1966,7 @@ for (uint base = group * (128u / groups); base < (group + 1u) * (128u / groups);
             if (lane == 0u) key[row * 128u + base + c] = sum * rsqrt(128.f);
         }
     }
+)METAL") + R"METAL(
 }
 threadgroup_barrier(mem_flags::mem_threadgroup);
 for (uint row = group; row < rows; row += groups) {
@@ -1765,25 +1984,46 @@ for (uint row = group; row < rows; row += groups) {
     }
 }
 )METAL";
+            if (fold) return tyloi::metal::custom_kernel("tyloinfer_gdn_tree_update", inputs,
+                {"output", "conv_out", "state_out", "current"}, source);
             return tyloi::metal::custom_kernel("tyloinfer_gdn_tree_decode", inputs,
                 {"output", "keys", "values", "decays", "betas"}, source);
         };
-        return std::array{make_decode(false), make_decode(true)};
+        return std::array{make_decode(false, false), make_decode(true, false),
+                          make_decode(false, true), make_decode(true, true)};
     }();
-    const bool wide = lanes.size() > 2;
+    const bool wide = blocks.count > 2;
+    const auto source_lane = [&](std::size_t i) {
+        return blocks.first_lane[std::min(i, blocks.count - 1)];
+    };
     const Shape gate_tape{fuse_gates ? total_rows * value_heads : 1};
-    std::vector<array> inputs{real_contiguous(projections[0]), real_contiguous(projections[1])};
-    inputs.reserve(wide ? 21 : 17);
+    std::vector<array> inputs{real_contiguous(projections[0])};
+    inputs.reserve(wide ? 24 : 18);
+    if (!combined) inputs.push_back(real_contiguous(projections[1]));
     for (std::size_t i = 0; i < (wide ? 4u : 2u); ++i) {
-        const auto& lane = lanes[std::min(i, lanes.size() - 1)];
+        const auto& lane = lanes[source_lane(i)];
         inputs.push_back(float32_contiguous(lane.convolution));
         inputs.push_back(float32_contiguous(lane.recurrent));
     }
     inputs.insert(inputs.end(), {weight.values, array(taps.begin(), {total_rows, 4}, mlx::core::int32),
         array(paths.begin(), {total_rows}, mlx::core::uint32), decay, gates.beta,
-        real_contiguous(projections[2]), float32_contiguous(norm_weight), array({norm_eps}),
+        real_contiguous(projections[combined ? 1 : 2]), float32_contiguous(norm_weight), array({norm_eps}),
         array(layout.begin(), {static_cast<int>(layout.size())}, mlx::core::uint32),
         float32_contiguous(dt_bias), float32_contiguous(decay_scale)});
+    if (combined) {
+        for (std::size_t i = 0; i < (wide ? 4u : 2u); ++i)
+            inputs.push_back(float32_contiguous(pending[source_lane(i)].tape));
+        const int n = static_cast<int>(lanes.size());
+        auto result = kernels[2 + wide](inputs,
+            {projections[1].shape(), {n, 3, channels}, {n, value_heads, 128, 128}, {total_rows, stride}},
+            {output_dtype, mlx::core::float32, mlx::core::float32, mlx::core::float32},
+            {value_heads * 256, n, 1}, {256, 1, 1},
+            {{"HK", key_heads}, {"HV", value_heads}, {"TILED", static_cast<int>(tiled_heads)},
+             {"GROUPS", 8}, {"CAP", 8}, {"SILU", static_cast<int>(silu_gate)}, {"LANES", 0},
+             {"FUSE_GATES", 1}, {"T", output_dtype}}, std::nullopt, false, {});
+        return {std::move(result[0]), {}, MlxGatedDeltaTreeState{
+            std::move(result[1]), std::move(result[2]), std::move(result[3])}};
+    }
     auto result = kernels[wide](inputs,
         {projections[2].shape(), {total_rows * key_width}, {total_rows * value_width}, gate_tape, gate_tape},
         {output_dtype, mlx::core::float32, mlx::core::float32, mlx::core::float32, mlx::core::float32},
@@ -1815,7 +2055,7 @@ for (uint row = group; row < rows; row += groups) {
             gate_rows(result[3], decay), gate_rows(result[4], gates.beta)});
         begin = end;
     }
-    return {std::move(result[0]), std::move(tapes)};
+    return {std::move(result[0]), std::move(tapes), std::nullopt};
 }
 
 MlxGatedDeltaTreeResult gated_delta_decode_tree(const MlxGatedDeltaDecodeInput& input,

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <functional>
 #include <optional>
 #include <span>
@@ -47,9 +48,32 @@ struct MlxGatedDeltaTreeLane {
     mlx::core::array convolution, recurrent;
 };
 
+// An accepted path can be folded while the next tree reads the state.
+struct MlxGatedDeltaPending {
+    mlx::core::array tape;
+    std::span<const int> path;
+    int slot = 0, first = 0;
+};
+
+struct MlxGatedDeltaTreeState {
+    mlx::core::array history, recurrent, tape;
+    int slot = 0, first = 0;
+};
+
+// The input buffers belong to the preceding batch. Its request order
+// and grouping need not match the batch we are about to verify.
+struct MlxGatedDeltaBlocks {
+    std::array<std::size_t, 8> block{}, first_lane{};
+    std::size_t count = 0;
+};
+
+MlxGatedDeltaBlocks gated_delta_blocks(std::span<const MlxGatedDeltaTreeLane> lanes,
+    std::span<const MlxGatedDeltaPending> pending);
+
 struct MlxGatedDeltaPackedTreeResult {
     mlx::core::array output;
     std::vector<MlxGatedDeltaTreeResult> tapes;
+    std::optional<MlxGatedDeltaTreeState> next;
 };
 
 MlxGatedDeltaPackedTreeResult gated_delta_decode_packed_trees(
@@ -57,11 +81,16 @@ MlxGatedDeltaPackedTreeResult gated_delta_decode_packed_trees(
     const mlx::core::array& convolution_weight, const mlx::core::array& dt_bias,
     const mlx::core::array& decay_scale, const mlx::core::array& norm_weight,
     int key_heads, int value_heads, float norm_eps, bool silu_gate, bool tiled_heads,
-    mlx::core::Dtype output_dtype);
+    mlx::core::Dtype output_dtype, std::span<const MlxGatedDeltaPending> pending = {});
 
 struct MlxGatedDeltaDecodeState {
     mlx::core::array convolution, recurrent;
 };
+
+// This lazy operation is also valid when the next consumer is a snapshot,
+// a single request, or a tree that does not support combined execution.
+MlxGatedDeltaDecodeState fold_packed_gated_delta_tree(const MlxGatedDeltaDecodeState& state,
+    const MlxGatedDeltaPending& pending, int key_heads, int value_heads, bool tiled_heads);
 
 MlxGatedDeltaDecodeState fold_gated_delta_tree(const MlxGatedDeltaDecodeState& state,
     const mlx::core::array& qk, const mlx::core::array& value, const mlx::core::array& keys,
