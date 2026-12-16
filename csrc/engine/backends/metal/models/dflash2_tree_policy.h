@@ -19,12 +19,18 @@ public:
         cost.initializing = std::any_of(trees.begin(), trees.end(), [](const auto& tree) { return tree.initialized; });
         // Decisions continue when every tree is trimmed to its anchor. Sample
         // counts do not: those rounds use ordinary decode and send no feedback.
-        const bool compact_batch = compact_width(lanes);
+        const bool compact_greedy = compact_draft_ && !sampling_ && !calibrated && lanes == 3;
+        const bool compact_batch = compact_width(lanes) || compact_greedy;
         const bool probe = !calibrated && !compact_batch &&
             (cost.samples < (sampling_ ? 1 : 4) || ++cost.decisions % 16 == 0);
         if (probe && !price_wide_rows) return;
         const auto step_cost = [&](int rows) {
             if (calibrated) return row_bucket_price(lanes, rows);
+            // Like Splash StepCosts, charge for crossing a verification tile
+            // as well as the extra rows. These millisecond estimates come from
+            // fixed-row replays of the M5 Max compact GGUF path.
+            if (compact_greedy)
+                return 18.4 + .48 * rows + (rows > 16 ? 1.2 : 0.);
             return price(cost, lanes, rows) * wide_row_factor(price_wide_rows, lanes, rows);
         };
         // Splash StepCosts pools the next row of every lane by path reach,
@@ -55,8 +61,7 @@ public:
             const double candidate = tokens / step_cost(rows);
             if (candidate > rate) { rate = candidate; best = kept; }
         }
-        // Do not pay for all 64 rows merely to start collecting costs.
-        // Still retry a full block after repeated anchor-only rounds, which
+        // Retry a full block after repeated anchor-only rounds, which
         // cannot contribute observations to the running estimate.
         if (compact_batch && !sampling_) {
             const bool anchors = std::all_of(best.begin(), best.end(), [](auto n) { return n == 1; });

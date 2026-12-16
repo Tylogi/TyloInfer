@@ -149,7 +149,18 @@ void check_tree_policy() {
         return total;
     };
     for (int lanes = 1; lanes < 8; ++lanes)
-        require(kept(.30f, lanes) == 8 * lanes, "compact pricing affected narrower probes");
+        require(kept(.30f, lanes) == 8 * lanes, "compact pricing trimmed valuable rows");
+    require(kept(.10f, 3) == 16, "compact greedy tree missed the 16-row boundary");
+    for (int i = 0; i < 15; ++i)
+        require(kept(.0001f, 3) == 3, "compact greedy tree kept low-value rows");
+    require(kept(.0001f, 3) == 24 && kept(.0001f, 3) == 3, "compact greedy tree did not retry after repeated anchors");
+    require(kept(.0001f, 4) == 32, "three-lane pricing affected the four-lane probe");
+    auto sampled = trees(.0001f);
+    for (auto& tree : sampled)
+        tree.sample = [](auto, const auto&) { return std::vector<std::int32_t>{}; };
+    compact.choose(sampled, false, false, {});
+    for (const auto& tree : sampled)
+        require(tree.tokens.size() == 8, "sampled tree lost its initial probe");
     require(kept(.30f) == 32, "compact pricing missed the verification tile boundary");
     require(kept(.99f) == 64, "compact pricing must allow valuable wide rows");
     for (int i = 0; i < 15; ++i)
