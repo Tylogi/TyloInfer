@@ -263,11 +263,11 @@ class CudaGridVisionPromptComponent {
     load(CudaExecutionContext &execution, const mfq::ModelSource &model,
          const GridVisionConfig &vision, int64_t image_token_id, int64_t video_token_id,
          std::string input_contract, std::string position_policy) {
-        if (input_contract != kMfqGridVisionInputContract) {
+        if (input_contract != tyloi::kGridVisionInputContract) {
             throw std::invalid_argument("unsupported grid-Vision input contract: " +
                                         input_contract);
         }
-        if (position_policy != kMfqGridMropePositionPolicy) {
+        if (position_policy != tyloi::kGridMropePositionPolicy) {
             throw std::invalid_argument("unsupported grid-Vision position policy: " +
                                         position_policy);
         }

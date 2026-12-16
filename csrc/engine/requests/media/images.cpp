@@ -131,7 +131,7 @@ void radio(const std::vector<Input>& inputs, Output& output) {
         cols = align(cols, rows);
         if (pixels.size() + size_t(rows) * cols * 768 > (1u << 29))
             throw std::runtime_error("RADIO tensor exceeds 2 GiB");
-        auto image = resize(input.frame(), cols * 16, rows * 16, false);
+        auto image = resize(input.frame(), cols * 16, rows * 16, Resize::tensor_float);
         append_patches(image, 16, {.48145466f, .4578275f, .40821073f}, {.26862954f, .26130258f, .27577711f},
                        pixels);
         grids.insert(grids.end(), {1, rows, cols});

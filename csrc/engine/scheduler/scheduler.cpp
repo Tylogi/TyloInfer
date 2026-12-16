@@ -52,6 +52,8 @@ std::size_t request_bytes(const EngineRequest& request) {
             count(m.image_grid_shape) + count(m.video_grid) + count(m.video_grid_shape) + count(m.image_bounds) +
             count(m.image_permutation) + count(m.image_permutation_offsets) + count(m.audio_features) +
             count(m.audio_features_shape) + count(m.audio_lengths) + count(m.audio_bounds);
+        for (const auto& hash : m.cached_video_hashes)
+            bytes += sizeof(hash) + hash.size();
     }
     return bytes;
 }

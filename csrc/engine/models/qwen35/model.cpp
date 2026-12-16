@@ -33,8 +33,8 @@ Tensor Model::decision_logits(const Tensor& hidden, const Tensor& labels) const 
 }
 
 MfqModelCapabilities Model::capabilities() const {
-    return {graph.architecture, graph.has_component("text"), vision.has_value(), vision.has_value(),
-            false, false, false, bool(mtp), "model-graph"};
+    return {graph.architecture, graph.has_component("text"), vision.has_value(), false,
+            false, false, false, bool(mtp), "model-graph", false, "qwen_image"};
 }
 
 tyloi::engine::Metrics Model::metrics() const {

@@ -127,7 +127,7 @@ class Vision {
     static Vision load(const weights::Loader& weights, const ModelGraphComponent& component,
         const GridVisionConfig& vision, int64_t image_token_id, int64_t video_token_id, bool resident);
 
-    bool supports_qwen_video(::tyloi::Device device) const noexcept {
+    bool supports_video(::tyloi::Device device) const noexcept {
         const auto& c = encoder_.config();
         return device.is_cuda() && c.in_channels == 3 && c.patch_size == 16 &&
                c.temporal_patch_size == 2 && c.spatial_merge_size == 2;

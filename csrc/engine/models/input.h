@@ -115,6 +115,8 @@ struct Prepared {
     std::string cache_key;
     std::vector<MediaSpan> media_spans;
     Tensor image_mask;
+    // Omitted media embeddings are valid only behind a restored KV prefix.
+    std::size_t required_prefix_tokens = 0;
 
     bool transformed() const noexcept {
         return (embeddings && embeddings.defined()) ||

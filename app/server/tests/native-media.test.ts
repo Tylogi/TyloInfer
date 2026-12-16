@@ -1,22 +1,23 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { prepareMedia } from '../../shared/inference/media/prepare.ts';
+import { prepareMedia, type VideoCache } from '../../shared/inference/media/prepare.ts';
 import { openAudio } from '../../shared/inference/realtime-audio.ts';
 import { NativeHost } from '../../shared/inference/native-host.ts';
 import { executable, native } from './fixtures/native-host.ts';
 
 const shapes = {
-  qwen3_5: [308, 1536],
-  qwen4_exp: [308, 1536],
-  glm5_next: [96, 1176],
+  qwen_image: [308, 1536],
+  qwen_grid: [308, 1536],
+  glm_grid: [96, 1176],
   deepseek_v4: [1, 792, 588],
   deepseek_v41: [1, 1581, 588],
-  nemotron_h: [1092, 768],
-  minicpmo: [1, 3, 14, 14350],
+  radio: [1092, 768],
+  minicpm: [1, 3, 14, 14350],
 };
 
 test('native image tensors preserve patch geometry and file framing', native, async (t) => {
@@ -32,9 +33,9 @@ test('native image tensors preserve patch geometry and file framing', native, as
   const token = 'ab'.repeat(32);
   const path = join(directory, 'mfq-multimodal-input.bin');
   await writeFile(join(directory, '0.raw'), raw, { mode: 0o600 });
-  for (const [architecture, shape] of Object.entries(shapes)) {
+  for (const [processor, shape] of Object.entries(shapes)) {
     await writeFile(path, '', { mode: 0o600 });
-    const prepared = await host.request('model.prepare', { architecture, directory, inputs, token });
+    const prepared = await host.request('model.prepare', { processor, directory, inputs, token });
     const media = prepared.media as {
       binary_file: { size: number; path: string; token: string };
       pixel_values: {
@@ -49,21 +50,21 @@ test('native image tensors preserve patch geometry and file framing', native, as
     assert.equal(bytes.toString('hex', 8, 40), token);
     assert.equal(media.binary_file.size, bytes.length);
     assert.equal(media.binary_file.token, token);
-    assert.deepEqual(media.pixel_values.shape, shape, architecture);
+    assert.deepEqual(media.pixel_values.shape, shape, processor);
     assert.equal(media.pixel_values.data_offset, 64);
     assert.equal(media.pixel_values.data_length, 4 * shape.reduce((a, b) => a * b));
     assert.equal(media.pixel_values.dtype, 'float32');
     assert.equal((prepared.placeholders as string[]).length, 1);
-    if (architecture.startsWith('deepseek'))
+    if (processor.startsWith('deepseek'))
       assert.deepEqual(prepared.placeholders, ['<｜deepseek_image｜>']);
   }
   await assert.rejects(
-    host.request('model.prepare', { architecture: 'qwen4_exp', directory: tmpdir(), inputs, token }),
+    host.request('model.prepare', { processor: 'qwen_grid', directory: tmpdir(), inputs, token }),
   );
   await writeFile(path, '', { mode: 0o600 });
   await writeFile(join(directory, '0.raw'), raw.subarray(0, 3));
   await assert.rejects(
-    host.request('model.prepare', { architecture: 'qwen4_exp', directory, inputs, token }),
+    host.request('model.prepare', { processor: 'qwen_grid', directory, inputs, token }),
   );
 });
 
@@ -72,7 +73,7 @@ test('media is local, validated and removed after generation', native, async (t)
   t.after(() => host.close());
   await host.start(executable);
   const prepare = (url: string, text = 'describe') =>
-    prepareMedia(host, 'qwen3_5',
+    prepareMedia(host, 'qwen_image',
       [
         {
           role: 'user',
@@ -152,14 +153,16 @@ test('Qwen4 and MiniCPM prepare the same video with their own frame and token la
   ]);
   assert.equal(ffmpeg.status, 0, ffmpeg.stderr.toString());
   const url = 'data:video/mp4;base64,' + (await readFile(file)).toString('base64');
-  for (const architecture of ['qwen4_moe', 'minicpmo']) {
-    const input = await prepareMedia(host, architecture,
-      [{ role: 'user', content: [
-        { type: 'text', text: 'before' },
-        { type: 'video_url', video_url: { url } },
-        { type: 'text', text: 'after' },
-      ] }],
-    );
+  for (const processor of ['qwen_grid', 'minicpm']) {
+    const videos: VideoCache = new Map();
+    const cache = { sessionId: 'test', videos };
+    const messages = [{ role: 'user' as const, content: [
+      { type: 'text', text: 'before' },
+      { type: 'video_url', video_url: { url } },
+      { type: 'text', text: 'after' },
+    ] }];
+    const prepare = (parts = messages) => prepareMedia(host, processor, parts, undefined, undefined, cache);
+    const input = await prepare();
     const media = input.media!;
     const path = (media.binary_file as { path: string }).path;
     try {
@@ -167,14 +170,38 @@ test('Qwen4 and MiniCPM prepare the same video with their own frame and token la
       assert.ok(prompt.startsWith('before') && prompt.endsWith('after'));
       assert.equal(media.audio_features, undefined);
       const shape = (media.pixel_values as { shape: number[] }).shape;
-      if (architecture === 'qwen4_moe') {
+      if (processor === 'qwen_grid') {
         assert.deepEqual(shape, [3 * 16 * 32, 1536]);
         const bytes = await readFile(path);
         const offset = (media.video_grid_thw as { data_offset: number }).data_offset;
         assert.deepEqual([0, 4, 8].map(i => bytes.readInt32LE(offset + i)), [3, 16, 32]);
         assert.deepEqual(prompt.match(/<[\d.]+ seconds>/g), ['<0.3 seconds>', '<1.4 seconds>', '<2.6 seconds>']);
         assert.equal(prompt.split('<|video_pad|>'.repeat(128)).length, 4);
+        const cached = await prepare();
+        t.after(cached.cleanup);
+        assert.deepEqual(cached.messages, input.messages);
+        assert.deepEqual((cached.media!.pixel_values as { shape: number[] }).shape, [0, 1536]);
+        const repeated = await prepare([...messages, ...messages]);
+        t.after(repeated.cleanup);
+        assert.deepEqual((repeated.media!.pixel_values as { shape: number[] }).shape, shape);
+        assert.equal(cache.videos.size, 1);
+        const replacement = spawnSync('ffmpeg', [
+          '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:size=512x256:rate=10:duration=3',
+          '-c:v', 'mpeg4', '-f', 'matroska', '-',
+        ]);
+        assert.equal(replacement.status, 0, replacement.stderr.toString());
+        const changed = await prepare([{ role: 'user', content: [
+          { type: 'video_url', video_url: { url: 'data:video/x-matroska;base64,' + replacement.stdout.toString('base64') } },
+        ] }]);
+        t.after(changed.cleanup);
+        assert.equal(changed.usedReferences, false);
+        assert.deepEqual((changed.media!.pixel_values as { shape: number[] }).shape, shape);
+        assert.equal(cache.videos.size, 2);
+        await assert.rejects(prepare([...messages, { role: 'user', content: [
+          { type: 'text', text: '<|video_pad|>' },
+        ] }]), /placeholder/);
       } else {
+        assert.equal(cache.videos.size, 0);
         assert.equal(shape[0], 3);
         assert.equal(prompt.match(/<image>/g)?.length, 3);
         assert.ok(!prompt.includes('<slice>'));
@@ -186,24 +213,68 @@ test('Qwen4 and MiniCPM prepare the same video with their own frame and token la
   }
 });
 
+test('Qwen grids match the official video processor for odd frames and the full clip budget', native, async t => {
+  const host = new NativeHost();
+  const directory = await mkdtemp(join(tmpdir(), 'tylo-media-'));
+  t.after(async () => {
+    await host.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  await host.start(executable);
+  const path = join(directory, 'mfq-multimodal-input.bin');
+  const prepare = async (width: number, height: number, fps: number, indices: number[], cached_hash?: string) => {
+    await writeFile(path, '');
+    const result = await host.request('model.prepare', {
+      processor: 'qwen_grid', directory, token: 'ab'.repeat(32),
+      inputs: [{ type: 'video_url', width, height, fps, indices, timestamps: indices.map(i => i / fps), cached_hash }],
+    });
+    const media = result.media as {
+      video_grid_thw: { data_offset: number };
+      pixel_values: { data_offset: number; data_length: number };
+    };
+    const bytes = await readFile(path);
+    const { data_offset, data_length } = media.pixel_values;
+    return {
+      grid: [0, 4, 8].map(i => bytes.readInt32LE(media.video_grid_thw.data_offset + i)),
+      pixels: bytes.subarray(data_offset, data_offset + data_length),
+      prompt: (result.placeholders as string[])[0]!,
+    };
+  };
+  const raw = Buffer.alloc(178 * 92 * 3 * 5).map((_, i) => (i * i * 13 + i * 67) % 245);
+  await writeFile(join(directory, '0.raw'), raw);
+  const odd = await prepare(178, 92, 10, [0, 6, 12, 18, 24]);
+  assert.deepEqual(odd.grid, [3, 6, 12]);
+  assert.deepEqual(odd.prompt.match(/<[\d.]+ seconds>/g), ['<0.3 seconds>', '<1.5 seconds>', '<2.4 seconds>']);
+  // CPU Qwen3VLVideoProcessor with the checkpoint configuration, RGB24 input and sampling disabled.
+  assert.equal(createHash('sha256').update(odd.pixels).digest('hex'),
+    '9435fa7f5a9b5b3e44426dfd979168a8df122d1e2edf0eba33ef9d1a36cc5f49');
+  await assert.rejects(prepare(178, 92, 10, [0]), /frame count/);
+  await rm(join(directory, '0.raw'));
+  const long = await prepare(1280, 720, 30, Array.from({ length: 64 }, (_, i) => Math.round(i * 967 / 63)), 'a'.repeat(64));
+  assert.deepEqual(long.grid, [32, 28, 52]);
+  assert.equal(long.pixels.length, 0);
+  assert.equal(long.prompt.split('<|video_pad|>').length - 1, 11648);
+});
+
 test('native media planning limits frames and rejects unsupported video inputs', native, async t => {
   const host = new NativeHost();
   t.after(() => host.close());
   await host.start(executable);
-  const plan = (architecture: string, count: number, role = 'user') => host.request('model.plan_media', {
-    architecture, inputs: [{ type: 'video_url', role }], texts: [],
+  const plan = (processor: string, count: number, role = 'user') => host.request('model.plan_media', {
+    processor, inputs: [{ type: 'video_url', role }], texts: [],
     fps: 10, times: Array.from({ length: count }, (_, i) => i / 10),
   });
-  assert.deepEqual((await plan('qwen4', 30)).indices, [0, 6, 12, 17, 23, 29]);
-  assert.deepEqual((await plan('qwen4_moe', 3)).indices, [0, 2]);
-  assert.deepEqual((await plan('minicpmo', 30)).indices, [0, 10, 20]);
-  const long = (await plan('qwen4_exp', 4000)).indices as number[];
+  assert.deepEqual((await plan('qwen_grid', 30)).indices, [0, 6, 12, 17, 23, 29]);
+  assert.deepEqual((await plan('qwen_grid', 1)).indices, [0]);
+  assert.deepEqual((await plan('qwen_grid', 5)).indices, [0, 1, 3, 4]);
+  assert.deepEqual((await plan('qwen_grid', 3)).indices, [0, 1, 2]);
+  assert.deepEqual((await plan('minicpm', 30)).indices, [0, 10, 20]);
+  const long = (await plan('qwen_grid', 4000)).indices as number[];
   assert.equal(long.length, 768);
   assert.equal(long.at(-1), 3999);
-  assert.equal(((await plan('minicpmo', 4000)).indices as number[]).at(-1), 630);
-  await assert.rejects(plan('qwen4', 1), /two video frames/);
-  await assert.rejects(plan('minicpmo', 30, 'assistant'), /user message/);
-  for (const model of ['qwen3_5', 'glm5_next', 'nemotron_h'])
+  assert.equal(((await plan('minicpm', 4000)).indices as number[]).at(-1), 630);
+  await assert.rejects(plan('minicpm', 30, 'assistant'), /user message/);
+  for (const model of ['qwen_image', 'glm_grid', 'radio'])
     await assert.rejects(plan(model, 30), /Unsupported media/);
 
   const inputs = [
@@ -212,7 +283,7 @@ test('native media planning limits frames and rejects unsupported video inputs',
     { type: 'video_url', role: 'user' },
   ];
   const request = (video_index?: number) => host.request('model.plan_media', {
-    architecture: 'qwen4', inputs, texts: [], fps: 10,
+    processor: 'qwen_grid', inputs, texts: [], fps: 10,
     times: Array.from({ length: 30 }, (_, i) => i / 10),
     ...(video_index === undefined ? {} : { video_index }),
   });
@@ -221,7 +292,7 @@ test('native media planning limits frames and rejects unsupported video inputs',
   await assert.rejects(request(), /Multiple videos require video_index/);
   await assert.rejects(request(0), /video_index must point to a video/);
   await assert.rejects(host.request('model.plan_media', {
-    architecture: 'minicpmo', inputs, texts: [], video_index: 1,
+    processor: 'minicpm', inputs, texts: [], video_index: 1,
     fps: 10, times: Array.from({ length: 30 }, (_, i) => i / 10),
   }), /Unsupported media/);
 });

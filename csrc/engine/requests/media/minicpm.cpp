@@ -134,6 +134,15 @@ std::vector<int> minicpm_frames(std::span<const double> times, double) {
     return result;
 }
 
+void minicpm_mel(const std::vector<Input>& inputs, Output& output) {
+    require(inputs.size() == 1 && inputs.front().type == "input_audio", "Expected a single waveform");
+    const auto& input = inputs.front();
+    const auto features = mel(input.audio(), input.fixed_floor);
+    output.add("features", {80, int64_t(features.size() / 80)}, features);
+    output.tensors["processor"] = "minicpmo";
+    output.placeholders.emplace_back();
+}
+
 void minicpm(const std::vector<Input>& inputs, Output& output) {
     std::vector<Patch> patches;
     std::vector<std::vector<float>> audio; // flat [80, frames] each

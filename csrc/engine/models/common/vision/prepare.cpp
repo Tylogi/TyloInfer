@@ -16,8 +16,8 @@ void validate(const Tensor& features, std::int64_t rows, std::int64_t width) {
 Tensor as_embeddings(const Prepared& prompt, const Tensor& features, std::int64_t rows) {
     const auto& target = prompt.embeddings;
     if (!target || target.dim() != 3 || target.size(0) != 1 ||
-        target.size(1) != std::int64_t(prompt.token_ids.size()))
-        throw std::invalid_argument("media requires one embedding per prompt token");
+        target.size(1) + std::int64_t(prompt.required_prefix_tokens) != std::int64_t(prompt.token_ids.size()))
+        throw std::invalid_argument("media requires one embedding per uncached prompt token");
     validate(features, rows, target.size(2));
     return ops::unsqueeze(ops::cast(features, target.scalar_type()), 0);
 }
@@ -49,10 +49,14 @@ StepSequence<Prepared> encode_cached(StepSequence<Tensor> encoder, cache::Media&
     features = std::move(result);
 }
 
-Prepared embed(const CausalModel& model, const std::vector<std::int64_t>& tokens, Device device) {
+Prepared embed(const CausalModel& model, const std::vector<std::int64_t>& tokens, Device device,
+               std::size_t required_prefix) {
+    if (required_prefix >= tokens.size())
+        throw std::invalid_argument("a cached media prefix must leave at least one prompt token");
     Prepared prompt;
     prompt.token_ids = tokens;
-    auto ids = ops::reshape(ops::tensor(tokens, device), {1, -1});
+    prompt.required_prefix_tokens = required_prefix;
+    auto ids = ops::reshape(ops::tensor(std::span(tokens).subspan(required_prefix), device), {1, -1});
     prompt.embeddings = ops::contiguous(model.embedding(ids, device.index));
     return prompt;
 }
@@ -70,7 +74,7 @@ void inject(Prepared& prompt, const Tensor& features, std::span<const std::int64
 }
 
 void inject(Prepared& prompt, const Tensor& features, std::int64_t begin, std::int64_t end) {
-    if (begin < 0 || end <= begin || end > std::int64_t(prompt.token_ids.size()))
+    if (begin < 0 || end <= begin || end > std::int64_t(prompt.token_ids.size() - prompt.required_prefix_tokens))
         throw std::invalid_argument("media placeholder interval is outside the prompt");
     auto source = as_embeddings(prompt, features, end - begin);
     ops::copy_into(ops::slice(prompt.embeddings, 1, begin, end), source);

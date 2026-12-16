@@ -17,7 +17,8 @@ StepSequence<Prepared> encode_cached(StepSequence<Tensor> encoder, cache::Media&
     std::string key, std::int64_t rows, std::int64_t width, Tensor& features,
     bool multi_media = false);
 
-Prepared embed(const CausalModel& model, const std::vector<std::int64_t>& tokens, Device device);
+Prepared embed(const CausalModel& model, const std::vector<std::int64_t>& tokens, Device device,
+               std::size_t required_prefix = 0);
 void inject(Prepared& prompt, const Tensor& features, std::span<const std::int64_t> indices);
 void inject(Prepared& prompt, const Tensor& features, std::int64_t begin, std::int64_t end);
 

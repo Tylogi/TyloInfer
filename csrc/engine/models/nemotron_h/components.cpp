@@ -23,7 +23,7 @@ tyloi::models::Info Model::info() const {
 MfqModelCapabilities Model::capabilities() const {
     const bool vision = parts && parts->vision.has_value();
     return {graph.architecture, graph.has_component("text"), vision, false,
-        false, false, false, predictor() != nullptr, "model"};
+        false, false, false, predictor() != nullptr, "model", false, "radio"};
 }
 
 tyloi::engine::Metrics Model::metrics() const {

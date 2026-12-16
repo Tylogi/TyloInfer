@@ -8,7 +8,7 @@ import type { GenerationEvent, GenerationOptions, Message, Usage } from '../type
 import type { ModelRecord, Models, RemoteNode, RealtimeAdapter } from './models.ts';
 import { launchOptions } from './launch.ts';
 import { analyzeInspection } from './analysis.ts';
-import { prepareMedia } from '../media/prepare.ts';
+import { prepareMedia, type VideoCache } from '../media/prepare.ts';
 import { modelOutput, outputDialect } from '../model-output.ts';
 import { ModelCache } from './cache.ts';
 import { LoadPlanner } from './load-plan.ts';
@@ -22,6 +22,7 @@ type PreparedInput = {
   prompt?: string;
   reasoningFormat?: string;
   transform?(event: GenerationEvent): Promise<GenerationEvent[]>;
+  usedReferences?: boolean;
   cleanup(): Promise<void>;
 };
 
@@ -39,6 +40,7 @@ export class Model {
   private engine: Engine | undefined;
   private progress: ModelDescription['loadProgress'];
   private inputs = visionInputs({});
+  private readonly videoCache: VideoCache = new Map();
   private loading: Promise<void> | undefined;
   private unloading: Promise<void> | undefined;
   private state: ModelDescription['state'] = 'unloaded';
@@ -445,6 +447,7 @@ export class Model {
             'Native engine did not enable the requested KV precision',
           );
       }
+      this.videoCache.clear();
       this.inputs = visionInputs(health);
       const { architecture } = this.inputs;
       if (typeof architecture === 'string') this.record = { ...this.record, architecture };
@@ -483,6 +486,7 @@ export class Model {
   }
 
   private async unloadEngine(): Promise<void> {
+    this.videoCache.clear();
     clearTimeout(this.idleTimer);
     for (const controller of this.active) controller.abort();
     if (this.loading) {
@@ -546,7 +550,8 @@ export class Model {
   ): AsyncGenerator<GenerationEvent> {
     this.usable();
     if (this.models.policy.busy) throw new ServerError(409, 'configuration_busy', 'A settings update is running');
-    if (!this.models.policy.mtpEnabled || this.models.settings(this.id).draftEnabled === false) options = { ...options, enableMtp: false };
+    const settings = this.models.settings(this.id);
+    if (!this.models.policy.mtpEnabled || settings.draftEnabled === false) options = { ...options, enableMtp: false };
     const controller = this.admit(options.signal);
     let usage: Usage | undefined;
     let metrics: Record<string, unknown> | undefined;
@@ -606,34 +611,49 @@ export class Model {
       await this.load();
       controller.signal.throwIfAborted();
       validateMediaCapabilities(media, this.inputs);
-      prepared = await this.prepareInput(snapshot, { ...options, signal: controller.signal });
-      const input = prepared.messages;
-      const params = this.generationParameters(input, {
-        ...options,
-        reasoningFormat: prepared.reasoningFormat ?? options.reasoningFormat,
-      });
-      if (prepared.media) params.media = prepared.media;
-      if (prepared.prompt)
-        (params.input as Record<string, unknown>).preformatted_prompt = prepared.prompt;
-      for await (const raw of this.engine!.stream('generate', params, controller.signal)) {
-        const events = prepared.transform
-          ? await prepared.transform(generationEvent(raw))
-          : [generationEvent(raw)];
-        for (const event of events) {
-          if (event.event === 'complete') {
-            if (complete)
-              throw new ServerError(502, 'runtime_protocol', 'Duplicate completion event');
-            complete = true;
-            metrics = event.metrics;
+      let cache = media.videos && options.sessionId && settings.prefixCache !== false && options.prefixCache !== false
+        ? { sessionId: options.sessionId, videos: this.videoCache } : undefined;
+      while (true) {
+        prepared = await this.prepareInput(snapshot, { ...options, signal: controller.signal }, cache);
+        const input = prepared.messages;
+        const params = this.generationParameters(input, {
+          ...options,
+          reasoningFormat: prepared.reasoningFormat ?? options.reasoningFormat,
+        });
+        if (prepared.media) params.media = prepared.media;
+        if (prepared.prompt)
+          (params.input as Record<string, unknown>).preformatted_prompt = prepared.prompt;
+        let emitted = false;
+        try {
+          for await (const raw of this.engine!.stream('generate', params, controller.signal)) {
+            emitted = true;
+            const events = prepared.transform
+              ? await prepared.transform(generationEvent(raw))
+              : [generationEvent(raw)];
+            for (const event of events) {
+              if (event.event === 'complete') {
+                if (complete)
+                  throw new ServerError(502, 'runtime_protocol', 'Duplicate completion event');
+                complete = true;
+                metrics = event.metrics;
+              }
+              if (event.event === 'delta' && complete)
+                throw new ServerError(
+                  502,
+                  'runtime_protocol',
+                  'Runtime emitted a delta after completion',
+                );
+              if (event.event === 'usage') usage = event.usage;
+              yield event;
+            }
           }
-          if (event.event === 'delta' && complete)
-            throw new ServerError(
-              502,
-              'runtime_protocol',
-              'Runtime emitted a delta after completion',
-            );
-          if (event.event === 'usage') usage = event.usage;
-          yield event;
+          break;
+        } catch (error) {
+          if (emitted || !prepared.usedReferences ||
+              !(error instanceof ServerError) || error.code !== 'prefix_cache_miss') throw error;
+          await prepared.cleanup();
+          prepared = undefined;
+          cache = undefined;
         }
       }
       if (!complete)
@@ -652,7 +672,9 @@ export class Model {
     }
   }
 
-  private async prepareInput(messages: Message[], options: GenerationOptions): Promise<PreparedInput> {
+  private async prepareInput(
+    messages: Message[], options: GenerationOptions, cache?: { sessionId: string; videos: VideoCache },
+  ): Promise<PreparedInput> {
     options.signal?.throwIfAborted();
     const dialect = outputDialect(this.record.architecture);
     const output = dialect ? modelOutput(dialect, options) : {};
@@ -660,7 +682,9 @@ export class Model {
     if (!parts.some(part => part.type !== 'text')) return { messages, ...output, async cleanup() {} };
     const { host, media } = this.models.options;
     if (!host) throw new ServerError(503, 'media_unavailable', 'Media input requires the native host');
-    const input = await prepareMedia(host, this.record.architecture, messages, options.signal, media);
+    if (!this.inputs.processor)
+      throw new ServerError(422, 'media_unavailable', 'The loaded model has no media processor');
+    const input = await prepareMedia(host, this.inputs.processor, messages, options.signal, media, cache);
     return { ...input, ...output };
   }
 

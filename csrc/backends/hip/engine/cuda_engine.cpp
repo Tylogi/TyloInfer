@@ -176,6 +176,7 @@ struct CudaBackend {
             info.capabilities = {state.components.graph.architecture, caps.text,
                 caps.image_input, caps.video_input, caps.audio_input, caps.audio_output,
                 caps.full_duplex, caps.mtp, "model-graph+cuda-adapters"};
+            info.capabilities.media_processor = state.components.plan.media_processor;
             auto text = TextProcessor::load(*state.language.source, options.tokenizer_model,
                 info.vocab_size, info.model_type);
             info.stop_token_ids = model_stop_token_ids(

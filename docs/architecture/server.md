@@ -116,19 +116,31 @@ After a remote failure, local fallback may be chosen only when no increment has 
 tool calls all count as increments. When a remote model has no local files, local deletion or load operations are rejected explicitly.
 
 [Model.generate](../../app/shared/inference/models/model.ts) checks media references and the loaded model's capabilities.
-The [C++ media processor](../../csrc/engine/requests/media/prepare.h) selects frames and constructs model-specific tensors
-and placeholders. Node runs FFmpeg and removes temporary files after completion, cancellation or failure.
+The model selects a [media processor](../../csrc/engine/requests/media/prepare.h) through
+`model_capabilities.media_processor`. Node passes that selection to the native Host for both frame
+planning and tensor preparation. The processor defines sampling, resize geometry, placeholders and
+supported inputs. Node runs FFmpeg and removes temporary files after completion, cancellation or failure.
 For a loaded local model, the session checks the entire history against a snapshot of the model’s media
 capabilities before committing a new turn. The execution node checks again before decoding. For a cold
 or remote model the execution node determines which combinations it supports.
 CUDA Qwen4 and Qwen4 Exp advertise `features.interleaved_vision` when both inputs are available.
-Each video uses its own frame plan. MiniCPM-o 4.5 accepts one video with text per conversation.
+Each video uses its own frame plan. The [Qwen4 video configuration](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/video_preprocessor_config.json)
+uses 16-pixel patches, pairs of frames and a 2 × 2 spatial merge. The video processor aligns height and
+width to 32 and uses a budget of 4,096 to 25,165,824 pixels across the paired frames. Each time marker
+uses the midpoint of its pair. MiniCPM-o 4.5 accepts one video with text per conversation.
 
 Qwen caches visual features by media content and grid geometry. Each occurrence has its own position
 in the prompt. Live state and in-memory checkpoints match both the token prefix and the media spans it
 covers. Appending a video can reuse earlier KV. Replacing a video with one of the same shape invalidates
 checkpoints that include any part of the changed video. Qwen visual checkpoints stay out of the paged
-text cache. The execution node still decodes historical media to compute the feature keys.
+text cache.
+
+For processors that return video digests, each loaded model keeps up to 64 recent plans keyed by session
+and media content. An earlier video can reuse its grid, timestamps and normalized pixel digest without
+reading the file or running FFprobe, FFmpeg or the vision encoder. The engine still reconstructs all
+positions and validates the restored KV through the last omitted video span. A missing or partial
+prefix raises `prefix_cache_miss` before output. The server retries once with pixels, keeping the original
+session and cache policy. Unloading the model discards the plans.
 
 Realtime voice uses the `/api/models/:id/realtime` WebSocket connection. Authentication uses a subprotocol and does not put keys
 in the URL. Model wraps the native channel; C++ computes Mel features, and TypeScript converts audio tokens to PCM through ONNX

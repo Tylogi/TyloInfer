@@ -203,7 +203,7 @@ tyloi::models::Info Model::info() const {
 MfqModelCapabilities Model::capabilities() const {
     return {graph.architecture, graph.has_component("text"), bool(vision), false,
         false, false, false, bool(predictor()),
-        "model"};
+        "model", false, "deepseek_v41"};
 }
 
 tyloi::engine::Metrics Model::metrics() const {

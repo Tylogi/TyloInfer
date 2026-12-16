@@ -155,7 +155,7 @@ arbitrary environment variables, or unauthorized local file paths.
 - **Limit backlog**. Limit queued bytes and event count per request and per connection at the same time. When the limit is
   reached, pause output production for that request;
   if it cannot continue, terminate only that request and report `runtime_backpressure`. Tokens must not be silently dropped or buffered without limit.
-  Large media continues to use [controlled binary temporary files](../../csrc/components/protocol/protocol_multimodal.cpp), cleaned up by the creator after the consumer finishes or exits.
+  Large media continues to use [controlled binary temporary files](../../csrc/components/protocol/multimodal.cpp), cleaned up by the creator after the consumer finishes or exits.
 - **Cancellation does not block reads**. [Managed mode](../../csrc/transport/src/stdio.cpp) registers the cancellation intent first,
   lets the submitting task check before and after enqueueing, and asynchronously notifies the scheduler if already enqueued. The control
   read thread does not wait for the GPU, thread exit, or child process startup.
@@ -235,9 +235,12 @@ follow-up independent work; the current desktop package still needs the model ad
 | 5. Native model preparation | The Host inspects models, decodes caches, and prepares media in the background. Model loading and template rendering are performed by the Engine. | Test Host, Studio, and Agent with the external interpreter disabled. |
 
 `model.inspect` with `analysis: true` returns analysis data. `model.decode_tokens` uses a model path and a token array to browse the
-cache of an unloaded model, preserving control tokens. `model.plan_media` validates media types and returns the selected frame indices and separator.
-`model.prepare` reads only the media directory created by TypeScript through the
-private control channel and returns placeholders and tensor descriptions. The three operations share two background task slots.
+cache of an unloaded model, preserving control tokens. The loaded model's `media_processor` selects the
+implementation for both media operations. `model.plan_media` checks roles and reserved tokens and returns
+the separator and any requested frame indices. `model.prepare` reads only the private directory created
+by TypeScript and returns placeholders, tensor descriptions and optional per-video digests. A cached
+video carries its original sampling metadata and digest in place of raw frames. The worker requires a
+matching KV prefix before it can use such a reference.
 
 The Host migration does not change the public HTTP, DSH RPC, or session data formats.
 When migrating each feature, compare the old adapter and the new implementation with the same set of inputs, checking especially

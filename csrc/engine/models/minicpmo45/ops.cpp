@@ -178,7 +178,8 @@ tyloi::models::Info Model::info() const {
 MfqModelCapabilities Model::capabilities() const {
     const bool media = vision && resampler && audio;
     return {graph.architecture, graph.has_component("text"), media, media,
-            media, media && tts, media && tts && graph.has_component("duplex"), false, "model"};
+            media, media && tts, media && tts && graph.has_component("duplex"), false, "model",
+            false, "minicpm"};
 }
 tyloi::engine::Metrics Model::metrics() const {
     return {{"kv_memory_supported", 0.0}, {"kv_quantization_supported", 0.0},

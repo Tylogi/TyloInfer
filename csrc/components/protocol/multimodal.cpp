@@ -105,7 +105,8 @@ static std::vector<uint8_t> decode_base64(
 }
 static size_t tensor_element_count(
         const std::vector<int64_t> & shape,
-        const std::string & parameter) {
+        const std::string & parameter,
+        bool allow_zero = false) {
     if (shape.empty() || shape.size() > 4) {
         throw ApiError(
             400, "invalid_request_error",
@@ -114,11 +115,11 @@ static size_t tensor_element_count(
     }
     size_t count = 1;
     for (const int64_t dimension : shape) {
-        if (dimension <= 0 ||
+        if (dimension < 0 || (!dimension && !allow_zero) ||
             static_cast<uint64_t>(dimension) >
                 static_cast<uint64_t>(std::numeric_limits<int>::max()) ||
-            count > std::numeric_limits<size_t>::max() /
-                static_cast<size_t>(dimension)) {
+            (dimension > 0 && count > std::numeric_limits<size_t>::max() /
+                static_cast<size_t>(dimension))) {
             throw ApiError(
                 400, "invalid_request_error",
                 parameter + " has an invalid tensor shape", parameter);
@@ -347,7 +348,8 @@ static std::pair<std::vector<Value>, std::vector<int64_t>> decode_tensor(
         const json & tensors,
         const std::string & name,
         const std::string & expected_dtype,
-        const TensorFileReader * file_reader) {
+        const TensorFileReader * file_reader,
+        bool allow_zero = false) {
     const std::string parameter = "mfq_multimodal." + name;
     if (!tensors.contains(name) || !tensors[name].is_object()) {
         throw ApiError(
@@ -376,7 +378,7 @@ static std::pair<std::vector<Value>, std::vector<int64_t>> decode_tensor(
         }
         shape.push_back(dimension.get<int64_t>());
     }
-    const size_t count = tensor_element_count(shape, parameter);
+    const size_t count = tensor_element_count(shape, parameter, allow_zero);
     if (count > std::numeric_limits<size_t>::max() / sizeof(Value)) {
         throw ApiError(
             400, "invalid_request_error",
@@ -386,14 +388,16 @@ static std::pair<std::vector<Value>, std::vector<int64_t>> decode_tensor(
     std::vector<Value> values(count);
     if (tensor.contains("data_base64") &&
         tensor["data_base64"].is_string()) {
-        const auto bytes = decode_base64(
-            tensor["data_base64"].get<std::string>(), parameter);
+        const auto& encoded = tensor["data_base64"].get_ref<const std::string&>();
+        const auto bytes = expected_bytes == 0 && encoded.empty()
+            ? std::vector<uint8_t>{}
+            : decode_base64(encoded, parameter);
         if (bytes.size() != expected_bytes) {
             throw ApiError(
                 400, "invalid_request_error",
                 parameter + " byte length does not match its shape", parameter);
         }
-        std::memcpy(values.data(), bytes.data(), bytes.size());
+        if (!bytes.empty()) std::memcpy(values.data(), bytes.data(), bytes.size());
     } else {
         if (file_reader == nullptr ||
             !tensor.contains("data_offset") ||
@@ -418,6 +422,26 @@ static std::pair<std::vector<Value>, std::vector<int64_t>> decode_tensor(
             parameter);
     }
     return {std::move(values), std::move(shape)};
+}
+static std::vector<std::string> parse_cached_video_hashes(
+        const json & value,
+        std::size_t video_count) {
+    if (!value.contains("cached_video_hashes")) return {};
+    const auto& field = value["cached_video_hashes"];
+    constexpr auto parameter = "mfq_multimodal.cached_video_hashes";
+    if (!field.is_array() || field.size() != video_count)
+        throw ApiError(400, "invalid_request_error", "expected one cached hash per video", parameter);
+    std::vector<std::string> result;
+    result.reserve(video_count);
+    for (const auto& item : field) {
+        if (!item.is_string())
+            throw ApiError(400, "invalid_request_error", "cached video hash must be a string", parameter);
+        const auto& hash = item.get_ref<const std::string&>();
+        if (!hash.empty() && (hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string::npos))
+            throw ApiError(400, "invalid_request_error", "expected an empty or lowercase SHA-256 hash", parameter);
+        result.push_back(hash);
+    }
+    return result;
 }
 static MfqMultimodalInput parse_deepseek_multimodal(
         const json & value,
@@ -509,12 +533,12 @@ static MfqMultimodalInput parse_grid_vision_multimodal(
         TensorFileReader * file_reader,
         const std::string& processor) {
     auto pixels = decode_tensor<float>(
-        value, "pixel_values", "float32", file_reader);
+        value, "pixel_values", "float32", file_reader, value.contains("cached_video_hashes"));
     auto grid = decode_tensor<int32_t>(
         value, "vision_grid_thw", "int32", file_reader);
     auto types = decode_tensor<int32_t>(
         value, "vision_types", "int32", file_reader);
-    if (pixels.second.size() != 2 || pixels.second[0] <= 0 ||
+    if (pixels.second.size() != 2 || pixels.second[0] < 0 ||
         pixels.second[1] <= 0 || grid.second.size() != 2 ||
         grid.second[0] <= 0 || grid.second[1] != 3 ||
         types.second != std::vector<int64_t>{grid.second[0]}) {
@@ -532,9 +556,14 @@ static MfqMultimodalInput parse_grid_vision_multimodal(
             "mfq_multimodal.pixel_values");
     }
 
+    auto cached_video_hashes = parse_cached_video_hashes(
+        value,
+        static_cast<std::size_t>(std::count(types.first.begin(), types.first.end(), 2)));
     std::uint64_t patches = 0;
+    std::uint64_t cached_patches = 0;
     std::vector<int32_t> derived_images;
     std::vector<int32_t> derived_videos;
+    std::size_t video_index = 0;
     for (int64_t item = 0; item < grid.second[0]; ++item) {
         const auto offset = static_cast<size_t>(3 * item);
         const int32_t temporal = grid.first[offset];
@@ -560,7 +589,10 @@ static MfqMultimodalInput parse_grid_vision_multimodal(
                 "grid-vision patch count overflows",
                 "mfq_multimodal.vision_grid_thw");
         }
-        patches += frame * rows * columns;
+        const auto item_patches = frame * rows * columns;
+        patches += item_patches;
+        if (type == 2 && !cached_video_hashes.empty() && !cached_video_hashes[video_index].empty())
+            cached_patches += item_patches;
         auto & destination = type == 1 ? derived_images : derived_videos;
         destination.insert(
             destination.end(),
@@ -572,8 +604,9 @@ static MfqMultimodalInput parse_grid_vision_multimodal(
                 "grid-vision images must have temporal size one",
                 "mfq_multimodal.vision_grid_thw");
         }
+        if (type == 2) ++video_index;
     }
-    if (patches != static_cast<std::uint64_t>(pixels.second[0])) {
+    if (patches - cached_patches != static_cast<std::uint64_t>(pixels.second[0])) {
         throw ApiError(
             400, "invalid_request_error",
             "grid-vision patch count disagrees with pixel_values",
@@ -616,6 +649,7 @@ static MfqMultimodalInput parse_grid_vision_multimodal(
     result.image_grid_shape = std::move(images.second);
     result.video_grid = std::move(videos.first);
     result.video_grid_shape = std::move(videos.second);
+    result.cached_video_hashes = std::move(cached_video_hashes);
     return result;
 }
 MfqMultimodalInput parse_mfq_vision(const json & value) {
@@ -631,6 +665,12 @@ MfqMultimodalInput parse_mfq_vision(const json & value) {
             "mfq_multimodal.processor");
     }
     const auto processor = value["processor"].get<std::string>();
+    if (value.contains("cached_video_hashes") && processor != "grid_vision") {
+        throw ApiError(
+            400, "invalid_request_error",
+            "mfq_multimodal.cached_video_hashes is only valid for grid_vision",
+            "mfq_multimodal.cached_video_hashes");
+    }
 
     std::unique_ptr<TensorFileReader> file_reader;
     if (value.contains("binary_file")) {

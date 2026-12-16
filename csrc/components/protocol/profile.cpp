@@ -178,6 +178,7 @@ json model_capability_profile_json(
         const MfqModelCapabilityProfile & profile) {
     return {
         {"architecture_family", profile.family},
+        {"media_processor", profile.media_processor},
         {"source", profile.source.empty()
             ? "architecture-registry:" + profile.family
             : profile.source},

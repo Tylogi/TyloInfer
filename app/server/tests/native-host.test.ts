@@ -296,7 +296,9 @@ test('Qwen4 CUDA reuses a video prefix across mixed attachments and text follow-
     const health = await model.capabilities();
     assert.equal(health.vision_available, true);
     assert.equal(health.video_available, true);
-    const features = (health.model_capabilities as { features: Record<string, boolean> }).features;
+    const capabilities = health.model_capabilities as { features: Record<string, boolean>; media_processor: string };
+    assert.equal(capabilities.media_processor, 'qwen_grid');
+    const { features } = capabilities;
     assert.equal(features.image_input, health.vision_available);
     assert.equal(features.video_input, health.video_available);
     assert.equal(features.interleaved_vision, true);
@@ -318,12 +320,18 @@ test('Qwen4 CUDA reuses a video prefix across mixed attachments and text follow-
     const image = await media.put(execFileSync('ffmpeg', [
       '-v', 'error', '-f', 'lavfi', '-i', 'color=green:size=256x256', '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-',
     ]), { name: 'green.png', mimeType: 'image/png' });
+    const requests = t.mock.method(models.options.host!, 'request');
+    const reads = t.mock.method(media, 'read');
     let previous = 0;
     for (const content of [
       [{ type: 'video', mediaId: video.id }, { type: 'text', text: 'a' }],
       [{ type: 'image', mediaId: image.id }, { type: 'video', mediaId: other.id }, { type: 'text', text: 'a' }],
       'b',
+      'after cache clear',
+      'after rebuild',
     ]) {
+      const cleared = content === 'after cache clear';
+      if (cleared) await model.cache('clear');
       const response = await fetch('http://127.0.0.1:' + port + '/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-TyloInfer-Session-Id': session.id },
@@ -332,11 +340,19 @@ test('Qwen4 CUDA reuses a video prefix across mixed attachments and text follow-
       const result = await response.json();
       assert.equal(response.status, 200, JSON.stringify(result));
       assert.ok(result.usage.prompt_tokens > Math.max(384, previous));
-      if (previous) assert.ok(result.usage.prompt_tokens_details.cached_tokens >= previous - 1, JSON.stringify(result.usage));
+      if (cleared) assert.equal(result.usage.prompt_tokens_details.cached_tokens, 0);
+      else if (previous) assert.ok(result.usage.prompt_tokens_details.cached_tokens >= previous - 1, JSON.stringify(result.usage));
       assert.equal(result.usage.completion_tokens, 4);
       previous = result.usage.prompt_tokens;
     }
-    assert.equal(session.messages().length, 6);
+    assert.equal(session.messages().length, 10);
+    const prepared = requests.mock.calls
+      .filter(({ arguments: [op] }) => op === 'model.prepare')
+      .map(({ arguments: [, params] }) => (params!.inputs as { type: string; cached_hash?: string }[])
+        .filter(item => item.type === 'video_url').map(item => !!item.cached_hash));
+    assert.deepEqual(prepared, [[false], [true, false], [true, true], [true, true], [false, false], [true, true]]);
+    assert.deepEqual(reads.mock.calls.map(call => call.arguments[0]).filter(id => id !== image.id),
+      [video.id, other.id, video.id, other.id]);
   } finally {
     try { await api.close(); }
     finally { await runtime.close(); }

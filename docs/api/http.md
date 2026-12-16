@@ -700,8 +700,8 @@ Replace the model alias and base64 payload below with your own values.
 
 - The request body limit is 8 MiB. Only inline data URLs are accepted. For larger videos upload the bytes
   once with `POST /api/media` and use `{"type":"video","mediaId":"<id>"}` in place of the video URL.
-  The complete history is limited to 64 media items, 512 MiB of original media and 512 MiB of decoded
-  data. Repeated references count each time.
+  The complete history is limited to 64 media items and 512 MiB of original media. Repeated references
+  count each time. The 512 MiB decoded limit applies to the media decoded in one attempt.
 - Without a session header, send the full conversation on every turn. For persistent history create a session
   with `POST /api/sessions` and send `X-TyloInfer-Session-Id: <id>` on every chat request. Send only
   new messages, including just the text question on a follow-up. This TyloInfer extension requires
@@ -709,9 +709,13 @@ Replace the model alias and base64 payload below with your own values.
 - Video cannot be combined with separate audio or document attachments. When the server knows that the
   loaded model rejects a combination, it rejects the turn before saving it. An execution error or cancellation
   after the input is committed keeps that input. Rewind to remove it before sending a replacement.
-- For video handling, install FFmpeg and ffprobe on the inference node. Both models ignore the soundtrack.
-  Qwen4 samples about two frames per second across the video in pairs. MiniCPM samples about once per
-  second from the start and stops at 64 frames.
+- Install FFmpeg and ffprobe on the inference node. Both models ignore the soundtrack.
+  Qwen4 samples uniformly at a target of two frames per second, with 4–768 frames limited by the
+  source length. A video needs at least two source frames. An unpaired last frame is repeated.
+  MiniCPM samples about once per second from the start and stops at 64 frames.
+- In a Qwen4 session, a matching KV prefix lets the server skip decoding earlier videos. If the
+  prefix is missing or incomplete, the server retries with the original media before streaming any
+  output. The full history must then fit the decoded limit.
 
 Streaming responses are plain SSE data frames (no event line). Each chunk:
 

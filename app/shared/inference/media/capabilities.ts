@@ -5,6 +5,7 @@ import type { MediaInputSummary } from './validation.ts';
 export function visionInputs(health: Record<string, unknown>) {
   const profile = health.model_capabilities as {
     architecture_family?: string;
+    media_processor?: string;
     features?: { image_input?: boolean; video_input?: boolean; interleaved_vision?: boolean };
   } | undefined;
   const available = health.vision_available === true || health.vision_available === 1;
@@ -12,6 +13,7 @@ export function visionInputs(health: Record<string, unknown>) {
   const video = health.video_available === true && profile?.features?.video_input === true;
   const interleaved = image && video && profile?.features?.interleaved_vision === true;
   return {
+    ...(profile?.media_processor ? { processor: profile.media_processor } : {}),
     image_input: image,
     video_input: video,
     interleaved_vision: interleaved,

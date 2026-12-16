@@ -3,25 +3,24 @@
 #include <stdexcept>
 
 int main() {
-    const auto check = [](std::string family, bool loaded, bool backend, bool image, bool video,
-                          bool interleaved = false) {
-        MfqModelCapabilities model{family, true, loaded, loaded};
-        const auto result = tyloi::media::available_inputs(model, backend);
+    const auto check = [](MfqModelCapabilities loaded, bool backend, bool image, bool video, bool mixed) {
+        const auto result = tyloi::media::available_inputs(loaded, backend);
         if (result.image_input != image || result.video_input != video ||
-            result.interleaved_vision != interleaved)
-            throw std::runtime_error("incorrect media capabilities for " + family);
+            result.interleaved_vision != mixed || result.media_processor.empty() != !(image || video))
+            throw std::runtime_error("incorrect loaded media capabilities");
     };
-    check("qwen4", true, true, true, true, true);
-    check("Qwen4-MoE", true, true, true, true, true);
-    check("qwen4_exp", false, true, false, false);
-    check("qwen4", true, false, false, false);
-    check("qwen3_5", true, true, true, false);
-    check("qwen3_8", true, true, true, false);
-    check("deepseek_v41", true, true, true, false);
-    check("nemotron_h", true, true, true, false);
-    check("minicpmo45", true, true, true, true);
-    check("unknown", true, true, false, false);
-    MfqModelCapabilities image_only{"qwen4", true, true, false};
-    if (tyloi::media::available_inputs(image_only, true).video_input)
-        throw std::runtime_error("frame sampling alone cannot enable video");
+    MfqModelCapabilities model{"unregistered", true, true, true};
+    model.media_processor = "qwen_grid";
+    model.interleaved_vision = true;
+    check(model, true, true, true, true);
+    check(model, false, false, false, false);
+    model.video_input = false;
+    check(model, true, true, false, false);
+    model.family = "qwen4";
+    model.media_processor.clear();
+    check(model, true, false, false, false);
+    model.media_processor = "minicpm";
+    model.video_input = true;
+    model.interleaved_vision = false;
+    check(model, true, true, true, false);
 }

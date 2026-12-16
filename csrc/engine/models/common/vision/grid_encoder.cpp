@@ -4,7 +4,6 @@
 #include "engine/models/common/vision/prepare.h"
 #include "engine/models/source/model_config.h"
 #include "engine/models/source/model_graph.h"
-#include "engine/requests/media/profile.h"
 #include "engine/state/session/prefix_blocks.h"
 #include "engine/weights/cache/workspace.h"
 #include <nlohmann/json.hpp>
@@ -344,8 +343,11 @@ StepSequence<Prepared> Vision::prepare(const CausalModel& language, cache::Media
         media.vision_grid.size() / 3 != count)
         throw std::invalid_argument("grid-Vision media geometry is invalid");
 
-    const auto capabilities = media::available_inputs(language.capabilities(), true);
+    const auto capabilities = language.capabilities();
     const bool interleaved = capabilities.interleaved_vision;
+    const auto& refs = media.cached_video_hashes;
+    if (!refs.empty() && (!capabilities.video_input || refs.size() != media.video_grid.size() / 3))
+        throw std::invalid_argument("grid-Vision video references do not match the model or video grids");
     if (!interleaved && count != 1)
         throw std::invalid_argument("grid-Vision model does not support multiple media inputs");
     const auto merge = encoder_.config().spatial_merge_size;
@@ -374,17 +376,19 @@ StepSequence<Prepared> Vision::prepare(const CausalModel& language, cache::Media
         if (grids.size() >= split.size() / 3 || !std::equal(thw, thw + 3, split.data() + grids.size() * 3))
             throw std::invalid_argument("grid-Vision split grids disagree with media order");
         const GridShape grid{thw[0], thw[1], thw[2]};
-        const auto rows = std::size_t(grid.patch_count(merge, image));
+        const auto patches = std::size_t(grid.patch_count(merge, image));
+        auto hash = image || refs.empty() ? std::string{} : refs[grids.size()];
+        const auto rows = hash.empty() ? patches : 0;
         if (rows > remaining.size() / width)
             throw std::invalid_argument("grid-Vision pixels do not cover the media grids");
         const auto pixels = remaining.first(rows * width);
         remaining = remaining.subspan(pixels.size());
+        if (hash.empty()) hash = cache::block_hash_hex(cache::sha256(pixels.data(), pixels.size_bytes()));
         grids.push_back(grid);
         items.push_back({grid, pixels, {}});
         keys.push_back(media.processor_name + (image ? "|image|" : "|video|") +
             std::to_string(grid.temporal) + '|' + std::to_string(grid.height) + '|' +
-            std::to_string(grid.width) + '|' + std::to_string(width) + '|' +
-            cache::block_hash_hex(cache::sha256(pixels.data(), pixels.size_bytes())));
+            std::to_string(grid.width) + '|' + std::to_string(width) + '|' + hash);
     }
     if (!remaining.empty() || image_grids.size() != media.image_grid.size() / 3 ||
         video_grids.size() != media.video_grid.size() / 3)
@@ -393,6 +397,7 @@ StepSequence<Prepared> Vision::prepare(const CausalModel& language, cache::Media
     const auto semantic = build_grid_mrope_positions(token_ids, image_token_id_, video_token_id_,
         merge, image_grids, video_grids);
     std::vector<MediaSpan> spans;
+    std::size_t required_prefix = 0;
     for (std::size_t i = 0; i < count; ++i) {
         auto& item = items[i];
         const auto marker = media.vision_types[i] == 1 ? image_token_id_ : video_token_id_;
@@ -401,15 +406,22 @@ StepSequence<Prepared> Vision::prepare(const CausalModel& language, cache::Media
             if (token_ids[begin] != marker)
                 throw std::invalid_argument("grid-Vision placeholder order does not match media inputs");
             spans.push_back({begin, end, keys[i], std::size_t(item.grid.width / merge)});
+            if (item.pixels.empty()) {
+                required_prefix = end;
+                continue;
+            }
             for (auto index = begin; index < end; ++index) item.indices.push_back(index);
         }
     }
 
     images.retain(keys);
-    auto prompt = vision::embed(language, token_ids, target);
+    auto prompt = vision::embed(language, token_ids, target, required_prefix);
     prompt.media_spans = std::move(spans);
     for (std::size_t i = 0; i < count; ++i) {
-        const auto& item = items[i];
+        auto& item = items[i];
+        if (item.indices.empty() || item.indices.back() < std::int64_t(required_prefix)) continue;
+        if (required_prefix)
+            for (auto& index : item.indices) index -= std::int64_t(required_prefix);
         Tensor features;
         auto encoding = vision::encode_cached(encode(item.pixels, item.grid, target), images,
             keys[i], item.indices.size(), encoder_.config().out_hidden_size, features, interleaved);

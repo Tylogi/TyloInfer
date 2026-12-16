@@ -97,9 +97,8 @@ export class Token2Wav {
         {
           directory,
           token: randomBytes(32).toString('hex'),
-          inputs: [{ type: 'input_audio' }],
-          architecture: 'minicpmo_mel',
-          fixed_floor: fixed,
+          inputs: [{ type: 'input_audio', fixed_floor: fixed }],
+          processor: 'minicpm_mel',
         },
         120000,
       );

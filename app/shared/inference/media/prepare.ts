@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { ServerError } from '../errors.ts';
-import { inlineData } from './validation.ts';
+import { inlineData, validateMediaInput } from './validation.ts';
 import type { ModelsOptions } from '../models/models.ts';
 import type { NativeHost } from '../native-host.ts';
 import type { Message, MessagePart } from '../types.ts';
@@ -150,16 +150,20 @@ export async function decodeMedia(
   return { type, width, height, fps, duration, indices, timestamps: indices.map((i) => i / fps), size };
 }
 
+type MediaInput = Awaited<ReturnType<typeof decodeMedia>> & { cached_hash?: string };
+export type VideoCache = Map<string, { lastIndex: number; input: MediaInput }>;
+
 export async function prepareMedia(
   host: NativeHost,
-  model: string | undefined,
+  processor: string,
   messages: Message[],
   signal?: AbortSignal,
   storage?: ModelsOptions['media'],
+  cache?: { sessionId: string; videos: VideoCache },
 ) {
   const texts: string[] = [];
   const parts: MessagePart[] = [];
-  const inputs = [];
+  const inputs: { type: string; role: string }[] = [];
   for (const { content, role } of messages) {
     if (typeof content === 'string') texts.push(content);
     if (!Array.isArray(content)) continue;
@@ -175,14 +179,12 @@ export async function prepareMedia(
       }
     }
   }
-  const metadata = { architecture: model ?? '', inputs, texts };
-  let separator = '';
+  validateMediaInput(messages, storage);
+  let separator: string | undefined;
   const plan = async (videoIndex?: number, times?: number[], fps?: number) => {
     const result = await host.request('model.plan_media', {
-      ...metadata,
-      ...(videoIndex === undefined ? {} : { video_index: videoIndex }),
-      times,
-      fps,
+      processor, inputs, texts,
+      ...(videoIndex === undefined ? { validate_only: true } : { video_index: videoIndex, times, fps }),
     });
     signal?.throwIfAborted();
     if (typeof result.separator !== 'string' || (videoIndex !== undefined && !Array.isArray(result.indices)))
@@ -194,45 +196,46 @@ export async function prepareMedia(
   const directory = await mkdtemp(join(tmpdir(), 'tylo-media-'));
   const cleanup = () => rm(directory, { recursive: true, force: true });
   try {
-    const decoded = [];
+    const decoded: MediaInput[] = [];
+    const videos: { key: string; index: number }[] = [];
     let budget = MAX_MEDIA_BYTES;
-    let encodedBytes = 0;
-    for (const part of parts) {
+    let usedReferences = false;
+    for (const [index, part] of parts.entries()) {
       signal?.throwIfAborted();
-      let data: Buffer;
-      const inputIndex = decoded.length;
-      if (part.mediaId) {
-        if (!storage) throw new ServerError(503, 'media_unavailable', 'Media storage is not configured');
-        data = await storage.read(part.mediaId);
-        if (data.length !== storage.get(part.mediaId).size)
-          throw new ServerError(409, 'media_changed', 'Media size differs from its stored metadata');
-      } else {
-        data = Buffer.from(inlineData(part), 'base64');
+      const type = inputs[index]!.type;
+      const video = type === 'video_url';
+      const id = part.type.endsWith('_url') || part.type === 'input_audio' ? undefined : part.mediaId;
+      const inline = id ? undefined : Buffer.from(inlineData(part), 'base64');
+      if (cache && video) {
+        const digest = id ?? createHash('sha256').update(inline!).digest('hex');
+        const key = cache.sessionId + ':' + digest;
+        videos.push({ key, index });
+        const previous = cache.videos.get(key);
+        // A new occurrence of an old video still needs pixels.
+        if (previous && index <= previous.lastIndex) {
+          decoded.push(previous.input);
+          usedReferences = true;
+          continue;
+        }
       }
-      encodedBytes += data.length;
-      if (encodedBytes > MAX_MEDIA_BYTES)
-        throw new ServerError(413, 'media_too_large', 'Media inputs exceed the request size limit');
+      const data = inline ?? await storage!.read(id!);
+      if (id && data.length !== storage!.get(id).size)
+        throw new ServerError(409, 'media_changed', 'Media size differs from its stored metadata');
       const input = await decodeMedia(
-        directory,
-        inputIndex,
-        inputs[inputIndex]!.type,
-        data,
-        budget,
-        signal,
-        part.type === 'video' || part.type === 'video_url'
-          ? (times, fps) => plan(inputIndex, times, fps)
-          : undefined,
+        directory, index, type, data, budget, signal,
+        video ? (times, fps) => plan(index, times, fps) : undefined,
       );
       decoded.push(input);
       budget -= input.size;
     }
+    if (separator === undefined) await plan();
     signal?.throwIfAborted();
     await writeFile(join(directory, 'mfq-multimodal-input.bin'), '', { flag: 'wx', mode: 0o600 });
-    const { media, placeholders } = await host.request(
+    const { media, placeholders, video_hashes: hashes } = await host.request(
       'model.prepare',
       {
         directory,
-        architecture: metadata.architecture,
+        processor,
         token: randomBytes(32).toString('hex'),
         inputs: decoded,
       },
@@ -247,9 +250,21 @@ export async function prepareMedia(
       placeholders.some((token) => typeof token !== 'string')
     )
       throw new ServerError(502, 'runtime_protocol', 'Invalid prepared media');
+    if (cache && hashes !== undefined) {
+      if (!Array.isArray(hashes) || hashes.length !== videos.length ||
+          hashes.some(hash => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)))
+        throw new ServerError(502, 'runtime_protocol', 'Invalid video digests');
+      for (const [i, { key, index }] of videos.entries()) {
+        const input = { ...decoded[index]!, cached_hash: hashes[i] };
+        cache.videos.delete(key);
+        cache.videos.set(key, { lastIndex: index, input });
+        if (cache.videos.size > 64) cache.videos.delete(cache.videos.keys().next().value!);
+      }
+    }
     let index = 0;
     return {
       cleanup,
+      usedReferences,
       media: media as Record<string, unknown>,
       messages: messages.map((message) =>
         Array.isArray(message.content)

@@ -28,8 +28,12 @@ namespace tyloi::engine {
 void slice_prepared_prefill(models::Input& input, const models::Prepared& prepared,
         std::int64_t offset, std::int64_t count) {
     const auto end = offset + count;
-    if (prepared.embeddings)
-        input.embeddings = ops::contiguous(ops::slice(prepared.embeddings, 1, offset, end));
+    if (prepared.embeddings) {
+        const auto prefix = std::int64_t(prepared.required_prefix_tokens);
+        if (offset < prefix)
+            throw std::invalid_argument("prefill would read omitted media embeddings");
+        input.embeddings = ops::contiguous(ops::slice(prepared.embeddings, 1, offset - prefix, end - prefix));
+    }
     if (prepared.positions)
         input.positions = ops::contiguous(ops::slice(prepared.positions, -1, offset, end));
     if (prepared.image_mask) {
