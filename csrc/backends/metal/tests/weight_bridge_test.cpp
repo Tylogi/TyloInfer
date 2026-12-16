@@ -676,8 +676,9 @@ void wide_q8_projections() {
         const auto decoded = source.decoded("proj");
         weights::Cache owner;
         const auto weight = owner.loader(source, {}, {.target = device}).weight("proj");
-        for (const int rows : {2, 3, 7, 8, 9, 16, 17, 23, 32, 33}) {
-            // Exercise both halves of K, including the last tile and row padding.
+        for (const int rows : {2, 3, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32, 33, 9}) {
+            // Exercise both halves of K and reuse each dispatch size with
+            // different tails, including a return to the first partial tile.
             std::vector<float> input(rows * width), expected(rows * output);
             for (int r = 0; r < rows; ++r) {
                 const int lo = r * 31, hi = width - 1 - lo;

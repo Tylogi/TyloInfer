@@ -777,8 +777,11 @@ std::shared_ptr<Graph> register_projection_graph(int count, std::span<const MlxN
     auto result = std::make_shared<Graph>();
     result->inputs = 1 + weights.size() * 3;
     result->pooled = true;
-    // MPP reads full 16-row fragments. The caller zero-pads and slices back to count.
-    result->rows = (count + 15) / 16 * 16;
+    // Q8 output kernels handle partial fragments directly. Affine draft
+    // projections still use full fragments with external padding.
+    const int padded = (count + 15) / 16 * 16;
+    const bool tail = weights.front().format == GGUF_FMT_Q80 && count != padded;
+    result->rows = tail ? count : padded;
     const auto rows = std::uint32_t(result->rows), width = std::uint32_t(weights.front().width);
     std::uint32_t total = weights.front().storage_outputs();
     if (!swiglu) for (const auto& w : weights.subspan(1)) total += w.storage_outputs();
@@ -792,9 +795,9 @@ std::shared_ptr<Graph> register_projection_graph(int count, std::span<const MlxN
         const bool up = swiglu && slot != 1;
         const auto segment = QuantizedSegment::planes(w.format, w.storage_outputs(), width,
             {slot, w.planes[0].nbytes()}, {slot + 1, w.planes[1].nbytes()}, {slot + 2, w.planes[2].nbytes()});
-        const auto prefix = w.format == GGUF_FMT_Q80 ? "gguf_matrix_q80_m" :
+        const auto prefix = tail ? "gguf_matrix_q80_tail" : w.format == GGUF_FMT_Q80 ? "gguf_matrix_q80_m" :
             up ? "draft_affine_gate_m" : "draft_affine_m";
-        const auto kernel = prefix + std::to_string(rows);
+        const auto kernel = prefix + std::to_string(padded);
         result->commands.add(kernel, {x, segment.plane0, segment.plane1Slot(), segment.meta,
             swiglu && !up ? gate : output, up ? gate : x}, std::array{rows, width, total, offset},
             {std::uint32_t(w.storage_outputs()) / 32, 1, 1}, {256, 1, 1});
@@ -943,7 +946,9 @@ std::vector<array> mlx_native_gguf_project(std::span<const MlxNativeGgufWeight> 
         weights.size() == 1 && weights.front().format == GGUF_FMT_Q80 && weights.front().experts == 1 &&
         capabilities().appleGpuFamily >= 10 && capabilities().gpuCoreCount >= 32;
     const bool matrix = result_dtype == bfloat16 && (q8_output || draft_projection(input, weights));
-    auto key = graph_key(matrix ? 5 : 1, requested, weights); key.push_back(output_type == float32);
+    // Partial Q8 fragments encode the exact row count in the dispatch.
+    auto key = graph_key(matrix ? 5 : 1, matrix && q8_output ? count : requested, weights);
+    key.push_back(output_type == float32);
     key.push_back(vector_decode); key.push_back(small_decode ? count : 0);
     auto graph = cached_graph(std::move(key), count <= 32 || matrix, [&] {
         if (matrix) return register_projection_graph(count, weights, false);
