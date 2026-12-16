@@ -148,8 +148,21 @@ void check_tree_policy() {
         for (const auto& row : batch) total += int(row.tokens.size());
         return total;
     };
-    for (int lanes = 1; lanes < 8; ++lanes)
+    for (int lanes = 1; lanes <= 4; ++lanes)
         require(kept(.30f, lanes) == 8 * lanes, "compact pricing trimmed valuable rows");
+    for (int lanes = 5; lanes < 8; ++lanes) {
+        for (int i = 0; i < 4; ++i) {
+            require(kept(.99f, lanes) == 32, "wide greedy probe crossed a tile boundary");
+            compact.observe(lanes, 32, 32.);
+        }
+        require(kept(.99f, lanes) == 8 * lanes, "probe limit affected a measured tree");
+        std::vector<tyloi::models::MtpTree> sampled(lanes, trees(.1f).front());
+        for (auto& tree : sampled)
+            tree.sample = [](auto, const auto&) { return std::vector<std::int32_t>{}; };
+        compact.choose(sampled);
+        for (const auto& tree : sampled)
+            require(tree.tokens.size() == 8, "sampled probe was trimmed");
+    }
     require(kept(.10f, 3) == 16, "compact greedy tree missed the 16-row boundary");
     for (int i = 0; i < 15; ++i)
         require(kept(.0001f, 3) == 3, "compact greedy tree kept low-value rows");

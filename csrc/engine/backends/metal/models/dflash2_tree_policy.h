@@ -23,7 +23,10 @@ public:
         const bool compact_batch = compact_width(lanes) || compact_greedy;
         const bool probe = !calibrated && !compact_batch &&
             (cost.samples < (sampling_ ? 1 : 4) || ++cost.decisions % 16 == 0);
-        if (probe && !price_wide_rows) return;
+        // Probe the 32-row projection boundary before paying for wider
+        // trees. Measured steps can still select a larger tree by reach.
+        const bool probe_tile = probe && !price_wide_rows && compact_draft_ && !sampling_ && lanes >= 5;
+        if (probe && !price_wide_rows && !probe_tile) return;
         const auto step_cost = [&](int rows) {
             if (calibrated) return row_bucket_price(lanes, rows);
             // Like Splash StepCosts, charge for crossing a verification tile
@@ -44,7 +47,7 @@ public:
             for (double weight : weights) tokens += weight;
         }
         double rate = tokens / step_cost(lanes);
-        for (int rows = lanes + 1;; ++rows) {
+        for (int rows = lanes + 1; !probe_tile || rows <= 32; ++rows) {
             int next = -1;
             double best_value = 0.;
             for (int lane = 0; lane < lanes; ++lane) {
@@ -59,7 +62,7 @@ public:
             ++kept[next];
             tokens += best_value;
             const double candidate = tokens / step_cost(rows);
-            if (candidate > rate) { rate = candidate; best = kept; }
+            if (probe_tile || candidate > rate) { rate = candidate; best = kept; }
         }
         // Retry a full block after repeated anchor-only rounds, which
         // cannot contribute observations to the running estimate.
