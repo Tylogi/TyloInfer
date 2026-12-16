@@ -9,9 +9,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(TYLOINFER_REPOSITORY_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
 set(TYLOINFER_MODEL_OPTIMIZATIONS "" CACHE STRING
-    "Standalone runtime plugins to build (semicolon-separated; available: qwen4)")
+    "Standalone runtime plugins to build (semicolon-separated; available: qwen4, dflash2)")
+set(TYLOINFER_SUPPORTED_OPTIMIZATIONS qwen4 dflash2)
 foreach(package IN LISTS TYLOINFER_MODEL_OPTIMIZATIONS)
-    if(NOT package STREQUAL "qwen4")
+    if(NOT package IN_LIST TYLOINFER_SUPPORTED_OPTIMIZATIONS)
         message(FATAL_ERROR "Unknown model optimization package: ${package}")
     endif()
 endforeach()

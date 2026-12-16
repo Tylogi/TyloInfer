@@ -188,7 +188,7 @@ DenseTensor block_hidden(const Draft& model, State& state, const DenseTensor& id
         if (branch) TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(stream.stream(), branch->ready[i].get(), 0));
         raw::attention(query.data_ptr<float>(), state.keys[i].data_ptr(), state.values[i].data_ptr(),
             key.data_ptr<float>(), qkv[2].data_ptr<float>(), partial.data_ptr<float>(), attended.data_ptr<float>(),
-            c.block, c.heads, c.kv_heads, c.dimension, c.window, 0, stream.stream(), positions.data_ptr<std::int64_t>(), model.compact_kv);
+            c.block, c.heads, c.kv_heads, c.dimension, c.window, 0, stream.stream(), positions.data_ptr<std::int64_t>(), model.compact_kv, c.causal);
         auto output = project(layer.output, attended, stream);
         auto residual = convolve(output, dynamic, layer.attention_base, hidden, c.group, true, stream).values;
         norm = normalize(residual, layer.post_norm, c.epsilon, stream);
@@ -597,10 +597,14 @@ StepSequence<MtpDraft> Draft::greedy_draft(const CausalModel& model, MtpRow inpu
     auto block = draft_block(*input.state, input.ids, depth, true, input.context);
     while (auto step = block.next())
         if (step.graph) co_yield std::move(*step.graph);
-    const std::array<Tensor, 2> window{input.ids, walk(*input.state, input.ids, depth, false)};
     MtpDraft draft;
-    draft.ids = ops::cat(window, 1);
+    draft.ids = greedy_window(*input.state, input.ids, depth);
     co_yield std::move(draft);
+}
+
+Tensor Draft::greedy_window(MtpState& value, const Tensor& anchor, int depth) const {
+    const std::array<Tensor, 2> window{anchor, walk(value, anchor, depth, false)};
+    return ops::cat(window, 1);
 }
 
 Tensor Draft::walk(MtpState& value, const Tensor& anchor, int depth, bool probabilities) const {

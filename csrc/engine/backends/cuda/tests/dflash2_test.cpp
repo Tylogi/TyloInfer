@@ -1,4 +1,6 @@
 #include "engine/models/dflash2/model.h"
+#include "optimizations/dflash2/bridge.h"
+#include "engine/plugins/loader.h"
 #include "engine/models/dflash2/weight_quant.h"
 #include "engine/models/common/target_taps.h"
 #include "engine/models/causal_model.h"
@@ -369,11 +371,12 @@ void benchmark_greedy_packet(int vocabulary,int rows) {
     TYLOINFER_CUDA_CHECK(cudaGraphExecDestroy(executable));TYLOINFER_CUDA_CHECK(cudaGraphDestroy(graph));
 }
 void check_greedy_selector_walk() {
+    const auto* api = tyloi::optimizations::dflash2::resolve();
     namespace df=tyloi::cuda::dflash2;
     const auto options=::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32);
     constexpr int vocabulary=1024;
     int cases=0;
-    for(int rank:{1,33,256})for(int count:{1,17,64})for(int rows:{1,3,7}) {
+    for(int rank:{1,33,256})for(int count:{1,16,17,33,64})for(int rows:{1,3,7}) {
         auto table=::tyloi::cuda::empty({2,vocabulary,rank},options);
         for(int64_t i=0;i<table.numel();++i)table.data_ptr<float>()[i]=.05f*std::sin(float(i)*.17f);
         const auto books=table.to(::tyloi::kBFloat16).to(::tyloi::kCUDA);
@@ -383,13 +386,31 @@ void check_greedy_selector_walk() {
         auto hidden_host=::tyloi::cuda::empty({rows,rank},options),hidden=hidden_host.to(::tyloi::kCUDA);
         auto anchor_host=::tyloi::cuda::empty({1},options.dtype(::tyloi::kInt64)),anchor=anchor_host.to(::tyloi::kCUDA);
         auto staged=::tyloi::cuda::empty({rows,count,rank},books.options()),selected=::tyloi::cuda::empty({rows},anchor.options());
+        auto edges=::tyloi::cuda::empty({1+(rows-1)*count,count},anchor.options());
+        auto plugin_edges=::tyloi::cuda::empty({1+(rows-1)*count,count},anchor.options());
+        auto plugin_walk=::tyloi::cuda::empty({rows},anchor.options());
+        auto window=::tyloi::cuda::empty({rows+1},anchor.options());
         for(bool packed:{false,true})for(bool probability:{false,true}) {
             cudaGraph_t graph=nullptr;cudaGraphExec_t executable=nullptr;
             const auto stream=mfq_current_cuda_stream();
             TYLOINFER_CUDA_CHECK(cudaStreamBeginCapture(stream,cudaStreamCaptureModeGlobal));
+            const auto* before=static_cast<const uint16_t*>(pred.data_ptr());
+            const auto* after=static_cast<const uint16_t*>(packed?staged.data_ptr():succ.data_ptr());
+            const auto launch = [&](uint32_t mode, int64_t* output) {
+                const TyloInferDFlash2BlockV1 block{compact.data_ptr<int64_t>(),anchor.data_ptr<int64_t>(),
+                    before,after,hidden.data_ptr<float>(),output,stream,rows,count,rank,vocabulary,packed,mode};
+                char error[256]{};
+                require(api->select_cuda(&block,error,sizeof(error))==1,"DFlash2 plugin launch rejected");
+            };
             df::selector_greedy_walk(compact.data_ptr<int64_t>(),rows,count,anchor.data_ptr<int64_t>(),
-                static_cast<const uint16_t*>(pred.data_ptr()),static_cast<const uint16_t*>(packed?staged.data_ptr():succ.data_ptr()),
-                hidden.data_ptr<float>(),selected.data_ptr<int64_t>(),rank,vocabulary,stream,packed,probability);
+                before,after,hidden.data_ptr<float>(),selected.data_ptr<int64_t>(),rank,vocabulary,stream,packed,probability);
+            df::selector_edges(compact.data_ptr<int64_t>(),rows,count,anchor.data_ptr<int64_t>(),
+                before,after,hidden.data_ptr<float>(),edges.data_ptr<int64_t>(),rank,vocabulary,stream,packed);
+            if (api) {
+                launch(TYLOINFER_DFLASH2_CONFIDENCE,plugin_walk.data_ptr<int64_t>());
+                launch(TYLOINFER_DFLASH2_WINDOW,window.data_ptr<int64_t>());
+                launch(TYLOINFER_DFLASH2_EDGES,plugin_edges.data_ptr<int64_t>());
+            }
             TYLOINFER_CUDA_CHECK(cudaStreamEndCapture(stream,&graph));
             TYLOINFER_CUDA_CHECK(cudaGraphInstantiate(&executable,graph,0));
             for(int pass=0;pass<3;++pass) {
@@ -409,11 +430,20 @@ void check_greedy_selector_walk() {
                 TYLOINFER_CUDA_CHECK(cudaGraphLaunch(executable,stream));
                 const auto actual=selected.cpu();
                 auto previous=anchor.clone();
-                auto edges=::tyloi::cuda::empty({1+(rows-1)*count,count},anchor.options());
-                df::selector_edges(compact.data_ptr<int64_t>(),rows,count,anchor.data_ptr<int64_t>(),
-                    static_cast<const uint16_t*>(pred.data_ptr()),static_cast<const uint16_t*>(packed?staged.data_ptr():succ.data_ptr()),
-                    hidden.data_ptr<float>(),edges.data_ptr<int64_t>(),rank,vocabulary,stream,packed);
                 const auto transitions=edges.cpu();
+                if (api) {
+                    const auto optimized=plugin_edges.cpu();
+                    require(!std::memcmp(optimized.data_ptr(),transitions.data_ptr(),transitions.nbytes()),
+                        "DFlash2 plugin changed conditional edge scores");
+                    if (probability) {
+                        const auto walk=plugin_walk.cpu();
+                        require(!std::memcmp(walk.data_ptr(),actual.data_ptr(),actual.nbytes()),
+                            "DFlash2 plugin changed greedy confidence");
+                    }
+                }
+                const auto ids_with_anchor=api ? window.cpu() : ::tyloi::DenseTensor{};
+                if (api) require(ids_with_anchor.data_ptr<int64_t>()[0]==anchor_host.data_ptr<int64_t>()[0],
+                    "DFlash2 fused window lost its anchor");
                 int edge_row=0;
                 if(pass==2)require(transitions.data_ptr<int64_t>()[0]==-1,"invalid predecessor must invalidate its edges");
                 for(int row=0;row<rows;++row) {
@@ -423,6 +453,8 @@ void check_greedy_selector_walk() {
                         hidden.data_ptr<float>()+int64_t(row)*rank,logits.data_ptr<float>(),rank,vocabulary,stream,packed);
                     const auto scores=logits.cpu();int64_t best=0;float value=-std::numeric_limits<float>::infinity();
                     for(int token=0;token<vocabulary;++token)if(scores.data_ptr<float>()[token]>value){best=token;value=scores.data_ptr<float>()[token];}
+                    if (api) require(ids_with_anchor.data_ptr<int64_t>()[row+1]==best,
+                        "DFlash2 fused window differs from sequential selection");
                     if(pass!=2) {
                         int next_row=0;
                         for(int c=0;c<count;++c) {
@@ -718,14 +750,14 @@ void check_tiled_attention() {
         auto gq=q.to(::tyloi::kCUDA),gk=k.to(compact?::tyloi::kBFloat16: ::tyloi::kFloat32).to(::tyloi::kCUDA),
             gv=v.to(compact?::tyloi::kBFloat16: ::tyloi::kFloat32).to(::tyloi::kCUDA),gbk=bk.to(::tyloi::kCUDA),gbv=bv.to(::tyloi::kCUDA);
         auto output=::tyloi::cuda::empty_like(gq),partial=::tyloi::cuda::empty({(window-1+rows+127)/128,rows,heads,dimension+2},gq.options());
-        for(int64_t position:{int64_t(1),int64_t(137),int64_t(300)}) {
+        for(bool causal:{false,true})for(int64_t position:{int64_t(1),int64_t(137),int64_t(300)}) {
             attention(gq.data_ptr<float>(),gk.data_ptr(),gv.data_ptr(),gbk.data_ptr<float>(),gbv.data_ptr<float>(),
-                partial.data_ptr<float>(),output.data_ptr<float>(),rows,heads,kv_heads,dimension,window,position,mfq_current_cuda_stream(),nullptr,compact);
+                partial.data_ptr<float>(),output.data_ptr<float>(),rows,heads,kv_heads,dimension,window,position,mfq_current_cuda_stream(),nullptr,compact,causal);
             const auto actual=output.cpu();
             if(compact) {
                 auto float_k=gk.to(::tyloi::kFloat32),float_v=gv.to(::tyloi::kFloat32),reference=::tyloi::cuda::empty_like(output);
                 attention(gq.data_ptr<float>(),float_k.data_ptr(),float_v.data_ptr(),gbk.data_ptr<float>(),gbv.data_ptr<float>(),
-                    partial.data_ptr<float>(),reference.data_ptr<float>(),rows,heads,kv_heads,dimension,window,position,mfq_current_cuda_stream());
+                    partial.data_ptr<float>(),reference.data_ptr<float>(),rows,heads,kv_heads,dimension,window,position,mfq_current_cuda_stream(),nullptr,false,causal);
                 const auto host=reference.cpu();
                 if(std::memcmp(actual.data_ptr(),host.data_ptr(),actual.nbytes())) {
                     float max_delta=0;int first=-1;
@@ -749,7 +781,7 @@ void check_tiled_attention() {
                 for(int64_t cell=std::max(int64_t(0),position+row-window+1);cell<position;++cell) {
                     const auto base=((cell%window)*kv_heads+kv)*dimension;add(k.data_ptr<float>()+base,v.data_ptr<float>()+base);
                 }
-                for(int cell=0;cell<rows;++cell) {
+                for(int cell=0;cell<(causal?row+1:rows);++cell) {
                     const auto base=(cell*kv_heads+kv)*dimension;add(bk.data_ptr<float>()+base,bv.data_ptr<float>()+base);
                 }
                 for(int d=0;d<dimension;++d) {
@@ -1325,6 +1357,24 @@ public:
     DenseTensor select(const Tensor& logits, const Tensor& previous) {
         return draft_->draft_next(*state_, logits, previous).dense();
     }
+    void check_conditional(const Tensor& anchor) {
+        require(tyloi::optimizations::dflash2::selected(*draft_) == bool(tyloi::optimizations::dflash2::resolve()),
+            "DFlash2 model did not select the installed package");
+        for (bool greedy : {false,true}) {
+            (void)block(anchor,3);
+            auto scores = draft_->conditional_scores(*state_,anchor,3,greedy);
+            const auto ids = ops::read_integers(scores);
+            if (greedy) {
+                require(ids.size()==3,"conditional greedy draft shape differs");
+                for (auto word : ids) require(uint32_t(word)==777,"conditional greedy choice differs");
+            } else {
+                const auto k = draft_->config.candidates;
+                require(ids.size()==size_t((1+2*k)*k),"conditional edge shape differs");
+                require(std::any_of(ids.begin(),ids.begin()+k,[](auto word){return uint32_t(word)==777;}),
+                    "conditional candidate set differs");
+            }
+        }
+    }
     std::vector<std::int64_t> greedy(const Tensor& anchor, int depth) {
         const auto draft = execution_.run(draft_->greedy_draft(target_, {state_.get(), {}, anchor}, depth, {}),
             captures, workspace);
@@ -1464,6 +1514,36 @@ void batch_draft_reference(const std::filesystem::path& directory, const std::fi
                 for (int next = 1; next < rows[row].depth; ++next)
                     compare(model->draft_next(*batched[row], ops::slice(actual[row],1,next,next+1), anchors[row]).dense(),
                         model->draft_next(*serial[row], expected[row].narrow(1,next,1), anchors[row]).dense());
+            }
+            if (real_head.empty() || tyloi::optimizations::dflash2::selected(*model)) {
+                (void)execution.run(model->draft_blocks(rows, true), captures, workspace);
+                for (int row = 0; row < count; ++row) {
+                    const bool greedy = round % 2 != 0;
+                    const auto scores = model->conditional_scores(*batched[row], anchors[row], rows[row].depth, greedy);
+                    const auto packed = ops::read_integers(scores);
+                    if (tyloi::optimizations::dflash2::selected(*model)) {
+                        // Replay the exact same candidate set, resetting only the consumed row cursor.
+                        auto& state = static_cast<draft_model::State&>(*batched[row]);
+                        require(state.row == rows[row].depth, "DFlash2 package did not consume the block");
+                        state.row = 0;
+                        const auto generic = model->Draft::conditional_scores(state, anchors[row], rows[row].depth, greedy);
+                        require(packed == ops::read_integers(generic), "DFlash2 package changed a batched candidate");
+                    }
+                    if (!real_head.empty()) continue;
+                    const auto first = selected[row].cpu().contiguous();
+                    const auto* logits = first.data_ptr<float>();
+                    if (greedy) {
+                        const auto best = std::max_element(logits, logits + vocabulary) - logits;
+                        require(uint32_t(packed.front()) == best, "Batched greedy draft crossed request boundaries");
+                    } else {
+                        for (int c = 0; c < model->config.candidates; ++c) {
+                            const auto id = uint32_t(packed[c]);
+                            require(id < uint32_t(vocabulary) &&
+                                uint32_t(uint64_t(packed[c]) >> 32) == std::bit_cast<uint32_t>(logits[id]),
+                                "Batched candidate score differs from serial draft");
+                        }
+                    }
+                }
             }
         }
     }
@@ -1828,6 +1908,7 @@ void run(const std::filesystem::path& directory,bool shared_pool=false) {
         previous.fill_(777);
     }
     previous.fill_(3);
+    draft->check_conditional(previous);
     (void)draft->block(previous,3);
     require(draft->captures==0 && draft->workspace==0,"DFlash2 restored workspace during an unchanged graph replay");
     require(draft->greedy(previous,3)==std::vector<std::int64_t>({777,777,777}),
@@ -1886,6 +1967,32 @@ int main(int argc, char** argv) {
         if(argc==2 && std::string(argv[1])=="--draft-input-check"){check_draft_inputs();return 0;}
         if(argc==2 && std::string(argv[1])=="--dense-target-hidden-check"){check_dense_target_hidden();return 0;}
         if(argc==4 && std::string(argv[1])=="--greedy-packet-bench"){benchmark_greedy_packet(std::stoi(argv[2]),std::stoi(argv[3]));return 0;}
+        if (argc==3 && (std::string(argv[1])=="--package-present" || std::string(argv[1])=="--package-off")) {
+            const bool present=std::string(argv[1])=="--package-present";
+            require(bool(tyloi::optimizations::dflash2::resolve())==present,"DFlash2 plugin selection differs");
+            require(tyloi::plugins::loaded("dflash2")==present,"disabled DFlash2 plugin was mapped");
+            if (present) {
+                check_greedy_selector_walk();
+                auto* api=tyloi::optimizations::dflash2::resolve();
+                require(api->struct_size>=sizeof(*api) && api->verification_width,"missing DFlash2 planner");
+                const auto certain=std::int64_t(std::uint64_t(std::bit_cast<std::uint32_t>(1.f))<<32);
+                const std::array walk{certain,certain,certain,certain,certain,certain,certain};
+                require(api->initial_width && api->initial_width(7,1)==7 && api->initial_width(7,2)==3 &&
+                        api->initial_width(7,3)==1 && api->initial_width(3,8)==1,"DFlash2 initial draft budget differs");
+                require(api->verification_width(walk.data(),7,7,12.,15.)==7 &&
+                        api->verification_width(walk.data(),7,3,12.,15.)==3 &&
+                        api->verification_width(walk.data(),7,7,6.,15.)==3 &&
+                        api->verification_width(nullptr,7,7,12.,15.)==0,"DFlash2 planner width differs");
+                require(api->plan_with_history && api->plan_with_history(walk.data(),7,7,12.,15.,0,0)==7 &&
+                        api->plan_with_history(walk.data(),7,7,12.,15.,0,7)==3 &&
+                        api->plan_with_history(walk.data(),7,7,12.,15.,8,15)==7 &&
+                        api->plan_with_history(walk.data(),7,7,12.,15.,2,1)==0,
+                        "DFlash2 verification history differs");
+            }
+            run(argv[2]);
+            batch_draft_reference(std::filesystem::path(argv[2])/"batch");
+            return 0;
+        }
         if(argc==2 && std::string(argv[1])=="--greedy-selector-check"){check_greedy_selector_walk();return 0;}
         if(argc==2 && std::string(argv[1])=="--greedy-probability-check"){check_greedy_probability();check_combined_sampling_packet();check_greedy_packet_export();return 0;}
         if(argc==3 && std::string(argv[1])=="--batch-draft-check"){batch_draft_reference(argv[2]);return 0;}

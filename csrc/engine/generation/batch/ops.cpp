@@ -1,4 +1,5 @@
 #include "engine/generation/batch/ops.h"
+#include "engine/models/common/block_planner.h"
 #include "engine/engine.h"
 
 #if TYLOINFER_HAS_CUDA
@@ -17,6 +18,7 @@
 #include "engine/generation/decode.h"
 #include "engine/generation/mtp/generation.h"
 #include "engine/generation/mtp/cohort_policy.h"
+#include "engine/generation/mtp/history_lookup.h"
 #include "engine/generation/mtp/tree_policy.h"
 #include "engine/ops/tree.h"
 #include "engine/generation/mtp/sampling.h"
@@ -67,6 +69,8 @@ struct BatchRow : BatchRequest {
     Tensor raw;
     models::Decoded verified;
     std::vector<std::int32_t> drafts;
+    mtp::HistoryLookup history_lookup;
+    bool history_draft = false;
     std::optional<models::MtpTree> tree;
     mtp::TreeLookup tree_lookup;
     std::size_t lookup_tokens = 0, maximum_tree_width = 0;
@@ -1220,6 +1224,11 @@ private:
             (compact(*requests.front()) || requests.front()->sampler->greedy()) &&
             !mtp_->split_target_verification() && mtp_->predictor_history_merge_limit() > 1 &&
             requests.front()->sampling.top_k <= 64;
+        const auto* planner = adapt_block && requests.front()->sampler->greedy()
+            ? dynamic_cast<const models::BlockPlanner*>(conditional) : nullptr;
+        const bool allow_history = !tree_round_ && !mtp_->split_target_verification() &&
+            (blockwise || mtp_->teacher_forced_prompt_prime());
+        bool weights_prepared = false;
         float reach = 1.0f;
         std::vector<Row> active;
         const bool wide_three = tree_round_ && requests.size() == 3 && mtp_->calibrated_tree_costs() &&
@@ -1237,6 +1246,7 @@ private:
             if (!mtp_->session_boundary(request->state->position(), state.position() + pending) || !request->raw)
                 throw std::logic_error("batch MTP committed history mismatch");
             request->draft_initialized = false;
+            request->history_draft = false;
             request->confidence_window = adapt_block || adapt_chain;
             request->predictor_token = request->pending_token;
             const auto remaining=std::min<std::int64_t>(request->generation_limit-request->produced-1,
@@ -1245,14 +1255,32 @@ private:
                 : cohort_depth ? std::min(*cohort_depth, request->depth->maximum_depth()) : request->depth->depth();
             auto depth=std::max(0,int(std::min<std::int64_t>(limit,remaining)));
             // Avoid capturing a new verification graph solely for the last few tokens.
-            if (adapt_block && depth < limit && depth > 1)
-                depth = mtp::block_tail_depth(depth, limit, max_context() - request->state->position() - 1,
-                    request->sampler->greedy(), request->mtp_stats.depth_cycles.at(limit) != 0);
+            if (adapt_block && depth < limit && depth > 1) {
+                const auto room = max_context() - request->state->position() - 1;
+                const int middle = limit / 2;
+                if (planner && depth <= middle && room >= middle && request->mtp_stats.depth_cycles.at(middle))
+                    depth = middle;
+                else
+                    depth = mtp::block_tail_depth(depth, limit, room, request->sampler->greedy(),
+                        request->mtp_stats.depth_cycles.at(limit) != 0);
+            }
             if (!depth) continue;
-            if (active.empty()) {
+            if (!weights_prepared) {
                 const auto weights_started = trace ? Clock::now() : Clock::time_point{};
                 prepare_mtp_weights();
+                weights_prepared = true;
                 if (trace) weight_prepare_ms += std::chrono::duration<double, std::milli>(Clock::now() - weights_started).count();
+            }
+            if (allow_history && mtp::HistoryLookup::eligible(request->sampler->greedy(),
+                    bool(request->counts), bool(request->token_constraint))) {
+                const auto width = std::min<std::int64_t>(depth, remaining);
+                const auto proposal = request->history_lookup.propose(request->history, width, vocab_size());
+                if (!proposal.empty()) {
+                    mtp::assign_tokens(request->drafts, proposal, vocab_size());
+                    request->history_draft = true;
+                    if (trace) std::fprintf(stderr, "batch_mtp_history_draft width=%zu\n", proposal.size());
+                    continue;
+                }
             }
             const auto history_started = trace ? Clock::now() : Clock::time_point{};
             const bool merge_history = config_.cuda_graph && !tree_round_ && !blockwise &&
@@ -1442,8 +1470,19 @@ private:
                     auto& request = *active[i].request;
                     if (greedy_walk) {
                         const auto depth = std::size_t(active[i].depth);
-                        mtp::take_greedy_block(std::span(walks).subspan(offset, shared_width ? shared_width : depth), vocab_size(),
-                            request.drafts, adapt_block);
+                        auto walk = std::span(walks).subspan(offset, shared_width ? shared_width : depth);
+                        int chosen = 0;
+                        if (planner && depth == request.depth->maximum_depth() && depth > 1) {
+                            const int remaining = int(std::min<std::int64_t>(depth, request.generation_limit - request.produced - 1));
+                            chosen = planner->verification_width(walk, remaining,
+                                request.depth->measured_cycle_ms(int(depth / 2)).value_or(0.),
+                                request.depth->measured_cycle_ms(int(depth)).value_or(0.),
+                                request.mtp_stats.position_accepted.at(depth / 2 - 1),
+                                request.mtp_stats.position_drafted.at(depth / 2 - 1));
+                            if (chosen == int(depth / 2) || chosen == int(depth)) walk = walk.first(chosen);
+                            else chosen = 0;
+                        }
+                        mtp::take_greedy_block(walk, vocab_size(), request.drafts, adapt_block && !chosen);
                         offset += depth;
                     } else {
                         mtp::draw_conditional_block(edges[i], active[i].depth, vocab_size(),
@@ -1995,7 +2034,12 @@ private:
             }) && (weights_.has_full_routed_residency() ||
                 (dynamic_cast<const models::ConditionalBlockDraft*>(mtp_) &&
                     std::ranges::all_of(requests, [](const auto& row) { return !row->counts && row->sampler->greedy(); })));
-        mtp_cohort_->set_probe_horizon(horizon, probe_block ? maximum : 1, probe_block);
+        const auto* planner = probe_block && requests.size() > 1 &&
+                std::ranges::all_of(requests, [](const auto& row) { return !row->counts && row->sampler->greedy(); })
+            ? dynamic_cast<const models::BlockPlanner*>(mtp_) : nullptr;
+        const int first = planner ? std::clamp(planner->initial_width(maximum, int(requests.size())), 1, maximum)
+                                  : probe_block ? maximum : 1;
+        mtp_cohort_->set_probe_horizon(horizon, first, probe_block, planner != nullptr);
         if (ordinary) return mtp_cohort_->depth();
         // Reuse a measured width near the end instead of introducing a new graph.
         const auto limit = static_cast<int>(std::clamp<std::int64_t>(horizon - 1, 0, maximum));
@@ -2090,7 +2134,7 @@ private:
             request->predictor_history_and_anchor = {};
             Tensor retained_raw;
             if (!blockwise) {
-                if (!request->drafts.empty()) {
+                if (!request->drafts.empty() && !request->history_draft) {
                     const bool replay_anchor = !accepted && config_.cuda_graph &&
                         mtp_->predictor_history_merge_limit() > 1;
                     mtp_->trim_cache_to(state, request->predictor_base + (replay_anchor ? 0 : 1));
@@ -2114,6 +2158,14 @@ private:
                 } else {
                     request->predictor_history.push_back(std::move(request->raw));
                     request->predictor_history_ids.push_back(request->predictor_token);
+                    // No predictor step ran for this window. Queue the accepted
+                    // rows only, paired with their preceding target states.
+                    if (accepted) {
+                        request->predictor_history.push_back(
+                            ops::clone(ops::slice(request->verified.raw, 1, 0, accepted)));
+                        request->predictor_history_ids.insert(request->predictor_history_ids.end(),
+                            request->drafts.begin(), request->drafts.begin() + accepted);
+                    }
                     const bool parked = mtp_cohort_ ? mtp_cohort_->remaining() != 0 : request->depth->parked();
                     const auto limit = parked ? mtp_->predictor_parked_history_flush_threshold()
                                               : mtp_->predictor_history_flush_threshold();

@@ -9,14 +9,12 @@
 #include <type_traits>
 #include <stdexcept>
 #include "q8.cuh"
+#include "selector.cuh"
 
 namespace tyloi::cuda::dflash2 {
 namespace {
 __device__ float rounded(float value) { return __bfloat162float(__float2bfloat16_rn(value)); }
-__device__ float warp_sum(float value) {
-    for (int offset = 16; offset; offset >>= 1) value += __shfl_xor_sync(0xffffffffu, value, offset);
-    return value;
-}
+using selector::warp_sum;
 void check() {
     const auto status = cudaGetLastError();
     if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
@@ -189,13 +187,13 @@ template<int Values,class History=float>
 __global__ void attend(const float* query, const History* ring_key, const History* ring_value,
     const float* block_key, const float* block_value, float* partial,
     int rows, int heads, int kv_heads, int dimension, int window, std::int64_t position,
-    const std::int64_t* device_position) {
+    const std::int64_t* device_position,bool causal) {
     if(device_position)position=device_position[0];
     const int item = blockIdx.x * 4 + threadIdx.y, lane = threadIdx.x, chunk = blockIdx.y;
     if (item >= rows * heads) return;
     const int row = item / heads, head = item % heads, kv = head / (heads / kv_heads);
     const auto begin = max(std::int64_t(0), position - window + 1);
-    const int past = int(position - begin), total = past + rows;
+    const int past = int(position - begin), total = past + (causal ? row + 1 : rows);
     float maximum = -INFINITY, mass = 0, accumulator[Values]{};
     float q[Values];
     #pragma unroll
@@ -261,14 +259,10 @@ __global__ void select_greedy_walk(const std::int64_t* compact,int rows,int coun
         for(int candidate=warp;candidate<count;candidate+=8) {
             const auto packed=std::uint64_t(compact[std::int64_t(row)*count+candidate]);
             const int token=int(packed&0xffffffffu);
-            float edge=0.f,score=-CUDART_INF_F;
-            if(token>=0 && token<vocabulary && previous>=0 && previous<vocabulary) {
-                for(int d=lane;d<rank;d+=32)
-                    edge+=(__uint_as_float(std::uint32_t(predecessor[previous*rank+d])<<16)*hidden[std::int64_t(row)*rank+d])*
-                        __uint_as_float(std::uint32_t(successor[(CompactSuccessor?std::int64_t(row)*count+candidate:token)*rank+d])<<16);
-                edge=warp_sum(edge);
-                score=__uint_as_float(std::uint32_t(packed>>32))+edge;
-            }
+            const float score = token >= 0 && token < vocabulary && previous >= 0 && previous < vocabulary
+                ? selector::candidate_score(packed, previous, predecessor, successor, hidden + std::int64_t(row) * rank,
+                    CompactSuccessor ? std::int64_t(row) * count + candidate : token, rank, lane)
+                : -CUDART_INF_F;
             if(!lane)scores[candidate]=score;
         }
         __syncthreads();
@@ -309,13 +303,9 @@ __global__ void select(const std::int64_t* compact, int count, const std::int64_
         if (Edges && !lane) edges[pair * count + candidate] = -1;
         return;
     }
-    float edge = 0.f;
-    for (int d = lane; d < rank; d += 32)
-        edge += (__uint_as_float(std::uint32_t(predecessor[prev * rank + d]) << 16) * hidden[d]) *
-            __uint_as_float(std::uint32_t(successor[std::int64_t(CompactSuccessor?candidate:token) * rank + d]) << 16);
-    edge = warp_sum(edge);
+    const float score = selector::candidate_score(packed, prev, predecessor, successor, hidden,
+        CompactSuccessor ? candidate : token, rank, lane);
     if (!lane) {
-        const float score = __uint_as_float(std::uint32_t(packed >> 32)) + edge;
         if constexpr (Edges)
             edges[pair * count + candidate] = (std::uint64_t(__float_as_uint(score)) << 32) | std::uint32_t(token);
         else output[token] = score;
@@ -417,7 +407,7 @@ void store_context(const float* key,const float* value,const float* norm,
 void attention(const float* query, const void* ring_key, const void* ring_value,
     const float* block_key, const float* block_value, float* partial, float* output,
     int rows, int heads, int kv_heads, int dimension, int window, std::int64_t position, cudaStream_t stream,
-    const std::int64_t* device_position,bool history_bf16) {
+    const std::int64_t* device_position,bool history_bf16,bool causal) {
     const int chunks = (window - 1 + rows + 127) / 128;
     const auto storage=[&]<class History>() {
     const auto* keys=static_cast<const History*>(ring_key);const auto* values=static_cast<const History*>(ring_value);
@@ -428,18 +418,18 @@ void attention(const float* query, const void* ring_key, const void* ring_value,
             const int query_tiles=(rows*(heads/kv_heads)+31)/32;
             const auto kernel=attend_tiled<Width,History>;
             kernel<<<dim3(kv_heads*query_tiles,chunks),128,0,stream>>>(query,keys,values,block_key,block_value,
-                partial,rows,heads,kv_heads,window,position,device_position);
+                partial,rows,heads,kv_heads,window,position,device_position,causal);
             if(tyloi::cuda::dispatch_trace::enabled())tyloi::cuda::dispatch_trace::record(stream,
                 "dflash2_attention_tiled",reinterpret_cast<const void*>(kernel),
                 "M="+std::to_string(rows)+" heads="+std::to_string(heads)+" kv_heads="+std::to_string(kv_heads)+
                 " width="+std::to_string(Width)+" query_tiles="+std::to_string(query_tiles)+
-                " kv_bits="+std::to_string(int(sizeof(History))*8));
+                " causal="+std::to_string(causal)+" kv_bits="+std::to_string(int(sizeof(History))*8));
             }else attend<Values,History><<<dim3((rows*heads+3)/4,chunks),dim3(32,4),0,stream>>>(
                 query,keys,values,block_key,block_value,partial,rows,heads,kv_heads,
-                dimension,window,position,device_position);
+                dimension,window,position,device_position,causal);
         }else {
             attend<Values,History><<<dim3((rows * heads + 3) / 4, chunks), dim3(32, 4), 0, stream>>>(query,keys,values, block_key, block_value,
-                partial, rows, heads, kv_heads, dimension, window, position, device_position);
+                partial, rows, heads, kv_heads, dimension, window, position, device_position,causal);
         }
         merge<Values><<<(rows * heads + 3) / 4, dim3(32, 4), 0, stream>>>(partial, output, rows * heads, dimension, chunks);
     };

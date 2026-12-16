@@ -27,6 +27,7 @@ export async function packageLibrary(libraryPath, metadataPath, outputPath, rele
   manifest.sha256 = createHash('sha256').update(payload).digest('hex');
   const base = `plugins/cuda/${manifest.id}/`;
   const notices = ['LICENSE', 'LICENSES/llama.cpp-MIT.txt', 'LICENSES/Strata-MIT.txt'];
+  if (manifest.id === 'dflash2') notices.push('LICENSES/exllamav3-MIT.txt');
   const licenseData = {};
   for (const name of notices) licenseData[name] = await readFile(join(REPOSITORY, name));
   await mkdir(dirname(outputPath), { recursive: true });

@@ -135,7 +135,23 @@ public:
     ExpertActivitySnapshot expert_activity() const override;
 
 private:
-    struct DeviceImage;
+    struct UploadCompletion {
+        std::shared_ptr<cuda::Event> ready;
+        std::shared_ptr<const RoutedLayerUpload> exchange;
+        bool pending(bool query, bool consumer = false);
+    };
+    struct DeviceImage {
+        DenseTensor tensor;
+        std::shared_ptr<UploadCompletion> completion;
+        std::size_t capacity = 0;
+        std::size_t slot_capacity() const { return capacity ? capacity : tensor.nbytes(); }
+        DenseTensor slot() const {
+            if (!capacity) return tensor;
+            const std::array<std::int64_t, 1> shape{static_cast<std::int64_t>(capacity)};
+            return DenseTensor(tensor.storage(), make_contiguous_view(tensor.data_ptr(), shape,
+                kUInt8, tensor.device()), tensor.byte_offset());
+        }
+    };
     struct HostImage;
     struct ImageSources;
     struct AdmissionChanges;
@@ -220,23 +236,6 @@ private:
     std::size_t compact_pinned(std::size_t bytes);
     std::size_t reclaim_host_locked(std::size_t bytes, bool duplicates_only);
     std::size_t evacuate_host(std::size_t bytes, bool& interrupted);
-    struct UploadCompletion {
-        std::shared_ptr<cuda::Event> ready;
-        std::shared_ptr<const RoutedLayerUpload> exchange;
-        bool pending(bool query, bool consumer = false);
-    };
-    struct DeviceImage {
-        DenseTensor tensor;
-        std::shared_ptr<UploadCompletion> completion;
-        std::size_t capacity = 0;
-        std::size_t slot_capacity() const { return capacity ? capacity : tensor.nbytes(); }
-        DenseTensor slot() const {
-            if (!capacity) return tensor;
-            const std::array<std::int64_t, 1> shape{static_cast<std::int64_t>(capacity)};
-            return DenseTensor(tensor.storage(), make_contiguous_view(tensor.data_ptr(), shape,
-                kUInt8, tensor.device()), tensor.byte_offset());
-        }
-    };
     struct Upload {
         DenseTensor packet;
         std::shared_ptr<cuda::Event> ready;

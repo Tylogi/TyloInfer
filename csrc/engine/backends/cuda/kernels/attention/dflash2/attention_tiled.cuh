@@ -7,7 +7,7 @@ template<int Dimension,class History=float>
 __global__ void __launch_bounds__(128) attend_tiled(const float* __restrict__ query,
     const History* __restrict__ ring_key,const History* __restrict__ ring_value,
     const float* __restrict__ block_key,const float* __restrict__ block_value,float* partial,
-    int rows,int heads,int kv_heads,int window,int64_t position,const int64_t* device_position) {
+    int rows,int heads,int kv_heads,int window,int64_t position,const int64_t* device_position,bool causal) {
     static_assert(Dimension==64 || Dimension==128,"eight-dimensional PV tiles must cover 32 queries in 128 threads");
     constexpr int AS=Dimension+4,PS=36,Loads=Dimension/16;
     constexpr int DimThreads=Dimension/8,QueriesPerThread=32*DimThreads/128;
@@ -82,7 +82,8 @@ __global__ void __launch_bounds__(128) attend_tiled(const float* __restrict__ qu
 #pragma unroll
                 for(int j=0;j<4;++j) {
                     const int qi=qgroup*4+i,t=kgroup*4+j,k=first+t,row=(qbase+qi)/gqa;
-                    const bool valid=qbase+qi<queries && k<total && (k>=past || lo+k>position+row-window);
+                    const bool valid=qbase+qi<queries && k<total && (!causal || k<=past+row) &&
+                        (k>=past || lo+k>position+row-window);
                     scores[qi*33+t]=valid?accum[i][j]:-INFINITY;
                 }
         }

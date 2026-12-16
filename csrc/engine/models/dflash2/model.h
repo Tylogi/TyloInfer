@@ -14,6 +14,7 @@ struct Config {
     int block, window, group, rank, candidates, mask;
     float theta, epsilon;
     std::vector<std::int64_t> target_layers;
+    bool causal = false;
 };
 
 struct Matrix {
@@ -48,7 +49,7 @@ struct State final : MtpState {
     int row = 0;
 };
 
-class Draft final : public Mtp, public ConditionalBlockDraft {
+class Draft : public Mtp, public ConditionalBlockDraft {
 public:
     Draft(const CausalModel& target, Config config, Device device)
         : target(target), config(std::move(config)), device(device) {}
@@ -99,6 +100,9 @@ public:
     Matrix context_projection, selector_projection;
     DenseTensor hidden_norm, final_norm, predecessor, successor, mask_embedding;
     std::vector<Layer> layers;
+
+protected:
+    virtual Tensor greedy_window(MtpState&, const Tensor&, int depth) const;
 
 private:
     Tensor walk(MtpState&, const Tensor&, int depth, bool probabilities) const;

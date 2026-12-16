@@ -46,9 +46,22 @@ Existing shared expert kernels remain available to the generic model. Unchanged 
 prefill, single/batch decode, MTP and Graph execution, remain inherited. Expert admission, transfer, budgets, KV and
 Graph lifetimes retain their existing owners; packages cannot introduce replacement runtime managers.
 
+Single-request and continuous-batch generation share a request-local history index for
+greedy linear drafts without penalties or token constraints. A six-token suffix match
+can supply a draft from the prompt or committed output. The target verifies it normally.
+Block predictors consume the verified context. Sequential predictors replay committed
+inputs through the deferred history queue. This works without optimization packages.
+
 Packages are standalone DLL/SO libraries loaded through the versioned C ABI in `csrc/plugins/`.
 Core contains the model adapter and the shared loader, but does not link package kernels or require an installed package.
-Configure with `-DTYLOINFER_MODEL_OPTIMIZATIONS=qwen4` to build the separate library; an empty value builds Core alone.
+The independent `dflash2` CUDA package overrides draft selection for DFlash2 heads across target families.
+It shares successor loads across predecessor candidates, reduces greedy scores in parallel and writes the
+anchor directly into the verification window. Its optional planner chooses the initial per-request width
+for greedy cohorts. The shared scheduler tracks accepted tokens and measured execution times.
+The generic selector retains its batched and single-request paths. CUDA draft attention follows the
+checkpoint's `is_causal` flag, with bidirectional attention as the default when the flag is absent.
+Set `TYLOINFER_MODEL_OPTIMIZATIONS` to `qwen4`, `dflash2` or `qwen4;dflash2` at configure time.
+The default empty value builds Core alone.
 The plugin can be added to an existing Core installation without recompiling Core. See
 [optimization packages](../guide/optimization-packages.md) for installation and compatibility.
 At runtime, `TYLOINFER_MODEL_OPTIMIZATIONS=off` selects the generic model; the default `auto` uses a compatible
