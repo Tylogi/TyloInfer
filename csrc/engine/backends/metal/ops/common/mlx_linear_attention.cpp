@@ -1627,7 +1627,13 @@ MlxGatedDeltaPackedTreeResult gated_delta_decode_packed_trees(
         projections[4].shape() != projections[3].shape())
         throw std::invalid_argument("invalid GDN verification tree projections");
     const char* gates_setting = std::getenv("TYLOINFER_METAL_GDN_GATES");
-    const bool fuse_gates = lanes.size() > 1 && (!gates_setting || std::string_view(gates_setting) != "0");
+    const bool allow_gates = !gates_setting || std::string_view(gates_setting) != "0";
+    // One tree has only one workgroup per value head. Give each group
+    // twice as many SIMD groups to cover the recurrent state columns.
+    const bool single = lanes.size() == 1 && allow_gates && key_heads == 16 && value_heads == 32 &&
+        metal_apple_gpu_core_count() >= 32;
+    const bool fuse_gates = single || (lanes.size() > 1 && allow_gates);
+    const int threads = single ? 512 : 256;
     auto gates = fuse_gates
         ? MlxGatedDeltaGates{real_contiguous(projections[3]), real_contiguous(projections[4])}
         : gated_delta_gates(projections[3], projections[4], dt_bias, decay_scale);
@@ -1656,28 +1662,31 @@ const bool key_writer = TILED ? head < uint(HK) : head % uint(HV / HK) == 0u;
 constexpr uint QK = uint(2 * HK * 128), V = uint(HV * 128), C = QK + V;
 threadgroup float query[CAP * 128], key[CAP * 128], val[CAP * 128], coef[CAP * CAP];
 threadgroup float decay_cache[CAP], beta_cache[CAP];
-for (uint row = group; row < rows; row += 8u) {
-    if (lane == 0u) {
-        if (FUSE_GATES) {
-            // Match gated_delta_gates' FP32 softplus and sigmoid.
-            const uint src = (begin + row) * uint(HV) + head;
-            const float x = float(alpha[src]) + bias[head];
-            const float exp_term = metal::precise::exp(-abs(x));
-            const float plus_one = 1.f + exp_term;
-            const float log_term = plus_one == 1.f ? exp_term :
-                exp_term * (metal::precise::log(plus_one) / (plus_one - 1.f));
-            const float log_decay = scale[head] * (max(x, 0.f) + log_term);
-            const float b = float(beta[src]), tail = 1.f / (1.f + metal::precise::exp(abs(b)));
-            decay_cache[row] = metal::precise::exp(log_decay);
-            beta_cache[row] = b < 0.f ? tail : 1.f - tail;
-            const uint dst = begin * uint(HV) + head * rows + row;
-            decays[dst] = decay_cache[row];
-            betas[dst] = beta_cache[row];
-        } else {
-            decay_cache[row] = float(alpha[head * total + begin + row]);
-            beta_cache[row] = float(beta[head * total + begin + row]);
-        }
+constexpr uint groups = uint(GROUPS);
+const auto load_gate = [&](uint row) {
+    if (FUSE_GATES) {
+        // Match gated_delta_gates' FP32 softplus and sigmoid.
+        const uint src = (begin + row) * uint(HV) + head;
+        const float x = float(alpha[src]) + bias[head];
+        const float exp_term = metal::precise::exp(-abs(x));
+        const float plus_one = 1.f + exp_term;
+        const float log_term = plus_one == 1.f ? exp_term :
+            exp_term * (metal::precise::log(plus_one) / (plus_one - 1.f));
+        const float log_decay = scale[head] * (max(x, 0.f) + log_term);
+        const float b = float(beta[src]), tail = 1.f / (1.f + metal::precise::exp(abs(b)));
+        decay_cache[row] = metal::precise::exp(log_decay);
+        beta_cache[row] = b < 0.f ? tail : 1.f - tail;
+        const uint dst = begin * uint(HV) + head * rows + row;
+        decays[dst] = decay_cache[row];
+        betas[dst] = beta_cache[row];
+    } else {
+        decay_cache[row] = float(alpha[head * total + begin + row]);
+        beta_cache[row] = float(beta[head * total + begin + row]);
     }
+};
+if (groups == 16u && group == groups - 1u && lane < rows) load_gate(lane);
+for (uint row = group; row < rows; row += groups) {
+    if (groups == 8u && lane == 0u) load_gate(row);
     float vector[3][4], square[2] = {0.f, 0.f};
     for (uint component = 0; component < 3; ++component) {
         const uint base = component == 0u ? kh * 128u : component == 1u ? (uint(HK) + kh) * 128u : QK + head * 128u;
@@ -1706,7 +1715,7 @@ for (uint row = group; row < rows; row += 8u) {
     }
 }
 threadgroup_barrier(mem_flags::mem_threadgroup);
-for (uint row = group; row < rows; row += 8u) {
+for (uint row = group; row < rows; row += groups) {
     const uint at = row * 128u + lane * 4u;
     float z[4], a = 0.f;
     for (uint i = 0; i < 4; ++i) z[i] = query[at + i];
@@ -1725,7 +1734,7 @@ for (uint row = group; row < rows; row += 8u) {
     if (lane < uint(CAP)) coef[row * uint(CAP) + lane] = a;
 }
 threadgroup_barrier(mem_flags::mem_threadgroup);
-for (uint base = group * 16u; base < (group + 1u) * 16u; base += 4u) {
+for (uint base = group * (128u / groups); base < (group + 1u) * (128u / groups); base += 4u) {
     float committed[4][4];
     for (uint c = 0; c < 4; ++c)
         for (uint i = 0; i < 4; ++i)
@@ -1741,7 +1750,7 @@ for (uint base = group * 16u; base < (group + 1u) * 16u; base += 4u) {
     }
 }
 threadgroup_barrier(mem_flags::mem_threadgroup);
-for (uint row = group; row < rows; row += 8u) {
+for (uint row = group; row < rows; row += groups) {
     float normalized[4], square = 0.f;
     for (uint i = 0; i < 4; ++i) {
         normalized[i] = key[row * 128u + lane + i * 32u];
@@ -1778,9 +1787,9 @@ for (uint row = group; row < rows; row += 8u) {
     auto result = kernels[wide](inputs,
         {projections[2].shape(), {total_rows * key_width}, {total_rows * value_width}, gate_tape, gate_tape},
         {output_dtype, mlx::core::float32, mlx::core::float32, mlx::core::float32, mlx::core::float32},
-        {value_heads * 256, static_cast<int>(lanes.size()), 1}, {256, 1, 1},
+        {value_heads * threads, static_cast<int>(lanes.size()), 1}, {threads, 1, 1},
         {{"HK", key_heads}, {"HV", value_heads}, {"TILED", static_cast<int>(tiled_heads)},
-         {"CAP", longest <= 8 ? 8 : 16}, {"SILU", static_cast<int>(silu_gate)}, {"LANES", static_cast<int>(lanes.size())},
+         {"GROUPS", threads / 32}, {"CAP", longest <= 8 ? 8 : 16}, {"SILU", static_cast<int>(silu_gate)}, {"LANES", static_cast<int>(lanes.size())},
          {"FUSE_GATES", static_cast<int>(fuse_gates)}, {"T", output_dtype}},
         std::nullopt, false, {});
     std::vector<MlxGatedDeltaTreeResult> tapes;

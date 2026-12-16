@@ -172,6 +172,40 @@ void linear(bool transposed) {
         }
     }
 }
+// The 16/32-head single-tree kernel splits each value head across more
+// SIMD groups. Compare both its output and its accepted-path tape with
+// the same tree in a two-request batch, on both sides of the 8-row boundary.
+void single_tree_groups() {
+    constexpr int keys = 16, heads = 32, dim = 128, total = 8192;
+    const auto make = [](mx::Shape shape, float phase, mx::Dtype dtype = mx::float32) {
+        return metal::as_array(data(std::move(shape), phase, dtype));
+    };
+    const auto weight = make({total, 4}, .4f), bias = make({heads}, .5f);
+    const auto decay = make({heads}, .1f) - 1.f, norm = make({dim}, .7f) + 1.f;
+    for (int count : {6, 16}) {
+        std::vector<int> parents(count, -1);
+        for (int i = 1; i < count; ++i) parents[i] = i < 8 ? i - 1 : (i - 8) % 7;
+        const metal::MlxGatedDeltaTreeLane lane{parents, make({1, 3, total}, .3f),
+            make({1, heads, dim, dim}, .8f)};
+        const std::array lanes{lane, lane};
+        std::vector<mx::array> single, pair;
+        for (int n : {4096, 4096, 4096, heads, heads}) {
+            single.push_back(make({1, count, n}, float(single.size()), mx::bfloat16));
+            pair.push_back(mx::concatenate({single.back(), single.back()}, 1));
+        }
+        const auto run = [&](const auto& projected, int size) {
+            return metal::gated_delta_decode_packed_trees(projected, std::span(lanes).first(size),
+                weight, bias, decay, norm, keys, heads, 1e-6f, true, count == 16, mx::bfloat16).tapes.front();
+        };
+        const auto a = run(single, 1), b = run(pair, 2);
+        compare(metal::tensor(a.output), metal::tensor(b.output), "single tree output differs");
+        compare(metal::tensor(a.keys), metal::tensor(b.keys), "single tree keys differ");
+        compare(metal::tensor(a.values), metal::tensor(b.values), "single tree values differ");
+        compare(metal::tensor(a.decay), metal::tensor(b.decay), "single tree decay differs");
+        compare(metal::tensor(a.beta), metal::tensor(b.beta), "single tree beta differs");
+    }
+}
+
 void trees(mx::Dtype dtype, bool tiled) {
     Gdn mixer(weights(tiled), nk, nv, width, 4, 1e-6, true, device);
     const std::array<std::vector<int>, 8> parents{{{-1, 0, 0, 1, 2, 3}, {-1, 0, 1},
@@ -303,7 +337,7 @@ int main() {
         auto scope = executor.enter();
         for (auto dtype : {mx::float16, mx::bfloat16})
             for (bool tiled : {false, true}) { gdn(dtype, tiled); trees(dtype, tiled); }
-        linear(false); linear(true); shared_graph(executor); q8_projections();
+        linear(false); linear(true); shared_graph(executor); q8_projections(); single_tree_groups();
         executor.drain();
         std::cout << "Metal GDN: fused sequence, independent rows, partial acceptance and shared ownership PASS\n";
     } catch (const std::exception& error) {
