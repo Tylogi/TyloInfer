@@ -1904,7 +1904,8 @@ private:
         constexpr auto margin = std::size_t(64) << 20;
         const auto growth = batch_->step_growth(spans, forward_);
         reserve(growth, margin);
-        restore_decode_residency(primary_growth_bytes(growth, margin), restore_dense);
+        restore_decode_residency(primary_growth_bytes(growth, margin), restore_dense,
+            config_.cuda_graph && device_.is_cuda());
         routes_=std::make_unique<weights::Cache::Routes>();
         routes_->begin(weights_,int(tokens));
         route_keep_.assign(tokens,0);
