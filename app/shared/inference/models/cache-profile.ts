@@ -34,7 +34,8 @@ export function decisionWeightMemory(config: unknown, inspection: Config): Cache
     }
     const layer = /^model\.block\.(\d+)\./.exec(name)?.[1];
     const table = name === 'model.token_embedding.weight' || name === 'model.output.weight';
-    if (!layer && !table && name !== 'model.output_norm.weight') continue;
+    const residentVision = inspection.vision_resident && name.startsWith('vision.');
+    if (!layer && !table && !residentVision && name !== 'model.output_norm.weight') continue;
     if (!object(tensor)) return;
     let size = integer(tensor.nbytes, 0);
     const { shape, dtype } = tensor;

@@ -4,7 +4,7 @@ import type { Hardware } from '../inference/hardware';
 import { record, numeric, text } from './nativeViews.ts';
 
 export function statusWithCapabilities(status: ModelStatus, capabilities: Record<string, unknown>): ModelStatus {
-  const keys = ['backend', 'model_capabilities', 'chat_template_capabilities', 'vision_available', 'mtp_available', 'duplex_available', 'video_available', 'decisions_available'];
+  const keys = ['backend', 'model_capabilities', 'decision_capabilities', 'chat_template_capabilities', 'vision_available', 'mtp_available', 'duplex_available', 'video_available', 'decisions_available'];
   return { ...status, runtime: { ...Object.fromEntries(keys.filter(key => key in capabilities).map(key => [key, capabilities[key]])), ...status.runtime } };
 }
 

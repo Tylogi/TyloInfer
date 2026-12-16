@@ -106,7 +106,8 @@ PreparedRow prepare_row(const Model& model, ForwardRow row,
         throw std::runtime_error("Qwen3.5 history exceeds context capacity");
     if (input.bidirectional_prefix) {
         if (input.bidirectional_prefix < 1 || capture || input.confirmed || B != 1 ||
-            input.positions || input.cache_positions || input.lengths ||
+            // Grid MRoPE changes semantic positions, never the physical state window.
+            (input.positions && !input.embeddings) || input.cache_positions || input.lengths ||
             (state.cache_pos == 0 ? input.bidirectional_prefix > T
                                   : input.bidirectional_prefix != state.cache_pos))
             throw std::invalid_argument("bidirectional attention requires a complete state window");

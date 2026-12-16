@@ -14,6 +14,9 @@ constexpr int kMerge = 2, kTemporal = 2, kQwenPatch = 16, kGlmPatch = 14;
 constexpr double kQwenVideoFps = 2.0;
 constexpr size_t kQwenMinVideoFrames = 4, kQwenMaxVideoFrames = 768;
 constexpr int64_t kQwenVideoMaxPixels = 25165824, kQwenVideoMinPixels = 4096;
+constexpr size_t kD3MaxVideoFrames = 32, kD3MaxVideoTokens = 16384;
+constexpr int64_t kD3VideoMaxPixels = 200704, kD3VideoMinPixels = 4096;
+constexpr int64_t kVisionImageMaxPixels = 1638400, kVisionImageMinPixels = 65536;
 // Mirrors the 2 GiB cap enforced by Output::write.
 constexpr size_t kMaxFloats = (2ull << 30) / sizeof(float) - 1024;
 
@@ -28,6 +31,7 @@ struct Family {
     float std[3];
     Geometry (*geometry)(const Input&);
     std::string (*placeholder)(const Input&, int tokens);
+    size_t max_video_tokens = 0;
 };
 
 void require(bool ok, const char* message) {
@@ -115,12 +119,12 @@ void patchify(std::vector<float>& rows, const std::vector<float>& a, const std::
                     append_patch(rows, a, b, family, grid_width * family.patch, ca, cb, mi, mj);
 }
 
-// Qwen smart_resize; frames == 1 for images, otherwise the video frame count.
-std::pair<int, int> qwen_resize(int frames, int h, int w, bool video, long long max_pixels,
-                                long long min_pixels) {
+// Smart resize with separate temporal counts for the budget and scale calculation.
+std::pair<int, int> smart_resize(int h, int w, int64_t budget_frames, int64_t scale_frames,
+                                 long long max_pixels, long long min_pixels) {
     const int factor = kQwenPatch * kMerge;
-    require(frames > 0 && h > 0 && w > 0, "Qwen media dimensions are invalid");
-    if (video && (h < factor || w < factor)) {
+    require(budget_frames > 0 && scale_frames > 0 && h > 0 && w > 0, "Qwen media dimensions are invalid");
+    if (budget_frames > 1 && (h < factor || w < factor)) {
         const auto scale = std::max(double(factor) / h, double(factor) / w);
         h = int(h * scale);
         w = int(w * scale);
@@ -128,14 +132,13 @@ std::pair<int, int> qwen_resize(int frames, int h, int w, bool video, long long 
     require(std::max(h, w) <= 200.0 * std::min(h, w), "Qwen media dimensions are invalid");
     int rh = int(round_half_even(h / double(factor))) * factor;
     int rw = int(round_half_even(w / double(factor))) * factor;
-    const long long aligned = video ? int64_t((frames + 1) / 2) * 2 : 1;
-    const long long budget = aligned * rh * rw;
+    const long long budget = budget_frames * rh * rw;
     if (budget > max_pixels) {
-        const double beta = std::sqrt(double(aligned) * h * w / double(max_pixels));
+        const double beta = std::sqrt(double(scale_frames) * h * w / double(max_pixels));
         rh = std::max(factor, int(std::floor(h / beta / factor)) * factor);
         rw = std::max(factor, int(std::floor(w / beta / factor)) * factor);
     } else if (budget < min_pixels) {
-        const double beta = std::sqrt(double(min_pixels) / (double(aligned) * h * w));
+        const double beta = std::sqrt(double(min_pixels) / (double(scale_frames) * h * w));
         rh = int(std::ceil(h * beta / factor)) * factor;
         rw = int(std::ceil(w * beta / factor)) * factor;
     }
@@ -199,10 +202,37 @@ Geometry qwen_geometry(const Input& input) {
     const auto frames = input.indices.size();
     if (video)
         require(frames >= kTemporal && frames <= kQwenMaxVideoFrames, "Invalid Qwen video frame count");
-    const auto [h, w] = video
-        ? qwen_resize(int(frames), input.height, input.width, true, kQwenVideoMaxPixels, kQwenVideoMinPixels)
-        : qwen_resize(1, input.height, input.width, false, 16777216, 65536);
+    const auto budget_frames = video ? int64_t((frames + 1) / 2) * 2 : 1;
+    const auto [h, w] = smart_resize(input.height, input.width, budget_frames, budget_frames,
+                                     video ? kQwenVideoMaxPixels : 16777216,
+                                     video ? kQwenVideoMinPixels : 65536);
     return {h, w, h, w, video ? Resize::tensor_uint8 : Resize::pil};
+}
+
+Geometry image_geometry(const Input& input, Resize mode) {
+    const auto [h, w] = smart_resize(input.height, input.width, 1, 1,
+                                     kVisionImageMaxPixels, kVisionImageMinPixels);
+    return {h, w, h, w, mode};
+}
+
+Geometry d3_geometry(const Input& input) {
+    if (input.type != "video_url") return image_geometry(input, Resize::pil);
+    const auto frames = input.indices.size();
+    require(frames > 0 && frames <= kD3MaxVideoFrames, "Invalid D3 video frame count");
+    const auto budget_frames = int64_t((frames + 1) / 2) * 2;
+    const auto [h, w] = smart_resize(input.height, input.width, budget_frames, budget_frames,
+                                     kD3VideoMaxPixels * budget_frames, kD3VideoMinPixels);
+    return {h, w, h, w, Resize::tensor_uint8};
+}
+
+Geometry d1_geometry(const Input& input) {
+    if (input.type != "video_url") return image_geometry(input, Resize::tensor_uint8);
+    const auto frames = input.indices.size();
+    require(frames >= kTemporal && frames <= kQwenMaxVideoFrames, "Invalid D1 video frame count");
+    const auto budget_frames = int64_t(round_half_even(frames / 2.0)) * 2;
+    const auto [h, w] = smart_resize(input.height, input.width, budget_frames, int64_t(frames),
+                                     kQwenVideoMaxPixels, kQwenVideoMinPixels);
+    return {h, w, h, w, Resize::tensor_uint8};
 }
 
 Geometry glm_geometry(const Input& input) {
@@ -213,17 +243,26 @@ Geometry glm_geometry(const Input& input) {
     return {h, w, ch, cw};
 }
 
-std::string qwen_placeholder(const Input& input, int tokens) {
+std::string token_placeholder(const Input& input, int tokens, const char* image_token,
+                              const char* video_token) {
     if (input.type == "image_url")
-        return "<|vision_start|>" + repeat("<|image_pad|>", tokens) + "<|vision_end|>";
+        return "<|vision_start|>" + repeat(image_token, tokens) + "<|vision_end|>";
     const auto& stamps = input.timestamps;
-    const auto frame = " seconds><|vision_start|>" + repeat("<|video_pad|>", tokens) + "<|vision_end|>";
+    const auto frame = std::string(" seconds><|vision_start|>") + repeat(video_token, tokens) + "<|vision_end|>";
     std::string prompt;
     for (size_t i = 0; i < stamps.size(); i += kTemporal) {
         const auto last = std::min(i + 1, stamps.size() - 1);
         prompt += "<" + seconds((stamps[i] + stamps[last]) / 2) + frame;
     }
     return prompt;
+}
+
+std::string qwen_placeholder(const Input& input, int tokens) {
+    return token_placeholder(input, tokens, "<|image_pad|>", "<|video_pad|>");
+}
+
+std::string d1_placeholder(const Input& input, int tokens) {
+    return token_placeholder(input, tokens, "<|image|>", "<|video|>");
 }
 
 std::string glm_placeholder(const Input& input, int tokens) {
@@ -236,17 +275,20 @@ std::string glm_placeholder(const Input& input, int tokens) {
 }
 
 constexpr Family kQwen{kQwenPatch, {0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}, qwen_geometry, qwen_placeholder};
+constexpr Family kD3{kQwenPatch, {0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}, d3_geometry, qwen_placeholder,
+                     kD3MaxVideoTokens};
+constexpr Family kD1{kQwenPatch, {0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}, d1_geometry, d1_placeholder};
 constexpr Family kGlm{kGlmPatch, {0.48145466f, 0.4578275f, 0.40821073f}, {0.26862954f, 0.26130258f, 0.27577711f},
                       glm_geometry, glm_placeholder};
 
 } // namespace
 
-std::vector<int> qwen_frames(std::span<const double> times, double fps) {
+static std::vector<int> sample_frames(std::span<const double> times, double fps, size_t max_frames) {
     // Matches Qwen3VLVideoProcessor.sample_frames: clamp the count, then
     // uniformly sample both endpoints with NumPy's ties-to-even rounding.
     require(std::isfinite(fps) && fps > 0 && !times.empty(), "Invalid video sampling parameters");
     const auto requested = std::clamp(times.size() * kQwenVideoFps / fps,
-                                      double(kQwenMinVideoFrames), double(kQwenMaxVideoFrames));
+                                      double(kQwenMinVideoFrames), double(max_frames));
     const auto count = std::min(times.size(), static_cast<size_t>(requested));
     if (count == 1) return {0};
     std::vector<int> result(count);
@@ -256,11 +298,20 @@ std::vector<int> qwen_frames(std::span<const double> times, double fps) {
     return result;
 }
 
+std::vector<int> qwen_frames(std::span<const double> times, double fps) {
+    return sample_frames(times, fps, kQwenMaxVideoFrames);
+}
+
+std::vector<int> d3_frames(std::span<const double> times, double fps) {
+    return sample_frames(times, fps, kD3MaxVideoFrames);
+}
+
 namespace {
 void grid(const Family& family, const std::vector<Input>& inputs, Output& output) {
     const int columns = 3 * kTemporal * family.patch * family.patch;
     std::vector<float> pixels;
     std::vector<int32_t> grids, types, image_grids, video_grids;
+    size_t video_tokens = 0;
 
     for (const auto& input : inputs) {
         const auto first_pixel = pixels.size();
@@ -282,6 +333,10 @@ void grid(const Family& family, const std::vector<Input>& inputs, Output& output
         const int grid_width = width / family.patch;
         const int groups = int((count + kTemporal - 1) / kTemporal);
         const size_t rows = size_t(groups) * grid_height * grid_width;
+        if (video && family.max_video_tokens) {
+            video_tokens += rows / (kMerge * kMerge);
+            require(video_tokens <= family.max_video_tokens, "Video exceeds the decision model token limit");
+        }
         if (input.cached_hash.empty()) {
             require(rows <= (kMaxFloats - pixels.size()) / columns, "Media tensors exceed 2 GiB");
             pixels.reserve(pixels.size() + rows * columns);
@@ -324,6 +379,14 @@ void grid(const Family& family, const std::vector<Input>& inputs, Output& output
 
 void qwen_grid(const std::vector<Input>& inputs, Output& output) {
     grid(kQwen, inputs, output);
+}
+
+void d3_grid(const std::vector<Input>& inputs, Output& output) {
+    grid(kD3, inputs, output);
+}
+
+void d1_grid(const std::vector<Input>& inputs, Output& output) {
+    grid(kD1, inputs, output);
 }
 
 void glm_grid(const std::vector<Input>& inputs, Output& output) {

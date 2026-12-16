@@ -13,6 +13,7 @@
 #include "cuda_startup.h"
 #include <cuda_runtime_api.h>
 #include "plugins/abi.h"
+#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
 #include "engine/models/lfm3/serving.h"
 #endif
@@ -47,6 +48,7 @@ nlohmann::json inspect(const ModelSource& source, const std::string& config_path
     result["structured_decisions"] = decision.has_value();
     if (decision) result["decision_vocabulary_readout"] = decision->vocabulary_readout;
 #if TYLOINFER_CLI_CUDA
+    if (decision) result["vision_resident"] = cuda::options::vision_resident();
     const auto& config = result.at("config");
     const auto& text = config.contains("text_config") ? config.at("text_config") : config;
     const auto kind = text.value("model_type", std::string{});

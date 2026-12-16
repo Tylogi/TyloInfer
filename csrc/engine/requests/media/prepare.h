@@ -41,6 +41,7 @@ struct Output {
     Output(const std::filesystem::path& path, const std::string& token);
     Json tensors;
     std::vector<std::string> placeholders; // one per Input, in order
+    bool video_references = false;
     std::vector<std::string> video_hashes;
     void record_video(const Input&, std::span<const float> pixels);
     void add(const std::string& name, std::vector<int64_t> shape, const std::vector<float>& values);
@@ -55,6 +56,8 @@ struct Output {
 };
 
 void qwen_grid(const std::vector<Input>& inputs, Output& output);
+void d3_grid(const std::vector<Input>& inputs, Output& output);
+void d1_grid(const std::vector<Input>& inputs, Output& output);
 void glm_grid(const std::vector<Input>& inputs, Output& output);
 void deepseek(bool v41, const std::vector<Input>& inputs, Output& output);
 void radio(const std::vector<Input>& inputs, Output& output);
@@ -72,6 +75,7 @@ struct Processor {
     bool video_references = false;
 };
 std::vector<int> qwen_frames(std::span<const double> times, double fps);
+std::vector<int> d3_frames(std::span<const double> times, double fps);
 std::vector<int> minicpm_frames(std::span<const double> times, double fps);
 Json plan(const Json& request);
 Json prepare(const Json& request);

@@ -428,7 +428,7 @@ if(BUILD_TESTING)
     function(tyloinfer_rescan_cuda_test target)
         if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
             target_link_libraries(${target} PRIVATE
-                "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+                "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving,tyloinfer-d1-kernels>")
         endif()
     endfunction()
 
@@ -437,6 +437,12 @@ if(BUILD_TESTING)
 
     mfq_add_cuda_test(tyloinfer-cuda-build-smoke-test
         ${PROJECT_SOURCE_DIR}/tests/cuda_build_smoke_test.cpp mfq-cuda-engine mfq-engine)
+
+    if(TARGET mfq-protocol)
+        mfq_add_cuda_test(tyloinfer-d1-serving-test
+            ${TYLOINFER_CUDA_ROOT}/tests/d1_serving_test.cpp tyloinfer-d1-serving mfq-protocol mfq-cuda-engine)
+        tyloinfer_rescan_cuda_test(tyloinfer-d1-serving-test)
+    endif()
 
     foreach(suite attention prepare)
         mfq_add_cuda_test(tyloinfer-cuda-vision-${suite}-test

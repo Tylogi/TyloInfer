@@ -1,6 +1,6 @@
 import { ServerError } from "../../shared/inference/errors.ts";
 import type { GenerationOptions, Message } from "../../shared/inference/types.ts";
-import { messages as validateMessages } from "../sessions/validation.ts";
+import { messageParts, messages as validateMessages } from "../sessions/validation.ts";
 
 export function object(
   value: unknown,
@@ -54,6 +54,12 @@ export function integer(
 export function messages(value: unknown): Message[] {
   validateMessages(value);
   return value;
+}
+
+export function decision(value: unknown) {
+  const input = object(value);
+  if (input.media !== undefined) messageParts(input.media);
+  return input;
 }
 
 const OPTIONS = [

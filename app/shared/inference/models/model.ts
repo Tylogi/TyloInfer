@@ -4,7 +4,7 @@ import { Engine, type Realtime } from '../engine.ts';
 import { validateMediaCapabilities, visionInputs } from '../media/capabilities.ts';
 import { validateMediaInput } from '../media/validation.ts';
 import { ServerError } from '../errors.ts';
-import type { GenerationEvent, GenerationOptions, Message, Usage } from '../types.ts';
+import type { GenerationEvent, GenerationOptions, Message, MessagePart, Usage } from '../types.ts';
 import type { ModelRecord, Models, RemoteNode, RealtimeAdapter } from './models.ts';
 import { launchOptions } from './launch.ts';
 import { analyzeInspection } from './analysis.ts';
@@ -40,6 +40,7 @@ export class Model {
   private engine: Engine | undefined;
   private progress: ModelDescription['loadProgress'];
   private inputs = visionInputs({});
+  private decisionInputs = visionInputs({});
   private readonly videoCache: VideoCache = new Map();
   private loading: Promise<void> | undefined;
   private unloading: Promise<void> | undefined;
@@ -449,6 +450,7 @@ export class Model {
       }
       this.videoCache.clear();
       this.inputs = visionInputs(health);
+      this.decisionInputs = visionInputs(health, 'decision_capabilities');
       const { architecture } = this.inputs;
       if (typeof architecture === 'string') this.record = { ...this.record, architecture };
       this.models.saveSettings(this.id, savedSettings);
@@ -611,10 +613,12 @@ export class Model {
       await this.load();
       controller.signal.throwIfAborted();
       validateMediaCapabilities(media, this.inputs);
+      const dialect = outputDialect(this.record.architecture);
       let cache = media.videos && options.sessionId && settings.prefixCache !== false && options.prefixCache !== false
         ? { sessionId: options.sessionId, videos: this.videoCache } : undefined;
       while (true) {
-        prepared = await this.prepareInput(snapshot, { ...options, signal: controller.signal }, cache);
+        const output = dialect ? modelOutput(dialect, { ...options, signal: controller.signal }) : {};
+        prepared = { ...await this.prepareInput(snapshot, this.inputs, controller.signal, cache), ...output };
         const input = prepared.messages;
         const params = this.generationParameters(input, {
           ...options,
@@ -673,19 +677,17 @@ export class Model {
   }
 
   private async prepareInput(
-    messages: Message[], options: GenerationOptions, cache?: { sessionId: string; videos: VideoCache },
+    messages: Message[], inputs: ReturnType<typeof visionInputs>, signal: AbortSignal,
+    cache?: { sessionId: string; videos: VideoCache },
   ): Promise<PreparedInput> {
-    options.signal?.throwIfAborted();
-    const dialect = outputDialect(this.record.architecture);
-    const output = dialect ? modelOutput(dialect, options) : {};
-    const parts = messages.flatMap(({ content }) => Array.isArray(content) ? content : []);
-    if (!parts.some(part => part.type !== 'text')) return { messages, ...output, async cleanup() {} };
+    signal.throwIfAborted();
+    if (!messages.some(({ content }) => Array.isArray(content) && content.some(part => part.type !== 'text')))
+      return { messages, async cleanup() {} };
     const { host, media } = this.models.options;
     if (!host) throw new ServerError(503, 'media_unavailable', 'Media input requires the native host');
-    if (!this.inputs.processor)
+    if (!inputs.processor)
       throw new ServerError(422, 'media_unavailable', 'The loaded model has no media processor');
-    const input = await prepareMedia(host, this.inputs.processor, messages, options.signal, media, cache);
-    return { ...input, ...output };
+    return prepareMedia(host, inputs.processor, messages, signal, media, cache);
   }
 
   private async resolveMedia(messages: Message[], remote: boolean): Promise<void> {
@@ -891,20 +893,43 @@ export class Model {
   }
 
   async decide(
-    input: Record<string, unknown>,
+    { media, ...input }: Record<string, unknown> & { media?: MessagePart[] },
     options: { signal?: AbortSignal } = {},
   ): Promise<Record<string, unknown>> {
     this.usable();
     const controller = this.admit(options.signal);
+    let prepared: PreparedInput | undefined;
     try {
+      if ('mfq_multimodal' in input || 'media_prompt' in input)
+        throw new ServerError(400, 'invalid_media', 'Decision requests cannot supply prepared tensors');
+      const messages: Message[] = media?.length ? [{ role: 'user', content: media }] : [];
+      const storage = this.models.options.media;
+      const summary = validateMediaInput(messages, storage);
+      if (media && summary.images + summary.videos !== media.length)
+        throw new ServerError(400, 'invalid_media', 'Decision media must be image or video parts');
       if (this.record.nodeId) {
         const node = this.models.node(this.record.nodeId);
+        const remoteBody = JSON.stringify({ ...input, media });
+        if (Buffer.byteLength(remoteBody) > 16 * 1024 * 1024)
+          throw new ServerError(413, 'data_too_large', 'The decision request exceeds its 16 MiB JSON limit');
+        // Both stores address files by SHA-256, so the original IDs remain valid after upload.
+        const ids = media?.filter(part => part.type === 'image' || part.type === 'video').map(part => part.mediaId);
+        for (const id of new Set(ids)) {
+          if (!id || !storage) throw new ServerError(400, 'invalid_media_id', 'Missing stored media');
+          controller.signal.throwIfAborted();
+          const upload = await fetch(`${node.url}/api/media`, {
+            method: 'POST', headers: { ...this.models.headers(node), 'content-type': storage.get(id).mimeType },
+            body: await storage.read(id) as Buffer<ArrayBuffer>, signal: controller.signal, redirect: 'error',
+          });
+          if (!upload.ok || (await upload.json().catch(() => null))?.id !== id)
+            throw new ServerError(upload.ok ? 502 : upload.status, 'remote_media_upload_failed', 'Remote media upload failed');
+        }
         const response = await fetch(
           `${node.url}/api/models/${encodeURIComponent(this.record.remoteId!)}/decide`,
           {
             method: 'POST',
             headers: this.models.headers(node),
-            body: JSON.stringify(input),
+            body: remoteBody,
             signal: controller.signal,
             redirect: 'error',
           },
@@ -919,9 +944,19 @@ export class Model {
       }
       await this.load();
       controller.signal.throwIfAborted();
+      if (messages.length) {
+        validateMediaCapabilities(summary, this.decisionInputs);
+        prepared = await this.prepareInput(messages, this.decisionInputs, controller.signal);
+        input.mfq_multimodal = prepared.media;
+        input.media_prompt = prepared.messages[0]!.content;
+      }
       return await this.engine!.request('decide', { ...input, model: this.id }, 1_800_000, controller.signal);
     } finally {
-      this.release(controller);
+      try {
+        await prepared?.cleanup();
+      } finally {
+        this.release(controller);
+      }
     }
   }
 

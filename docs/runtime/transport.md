@@ -66,7 +66,7 @@ Responses use the same ID:
 {"v":1,"id":"2","type":"error","error":{"code":"...","message":"...","status_code":500,"retryable":false}}
 ```
 
-Supported operations are `generate`, `count_tokens`, `score`, `health`, `status`, `models`,
+Supported operations are `generate`, `decide`, `count_tokens`, `score`, `health`, `status`, `models`,
 `session.fork`, `session.close`, `session.cancel`, `request.cancel`, `reload`,
 `cache.clear`, `cache.trim`, `realtime.capabilities`, `realtime.open`,
 `realtime.send`, `realtime.close`, and `shutdown`.
@@ -75,10 +75,16 @@ Writes are serialized and response frames are multiplexed by ID. EOF cancels
 unfinished generation and closes realtime state. Large multimodal tensors stay
 out of band in the existing controlled temporary files.
 
+For `decide`, use the worker's `health.decision_capabilities` profile. A paired decision
+model can use a different media processor from the primary model. The server prepares
+the ordered attachments through `model.plan_media` and `model.prepare` and sends both the
+`mfq_multimodal` grid and its `media_prompt` placeholders. Decision requests require complete
+pixel data and do not use cached video references.
+
 ## Private HTTP
 
 HTTP mode exposes the same runtime concepts under `/runtime/*`, including
-`/runtime/generate`, `/runtime/count_tokens`, `/runtime/score`, `/runtime/health`, `/runtime/status`, `/runtime/models`,
+`/runtime/generate`, `/runtime/decide`, `/runtime/count_tokens`, `/runtime/score`, `/runtime/health`, `/runtime/status`, `/runtime/models`,
 cache/session controls, and `/runtime/realtime`. It does not expose public
 `/v1/*` or OpenAI-compatible routes. The TypeScript Server performs that translation.
 

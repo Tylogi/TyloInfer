@@ -137,6 +137,20 @@ test("decision requests accept up to 16 MiB of JSON", async (t) => {
   assert.equal((await f.call(path, "POST", { state: state + "x" })).status, 413);
 });
 
+test("decision media accepts only image and video parts", async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const { models } = await (await f.call("/api/models")).json();
+  const path = `/api/models/${models[0].id}/decide`;
+  for (const input of [
+    { media: "not an array" },
+    { media: [{ type: "text", text: "spoof" }] },
+    { media: [{ type: "video_url", video_url: { url: "file:///tmp/video" } }] },
+    { media: [{ type: "image", mediaId: "bad" }] },
+    { mfq_multimodal: {}, media_prompt: "fake" },
+  ]) assert.equal((await f.call(path, "POST", { state: "x", ...input })).status, 400);
+});
+
 test("HTTP uses model objects, native generation and standard chat protocols", async () => {
   const f = await fixture();
   try {

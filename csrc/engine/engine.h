@@ -47,6 +47,7 @@ struct EngineInfo {
     bool probability = false;
     std::unordered_set<std::int64_t> stop_token_ids;
     bool decisions = false;
+    MfqModelCapabilities decision_capabilities;
     bool mtp_available = false;
 };
 struct EngineStatus {

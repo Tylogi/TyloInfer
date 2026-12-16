@@ -431,8 +431,28 @@ With `stream: true` the response is SSE. Native generation events are forwarded 
 If the native engine ends without a `complete` event, the result is `502 incomplete_generation`.
 Disconnecting the stream aborts the generation.
 
-`POST /api/models/{id}/decide` accepts a free-form JSON object (body cap 16 MiB) and returns the decision
-object; for remote models the request is forwarded to the node.
+`POST /api/models/{id}/decide` takes a state and named questions and returns one decision object.
+For a vision-enabled D3 or D1 checkpoint, the optional `media` array uses the same image and video
+parts as message content. All questions see the same attachments in the order given.
+
+```json
+{
+  "state": "The first attachment is a reference photo.",
+  "media": [
+    {"type": "image", "mediaId": "<image upload id>"},
+    {"type": "video", "mediaId": "<video upload id>"}
+  ],
+  "questions": {
+    "match": {"type": "noul", "instructions": "Does the object in the photo appear in the video?"}
+  }
+}
+```
+
+Use the IDs returned by `POST /api/media`, or supply inline base64 data URLs in `image_url` and
+`video_url` parts. The JSON body limit is 16 MiB. For remote decisions, inline parts stay inline.
+Stored files are sent to the remote node through `POST /api/media` and referenced by their
+SHA-256 IDs. The configured key needs media upload access for stored files.
+The server processes complete files. The loaded decision model must include the vision weights.
 
 ### 3.4 Analysis, files, and deletion
 

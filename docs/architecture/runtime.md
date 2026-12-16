@@ -271,14 +271,22 @@ Set `TYLOINFER_QSA_KV_BUDGET_BYTES` to enable the RAM/SSD store shared by the
 IndexPool and latent KV. The native `--dfly2-draft` option accepts the official
 BF16 draft shard with `config.json` in the same directory.
 
-### CUDA Jev weight placement
+### CUDA Jev inputs and weight placement
+
+The [decision endpoint](../api/http.md#33-generation-and-decide) uses the loaded Jev's
+media profile. [D3](https://huggingface.co/vllm-sr/d3-edge/blob/main/d3_runtime.py)
+uses the Qwen vision encoder and grid positions. [D1](https://huggingface.co/LiquidAI/d1-2B/blob/main/media.py)
+uses the LFM3-VL vision tower and projector from the BF16 checkpoint. Both consume the
+same ordered patch grids and sample complete video files at a target of two frames per
+second. D3 selects up to 32 frames and D1 up to 768. Decoded size and context limits
+can reduce the length of an accepted clip. Text-only checkpoints retain text decisions.
 
 CUDA Jev decision models stream layer weights from RAM by default. Two GPU
 buffers are each sized for the largest layer. Eligible embedding and output
 tables use mapped RAM when available. Device fallback, output normalization,
-and any trained readout consume VRAM. The native `--jev-weights vram` option
+any trained readout and D1 vision weights consume VRAM. The native `--jev-weights vram` option
 keeps layer weights in VRAM and avoids streaming transfers. Execution
-workspaces require a separate memory allowance. [CUDA runtime options](../../csrc/backends/cuda/commands/runtime.cpp)
+workspaces require a separate memory allowance. [CUDA runtime options](../../csrc/commands/runtime.cpp)
 
 ## MiniCPM-o 4.5 runtime
 

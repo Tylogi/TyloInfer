@@ -128,6 +128,8 @@ Tensor layer_norm(const Tensor& input, const Tensor& weight, const Tensor& bias,
 Tensor gelu(const Tensor& input, bool approximate = false);
 Tensor silu(const Tensor& input);
 Tensor relu_squared(const Tensor& input);
+// Stride one, same padding. One odd [H,W] filter per channel of the NCHW input.
+Tensor depthwise_conv2d(const Tensor& input, const Tensor& weight);
 Tensor axial_rope(const Tensor& input, const std::vector<std::int32_t>& positions, double theta);
 Tensor segmented_attention(const Tensor& query, const Tensor& key, const Tensor& value,
                            const std::vector<std::int32_t>& lengths);

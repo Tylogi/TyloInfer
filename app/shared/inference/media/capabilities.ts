@@ -1,16 +1,18 @@
+import type { ModelCapabilities } from '../../types/contracts/runtime.ts';
 import { ServerError } from '../errors.ts';
 import type { MediaInputSummary } from './validation.ts';
 
 // Older workers may omit the image feature flag. Video requires an explicit runtime confirmation.
-export function visionInputs(health: Record<string, unknown>) {
-  const profile = health.model_capabilities as {
-    architecture_family?: string;
-    media_processor?: string;
-    features?: { image_input?: boolean; video_input?: boolean; interleaved_vision?: boolean };
-  } | undefined;
+export function visionInputs(
+  health: Record<string, unknown>,
+  profileKey: 'model_capabilities' | 'decision_capabilities' = 'model_capabilities',
+) {
+  const profile = health[profileKey] as ModelCapabilities | undefined;
   const available = health.vision_available === true || health.vision_available === 1;
-  const image = available && profile?.features?.image_input !== false;
-  const video = health.video_available === true && profile?.features?.video_input === true;
+  // A paired worker's top-level availability flags describe only the primary model.
+  const decision = profileKey === 'decision_capabilities';
+  const image = decision ? profile?.features?.image_input === true : available && profile?.features?.image_input !== false;
+  const video = (decision || health.video_available === true) && profile?.features?.video_input === true;
   const interleaved = image && video && profile?.features?.interleaved_vision === true;
   return {
     ...(profile?.media_processor ? { processor: profile.media_processor } : {}),

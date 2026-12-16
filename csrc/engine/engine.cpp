@@ -198,6 +198,7 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
         info.reload = true;
         if (text_) info.chat = text_->chat_template_capabilities();
         info.decisions = model_info_.decision_readout && text_ && text_->supports_decisions();
+        if (info.decisions && model_->decisions()) info.decision_capabilities = caps;
         info.mtp_available = predictor != nullptr;
         auto scope = executor_->enter();
         tyloi::weights::LoadScope memory_load(*ledger_);
@@ -451,7 +452,7 @@ void Engine::borrow_execution_storage(const Request& request) {
     input.ids = ops::reshape(ops::tensor(std::span(longest->prompt), Device(kCPU)), {1, -1});
     input.advance = true;
     input.bidirectional_prefix = longest->bidirectional_prefix;
-    const bool caching = request.decisions->prefix_cache && cache_->persistent_prefix_enabled() &&
+    const bool caching = !request.submitted.input.media && request.decisions->prefix_cache && cache_->persistent_prefix_enabled() &&
         idle_state_->supports_text_session_state();
     input.discard_history = !caching || std::size_t(longest->bidirectional_prefix) == rows;
     idle_state_->reset(1);

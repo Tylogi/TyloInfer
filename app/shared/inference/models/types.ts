@@ -64,6 +64,7 @@ export interface NativeRuntimeStatus {
     reasoning_effort?: { values?: string[] };
   };
   model_capabilities?: { features?: Record<string, boolean> };
+  decision_capabilities?: import('../../types/contracts/runtime').ModelCapabilities;
   vision_available?: boolean;
   video_available?: boolean;
   mtp_available?: boolean;

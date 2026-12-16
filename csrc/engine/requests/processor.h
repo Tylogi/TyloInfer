@@ -8,6 +8,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -40,7 +41,8 @@ public:
     InferenceRequest prepare(
         InferenceInput input,
         std::int64_t max_context, std::string* rendered = nullptr) const;
-    DecisionTokens prepare_decisions(const DecisionText&, std::int64_t max_context) const;
+    DecisionTokens prepare_decisions(const DecisionText&, std::int64_t max_context,
+        std::string_view media_prompt = {}) const;
     bool supports_decisions() const noexcept;
     const MfqTokenizer& tokenizer() const;
     std::size_t count_tokens(const std::string& prompt) const;

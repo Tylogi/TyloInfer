@@ -29,7 +29,8 @@ else send({type:'ready'});
 const finish = id => {const timer=active.get(id);clearTimeout(timer);active.delete(id);send({id,type:'done'});};
 readline.createInterface({input:process.stdin}).on('line',line => {
  const {id,op,params={}}=JSON.parse(line);
- if(op==='health') send({id,type:'result',data:{status:'ok',model:name,model_type:'fixture'}});
+ if(op==='health') send({id,type:'result',data:{status:'ok',model:name,model_type:'fixture',
+  decision_capabilities:process.env.TEST_PAIR?{media_processor:'paired',features:{image_input:true,video_input:true,interleaved_vision:true}}:undefined}});
  else if(op==='status') send({id,type:'result',data:{active:active.size,args:process.env.TEST_PAIR?process.argv.slice(2):undefined}});
  else if(op==='generate') {
   const text = params.input.messages.at(-1).content;
@@ -571,10 +572,25 @@ test('realtime adapter preserves input ordering, transforms output and closes be
 });
 
 test('new remote API requires a completed SSE stream and preserves remote identity', async () => {
+  const largeBytes = 12 * 1024 * 1024;
+  const video = { type: 'video', mediaId: 'c'.repeat(64) };
+  let uploaded = 0, uploadStatus = 201;
   const server = createServer((request, response) => {
     if (request.url === '/api/models') {
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify({ models: [{ id: 'remote-one', name: 'remote-chat' }] }));
+      return;
+    }
+    if (request.url === '/api/media' && request.method === 'POST') {
+      assert.equal(request.headers['content-type'], 'video/mp4');
+      assert.equal(request.headers.authorization, 'Bearer remote-secret');
+      request.on('data', chunk => { uploaded += chunk.length; });
+      request.on('end', () => response.writeHead(uploadStatus).end(JSON.stringify({ id: video.mediaId })));
+      return;
+    }
+    if (request.url === '/api/models/remote-one/decide') {
+      response.setHeader('content-type', 'application/json');
+      request.pipe(response);
       return;
     }
     if (request.url === '/api/models/remote-one/generate') {
@@ -595,19 +611,41 @@ test('new remote API requires a completed SSE stream and preserves remote identi
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const f = await fixture();
+  const f = await fixture({ media: {
+    get: () => ({ mimeType: 'video/mp4', size: largeBytes }),
+    read: async () => Buffer.alloc(largeBytes),
+    extractDocument: async () => assert.fail(),
+  } });
+  const previousKey = process.env.TYLO_TEST_REMOTE_KEY;
   try {
     const address = server.address() as { port: number };
-    f.models.saveNode({ name: 'node', url: `http://127.0.0.1:${address.port}`, enabled: true });
+    process.env.TYLO_TEST_REMOTE_KEY = 'remote-secret';
+    f.models.saveNode({ name: 'node', url: `http://127.0.0.1:${address.port}`, enabled: true, keyEnvironment: 'TYLO_TEST_REMOTE_KEY' });
     await f.models.listNodes(true);
     const model = await f.models.get('remote-chat');
     assert.equal(model.describe().source, 'remote');
+    const decision = {
+      state: 'Which color?',
+      questions: { red: { type: 'noul' } },
+      media: [
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,YQ==' } },
+        { type: 'video_url', video_url: { url: 'data:video/mp4;base64,YQ==' } },
+      ],
+    };
+    assert.deepEqual(await model.decide(decision), decision);
+    const largeDecision = { ...decision, media: [video, video, decision.media[0]!] };
+    assert.deepEqual(await model.decide(largeDecision), largeDecision);
+    assert.equal(uploaded, largeBytes);
+    uploadStatus = 502;
+    await assert.rejects(model.decide(largeDecision), { code: 'remote_media_upload_failed', status: 502 });
     const events: GenerationEvent[] = [];
     for await (const event of model.generate([{ role: 'user', content: 'hi' }])) events.push(event);
     assert.equal(events[0]!.delta!.content, 'remote');
     assert.equal(f.models.resources().loadedModels, 0);
     await assert.rejects(model.load(), /local load/);
   } finally {
+    if (previousKey === undefined) delete process.env.TYLO_TEST_REMOTE_KEY;
+    else process.env.TYLO_TEST_REMOTE_KEY = previousKey;
     await f.close();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -848,11 +886,26 @@ test('a paired worker reports loading, forwards concurrency settings and survive
   assert.equal(args[args.indexOf('--jev-priority') + 1], 'jev');
   assert.equal(args.includes('--jev-ctx-size'), false);
   const controller = new AbortController();
-  const decision = model.decide({ state: 'hang' }, { signal: controller.signal });
+  const media = [
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,YQ==' } },
+    { type: 'video_url', video_url: { url: 'data:video/mp4;base64,YQ==' } },
+  ];
+  let cleaned = false;
+  t.mock.method(model, 'prepareInput', async (messages, inputs) => {
+    assert.deepEqual(messages, [{ role: 'user', content: media }]);
+    assert.equal(inputs.processor, 'paired');
+    return {
+      messages: [{ role: 'user', content: '<image><video>' }],
+      media: { processor: 'grid_vision' },
+      async cleanup() { cleaned = true; },
+    };
+  });
+  const decision = model.decide({ state: 'hang', media }, { signal: controller.signal });
   for (let i = 0; i < 100 && !(await status()).active; i++) await delay(10);
   assert.equal((await status()).active, 1);
   controller.abort();
   await assert.rejects(decision, { name: 'AbortError' });
+  assert.equal(cleaned, true);
   assert.equal((await status()).active, 0);
   assert.equal((await model.decide({ state: 'ready' })).decision, 'yes');
 });
@@ -960,5 +1013,7 @@ test('a text-only model rejects images and video before decoding', async t => {
   await assert.rejects(model.generate([{ role: 'user', content: image }]).next(), { code: 'image_unavailable' });
   const content = [{ type: 'video_url', video_url: { url: 'data:video/mp4;base64,YWJj' } }];
   await assert.rejects(model.generate([{ role: 'user', content }]).next(), { code: 'video_unavailable' });
+  await assert.rejects(model.decide({ state: 'x', media: image }), { code: 'image_unavailable' });
+  await assert.rejects(model.decide({ state: 'x', media: content }), { code: 'video_unavailable' });
   assert.equal(model.describe().activeRequests, 0);
 });

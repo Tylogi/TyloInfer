@@ -97,6 +97,7 @@ int run_mfq_http_transport(
     const auto loaded = config.model_capabilities.value_or(engine.info().capabilities);
     const auto capabilities = tyloi::media::available_inputs(loaded, engine.supports_multimodal_generation());
     const json model_capabilities = model_capability_profile_json(capabilities);
+    const auto decision_inputs = decision_capabilities(engine.info());
     const bool vision_supported = loaded.image_input || loaded.video_input;
 
     httplib::Server server;
@@ -551,6 +552,7 @@ int run_mfq_http_transport(
             {"max_requests", engine.info().max_requests},
             {"probability_available", engine.info().probability},
             {"decisions_available", engine.info().decisions},
+            {"decision_capabilities", model_capability_profile_json(decision_inputs)},
             {"model_capabilities", model_capabilities},
             {"vision_supported", vision_supported},
             {"mtp_supported", capabilities.mtp},
@@ -593,6 +595,7 @@ int run_mfq_http_transport(
         status["chat_template_capabilities"] =
             chat_template_capabilities;
         status["model_capabilities"] = model_capabilities;
+        status["decision_capabilities"] = model_capability_profile_json(decision_inputs);
         status["vision_supported"] = vision_supported;
         status["mtp_supported"] = capabilities.mtp;
         status["mtp_available"] = engine.info().mtp_available;
@@ -856,14 +859,15 @@ int run_mfq_http_transport(
             const auto info = engine.info();
             if (!info.decisions)
                 throw ApiError(501, "decisions_unavailable", "decision reads are unavailable for this model");
-            const auto body = parse_body(req);
+            auto body = parse_body(req);
             const bool internal = req.path == "/runtime/decide";
+            tyloi::engine::EngineRequest work;
             auto decision = info.model_type == "lfm3_d1"
-                ? parse_d1_decision_request(nlohmann::ordered_json::parse(req.body), internal)
-                : parse_decision_request(body, internal);
+                ? parse_runtime_decision(work, nlohmann::ordered_json::parse(req.body), internal,
+                                         decision_inputs, parse_d1_decision_request)
+                : parse_runtime_decision(work, std::move(body), internal, decision_inputs, parse_decision_request);
             if (!decision.model.empty() && decision.model != config.model_name)
                 throw ApiError(404, "model_not_found", "the requested decision model is not served", "model");
-            tyloi::engine::EngineRequest work;
             const auto id = work.id = request_id("decide-");
             work.decision = std::move(decision.input);
             auto output = engine.submit(std::move(work));

@@ -1,6 +1,7 @@
 #include "engine/generation/prefill/preparation.h"
 
 #include "engine/executor.h"
+#include "engine/requests/output.h"
 #include "engine/weights/cache/cache.h"
 #include "engine/weights/cache/workspace.h"
 
@@ -55,6 +56,21 @@ StepResult<models::Prepared> Preparation::next() {
         close();
         std::rethrow_exception(error);
     }
+}
+
+std::optional<StepState> Preparation::advance(InferenceOutput& output, std::optional<models::Prepared>& prompt) {
+    if (output.stopped()) return std::nullopt;
+    auto timer = executor_.timer();
+    auto step = next();
+    if (step.value)
+        timer->stop({step.value->embeddings, step.value->positions, step.value->image_mask});
+    else
+        timer->stop();
+    output.metrics.multimodal_ms += timer->elapsed_ms();
+    if (!step) throw std::runtime_error("media preparation returned no prompt");
+    if (!step.value) return step.state;
+    prompt = std::move(step.value);
+    return std::nullopt;
 }
 
 } // namespace tyloi::engine

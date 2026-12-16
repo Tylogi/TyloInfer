@@ -591,6 +591,16 @@ RoutedGeglu routed_geglu(const Tensor& value_tensor, const Tensor& ids_tensor,
     return cuda::ops::routed_geglu(value, ids, gate_up, down, trace);
 }
 
+Tensor depthwise_conv2d(const Tensor& input, const Tensor& weight) {
+    compatible(input, weight);
+    require_cuda(input);
+    if (input.dim() != 4 || weight.dim() != 4 || input.size(1) != weight.size(0) ||
+        weight.size(1) != 1 || weight.size(2) % 2 != 1 || weight.size(3) % 2 != 1)
+        throw std::invalid_argument("depthwise_conv2d expects [N,C,H,W] and [C,1,kH,kW] with odd kernels");
+    const std::array<int64_t, 2> unit{1, 1}, pad{weight.size(2) / 2, weight.size(3) / 2};
+    return owner(cuda::conv2d(dense(input), dense(weight), {}, unit, pad, unit, input.size(1)));
+}
+
 Tensor axial_rope(const Tensor& value_tensor, const std::vector<std::int32_t>& positions, double theta) {
     const auto& value = ::tyloi::ops::dense(value_tensor);
     input(value);

@@ -331,6 +331,41 @@ void test_cached_video_media_contract() {
     expect_api_error([&] { (void)parse_media(cached, true, model); });
 }
 
+void test_decision_media_contract() {
+    using namespace tyloi::protocol;
+    EngineInfo info;
+    info.multimodal = info.decisions = true;
+    info.capabilities.media_processor = "fixture";
+    info.capabilities.image_input = info.capabilities.video_input = info.capabilities.interleaved_vision = true;
+    assert(!decision_capabilities(info).image_input);
+    info.decision_capabilities = info.capabilities;
+    info.capabilities = {};
+    info.multimodal = false;
+    const auto capabilities = decision_capabilities(info);
+    assert(capabilities.image_input && capabilities.video_input && !info.capabilities.image_input);
+    auto body = nlohmann::ordered_json::parse(
+        R"({"state":"look","questions":{"z":{"type":"noul"},"a":{"type":"noul"}}})");
+    const auto original = body.dump();
+    body["mfq_multimodal"] = grid_media(std::nullopt);
+    EngineRequest work;
+    const auto parse = [&] { return parse_runtime_decision(work, body, true, capabilities, parse_d1_decision_request); };
+    expect_api_error(parse);
+    body["media_prompt"] = "<image><video><video>";
+    expect_api_error([&] { parse_runtime_decision(work, body, false, capabilities, parse_d1_decision_request); });
+    auto decision = parse();
+    assert(decision.input.model_format_request == original && decision.questions.front().id == "z");
+    assert(work.input.media && work.input.media->pixel_values.size() == 20);
+    assert(work.input.prompt == body["media_prompt"].get<std::string>());
+    EngineRequest second;
+    (void)parse_runtime_decision(second, json(body), true, capabilities, parse_decision_request);
+    assert(second.input.media && second.input.media->video_grid.size() == 6);
+    expect_api_error([&] { parse_runtime_decision(second, json(body), true, {}, parse_decision_request); });
+    body["mfq_multimodal"] = grid_media(std::vector<std::string>{std::string(64, 'a'), ""});
+    expect_api_error(parse);
+    body.erase("mfq_multimodal");
+    expect_api_error(parse);
+}
+
 void test_probability_contract() {
     using namespace tyloi::protocol;
     const auto request = parse_score_request({{"prompt", "Q:\nA:"}, {"continuations", {"A", "B"}}, {"mode", "next_token"}});
@@ -413,6 +448,7 @@ int main() {
     test_probability_contract();
     test_benchmark_input_contract();
     test_cached_video_media_contract();
+    test_decision_media_contract();
     test_token_count_contract();
     test_decode_timing();
     {

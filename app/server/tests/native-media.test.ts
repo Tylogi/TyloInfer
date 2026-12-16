@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -13,6 +13,8 @@ import { executable, native } from './fixtures/native-host.ts';
 const shapes = {
   qwen_image: [308, 1536],
   qwen_grid: [308, 1536],
+  d3: [308, 1536],
+  d1: [308, 1536],
   glm_grid: [96, 1176],
   deepseek_v4: [1, 792, 588],
   deepseek_v41: [1, 1581, 588],
@@ -55,6 +57,10 @@ test('native image tensors preserve patch geometry and file framing', native, as
     assert.equal(media.pixel_values.data_length, 4 * shape.reduce((a, b) => a * b));
     assert.equal(media.pixel_values.dtype, 'float32');
     assert.equal((prepared.placeholders as string[]).length, 1);
+    if (processor === 'd1' || processor === 'd3') {
+      const token = processor === 'd1' ? '<|image|>' : '<|image_pad|>';
+      assert.deepEqual(prepared.placeholders, ['<|vision_start|>' + token.repeat(77) + '<|vision_end|>']);
+    }
     if (processor.startsWith('deepseek'))
       assert.deepEqual(prepared.placeholders, ['<｜deepseek_image｜>']);
   }
@@ -136,7 +142,7 @@ test(
   },
 );
 
-test('Qwen4 and MiniCPM prepare the same video with their own frame and token layouts', native, async t => {
+test('native processors prepare the same video with their own frame and token layouts', native, async t => {
   if (['ffmpeg', 'ffprobe'].some(name => spawnSync(name, ['-version']).status !== 0))
     return t.skip('requires ffmpeg and ffprobe');
   const host = new NativeHost();
@@ -153,7 +159,7 @@ test('Qwen4 and MiniCPM prepare the same video with their own frame and token la
   ]);
   assert.equal(ffmpeg.status, 0, ffmpeg.stderr.toString());
   const url = 'data:video/mp4;base64,' + (await readFile(file)).toString('base64');
-  for (const processor of ['qwen_grid', 'minicpm']) {
+  for (const processor of ['qwen_grid', 'd1', 'd3', 'minicpm']) {
     const videos: VideoCache = new Map();
     const cache = { sessionId: 'test', videos };
     const messages = [{ role: 'user' as const, content: [
@@ -170,13 +176,16 @@ test('Qwen4 and MiniCPM prepare the same video with their own frame and token la
       assert.ok(prompt.startsWith('before') && prompt.endsWith('after'));
       assert.equal(media.audio_features, undefined);
       const shape = (media.pixel_values as { shape: number[] }).shape;
-      if (processor === 'qwen_grid') {
+      if (processor !== 'minicpm') {
         assert.deepEqual(shape, [3 * 16 * 32, 1536]);
         const bytes = await readFile(path);
         const offset = (media.video_grid_thw as { data_offset: number }).data_offset;
         assert.deepEqual([0, 4, 8].map(i => bytes.readInt32LE(offset + i)), [3, 16, 32]);
         assert.deepEqual(prompt.match(/<[\d.]+ seconds>/g), ['<0.3 seconds>', '<1.4 seconds>', '<2.6 seconds>']);
-        assert.equal(prompt.split('<|video_pad|>'.repeat(128)).length, 4);
+        const token = processor === 'd1' ? '<|video|>' : '<|video_pad|>';
+        assert.equal(prompt.split(token.repeat(128)).length, 4);
+      }
+      if (processor === 'qwen_grid') {
         const cached = await prepare();
         t.after(cached.cleanup);
         assert.deepEqual(cached.messages, input.messages);
@@ -202,9 +211,11 @@ test('Qwen4 and MiniCPM prepare the same video with their own frame and token la
         ] }]), /placeholder/);
       } else {
         assert.equal(cache.videos.size, 0);
-        assert.equal(shape[0], 3);
-        assert.equal(prompt.match(/<image>/g)?.length, 3);
-        assert.ok(!prompt.includes('<slice>'));
+        if (processor === 'minicpm') {
+          assert.equal(shape[0], 3);
+          assert.equal(prompt.match(/<image>/g)?.length, 3);
+          assert.ok(!prompt.includes('<slice>'));
+        }
       }
     } finally {
       await input.cleanup();
@@ -222,35 +233,63 @@ test('Qwen grids match the official video processor for odd frames and the full 
   });
   await host.start(executable);
   const path = join(directory, 'mfq-multimodal-input.bin');
-  const prepare = async (width: number, height: number, fps: number, indices: number[], cached_hash?: string) => {
+  const prepare = async (processor: string, width: number, height: number, fps: number,
+    indices: number[], cached_hash?: string, readPixels = true) => {
     await writeFile(path, '');
     const result = await host.request('model.prepare', {
-      processor: 'qwen_grid', directory, token: 'ab'.repeat(32),
+      processor, directory, token: 'ab'.repeat(32),
       inputs: [{ type: 'video_url', width, height, fps, indices, timestamps: indices.map(i => i / fps), cached_hash }],
     });
     const media = result.media as {
       video_grid_thw: { data_offset: number };
       pixel_values: { data_offset: number; data_length: number };
     };
-    const bytes = await readFile(path);
+    const bytes = readPixels ? await readFile(path) : undefined;
+    const gridBytes = bytes?.subarray(media.video_grid_thw.data_offset) ?? Buffer.alloc(12);
+    if (!bytes) {
+      const file = await open(path, 'r');
+      try {
+        await file.read(gridBytes, 0, gridBytes.length, media.video_grid_thw.data_offset);
+      } finally {
+        await file.close();
+      }
+    }
     const { data_offset, data_length } = media.pixel_values;
     return {
-      grid: [0, 4, 8].map(i => bytes.readInt32LE(media.video_grid_thw.data_offset + i)),
-      pixels: bytes.subarray(data_offset, data_offset + data_length),
+      grid: [0, 4, 8].map(i => gridBytes.readInt32LE(i)),
+      pixels: bytes ? bytes.subarray(data_offset, data_offset + data_length) : Buffer.alloc(0),
       prompt: (result.placeholders as string[])[0]!,
+      videoHashes: result.video_hashes,
     };
   };
   const raw = Buffer.alloc(178 * 92 * 3 * 5).map((_, i) => (i * i * 13 + i * 67) % 245);
   await writeFile(join(directory, '0.raw'), raw);
-  const odd = await prepare(178, 92, 10, [0, 6, 12, 18, 24]);
+  const odd = await prepare('qwen_grid', 178, 92, 10, [0, 6, 12, 18, 24]);
   assert.deepEqual(odd.grid, [3, 6, 12]);
   assert.deepEqual(odd.prompt.match(/<[\d.]+ seconds>/g), ['<0.3 seconds>', '<1.5 seconds>', '<2.4 seconds>']);
   // CPU Qwen3VLVideoProcessor with the checkpoint configuration, RGB24 input and sampling disabled.
   assert.equal(createHash('sha256').update(odd.pixels).digest('hex'),
     '9435fa7f5a9b5b3e44426dfd979168a8df122d1e2edf0eba33ef9d1a36cc5f49');
-  await assert.rejects(prepare(178, 92, 10, [0]), /frame count/);
+  for (const [processor, marker] of [['d3', '<|video_pad|>'], ['d1', '<|video|>']]) {
+    const prepared = await prepare(processor, 178, 92, 10, [0, 6, 12, 18, 24]);
+    assert.deepEqual(prepared.grid, [3, 6, 12], processor);
+    assert.deepEqual(prepared.prompt.match(/<[\d.]+ seconds>/g),
+      ['<0.3 seconds>', '<1.5 seconds>', '<2.4 seconds>'], processor);
+    assert.equal(prepared.prompt.split(marker).length - 1, 3 * 18, processor);
+    assert.equal(prepared.videoHashes, undefined, processor);
+  }
+  // Five frames are the first odd count where Qwen budgets six temporal frames but D1 rounds to four.
+  // Cache Qwen's side and use a sparse RGB file for D1 so this boundary check does not store 50 MiB on disk.
+  await truncate(join(directory, '0.raw'), 2080 * 2048 * 3 * 5);
+  const edgeQwen = await prepare('qwen_grid', 2080, 2048, 10, [0, 1, 2, 3, 4], 'a'.repeat(64), false);
+  const edgeD1 = await prepare('d1', 2080, 2048, 10, [0, 1, 2, 3, 4], undefined, false);
+  assert.deepEqual(edgeQwen.grid, [3, 126, 128]);
+  assert.deepEqual(edgeD1.grid, [3, 128, 130]);
+  await assert.rejects(prepare('qwen_grid', 178, 92, 10, [0]), /frame count/);
+  await assert.rejects(prepare('d1', 178, 92, 10, [0]), /frame count/);
   await rm(join(directory, '0.raw'));
-  const long = await prepare(1280, 720, 30, Array.from({ length: 64 }, (_, i) => Math.round(i * 967 / 63)), 'a'.repeat(64));
+  const long = await prepare('qwen_grid', 1280, 720, 30,
+    Array.from({ length: 64 }, (_, i) => Math.round(i * 967 / 63)), 'a'.repeat(64));
   assert.deepEqual(long.grid, [32, 28, 52]);
   assert.equal(long.pixels.length, 0);
   assert.equal(long.prompt.split('<|video_pad|>').length - 1, 11648);
@@ -265,6 +304,11 @@ test('native media planning limits frames and rejects unsupported video inputs',
     fps: 10, times: Array.from({ length: count }, (_, i) => i / 10),
   });
   assert.deepEqual((await plan('qwen_grid', 30)).indices, [0, 6, 12, 17, 23, 29]);
+  for (const processor of ['d3', 'd1']) {
+    assert.deepEqual((await plan(processor, 30)).indices, [0, 6, 12, 17, 23, 29]);
+  }
+  assert.equal((await plan('d3', 4000)).indices.length, 32);
+  assert.equal((await plan('d1', 4000)).indices.length, 768);
   assert.deepEqual((await plan('qwen_grid', 1)).indices, [0]);
   assert.deepEqual((await plan('qwen_grid', 5)).indices, [0, 1, 3, 4]);
   assert.deepEqual((await plan('qwen_grid', 3)).indices, [0, 1, 2]);

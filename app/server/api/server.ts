@@ -27,7 +27,7 @@ import type { CacheQuery } from "../../shared/inference/models/types.ts";
 import { Auth, type Scope } from "./auth.ts";
 import { HttpRequest } from "./http.ts";
 import { GenerationController } from "./generation.ts";
-import { integer, messages, object, string } from "./validation.ts";
+import { decision, integer, messages, object, string } from "./validation.ts";
 import { Directories } from "../directories.ts";
 import { ResourceMonitor } from "../monitor.ts";
 
@@ -883,7 +883,7 @@ export class Api {
         }
         if (action === "decide" && method === "POST") {
           http.send(
-            await model.decide(object(await http.json(16 * 1024 * 1024)), {
+            await model.decide(decision(await http.json(16 * 1024 * 1024)), {
               signal: http.signal,
             }),
           );

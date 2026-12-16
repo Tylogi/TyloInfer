@@ -8,7 +8,8 @@ void prepare_request(Request &current, const TextProcessor *text, const EngineIn
     if (current.submitted.decision) {
         if (!text || !info.decisions)
             throw InferenceInputError(InferenceInputErrorCode::Unsupported, "decision reads are unavailable for this model");
-        current.decisions = text->prepare_decisions(*current.submitted.decision, info.max_context);
+        current.decisions = text->prepare_decisions(*current.submitted.decision, info.max_context,
+            current.submitted.input.prompt);
         current.input.sampling.max_tokens = 1;
         current.output.emplace(current.input, nullptr, current.submitted.id);
         return;

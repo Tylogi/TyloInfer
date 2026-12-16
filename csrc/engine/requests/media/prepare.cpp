@@ -164,6 +164,7 @@ ADD_TENSOR(uint8_t, "uint8")
 #undef ADD_TENSOR
 
 void Output::record_video(const Input& input, std::span<const float> pixels) {
+    if (!video_references) return;
     video_hashes.push_back(input.cached_hash.empty()
         ? cache::block_hash_hex(cache::sha256(pixels.data(), pixels.size_bytes()))
         : input.cached_hash);
@@ -182,6 +183,11 @@ const Processor& processor_for(const std::string& name) {
         {"qwen_image", {.prepare = qwen_grid, .reserved = qwen}},
         {"qwen_grid", {.prepare = qwen_grid, .frames = qwen_frames, .reserved = qwen,
                        .system_image = false, .interleaved_vision = true, .video_references = true}},
+        {"d3", {.prepare = d3_grid, .frames = d3_frames, .reserved = qwen,
+                 .system_image = false, .interleaved_vision = true}},
+        {"d1", {.prepare = d1_grid, .frames = qwen_frames,
+                 .reserved = {"<|vision_start|>", "<|image|>", "<|video|>", "<|vision_end|>"},
+                 .system_image = false, .interleaved_vision = true}},
         {"minicpm_mel", {.prepare = minicpm_mel, .audio = true}},
         {"minicpm", {.prepare = minicpm, .frames = minicpm_frames, .separator = "\n",
                      .reserved = {"<image_id>", "</image_id>", "<image>", "</image>", "<slice>", "</slice>",
@@ -291,6 +297,7 @@ Json prepare(const Json& request) {
     }
     require(!inputs.empty(), "Missing media input");
     Output out(dir / "mfq-multimodal-input.bin", request.at("token").get<std::string>());
+    out.video_references = processor.video_references;
     for (const auto& input : inputs) validate(processor, input.type, inputs.size());
     processor.prepare(inputs, out);
     out.finish();

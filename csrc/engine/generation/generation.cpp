@@ -583,23 +583,7 @@ Generation generate_prepared(Native ops, InferenceRequest& input, InferenceOutpu
     std::optional<models::Prepared> prepared;
     if (input.vision && !output.stopped()) {
         Preparation preparation(ops.model.prepare(input.prompt, *input.vision, ops.state), executor, ops.weights);
-        while (!output.stopped()) {
-            StepResult<models::Prepared> step;
-            {
-                auto timer = executor.timer();
-                step = preparation.next();
-                if (step.value)
-                    timer->stop({step.value->embeddings, step.value->positions, step.value->image_mask});
-                else timer->stop();
-                output.metrics.multimodal_ms += timer->elapsed_ms();
-            }
-            if (step.value) {
-                prepared = std::move(*step.value);
-                break;
-            }
-            if (!step) throw std::runtime_error("media preparation returned no prompt");
-            co_yield step.state;
-        }
+        while (auto pending = preparation.advance(output, prepared)) co_yield *pending;
         if (output.stopped()) co_return;
         const auto elapsed = output.metrics.multimodal_ms;
         // A missing video prefix must be reported before any visible progress.

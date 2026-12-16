@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "nlohmann/json.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
@@ -17,6 +18,16 @@ struct Config {
     double full_theta = 0, sliding_theta = 0, full_factor = 1, sliding_factor = 1;
     bool sandwich = true;
     std::vector<std::string> layers;
+    struct Vision {
+        int hidden = 0, intermediate = 0, heads = 0, kv_heads = 0, head_dim = 0;
+        int patch = 0, temporal_patch = 0, merge = 0, kernel = 0;
+        float epsilon = 0;
+        double theta = 0;
+        std::vector<std::string> layers;
+    } vision;
+    int projector_hidden = 0, projector_merge = 0;
+    float projector_epsilon = 0;
+    int image_token = -1, video_token = -1;
 
     static Config parse(const nlohmann::json& root) {
         const auto require = [](bool ok, const char* text) {
@@ -30,13 +41,14 @@ struct Config {
         const auto& t = root.at("text_config");
         require(t.value("model_type", std::string{}) == "lfm3", "native d1 requires LFM3 text layers");
         Config c;
-        const auto positive = [&](const char* key) {
-            const auto& v = t.at(key);
+        const auto dimension = [&](const nlohmann::json& section, const char* key) {
+            const auto& v = section.at(key);
             require(v.is_number_integer() && !v.is_boolean(), "LFM3 geometry must be integer");
             const auto n = v.get<std::int64_t>();
             require(n > 0 && n <= 0x7fffffff, "LFM3 geometry is out of range");
             return int(n);
         };
+        const auto positive = [&](const char* key) { return dimension(t, key); };
         c.hidden = positive("hidden_size"); c.intermediate = positive("intermediate_size");
         c.heads = positive("num_attention_heads"); c.kv_heads = positive("num_key_value_heads");
         c.head_dim = positive("head_dim"); c.vocabulary = positive("vocab_size");
@@ -65,6 +77,41 @@ struct Config {
         require(size.is_number_integer() && size.get<std::int64_t>() >= 2 && size.get<std::int64_t>() <= 128,
                 "invalid trained d1 set size");
         c.set_size = size.get<int>();
+        if (!root.contains("vision_config") || root.at("vision_config").is_null()) return c;
+        const auto& v = root.at("vision_config");
+        require(v.at("in_channels") == 3 && v.at("rope_parameters").at("rope_type") == "axial" &&
+                root.at("projector_hidden_act") == "gelu" && root.at("projector_bias") == true,
+                "unsupported LFM3 vision configuration");
+        c.vision.hidden = dimension(v, "hidden_size");
+        c.vision.intermediate = dimension(v, "intermediate_size");
+        c.vision.heads = dimension(v, "num_attention_heads");
+        c.vision.kv_heads = dimension(v, "num_key_value_heads");
+        c.vision.patch = dimension(v, "patch_size");
+        c.vision.temporal_patch = dimension(v, "temporal_patch_size");
+        c.vision.merge = dimension(v, "spatial_merge_size");
+        c.vision.kernel = dimension(v, "conv_kernel_size");
+        c.vision.epsilon = v.at("norm_eps").get<float>();
+        c.vision.theta = v.at("rope_parameters").at("rope_theta").get<double>();
+        c.vision.layers = v.at("layer_types").get<std::vector<std::string>>();
+        c.vision.head_dim = c.vision.hidden / c.vision.heads;
+        require(c.vision.hidden % c.vision.heads == 0 && c.vision.head_dim % 4 == 0 &&
+                c.vision.heads % c.vision.kv_heads == 0 && c.vision.layers.size() ==
+                static_cast<std::size_t>(dimension(v, "num_hidden_layers")) &&
+                c.vision.kernel % 2 == 1 && std::isfinite(c.vision.epsilon) && c.vision.epsilon > 0 &&
+                std::isfinite(c.vision.theta) && c.vision.theta > 0 &&
+                c.vision.patch == 16 && c.vision.temporal_patch == 2 && c.vision.merge == 2 &&
+                std::all_of(c.vision.layers.begin(), c.vision.layers.end(), [](const auto& kind) {
+                    return kind == "conv" || kind == "full_attention";
+                }), "invalid LFM3 vision geometry");
+        c.projector_hidden = dimension(root, "projector_hidden_size");
+        c.projector_merge = dimension(root, "downsample_factor");
+        c.projector_epsilon = root.at("projector_layer_norm_eps").get<float>();
+        c.image_token = root.at("image_token_id").get<int>();
+        c.video_token = root.at("video_token_id").get<int>();
+        require(c.projector_merge == c.vision.merge && std::isfinite(c.projector_epsilon) &&
+                c.projector_epsilon > 0 && c.image_token >= 0 && c.video_token >= 0 &&
+                c.image_token != c.video_token && c.image_token < c.vocabulary && c.video_token < c.vocabulary,
+                "invalid LFM3 visual projector contract");
         return c;
     }
 };

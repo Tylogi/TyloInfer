@@ -14,6 +14,7 @@ export interface ModelFeatureSet {
 }
 
 export interface ModelCapabilities {
+  media_processor?: string;
   architecture_family: string;
   source: string;
   features: ModelFeatureSet;
@@ -23,6 +24,7 @@ export interface RuntimeCapabilities {
   model: string;
   model_type: string;
   model_capabilities: ModelCapabilities;
+  decision_capabilities?: ModelCapabilities;
   vision_available: boolean;
   mtp_available: boolean;
   duplex_available: boolean;
@@ -71,6 +73,7 @@ export interface RuntimeStatus {
   model?: string;
   model_type?: string;
   model_capabilities?: ModelCapabilities;
+  decision_capabilities?: ModelCapabilities;
   duplex_available?: boolean;
   active_requests?: number;
   total_requests?: number;

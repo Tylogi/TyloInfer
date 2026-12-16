@@ -144,6 +144,7 @@ public:
         const auto loaded = config_.model_capabilities.value_or(engine.info().capabilities);
         const auto capabilities = tyloi::media::available_inputs(loaded, engine.supports_multimodal_generation());
         const json model_capabilities = model_capability_profile_json(capabilities);
+        const auto decision_inputs = decision_capabilities(decisions.info());
         const bool vision_supported = loaded.image_input || loaded.video_input;
 
         RuntimeRequestMetrics request_metrics_store;
@@ -249,6 +250,7 @@ public:
                 {"max_requests", engine.info().max_requests},
                 {"probability_available", engine.info().probability},
                 {"decisions_available", decisions.info().decisions},
+                {"decision_capabilities", model_capability_profile_json(decision_inputs)},
                 {"model_capabilities", model_capabilities},
                 {"vision_supported", vision_supported},
                 {"mtp_supported", capabilities.mtp},
@@ -279,6 +281,7 @@ public:
             value["chat_template_capabilities"] =
                 chat_template_capabilities;
             value["model_capabilities"] = model_capabilities;
+            value["decision_capabilities"] = model_capability_profile_json(decision_inputs);
             value["vision_supported"] = vision_supported;
             value["mtp_supported"] = capabilities.mtp;
             value["mtp_available"] = engine.info().mtp_available;
@@ -399,7 +402,7 @@ public:
                         "stdio request requires a string op");
                 }
                 const std::string op = request["op"].get<std::string>();
-                const json params = request.value("params", json::object());
+                json params = request.value("params", json::object());
                 if (!params.is_object()) {
                     throw ApiError(
                         400, "backend_protocol_error",
@@ -931,18 +934,20 @@ public:
                     const auto info = decisions.info();
                     if (!info.decisions)
                         throw ApiError(501, "decisions_unavailable", "decision reads are unavailable for this model");
+                    tyloi::engine::EngineRequest work;
                     auto decision = info.model_type == "lfm3_d1"
-                        ? parse_d1_decision_request(nlohmann::ordered_json::parse(line).at("params"), true)
-                        : parse_decision_request(params, true);
+                        ? parse_runtime_decision(work, std::move(nlohmann::ordered_json::parse(line).at("params")),
+                                                 true, decision_inputs, parse_d1_decision_request)
+                        : parse_runtime_decision(work, std::move(params), true, decision_inputs, parse_decision_request);
                     if (!decision.model.empty() && decision.model != config_.model_name)
                         throw ApiError(404, "model_not_found", "the requested decision model is not served", "model");
                     auto done = std::make_shared<std::atomic<bool>>(false);
                     auto submitted = std::make_shared<std::atomic<bool>>(false);
-                    tasks.push_back({std::thread([&, id, decision = std::move(decision), done, submitted, registration]() mutable {
+                    work.id = id;
+                    work.decision = std::move(decision.input);
+                    tasks.push_back({std::thread([&, id, decision = std::move(decision), work = std::move(work),
+                                                  done, submitted, registration]() mutable {
                         try {
-                            tyloi::engine::EngineRequest work;
-                            work.id = id;
-                            work.decision = std::move(decision.input);
                             if (registration && *registration->cancelled)
                                 throw ApiError(499, "cancelled", "Cancelled before submission");
                             auto output = decisions.submit(std::move(work));

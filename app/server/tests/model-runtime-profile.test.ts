@@ -194,11 +194,16 @@ test('decision profiles reuse the layer streaming estimate for buffers, tables a
       'model.block.1.mlp.up.weight': { dtype: 'F8_E4M3', nbytes: 8192 },
       'model.token_embedding.weight': { dtype: 'Q4_K', nbytes: 16384 },
       'model.output_norm.weight': { dtype: 'F16', shape: [256], nbytes: 512 },
+      'vision.block.0.attn.qkv.weight': { dtype: 'BF16', shape: [16, 32], nbytes: 1024 },
     },
   };
   const trained = await profileFor(record, inspection);
   assert.deepEqual(trained?.weight_memory, {
     stream_vram_bytes: 278528, stream_ram_bytes: 28672, resident_vram_bytes: 290816,
+  });
+  const resident = await profileFor(record, { ...inspection, vision_resident: true });
+  assert.deepEqual(resident?.weight_memory, {
+    stream_vram_bytes: 279552, stream_ram_bytes: 28672, resident_vram_bytes: 291840,
   });
   const vocabulary = await profileFor(record, { ...inspection, decision_vocabulary_readout: true });
   assert.deepEqual(vocabulary?.weight_memory, {

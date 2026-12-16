@@ -2,7 +2,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct MfqMultimodalInput;
@@ -103,15 +105,20 @@ struct GridMropePositions {
     int decode_delta = 0;
 };
 
-struct GridVisionPrompt {
-    std::vector<GridShape> grids;
-    std::vector<std::int64_t> placeholders;
-    GridMropePositions positions;
+// Pixel spans and references borrow storage from the submitted attachments.
+struct GridMedia {
+    std::span<const std::int32_t> types;
+    std::vector<GridShape> grids, images, videos;
+    std::vector<std::span<const float>> pixels;
+    std::vector<std::string_view> references;
+
+    std::string hash(std::size_t index) const;
+    GridMropePositions positions(const std::vector<std::int64_t>& tokens, std::int64_t image_token,
+        std::int64_t video_token, int merge) const;
 };
 
-GridVisionPrompt prepare_grid_prompt(
-    const MfqMultimodalInput& media, const std::vector<std::int64_t>& tokens,
-    std::int64_t image_id, std::int64_t video_id, const GridVisionConfig& config);
+GridMedia split_grid_media(const MfqMultimodalInput& media, int merge, std::int64_t patch_width);
+void index_grid_pixels(MfqMultimodalInput& media);
 
 GridMropePositions build_grid_mrope_positions(
     const std::vector<std::int64_t>& token_ids,
