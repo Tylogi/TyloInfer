@@ -1207,11 +1207,13 @@ private:
         };
         const bool blockwise = mtp_->blockwise_drafting();
         const auto* conditional = blockwise ? dynamic_cast<const models::ConditionalBlockDraft*>(mtp_) : nullptr;
-        // Only probe a full window when no streamed expert transfers are needed.
+        // A conditional block already produces all positions in one pass.
+        // A greedy walk can trim it before any target experts are requested.
         const bool probe = config_.cuda_graph && device_.is_cuda() && !tree_round_ && !cohort_depth &&
             requests.size() == 1 && requests.front()->speculative && !requests.front()->counts &&
             !requests.front()->depth->fixed_depth() && !requests.front()->depth->parked() &&
-            !requests.front()->token_constraint && weights_.has_full_routed_residency();
+            !requests.front()->token_constraint && ((conditional && requests.front()->sampler->greedy()) ||
+                weights_.has_full_routed_residency());
         const bool adapt_block = conditional && probe &&
             (compact(*requests.front()) || requests.front()->sampler->greedy());
         const bool adapt_chain = !blockwise && probe &&
@@ -1427,7 +1429,6 @@ private:
                 int shared_width = 0;
                 if (greedy_walk && cohort_depth && *cohort_depth > 1 && !tree_round_ &&
                         config_.cuda_graph && device_.is_cuda() && active.size() == requests.size() &&
-                        weights_.has_full_routed_residency() &&
                         std::ranges::all_of(active, [&](const auto& row) {
                             return row.depth == *cohort_depth && row.depth == row.request->depth->maximum_depth();
                         })) {
@@ -1987,12 +1988,14 @@ private:
         for (const auto& request : requests) if (request->speculative)
             horizon = std::min({horizon, context - request->state->position(),
                 std::int64_t(request->generation_limit) - request->produced});
-        const bool resident_block = !ordinary && maximum > 1 && device_.is_cuda() &&
-            config_.cuda_graph && mtp_->blockwise_drafting() && weights_.has_full_routed_residency() &&
+        const bool probe_block = !ordinary && maximum > 1 && device_.is_cuda() &&
+            config_.cuda_graph && mtp_->blockwise_drafting() &&
             std::ranges::all_of(requests, [maximum](const auto& request) {
                 return !request->token_constraint && request->depth->maximum_depth() == maximum;
-            });
-        mtp_cohort_->set_probe_horizon(horizon, resident_block ? maximum : 1, resident_block);
+            }) && (weights_.has_full_routed_residency() ||
+                (dynamic_cast<const models::ConditionalBlockDraft*>(mtp_) &&
+                    std::ranges::all_of(requests, [](const auto& row) { return !row->counts && row->sampler->greedy(); })));
+        mtp_cohort_->set_probe_horizon(horizon, probe_block ? maximum : 1, probe_block);
         if (ordinary) return mtp_cohort_->depth();
         // Reuse a measured width near the end instead of introducing a new graph.
         const auto limit = static_cast<int>(std::clamp<std::int64_t>(horizon - 1, 0, maximum));

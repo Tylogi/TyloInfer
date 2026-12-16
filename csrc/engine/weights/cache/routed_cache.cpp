@@ -2526,7 +2526,8 @@ std::vector<RoutedWorkspaceBacking<std::uint64_t>> RoutedExpertCache::workspace_
             return !image.completion || !image.completion->pending(true);
         },
         [this](auto key) { return routes_ && routes_->retained.contains(key, routes_->experts); },
-        [this](auto key) { return recoverable_device(key, true); }, capacity, trace ? &probe : nullptr);
+        [this](auto key) { return recoverable_device(key, true); }, capacity, trace ? &probe : nullptr,
+        !resident_required_.contains(device.index));
     if (trace) std::fprintf(stderr,
         "runtime_routed_workspace_probe device=%d capacity_query=%d minimum_bytes=%zu "
         "total_backing_bytes=%zu eligible_backing_bytes=%zu pending_backing_bytes=%zu "

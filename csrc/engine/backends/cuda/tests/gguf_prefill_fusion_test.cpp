@@ -1281,6 +1281,13 @@ void test_workspace_loan_lifetime() {
             require(chosen.size() == 2 && std::ranges::all_of(chosen,
                 [page](const auto& backing) { return backing.bytes == page && backing.images.front() != 1; }),
                 "workspace loan did not prioritize joinable mappings over a smaller allocation");
+            const auto with_backup = weights::find_routed_workspace(mapped_choices, device, page + 256, 1,
+                [](const auto& image) -> const auto& { return image.storage(); },
+                [](const auto&) { return true; }, [](int) { return false; }, [](int key) { return key != 3; },
+                nullptr, nullptr, true);
+            require(with_backup.size() == 2 && std::ranges::all_of(with_backup,
+                [page](const auto& backing) { return backing.bytes == page && backing.images.front() != 1; }),
+                "workspace loan skipped a joinable mapping that could be backed up");
             const auto borrowed = mapped_choices.at(2);
             require(weights::reclaim_routed_backing(mapped_choices, device, 256, 1,
                     [](const auto& image) -> const auto& { return image.storage(); },

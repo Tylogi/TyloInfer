@@ -753,6 +753,12 @@ public:
             if (!job.outgoing) refill_bytes += fresh_bytes(planned_slot(job));
         RoutedAllocationBatch refill_backing;
         std::size_t refill_room = device_free;
+        // Idle async-pool pages can back ordinary images, but a new VMM
+        // segment needs physical pages outside that pool.
+        if (refill_bytes >= segment_bytes && refill_room >= segment_bytes) {
+            const auto idle = cuda::default_context(device.index)->available_routed_weight_memory(SIZE_MAX);
+            refill_room -= std::min(refill_room, idle);
+        }
         std::vector<Change> changes;
         std::vector<RoutedResidentCopy> copies;
         std::vector<std::size_t> ends;
