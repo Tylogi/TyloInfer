@@ -528,7 +528,8 @@ std::array<array, 2> mlx_native_gguf_hyper(const array& streams, const array& no
         down.outputs != up.width || up.outputs != width ||
         (inject && (inject->dtype() != float32 || inject->size() != 4 * width)))
         throw std::invalid_argument("native hyper-connection geometry differs");
-    const bool quantized_mix = hidden == 2048 && actual <= 2048 && mlx_native_gguf_q8_hyper_supported(down, up);
+    const bool quantized_mix = hidden == 2048 && actual <= kQ8HyperMaxRows &&
+        mlx_native_gguf_q8_hyper_supported(down, up);
     // On large Apple10 GPUs a 16-row Q8 tile is faster even for a short
     // tail. Normalization masks the padded rows before either projection.
     const int decode_tile = quantized_mix && metal_apple_gpu_core_count() >= 32 ? 16 : 8;

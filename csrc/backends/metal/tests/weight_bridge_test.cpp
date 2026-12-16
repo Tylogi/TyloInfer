@@ -718,7 +718,8 @@ void q8_residual_mixer() {
         const ops::ResidualWeights weights{norm, lower, upper, final ? Tensor{} : inject};
         ops::Residual fused(weights, {2048, 4, 1e-6, final, device, true, 1.});
         ops::Residual plain(weights, {2048, 4, 1e-6, final, device, false, 1.});
-        for (const int n : {1, 2, 3, 8, 9, 11, 16, 17, 21, 24, 25, 30, 32, 33, 45, 64, 65, 128, 167, 256, 512, 513, 1025, 2048, 2049}) {
+        for (const int n : {1, 2, 3, 8, 9, 11, 16, 17, 21, 24, 25, 30, 32, 33, 45, 64, 65, 128, 167, 256, 512, 513, 1025,
+                            2048, 2049, 2050, 4097, 5120, 8192, 8193}) {
             const auto x = mx::reshape(mx::sin(mx::arange(n * width, mx::float32) * .053f), {1, n, width});
             const auto input = metal::tensor(n % 2 ? x : mx::astype(x, mx::bfloat16));
             const auto expected = plain.pre(input), actual = fused.pre(input);

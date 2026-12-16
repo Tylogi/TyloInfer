@@ -23,6 +23,9 @@ struct MlxNativeGgufMoe {
 };
 
 MlxNativeGgufWeight mlx_native_gguf_load(const MfqContainer& model, const std::string& name);
+// Q8_0 mixers normalize and project 32 rows per tile for long prompts.
+// At 8192 rows the largest intermediate (8192 BF16 channels) is 128 MiB.
+inline constexpr int kQ8HyperMaxRows = 8192;
 bool mlx_native_gguf_q8_hyper_supported(const MlxNativeGgufWeight& down, const MlxNativeGgufWeight& up);
 std::array<mlx::core::array, 2> mlx_native_gguf_hyper(const mlx::core::array& streams,
     const mlx::core::array& norm, const MlxNativeGgufWeight& down, const MlxNativeGgufWeight& up,
