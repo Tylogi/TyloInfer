@@ -1,8 +1,7 @@
 // Adapted from Splash 1.8.1 (Apache-2.0), runtime/metal/kernels/
 // common/gguf_matrix_tile.h and decode/linear_gguf_matrix.metal.
-// The draft uses BF16 inputs with affine 4-bit
-// groups of 64, padded rows, and one K partition. The gate and plain passes
-// share the project code and the existing Metal weight planes and epilogues.
+// BF16 activations with affine 4-bit draft weights or Q8_0 output projections.
+// Eight SIMD groups split K inside a threadgroup and reduce directly to BF16.
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 using namespace mpp::tensor_ops;
 namespace draft_matrix {
@@ -14,11 +13,10 @@ inline ushort2 matrix_coord(ushort lane) {
   return ushort2(((lane >> 3) & 1) * 8 + (lane & 1) * 4, ((lane >> 4) & 1) * 4 + ((lane >> 1) & 3));
 }
 
-template <ushort Fragments, class Fold>
+template <class F, ushort Fragments, class Fold>
 inline void matrix_sums(device const bfloat *x, uint input_size, device uchar *w0, device uchar *w1, device uchar *meta,
                         uint column0, uint sg, ushort lane,
                         Fold fold) {
-  using F = FmtAF4G64;
   constexpr auto descriptor = matmul2d_descriptor(kMatrixFragmentRows, columns, kMatrixStep, false, true,
                                                   false, matmul2d_descriptor::mode::multiply_accumulate);
   matmul2d<descriptor, execution_simdgroup> op;
@@ -64,9 +62,15 @@ inline void matrix_sums(device const bfloat *x, uint input_size, device uchar *w
       const typename F::Chunk q = F::loadChunk(g0 + 8 * j * F::P0, g1 + 8 * j * F::P1, chunk);
       const typename F::Meta m = F::loadMeta(gm + 8 * j * F::MetaBytes);
       const auto k = F::coef(m, ushort(g % F::MetaGroups));
-      const uint4 p = F::codes(q);
-      const half4 lo(staged_linear<F>(p.x, k.s.x, k.m.x), staged_linear<F>(p.y, k.s.x, k.m.x));
-      const half4 hi(staged_linear<F>(p.z, k.s.y, k.m.y), staged_linear<F>(p.w, k.s.y, k.m.y));
+      half4 lo, hi;
+      if constexpr (F::Kind == QuantInt8) {
+        lo = half4(as_type<char4>(q.x)) * half(k.s.x);
+        hi = half4(as_type<char4>(q.y)) * half(k.s.y);
+      } else {
+        const uint4 p = F::codes(q);
+        lo = half4(staged_linear<F>(p.x, k.s.x, k.m.x), staged_linear<F>(p.y, k.s.x, k.m.x));
+        hi = half4(staged_linear<F>(p.z, k.s.y, k.m.y), staged_linear<F>(p.w, k.s.y, k.m.y));
+      }
 #pragma unroll
       for (ushort i = 0; i < 4; ++i) {
         first[4 * j + i] = lo[i];
@@ -90,12 +94,12 @@ inline void matrix_sums(device const bfloat *x, uint input_size, device uchar *w
 }
 
 // The eight SIMD groups split K and reduce one tile of 16x32 at a time.
-template <GgufEpilogue Ep, ushort Fragments>
+template <GgufEpilogue Ep, ushort Fragments, class F>
 inline void project(device const bfloat* input, device uchar* w0, device uchar* w1, device uchar* meta,
                     device bfloat* output, device const bfloat* gate, uint4 p, uint tile, uint sg, uint lane,
                     threadgroup float* parts) {
   const uint col0 = tile * columns, tid = sg * 32 + lane;
-  matrix_sums<Fragments>(input, p.y, w0, w1, meta, col0, sg, ushort(lane),
+  matrix_sums<F, Fragments>(input, p.y, w0, w1, meta, col0, sg, ushort(lane),
       [&](ushort fi, auto elements) __attribute__((always_inline)) {
         threadgroup_barrier(mem_flags::mem_threadgroup);
         elements([&](uint row, uint col, float v) __attribute__((always_inline)) {
@@ -114,19 +118,21 @@ inline void project(device const bfloat* input, device uchar* w0, device uchar* 
 }
 } // namespace draft_matrix
 
-#define DRAFT_MATRIX(NAME, EP, FRAGMENTS) \
+#define DRAFT_MATRIX(NAME, EP, FRAGMENTS, FMT) \
 kernel void NAME(device const bfloat* input [[buffer(0)]], device uchar* w0 [[buffer(1)]], \
                  device uchar* w1 [[buffer(2)]], device uchar* meta [[buffer(3)]], \
                  device bfloat* output [[buffer(4)]], device const bfloat* gate [[buffer(5)]], \
                  constant uint4& shape [[buffer(6)]], uint3 pos [[threadgroup_position_in_grid]], \
                  uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) { \
   threadgroup float parts[8 * 512]; \
-  draft_matrix::project<EP, FRAGMENTS>(input, w0, w1, meta, output, gate, shape, pos.x, sg, lane, parts); \
+  draft_matrix::project<EP, FRAGMENTS, FMT>(input, w0, w1, meta, output, gate, shape, pos.x, sg, lane, parts); \
 }
-DRAFT_MATRIX(draft_affine_m32, EpNone, 2)
-DRAFT_MATRIX(draft_affine_gate_m32, EpUpWithGate, 2)
-DRAFT_MATRIX(draft_affine_m48, EpNone, 3)
-DRAFT_MATRIX(draft_affine_gate_m48, EpUpWithGate, 3)
-DRAFT_MATRIX(draft_affine_m64, EpNone, 4)
-DRAFT_MATRIX(draft_affine_gate_m64, EpUpWithGate, 4)
+DRAFT_MATRIX(draft_affine_m32, EpNone, 2, FmtAF4G64)
+DRAFT_MATRIX(draft_affine_gate_m32, EpUpWithGate, 2, FmtAF4G64)
+DRAFT_MATRIX(draft_affine_m48, EpNone, 3, FmtAF4G64)
+DRAFT_MATRIX(draft_affine_gate_m48, EpUpWithGate, 3, FmtAF4G64)
+DRAFT_MATRIX(draft_affine_m64, EpNone, 4, FmtAF4G64)
+DRAFT_MATRIX(draft_affine_gate_m64, EpUpWithGate, 4, FmtAF4G64)
+DRAFT_MATRIX(gguf_matrix_q80_m16, EpNone, 1, FmtQ80)
+DRAFT_MATRIX(gguf_matrix_q80_m32, EpNone, 2, FmtQ80)
 #undef DRAFT_MATRIX

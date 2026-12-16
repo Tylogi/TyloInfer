@@ -37,7 +37,7 @@ array row_major_view(const array& input) {
 
 const char* source_for(const std::string& name) {
     if (name.starts_with("gguf_gdn_q80_")) return native_gguf::gdn_projection_source;
-    if (name.starts_with("draft_affine_")) return native_gguf::draft_matrix_source;
+    if (name.starts_with("draft_affine_") || name.starts_with("gguf_matrix_q80_")) return native_gguf::draft_matrix_source;
     if (name.starts_with("dense_gguf_gate_up_pair")) return native_gguf::dense_pair_source;
     if (name.starts_with("dense_gguf_gate_up")) return native_gguf::dense_source;
     if (name.starts_with("hyper_connection") || name.starts_with("gguf_hyper_"))
@@ -773,7 +773,7 @@ bool draft_projection(const array& input, std::span<const MlxNativeGgufWeight> w
         });
 }
 
-std::shared_ptr<Graph> draft_projection_graph(int count, std::span<const MlxNativeGgufWeight> weights, bool swiglu) {
+std::shared_ptr<Graph> register_projection_graph(int count, std::span<const MlxNativeGgufWeight> weights, bool swiglu) {
     auto result = std::make_shared<Graph>();
     result->inputs = 1 + weights.size() * 3;
     result->pooled = true;
@@ -792,7 +792,9 @@ std::shared_ptr<Graph> draft_projection_graph(int count, std::span<const MlxNati
         const bool up = swiglu && slot != 1;
         const auto segment = QuantizedSegment::planes(w.format, w.storage_outputs(), width,
             {slot, w.planes[0].nbytes()}, {slot + 1, w.planes[1].nbytes()}, {slot + 2, w.planes[2].nbytes()});
-        const auto kernel = std::string(up ? "draft_affine_gate_m" : "draft_affine_m") + std::to_string(rows);
+        const auto prefix = w.format == GGUF_FMT_Q80 ? "gguf_matrix_q80_m" :
+            up ? "draft_affine_gate_m" : "draft_affine_m";
+        const auto kernel = prefix + std::to_string(rows);
         result->commands.add(kernel, {x, segment.plane0, segment.plane1Slot(), segment.meta,
             swiglu && !up ? gate : output, up ? gate : x}, std::array{rows, width, total, offset},
             {std::uint32_t(w.storage_outputs()) / 32, 1, 1}, {256, 1, 1});
@@ -935,11 +937,16 @@ std::vector<array> mlx_native_gguf_project(std::span<const MlxNativeGgufWeight> 
         !(count > 2 && (width > total || total / 64 >= gpu_cores) &&
             std::all_of(weights.begin(), weights.end(), [](const auto& weight) { return weight.format >= 0; }) &&
             capabilities().appleGpuFamily >= 10);
-    const bool matrix = result_dtype == bfloat16 && draft_projection(input, weights);
+    // Eight SIMD groups split K for mid-sized Q8_0 output projections.
+    // Keep the existing 8-row kernel for smaller verification trees.
+    const bool q8_output = count >= 9 && count <= 32 && width == 4096 && total == 2048 &&
+        weights.size() == 1 && weights.front().format == GGUF_FMT_Q80 && weights.front().experts == 1 &&
+        capabilities().appleGpuFamily >= 10 && capabilities().gpuCoreCount >= 32;
+    const bool matrix = result_dtype == bfloat16 && (q8_output || draft_projection(input, weights));
     auto key = graph_key(matrix ? 5 : 1, requested, weights); key.push_back(output_type == float32);
     key.push_back(vector_decode); key.push_back(small_decode ? count : 0);
     auto graph = cached_graph(std::move(key), count <= 32 || matrix, [&] {
-        if (matrix) return draft_projection_graph(count, weights, false);
+        if (matrix) return register_projection_graph(count, weights, false);
         const auto device = capabilities();
         Linear linear(device);
         auto result = std::make_shared<Graph>(); result->inputs = inputs.size(); result->pooled = count <= 32;
@@ -1059,7 +1066,7 @@ static array native_gguf_swiglu_impl(const MlxNativeGgufWeight& gate, const MlxN
     const bool matrix = dtype == bfloat16 && draft_projection(input, weights);
     auto key = graph_key(matrix ? 6 : 2, requested, weights); key.push_back(column_decode ? count : 0); key.push_back(round_fp16);
     auto graph = cached_graph(std::move(key), decode || matrix, [&] {
-        if (matrix) return draft_projection_graph(count, weights, true);
+        if (matrix) return register_projection_graph(count, weights, true);
         if (column_decode) {
             auto result = std::make_shared<Graph>(); result->inputs = inputs.size(); result->pooled = true; result->rows = count;
             std::vector<MetalBuffer> buffers{{0, uint64_t(count) * width * 2}};
