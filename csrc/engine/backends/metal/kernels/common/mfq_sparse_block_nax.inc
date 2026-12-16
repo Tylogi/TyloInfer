@@ -46,6 +46,12 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
     const int ntail = p + 1 - (complete << 2);
     const int U = nsel + (ntail > 0 ? 1 : 0);
     const int nsteps = (U + SB - 1) / SB;
+#if TYLOINFER_QSA_HALF_TILE
+    static_assert(GQA == 8);
+    constexpr short live = 1;
+#else
+    constexpr short live = 2;
+#endif
     const bool r1_ok = fm + 8 < GQA;
     const int h0 = kvh * GQA + fm;
     const int h1 = kvh * GQA + (r1_ok ? fm + 8 : fm);
@@ -188,7 +194,23 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
         s[1][i] = s_ct[8 + i];
       }
 
-#if TYLOINFER_QSA_PREFILL
+#if TYLOINFER_QSA_HALF_TILE
+      // Eight query heads use only the first four values of each fragment.
+      // Both fit in the same exchange. Only a second split step reuses it.
+      UNROLL for (short f = 0; f < 2; ++f) {
+        UNROLL for (short j = 0; j < 4; ++j) {
+          xchg[dh][lane * 8 + f * 4 + j] = s[f][j];
+        }
+      }
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+      UNROLL for (short f = 0; f < 2; ++f) {
+        UNROLL for (short j = 0; j < 4; ++j) {
+          s[f][j] += xchg[1 - dh][lane * 8 + f * 4 + j];
+        }
+      }
+      if (step + TYLOINFER_QSA_SPLIT_PARTITIONS < nsteps)
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+#elif TYLOINFER_QSA_PREFILL
       if (dh == 0) {
         UNROLL for (short f = 0; f < 2; ++f) {
           UNROLL for (short i = 0; i < 8; ++i) {
@@ -236,12 +258,12 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
           const bool ok = j < nvis[f];
 #endif
           s[f][j] = ok ? s[f][j] * scale2 : -INFINITY;
-          s[f][4 + j] = ok ? s[f][4 + j] * scale2 : -INFINITY;
+          if constexpr (live == 2) s[f][4 + j] = ok ? s[f][4 + j] * scale2 : -INFINITY;
         }
       }
 
-      float factor[2];
-      UNROLL for (short i = 0; i < 2; ++i) {
+      float factor[2] = {1.f, 1.f};
+      UNROLL for (short i = 0; i < live; ++i) {
         float m = -INFINITY;
         UNROLL for (short f = 0; f < 2; ++f) {
           m = max(m, max(max(s[f][4 * i], s[f][4 * i + 1]), max(s[f][4 * i + 2], s[f][4 * i + 3])));
@@ -263,7 +285,7 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
         sum_s[i] = sum_s[i] * factor[i] + rs;
       }
 
-      if (simd_any(factor[0] != 1.0f || factor[1] != 1.0f)) {
+      if ((live == 2 || step != partition) && simd_any(factor[0] != 1.0f || factor[1] != 1.0f)) {
         UNROLL for (short h = 0; h < 2; ++h) {
           UNROLL for (short j = 0; j < 4; ++j) {
             of0[8 * h + j] *= factor[0];
@@ -314,7 +336,7 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
         {
           vec<float, 8> rest = s[f];
           UNROLL for (short tt = 0; tt < 2; ++tt) {
-            UNROLL for (short i = 0; i < 8; ++i) {
+            UNROLL for (short i = 0; i < 4 * live; ++i) {
               const half piece = half(rest[i]);
               pc[tt][i] = piece;
               rest[i] -= float(piece);
@@ -335,8 +357,8 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
             vb_ct[28 + j] = rb[4 + j];
           }
           UNROLL for (short i = 0; i < 8; ++i) {
-            pa_ct[i] = pc[0][i];
-            pa_ct[8 + i] = pc[1][i];
+            pa_ct[i] = i < 4 * live ? pc[0][i] : half(0.f);
+            pa_ct[8 + i] = i < 4 * live ? pc[1][i] : half(0.f);
           }
           if (id == 0) {
             pv_op.run(pa_ct, vb_ct, of0);

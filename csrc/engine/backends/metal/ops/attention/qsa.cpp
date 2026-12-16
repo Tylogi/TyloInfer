@@ -7,6 +7,7 @@
 #include "engine/state/sequence.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/backends/metal/native/device.h"
+#include "engine/backends/metal/native/kernel.h"
 #include "engine/backends/metal/native/env.h"
 #include "engine/backends/metal/ops/attention/attention.h"
 #include "engine/backends/metal/ops/attention/kv.h"
@@ -27,6 +28,75 @@ namespace mx = mlx::core;
 namespace {
 using metal::as_array;
 using metal::tensor;
+
+bool fused_tree_scores(const QsaConfig& c, int count) {
+    return c.heads == 16 && c.index_heads == 4 && c.index_width == 128 && c.rotary == 64 &&
+        count <= 8 && metal::metal_apple_gpu_core_count() >= 32;
+}
+
+mx::array tree_index_scores(const mx::array& query, const mx::array& pooled, const mx::array& prior,
+        const mx::array& current, const mx::array& norm, std::span<const int> paths,
+        int suffix, int position, float theta, float eps) {
+    static const auto kernel = [] {
+        mx::CompileOptions options;
+        options.math_mode = mx::MathMode::Fast;
+        return metal::custom_kernel("tylo_qsa_tree_index_scores",
+            {"query", "pooled", "prior", "current", "norm", "paths", "params", "scalars"}, {"scores"},
+            R"METAL(
+        const uint lane = thread_index_in_simdgroup;
+        const uint key = threadgroup_position_in_grid.x * 4 + simdgroup_index_in_threadgroup;
+        const uint row = threadgroup_position_in_grid.y;
+        const uint full = uint(pooled_shape[1]), cols = full + 2;
+        if (key >= cols) return;
+        const uint d = lane * 4;
+        float4 v;
+        if (key < full) {
+            const auto p = pooled + key * 128 + d;
+            v = float4(p[0], p[1], p[2], p[3]);
+        } else {
+            // Only the last two pools depend on this branch. Fill them from
+            // the incomplete committed block followed by this node's path.
+            const uint block = key - full, suffix = uint(params[0]);
+            const auto path = paths + row * 9;
+            half4 sum(0);
+            for (uint i = 0; i < 4; ++i) {
+                const uint idx = block * 4 + i;
+                const bool in_tree = idx >= suffix && idx - suffix < uint(path[0]);
+                const auto p = in_tree ? current + uint(path[1 + idx - suffix]) * 128 + d
+                    : prior + (idx < suffix ? idx : 0) * 128 + d;
+                sum += half4(p[0], p[1], p[2], p[3]);
+            }
+            const float4 means = float4(sum * 0.25h);
+            float squares = 0.f;
+            for (uint j = 0; j < 4; ++j) squares += means[j] * means[j];
+            const float inv = metal::precise::rsqrt(simd_sum(squares) / 128.f + scalars[1]);
+            for (uint j = 0; j < 4; ++j)
+                v[j] = float(half(means[j] * inv * norm[d + j]));
+            // The 64 rotary channels pair columns 32 apart, eight lanes here.
+            const int pos = params[1] + int(block * 4);
+            for (uint j = 0; j < 4; ++j) {
+                const float other = simd_shuffle_xor(v[j], 8);
+                if (d < 64) {
+                    const float angle = float(pos) * pow(scalars[0], -2.f * float((d + j) % 32) / 64.f);
+                    const float x = v[j] * cos(angle), y = other * sin(angle);
+                    v[j] = float(half(d < 32 ? x - y : x + y));
+                }
+            }
+        }
+        for (uint head = 0; head < 4; ++head) {
+            const auto q = query + (row * 4 + head) * 128 + d;
+            const float score = simd_sum(dot(v, float4(q[0], q[1], q[2], q[3])));
+            if (!lane) scores[(row * 4 + head) * cols + key] = score;
+        }
+        )METAL", "", true, false, options);
+    }();
+    const int cols = pooled.shape(1) + 2, count = query.shape(1);
+    return kernel({query, pooled, prior, current, norm,
+        mx::array(paths.data(), {count, 9}, mx::int32),
+        mx::array({suffix, position}, mx::int32), mx::array({theta, eps}, mx::float32)},
+        {{1, count, 4, cols}}, {mx::float32}, {((cols + 3) / 4) * 128, count, 1}, {128, 1, 1},
+        {{"T", query.dtype()}}, std::nullopt, false, {})[0];
+}
 
 std::size_t add_bytes(std::size_t a, std::size_t b) {
     if (b > std::numeric_limits<std::size_t>::max() - a) throw std::overflow_error("QSA cache size overflow");
@@ -178,6 +248,11 @@ Qsa::Qsa(QsaWeights weights, QsaConfig config) : impl_(std::make_unique<Impl>(st
                 const std::array<int, 9> path{1, 0};
                 for (const auto type : {mx::bfloat16, mx::float16}) {
                     auto index = mx::zeros({1, 1, int(c.index_heads), 128}, type);
+                    if (fused_tree_scores(c, 1)) {
+                        auto raw = mx::zeros({1, 1, 128}, mx::float16);
+                        preparation->add(tree_index_scores(index, pools, raw, raw, as_array(impl_->norm_weights[3]),
+                            path, 0, length, float(c.rope_base), float(c.eps)));
+                    }
                     auto scores = metal::mlx_sparse_indexer_head_scores(index, pools);
                     preparation->add(metal::mlx_sparse_tree_attention(query, cache, cache, leaf, leaf, scores, path));
                 }
@@ -621,24 +696,37 @@ std::vector<Tensor> Qsa::forward_tree_batch(std::span<const TreeRow> rows, bool 
                 state.pooled.append(tensor(pool(raw, 0, full - begin, begin * 4 + int(row.position_delta))));
             }
             auto iq = mx::slice(prologue.index_query, {0, first, 0, 0}, {1, last, int(c.index_heads), 128});
-            auto scores = metal::mlx_sparse_indexer_head_scores(iq, as_array(state.pooled.view()));
-            std::vector<int> paths(count * 9), gather(count * 8);
+            std::vector<int> paths(count * 9);
             for (int node = 0; node < count; ++node) {
                 const auto path = tree_path(row.parents, node);
                 paths[node * 9] = int(path.size());
                 std::copy(path.begin(), path.end(), paths.begin() + node * 9 + 1);
-                for (int j = 0; j < 8; ++j)
-                    gather[node * 8 + j] = j < suffix ? j :
-                        (j - suffix < int(path.size()) ? suffix + path[j - suffix] : 0);
             }
             auto raw = mx::astype(as_array(tapes.back().index), mx::float16);
-            if (suffix) raw = mx::concatenate({as_array(slice(state.index.view(), 1, base, history)), raw}, 1);
-            auto tail = mx::take(mx::reshape(raw, {suffix + count, 128}),
-                mx::array(gather.data(), {count, 8}, mx::int32), 0);
-            auto extra = pool(tail, 0, 2, base + int(row.position_delta));
-            auto extra_scores = metal::mlx_sparse_indexer_head_scores(
-                mx::reshape(iq, {count, 1, int(c.index_heads), 128}), extra);
-            scores = mx::concatenate({scores, mx::reshape(extra_scores, {1, count, int(c.index_heads), 2})}, 3);
+            auto scores = [&] {
+                const auto pooled = as_array(state.pooled.view());
+                const auto prior = suffix ? as_array(slice(state.index.view(), 1, base, history)) : raw;
+                const auto start = base + int(row.position_delta);
+                if (fused_tree_scores(c, count))
+                    return tree_index_scores(iq, pooled, prior, raw, norm, paths,
+                        suffix, start, float(c.rope_base), float(c.eps));
+
+                std::vector<int> gather(count * 8);
+                for (int node = 0; node < count; ++node) {
+                    const auto* path = paths.data() + node * 9;
+                    for (int j = 0; j < 8; ++j)
+                        gather[node * 8 + j] = j < suffix ? j :
+                            (j - suffix < path[0] ? suffix + path[1 + j - suffix] : 0);
+                }
+                auto prefix = metal::mlx_sparse_indexer_head_scores(iq, pooled);
+                auto joined = suffix ? mx::concatenate({prior, raw}, 1) : raw;
+                auto tail = mx::take(mx::reshape(joined, {suffix + count, 128}),
+                    mx::array(gather.data(), {count, 8}, mx::int32), 0);
+                auto extra = pool(tail, 0, 2, start);
+                auto extra_scores = metal::mlx_sparse_indexer_head_scores(
+                    mx::reshape(iq, {count, 1, int(c.index_heads), 128}), extra);
+                return mx::concatenate({prefix, mx::reshape(extra_scores, {1, count, int(c.index_heads), 2})}, 3);
+            }();
             outputs.push_back(metal::mlx_sparse_tree_attention(part(prologue.query), history_keys, history_values,
                 keys, current_values, scores, paths));
             continue;

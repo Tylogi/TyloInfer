@@ -186,7 +186,8 @@ void check(int index_width) {
     compare(grid_model.forward(grouped, duplicate(hidden_rows), four_axes, four_axes, false),
         ops::cat(expected, 0), "four-axis QSA positions retained the non-rotary axis");
 }
-void trees(int heads, int width, mx::Dtype dtype, bool block_drafting = true, int prefix_size = 19) {
+void trees(int heads, int width, mx::Dtype dtype, bool block_drafting = true, int prefix_size = 19,
+        int rotary = 32) {
     constexpr int hidden = 16, kv = 2;
     const bool sparse = prefix_size >= 2048;
     const int index_width = sparse ? 128 : 32, index_heads = sparse ? 4 : 2;
@@ -201,7 +202,7 @@ void trees(int heads, int width, mx::Dtype dtype, bool block_drafting = true, in
     weights.index_query_norm = data({index_width}, .8f); weights.index_key_norm = data({index_width}, .9f);
     const bool long_prefix = prefix_size >= 128;
     ops::QsaConfig config{heads, kv, width, index_heads, index_width, 4,
-        long_prefix ? 2048 : 128, long_prefix ? 4096 : 256, 1e-6, 32, 10000,
+        long_prefix ? 2048 : 128, long_prefix ? 4096 : 256, 1e-6, rotary, 10000,
         {}, false, {}, Device{DeviceType::metal}};
     metal::MlxKernelPreparation preparation(32, 16);
     preparation.set_block_drafting(block_drafting);
@@ -277,6 +278,9 @@ int main() {
         trees(16, 256, mx::bfloat16, true, 160);
         trees(16, 256, mx::bfloat16, true, 1024);
         trees(16, 256, mx::bfloat16, true, 2051);
+        // Two adjacent histories per run cover every partial four-token pool.
+        trees(16, 256, mx::bfloat16, true, 2051, 64);
+        trees(16, 256, mx::bfloat16, true, 2053, 64);
         executor.drain();
         std::cout << "Metal QSA: fused decode, incremental pools, truncation and prefix restore PASS\n";
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

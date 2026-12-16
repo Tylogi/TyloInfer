@@ -814,6 +814,7 @@ private:
                 const int params[] = {configuration.query_offset, configuration.keys, configuration.queries};
                 const float scale[] = {configuration.scale};
             )MSL";
+            if (simd_tree_reduction()) source += "\n#define TYLOINFER_QSA_HALF_TILE 1\n";
             source += kSparseBlockNaxSource;
             source += "\n}\ntemplate [[host_name(\"" + name + "\")]] [[kernel]] decltype("
                 + name + "<" + (dtype_ == mlx::core::float16 ? "half" : "bfloat") + ">) "
