@@ -2,6 +2,7 @@
 #include "components/error.h"
 #include "engine/backends/cuda/kernels/attention/qsa/ram.h"
 #include "engine/backends/cuda/native/context.h"
+#include "engine/backends/cuda/native/branches.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/dma_batch.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
@@ -785,6 +786,14 @@ struct StageArena {
     ~StageArena(){if(host_bytes)pinned_account->physical.fetch_sub(host_bytes);}
 };
 constexpr int max_stage_queries=8;
+constexpr bool fixed_stage_window(int queries,int count) {
+    return queries>1 && queries<=32 && count<=1024;
+}
+// Two multi-query lanes can share a reserved window without sharing the
+// per-block owner indices used to deduplicate their selected rows.
+constexpr int64_t owner_entries(int capacity,int queries) {
+    return int64_t(capacity)*(queries>=4?2:1);
+}
 std::shared_ptr<StageArena> allocate_stage_arena(int capacity,int count,int queries,std::size_t stride,
         const ::tyloi::TensorOptions& options,const std::shared_ptr<RamAccount>& pinned_account,
         bool decode) {
@@ -793,7 +802,7 @@ std::shared_ptr<StageArena> allocate_stage_arena(int capacity,int count,int quer
     arena->stride=stride;arena->pinned_account=pinned_account;arena->queries=queries;
     const auto slots=int64_t(queries)*count;
     arena->payload=::tyloi::cuda::empty({slots*int64_t(stride)},options.dtype(::tyloi::kUInt8));
-    arena->first=::tyloi::cuda::empty({capacity},options.dtype(::tyloi::kInt32));
+    arena->first=::tyloi::cuda::empty({decode?owner_entries(capacity,queries):capacity},options.dtype(::tyloi::kInt32));
     arena->missing=::tyloi::cuda::empty({1+slots},options.dtype(::tyloi::kInt32));
     arena->views=::tyloi::cuda::empty({slots*int64_t(sizeof(qsa::TqBlockView))},options.dtype(::tyloi::kUInt8));
     arena->host_missing=::tyloi::cuda::empty({1+slots},options.device(::tyloi::kCPU).dtype(::tyloi::kInt32).pinned_memory(true));
@@ -1610,6 +1619,11 @@ int QsaRamCache::maximum_decode_queries() noexcept { return max_stage_queries; }
 int QsaRamCache::decode_stage_capacity() const noexcept {
     return impl_->arena ? impl_->arena->queries : 0;
 }
+bool QsaRamCache::independent_stage(int queries) const noexcept {
+    const auto& s=*impl_;
+    return fixed_stage_window(queries,s.count) && queries<=decode_stage_capacity()/2 && !s.ssd_enabled &&
+        s.gpu_cache.sets && !s.shared_cache_bytes && s.cache_directory.defined();
+}
 bool QsaRamCache::can_reserve_decode_stage(int queries) const noexcept {
     return queries > std::max(decode_stage_capacity(), impl_->declined_decode_queries);
 }
@@ -1750,7 +1764,7 @@ std::pair<std::size_t,std::size_t> QsaRamCache::graph_growth(std::span<QsaRamCac
         const auto selected=std::size_t(arena ? arena->queries : queries)*s.count;
         if(!arena && pending.insert(key).second) {
             const auto missing=(1+selected)*sizeof(std::int32_t);
-            gpu+=selected*2*s.fp16_bytes+std::size_t(s.capacity)*sizeof(std::int32_t)+missing+selected*sizeof(qsa::TqBlockView);
+            gpu+=selected*2*s.fp16_bytes+owner_entries(s.capacity,queries)*sizeof(std::int32_t)+missing+selected*sizeof(qsa::TqBlockView);
             const auto export_bytes=missing+selected*sizeof(qsa::SelectedBlock);
             pinned+=export_bytes;
             host+=export_bytes+selected*sizeof(qsa::SelectedBlock);
@@ -2360,8 +2374,8 @@ QsaRamCache::Tensor QsaRamCache::stage(const Tensor& selected,int queries,int co
     // New GPU appends are not immutable RAM records yet. They bypass the
     // persistent LRU until their archive has completed and been published.
     const bool unique=!prefill_stage && unique_selection && queries==1 && !has_ssd && !selection_ready;
-    const bool window=!prefill_stage && !has_ssd && !selection_ready && queries>1 &&
-        queries<=32 && count<=1024 && s.cache_directory.defined();
+    const bool window=!prefill_stage && !has_ssd && !selection_ready &&
+        fixed_stage_window(queries,count) && s.cache_directory.defined();
     const auto shared_sets=(unique || window)?QsaSharedRamStageCache::set_count(s.shared_cache_bytes,std::min(s.cache_stride,s.spill_stride)):0;
     if(shared_sets && !s.shared_cache_stream) {
         const auto* executor=Executor::active();
@@ -2371,17 +2385,25 @@ QsaRamCache::Tensor QsaRamCache::stage(const Tensor& selected,int queries,int co
     // The descriptor and generation checks are identical for per-layer and
     // shared fixed-width slots. Non-unique windows supply an ownership table.
     const bool fixed=(unique || window) && s.cache_directory.defined() && (s.gpu_cache.sets || use_shared);
+    Tensor side_views;
     if(!split_copy && !fixed)publish_append();
     if(split_copy) {if(hydrate_missing)stage_step(qsa::RamStageStep::Hydrated);}
     else if(fixed) {
+        const bool side=window && DecodeWindow::recording() && SideBranch::Scope::on_side_stream(stream)
+            && independent_stage(queries);
+        if(side && queries>a.queries/2)throw std::logic_error("Parallel QSA staging requires a second query window");
+        const auto start=side?int64_t(a.queries/2)*count:0;
+        const auto offset=start*a.stride;
+        auto views=side?a.views.narrow(0,start*sizeof(qsa::TqBlockView),int64_t(queries)*count*sizeof(qsa::TqBlockView)):a.views;
         check(qsa::tq_stage_ram_selected_fixed(
             s.sources.data_ptr<qsa::RamBlockView>(),s.capacity,selected.data_ptr<qsa::SelectedBlock>(),queries*count,
-            a.views.data_ptr<qsa::TqBlockView>(),a.payload.data_ptr(),a.payload.numel(),a.stride,
+            views.data_ptr<qsa::TqBlockView>(),a.payload.data_ptr<std::uint8_t>()+offset,a.payload.numel()-offset,a.stride,
             s.cache_parameters.data_ptr<qsa::RamStageCache>(),s.cache_directory.data_ptr<std::int32_t>(),
             nullptr,nullptr,stream,appended>0?qsa::RamStageAppend{live.data_ptr<qsa::TqBlockView>(),
                 position.defined()?position.data_ptr<int64_t>():nullptr,host_position,appended,
                 unsigned(s.fp16_bytes),unsigned(s.affine_bytes)}:qsa::RamStageAppend{},
-                window?a.first.data_ptr<std::uint32_t>():nullptr));
+                window?a.first.data_ptr<std::uint32_t>()+(side?s.capacity:0):nullptr));
+        if(side)side_views=std::move(views);
     }
     else if(s.gpu_cache.sets || use_shared) {
         qsa::RamStageCache envelope{};
@@ -2414,7 +2436,7 @@ QsaRamCache::Tensor QsaRamCache::stage(const Tensor& selected,int queries,int co
         static thread_local unsigned reported=0;const unsigned mask=1u<<(queries-1);
         if(!(reported&mask)){reported|=mask;std::fprintf(stderr,"native_qsa_ram_stage actual_match=1 queries=%d bits=%d union_copy=1 cache_bytes=%zu shared_stream_arena=1 fixed_stage=%d\n",queries,s.bits,s.gpu_cache.payload_bytes,int(fixed));}
     }
-    return a.views;
+    return side_views.defined()?side_views:a.views;
 }
 void QsaRamCache::observe(const std::vector<double>& hits,std::uint64_t epoch) {
     auto& s=*impl_;s.drain();std::vector<std::size_t> touched;
@@ -2466,10 +2488,17 @@ void QsaRamCache::wait(){
     }
 }
 void QsaRamCache::truncate(std::size_t blocks){
+    truncate(blocks,false);
+}
+void QsaRamCache::truncate(std::size_t blocks,bool undo_append){
     if (!blocks) impl_->declined_decode_queries = 0;
     impl_->prefill.valid_blocks=std::min(impl_->prefill.valid_blocks,blocks);
     impl_->wait();impl_->store->truncate(blocks);impl_->update_account();impl_->drain();
-    impl_->worker->budget();
+    // Undoing a speculative append can only shrink the working set. Use
+    // the same sampling interval and pressure trigger as canonical append.
+    if (!undo_append || !blocks || !impl_->budget_sampled ||
+            impl_->account->logical.load()>impl_->sampled_budget)
+        impl_->worker->budget();
 }
 bool QsaRamCache::graph_safe() const {
     return (!impl_->ssd_enabled || !impl_->maintenance.valid()) && !impl_->store->has_spilled_blocks();

@@ -659,7 +659,7 @@ template<class Key, class Value, class Hash, class Storage, class Ready, class R
 std::vector<RoutedWorkspaceBacking<Key>> find_routed_workspace(const Lru<Key, Value, Hash>& cache,
         Device device, std::size_t minimum, long references_per_image,
         Storage storage, Ready ready, Retained retained, Backed backed, std::size_t* capacity = nullptr,
-        RoutedWorkspaceProbe* probe = nullptr) {
+        RoutedWorkspaceProbe* probe = nullptr, bool allow_backup = false) {
     struct Candidate {
         RoutedWorkspaceBacking<Key> backing;
         bool ready = true, recoverable = true, joinable = false;
@@ -710,7 +710,7 @@ std::vector<RoutedWorkspaceBacking<Key>> find_routed_workspace(const Lru<Key, Va
         std::unordered_map<std::size_t, std::size_t> joined_sizes;
         for (auto& candidate : candidates) {
             candidate.recoverable = std::ranges::all_of(candidate.backing.images, backed);
-            if (candidate.recoverable &&
+            if ((candidate.recoverable || allow_backup) &&
                     context->routed_segment_bytes((*candidate.backing.storage)->base) == candidate.backing.bytes) {
                 candidate.joinable = true;
                 joined_sizes[candidate.backing.bytes] += candidate.backing.bytes;
@@ -722,13 +722,13 @@ std::vector<RoutedWorkspaceBacking<Key>> find_routed_workspace(const Lru<Key, Va
                 preferred = size;
                 largest = total;
             }
-        std::sort(candidates.begin(), candidates.end(), [preferred](const auto& a, const auto& b) {
-            // Keep unique coverage before comparing heat or allocation shape.
-            if (a.recoverable != b.recoverable) return a.recoverable;
-            // Restorable mappings can join into a large projection/attention
-            // arena. Their images return to the same backing on completion.
+        // Only trade a backup copy for mappings that can cover the loan.
+        const bool join = allow_backup && minimum > preferred && largest >= minimum;
+        std::sort(candidates.begin(), candidates.end(), [preferred, join](const auto& a, const auto& b) {
             const bool a_contiguous = a.joinable && a.backing.bytes == preferred;
             const bool b_contiguous = b.joinable && b.backing.bytes == preferred;
+            if (join && a_contiguous != b_contiguous) return a_contiguous;
+            if (a.recoverable != b.recoverable) return a.recoverable;
             if (a_contiguous != b_contiguous) return a_contiguous;
             if (a.backing.retained != b.backing.retained) return !a.backing.retained;
             return a.last_use < b.last_use;

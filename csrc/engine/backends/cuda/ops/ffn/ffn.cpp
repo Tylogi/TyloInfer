@@ -540,9 +540,16 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
         const bool reduce_pairs = streamed && selected.ggml && !selected.tq.gate;
         const auto* scalar = gate_weight.representation<DenseTensor>();
         const auto gate_fused = cuda::options::shared_gate_fused();
-        bool defer_gate = reduce_pairs && shared_input.defined() && !spec.shared_scale &&
+        // The reduction consumes the original activation. An interleaved
+        // projection can prepare its own input and still fuse the gate.
+        bool defer_gate = reduce_pairs && !spec.shared_scale &&
+            shared_source.dim()==2 && shared_source.scalar_type()==kFloat16 &&
+            shared_source.sizes()==source.sizes() && shared_source.device()==source.device() &&
+            shared_source.size(0)>0 && shared_source.size(0)<=32 &&
+            (projection_rows<=0 || shared_source.size(0)<=projection_rows) &&
             (!gate_fused || *gate_fused) && cuda::env_flag("TYLOINFER_MOE_FUSED_SHARED_REDUCE", true) &&
             scalar && !scalar->is_encoded() && scalar->scalar_type()==kFloat32 && scalar->is_contiguous() &&
+            scalar->dim()==2 && scalar->size(0)==1 && scalar->size(1)==shared_source.size(1) &&
             scalar->device()==source.device() && shared_source.is_contiguous() &&
             shared_source.size(1)==selected.down_weight.size(1);
         const auto project_shared = [&] {

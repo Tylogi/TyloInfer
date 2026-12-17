@@ -52,12 +52,22 @@ public:
             standard_warmup_ = 2;
         }
     }
-    void set_probe_horizon(std::int64_t tokens, int first_depth = 1) noexcept {
-        if (!horizon_) current_ = first_depth_ = std::clamp(first_depth, 1, maximum_);
+    void set_probe_horizon(std::int64_t tokens, int first_depth = 1, bool resident_block = false,
+                           bool estimate_cost = false) noexcept {
+        if (!horizon_) {
+            current_ = first_depth_ = std::clamp(first_depth, 1, maximum_);
+            // A block proposal pays for all positions at once. A planner may
+            // start with a shorter width and calibrate on observed yield.
+            estimate_cost_ = estimate_cost && resident_block;
+            defer_standard_ = resident_block && (estimate_cost_ || first_depth_ > 1) &&
+                !ordinary_requests_ && !remaining_;
+            if (defer_standard_) standard_warmup_ = 0;
+        }
         horizon_ = std::max<std::int64_t>(0, tokens);
     }
     void interrupt() noexcept { finished_.reset(); last_depth_ = -1; }
     int depth(int limit = kMaximumReportedDraftDepth) const noexcept {
+        if (defer_standard_) return std::clamp(limit, 0, current_);
         if (standard_warmup_ || standard_.size() < 3 || remaining_) return 0;
         if (current_ <= limit) return current_;
         int best = 0;
@@ -81,6 +91,9 @@ public:
     void observe(int depth, std::span<const int> accepted, Clock::time_point started,
         Clock::time_point finished, bool stable, bool interrupted) {
         if (interrupted) { interrupt(); return; }
+        if (defer_standard_ && (!depth || accepted.empty() || (!estimate_cost_ &&
+                std::ranges::any_of(accepted, [depth](int n) { return n < depth; }))))
+            defer_standard_ = false;
         ++yield_epoch_;
         // A completed window still supplies valid accepted tokens when its
         // timing includes graph initialization or cache maintenance. Exclude
@@ -98,6 +111,11 @@ public:
             last_yield_epoch_[depth]=yield_epoch_;
             weight += .08 * (1. - weight);
             committed_mean_[depth] += .08 / weight * (committed - committed_mean_[depth]);
+            // Compare with the same bandwidth/compute prior used for
+            // unmeasured graph widths. Calibrate periodically on long runs.
+            if (defer_standard_ && estimate_cost_ && (committed_mean_[depth] < std::sqrt(1. + depth) ||
+                    elapsed_ms_ >= next_baseline_refresh_ms_))
+                defer_standard_ = false;
             if (first_depth_ > 1 && depth == first_depth_) {
                 for (int shorter = 1; shorter < depth; ++shorter) {
                     const auto prefix = std::accumulate(accepted.begin(), accepted.end(), 0.,
@@ -158,6 +176,7 @@ public:
         }
         append(samples, ms);
         last_seen_[depth] = elapsed_ms_;
+        if (standard_.size() < 3) return;
         if (horizon_) {
             if (const auto plain = cost(0))
                 saved_ms_ = std::max(0., saved_ms_ + *plain * yield(depth) - ms);
@@ -259,6 +278,7 @@ public:
         }
     }
     void start_parked(std::uint64_t remaining, std::uint64_t next = 0) {
+        defer_standard_ = false;
         remaining_ = remaining;
         confirm_loss_ = false;
         recheck_without_workspace_ = false;
@@ -325,10 +345,16 @@ private:
         const auto draft = cost(reference);
         if (!plain || !draft) return false;
         const auto time_per_token = *draft / yield(reference);
-        // Avoid spending another graph installation on a short response
-        // before the current width has earned back the measured setup cost.
-        return (saved_ms_ >= setup_ms_ && *horizon_ * (*plain - time_per_token) >= setup_ms_) ||
-            (*horizon_ * time_per_token >= 5000. && elapsed_ms_ - last_probe_ms_ >= 1000.);
+        // Long requests can periodically explore even if the current width lost.
+        if (*horizon_ * time_per_token >= 5000. && elapsed_ms_ - last_probe_ms_ >= 1000.) return true;
+        if (saved_ms_ < setup_ms_ || *horizon_ * (*plain - time_per_token) < setup_ms_) return false;
+        if (candidate <= reference) return true;
+        // A wider graph must pay for itself over the already installed width.
+        // Even free, always-accepted extra drafts can only extend a window
+        // by one token per extra draft on each speculative lane.
+        const auto extra = tokens_per_lane(candidate - reference) - 1.;
+        const auto optimistic = *draft / (yield(reference) + extra);
+        return *horizon_ * (time_per_token - optimistic) >= setup_ms_;
     }
     bool can_reinstall(bool single_probe) const {
         const auto plain = cost(0), verify = cost(current_);
@@ -362,7 +388,7 @@ private:
     std::size_t ordinary_requests_;
     int maximum_, current_, first_depth_ = 1, standard_warmup_ = 2, losing_ = 0, clear_losing_ = 0, last_depth_ = -1;
     bool refresh_yields_, confirm_loss_ = false, recheck_without_workspace_ = false, verification_retired_ = false;
-    bool verification_release_checked_ = false;
+    bool verification_release_checked_ = false, defer_standard_ = false, estimate_cost_ = false;
     std::optional<double> previous_standard_ms_;
     std::optional<std::uint64_t> initial_transfer_bytes_;
     std::array<double, kMaximumReportedDraftDepth + 1> committed_mean_{};

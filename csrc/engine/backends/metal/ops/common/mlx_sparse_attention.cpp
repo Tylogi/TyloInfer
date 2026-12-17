@@ -627,8 +627,7 @@ public:
         if (vector_decode_) {
             auto* library = device.get_library("mfq_sdpa_decode_v1", options, sdpa_decode_source);
             if (nax_decode_) {
-                (void)device.get_kernel(dtype_ == mlx::core::float16
-                    ? "mfq_sdpa_decode_2pass_2_f16_256" : "mfq_sdpa_decode_2pass_2_bf16_256", library);
+                (void)device.get_kernel(reduction_name(), library);
                 return prepared_nax_kernel();
             }
             const bool yes = true, no = false;
@@ -717,18 +716,19 @@ public:
                     MTL::Size(params.kv_heads, params.batch * params.queries, partitions),
                     MTL::Size(32, 12, 1));
             }
-            const std::string reduce_name = dtype_ == mlx::core::float16
-                ? "mfq_sdpa_decode_2pass_2_f16_256" : "mfq_sdpa_decode_2pass_2_bf16_256";
             CompileOptions options;
             options.math_mode = MathMode::Fast;
             auto* library = device.get_library("mfq_sdpa_decode_v1", options, sdpa_decode_source);
-            encoder.set_compute_pipeline_state(device.get_kernel(reduce_name, library));
+            encoder.set_compute_pipeline_state(device.get_kernel(reduction_name(), library));
             encoder.set_input_array(partial, 0);
             encoder.set_input_array(denominator, 1);
             encoder.set_input_array(maximum, 2);
             encoder.set_output_array(output, 3);
             encoder.set_bytes(partitions, 4);
-            encoder.dispatch_threadgroups(MTL::Size(rows, 1, 1), MTL::Size(1024, 1, 1));
+            if (simd_tree_reduction())
+                encoder.dispatch_threadgroups(MTL::Size(rows * 32, 1, 1), MTL::Size(32, 1, 1));
+            else
+                encoder.dispatch_threadgroups(MTL::Size(rows, 1, 1), MTL::Size(1024, 1, 1));
             return;
         }
         encoder.set_output_array(output, 4);
@@ -772,6 +772,15 @@ public:
     }
 
 private:
+    bool simd_tree_reduction() const {
+        return tree_ && nax_decode_ && partitions_ == 64 && params_.gqa_factor == 8 &&
+            dtype_ == mlx::core::float16 && metal_apple_gpu_core_count() >= 32;
+    }
+    const char* reduction_name() const {
+        if (simd_tree_reduction()) return "mfq_qsa_tree_reduce_f16_64";
+        return dtype_ == mlx::core::float16
+            ? "mfq_sdpa_decode_2pass_2_f16_256" : "mfq_sdpa_decode_2pass_2_bf16_256";
+    }
     MTL::ComputePipelineState* prepared_nax_kernel() {
         auto& device = tyloi::metal::kernel_device(stream().device);
         CompileOptions options;
@@ -805,6 +814,7 @@ private:
                 const int params[] = {configuration.query_offset, configuration.keys, configuration.queries};
                 const float scale[] = {configuration.scale};
             )MSL";
+            if (simd_tree_reduction()) source += "\n#define TYLOINFER_QSA_HALF_TILE 1\n";
             source += kSparseBlockNaxSource;
             source += "\n}\ntemplate [[host_name(\"" + name + "\")]] [[kernel]] decltype("
                 + name + "<" + (dtype_ == mlx::core::float16 ? "half" : "bfloat") + ">) "

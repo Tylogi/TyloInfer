@@ -40,6 +40,19 @@ template<int Format>struct WholeAffineK {
     __device__ static Activation load_activation(const block_q8_1* x,int part) {
         return {x+2*part};
     }
+    // The shared copy can reuse the sum word for the exact integer offset.
+    // Its original FP16 value sums the input before quantization.
+    __device__ static void stage_offsets(unsigned* words,int blocks) {
+        static_assert(sizeof(block_q8_1)==9*sizeof(unsigned));
+        for(int i=int(threadIdx.x);i<blocks;i+=int(blockDim.x)) {
+            auto* x=words+9*i;
+            int sum=0;
+            #pragma unroll
+            for(int j=1;j<=8;++j)sum=__dp4a(0x01010101,int(x[j]),sum);
+            x[0]=(x[0]&0xffffu)|(unsigned(sum)<<16);
+        }
+    }
+    template<bool StagedOffsets=false>
     __device__ static float apply_activation(const Weight& w,const Activation& a) {
         const unsigned q[8]={w.low0.x,w.low0.y,w.low0.z,w.low0.w,
             w.low1.x,w.low1.y,w.low1.z,w.low1.w};
@@ -55,7 +68,13 @@ template<int Format>struct WholeAffineK {
             }
             const int al=get_int_b4(a.input[0].qs,i),ah=get_int_b4(a.input[1].qs,i);
             dl=__dp4a(int(l),al,dl);dh=__dp4a(int(r),ah,dh);
-            sl=__dp4a(0x01010101,al,sl);sh=__dp4a(0x01010101,ah,sh);
+            if constexpr(!StagedOffsets) {
+                sl=__dp4a(0x01010101,al,sl);sh=__dp4a(0x01010101,ah,sh);
+            }
+        }
+        if constexpr(StagedOffsets) {
+            sl=__half_as_short(__high2half(a.input[0].ds));
+            sh=__half_as_short(__high2half(a.input[1].ds));
         }
         const auto* s=reinterpret_cast<const std::uint8_t*>(w.aux);
         const float x=__low2float(a.input[0].ds),y=__low2float(a.input[1].ds);

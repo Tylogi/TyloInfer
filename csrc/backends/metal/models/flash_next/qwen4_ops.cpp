@@ -2916,12 +2916,12 @@ private:
         // Lazy cache views only expose their physical strides after evaluation.
         auto* values = output.data<std::uint32_t>();
         std::copy(geometry_.begin(), geometry_.end(), values);
-        constexpr std::size_t Words = 19;
+        const std::size_t words = output.shape(1);
         for (std::size_t i = 0; i < inputs.size(); ++i) {
             const auto& kv = inputs[i];
             if (kv.strides(1) < 0 || kv.strides(2) < 0 || kv.strides(3) != 1)
                 throw std::invalid_argument("invalid QSA tree cache stride");
-            const std::size_t offset = (i / 4) * Words + 3 + 2 * (i % 4);
+            const std::size_t offset = (i / 4) * words + 3 + 2 * (i % 4);
             values[offset] = static_cast<std::uint32_t>(kv.strides(1));
             values[offset + 1] = static_cast<std::uint32_t>(kv.strides(2));
         }
@@ -2936,9 +2936,10 @@ array qwen4_qsa_tiled_tree_attention(const array& query, std::span<const MlxQsaT
     constexpr int HeadDim = 256, KvHeads = 2, Rows = 8, MaxSplits = 32;
     const int QueryHeads = query.shape(1), Group = QueryHeads / KvHeads;
     const int Fused = Rows * Group;
-    constexpr int Params = 19;
+    static_assert(MaxSplits <= 32, "one split per SIMD lane");
+    constexpr int Params = 22;
     const int width = int(lanes.size()), total = query.shape(2);
-    if (width < 2 || width > 4 || (QueryHeads != 16 && QueryHeads != 24) ||
+    if (width < 1 || width > 4 || (QueryHeads != 16 && QueryHeads != 24) ||
         query.shape() != Shape{1, QueryHeads, total, HeadDim} ||
         query.dtype() != bfloat16)
         throw std::invalid_argument("invalid tiled QSA tree query");
@@ -2948,13 +2949,13 @@ array qwen4_qsa_tiled_tree_attention(const array& query, std::span<const MlxQsaT
     };
     std::vector<std::uint32_t> params;
     std::vector<array> cache_inputs;
-    int begin = 0, grid_splits = 1;
+    int begin = 0, grid_splits = 1, slots = 0;
     for (const auto& l : lanes) {
         const int rows = int(l.parents.size()), history = l.history_keys.shape(2);
         if (!supported(l.history_keys) || !supported(l.history_values) ||
-            !supported(l.tree_keys) || !supported(l.tree_values) || rows < 3 || rows > Rows ||
+            !supported(l.tree_keys) || !supported(l.tree_values) || rows < 1 || rows > Rows ||
             l.history_keys.shape() != l.history_values.shape() || l.tree_keys.shape() != l.tree_values.shape() ||
-            l.tree_keys.shape(2) != rows || history + rows > kQsaGroupedDecodeMaxKeys)
+            l.tree_keys.shape(2) != rows || history + rows > kQsaTreeMaxKeys)
             throw std::invalid_argument("invalid tiled QSA tree cache");
         params.insert(params.end(), {std::uint32_t(begin),std::uint32_t(rows),std::uint32_t(history)});
         params.insert(params.end(), 8, 0);
@@ -2967,13 +2968,22 @@ array qwen4_qsa_tiled_tree_attention(const array& query, std::span<const MlxQsaT
         }
         params.insert(params.end(), mask.begin(), mask.end());
         begin += rows;
-        grid_splits = std::max(grid_splits, std::min(MaxSplits, (history + rows + 31) / 32));
+        // The last three layout words locate this lane's partials: first
+        // slot, splits per KV head and keys per split. Each split is made
+        // of whole 32-key chunks except possibly the final one.
+        const int units = (history + rows + 31) / 32;
+        const int chunk = (units + MaxSplits - 1) / MaxSplits;
+        const int splits = (units + chunk - 1) / chunk;
+        params.insert(params.end(), {
+            std::uint32_t(slots), std::uint32_t(splits), std::uint32_t(chunk * 32)});
+        slots += KvHeads * splits;
+        grid_splits = std::max(grid_splits, splits);
     }
     if (begin != total) throw std::invalid_argument("invalid tiled QSA tree layout");
     const auto layout = array(Shape{width, Params}, uint32,
         std::make_shared<QsaTreeCacheLayout>(default_stream(mlx::core::Device::gpu),std::move(params)),std::move(cache_inputs));
     static const auto pack = tyloi::metal::custom_kernel("tylo_splash_qsa_pack", {"query","layout"}, {"packed"}, R"METAL(
-constexpr uint D = 256, M = 8 * G, P = 19;
+constexpr uint D = 256, M = 8 * G, P = 22;
 const uint3 g = threadgroup_position_in_grid;
 const uint f = thread_index_in_threadgroup + g.x * 256u;
 const uint row = f / (G*D), head = (f / D) % G, dim = f % D;
@@ -2988,67 +2998,18 @@ packed[((g.z*2u+g.y)*M*D)+f] = row < rows ? query[src] : bfloat(0);
     static const std::string header = R"METAL(
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 using namespace mpp::tensor_ops;
-inline uint qsa_split_chunk(uint kv) {
-    const uint units = (kv + 31u) / 32u;
-    const uint parts = min(units, 32u);
-    return ((units + parts - 1u) / parts) * 32u;
-}
-// Partials are [slot][fused row][dimension]; statistics are
-// [slot][fused row]{max, sum}. The callers lay a sequence's slots out from its
-// first_slot as [tile][KV head][part][split], a sparse tile being one part.
-// Combines the first `written` splits of one fused row in split order, a
-// threadgroup of HeadDim threads, one per output dimension. The statistics
-// are shared by all output dimensions: their weights are computed once per
-// row, the splits' maxima by the threads at their split's index (written
-// never exceeds HeadDim), then each lane streams one dimension of the
-// partials; the row's value comes back to each thread, its dimension's, and a
-// row past the tile's active rows is zero. A threadgroup owns one fused row,
-// so it returns uniformly.
-template <uint QueryHeadsPerKVHead, uint RowsPerTile, uint HeadDim>
-inline bfloat qsa_combine_splits(
-    device const float *partials, device const float *statistics, uint active_rows, uint written,
-    ulong head_slot, uint fused_row, uint thread_index,
-    threadgroup float *weights, threadgroup float *group_values) {
-  constexpr uint M = RowsPerTile * QueryHeadsPerKVHead;
-  constexpr uint D = HeadDim;
-  if (fused_row / QueryHeadsPerKVHead >= active_rows)
-    return bfloat(0.0f);
-  const uint lane = thread_index % 32, sg = thread_index / 32;
-  const ulong stat = ((head_slot + thread_index) * M + fused_row) * 2;
-  const float maximum = thread_index < written ? statistics[stat] : -INFINITY;
-  const float group_maximum = simd_max(maximum);
-  if (lane == 0) group_values[sg] = group_maximum;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  const float row_maximum = simd_max(lane < D / 32 ? group_values[lane] : -INFINITY);
-  if (thread_index < written)
-    weights[thread_index] = fast::exp(maximum - row_maximum);
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  float numerator = 0.0f, denominator = 0.0f;
-  // Keep both accumulations in the original split order. A parallel sum of
-  // the denominator changes speculative acceptance on real model prompts.
-  for (uint split = 0; split < written; ++split) {
-    const float weight = weights[split];
-    const ulong stat = ((head_slot + split) * M + fused_row) * 2;
-    numerator += weight *
-        partials[((head_slot + split) * M + fused_row) * D + thread_index];
-    denominator += weight * statistics[stat + 1];
-  }
-  return bfloat(denominator > 0.0f ? numerator / denominator : 0.0f);
-}
-
-
 )METAL";
     static const auto split = tyloi::metal::custom_kernel("tylo_splash_qsa_tiled_split",
         {"query","layout","hk0","hk1","hk2","hk3","hv0","hv1","hv2","hv3",
          "pk0","pk1","pk2","pk3","pv0","pv1","pv2","pv3"}, {"partials","statistics"}, R"METAL(
 constexpr ushort M = 8 * G, D = 256, N = 16;
-constexpr uint P = 19, Splits = 32;
+constexpr uint P = 22;
 const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup;
 const uint2 group = threadgroup_position_in_grid.xy;
 const uint req = group.y, kv = group.x % 2u, split = group.x / 2u;
 const device uint* p = layout + req * P;
 const uint rows = p[1], history = p[2], count = rows + history;
-const uint chunk = qsa_split_chunk(count);
+const uint chunk = p[21];
 const uint first = chunk * split, limit = min(count, first + chunk);
 if (first >= count) return;
 const device half* old_key = req==0?hk0:req==1?hk1:req==2?hk2:hk3;
@@ -3138,7 +3099,7 @@ for (uint block=first;block<limit;block+=N) {
     pv.run(wt,vt,acc);
     threadgroup_barrier(mem_flags::mem_threadgroup);
 }
-const uint slot=(req*2u+kv)*Splits+split;
+const uint slot = p[19] + kv * p[20] + split;
 auto out=tensor(partials+slot*M*D,dextents<int,2>{D,M},array<int,2>{1,D});
 acc.store(out.template slice<D,M>(0,0));
 if (tid<M) {
@@ -3151,36 +3112,59 @@ if (tid<M) {
         &MlxQsaTreeAttentionLane::tree_keys,&MlxQsaTreeAttentionLane::tree_values}) {
         for (int lane=0;lane<4;++lane) inputs.push_back(lanes[lane<width?lane:0].*member);
     }
-    const auto temp = split(inputs, {{width, KvHeads, MaxSplits, Fused, HeadDim},
-        {width, KvHeads, MaxSplits, Fused, 2}}, {float32,float32}, {KvHeads*grid_splits*256,width,1},
+    const auto temp = split(inputs, {{slots, Fused, HeadDim},
+        {slots, Fused, 2}}, {float32,float32}, {KvHeads*grid_splits*256,width,1},
         {256,1,1}, {{"G", Group}}, std::nullopt, false, {});
     static const auto reduce = tyloi::metal::custom_kernel("tylo_splash_qsa_tiled_reduce",
         {"partials","statistics","layout"}, {"output"},R"METAL(
-constexpr uint P=19, M=8*G, Splits=32, D=256;
-const uint3 g=threadgroup_position_in_grid;
-const uint dim=thread_index_in_threadgroup, fused=g.x, batch=g.z, kv=g.y, row=fused/G;
-const device uint* p=layout+batch*P;
-if (row>=p[1]) return;
-const uint count=p[1]+p[2], chunk=qsa_split_chunk(count), used=(count+chunk-1u)/chunk;
-const uint slot=(batch*2u+kv)*Splits;
-threadgroup float weights[Splits], group_values[D/32];
-const bfloat value=qsa_combine_splits<G,8,D>(
-    partials,statistics,p[1],used,slot,fused,dim,weights,group_values);
-const uint head=kv*G+fused%G;
-output[((p[0]+row)*(2u*G)+head)*D+dim]=value;
+// One SIMD group combines the row. A lane holds the statistics for
+// one split and accumulates eight output dimensions in split order.
+constexpr uint P = 22, M = 8 * G, D = 256;
+const uint3 g = threadgroup_position_in_grid;
+const uint lane = thread_index_in_simdgroup, fused = g.x, batch = g.z, kv = g.y, row = fused / G;
+const device uint* p = layout + batch * P;
+if (row >= p[1]) return;
+const uint used = p[20];
+const uint slot = p[19] + kv * used;
+const uint first = slot * M + fused;
+const device float2* stats = reinterpret_cast<const device float2*>(statistics);
+const float2 state = lane < used ? stats[first + lane * M] : float2(-INFINITY, 0.f);
+const float high = simd_max(state.x);
+const float w = fast::exp(state.x - high);
+const device float4* slices = reinterpret_cast<const device float4*>(partials);
+float4 lo = 0.f, hi = 0.f;
+float denominator = 0.f;
+// Keep split order. All dimensions use the same normalizer.
+for (uint i = 0; i < used; ++i) {
+    const float weight = simd_shuffle(w, ushort(i));
+    const uint base = (first + i * M) * (D / 4) + lane;
+    lo += weight * slices[base];
+    hi += weight * slices[base + 32u];
+    denominator += weight * simd_shuffle(state.y, ushort(i));
+}
+const uint head = kv * G + fused % G;
+const uint dst = ((p[0] + row) * (2u * G) + head) * (D / 4) + lane;
+auto out = reinterpret_cast<device vec<bfloat, 4>*>(output);
+out[dst] = vec<bfloat, 4>(denominator > 0.f ? lo / denominator : float4(0.f));
+out[dst + 32u] = vec<bfloat, 4>(denominator > 0.f ? hi / denominator : float4(0.f));
 )METAL",header);
     return reduce({temp[0], temp[1], layout}, {{1,total,QueryHeads,HeadDim}}, {bfloat16},
-        {Fused*HeadDim,KvHeads,width}, {256,1,1}, {{"G", Group}}, std::nullopt, false, {})[0];
+        {Fused*32,KvHeads,width}, {32,1,1}, {{"G", Group}}, std::nullopt, false, {})[0];
 }
+}
+
+bool qwen4_qsa_tiled_tree_supported(int heads) {
+    if (heads != 16 && heads != 24) return false;
+    const std::size_t tile_rows = 8 * heads / 2;
+    const std::size_t tile_shared_bytes = (16*256+tile_rows*16)*sizeof(std::uint16_t) +
+        (tile_rows*16+3*tile_rows+1)*sizeof(float);
+    return !mlx_metal_nax_disabled() && metal_supports_nax() && metal_threadgroup_supported(256, tile_shared_bytes);
 }
 
 array qwen4_qsa_batched_tree_attention(const array& query, std::span<const MlxQsaTreeAttentionLane> lanes) {
     const int Heads = query.shape(1);
     if (Heads != 16 && Heads != 24) throw std::invalid_argument("unsupported QSA tree query heads");
-    const std::size_t tile_rows = 8 * Heads / 2;
-    const std::size_t tile_shared_bytes = (16*256+tile_rows*16)*sizeof(std::uint16_t) +
-        (tile_rows*16+3*tile_rows+1)*sizeof(float);
-    if (!mlx_metal_nax_disabled() && metal_supports_nax() && metal_threadgroup_supported(256,tile_shared_bytes))
+    if (qwen4_qsa_tiled_tree_supported(Heads))
         return qwen4_qsa_tiled_tree_attention(query, lanes);
     using namespace mlx::core;
     constexpr int KvHeads = 2, Dim = 256, Words = 19;

@@ -1,5 +1,6 @@
 #include "engine/generation/mtp/generation.h"
 #include "engine/ops/tree.h"
+#include "engine/generation/mtp/history_lookup.h"
 #include "engine/generation/mtp/policy.h"
 #include "engine/generation/mtp/sampling.h"
 #include "engine/generation/mtp/state.h"
@@ -911,8 +912,18 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
     auto &sampler = ops.sampler();
     const bool penalties = ops.penalties;
     const bool greedy = sampler.greedy();
+    const bool allow_history = !mtp.split_target_verification() &&
+        (mtp.blockwise_drafting() || mtp.teacher_forced_prompt_prime()) &&
+        policy::HistoryLookup::eligible(greedy, penalties, bool(token_constraint));
+    policy::HistoryLookup history_lookup;
+    std::vector<std::int64_t> history;
+    if (allow_history) {
+        history.reserve(prompt.size() + std::min<std::size_t>(limit, 4096));
+        history.assign(prompt.begin(), prompt.end());
+    }
     int32_t generated = 0;
     auto accept = [&](const TokenOutput &delta) {
+        if (allow_history) history.insert(history.end(), delta.token_ids.begin(), delta.token_ids.end());
         for (const auto token : delta.token_ids) {
             require_execution(
                 token >= 0 && token < metadata.vocab_size, "MTP sampled token outside vocabulary");
@@ -1251,6 +1262,14 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
             mtp.trim_cache_to(predictor, predictor_history_position);
             auto prospective_counts = penalties ? ops.clone(counts) : Tensor{};
             DraftChain result;
+            if (allow_history && requested_depth > 0) {
+                const auto proposal = history_lookup.propose(history, requested_depth, metadata.vocab_size);
+                if (!proposal.empty()) {
+                    policy::assign_tokens(result.tokens, proposal, metadata.vocab_size);
+                    // Advance only committed predictor inputs, as for a zero-depth step.
+                    requested_depth = 0;
+                }
+            }
             result.tokens.reserve(static_cast<size_t>(requested_depth));
             result.probabilities.reserve(static_cast<size_t>(requested_depth));
             result.compact_probabilities.reserve(static_cast<size_t>(requested_depth));
@@ -1315,6 +1334,14 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
                     commit_context();
                     const auto& block = block_result;
                     auto scope = ops::dense_scope(&ops.predictor_execution, ops.device);
+                    if (const auto* conditional = dynamic_cast<const models::ConditionalBlockDraft*>(&mtp);
+                            conditional && compact_stochastic && !penalties) {
+                        auto edges = conditional->conditional_scores(predictor, anchor, requested_depth);
+                        ops.predictor_execution.submit(std::span<const Tensor>{&edges, 1});
+                        mtp::draw_conditional_block(edges, requested_depth, metadata.vocab_size, draft_sampling,
+                            [&] { return sampler.next_uniform(); }, result.tokens, result.compact_probabilities);
+                        return result;
+                    }
                     auto previous = std::move(anchor);
                     for (int position = 0; position < requested_depth; ++position) {
                         auto logits = mtp.draft_next(predictor, ops.slice(block, 1, position, 1), previous);
@@ -1325,7 +1352,9 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
                 return result;
             }
             if (requested_depth == 0) {
-                pending_hidden.push_back(hidden_rows);
+                // A history proposal can replay the same verification graph before
+                // these rows are consumed. Keep its shifted inputs independent.
+                pending_hidden.push_back(result.tokens.empty() ? hidden_rows : ops.clone(hidden_rows));
                 pending_ids.insert(pending_ids.end(), next_ids.begin(), next_ids.end());
                 std::size_t threshold=ops.predictor_history_flush_threshold();
                 if(depth_controller->parked())threshold=ops.predictor_parked_history_flush_threshold();

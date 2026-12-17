@@ -14,8 +14,7 @@
 #include "optimizations/qwen4/down.h"
 #include "plugins/qwen4.h"
 #include "optimizations/qwen4/bridge.h"
-#include "engine/plugins/loader.h"
-#include "engine/backends/cuda/native/env.h"
+#include "engine/plugins/cuda.h"
 #include <atomic>
 #include <stdexcept>
 #include <string>
@@ -23,12 +22,6 @@
 namespace tyloi::optimizations::qwen4 {
 namespace {
 std::atomic<const TyloInferQwen4V1*> active{};
-const char* TYLOINFER_PLUGIN_CALL environment(const char* name) noexcept {
-    try { return cuda::env_lookup(name); } catch (...) { return nullptr; }
-}
-const TyloInferPluginHostV1 host{
-    sizeof(TyloInferPluginHostV1), TYLOINFER_PLUGIN_ABI, CUDART_VERSION / 1000,
-    sizeof(void*) * 8, environment};
 const TyloInferQwen4V1& api() {
     const auto* value = active.load(std::memory_order_acquire);
     if (!value) throw std::logic_error("Qwen4 optimization plugin is not loaded");
@@ -45,12 +38,8 @@ static_assert(offsetof(cuda::RouteGroup, slots) == offsetof(TyloInferRouteGroupV
 }
 bool available() noexcept {
     try {
-        const auto* plugin = plugins::load("qwen4", host);
-        if (!plugin) return false;
-        char error[256]{};
-        if (plugin->probe(error, sizeof(error)) != 1) return false;
         const auto* value = static_cast<const TyloInferQwen4V1*>(
-            plugin->get_interface(TYLOINFER_QWEN4_INTERFACE, TYLOINFER_QWEN4_INTERFACE_VERSION));
+            plugins::cuda_interface("qwen4", TYLOINFER_QWEN4_INTERFACE, TYLOINFER_QWEN4_INTERFACE_VERSION));
         if (!value || value->struct_size < offsetof(TyloInferQwen4V1, residual_prepare_input_cuda) ||
             value->version != TYLOINFER_QWEN4_INTERFACE_VERSION ||
             !value->repeat_hidden_cuda ||

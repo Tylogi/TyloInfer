@@ -1,4 +1,5 @@
 #include "grid_vision.h"
+#include "engine/requests/media.h"
 
 #include <algorithm>
 #include <cmath>
@@ -23,9 +24,8 @@ void validate_grid(const GridShape& grid, std::int32_t merge, bool image = false
         throw std::invalid_argument(
             "grid-ViT THW must be positive and spatially divisible by merge size");
     }
-    const auto patches = static_cast<std::int64_t>(grid.temporal) *
-        grid.height * grid.width;
-    if (patches > std::numeric_limits<int>::max()) {
+    const auto area = static_cast<std::int64_t>(grid.height) * grid.width;
+    if (area > std::numeric_limits<int>::max() / grid.temporal) {
         throw std::invalid_argument("grid-ViT patch count exceeds native limits");
     }
 }
@@ -204,6 +204,8 @@ GridMropePositions build_grid_mrope_positions(
     std::vector<GridShape> video_frames;
     for (const auto& grid : video_grids) {
         validate_grid(grid, spatial_merge_size);
+        if (std::size_t(grid.temporal) > token_ids.size() - video_frames.size())
+            throw std::invalid_argument("more video frames than prompt tokens");
         video_frames.insert(
             video_frames.end(), static_cast<std::size_t>(grid.temporal),
             GridShape{1, grid.height, grid.width});
@@ -276,6 +278,50 @@ GridMropePositions build_grid_mrope_positions(
     const auto maximum = *std::max_element(result.values.begin(), result.values.end());
     result.decode_delta = static_cast<int>(maximum) + 1 -
         static_cast<int>(token_ids.size());
+    return result;
+}
+
+GridVisionPrompt prepare_grid_prompt(
+        const MfqMultimodalInput& media, const std::vector<std::int64_t>& tokens,
+        std::int64_t image_id, std::int64_t video_id, const GridVisionConfig& config) {
+    const auto merge = checked_int(config.spatial_merge_size, "merge size");
+    const auto width = checked_int(config.patch_width(), "patch width");
+    const auto count = media.vision_types.size();
+    if (!count || media.vision_grid.size() != count * 3 ||
+        media.vision_grid_shape != std::vector<std::int64_t>{std::int64_t(count), 3})
+        throw std::invalid_argument("invalid vision grid dimensions");
+
+    GridVisionPrompt result;
+    std::vector<GridShape> images, videos;
+    std::int64_t patches = 0;
+    std::size_t cursor = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto type = media.vision_types[i];
+        if (type != 1 && type != 2) throw std::invalid_argument("invalid vision modality");
+        const auto* row = media.vision_grid.data() + 3 * i;
+        const GridShape grid{row[0], row[1], row[2]};
+        validate_grid(grid, merge, type == 1);
+        result.grids.push_back(grid);
+        (type == 1 ? images : videos).push_back(grid);
+        const auto size = grid.temporal * grid.height * grid.width;
+        patches += size;
+        if (patches > std::numeric_limits<int>::max())
+            throw std::invalid_argument("combined vision grid exceeds native limits");
+        // Embeddings are concatenated in media order, including all temporal
+        // groups of each clip. Text between groups carries the timestamps.
+        const auto expected = type == 1 ? image_id : video_id;
+        for (int j = 0; j < size / merge / merge; ++j) {
+            while (cursor < tokens.size() && tokens[cursor] != image_id && tokens[cursor] != video_id)
+                ++cursor;
+            if (cursor == tokens.size() || tokens[cursor] != expected)
+                throw std::invalid_argument("vision placeholders disagree with media order");
+            result.placeholders.push_back(static_cast<std::int64_t>(cursor++));
+        }
+    }
+    if (media.pixel_shape != std::vector<std::int64_t>{patches, width} ||
+        media.pixel_values.size() != std::size_t(patches * width))
+        throw std::invalid_argument("pixel values disagree with vision grid");
+    result.positions = build_grid_mrope_positions(tokens, image_id, video_id, merge, images, videos);
     return result;
 }
 

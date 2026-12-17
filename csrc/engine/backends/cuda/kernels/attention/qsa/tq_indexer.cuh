@@ -43,7 +43,7 @@ template<bool Accumulate> __device__ __forceinline__ void store_affine_indexer_s
 template<bool Records,int Columns=2,int Rows=1,int FixedHeads=0>
 __global__ void affine_scores_tensor(const float* query,const std::int16_t* keys,
         const std::uint16_t* scales,const std::int16_t* zero,const std::int64_t* positions,
-        float* output,int queries,int heads,int width,int blocks,int pooling) {
+        float* output,int queries,int heads,int width,int blocks,int pooling,int keep) {
 #if __CUDA_ARCH__ >= 800
     if constexpr(FixedHeads)heads=FixedHeads;
     const int lane=threadIdx.x&31,group=lane>>2,sub=lane&3;
@@ -53,7 +53,16 @@ __global__ void affine_scores_tensor(const float* query,const std::int16_t* keys
     std::int64_t visible=positions?0:blocks;
     if(positions)for(int local=0;local<qtile && qbase+local<queries;++local)
         visible=max(visible,(positions[qbase+local]+1)/pooling);
+    // A captured window can cross the selection threshold on any replay.
+    // Below it the selector emits ids in token order and ignores scores.
+    if(keep && visible<=keep) {
+        if(lane<8)for(int col=0;col<Columns;++col)if(key_base+8*col+lane<visible)
+            for(int local=0;local<qtile && qbase+local<queries;++local)
+                output[std::int64_t(qbase+local)*blocks+key_base+8*col+lane]=0.f;
+        return;
+    }
     if(key_base>=visible) {
+        if(keep)return;
         if(lane<8)for(int col=0;col<Columns;++col)if(key_base+8*col+lane<blocks)
             for(int local=0;local<qtile && qbase+local<queries;++local)
                 output[std::int64_t(qbase+local)*blocks+key_base+8*col+lane]=-CUDART_INF_F;
@@ -159,7 +168,7 @@ __global__ void affine_scores_tensor(const float* query,const std::int16_t* keys
 
 template<bool Records=false> static int launch_affine_scores_tensor(const float* query,const int16_t* keys,
     const uint16_t* scales,const int16_t* zero,const int64_t* positions,float* output,
-    int queries,int heads,int width,int blocks,cudaStream_t stream,int pool=4) {
+    int queries,int heads,int width,int blocks,cudaStream_t stream,int pool=4,int keep=0) {
     // A single query avoids padding with the existing FP32 warp reduction.
     if(queries<2)return int(cudaErrorNotSupported);
     struct Configuration {int device=-1,grid_y=0,sms=0;bool supported=false;};
@@ -208,7 +217,7 @@ template<bool Records=false> static int launch_affine_scores_tensor(const float*
         else if(heads==2)kernel=small.template operator()<2>();
         else kernel=small.template operator()<4>();
     }
-    kernel<<<grid,128,0,stream>>>(query,keys,scales,zero,positions,output,queries,heads,width,blocks,Records?pool:4);
+    kernel<<<grid,128,0,stream>>>(query,keys,scales,zero,positions,output,queries,heads,width,blocks,Records?pool:4,keep);
     status=cudaGetLastError();
     if(status==cudaSuccess)if(const auto* trace=tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
         static std::atomic<unsigned> reported{0};const unsigned bit=queries<=8?1u<<(queries-2):128u;

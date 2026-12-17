@@ -64,6 +64,15 @@ struct MlxProjectionBatch::Impl {
             return dense && dense->dtype() == mlx::core::bfloat16;
         });
 
+        // Preserve the normal 3+1 segments for all other row counts and devices.
+        if (bfloat_input && linears.size() == 4 && linears.front().input_size() == 2048) {
+            for (const auto& linear : linears) {
+                const auto* weight = linear.gguf_weight_ref();
+                if (!weight) { gdn.clear(); break; }
+                gdn.push_back(*weight->native_weight_ref());
+            }
+        }
+
         std::vector<const MlxLinear*> references;
         references.reserve(linears.size());
         for (const auto& linear : linears) {
@@ -180,6 +189,7 @@ struct MlxProjectionBatch::Impl {
 
     std::vector<MlxLinear> linears;
     std::vector<Segment> segments;
+    std::vector<MlxNativeGgufWeight> gdn;
     std::size_t grouped_projection_count = 0;
     bool bfloat_input = false;
 };
@@ -217,6 +227,10 @@ std::vector<array> MlxProjectionBatch::project(
         ? 0
         : input.size() /
             static_cast<std::size_t>(input.shape(-1));
+    if (!impl_->gdn.empty() && native_output_dtype.value_or(input.dtype()) == mlx::core::bfloat16) {
+        auto values = mlx_native_gguf_gdn_project(impl_->gdn, input);
+        if (!values.empty()) return values;
+    }
     std::vector<array> outputs(impl_->linears.size(), input);
     std::optional<MlxChannelFp8Weight::Activation> fp8_activation;
     for (const auto& segment : impl_->segments) {

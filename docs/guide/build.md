@@ -236,7 +236,7 @@ Build on 64-bit Windows:
 node packaging/build.ts --target windows
 ```
 
-Prepare Visual Studio Build Tools with the C++ x64 workload, a CUDA Toolkit,
+Prepare Visual Studio Build Tools with the C++ x64 workload, CUDA Toolkit 12.8 or newer,
 CMake, Ninja, and Node.js/pnpm. Packaging uses the built-in Windows
 PowerShell (`powershell.exe`). Studio portable builds also require NSIS
 (`makensis` on PATH).
@@ -244,13 +244,17 @@ Run from an **x64 Native Tools Command Prompt** or an x64-configured Developer
 PowerShell. The caller owns toolchain setup: the build script does not run
 `VsDevCmd.bat`, patch toolchain PATH entries, or guess an installed CUDA version.
 
-For Studio, set `CUDA_PATH` to the intended Toolkit; `nvcc` on PATH must resolve
-to that Toolkit's `bin/nvcc.exe`. The VS terminal must provide `cl`, the SDK/linker
+Studio and Agent use the same Windows release targets. The default
+`80-real;86-real;89;120-real` includes native code for GeForce RTX 50 series
+GPUs and retains PTX for forward compatibility. Set `CUDA_PATH` to the intended
+Toolkit and ensure `nvcc` on PATH resolves to its `bin/nvcc.exe`.
+The VS terminal must provide `cl`, the SDK/linker
 environment and `VCToolsRedistDir` with x64 redistributables. Missing prerequisites
 fail before building. For example, check the prepared terminal with:
 
 ```powershell
 Get-Command cl, nvcc, cmake, ninja, node, pnpm.cmd
+nvcc --list-gpu-code
 $env:CUDA_PATH
 $env:VCToolsRedistDir
 ```
@@ -259,11 +263,11 @@ The script keeps temporary files and Electron staging under the build directory.
 Compiler and signing options apply to child processes. C and C++ overrides use
 `CFLAGS` and `CXXFLAGS`. CUDA overrides, including NVCC host options, use `CUDAFLAGS`.
 
-Override release inputs when needed, and pass `--clean` to rebuild the native
-sidecar from scratch:
+With an older toolkit, explicitly select a reduced target list. For example,
+the following build omits native Blackwell code. Pass `--clean` after switching toolkits.
 
 ```powershell
-$env:TYLOINFER_RELEASE_CUDA_ARCHITECTURES = '89'
+$env:TYLOINFER_RELEASE_CUDA_ARCHITECTURES = '80-real;86-real;89'
 $env:TYLOINFER_RELEASE_JOBS = '2'
 node packaging/build.ts --target windows --clean
 ```

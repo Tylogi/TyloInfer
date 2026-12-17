@@ -35,6 +35,44 @@ struct ReplayPlan final : Batch::Plan, BatchPlanReplay {
     }
 };
 
+// Graph planners admit their own backing. Charging eager checkpoints before
+// selecting a layout can evict the very programs needed for verification.
+template<class Base>
+class PlannedVerificationBatch : public Base {
+public:
+    template<class Model, class... Args>
+    PlannedVerificationBatch(Model& model, const BatchConfig& config, Args&&... args)
+        : Base(model, config, std::forward<Args>(args)...), planned_(config.graph), forward_(config.forward) {}
+
+    BatchGrowth step_growth(std::span<const BatchGrowthRow> rows, const ForwardOptions& options) const override {
+        if (planned_ && std::ranges::all_of(rows, [](const auto& row) { return row.verification_ids; }))
+            return {};
+        return Base::step_growth(rows, options);
+    }
+
+protected:
+    StepSequence<std::vector<Decoded>> verify_fallback(std::vector<BatchState*> states,
+            std::vector<Tensor> ids, std::span<const VerificationRow> verification) {
+        if (planned_) {
+            if (states.size() != ids.size() || states.size() != verification.size())
+                throw std::invalid_argument("verification row count mismatch");
+            std::vector<BatchGrowthRow> rows;
+            rows.reserve(states.size());
+            for (std::size_t i = 0; i < states.size(); ++i) {
+                const auto width = ids[i].size(1);
+                rows.push_back({states[i], width, &ids[i], width > 1 ? 1 : 0, !verification[i].parents.empty()});
+            }
+            auto growth = Base::step_growth(rows, forward_);
+            if (!growth.empty()) co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(growth)};
+        }
+        auto job = Base::verify(std::move(states), std::move(ids), verification);
+        while (auto step = job.next()) co_yield std::move(step);
+    }
+private:
+    bool planned_;
+    ForwardOptions forward_;
+};
+
 // Keep admission metadata for one verification cohort. The backend validates
 // live backing and refreshes positions before the cached layout can be reused.
 template<class Layout, class Request>

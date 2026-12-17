@@ -1908,11 +1908,12 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
 }
 
 namespace {
-class CudaBatch final : public Batch {
+using VerificationBatch = models::PlannedVerificationBatch<Batch>;
+class CudaBatch final : public VerificationBatch {
     using GraphPlan = models::ReplayPlan<Qwen4BatchDecodeGraph::Plan>;
 public:
     CudaBatch(Model& model, const BatchConfig& config)
-        : Batch(model, config, cuda::options::batch_attention_projections()) {
+        : VerificationBatch(model, config, cuda::options::batch_attention_projections()) {
         if (config.graph) graph_ = std::make_unique<Qwen4BatchDecodeGraph>(model);
     }
     void release(BatchState& request) override {
@@ -2040,7 +2041,7 @@ public:
             auto growth = graph_exit_growth();
             if (!growth.empty()) co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(growth)};
             clear();
-            auto fallback = Batch::verify(std::move(batch), std::move(ids), verification);
+            auto fallback = verify_fallback(std::move(batch), std::move(ids), verification);
             while (auto step = fallback.next()) co_yield std::move(step);
             co_return;
         }

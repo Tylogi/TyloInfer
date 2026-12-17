@@ -188,7 +188,7 @@ DenseTensor block_hidden(const Draft& model, State& state, const DenseTensor& id
         if (branch) TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(stream.stream(), branch->ready[i].get(), 0));
         raw::attention(query.data_ptr<float>(), state.keys[i].data_ptr(), state.values[i].data_ptr(),
             key.data_ptr<float>(), qkv[2].data_ptr<float>(), partial.data_ptr<float>(), attended.data_ptr<float>(),
-            c.block, c.heads, c.kv_heads, c.dimension, c.window, 0, stream.stream(), positions.data_ptr<std::int64_t>(), model.compact_kv);
+            c.block, c.heads, c.kv_heads, c.dimension, c.window, 0, stream.stream(), positions.data_ptr<std::int64_t>(), model.compact_kv, c.causal);
         auto output = project(layer.output, attended, stream);
         auto residual = convolve(output, dynamic, layer.attention_base, hidden, c.group, true, stream).values;
         norm = normalize(residual, layer.post_norm, c.epsilon, stream);
@@ -545,6 +545,27 @@ StepSequence<std::vector<Tensor>> Draft::draft_blocks(std::span<const MtpBlockRo
     co_yield finish_blocks(*this, rows, hidden);
 }
 
+Tensor Draft::conditional_scores(MtpState& value, const Tensor& anchor, int depth, bool greedy) const {
+    auto& s = state<State>(value);
+    if (!s.compact.defined() || s.row || depth < 1 || depth != s.compact.size(0) ||
+        !anchor.defined() || anchor.numel() != 1 || anchor.scalar_type() != ScalarType::int64 ||
+        anchor.device() != device)
+        throw std::logic_error("invalid draft candidate block");
+    if (greedy) return walk(value, anchor, depth, true);
+    const auto stream = cuda::current_stream(device.index);
+    const auto count = config.candidates;
+    auto edges = ops::empty({1 + (depth - 1) * count, count}, anchor.options());
+    const bool staged = successor.is_cpu();
+    const auto& rows = staged ? s.successor_rows : successor;
+    record(stream, {s.compact, s.selector, anchor.dense(), predecessor, rows, edges.dense()});
+    raw::selector_edges(s.compact.data_ptr<std::int64_t>(), depth, count,
+        anchor.dense().data_ptr<std::int64_t>(), predecessor.data_ptr<std::uint16_t>(),
+        rows.data_ptr<std::uint16_t>(), s.selector.data_ptr<float>(), edges.dense().data_ptr<std::int64_t>(),
+        config.rank, config.vocabulary, stream.stream(), staged);
+    s.row = depth;
+    return edges;
+}
+
 Tensor Draft::draft_next(MtpState& value, const Tensor& logits, const Tensor& previous) const {
     auto& s = state<State>(value);
     const auto& c = config;
@@ -573,21 +594,31 @@ StepSequence<MtpDraft> Draft::greedy_draft(const CausalModel& model, MtpRow inpu
         int depth, const ForwardOptions&) const {
     if (&model != &target || !input.state || !input.state->belongs_to(*this) ||
         input.ids.dim() != 2 || input.ids.size(0) != 1 || input.ids.size(1) != 1) co_return;
-    auto& request = state<State>(*input.state);
-    auto block = draft_block(request, input.ids, depth, true, input.context);
+    auto block = draft_block(*input.state, input.ids, depth, true, input.context);
     while (auto step = block.next())
         if (step.graph) co_yield std::move(*step.graph);
+    MtpDraft draft;
+    draft.ids = greedy_window(*input.state, input.ids, depth);
+    co_yield std::move(draft);
+}
+
+Tensor Draft::greedy_window(MtpState& value, const Tensor& anchor, int depth) const {
+    const std::array<Tensor, 2> window{anchor, walk(value, anchor, depth, false)};
+    return ops::cat(window, 1);
+}
+
+Tensor Draft::walk(MtpState& value, const Tensor& anchor, int depth, bool probabilities) const {
+    auto& request = state<State>(value);
     auto tokens = ops::empty({1, depth}, TensorOptions().device(device).dtype(kInt64));
     const auto stream = cuda::current_stream(device.index);
     const bool staged = successor.is_cpu();
     const auto& rows = staged ? request.successor_rows : successor;
-    record(stream, {request.compact, request.selector, input.ids.dense(), predecessor, rows, tokens.dense()});
+    record(stream, {request.compact, request.selector, anchor.dense(), predecessor, rows, tokens.dense()});
     raw::selector_greedy_walk(request.compact.data_ptr<std::int64_t>(), depth, config.candidates,
-        input.ids.dense().data_ptr<std::int64_t>(), predecessor.data_ptr<std::uint16_t>(),
+        anchor.dense().data_ptr<std::int64_t>(), predecessor.data_ptr<std::uint16_t>(),
         rows.data_ptr<std::uint16_t>(), request.selector.data_ptr<float>(),
-        tokens.dense().data_ptr<std::int64_t>(), config.rank, config.vocabulary, stream.stream(), staged);
+        tokens.dense().data_ptr<std::int64_t>(), config.rank, config.vocabulary, stream.stream(), staged, probabilities);
     request.row = depth;
-    const std::array<Tensor, 2> window{input.ids, tokens};
-    co_yield MtpDraft{ops::cat(window, 1)};
+    return tokens;
 }
 } // namespace tyloi::models::dflash2

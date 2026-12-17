@@ -437,6 +437,13 @@ bool Cache::empty() const {
     return !data_->device_bytes && data_->routed_pools.empty();
 }
 
+bool Cache::has_full_routed_residency() const {
+    return !data_->routed_pools.empty() && std::ranges::all_of(data_->routed_pools, [](const auto& pool) {
+        const auto bytes = pool->cache_demand();
+        return bytes && pool->resident_bytes() >= bytes;
+    });
+}
+
 Cache::Routing Cache::routing() const {
     return {
         .shared_slots = false,
@@ -569,13 +576,25 @@ void Cache::prepare(Stage stage, Device device, const source::Source* source,
             if (desired > budget()) resize_budget(desired);
         }
     }
-    if (stage == Stage::loaded && !data_->routed_pools.empty()) {
+    const bool warmup = stage == Stage::graph_warmup;
+    if (warmup) {
+        // Capture binds expert addresses permanently. Populate complete pools
+        // before capture only when the startup workspace is already covered.
+        if (!supports_graph_residency_restore(device)) return;
+        const auto demand = routed_bytes(data_->routed_pools, &RoutedWeightPool::cache_demand);
+        if (!demand || demand > budget()) return;
+        const auto resident = routed_bytes(data_->routed_pools, &RoutedWeightPool::resident_bytes);
+        if (resident >= demand || demand - resident >
+                cuda::default_context(device.index)->available_routed_weight_memory(reserve)) return;
+    }
+    if ((stage == Stage::loaded || warmup) && !data_->routed_pools.empty()) {
         auto profile = source ? expert_startup_profile(*source) : ExpertStartupProfile{};
         profile.explicit_profile = data_->startup_profile.get();
         for (const auto& pool : data_->routed_pools) {
             pool->reclaim_device(device, reserve, false);
             pool->prime_sources(device, reserve, profile);
         }
+        if (warmup) return;
         if (data_->assert_resident) {
             for (const auto& pool : data_->routed_pools) pool->require_resident(device);
         }

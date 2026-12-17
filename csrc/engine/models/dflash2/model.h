@@ -14,6 +14,7 @@ struct Config {
     int block, window, group, rank, candidates, mask;
     float theta, epsilon;
     std::vector<std::int64_t> target_layers;
+    bool causal = false;
 };
 
 struct Matrix {
@@ -48,7 +49,7 @@ struct State final : MtpState {
     int row = 0;
 };
 
-class Draft final : public Mtp {
+class Draft : public Mtp, public ConditionalBlockDraft {
 public:
     Draft(const CausalModel& target, Config config, Device device)
         : target(target), config(std::move(config)), device(device) {}
@@ -68,6 +69,14 @@ public:
         return target > 0 && target == predictor;
     }
     int maximum_draft_depth() const noexcept override;
+    Tensor conditional_scores(MtpState&, const Tensor&, int, bool greedy = false) const override;
+    MfqSamplingParams draft_sampling(MfqSamplingParams sampling, bool compact) const override {
+        if (compact && sampling.temperature > 0.0) {
+            sampling.temperature *= 0.4;
+            sampling.top_p = 1.0;
+        }
+        return sampling;
+    }
     std::span<const std::int64_t> target_layers() const noexcept override { return config.target_layers; }
     std::int64_t target_context_window() const noexcept override { return config.window; }
     MtpSessionState capture_session_state(const MtpState&, std::int64_t, const Tensor&) const override;
@@ -92,7 +101,11 @@ public:
     DenseTensor hidden_norm, final_norm, predecessor, successor, mask_embedding;
     std::vector<Layer> layers;
 
+protected:
+    virtual Tensor greedy_window(MtpState&, const Tensor&, int depth) const;
+
 private:
+    Tensor walk(MtpState&, const Tensor&, int depth, bool probabilities) const;
     StepSequence<Tensor> draft_hidden(MtpState&, const Tensor&, int, bool graph, const Tensor& context) const;
     MtpSessionState capture_snapshot(const MtpState&, std::int64_t, const Tensor&, Device) const;
 };

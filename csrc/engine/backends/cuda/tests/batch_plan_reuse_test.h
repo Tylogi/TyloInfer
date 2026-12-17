@@ -8,7 +8,49 @@
 #include <array>
 #include <stdexcept>
 
+inline void check_verification_admission() {
+    using namespace tyloi;
+    using namespace tyloi::models;
+    struct Probe {
+        Probe(int&, const BatchConfig&) {}
+        virtual BatchGrowth step_growth(std::span<const BatchGrowthRow> rows, const ForwardOptions&) const {
+            return {{Device(kCPU), std::size_t(rows.front().tokens)}};
+        }
+        StepSequence<std::vector<Decoded>> verify(std::vector<BatchState*>, std::vector<Tensor>,
+                std::span<const VerificationRow>) {
+            co_yield std::vector<Decoded>(1);
+        }
+    };
+    struct Planned : PlannedVerificationBatch<Probe> {
+        using PlannedVerificationBatch<Probe>::PlannedVerificationBatch;
+        using PlannedVerificationBatch<Probe>::verify_fallback;
+    };
+    int model = 0;
+    BatchConfig config;
+    const std::array<std::int64_t, 2> shape{1, 3};
+    Tensor ids = DenseTensor(std::make_shared<TensorStorage>(),
+        make_contiguous_view(nullptr, shape, kInt64, Device(kCPU)));
+    const std::array prompt{BatchGrowthRow{nullptr, 3}};
+    const std::array target{BatchGrowthRow{nullptr, 3, &ids, 1}};
+    std::array<VerificationRow, 1> rows{};
+    for (bool enabled : {false, true}) {
+        config.graph = enabled;
+        Planned batch(model, config);
+        if (batch.step_growth(prompt, {}).empty() || batch.step_growth(target, {}).empty() != enabled)
+            throw std::runtime_error("incorrect verification checkpoint admission");
+        auto job = batch.verify_fallback({nullptr}, {ids}, rows);
+        if (enabled) {
+            auto step = job.next();
+            if (!step.graph || step.graph->phase != GraphPhase::admit ||
+                    step.graph->growth != BatchGrowth{{Device(kCPU), 3}})
+                throw std::runtime_error("missing eager checkpoint admission");
+        }
+        if (!job.next().value || job.next()) throw std::runtime_error("unexpected verification fallback sequence");
+    }
+}
+
 inline void check_batch_plan_reuse() {
+    check_verification_admission();
     using namespace tyloi;
     const auto require = [](bool condition) {
         if (!condition) throw std::runtime_error("batch plan reuse check failed");

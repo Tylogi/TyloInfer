@@ -210,6 +210,12 @@ int indexer_affine16_scores(const float* query, const std::int16_t* keys,
     const std::int64_t* positions, float* output,
     int queries, int heads, int width, int blocks, cudaStream_t stream);
 
+// Only for block selection. Scores need not be materialized if all visible
+// blocks are guaranteed to survive the top-k reduction.
+int indexer_affine16_rank(const float* query,const std::int16_t* keys,
+    const std::uint16_t* scales,const std::int16_t* zero,const std::int64_t* positions,
+    float* output,int queries,int heads,int width,int blocks,int keep,cudaStream_t stream);
+
 // Caller-owned query scratch keeps integer Indexer preparation capture-safe.
 // Unsupported instructions, widths or scratch retain the ordinary scorer.
 std::size_t indexer_affine16_score_scratch(int queries,int heads,int width);

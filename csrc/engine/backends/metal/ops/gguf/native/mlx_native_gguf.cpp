@@ -36,6 +36,8 @@ array row_major_view(const array& input) {
 }
 
 const char* source_for(const std::string& name) {
+    if (name.starts_with("gguf_gdn_q80_")) return native_gguf::gdn_projection_source;
+    if (name.starts_with("draft_affine_") || name.starts_with("gguf_matrix_q80_")) return native_gguf::draft_matrix_source;
     if (name.starts_with("dense_gguf_gate_up_pair")) return native_gguf::dense_pair_source;
     if (name.starts_with("dense_gguf_gate_up")) return native_gguf::dense_source;
     if (name.starts_with("hyper_connection") || name.starts_with("gguf_hyper_"))
@@ -44,6 +46,8 @@ const char* source_for(const std::string& name) {
     if (name.starts_with("gguf_decode_sg_") || name == "decode_linear_gguf_prepare" || name.starts_with("moe_expert_gguf_sg"))
         return native_gguf::register_source;
     if (name.starts_with("gguf_float")) return native_gguf::float_source;
+    if (name == "moe_expert_gguf_pack_chain" || name == "moe_expert_gguf_chain")
+        return native_gguf::chain_moe_source;
     if (name.starts_with("moe_native_pair_")) return native_gguf::pair_moe_source;
     if (name.starts_with("moe_native_vector_")) return native_gguf::vector_source;
     if (name.starts_with("moe_expert_gguf") || name.starts_with("moe_affine_vector_") ||
@@ -408,6 +412,67 @@ LinearScratch scratch(Graph& graph, const LinearScratchSize& size) {
         graph.temporary(size.counters, true), graph.temporary(size.rotated)};
 }
 
+// A short verification tile has a single gate/up format (including the
+// codebook in threadgroup memory). Each of its (at most 32) down stripes can
+// be finished by the last producer if its consumer ran too early.
+bool chained_formats(const MlxNativeGgufMoe& weights) {
+    const auto gate = weights.routed[0].format, down = weights.routed[2].format;
+    return gate == weights.routed[1].format &&
+        std::all_of(weights.shared.begin(), weights.shared.end(),
+            [](const auto& weight) { return weight.format == GGUF_FMT_Q80; }) &&
+        (gate == GGUF_FMT_Q80 || gate == GGUF_FMT_Q4K || gate == GGUF_FMT_Q5K || gate == GGUF_FMT_IQ4XS) &&
+        (down == GGUF_FMT_Q80 || down == GGUF_FMT_Q5K || down == GGUF_FMT_Q6K);
+}
+
+bool supports_chained_moe(const MoePlan& plan, const MlxNativeGgufMoe& weights) {
+    const auto shape = plan.shape();
+    return plan.configuration().ggufTile == MoeGgufTile::Staged && plan.tileRows() == 8 &&
+        plan.rows() >= 3 && plan.rows() <= 64 && shape.hiddenSize <= 2048 && shape.hiddenSize % 256 == 0 &&
+        shape.expertIntermediateSize % 256 == 0 && chained_formats(weights);
+}
+
+// With up to eight verification lanes the 256-expert grid stays sparse
+// enough to chain another 32 rows on large Apple10 GPUs. Keep the regular
+// plan for other shapes, quantizations and ordinary prefill.
+bool wide_verification_tiles(const MlxNativeGgufMoe& weights) {
+    const auto& gate = weights.routed[0];
+    if (gate.width != 2048 || gate.outputs != 512 || gate.experts != 256 ||
+        weights.top_k != 8 || !chained_formats(weights)) return false;
+    const auto device = capabilities();
+    return device.appleGpuFamily >= 10 && device.gpuCoreCount >= 32;
+}
+
+void add_chained_moe(Graph& graph, const MoeBuffers& buffers, const BlockMoeWeights& block, const MoePlan& plan) {
+    const auto shape = plan.shape();
+    const uint32_t k = shape.hiddenSize, n = shape.expertIntermediateSize, tiles = plan.maximumTiles();
+    const uint32_t routes = shape.routesPerToken(), experts = shape.experts;
+    const auto& work = buffers.scratch;
+    MoE::addRouting(graph.commands, buffers, block, plan);
+    const auto flags = graph.temporary(std::size_t(tiles) * (1 + k / 64) * sizeof(uint32_t));
+    // The short verification path has a bounded number of tiles. Use a
+    // direct grid for the chain so routing, packing and the two projections
+    // use the same MLX dispatch path. Inactive groups return before tile access.
+    graph.commands.add("moe_expert_gguf_pack_chain",
+        {buffers.input, work.groupedRoutes, work.tileDescriptors, work.tileCount, work.groupedInput, flags},
+        std::array{k, routes}, {tiles, k / 256, 1}, {256, 1, 1});
+    const auto& g = block.gate;
+    const auto& u = block.up;
+    const auto& d = block.down;
+    struct Params { MoeGgufGateUpParams upper; MoeGgufExpertParams lower; };
+    graph.commands.add("moe_expert_gguf_chain",
+        {work.groupedInput, work.tileDescriptors, work.tileCount, g.routed.plane0, g.routed.plane1Slot(),
+         g.routed.meta, g.shared.plane0, g.shared.plane1Slot(), g.shared.meta, u.routed.plane0,
+         u.routed.plane1Slot(), u.routed.meta, u.shared.plane0, u.shared.plane1Slot(), u.shared.meta,
+         work.expertIntermediate, block.slotTable, d.routed.plane0, d.routed.plane1Slot(), d.routed.meta,
+         d.shared.plane0, d.shared.plane1Slot(), d.shared.meta, work.expertOutput, flags},
+        Params{{k, n, experts, g.routed.formatId, g.shared.formatId, u.routed.formatId, u.shared.formatId},
+               {n, k, experts, d.routed.formatId, d.shared.formatId}},
+        {tiles * (n / 32 + k / 64), 1, 1}, {64, 1, 1});
+    graph.commands.add("moe_combine",
+        {work.expertOutput, work.routeRows, work.routingWeights, buffers.residual, buffers.output},
+        MoeCombineParams{plan.rows(), k, routes}, {plan.rows(), k / 256, 1});
+}
+
 bool single_row_moe(const MlxNativeGgufMoe& weights, int actual) {
     const int width = weights.routed[0].width, intermediate = weights.routed[0].outputs, experts = weights.routed[0].experts;
     if (actual != 1 || width <= 0 || experts <= 0 || experts > 512 ||
@@ -463,8 +528,12 @@ std::array<array, 2> mlx_native_gguf_hyper(const array& streams, const array& no
         down.outputs != up.width || up.outputs != width ||
         (inject && (inject->dtype() != float32 || inject->size() != 4 * width)))
         throw std::invalid_argument("native hyper-connection geometry differs");
-    const bool quantized_mix = hidden == 2048 && actual <= 2048 && mlx_native_gguf_q8_hyper_supported(down, up);
-    const int multiple = actual <= 32 ? 8 : quantized_mix ? 32 : 1;
+    const bool quantized_mix = hidden == 2048 && actual <= kQ8HyperMaxRows &&
+        mlx_native_gguf_q8_hyper_supported(down, up);
+    // On large Apple10 GPUs a 16-row Q8 tile is faster even for a short
+    // tail. Normalization masks the padded rows before either projection.
+    const int decode_tile = quantized_mix && metal_apple_gpu_core_count() >= 32 ? 16 : 8;
+    const int multiple = actual <= 32 ? decode_tile : quantized_mix ? 32 : 1;
     const int rows = (actual + multiple - 1) / multiple * multiple;
     const bool short_dense_mix = actual >= 5 && actual <= 8 && down.outputs == 320 &&
         down.format == QuantizedSegment::kBFloat16 && up.format == QuantizedSegment::kBFloat16 &&
@@ -487,7 +556,9 @@ std::array<array, 2> mlx_native_gguf_hyper(const array& streams, const array& no
             // across fewer groups as more rows become available.
             const uint32_t tile = rows > 32 ? 32 : rows % 16 == 0 ? 16 : 8;
             const uint32_t groups = uint32_t(rows) / tile;
-            uint32_t splits = 32;
+            // The former three 8-row groups used 16 splits. Keep their K
+            // reduction order when packing those rows into two 16-row tiles.
+            uint32_t splits = actual > 16 && actual <= 24 ? 16 : 32;
             while (splits > 1 && groups * splits > 64) splits /= 2;
             auto result = std::make_shared<Graph>();
             result->inputs = inputs.size();
@@ -682,6 +753,144 @@ MlxNativeGgufWeight mlx_native_affine_pack(const array& values, const array& sca
     return result;
 }
 
+namespace {
+// A draft lane contributes eight rows. Above four lanes the generic affine
+// path uses prefill tiles. These short batches can still hold all fragments
+// in registers on Apple10. Selection requires an explicit draft weight.
+bool draft_projection(const array& input, std::span<const MlxNativeGgufWeight> weights) {
+    if (!weights.front().draft || input.ndim() != 3 || input.shape(0) < 3 || input.shape(0) > 8 ||
+        input.shape(1) != 8 || input.dtype() != bfloat16) return false;
+    // The 24-row draft benefits from the padded 32-row tile. Keep the
+    // existing full 32-row decode path for four concurrent requests.
+    if (input.shape(0) == 4) return false;
+    if (input.shape(0) == 3 && weights.front().width != 2048 && weights.front().outputs != 2048)
+        return false;
+    const auto device = capabilities();
+    return device.appleGpuFamily >= 10 && device.gpuCoreCount >= 32 &&
+        std::all_of(weights.begin(), weights.end(), [](const auto& w) {
+            return w.draft && w.experts == 1 && w.format == GGUF_FMT_AF4G64 &&
+                w.width % 256 == 0 && w.storage_outputs() % 64 == 0;
+        });
+}
+
+std::shared_ptr<Graph> register_projection_graph(int count, std::span<const MlxNativeGgufWeight> weights, bool swiglu) {
+    auto result = std::make_shared<Graph>();
+    result->inputs = 1 + weights.size() * 3;
+    result->pooled = true;
+    // Q8 output kernels handle partial fragments directly. Affine draft
+    // projections still use full fragments with external padding.
+    const int padded = (count + 15) / 16 * 16;
+    const bool tail = weights.front().format == GGUF_FMT_Q80 && count != padded;
+    result->rows = tail ? count : padded;
+    const auto rows = std::uint32_t(result->rows), width = std::uint32_t(weights.front().width);
+    std::uint32_t total = weights.front().storage_outputs();
+    if (!swiglu) for (const auto& w : weights.subspan(1)) total += w.storage_outputs();
+    const auto bytes = std::uint64_t(rows) * total * sizeof(std::uint16_t);
+    const MetalBuffer output{result->inputs, bytes};
+    const auto gate = swiglu ? result->temporary(bytes) : output;
+    const MetalBuffer x{0, std::uint64_t(rows) * width * sizeof(std::uint16_t)};
+    std::size_t slot = 1;
+    std::uint32_t offset = 0;
+    for (const auto& w : weights) {
+        const bool up = swiglu && slot != 1;
+        const auto segment = QuantizedSegment::planes(w.format, w.storage_outputs(), width,
+            {slot, w.planes[0].nbytes()}, {slot + 1, w.planes[1].nbytes()}, {slot + 2, w.planes[2].nbytes()});
+        const auto prefix = tail ? "gguf_matrix_q80_tail" : w.format == GGUF_FMT_Q80 ? "gguf_matrix_q80_m" :
+            up ? "draft_affine_gate_m" : "draft_affine_m";
+        const auto kernel = prefix + std::to_string(padded);
+        result->commands.add(kernel, {x, segment.plane0, segment.plane1Slot(), segment.meta,
+            swiglu && !up ? gate : output, up ? gate : x}, std::array{rows, width, total, offset},
+            {std::uint32_t(w.storage_outputs()) / 32, 1, 1}, {256, 1, 1});
+        slot += 3;
+        if (!swiglu) offset += w.storage_outputs();
+    }
+    return result;
+}
+} // namespace
+
+std::vector<array> mlx_native_gguf_gdn_project(std::span<const MlxNativeGgufWeight> weights,
+    const array& input) {
+    constexpr int width = 2048, beta = 32, wide = 8192 + 4096 + 64;
+    constexpr int columns[] = {8192, 4096, 32, 32};
+    if (weights.size() != 4 || input.ndim() < 1 || input.shape(-1) != width ||
+        input.size() < 5 * width || input.size() > 32 * width) return {};
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+        const auto& w = weights[i];
+        if (w.width != width || w.experts != 1 || w.draft || w.format != GGUF_FMT_Q80 ||
+            w.outputs != columns[i] || w.storage_outputs() != std::max(columns[i], 64)) return {};
+    }
+    const auto device = capabilities();
+    if (device.appleGpuFamily < 10 || device.gpuCoreCount < 32) return {};
+
+    const int count = int(input.size() / width), lanes = (count + 7) / 8;
+    auto graph = cached_graph(graph_key(7, lanes, weights), true, [&] {
+        auto result = std::make_shared<Graph>();
+        // Match the ordinary three-segment wide plan and the independent
+        // register tile for beta, including its split-K reduction order.
+        const auto plane = [&](std::size_t i, std::size_t p) {
+            return MetalBuffer{1 + 3 * i + p, weights[i].planes[p].nbytes()};
+        };
+        const auto plan = [&](std::size_t first, std::size_t end) {
+            std::vector<QuantizedSegment> segments;
+            int offset = 0;
+            for (auto i = first; i < end; ++i) {
+                const auto& w = weights[i];
+                auto segment = QuantizedSegment::planes(w.format, w.storage_outputs(), width,
+                    plane(i, 0), plane(i, 1), plane(i, 2));
+                segment.columnOffset = offset;
+                segments.push_back(std::move(segment));
+                offset += w.storage_outputs();
+            }
+            Projection projection(offset, width, BlockWeights{std::move(segments)});
+            return Linear(device).decodePlan(projection, lanes);
+        };
+        auto main = plan(0, 3);
+        const auto tail = plan(3, 4);
+        auto config = main.configuration();
+        if (config.tile != LinearTile::GgufStaged || tail.configuration().tile != LinearTile::GgufRegister)
+            return result;
+        config.splits = 1;
+        main = Linear::plan(main.workload(), config, main.destination());
+        const auto rows = main.storageRows();
+        const std::uint32_t splits = tail.configuration().splits;
+        if ((rows != 8 && rows != 16 && rows != 32) || rows < tail.storageRows() || !splits || splits > 32)
+            return result;
+        result->rows = rows;
+        result->pooled = true;
+        result->inputs = 1 + 3 * weights.size();
+        auto partials = result->temporary(std::size_t(rows) * beta * splits * sizeof(float));
+        auto counter = result->temporary(sizeof(std::uint32_t), true);
+        result->commands.add("gguf_gdn_q80_" + std::to_string(rows),
+            {{0, std::size_t(rows) * width * 2}, plane(0, 0), plane(0, 2), plane(1, 0), plane(1, 2),
+             plane(2, 0), plane(2, 2), plane(3, 0), plane(3, 2),
+             {result->inputs, std::size_t(rows) * (wide + beta) * 2}, partials, counter},
+            std::array{splits, std::uint32_t(config.spread)}, {wide / 64 + splits, 1, 1}, {64, 1, 1});
+        return result;
+    });
+    const int rows = graph->rows;
+    if (!rows) return {};
+    auto x = reshape(row_major_view(astype(input, bfloat16)), {count, width});
+    if (rows > count) x = concatenate({x, zeros({rows - count, width}, bfloat16)}, 0);
+    std::vector<array> inputs{x};
+    inputs.reserve(graph->inputs);
+    for (const auto& w : weights) inputs.insert(inputs.end(), w.planes.begin(), w.planes.end());
+    auto all = execute(graph, std::move(inputs), {rows, wide + beta}, bfloat16);
+    auto parts = mlx::core::split(reshape(all, {-1}), Shape{rows * wide}, 0);
+    auto group = reshape(parts[0], {rows, wide});
+    std::vector<array> result;
+    int offset = 0;
+    for (const auto& w : weights.first(3)) {
+        auto shape = input.shape();
+        shape.back() = w.outputs;
+        result.push_back(reshape(slice(group, {0, offset}, {count, offset + w.outputs}), shape));
+        offset += w.storage_outputs();
+    }
+    auto shape = input.shape();
+    shape.back() = beta;
+    result.push_back(reshape(slice(reshape(parts[1], {rows, beta}), {0, 0}, {count, beta}), shape));
+    return result;
+}
+
 std::vector<array> mlx_native_gguf_project(std::span<const MlxNativeGgufWeight> weights, const array& input,
     std::optional<Dtype> output_dtype) {
     if (weights.empty() || input.ndim() < 1) throw std::invalid_argument("native GGUF projection requires matrices");
@@ -731,9 +940,18 @@ std::vector<array> mlx_native_gguf_project(std::span<const MlxNativeGgufWeight> 
         !(count > 2 && (width > total || total / 64 >= gpu_cores) &&
             std::all_of(weights.begin(), weights.end(), [](const auto& weight) { return weight.format >= 0; }) &&
             capabilities().appleGpuFamily >= 10);
-    auto key = graph_key(1, requested, weights); key.push_back(output_type == float32);
+    // Eight SIMD groups split K for mid-sized Q8_0 output projections.
+    // Keep the existing 8-row kernel for smaller verification trees.
+    const bool q8_output = count >= 9 && count <= 32 && width == 4096 && total == 2048 &&
+        weights.size() == 1 && weights.front().format == GGUF_FMT_Q80 && weights.front().experts == 1 &&
+        capabilities().appleGpuFamily >= 10 && capabilities().gpuCoreCount >= 32;
+    const bool matrix = result_dtype == bfloat16 && (q8_output || draft_projection(input, weights));
+    // Partial Q8 fragments encode the exact row count in the dispatch.
+    auto key = graph_key(matrix ? 5 : 1, matrix && q8_output ? count : requested, weights);
+    key.push_back(output_type == float32);
     key.push_back(vector_decode); key.push_back(small_decode ? count : 0);
-    auto graph = cached_graph(std::move(key), count <= 32, [&] {
+    auto graph = cached_graph(std::move(key), count <= 32 || matrix, [&] {
+        if (matrix) return register_projection_graph(count, weights, false);
         const auto device = capabilities();
         Linear linear(device);
         auto result = std::make_shared<Graph>(); result->inputs = inputs.size(); result->pooled = count <= 32;
@@ -850,8 +1068,10 @@ static array native_gguf_swiglu_impl(const MlxNativeGgufWeight& gate, const MlxN
         !quant_affine_format(gate.format) && !quant_affine_format(up.format);
     const auto dtype = activation_dtype.value_or(input.dtype());
     const bool round_fp16 = bfloat_intermediate && column_decode && dtype == float16;
-    auto key = graph_key(2, requested, weights); key.push_back(column_decode ? count : 0); key.push_back(round_fp16);
-    auto graph = cached_graph(std::move(key), decode, [&] {
+    const bool matrix = dtype == bfloat16 && draft_projection(input, weights);
+    auto key = graph_key(matrix ? 6 : 2, requested, weights); key.push_back(column_decode ? count : 0); key.push_back(round_fp16);
+    auto graph = cached_graph(std::move(key), decode || matrix, [&] {
+        if (matrix) return register_projection_graph(count, weights, true);
         if (column_decode) {
             auto result = std::make_shared<Graph>(); result->inputs = inputs.size(); result->pooled = true; result->rows = count;
             std::vector<MetalBuffer> buffers{{0, uint64_t(count) * width * 2}};
@@ -931,7 +1151,9 @@ array mlx_native_gguf_moe(const MlxNativeGgufMoe& weights, const array& input,
                 uniform_expert_rows, false, begin == 0 ? selected_experts : nullptr));
         return reshape(concatenate(chunks, 0), input.shape());
     }
-    const bool short_expert_tiles = uniform_expert_rows && use_short_expert_tiles && actual <= 32;
+    const bool short_expert_tiles = uniform_expert_rows && use_short_expert_tiles &&
+        (actual <= 32 || (actual <= 64 && wide_verification_tiles(weights)));
+    const bool pool = actual <= 32 || short_expert_tiles;
     const bool single = !uniform_expert_rows && single_row_moe(weights, actual);
     const bool vector = single && std::all_of(weights.routed.begin(), weights.routed.end(),
         [](const auto& weight) { return quant_affine_format(weight.format); }) &&
@@ -955,7 +1177,7 @@ array mlx_native_gguf_moe(const MlxNativeGgufMoe& weights, const array& input,
     key.insert(key.end(), {std::uint64_t(weights.top_k), std::uint64_t(weights.router.dtype() == bfloat16),
         weights.router.nbytes(), weights.scalar_gate.nbytes(), weights.slots.nbytes(), std::uint64_t(actual == 1),
         std::uint64_t(uniform_expert_rows), std::uint64_t(short_expert_tiles)});
-    auto graph = cached_graph(std::move(key), actual <= 32, [&] {
+    auto graph = cached_graph(std::move(key), pool, [&] {
         const auto device = capabilities();
         Linear linear(device);
         MoeShape shape{uint32_t(width), uint32_t(weights.routed[0].experts), uint32_t(weights.top_k),
@@ -983,7 +1205,7 @@ array mlx_native_gguf_moe(const MlxNativeGgufMoe& weights, const array& input,
             auto& projection = i == 0 ? block.gate : i == 1 ? block.up : block.down;
             projection.routed = bind(weights.routed[i], true); projection.shared = bind(weights.shared[i], false);
         }
-        auto result = std::make_shared<Graph>(); result->inputs = inputs.size(); result->pooled = actual <= 32;
+        auto result = std::make_shared<Graph>(); result->inputs = inputs.size(); result->pooled = pool;
         if (actual == 1) result->direct_tile_bound = shape.routesPerToken();
         result->sparse_weight_inputs = sparse_weight_inputs;
         if (single || pair) {
@@ -1061,8 +1283,12 @@ array mlx_native_gguf_moe(const MlxNativeGgufMoe& weights, const array& input,
             work.*field.buffer = result->temporary(plan.workspace().*field.bytes, field.buffer == &MoeScratch::routeRows);
         result->route_slot = work.selectedExperts.slot();
         const auto residual = result->temporary(std::size_t(rows) * width * 2, true);
-        MoE::add(result->commands, {.input = {0, x.nbytes()}, .residual = residual,
-            .output = {result->inputs, std::uint64_t(rows) * width * 2}, .scratch = work}, block, plan);
+        const MoeBuffers buffers{.input = {0, x.nbytes()}, .residual = residual,
+            .output = {result->inputs, std::uint64_t(rows) * width * 2}, .scratch = work};
+        if (short_expert_tiles && device.appleGpuFamily >= 10 && supports_chained_moe(plan, weights))
+            add_chained_moe(*result, buffers, block, plan);
+        else
+            MoE::add(result->commands, buffers, block, plan);
         return result;
     });
     auto result = [&] {

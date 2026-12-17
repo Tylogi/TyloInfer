@@ -36,8 +36,9 @@ public:
         if (auto* policy = std::get_if<v1::BatchDepthPolicy>(&policy_); policy && policy->tracking_transfers())
             policy->check_transfers(transferred());
     }
-    void set_probe_horizon(std::int64_t tokens, int first) {
-        if (auto* policy = std::get_if<v1::BatchDepthPolicy>(&policy_)) policy->set_probe_horizon(tokens, first);
+    void set_probe_horizon(std::int64_t tokens, int first, bool resident_block = false, bool estimate_cost = false) {
+        if (auto* policy = std::get_if<v1::BatchDepthPolicy>(&policy_))
+            policy->set_probe_horizon(tokens, first, resident_block, estimate_cost);
     }
     void interrupt() { std::visit([](auto& policy) { policy.interrupt(); }, policy_); }
     std::optional<double> cost(int depth) const {

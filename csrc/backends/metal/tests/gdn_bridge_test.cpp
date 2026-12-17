@@ -1,5 +1,10 @@
 #include "engine/backends/metal/executor/executor.h"
 #include "engine/backends/metal/native/stream.h"
+#include "engine/backends/metal/native/device.h"
+#include "engine/backends/metal/native/env.h"
+#include "engine/backends/metal/ops/gguf/native/mlx_native_gguf.h"
+#include "ggml.h"
+#include <mlx/backend/metal/utils.h>
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/backends/metal/ops/common/mlx_linear_attention.h"
 #include "engine/ops/gdn.h"
@@ -167,11 +172,46 @@ void linear(bool transposed) {
         }
     }
 }
+// The 16/32-head single-tree kernel splits each value head across more
+// SIMD groups. Compare both its output and its accepted-path tape with
+// the same tree in a two-request batch, on both sides of the 8-row boundary.
+void single_tree_groups() {
+    constexpr int keys = 16, heads = 32, dim = 128, total = 8192;
+    const auto make = [](mx::Shape shape, float phase, mx::Dtype dtype = mx::float32) {
+        return metal::as_array(data(std::move(shape), phase, dtype));
+    };
+    const auto weight = make({total, 4}, .4f), bias = make({heads}, .5f);
+    const auto decay = make({heads}, .1f) - 1.f, norm = make({dim}, .7f) + 1.f;
+    for (int count : {6, 16}) {
+        std::vector<int> parents(count, -1);
+        for (int i = 1; i < count; ++i) parents[i] = i < 8 ? i - 1 : (i - 8) % 7;
+        const metal::MlxGatedDeltaTreeLane lane{parents, make({1, 3, total}, .3f),
+            make({1, heads, dim, dim}, .8f)};
+        const std::array lanes{lane, lane};
+        std::vector<mx::array> single, pair;
+        for (int n : {4096, 4096, 4096, heads, heads}) {
+            single.push_back(make({1, count, n}, float(single.size()), mx::bfloat16));
+            pair.push_back(mx::concatenate({single.back(), single.back()}, 1));
+        }
+        const auto run = [&](const auto& projected, int size) {
+            return metal::gated_delta_decode_packed_trees(projected, std::span(lanes).first(size),
+                weight, bias, decay, norm, keys, heads, 1e-6f, true, count == 16, mx::bfloat16).tapes.front();
+        };
+        const auto a = run(single, 1), b = run(pair, 2);
+        compare(metal::tensor(a.output), metal::tensor(b.output), "single tree output differs");
+        compare(metal::tensor(a.keys), metal::tensor(b.keys), "single tree keys differ");
+        compare(metal::tensor(a.values), metal::tensor(b.values), "single tree values differ");
+        compare(metal::tensor(a.decay), metal::tensor(b.decay), "single tree decay differs");
+        compare(metal::tensor(a.beta), metal::tensor(b.beta), "single tree beta differs");
+    }
+}
+
 void trees(mx::Dtype dtype, bool tiled) {
     Gdn mixer(weights(tiled), nk, nv, width, 4, 1e-6, true, device);
-    const std::array<std::vector<int>, 4> parents{{{-1, 0, 0, 1, 2, 3}, {-1, 0, 1},
-        {-1, 0, 0, 2, 3}, {-1, 0, 1, 1}}};
-    for (const int lanes : {1, 3, 4, 5}) {
+    const std::array<std::vector<int>, 8> parents{{{-1, 0, 0, 1, 2, 3}, {-1, 0, 1},
+        {-1, 0, 0, 2, 3}, {-1, 0, 1, 1}, {-1, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 11},
+        {-1}, {-1, 0, 1, 2, 2, 3, 4, 5, 6}, {-1, 0, 0, 2, 3, 4, 5, 6}}};
+    for (const int lanes : {1, 2, 3, 4, 5, 6, 7, 8, 9}) {
         std::vector<Gdn::State> states;
         std::vector<Gdn::TreeRow> rows;
         states.reserve(lanes);
@@ -182,7 +222,7 @@ void trees(mx::Dtype dtype, bool tiled) {
                 projections(int(p.size()), dtype, float(lane)), p});
         }
         std::vector<Tensor> packed;
-        if (lanes > 1) for (int field = 0; field < 4; ++field) {
+        if (lanes > 1 && lanes != 2 && lanes != 7) for (int field = 0; field < 4; ++field) {
             std::vector<Tensor> parts;
             for (const auto& row : rows) parts.push_back(row.projections[field]);
             packed.push_back(ops::cat(parts, 1));
@@ -245,6 +285,49 @@ void shared_graph(metal::Executor& executor) {
         compare(results[i], metal::tensor(mx::arange(4096, mx::float32) * 2.0f + float(i + 1)),
             "shared lazy graph lost its input owner", 1e-6f);
 }
+
+void q8_projections() {
+    constexpr int hidden = 2048, row_bytes = 34 * hidden / 32;
+    std::vector<metal::MlxNativeGgufWeight> weights;
+    std::uint32_t seed = 6395;
+    for (int outputs : {8192, 4096, 32, 32}) {
+        std::vector<std::uint8_t> bytes(outputs * row_bytes);
+        for (std::size_t i = 0; i < bytes.size(); i += 34) {
+            bytes[i + 1] = i % 68 ? 0x20 : 0x9c;
+            for (int k = 2; k < 34; ++k) {
+                seed = seed * 1664525 + 1013904223;
+                bytes[i + k] = static_cast<std::uint8_t>(seed >> 24);
+            }
+        }
+        weights.push_back(metal::mlx_native_gguf_pack(mx::array(bytes.begin(), {int(bytes.size())}, mx::uint8),
+            GGML_TYPE_Q8_0, outputs, hidden, row_bytes));
+    }
+    auto full = mx::reshape(mx::astype(mx::cos(mx::arange(33 * (hidden + 2), mx::float32) * .0791f),
+        mx::bfloat16), {1, 33, hidden + 2});
+    const bool supported = metal::metal_apple_gpu_core_count() >= 32 && !metal::mlx_metal_nax_disabled() &&
+        mx::metal::device(mx::Device::gpu).mtl_device()->supportsFamily(MTL::GPUFamilyApple10);
+    for (int rows : {4, 5, 15, 16, 17, 24, 32, 33}) {
+        auto x = mx::slice(full, {0, 0, 1}, {1, rows, hidden + 1});
+        auto actual = metal::mlx_native_gguf_gdn_project(weights, x);
+        if (!supported || rows < 5 || rows > 32) {
+            require(actual.empty(), "unexpected GDN projection tile");
+            continue;
+        }
+        require(actual.size() == 4, "missing four-way GDN projection");
+        const auto all = std::span(weights);
+        auto reference = metal::mlx_native_gguf_project(all.first(3), x);
+        reference.push_back(metal::mlx_native_gguf_project(all.last(1), x).front());
+        mx::eval(actual);
+        mx::eval(reference);
+        for (int i = 0; i < 4; ++i) {
+            require(actual[i].shape() == reference[i].shape(), "GDN projection shape");
+            require(mx::array_equal(actual[i], reference[i]).item<bool>(), "GDN projection changed");
+        }
+    }
+    weights.back().draft = true;
+    auto x = mx::slice(full, {0, 0, 1}, {1, 8, hidden + 1});
+    require(metal::mlx_native_gguf_gdn_project(weights, x).empty(), "GDN projection accepted draft");
+}
 } // namespace
 int main() {
     try {
@@ -254,7 +337,7 @@ int main() {
         auto scope = executor.enter();
         for (auto dtype : {mx::float16, mx::bfloat16})
             for (bool tiled : {false, true}) { gdn(dtype, tiled); trees(dtype, tiled); }
-        linear(false); linear(true); shared_graph(executor);
+        linear(false); linear(true); shared_graph(executor); q8_projections(); single_tree_groups();
         executor.drain();
         std::cout << "Metal GDN: fused sequence, independent rows, partial acceptance and shared ownership PASS\n";
     } catch (const std::exception& error) {

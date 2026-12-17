@@ -22,6 +22,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <queue>
 #include <stdexcept>
 #include <unordered_set>
@@ -48,6 +49,160 @@ int detail::dflash2_history_columns(int window, std::span<const int> positions) 
     const int used = *std::max_element(positions.begin(), positions.end());
     if (used >= window) return window;
     return std::max(128, (used + 127) / 128 * 128);
+}
+
+std::optional<detail::DFlash2Tiles> detail::dflash2_tiles(std::span<const int> positions) {
+    // A full ring and eight proposal tokens need at most 65 tiles.
+    // The reduction visits up to three tiles per SIMD lane.
+    if (positions.empty() || positions.size() > 8 || mlx_metal_nax_disabled() ||
+        std::getenv("MLX_SDPA_BLOCKS") || !metal_supports_nax() || !metal_threadgroup_supported(128, 14 * 1024))
+        return std::nullopt;
+    const auto [first, last] = std::minmax_element(positions.begin(), positions.end());
+    if (*first < 0) return std::nullopt;
+    const int count = (std::min(*last, 2048) + 8 + 31) / 32;
+    std::array<int, 9> meta{count};
+    std::copy(positions.begin(), positions.end(), meta.begin() + 1);
+    return DFlash2Tiles{count, array(meta.begin(), {int(positions.size()) + 1}, uint32)};
+}
+
+array detail::DFlash2Tiles::attention(const array& q, const array& k, const array& v,
+    const std::vector<array>& keys, const std::vector<array>& values) const {
+    const int batch = metadata.shape(0) - 1;
+    if (q.shape() != Shape{batch, 16, 8, 128} || k.shape() != Shape{batch, 2, 8, 128} || v.shape() != k.shape() ||
+        q.dtype() != bfloat16 || k.dtype() != bfloat16 || v.dtype() != bfloat16 ||
+        keys.size() != std::size_t(batch) || values.size() != keys.size())
+        throw std::invalid_argument("DFlash2 tile attention geometry");
+
+    // Group four heads and eight proposal tokens as in Splash's split
+    // draft attention (see NOTICE). Each group shares one KV head, and
+    // the entire proposal is visible to all of its queries.
+    static const std::string header = R"METAL(
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+using namespace mpp::tensor_ops;
+)METAL";
+    static const auto split = custom_kernel("dflash2_attn_split",
+        {"query", "key", "value", "k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7",
+         "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "meta"}, {"parts", "stats"}, R"METAL(
+        constexpr ushort M = 32, N = 32, D = 128;
+        const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup;
+        const uint3 group = threadgroup_position_in_grid;
+        const uint b = group.z, head = group.y, kv = head / 2u, tile = group.x;
+        const uint position = meta[b + 1], history = min(position, 2048u);
+        const uint begin = N * tile, end = history + 8u;
+        if (begin >= end) return;
+        const device bfloat* old_k = (b == 0 ? k0 : b == 1 ? k1 : b == 2 ? k2 : b == 3 ? k3 :
+                                      b == 4 ? k4 : b == 5 ? k5 : b == 6 ? k6 : k7) + kv * 2048u * D;
+        const device bfloat* old_v = (b == 0 ? v0 : b == 1 ? v1 : b == 2 ? v2 : b == 3 ? v3 :
+                                      b == 4 ? v4 : b == 5 ? v5 : b == 6 ? v6 : v7) + kv * 2048u * D;
+        const uint current = (b * 2u + kv) * 8u * D, slot = (b * 4u + head) * meta[0] + tile;
+        alignas(16) threadgroup bfloat staged[N * D], prob[M * N];
+        threadgroup float scores[M * N];
+        auto q = tensor(const_cast<device bfloat*>(query) + (b * 4u + head) * M * D,
+            dextents<int, 2>{D, M}, array<int, 2>{1, D});
+        auto s = tensor(scores, dextents<int, 2>{N, M}, array<int, 2>{1, N});
+        auto cache = tensor<threadgroup bfloat, dextents<int, 2>, tensor_inline>(
+            staged, dextents<int, 2>{D, N}, array<int, 2>{1, D});
+        auto p = tensor(prob, dextents<int, 2>{N, M}, array<int, 2>{1, N});
+        auto qt = q.template slice<D, M>(0, 0);
+        auto vt = cache.template slice<D, N>(0, 0);
+        auto pt = p.template slice<N, M>(0, 0);
+        constexpr auto qk_desc = matmul2d_descriptor(M, N, D, false, true, false, matmul2d_descriptor::mode::multiply);
+        constexpr auto pv_desc = matmul2d_descriptor(M, D, N, false, false, false, matmul2d_descriptor::mode::multiply);
+        matmul2d<qk_desc, execution_simdgroups<4>> qk;
+        matmul2d<pv_desc, execution_simdgroups<4>> pv;
+
+        // A boundary tile may span the cache and the current proposal.
+        auto stage = [&](const device bfloat* past, const device bfloat* next) {
+            for (uint i = tid * 8u; i < N * D; i += 128u * 8u) {
+                const uint token = begin + i / D, dim = i % D;
+                const device bfloat* src = token < history ? past + ((position - history + token) & 2047u) * D + dim :
+                    token < end ? next + current + (token - history) * D + dim : nullptr;
+                reinterpret_cast<threadgroup uint4*>(staged)[i / 8u] =
+                    token < end ? *reinterpret_cast<const device uint4*>(src) : uint4(0);
+            }
+        };
+        stage(old_k, key);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        auto qs = qk.template get_destination_cooperative_tensor<decltype(qt), decltype(vt), float>();
+        qk.run(qt, vt, qs);
+        qs.store(s.template slice<N, M>(0, 0));
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        // K is no longer live. Stage V in its place while reducing each
+        // 32-element score row across four lanes.
+        stage(old_v, value);
+        const uint row = tid / 4u, start = (lane & 3u) * 8u;
+        // Oldest visible key advances once per query. The eight proposal
+        // rows are always visible and never take part in the ring rotation.
+        const uint first = uint(max(0, int(history + row % 8u) - 2047));
+        float high = -INFINITY, mass = 0.f;
+        float logits[8];
+        for (uint j = 0; j < 8; ++j) {
+            const uint token = begin + start + j;
+            logits[j] = token >= first && token < end ? scores[row * N + start + j] * 0.08838834764831845f : -INFINITY;
+            high = max(high, logits[j]);
+        }
+        high = max(high, simd_shuffle_xor(high, 1));
+        high = max(high, simd_shuffle_xor(high, 2));
+        for (uint j = 0; j < 8; ++j) {
+            const float w = begin + start + j >= first && begin + start + j < end ? fast::exp(logits[j] - high) : 0.f;
+            prob[row * N + start + j] = bfloat(w);
+            mass += w;
+        }
+        mass += simd_shuffle_xor(mass, 1);
+        mass += simd_shuffle_xor(mass, 2);
+        if (start == 0) {
+            stats[(slot * M + row) * 2u] = high;
+            stats[(slot * M + row) * 2u + 1u] = mass;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        auto acc = pv.template get_destination_cooperative_tensor<decltype(pt), decltype(vt), float>();
+        pv.run(pt, vt, acc);
+        auto out = tensor(parts + slot * M * D, dextents<int, 2>{D, M}, array<int, 2>{1, D});
+        acc.store(out.template slice<D, M>(0, 0));
+    )METAL", header);
+    static const auto reduce = custom_kernel("dflash2_attn_reduce",
+        {"parts", "stats", "meta"}, {"attended"}, R"METAL(
+        constexpr uint M = 32, N = 32, D = 128;
+        const uint3 g = threadgroup_position_in_grid;
+        const uint lane = thread_index_in_simdgroup, row = g.x * 4u + simdgroup_index_in_threadgroup, b = g.z;
+        const uint slots = meta[0], count = (min(meta[b + 1], 2048u) + 8u + N - 1u) / N;
+        const uint start = (b * 4u + g.y) * slots;
+        // A shorter request leaves its trailing tiles unwritten. Never
+        // include those slots in either the softmax or its weighted sum.
+        float2 local[3];
+        float peak = -INFINITY;
+        const uint runs = (count + 31u) / 32u;
+        for (uint j = 0; j < runs; ++j) {
+            const uint i = 32u * j + lane;
+            local[j] = i < count ? reinterpret_cast<const device float2*>(stats)[(start + i) * M + row]
+                                 : float2(-INFINITY, 0.f);
+            peak = max(peak, local[j].x);
+        }
+        peak = simd_max(peak);
+        float den = 0.f;
+        float4 acc = 0.f;
+        for (uint j = 0; j < runs; ++j) {
+            const float w = 32u * j + lane < count ? fast::exp(local[j].x - peak) : 0.f;
+            den += local[j].y * w;
+            for (uint i = 32u * j; i < min(count, 32u * j + 32u); ++i) {
+                const uint src = ((start + i) * M + row) * (D / 4u) + lane;
+                acc += simd_shuffle(w, ushort(i & 31u)) * reinterpret_cast<const device float4*>(parts)[src];
+            }
+        }
+        den = simd_sum(den);
+        const uint dst = ((b * 8u + row % 8u) * 16u + g.y * 4u + row / 8u) * (D / 4u) + lane;
+        reinterpret_cast<device vec<bfloat, 4>*>(attended)[dst] = vec<bfloat, 4>(acc / den);
+    )METAL");
+    std::vector<array> data{q, k, v};
+    data.reserve(20);
+    for (const auto* past : {&keys, &values})
+        for (int i = 0; i < 8; ++i) data.push_back((*past)[i < batch ? i : 0]);
+    data.push_back(metadata);
+    auto t = split(data, {{batch, 4, splits, 32, 128}, {batch, 4, splits, 32, 2}},
+        {float32, float32}, {128 * splits, 4, batch}, {128, 1, 1}, {}, std::nullopt, false, {});
+    return reduce({t[0], t[1], metadata}, {{batch, 8, 2048}}, {bfloat16},
+        {128 * 8, 4, batch}, {128, 1, 1}, {}, std::nullopt, false, {})[0];
 }
 
 array detail::dflash2_ring_attention(const array& query, const array& key, const array& value,
@@ -218,54 +373,84 @@ output[index] = bfloat(result);
 std::pair<array, array> candidates(const array& logits, int rows, int vocabulary) {
     static const auto kernel = tyloi::metal::custom_kernel("tinfer_dflash2_top16",
         {"values", "ids", "params"}, {"scores", "tokens"}, R"METAL(
-const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
-const uint shards = params[1], row = threadgroup_position_in_grid.x / (FIRST ? shards : 1u);
+const uint lane = thread_index_in_simdgroup;
+const uint width = params[0], shards = params[1];
+const uint row = threadgroup_position_in_grid.x / (FIRST ? shards : 1u);
 const uint shard = FIRST ? threadgroup_position_in_grid.x % shards : 0u;
-const uint width = FIRST ? params[0] : shards * 16u;
-const uint begin = FIRST ? width * shard / shards : 0u;
-const uint end = FIRST ? width * (shard + 1u) / shards : width;
+const uint begin = uint(ulong(width) * shard / shards);
+const uint end = uint(ulong(width) * (shard + 1u) / shards);
 float best[16]; uint best_id[16];
-for (uint rank = 0u; rank < 16u; ++rank) { best[rank] = -INFINITY; best_id[rank] = 0xffffffffu; }
-for (uint position = begin + tid; position < end; position += 128u) {
-    const ulong at = ulong(row) * width + position;
-    float score = float(values[at]); uint id = FIRST ? position : ids[at];
-    if (score < best[15] || (score == best[15] && id >= best_id[15])) continue;
-    for (uint rank = 0u; rank < 16u; ++rank) {
-        if (score > best[rank] || (score == best[rank] && id < best_id[rank])) {
-            float displaced = best[rank]; best[rank] = score; score = displaced;
-            uint displaced_id = best_id[rank]; best_id[rank] = id; id = displaced_id;
+#pragma unroll
+for (uint rank = 0; rank < 16; ++rank) { best[rank] = -INFINITY; best_id[rank] = 0xffffffffu; }
+if (FIRST) {
+    float floor_score = -INFINITY;
+    for (uint chunk = begin; chunk < end; chunk += 32u * 16) {
+        float block[16];
+        float peak = -INFINITY;
+#pragma unroll
+        for (uint i = 0; i < 16; ++i) {
+            const uint pos = chunk + lane + 32u * i;
+            block[i] = pos < end ? float(values[ulong(row) * width + pos]) : -INFINITY;
+            peak = max(peak, block[i]);
+        }
+        // Splash draft_select_top16_sharded: at least sixteen distinct tokens
+        // attain or beat the sixteenth highest lane maximum. Preserve ties.
+        uint above = 0;
+#pragma unroll
+        for (ushort other = 0; other < 32; ++other)
+            above += uint(simd_shuffle(peak, other) > peak);
+        floor_score = max(floor_score, simd_min(above < 16u ? peak : INFINITY));
+#pragma unroll
+        for (uint i = 0; i < 16; ++i) {
+            const uint id = chunk + lane + 32u * i;
+            const float score = block[i];
+            if (id >= end || !(score >= floor_score) || score < best[15] ||
+                (score == best[15] && id >= best_id[15])) continue;
+            // Token IDs in this lane arrive in increasing order.
+            bool take = true;
+#pragma unroll
+            for (uint j = 15; j > 0; --j) {
+                const bool higher = score > best[j - 1] || (score == best[j - 1] && id < best_id[j - 1]);
+                if (take) {
+                    best[j] = higher ? best[j - 1] : score;
+                    best_id[j] = higher ? best_id[j - 1] : id;
+                }
+                take = higher;
+            }
+            if (take) { best[0] = score; best_id[0] = id; }
         }
     }
+} else {
+    // Read one sorted list per lane. All sixteen rounds merge sorted heads.
+    const ulong start = (ulong(row) * shards + lane) * 16u;
+#pragma unroll
+    for (uint i = 0; i < 16; ++i) {
+        best[i] = values[start + i];
+        best_id[i] = ids[start + i];
+    }
 }
-threadgroup float group_score[4]; threadgroup uint group_id[4];
-for (uint rank = 0u; rank < 16u; ++rank) {
+for (uint rank = 0; rank < 16; ++rank) {
     float score = simd_max(best[0]);
     uint id = simd_min(best[0] == score ? best_id[0] : 0xffffffffu);
-    if (lane == 0u) { group_score[sg] = score; group_id[sg] = id; }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    score = group_score[0]; id = group_id[0];
-    for (uint other = 1u; other < 4u; ++other)
-        if (group_score[other] > score || (group_score[other] == score && group_id[other] < id)) {
-            score = group_score[other]; id = group_id[other];
-        }
-    if (tid == 0u) {
+    if (lane == rank) {
         const ulong at = (ulong(row) * (FIRST ? shards : 1u) + shard) * 16u + rank;
         scores[at] = score; tokens[at] = id;
     }
     if (best_id[0] == id) {
-        for (uint local = 0u; local < 15u; ++local) { best[local] = best[local + 1u]; best_id[local] = best_id[local + 1u]; }
+#pragma unroll
+        for (uint i = 0; i < 15; ++i) { best[i] = best[i + 1]; best_id[i] = best_id[i + 1]; }
         best[15] = -INFINITY; best_id[15] = 0xffffffffu;
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
 }
 )METAL");
-    const int shards = std::min(8, std::max(1, (vocabulary + 255) / 256));
+    // One SIMD group per shard, then one sorted shard per lane in the merge.
+    constexpr int shards = 32;
     const auto params = array({uint32_t(vocabulary), uint32_t(shards)});
     auto partial = kernel({logits, zeros({1}, uint32), params},
         {{rows, shards, 16}, {rows, shards, 16}}, {float32, uint32},
-        {rows * shards * 128, 1, 1}, {128, 1, 1}, {{"FIRST", 1}}, std::nullopt, false, {});
+        {rows * shards * 32, 1, 1}, {32, 1, 1}, {{"FIRST", 1}}, std::nullopt, false, {});
     auto result = kernel({partial[0], partial[1], params}, {{rows, 16}, {rows, 16}}, {float32, uint32},
-        {rows * 128, 1, 1}, {128, 1, 1}, {{"FIRST", 0}}, std::nullopt, false, {});
+        {rows * shards, 1, 1}, {shards, 1, 1}, {{"FIRST", 0}}, std::nullopt, false, {});
     return {std::move(result[0]), std::move(result[1])};
 }
 
@@ -350,7 +535,9 @@ struct Loader {
         for (const auto& value : quantized) {
             bytes += value.nbytes(); tyloi::metal::AllocationScope::record(value); allocations.push_back(value);
         }
-        MlxLinear result(MlxAffineWeight::from_arrays(quantized[0], quantized[1], quantized[2], 4, 64));
+        auto weight = MlxAffineWeight::from_arrays(quantized[0], quantized[1], quantized[2], 4, 64);
+        weight.prepare_native(/*draft=*/true);
+        MlxLinear result(std::move(weight));
         bytes += result.affine_weight_ref()->packed_nbytes() - quantized[0].nbytes() - quantized[1].nbytes() - quantized[2].nbytes();
         return result;
     }
@@ -515,7 +702,7 @@ void MlxDFlash2::append_context_batch(std::span<const ContextCommit> commits, bo
     const auto& c = config();
     struct Lane {
         int begin, retained, position, end_position;
-        array index;
+        std::optional<array> index;
         std::vector<MlxDFlash2Context::Layer> layers;
     };
     std::vector<Lane> lanes;
@@ -531,8 +718,13 @@ void MlxDFlash2::append_context_batch(std::span<const ContextCommit> commits, bo
             throw std::invalid_argument("DFlash2 context position or hidden features differ");
         const int count = hidden.shape(1), retained = std::min(count, c.window), offset = count - retained;
         features.push_back(astype(slice(hidden, {0, offset, 0}, {1, count, hidden.shape(2)}), bfloat16));
-        auto slots = remainder(arange(start + offset, start + count, int32), array(c.window, int32));
-        auto index = broadcast_to(reshape(slots, {1, 1, retained, 1}), {1, c.kv_heads, retained, c.head_dimension});
+        const int first = (start + offset) % c.window;
+        std::optional<array> index;
+        // Scatter also costs less for a single request committing just one token.
+        if ((commits.size() == 1 && retained == 1) || first > c.window - retained) {
+            auto slots = remainder(arange(start + offset, start + count, int32), array(c.window, int32));
+            index = broadcast_to(reshape(slots, {1, 1, retained, 1}), {1, c.kv_heads, retained, c.head_dimension});
+        }
         lanes.push_back({begin, retained, start + offset, start + count, std::move(index), {}});
         if (begin > std::numeric_limits<int>::max() - retained)
             throw std::invalid_argument("DFlash2 context batch is too large");
@@ -544,18 +736,43 @@ void MlxDFlash2::append_context_batch(std::span<const ContextCommit> commits, bo
         if (!lane.begin && lane.retained == packed.shape(1)) return packed;
         return slice(packed, {0, lane.begin, 0}, {1, lane.begin + lane.retained, packed.shape(2)});
     };
+    // As in Splash's draft_context_kv_commit, normalize and rotate accepted
+    // keys together. Give each token its own absolute RoPE offset. The ring
+    // writes below still use the request's own slot and wrap boundary.
+    std::optional<array> key_positions;
+    if (lanes.size() > 1 && std::size_t(begin) <= lanes.size() * c.block_size) {
+        std::vector<int32_t> offsets;
+        offsets.reserve(begin);
+        for (const auto& lane : lanes)
+            for (int pos = lane.position; pos < lane.end_position; ++pos) offsets.push_back(pos);
+        key_positions.emplace(offsets.begin(), Shape{begin}, int32);
+    }
     for (int layer = 0; layer < c.layers; ++layer) {
         auto projected = impl_->layers[layer]->kv(hidden);
+        if (key_positions) {
+            auto keys = reshape(projected[0], {begin, c.kv_heads, 1, c.head_dimension});
+            keys = normalized(keys, impl_->layers[layer]->k_norm, c.epsilon);
+            keys = fast::rope(keys, c.head_dimension, false, c.rope_theta, 1.f, *key_positions);
+            projected[0] = reshape(keys, {1, begin, c.kv_heads * c.head_dimension});
+        }
         for (std::size_t i = 0; i < lanes.size(); ++i) {
             auto& lane = lanes[i];
             const auto& state = commits[i].context->layers[layer];
             const Shape shape{1, lane.retained, c.kv_heads, c.head_dimension};
             auto key = transpose(reshape(part(projected[0], lane), shape), {0, 2, 1, 3});
-            key = rotated(normalized(key, impl_->layers[layer]->k_norm, c.epsilon),
-                c.head_dimension, c.rope_theta, lane.position);
+            if (!key_positions)
+                key = rotated(normalized(key, impl_->layers[layer]->k_norm, c.epsilon),
+                    c.head_dimension, c.rope_theta, lane.position);
             auto value = transpose(reshape(part(projected[1], lane), shape), {0, 2, 1, 3});
-            auto keys = put_along_axis(*state.keys, lane.index, key, 2);
-            auto values = put_along_axis(*state.values, lane.index, value, 2);
+            // Accepted tree rows are a contiguous run in the ring except at wrap.
+            const auto append = [&](const array& ring, const array& update) {
+                if (lane.index) return put_along_axis(ring, *lane.index, update, 2);
+                const int first = lane.position % c.window;
+                return slice_update(ring, update, {0, 0, first, 0},
+                    {1, c.kv_heads, first + lane.retained, c.head_dimension});
+            };
+            auto keys = append(*state.keys, key);
+            auto values = append(*state.values, value);
             outputs.push_back(keys);
             outputs.push_back(values);
             lane.layers.push_back({std::move(keys), std::move(values)});
@@ -620,7 +837,9 @@ MlxDFlash2::ProposalLattice MlxDFlash2::proposal_lattice(std::span<const MlxDFla
         maximum_depth = std::max(maximum_depth, depth);
         positions.push_back(context.position);
     }
-    const bool compact = !direct_ring && c.head_dimension == 128 && c.block_size == 8 &&
+    const auto tiles = c.query_heads == 16 && c.kv_heads == 2 && c.head_dimension == 128 &&
+        c.block_size == 8 && c.window == 2048 ? detail::dflash2_tiles(positions) : std::nullopt;
+    const bool compact = !tiles && !direct_ring && c.head_dimension == 128 && c.block_size == 8 &&
         ((c.query_heads == 16 && c.kv_heads == 2) || (c.query_heads == 32 && c.kv_heads == 8));
     const int columns = compact ? detail::dflash2_history_columns(c.window, positions) : c.window;
     const auto history = [&](const array& ring) {
@@ -628,7 +847,7 @@ MlxDFlash2::ProposalLattice MlxDFlash2::proposal_lattice(std::span<const MlxDFla
             slice(ring, {0, 0, 0, 0}, {1, c.kv_heads, columns, c.head_dimension});
     };
     std::optional<array> mask;
-    if (!direct_ring) {
+    if (!tiles && !direct_ring) {
         const auto slots = arange(columns, int32);
         const auto proposal_mask = ones({c.block_size, c.block_size}, bool_);
         std::vector<array> masks;
@@ -671,6 +890,7 @@ MlxDFlash2::ProposalLattice MlxDFlash2::proposal_lattice(std::span<const MlxDFla
             values.push_back(history(*context->layers[index].values));
         }
         auto attention = [&] {
+            if (tiles) return tiles->attention(query, key, value, keys, values);
             if (direct_ring) return detail::dflash2_ring_attention(query, key, value, keys, values, offsets);
             auto attended = fast::scaled_dot_product_attention(query,
                 concatenate({batch == 1 ? keys.front() : concatenate(keys, 0), key}, 2),
@@ -918,6 +1138,10 @@ void MlxDFlash2::prepare(const std::function<array(const array&)>& output_head, 
                 preparation->add(detail::dflash2_ring_attention(zeros({8, c.query_heads, 8, 128}, bfloat16), kv, kv,
                     past, past, zeros({8}, int32)));
             }
+            // One gate/up pair prepares both plain and gated draft kernels
+            // for each matrix tile without allocating extra KV rings.
+            for (int lanes : {3, 6, 8})
+                preparation->add(impl_->layers.front()->ffn.swiglu(zeros({lanes, c.block_size, c.hidden}, bfloat16)));
             std::array<MlxDFlash2Context, 4> state;
             std::array<const MlxDFlash2Context*, 4> contexts;
             std::array<std::int32_t, 4> anchors{};

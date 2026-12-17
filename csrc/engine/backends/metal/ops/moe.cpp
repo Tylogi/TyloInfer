@@ -195,10 +195,11 @@ public:
         : cache(std::move(cache)), layer(layer), shared(std::move(shared)),
           router(std::move(router)), scalar_gate(std::move(scalar_gate)),
           slots(mx::arange(this->router.shape(0), mx::uint32)), top_k(top_k) {
-        const auto* preparation = metal::MlxKernelPreparation::current();
+        auto* preparation = metal::MlxKernelPreparation::current();
         block_verification_tiles = preparation && preparation->block_drafting() &&
             this->router.shape(1) == 2048 && this->router.shape(0) == 256 &&
             this->shared[0].outputs == 512 && top_k == 8;
+        if (block_verification_tiles) preparation->note_gguf_verification_tiles();
         mx::eval(this->router, this->scalar_gate, slots);
         for (const auto& value : {this->router, this->scalar_gate, slots})
             weights::observe_weight(metal::tensor(value));

@@ -1,6 +1,9 @@
 #include "engine/generation/mtp/policy.h"
 #include "engine/generation/mtp/cohort_policy.h"
+#include "engine/generation/mtp/history_lookup.h"
+#include "engine/generation/mtp/sampling.h"
 #include <array>
+#include <bit>
 #include <iostream>
 #include <source_location>
 
@@ -27,6 +30,103 @@ int main() {
     check_probability_depth_policy();
     check_resident_depth_policy();
     using namespace tyloi::engine::mtp;
+    {
+        HistoryLookup lookup;
+        std::vector<std::int64_t> h{1,2,3,4,5,6,7,8,9,1,2,3,4,5,6};
+        require(HistoryLookup::eligible(true, false, false));
+        require(!HistoryLookup::eligible(false, false, false));
+        require(!HistoryLookup::eligible(true, true, false));
+        require(!HistoryLookup::eligible(true, false, true));
+        require(lookup.propose(h, 0, 10).empty());
+        require(lookup.propose(h, 3, 9).empty());
+        require(std::ranges::equal(lookup.propose(h, 3, 10), std::array{7,8,9}));
+        // A verifier accepting only one token must continue from the committed prefix.
+        h.push_back(7);
+        require(std::ranges::equal(lookup.propose(h, 2, 10), std::array{8,9}));
+        h.push_back(3);
+        require(lookup.propose(h, 2, 10).empty());
+        HistoryLookup other;
+        const std::array<std::int64_t, 6> short_prompt{1,2,3,4,5,6};
+        require(other.propose(short_prompt, 3, 10).empty());
+        const std::array<std::int64_t, 13> media{1,2,3,4,5,6,-1,1,2,3,4,5,6};
+        require(other.propose(media, 1, 10).empty());
+    }
+    {
+        const auto packed = [](float probability, std::uint32_t token) {
+            return std::int64_t((std::uint64_t(std::bit_cast<std::uint32_t>(probability)) << 32) | token);
+        };
+        const std::array rows{packed(.9f, 9), packed(.1f, 4), packed(.8f, 5), packed(.99f, 0)};
+        std::vector<std::int32_t> tokens;
+        take_greedy_block(std::span(rows).first(3), 10, tokens, false);
+        require(tokens == std::vector<std::int32_t>({9, 4, 5}));
+        tokens.clear();
+        take_greedy_block(std::span(rows).last(1), 10, tokens, false);
+        require(tokens == std::vector<std::int32_t>({0}));
+        tokens.clear();
+        take_greedy_block(rows, 10, tokens, true);
+        require(tokens == std::vector<std::int32_t>({9}));
+        rejects([&] { take_greedy_block(rows, 9, tokens, false); });
+        rejects([&] { take_greedy_block({}, 10, tokens, false); });
+        const std::array walks{packed(1.f, 1), packed(1.f, 2), packed(1.f, 3),
+                               packed(1.f, 4), packed(.1f, 5), packed(.1f, 6)};
+        require(greedy_block_width(walks, 3, 10., 16.) == 1);
+        require(greedy_block_width(walks, 3, 10., 13.) == 3);
+        require(greedy_block_width(std::span(walks).first(3), 3, {}, {}) == 3);
+        require(greedy_block_width(std::span(walks).last(3), 3, {}, {}) == 1);
+        require(greedy_block_width(std::span(walks).first(3), 3, 10., 16., 2) == 1);
+        require(greedy_block_width(std::span(walks).first(3), 3, 10., 16., 3) == 3);
+        const std::array confident{packed(1.f, 1), packed(1.f, 2), packed(1.f, 3), packed(1.f, 4),
+                                    packed(1.f, 5), packed(1.f, 6), packed(1.f, 7)};
+        require(greedy_block_width(confident, 7, 5., 7., 7, 1.) == 7);
+        require(greedy_block_width(confident, 7, 5., 7., 7, .25) == 3);
+        require(greedy_block_width(confident, 7, 5., 7., 3, 1.) == 3);
+        rejects([&] { greedy_block_width(confident, 7, 5., 7., 7, 1.1); });
+        rejects([&] { greedy_block_width(walks, 4, {}, {}); });
+        rejects([&] { greedy_block_width(walks, 3, {}, {}, 4); });
+    }
+    {
+        require(block_tail_depth(6, 7, 7, true, true) == 7);
+        require(block_tail_depth(6, 7, 6, true, true) == 3);
+        require(block_tail_depth(6, 7, 7, true, false) == 3);
+        require(block_tail_depth(6, 7, 7, false, true) == 2);
+        require(block_tail_depth(2, 7, 7, true, true) == 1);
+        require(block_tail_depth(0, 7, 7, true, true) == 0);
+        const std::array<std::int32_t, 7> drafts{1, 2, 3, 4, 5, 6, 7};
+        for (std::size_t keep = 1; keep <= drafts.size() + 1; ++keep) {
+            for (std::size_t accepted = 0; accepted <= drafts.size(); ++accepted) {
+                ChainVerification result{accepted, 8, accepted == drafts.size()};
+                bound_verified_output(result, drafts, keep);
+                require(result.accepted_drafts == std::min(keep - 1, accepted));
+                require(result.next_token == (accepted < keep ? 8 : drafts[keep - 1]));
+                require(result.bonus == (accepted == drafts.size() && keep > accepted));
+            }
+        }
+        ChainVerification result{};
+        rejects([&] { bound_verified_output(result, drafts, 0); });
+    }
+    {
+        GenerationStats stats;
+        require(chain_extension_pays(stats, 2));
+        stats.cycles = 100;
+        stats.accepted_tokens = 150;
+        stats.depth_cycles[2] = 60;
+        stats.depth_cycles[3] = 40;
+        stats.position_drafted[2] = 40;
+        stats.position_accepted[2] = 10;
+        stats.measured_depth_ms[2] = 6.;
+        require(chain_extension_pays(stats, 2));
+        stats.measured_depth_ms[3] = 7.;
+        require(!chain_extension_pays(stats, 2));
+        stats.position_accepted[2] = 20;
+        require(chain_extension_pays(stats, 2));
+        stats.position_accepted[2] = 0;
+        stats.cycles = 112;
+        require(chain_extension_pays(stats, 2));
+        stats.cycles = 113;
+        stats.position_drafted[2] = 8;
+        require(chain_extension_pays(stats, 2));
+        require(chain_extension_pays(stats, stats.position_drafted.size()));
+    }
     {
         // Graph initialization never prices a window. Only a changing
         // expert cache requires the extra ordinary baseline before widening.
@@ -64,6 +164,25 @@ int main() {
         rejects([&] { assign_tokens(tokens, std::array<std::int64_t, 1>{-1}, 8); });
         rejects([&] { assign_tokens(tokens, std::array<std::int64_t, 1>{8}, 8); });
         rejects([&] { assign_tokens(tokens, std::array<std::int64_t, 1>{INT64_C(1) << 32}, INT64_MAX); });
+    }
+    {
+        // The first draft has already paid for its graph. With little output
+        // left, the second cannot recoup a new graph even at full acceptance.
+        using Clock = v1::BatchDepthPolicy::Clock;
+        v1::BatchDepthPolicy policy({"a", "b"}, 3);
+        Clock::time_point now{};
+        bool installed = false;
+        for (int step = 0; step < 18; ++step) {
+            policy.set_probe_horizon(18);
+            const auto depth = policy.depth();
+            require(depth <= 1);
+            const auto start = now;
+            const bool cold = depth && !installed;
+            now += std::chrono::milliseconds((depth ? 54 : 50) + (cold ? 200 : 0));
+            policy.observe(depth, std::array<int,2>{depth,depth}, start, now, !cold, false);
+            installed |= cold;
+        }
+        require(installed && policy.cost(1) == 54.);
     }
     {
         v1::BatchDepthPolicy policy({"unprofitable-width"}, 3);
@@ -296,6 +415,41 @@ int main() {
             require(tried[2] == (length > 160));
             require(tried[3] == (length > 160));
         }
+    }
+    {
+        using Clock = v1::BatchDepthPolicy::Clock;
+        v1::BatchDepthPolicy resident({"a", "b"}, 5);
+        Clock::time_point now{};
+        const auto observe = [&](int width, int first, int second, bool stable) {
+            const auto begin = now;
+            now += std::chrono::milliseconds(width ? 9 : 4);
+            resident.observe(width, std::array{first, second}, begin, now, stable, false);
+        };
+        resident.set_probe_horizon(96, 5, true);
+        require(resident.depth() == 5);
+        observe(5, 5, 5, false);
+        observe(5, 5, 5, true);
+        require(resident.depth() == 5 && resident.depth(2) == 2 && resident.depth(0) == 0);
+        require(!resident.cost(0) && resident.cost(5) == 9.);
+        observe(5, 0, 4, false);
+        for (int i = 0; i < 3; ++i) {
+            resident.set_probe_horizon(78 - i, 5, true);
+            require(resident.depth() == 0);
+            observe(0, 0, 0, true);
+        }
+        require(resident.depth() == 5 && resident.cost(0) == 4.);
+        v1::BatchDepthPolicy planned({"a", "b"}, 7);
+        planned.set_probe_horizon(96, 3, true, true);
+        planned.observe(3, std::array{3, 2}, now, now + std::chrono::milliseconds(12), true, false);
+        require(planned.depth() == 3);
+        for (int i = 0; i < 3; ++i) {
+            now += std::chrono::milliseconds(12);
+            planned.observe(3, std::array{0, 0}, now, now + std::chrono::milliseconds(12), true, false);
+        }
+        require(planned.depth() == 0);
+        v1::BatchDepthPolicy mixed({"a"}, 5, 1);
+        mixed.set_probe_horizon(96, 5, true);
+        require(mixed.depth() == 0);
     }
     {
         using Clock = v1::BatchDepthPolicy::Clock;

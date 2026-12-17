@@ -984,6 +984,9 @@ void prefill_recall_arena() {
     std::size_t one_pinned=0;
     const auto one_row=tyloi::cuda::QsaRamCache::graph_growth(single,{},1,nullptr,&one_pinned);
     const auto per_query_gpu=std::size_t(count)*(2*plane_bytes+sizeof(tq::TqBlockView)+sizeof(std::int32_t));
+    const auto overlap=tyloi::cuda::QsaRamCache::graph_growth(single,{},4);
+    if(overlap.first!=one_row.first+3*per_query_gpu+capacity*sizeof(std::int32_t))
+        throw std::runtime_error("Parallel QSA staging must reserve a second block owner table");
     if(one_row.first!=per_query_gpu+std::size_t(capacity+1)*sizeof(std::int32_t))
         throw std::runtime_error("Narrow QSA decode admission reserved more than one row");
     const auto per_query_pinned=std::size_t(count)*(sizeof(std::int32_t)+sizeof(tq::SelectedBlock));

@@ -503,7 +503,7 @@ std::vector<Tensor> Gdn::forward_tree_batch(std::span<const TreeRow> rows, bool 
     if (rows.empty()) return {};
     if (!supports_tree()) throw std::invalid_argument("unsupported GDN tree geometry");
     std::set<State*> owners;
-    std::vector<std::vector<Tensor>> projections;
+    std::array<std::vector<mx::array>, 4> fields;
     std::vector<metal::MlxGatedDeltaTreeLane> lanes;
     std::vector<int> offsets{0};
     if (!packed_projections.empty()) {
@@ -524,67 +524,69 @@ std::vector<Tensor> Gdn::forward_tree_batch(std::span<const TreeRow> rows, bool 
         const auto& state = *row.state;
         if (!state.conv || !state.recurrent || state.saved_conv || state.impl_->journal || state.impl_->tree)
             throw std::logic_error("GDN tree requires a committed recurrent state");
-        std::vector<Tensor> projected;
-        if (packed_projections.empty()) projected = row.projections.empty() ? project_inputs(row.input) : row.projections;
-        else for (const auto& value : packed_projections)
-            projected.push_back(slice_rows(value, offsets.back(), row.parents.size()));
-        if (projected.size() != 4) throw std::invalid_argument("invalid GDN tree projections");
-        auto split = mx::split(metal::as_array(projected[0]), mx::Shape{int(2 * impl_->keys * impl_->width)}, -1);
-        projections.push_back({metal::tensor(split[0]), metal::tensor(split[1]), projected[1], projected[2], projected[3]});
+        if (packed_projections.empty()) {
+            auto projected = row.projections.empty() ? project_inputs(row.input) : row.projections;
+            if (projected.size() != 4) throw std::invalid_argument("invalid GDN tree projections");
+            for (std::size_t i = 0; i < projected.size(); ++i) {
+                const auto& value = projected[i];
+                if (!value.is_metal() || value.dim() != 3 || value.size(0) != 1 ||
+                    value.size(1) != row.input.size(1))
+                    throw std::invalid_argument("invalid GDN tree projection rows");
+                fields[i].push_back(metal::as_array(value));
+            }
+        }
         lanes.push_back({row.parents, metal::as_array(state.conv), metal::as_array(state.recurrent)});
         offsets.push_back(offsets.back() + int(row.parents.size()));
     }
-    std::vector<mx::array> packed;
-    if (!packed_projections.empty()) {
-        const auto split = mx::split(metal::as_array(packed_projections[0]), mx::Shape{int(2 * impl_->keys * impl_->width)}, -1);
-        packed = {split[0], split[1], metal::as_array(packed_projections[1]),
-            metal::as_array(packed_projections[2]), metal::as_array(packed_projections[3])};
-    } else for (std::size_t field = 0; field < 5; ++field) {
-        std::vector<mx::array> values;
-        for (const auto& row : projections) values.push_back(metal::as_array(row[field]));
-        packed.push_back(values.size() == 1 ? values.front() : mx::concatenate(values, 1));
-    }
-    std::vector<metal::MlxGatedDeltaTreeResult> tapes;
-    std::vector<Tensor> result;
+    const auto field = [&](std::size_t index) -> mx::array {
+        if (!packed_projections.empty()) return metal::as_array(packed_projections[index]);
+        return fields[index].size() == 1 ? fields[index].front() : mx::concatenate(fields[index], 1);
+    };
+    auto qkv = mx::split(field(0), mx::Shape{int(2 * impl_->keys * impl_->width)}, -1);
+    const std::vector<mx::array> packed{qkv[0], qkv[1], field(1), field(2), field(3)};
+    const auto view = [&](const mx::array& array, std::size_t begin, std::size_t end) {
+        if (!begin && end == rows.size()) return array;
+        return mx::slice(array, {0, offsets[begin], 0}, {1, offsets[end], array.shape(2)});
+    };
+
+    // The recurrent kernel takes up to four independent histories. Keep
+    // wider batches packed and leave the final projection over all rows.
+    // Split a five-lane tail 3+2 to avoid an extra single-lane kernel.
     const auto dtype = metal::as_array(rows.front().input).dtype();
-    if (rows.size() >= 2 && rows.size() <= 4) {
-        auto output = metal::gated_delta_decode_packed_trees(packed, lanes,
+    std::vector<metal::MlxGatedDeltaTreeResult> tapes;
+    tapes.reserve(rows.size());
+    std::vector<Tensor> outputs;
+    outputs.reserve((rows.size() + 3) / 4);
+    for (std::size_t begin = 0; begin < rows.size();) {
+        const auto count = rows.size() - begin;
+        const auto end = begin + std::min<std::size_t>(4, count == 5 ? 3 : count);
+        std::vector<mx::array> chunk;
+        if (begin || end < rows.size()) {
+            chunk.reserve(packed.size());
+            for (const auto& value : packed) chunk.push_back(view(value, begin, end));
+        }
+        auto output = metal::gated_delta_decode_packed_trees(chunk.empty() ? packed : chunk,
+            std::span(lanes).subspan(begin, end - begin),
             metal::as_array(impl_->weights.conv), metal::as_array(impl_->weights.dt_bias),
             metal::as_array(impl_->decay), metal::as_array(impl_->weights.norm),
             int(impl_->keys), int(impl_->values), float(impl_->eps), impl_->silu_gate,
             impl_->weights.tiled_heads, dtype);
-        auto projected = metal::tensor(std::move(output.output));
-        if (project_result) projected = project_output(projected);
-        if (packed_output) *packed_output = projected;
-        for (std::size_t i = 0; i < rows.size(); ++i)
-            result.push_back(slice_rows(projected, offsets[i], offsets[i + 1] - offsets[i]));
-        tapes = std::move(output.tapes);
-    } else {
-        std::vector<Tensor> outputs;
-        for (std::size_t i = 0; i < rows.size(); ++i) {
-            const auto& p = projections[i];
-            metal::MlxGatedDeltaDecodeInput input{metal::as_array(p[0]), metal::as_array(p[1]),
-                metal::as_array(p[2]), metal::as_array(p[3]), metal::as_array(p[4]),
-                lanes[i].convolution, lanes[i].recurrent};
-            auto output = metal::gated_delta_decode_tree(input, rows[i].parents,
-                metal::as_array(impl_->weights.conv), metal::as_array(impl_->weights.dt_bias),
-                metal::as_array(impl_->decay), metal::as_array(impl_->weights.norm),
-                int(impl_->keys), int(impl_->values), float(impl_->eps), impl_->silu_gate,
-                impl_->weights.tiled_heads, dtype);
-            outputs.push_back(metal::tensor(output.output));
-            tapes.push_back(std::move(output));
-        }
-        auto projected = join(outputs, 1);
-        if (project_result) projected = project_output(projected);
-        if (packed_output) *packed_output = projected;
-        for (std::size_t i = 0; i < rows.size(); ++i)
-            result.push_back(slice_rows(projected, offsets[i], offsets[i + 1] - offsets[i]));
+        outputs.push_back(metal::tensor(std::move(output.output)));
+        for (auto& tape : output.tapes) tapes.push_back(std::move(tape));
+        begin = end;
     }
+    auto projected = outputs.size() == 1 ? outputs.front() : join(outputs, 1);
+    if (project_result) projected = project_output(projected);
+    if (packed_output) *packed_output = projected;
+    std::vector<Tensor> result;
+    result.reserve(rows.size());
+    for (std::size_t i = 0; i < rows.size(); ++i)
+        result.push_back(slice_rows(projected, offsets[i], offsets[i + 1] - offsets[i]));
     for (std::size_t i = 0; i < rows.size(); ++i) {
         auto& tape = tapes[i];
         rows[i].state->impl_->tree.emplace(State::Impl::Tree{
-            {rows[i].parents.begin(), rows[i].parents.end()}, metal::as_array(projections[i][0]),
-            metal::as_array(projections[i][1]), std::move(tape.keys), std::move(tape.values),
+            {rows[i].parents.begin(), rows[i].parents.end()}, view(packed[0], i, i + 1),
+            view(packed[1], i, i + 1), std::move(tape.keys), std::move(tape.values),
             std::move(tape.decay), std::move(tape.beta)});
     }
     return result;

@@ -539,14 +539,14 @@ class QsaCore {
             }else p=project(hidden,positions,true,{},{},{},std::move(projections));
             const auto rows=query_tail?1:tokens;
             const auto* q8_weight=w_->output.representation<GgmlQuantizedTensor>();
-            if(!w_->prepared_q8_output || !project_output || history_only || tokens!=1 || c_.width%32 ||
+            if(!w_->prepared_q8_output || !project_output || history_only || c_.width%32 ||
                 !q8_weight || !q8_weight->packed.is_cuda() || q8_weight->packed.device()!=hidden.device() ||
                 q8_weight->neuron_len!=c_.heads*c_.width || gguf::original_input(*q8_weight) ||
                 cuda::Executor::current().mmq().mode!=KlMmqMode::Default ||
                 (hidden.scalar_type()!=::tyloi::kFloat16 && hidden.scalar_type()!=::tyloi::kFloat32))q8_weight=nullptr;
             const auto* fused_q8=tyloi::cuda::env_lookup("TYLOINFER_QSA_OUTPUT_Q8");
             if(fused_q8 && fused_q8[0]=='0')q8_weight=nullptr;
-            auto packed=q8_weight?::tyloi::cuda::empty({int64_t(gguf::q8_row_bytes(c_.heads*c_.width))},hidden.options().dtype(::tyloi::kUInt8)):DenseTensor{};
+            auto packed=q8_weight?::tyloi::cuda::empty({rows,int64_t(gguf::q8_row_bytes(c_.heads*c_.width))},hidden.options().dtype(::tyloi::kUInt8)):DenseTensor{};
             auto output=std::move(output_row);
             if(!history_only && !output.defined())
                 output=::tyloi::cuda::empty({1,rows,c_.heads*c_.width},hidden.options().dtype(
@@ -559,7 +559,7 @@ class QsaCore {
                     return rotary_->pool_normalized(raw,w_->index_key_norm.dense(),absolute,c_.pool,c_.eps,physical,first,true);
                 },packed,ready);
             if(history_only)return {};
-            if(q8_weight)return gguf::project_q8(*q8_weight,packed,1,hidden.scalar_type(),false).reshape({1,1,q8_weight->out});
+            if(q8_weight)return gguf::project_q8(*q8_weight,packed,rows,hidden.scalar_type(),false).reshape({1,rows,q8_weight->out});
             output=output.to(hidden.scalar_type());
             return project_output?this->project_output(output):output;
         }
@@ -820,13 +820,13 @@ class QsaCore {
         auto* window=DecodeWindow::recording();
         const bool parallel=window && rows.size()>1 &&
             window->allows_managed_branches(executor.options().projection.parallel);
-        const bool pipeline=parallel && std::ranges::all_of(rows,[](const GraphRow& row) {
-            return row.state->adaptive && row.state->adaptive->graph_selection_pipeline_safe();
-        });
-        const bool independent=parallel && !pipeline && std::ranges::all_of(rows,[&](const GraphRow& row) {
+        const bool independent=parallel && std::ranges::all_of(rows,[&](const GraphRow& row) {
             const auto& state=*row.state;
             return state.adaptive ? state.adaptive->graph_branch_safe(window->allows_mapped_qsa_indexer()) :
                 !state.offload && !(state.memory && state.memory->offload);
+        });
+        const bool pipeline=parallel && !independent && std::ranges::all_of(rows,[](const GraphRow& row) {
+            return row.state->adaptive && row.state->adaptive->graph_selection_pipeline_safe();
         });
         if(pipeline || independent) {
             auto& branch=executor.branches().side(hidden.get_device());
@@ -840,8 +840,8 @@ class QsaCore {
                     const auto address=reinterpret_cast<std::uintptr_t>(stream.stream());
                     for(const auto* tensor:std::array<const DenseTensor*,8>{&hidden,&all.gate,&all.query,&all.key,&all.value,&all.iq,&all.raw,&joined})
                         if(tensor->defined())tensor->record_stream(address,stream.lifetime());
-                    // Keep the indexer on the producer stream. Only the
-                    // parent may use the shared KV staging arena and LRU.
+                    // Overlap selection only when the two streams cannot
+                    // use disjoint KV staging windows.
                     std::vector<DenseTensor> retained;
                     if(pipeline)retained.reserve(5*rows.size());
                     for(std::size_t i=pipeline?0:1;i<rows.size();i+=pipeline?1:2) {

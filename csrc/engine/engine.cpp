@@ -241,6 +241,8 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
             drain();discard_idle_serial_state();executor_->reclaim(config_.device);
         }
         auto decode = engine::model_graph_policy(model_->info(), config_.decode_graph.enabled);
+        if (decode.enabled && config_.device.is_cuda())
+            weights_->prepare(::tyloi::weights::Cache::Stage::graph_warmup, config_.device, source_.get());
         const auto batch_workspace = batch_ && (decode.enabled || config_.preallocate_kv) ? batch_->warmup() : std::nullopt;
         if (!batch_workspace && idle_state_)
             engine::warmup(*model_, *idle_state_, *executor_, *weights_, *budget_, config_.device, decode);

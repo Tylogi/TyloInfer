@@ -96,6 +96,31 @@ int main() {
 
     InferenceRequest chat;
     chat.chat = true;
+    chat.sampling.max_tokens = 16;
+    chat.stops = {"cd"};
+    const auto check_stream = [&](const InferenceRequest& request) {
+        InferenceOutput grouped(request, &tokenizer, "grouped");
+        InferenceOutput serial(request, &tokenizer, "serial");
+        const auto window = grouped.append({0, 1, 2});
+        const auto stop = grouped.append({3, 4, 7});
+        for (const auto token : {0, 1, 2, 3}) serial.append({token});
+        assert((window.token_ids == std::vector<int64_t>{0, 1, 2}));
+        assert((stop.token_ids == std::vector<int64_t>{3}));
+        assert(grouped.stopped() && serial.stopped());
+        std::string streamed;
+        for (const auto& diff : window.diffs) streamed += diff.content_delta;
+        assert(streamed == "ab" && stop.diffs.empty());
+        grouped.finish();
+        serial.finish();
+        assert(grouped.result.text == "ab" && grouped.result.text == serial.result.text);
+        assert(grouped.result.finish_reason == "stop" && grouped.result.completion_tokens == 4);
+    };
+    check_stream(chat);
+    chat.chat_parser.parser = build_chat_peg_parser([](common_chat_peg_builder& parser) {
+        return parser.content(parser.rest()) + parser.end();
+    });
+    check_stream(chat);
+    chat.stops.clear();
     chat.chat_parser.parser = build_chat_peg_parser([](common_chat_peg_builder& parser) {
         return parser.tool_open(parser.tool_name(parser.literal("record")) + "[ARGS]") +
             parser.tool_args(parser.rest()) + parser.end();

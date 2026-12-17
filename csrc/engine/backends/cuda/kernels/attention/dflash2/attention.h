@@ -55,13 +55,16 @@ void store_context(const float* key,const float* value,const float* norm,
 void attention(const float* query, const void* ring_key, const void* ring_value,
     const float* block_key, const float* block_value, float* partial, float* output,
     int rows, int heads, int kv_heads, int dimension, int window, std::int64_t position, cudaStream_t stream,
-    const std::int64_t* device_position = nullptr,bool history_bf16=false);
+    const std::int64_t* device_position = nullptr,bool history_bf16=false,bool causal=false);
 // Entire greedy candidate chain in one CTA; matches dense greedy's smallest
 // vocabulary ID on tied scores and needs only one result transfer per block.
 void selector_greedy_walk(const std::int64_t* compact,int rows,int candidates,const std::int64_t* previous,
     const std::uint16_t* predecessor,const std::uint16_t* successor,const float* hidden,
     std::int64_t* output,int rank,int vocabulary,cudaStream_t stream,bool successor_is_compact=false,
     bool pack_probability=false);
+void selector_edges(const std::int64_t* compact, int rows, int candidates, const std::int64_t* anchor,
+    const std::uint16_t* predecessor, const std::uint16_t* successor, const float* hidden,
+    std::int64_t* output, int rank, int vocabulary, cudaStream_t stream, bool successor_is_compact);
 void selector_logits(const std::int64_t* compact, int candidates, const std::int64_t* previous,
     const std::uint16_t* predecessor, const std::uint16_t* successor, const float* hidden,
     float* output, int rank, int vocabulary, cudaStream_t stream,bool successor_is_compact=false);

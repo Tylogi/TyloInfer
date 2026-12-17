@@ -1,5 +1,6 @@
 #include "model.h"
 #include "weight_quant.h"
+#include "optimizations/dflash2/bridge.h"
 
 #include "components/error.h"
 #include "engine/backends/cuda/kernels/attention/dflash2/attention.h"
@@ -28,6 +29,7 @@ Config read_config(const std::filesystem::path& directory) {
     if (!input || !(input >> json)) throw std::invalid_argument("DFlash2 config is unavailable");
     const auto& d = json.at("dflash_config");
     Config c;
+    c.causal = json.value("is_causal", false);
     c.hidden = json.at("hidden_size"); c.vocabulary = json.at("vocab_size");
     c.layers = json.at("num_hidden_layers"); c.intermediate = json.at("intermediate_size");
     c.heads = json.at("num_attention_heads"); c.kv_heads = json.at("num_key_value_heads");
@@ -121,7 +123,7 @@ std::unique_ptr<Draft> load(const CausalModel& target, const std::filesystem::pa
     const MfqCudaGuard guard(device);
     const cuda::ResidentAllocationScope resident;
     Loader loader(directory, device);
-    auto model = std::make_unique<Draft>(target, config, device);
+    auto model = optimizations::dflash2::make_draft(target, config, device);
     const auto* cache_setting = cuda::env_lookup("TYLOINFER_DFLASH2_KV_BF16");
     model->compact_kv = cache_setting && cache_setting[0] == '1';
     model->context_projection = loader.linear("fc", config.hidden, std::int64_t(config.hidden) * config.target_layers.size());
@@ -183,6 +185,7 @@ std::unique_ptr<Draft> load(const CausalModel& target, const std::filesystem::pa
     }
     std::ostringstream identity;
     identity << "-dflash2-" << (loader.q4 ? "q4_0" : "q8_0") << (model->compact_kv ? "-bf16" : "-fp32");
+    if (config.causal) identity << "-causal";
     auto files = loader.source.paths();
     std::sort(files.begin(), files.end());
     files.push_back(loader.source.root() / "config.json");

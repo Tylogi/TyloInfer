@@ -19,20 +19,24 @@ const mlx::core::fast::CustomKernelFunction& kernel() {
     static const auto value = mlx::core::fast::metal_kernel("tyloi_rope_table",
         {"x", "pos", "cosine", "sine", "inverse"}, {"y"}, R"METAL(
     uint i = thread_position_in_grid.x;
-    if (i >= uint(SIZE)) return;
+    // Sequence length changes with each prompt. Keep it out of the
+    // Metal template so a new length can reuse the same pipeline.
+    const uint tokens = uint(pos_shape[pos_ndim - 1]);
+    const uint batch_stride = tokens * uint(ROWS_PER_BATCH);
+    if (i >= batch_stride * uint(BATCHES ? BATCHES : 1) * uint(DIM)) return;
     uint col = i % uint(DIM), row = i / uint(DIM);
     if (col >= uint(ROTARY)) { y[i] = x[i]; return; }
     constexpr uint HALF = ROTARY / 2;
-    uint pair = col % HALF, token = row % uint(TOKENS);
+    uint pair = col % HALF, token = row % tokens;
     uint axis = 0;
     if (GRID && AXES > 1) {
         uint ordered = INTERLEAVED ? uint(inverse[pair]) : pair;
         axis = ordered < uint(S0) ? 0 : (ordered < uint(S0 + S1) ? 1 : 2);
         if (axis >= uint(AXES)) axis = 0;
     }
-    uint batch = BATCHES ? row / uint(TOKENS * ROWS_PER_BATCH) : 0;
+    uint batch = BATCHES ? row / batch_stride : 0;
     uint position_row = GRID ? axis * uint(POSITION_BATCHES) + (POSITION_BATCHES > 1 ? batch : 0) : batch;
-    long p = pos[position_row * uint(TOKENS) + token];
+    long p = pos[position_row * tokens + token];
     p = max(long(0), min(long(TABLE_LEN - 1), p));
     float c = cosine[p * HALF + pair], s = sine[p * HALF + pair];
     float a = float(x[row * DIM + pair]), b = float(x[row * DIM + pair + HALF]);
@@ -124,8 +128,8 @@ Tensor rope(const Tensor& input, const Tensor& positions, const ::tyloi::ops::Ro
     auto sine = mlx::core::contiguous(metal::as_array(table.sin), false, stream);
     auto output = kernel()({x, pos, cosine, sine, inverse}, {x.shape()}, {x.dtype()},
         {int(input.numel()), 1, 1}, {std::min(256, int(input.numel())), 1, 1},
-        {{"T", x.dtype()}, {"SIZE", int(input.numel())}, {"DIM", int(input.size(-1))},
-         {"ROTARY", int(table.rotary_dim)}, {"TOKENS", int(tokens)}, {"AXES", axes},
+        {{"T", x.dtype()}, {"DIM", int(input.size(-1))},
+         {"ROTARY", int(table.rotary_dim)}, {"AXES", axes},
          {"BATCHES", batches}, {"ROWS_PER_BATCH", int(batches ? rows / batches : rows)},
          {"POSITION_BATCHES", position_batches},
          {"TABLE_LEN", int(table.cos.size(0))}, {"GRID", int(grid && has_sections)},

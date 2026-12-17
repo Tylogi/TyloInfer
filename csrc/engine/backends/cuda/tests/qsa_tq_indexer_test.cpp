@@ -127,6 +127,38 @@ int paired_layout_cases() {
     }
     return cases;
 }
+void selection_graph_case() {
+    constexpr int keep=33;
+    Fixture f(8,4,128,129);
+    cudaStream_t stream=nullptr;cudaGraph_t graph=nullptr;cudaGraphExec_t executable=nullptr;
+    check(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
+    const auto rank=[&] {
+        check(tyloinfer::qsa::indexer_affine16_rank(f.q.as<float>(),f.k.as<std::int16_t>(),
+            f.s.as<std::uint16_t>(),f.z.as<std::int16_t>(),f.p.as<std::int64_t>(),f.out.as<float>(),
+            f.queries,f.heads,f.width,f.blocks,keep,stream));
+    };
+    check(cudaDeviceSynchronize());
+    rank();
+    check(cudaStreamSynchronize(stream));
+    check(cudaStreamBeginCapture(stream,cudaStreamCaptureModeGlobal));rank();
+    check(cudaStreamEndCapture(stream,&graph));check(cudaGraphInstantiate(&executable,graph,0));
+    std::vector<float> reference(f.queries*f.blocks),actual(reference.size());
+    for(int base:{keep-8,keep-2,keep+72,keep-1}) {
+        for(int i=0;i<f.queries;++i)f.positions[i]=4*(base+i)-1;
+        f.upload(stream);f.run(stream);
+        check(cudaMemcpyAsync(reference.data(),f.out.data,reference.size()*sizeof(float),cudaMemcpyDeviceToHost,stream));
+        check(cudaMemsetAsync(f.out.data,0xff,actual.size()*sizeof(float),stream));
+        check(cudaGraphLaunch(executable,stream));
+        check(cudaMemcpyAsync(actual.data(),f.out.data,actual.size()*sizeof(float),cudaMemcpyDeviceToHost,stream));
+        check(cudaStreamSynchronize(stream));
+        for(int i=0;i<f.queries;++i)for(int j=0;j<base+i;++j) {
+            const int at=i*f.blocks+j;
+            if(!std::isfinite(actual[at]) || (base+i>keep && reference[at]!=actual[at]))
+                throw std::runtime_error("QSA live ranking changed across a graph replay");
+        }
+    }
+    check(cudaGraphExecDestroy(executable));check(cudaGraphDestroy(graph));check(cudaStreamDestroy(stream));
+}
 void graph_case(bool integer_workspace=false) {
     Fixture f(39,3,128,65);f.run();f.verify();
     const auto bytes=tyloinfer::qsa::indexer_affine16_score_scratch(f.queries,f.heads,f.width);
@@ -402,6 +434,7 @@ int main()try {
     cases+=integer_pooling_cases();
     cases+=weighted_index_pool_cases();
     for(const bool half_input:{false,true})for(const bool wide_positions:{false,true})pack_at_case(half_input,wide_positions);
+    selection_graph_case();
     graph_case();
     graph_case(true);
     std::cout<<"QSA affine INT16 Indexer: "<<cases<<" CPU-reference cases, wide rows and 3 graph replays PASS\n";

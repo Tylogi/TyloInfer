@@ -1,7 +1,22 @@
 # Optimization packages
 
-A package adds optional kernels for one model family. Core works without packages.
-The Qwen4 CUDA package is available as an independent DLL on Windows or SO on Linux.
+Core includes the default kernels. Each CUDA package adds kernels for one model family or draft head.
+
+| Package | Activated when | Core log |
+| --- | --- | --- |
+| `qwen4` | Loading a Qwen4 target model | `model_optimization=qwen4` |
+| `dflash2` | Loading a supported DFlash2 draft head | `draft_optimization=dflash2` |
+
+The packages work independently and can run together. The DFlash2 package accelerates draft selection. For adaptive greedy decoding it uses
+draft confidence, the fraction of short prefixes accepted so far in this request, and measured verification
+times to choose between a shorter block and a full one.
+Concurrent requests share the initial verification budget. Fixed draft depths stay fixed.
+The package contains no model weights. Load the draft checkpoint as usual with `--dflash2-draft`.
+
+The engine can reuse tokens from the current request as drafts for native MTP and DFlash2
+with or without either package. During greedy decoding without penalties or constraints,
+a six-token match can supply a continuation up to the draft limit. The target verifies
+every proposed token.
 
 ## Install
 
@@ -12,12 +27,17 @@ The catalog only lists packages published for the current platform and CUDA runt
 
 For manual installation:
 
-Extract the package ZIP beside the `tyloi-engine` executable used by the service or CLI.
+Extract the package ZIP beside the `tyloi-host` executable used by the service or CLI.
 
 ```text
-tyloi-engine.exe
+tyloi-host.exe
 plugins/
   cuda/
+    dflash2/
+      tyloinfer-opt-dflash2.dll
+      plugin.json
+      LICENSE
+      LICENSES/
     qwen4/
       tyloinfer-opt-qwen4.dll
       plugin.json
@@ -25,9 +45,9 @@ plugins/
       LICENSES/
 ```
 
-Linux uses `tyloi-engine` and `tyloinfer-opt-qwen4.so`.
+Linux uses the corresponding `.so` libraries.
 For a separate installation directory, set `TYLOINFER_PLUGIN_DIR` to the directory containing `cuda/`.
-Load Qwen4 to activate it. The Core log reports `model_optimization=qwen4`; other models retain their implementations.
+Reload the model and check the Core log for the selected packages.
 Users need the existing Core runtime and GPU driver, without a compiler or CUDA toolkit.
 
 Set `TYLOINFER_MODEL_OPTIMIZATIONS=off` to disable packages for newly loaded models.
@@ -47,22 +67,26 @@ Runtime compatibility checks use the exported interface.
 
 ## Build a package
 
-From an existing CUDA build configuration:
+From an existing CUDA build configuration, select either package or both.
 
 ```sh
-cmake -S csrc -B build -DTYLOINFER_MODEL_OPTIMIZATIONS=qwen4
-cmake --build build --target tyloinfer-opt-qwen4 --config Release
+cmake -S csrc -B build "-DTYLOINFER_MODEL_OPTIMIZATIONS=qwen4;dflash2"
+cmake --build build --target tyloinfer-opt-qwen4 tyloinfer-opt-dflash2 --config Release
 cmake --install build --component qwen4-plugin --config Release --prefix staging
+cmake --install build --component dflash2-plugin --config Release --prefix staging
 ```
 
-The plugin target does not build or link Core. Its default CUDA targets inherit the build configuration.
-For distribution, set `TYLOINFER_PLUGIN_CUDA_ARCHITECTURES` explicitly to the GPU targets supported by the chosen
-toolkit. This option affects only plugin compilation. A local `native` build supports the detected GPU, not all GPUs.
+The plugin target does not build or link Core. It inherits the CUDA targets of its build tree.
+To match a [Windows desktop release](build.md), use `packaging/build/shared/runtime` as the build
+directory in all three commands above, using the same CUDA Toolkit. The default Windows release
+includes native Blackwell code. A standalone `native` build targets the detected GPU.
+Set `TYLOINFER_PLUGIN_CUDA_ARCHITECTURES` only to override the plugin targets independently.
 
 Create the ZIP with:
 
 ```sh
 node scripts/package_optimization.mjs --library staging/plugins/cuda/qwen4/tyloinfer-opt-qwen4.dll --manifest staging/plugins/cuda/qwen4/plugin.json --output qwen4-plugin.zip
+node scripts/package_optimization.mjs --library staging/plugins/cuda/dflash2/tyloinfer-opt-dflash2.dll --manifest staging/plugins/cuda/dflash2/plugin.json --output dflash2-plugin.zip
 ```
 
 Use the SO filename on Linux. The ZIP includes the library, compatibility manifest and required licenses.

@@ -75,12 +75,17 @@ void sparse_branches(int heads) {
         paths[row * 9] = int(path.size());
         std::copy(path.begin(), path.end(), paths.begin() + row * 9 + 1);
         for (int kv = 0; kv < 2; ++kv) {
-            std::fill_n(values.begin() + (kv * count + row) * 256, 256, float(row + 1 + kv));
             double sum = 0.;
             for (int node : path) sum += node + 1 + kv;
             const int selected = 2048 + (history + int(path.size())) % 4;
             const double average = sum / (path.size() + (selected - path.size()) * std::exp(-8.));
-            std::fill_n(expected.begin() + (row * heads + kv * heads / 2) * 256, heads / 2 * 256, float(average));
+            // Distinguish each channel, including the two halves of an eight-channel tile.
+            for (int d = 0; d < 256; ++d) {
+                const float factor = ((d * 73) % 256 + 1) / 256.f;
+                values[(kv * count + row) * 256 + d] = (row + 1 + kv) * factor;
+                for (int h = 0; h < heads / 2; ++h)
+                    expected[(row * heads + kv * heads / 2 + h) * 256 + d] = float(average) * factor;
+            }
         }
     }
     const auto q = mx::ones({1, heads, count, 256}, mx::float16);
@@ -181,7 +186,8 @@ void check(int index_width) {
     compare(grid_model.forward(grouped, duplicate(hidden_rows), four_axes, four_axes, false),
         ops::cat(expected, 0), "four-axis QSA positions retained the non-rotary axis");
 }
-void trees(int heads, int width, mx::Dtype dtype, bool block_drafting = true, int prefix_size = 19) {
+void trees(int heads, int width, mx::Dtype dtype, bool block_drafting = true, int prefix_size = 19,
+        int rotary = 32) {
     constexpr int hidden = 16, kv = 2;
     const bool sparse = prefix_size >= 2048;
     const int index_width = sparse ? 128 : 32, index_heads = sparse ? 4 : 2;
@@ -194,17 +200,23 @@ void trees(int heads, int width, mx::Dtype dtype, bool block_drafting = true, in
     weights.output = weight({hidden, heads * width}, .5f);
     weights.query_norm = data({width}, .6f); weights.key_norm = data({width}, .7f);
     weights.index_query_norm = data({index_width}, .8f); weights.index_key_norm = data({index_width}, .9f);
-    ops::QsaConfig config{heads, kv, width, index_heads, index_width, 4, sparse ? 2048 : 128, sparse ? 4096 : 256, 1e-6, 32, 10000,
+    const bool long_prefix = prefix_size >= 128;
+    ops::QsaConfig config{heads, kv, width, index_heads, index_width, 4,
+        long_prefix ? 2048 : 128, long_prefix ? 4096 : 256, 1e-6, rotary, 10000,
         {}, false, {}, Device{DeviceType::metal}};
     metal::MlxKernelPreparation preparation(32, 16);
     preparation.set_block_drafting(block_drafting);
     Qsa model(weights, config);
     preparation.finish();
     if (sparse && (metal::mlx_metal_nax_disabled() || !metal::metal_supports_nax())) return;
-    const std::array<std::vector<int>, 4> parents{{{-1, 0, 0, 1, 2, 3, 5, 6}, {-1, 0, 1},
+    std::array<std::vector<int>, 4> parents{{{-1, 0, 0, 1, 2, 3, 5, 6}, {-1, 0, 1},
         {-1, 0, 0, 2}, {-1, 0, 0, 2, 0, 4, 3, 5}}};
+    if (!sparse && prefix_size >= 128) {
+        parents[1].resize(1);
+        parents[2].resize(2);
+    }
     for (int lanes : {1, 2, 3, 4}) {
-        if (sparse && lanes != 2) continue;
+        if ((sparse && lanes != 2) || (prefix_size == 1024 && lanes > 2)) continue;
         std::vector<Qsa::State> states;
         std::vector<Tensor> prefix, input;
         for (int lane = 0; lane < lanes; ++lane) {
@@ -263,7 +275,12 @@ int main() {
         sparse16(2039, 35); sparse16(4093, 37); sparse16(4096, 1); sparse16(4097, 8);
         check(32); check(128); trees(4, 64, mx::float16); trees(24, 256, mx::bfloat16); trees(16, 256, mx::bfloat16); trees(16, 256, mx::bfloat16, false);
         sparse_branches(16); sparse_branches(24);
+        trees(16, 256, mx::bfloat16, true, 160);
+        trees(16, 256, mx::bfloat16, true, 1024);
         trees(16, 256, mx::bfloat16, true, 2051);
+        // Two adjacent histories per run cover every partial four-token pool.
+        trees(16, 256, mx::bfloat16, true, 2051, 64);
+        trees(16, 256, mx::bfloat16, true, 2053, 64);
         executor.drain();
         std::cout << "Metal QSA: fused decode, incremental pools, truncation and prefix restore PASS\n";
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

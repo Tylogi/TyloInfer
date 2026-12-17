@@ -1,5 +1,6 @@
 #include "engine/backends/metal/native/device.h"
 #include "engine/backends/metal/models/dflash2.h"
+#include "backends/metal/runtime/mlx_kernel_prepare.h"
 #include "engine/backends/metal/models/dflash2_tree_policy.h"
 #include "engine/backends/metal/models/dflash2_sampling.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
@@ -51,6 +52,12 @@ public:
         const auto& c = core.config();
         if (c.hidden != hidden || c.vocabulary != vocabulary || c.target_layers.back() >= target_layers)
             throw std::invalid_argument("DFlash2 target geometry or capture layers differ");
+        // The target FFNs register their plan while the model is loaded.
+        // Draft dimensions alone cannot distinguish GGUF from affine weights.
+        const auto* preparation = MlxKernelPreparation::current();
+        compact_draft = preparation && preparation->gguf_verification_tiles() &&
+            c.hidden == 2048 && c.query_heads == 16 && c.kv_heads == 2 &&
+            c.block_size == 8 && mlx_apple_chip_is("Apple M5 Max");
         layers.assign(c.target_layers.begin(), c.target_layers.end());
         (void)context_bytes();
         core.track_weights();
@@ -104,7 +111,7 @@ public:
         return core.config().block_size == 8;
     }
     std::unique_ptr<MtpTreePolicy> make_tree_policy() const override {
-        return std::make_unique<DFlash2TreePolicy>();
+        return std::make_unique<DFlash2TreePolicy>(compact_draft);
     }
     bool calibrated_tree_costs() const noexcept override {
         return core.config().hidden == 2560 && core.config().target_layers.size() == 5 &&
@@ -322,6 +329,7 @@ public:
     }
     const CausalModel& target;
     MlxDFlash2 core;
+    bool compact_draft = false;
     std::vector<std::int64_t> layers;
     std::string cache_key;
 };

@@ -62,11 +62,12 @@ std::optional<MlxAffineWeight> MlxAffineWeight::join_rows(const MlxAffineWeight&
         concatenate({tyloi::metal::as_array(first.scales_), tyloi::metal::as_array(second.scales_)}, -2), concatenate({tyloi::metal::as_array(first.biases_), tyloi::metal::as_array(second.biases_)}, -2),
         first.bits_, first.group_size_);
 }
-void MlxAffineWeight::prepare_native() {
+void MlxAffineWeight::prepare_native(bool draft) {
     if (native_ || activation_dtype() != bfloat16 ||
         (values_.dim() == 3 && output_size() % 64) ||
         !mlx_native_affine_supported(bits_, group_size_, output_size(), width_)) return;
     auto weight = mlx_native_affine_pack(tyloi::metal::as_array(values_), tyloi::metal::as_array(scales_), tyloi::metal::as_array(biases_), bits_, group_size_);
+    weight.draft = draft;
     eval(std::vector<array>(weight.planes.begin(), weight.planes.end()));
     for (const auto& plane : weight.planes) {
         tyloi::metal::AllocationScope::record(plane);

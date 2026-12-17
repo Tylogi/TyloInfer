@@ -2,6 +2,14 @@
 
 namespace tyloi::metal::native_gguf {
 inline constexpr char staged_attention_source[] = R"TIGGUF(@TYLOINFER_NATIVE_STAGED_ATTENTION_SOURCE@)TIGGUF";
+inline constexpr char gdn_projection_source[] = R"TIGGUF(#pragma clang fp reassociate(off)
+@TYLOINFER_NATIVE_GDN_TILE@
+@TYLOINFER_NATIVE_GDN_SPLIT@
+@TYLOINFER_NATIVE_GDN_MATRIX@
+@TYLOINFER_NATIVE_GDN_PROJECTION@)TIGGUF";
+inline constexpr char draft_matrix_source[] = R"TIGGUF(@TYLOINFER_NATIVE_DRAFT_QUANT@
+@TYLOINFER_NATIVE_DRAFT_TILE@
+@TYLOINFER_NATIVE_DRAFT_MATRIX@)TIGGUF";
 inline constexpr char linear_source[] = R"TIGGUF(@TYLOINFER_NATIVE_GGUF_LINEAR_SOURCE@)TIGGUF";
 inline constexpr char register_source[] = R"TIGGUF(@TYLOINFER_NATIVE_GGUF_REGISTER_SOURCE@)TIGGUF";
 inline constexpr char float_source[] = R"TIGGUF(@TYLOINFER_NATIVE_GGUF_FLOAT_SOURCE@)TIGGUF";
@@ -17,4 +25,5 @@ inline constexpr char hyper_source[] = R"TIGGUF(@TYLOINFER_NATIVE_GGUF_HYPER_SOU
     R"TIGGUF(@TYLOINFER_NATIVE_HYPER_BFLOAT_SOURCE@)TIGGUF"
     R"TIGGUF(@TYLOINFER_NATIVE_HYPER_Q8_SOURCE@)TIGGUF";
 inline constexpr char pair_moe_source[] = R"TIGGUF(@TYLOINFER_NATIVE_GGUF_PAIR_SOURCE@)TIGGUF";
+inline constexpr char chain_moe_source[] = R"TIGGUF(@TYLOINFER_NATIVE_GGUF_CHAIN_SOURCE@)TIGGUF";
 }

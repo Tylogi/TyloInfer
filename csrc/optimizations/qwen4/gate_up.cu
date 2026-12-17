@@ -79,6 +79,11 @@ __device__ __forceinline__ void gate_up_tile(int group_index,const std::uint64_t
         cuda_detail::copy_async_wait();
     }
     __syncthreads();
+    constexpr bool StageOffsets=Wide && Format!=GGML_TYPE_IQ4_XS;
+    if constexpr(StageOffsets) {
+        F::stage_offsets(activation_words,count*(columns/32));
+        __syncthreads();
+    }
     const auto* staged=reinterpret_cast<const block_q8_1*>(activation_words);
     __shared__ __align__(4) half projection_values[Fused?Capacity*64:2];
     const auto compute=[&]<int Count>() {
@@ -135,7 +140,8 @@ __device__ __forceinline__ void gate_up_tile(int group_index,const std::uint64_t
                     #pragma unroll
                     for(int t=0;t<Count;++t) {
                         const auto a=F::load_activation(staged+t*(columns/32)+block*(F::qk/32),part);
-                        sums[t][p]+=F::apply_activation(weight,a);
+                        if constexpr(StageOffsets)sums[t][p]+=F::template apply_activation<true>(weight,a);
+                        else sums[t][p]+=F::apply_activation(weight,a);
                     }
                 }
                 write.template operator()<IsUp>(sums);

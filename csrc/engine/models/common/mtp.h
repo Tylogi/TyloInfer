@@ -48,6 +48,14 @@ struct MtpBlockRow {
     Tensor context;
 };
 
+// A block predictor may score every edge between consecutive candidate sets.
+// The first row uses the anchor. Each later row indexes the preceding set.
+struct ConditionalBlockDraft {
+    virtual ~ConditionalBlockDraft() = default;
+    // A greedy walk returns one packed (probability, token) per step.
+    virtual Tensor conditional_scores(MtpState&, const Tensor& anchor, int depth, bool greedy = false) const = 0;
+};
+
 struct MtpDraft {
     // The last history ID followed by the device-generated proposals.
     Tensor ids;

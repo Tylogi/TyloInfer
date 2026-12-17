@@ -51,6 +51,7 @@ void require(bool condition, const char* message) {
 class Source final : public source::Source {
 public:
     std::vector<TensorMetadata> records;
+    std::map<std::string, ggml_type> formats;
     std::map<std::string, std::shared_ptr<std::vector<std::byte>>> images;
     std::shared_ptr<std::atomic<std::size_t>> read_bytes = std::make_shared<std::atomic<std::size_t>>(0);
 
@@ -65,16 +66,21 @@ public:
         const auto rows = values.size() / width;
         const auto stride = ggml_row_size(type, width);
         auto bytes = std::make_shared<std::vector<std::byte>>(rows * stride);
-        for (std::size_t row = 0; row < rows; ++row) {
-            if (type == GGML_TYPE_Q8_0)
-                quantize_row_q8_0_ref(values.data() + row * width,
-                    reinterpret_cast<block_q8_0*>(bytes->data() + row * stride), width);
-            else if (type == GGML_TYPE_Q6_K)
-                quantize_row_q6_K_ref(values.data() + row * width,
-                    reinterpret_cast<block_q6_K*>(bytes->data() + row * stride), width);
-            else throw std::invalid_argument("unsupported fixture quantization");
+        const auto* traits = ggml_get_type_traits(type);
+        if (!traits->from_float_ref || !traits->to_float)
+            throw std::invalid_argument("unsupported fixture quantization");
+        for (std::size_t row = 0; row < rows; ++row)
+            traits->from_float_ref(values.data() + row * width, bytes->data() + row * stride, width);
+        std::string dtype;
+        switch (type) {
+            case GGML_TYPE_Q8_0: dtype = "GGUF_Q8_0"; break;
+            case GGML_TYPE_IQ4_XS: dtype = "GGUF_IQ4_XS"; break;
+            case GGML_TYPE_Q4_K: dtype = "GGUF_Q4_K"; break;
+            case GGML_TYPE_Q5_K: dtype = "GGUF_Q5_K"; break;
+            case GGML_TYPE_Q6_K: dtype = "GGUF_Q6_K"; break;
+            default: throw std::invalid_argument("unexpected fixture dtype");
         }
-        const std::string dtype = type == GGML_TYPE_Q8_0 ? "GGUF_Q8_0" : "GGUF_Q6_K";
+        formats.emplace(name, type);
         records.push_back({name, dtype, dtype, std::move(shape), bytes->size()});
         images.emplace(name, std::move(bytes));
     }
@@ -82,17 +88,11 @@ public:
         const auto& shape = *find_tensor(name)->shape;
         const auto width = shape.back();
         const auto& bytes = *images.at(name);
-        const auto type = find_tensor(name)->dtype == "GGUF_Q8_0" ? GGML_TYPE_Q8_0 : GGML_TYPE_Q6_K;
+        const auto type = formats.at(name);
         const auto stride = ggml_row_size(type, width);
         std::vector<float> result(bytes.size() / stride * width);
-        for (std::size_t row = 0; row < bytes.size() / stride; ++row) {
-            if (type == GGML_TYPE_Q8_0)
-                dequantize_row_q8_0(reinterpret_cast<const block_q8_0*>(bytes.data() + row * stride),
-                    result.data() + row * width, width);
-            else
-                dequantize_row_q6_K(reinterpret_cast<const block_q6_K*>(bytes.data() + row * stride),
-                    result.data() + row * width, width);
-        }
+        for (std::size_t row = 0; row < bytes.size() / stride; ++row)
+            ggml_get_type_traits(type)->to_float(bytes.data() + row * stride, result.data() + row * width, width);
         return result;
     }
     const std::vector<std::filesystem::path>& source_paths() const noexcept override {
@@ -676,8 +676,9 @@ void wide_q8_projections() {
         const auto decoded = source.decoded("proj");
         weights::Cache owner;
         const auto weight = owner.loader(source, {}, {.target = device}).weight("proj");
-        for (const int rows : {8, 9, 16, 23, 32, 33}) {
-            // Exercise both halves of K, including the last tile and row padding.
+        for (const int rows : {2, 3, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32, 33, 9}) {
+            // Exercise both halves of K and reuse each dispatch size with
+            // different tails, including a return to the first partial tile.
             std::vector<float> input(rows * width), expected(rows * output);
             for (int r = 0; r < rows; ++r) {
                 const int lo = r * 31, hi = width - 1 - lo;
@@ -718,7 +719,8 @@ void q8_residual_mixer() {
         const ops::ResidualWeights weights{norm, lower, upper, final ? Tensor{} : inject};
         ops::Residual fused(weights, {2048, 4, 1e-6, final, device, true, 1.});
         ops::Residual plain(weights, {2048, 4, 1e-6, final, device, false, 1.});
-        for (const int n : {1, 2, 3, 8, 11, 16, 21, 24, 30, 32, 33, 45, 64, 65, 128, 167, 256, 512, 513, 1025, 2048, 2049}) {
+        for (const int n : {1, 2, 3, 8, 9, 11, 16, 17, 21, 24, 25, 30, 32, 33, 45, 64, 65, 128, 167, 256, 512, 513, 1025,
+                            2048, 2049, 2050, 4097, 5120, 8192, 8193}) {
             const auto x = mx::reshape(mx::sin(mx::arange(n * width, mx::float32) * .053f), {1, n, width});
             const auto input = metal::tensor(n % 2 ? x : mx::astype(x, mx::bfloat16));
             const auto expected = plain.pre(input), actual = fused.pre(input);
@@ -1044,7 +1046,9 @@ void experts(bool combined, ggml_type type = GGML_TYPE_Q8_0) {
                 require(value <= owner.budget(), "prepared experts exceeded the physical cache budget");
     }
 }
-void fused_moe(bool combined) {
+void fused_moe(bool combined, ggml_type upper = GGML_TYPE_Q6_K, ggml_type lower = GGML_TYPE_Q6_K) {
+    const bool short_tiles = upper != GGML_TYPE_Q6_K;
+    const auto shared_type = short_tiles ? GGML_TYPE_Q8_0 : GGML_TYPE_Q6_K;
     constexpr int count = 16, width = 256, hidden = 256, top = 2;
     const std::string root = "model.layers.0.mlp", prefix = root + ".experts.";
     Source source;
@@ -1056,14 +1060,14 @@ void fused_moe(bool combined) {
             both.insert(both.end(), gate.begin() + e * hidden * width, gate.begin() + (e + 1) * hidden * width);
             both.insert(both.end(), up.begin() + e * hidden * width, up.begin() + (e + 1) * hidden * width);
         }
-        source.add(prefix + "gate_up.weight", {count, 2 * hidden, width}, both, GGML_TYPE_Q6_K);
+        source.add(prefix + "gate_up.weight", {count, 2 * hidden, width}, both, upper);
     } else {
-        source.add(prefix + "gate.weight", {count, hidden, width}, gate, GGML_TYPE_Q6_K);
-        source.add(prefix + "up.weight", {count, hidden, width}, up, GGML_TYPE_Q6_K);
+        source.add(prefix + "gate.weight", {count, hidden, width}, gate, upper);
+        source.add(prefix + "up.weight", {count, hidden, width}, up, upper);
     }
-    source.add(prefix + "down.weight", {count, width, hidden}, values(count * width * hidden, 2.2f), GGML_TYPE_Q6_K);
+    source.add(prefix + "down.weight", {count, width, hidden}, values(count * width * hidden, 2.2f), lower);
     for (const auto* name : {"gate", "up", "down"})
-        source.add(root + ".shared." + name, {width, width}, values(width * width, float(name[0])), GGML_TYPE_Q6_K);
+        source.add(root + ".shared." + name, {width, width}, values(width * width, float(name[0])), shared_type);
     weights::Cache owner;
     const auto loader = owner.loader(source, {}, {.target = device});
     auto gu = loader.routed_gate_up(root, 0, count, hidden, width);
@@ -1080,7 +1084,9 @@ void fused_moe(bool combined) {
     require(!ops::Ffn::prepare_moe(gu, down, router, top, unnormalized, shared, shared_down, scalar, {}),
         "fused MoE accepted incompatible routing semantics");
     const auto full_budget = owner.budget();
-    for (int rows : {1, 2, 3, 4, 5, 17}) {
+    // This smaller bank must keep its ordinary plan above 32 rows.
+    for (int rows : {1, 2, 3, 4, 5, 8, 16, 17, 24, 32, 33, 64, 65}) {
+        if (!short_tiles && rows > 5 && rows != 17) continue;
         const auto data = values(rows * width, .7f);
         auto input = metal::tensor(mx::astype(mx::array(data.data(), {rows, width}), mx::bfloat16));
         auto output = plan->forward(input);
@@ -1129,7 +1135,12 @@ int main() {
         rows(); quantized_row_windows(); stream_dependencies(executor); predictor_workspace(executor); predictor_readout(); prefix_accounting(); mixed_concatenation(); target_capture(); preparation(); ple_requests(false); ple_requests(true); readout_attention(); projections(); embedding_precision(); embedding_preparation(); dense_projections(); experts(false); experts(true);
         experts(false, GGML_TYPE_Q6_K); experts(true, GGML_TYPE_Q6_K);
         affine_preloaded_experts();
-        fused_moe(false); fused_moe(true); wide_q8_projections(); q8_residual_mixer(); native_dense_ffn(); channel_fp8_projection();
+        fused_moe(false); fused_moe(true);
+        fused_moe(false, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K);
+        fused_moe(true, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K);
+        fused_moe(false, GGML_TYPE_IQ4_XS, GGML_TYPE_Q8_0);
+        fused_moe(true, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0);
+        wide_q8_projections(); q8_residual_mixer(); native_dense_ffn(); channel_fp8_projection();
         executor.drain();
         std::cout << "Metal public weights: streamed rows, grouped projections, split/fused expert CPU oracles PASS\n";
     } catch (const std::exception& error) {

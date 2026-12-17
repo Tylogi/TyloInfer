@@ -30,7 +30,7 @@ public:
         bool needs_expert_staging = false;
         bool storage_misses = false;
     };
-    enum class Stage { loaded, decode, graph_installed, snapshot };
+    enum class Stage { loaded, decode, graph_installed, snapshot, graph_warmup };
     struct PrefillBudget {
         std::size_t reserve_bytes = 0;
         std::size_t lendable_bytes = 0;
@@ -166,6 +166,7 @@ public:
     std::size_t minimum() const;
     bool empty() const;
     Routing routing() const;
+    bool has_full_routed_residency() const;
     /** Report whether registered legacy experts completed preloading. */
     bool legacy_experts_resident() const;
     bool needs_finalize() const;

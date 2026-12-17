@@ -434,9 +434,20 @@ std::optional<bool> mtp_predictor_graph() {
     if (const auto* value = tyloi::cuda::env_lookup("TYLOINFER_MTP_PREDICTOR_GRAPH")) return value[0] != '0';
     return std::nullopt;
 }
+namespace {
+thread_local bool resident_verification = false;
+}
+VerificationFfnScope::VerificationFfnScope(bool resident) noexcept : previous_(resident_verification) {
+    resident_verification = resident;
+}
+VerificationFfnScope::~VerificationFfnScope() { resident_verification = previous_; }
+
 std::int64_t continuous_ffn_tile() {
     const auto* value = tyloi::cuda::env_lookup("TYLOINFER_CONTINUOUS_FFN_TILE");
-    if (!value || std::string_view(value) == "16") return 16;
+    // Reuse routed weights across the widest supported tile when no
+    // transfer buffers are required. Keep streamed upload demand bounded.
+    if (!value) return resident_verification ? 32 : 16;
+    if (std::string_view(value) == "16") return 16;
     if (std::string_view(value) == "8") return 8;
     if (std::string_view(value) == "32") return 32;
     throw std::runtime_error("continuous FFN tile must be 8, 16 or 32 rows");

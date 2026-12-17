@@ -1,4 +1,5 @@
 #include "engine/models/common/vision/grid_vision.h"
+#include "engine/requests/media.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -45,6 +46,36 @@ int main() {
             rejected = true;
         }
         require(rejected, "multi-frame image grid was accepted");
+        tyloi::GridVisionConfig config;
+        config.patch_size = 2;
+        config.temporal_patch_size = 2;
+        config.spatial_merge_size = 2;
+        MfqMultimodalInput media;
+        media.vision_grid_shape = {2, 3};
+        media.vision_grid = {2, 2, 4, 1, 2, 2};
+        media.vision_types = {2, 1};
+        media.video_grid = {2, 2, 4};
+        media.video_grid_shape = {1, 3};
+        media.image_grid = {1, 2, 2};
+        media.image_grid_shape = {1, 3};
+        media.pixel_shape = {20, config.patch_width()};
+        media.pixel_values.resize(20 * config.patch_width());
+        const auto prompt = tyloi::prepare_grid_prompt(
+            media, {7, 101, 101, 8, 101, 101, 9, 100, 10}, 100, 101, config);
+        require(prompt.placeholders == std::vector<int64_t>{1, 2, 4, 5, 7} &&
+                prompt.positions.token_count == 9 &&
+                tyloi::make_grid_vision_layout(prompt.grids, 2).segment_lengths ==
+                    std::vector<int32_t>{8, 8, 4}, "mixed media lost temporal boundaries");
+        for (const auto& invalid : std::vector<std::vector<int64_t>>{
+                {100, 8, 101, 101, 9, 101, 101}, {101, 101, 101, 101, 9, 100}, {101, 101, 8, 101, 9, 100}}) {
+            rejected = false;
+            try {
+                (void)tyloi::prepare_grid_prompt(media, invalid, 100, 101, config);
+            } catch (const std::invalid_argument&) {
+                rejected = true;
+            }
+            require(rejected, "mismatched video placeholders were accepted");
+        }
         std::cout << "grid-Vision core tests passed\n";
         return 0;
     } catch (const std::exception& error) {

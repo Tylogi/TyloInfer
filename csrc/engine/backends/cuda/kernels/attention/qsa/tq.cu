@@ -1535,6 +1535,15 @@ int indexer_affine16_append_batch(const float* input,int16_t* output,uint16_t* s
     if(!input || !output || !scales || !zero || !position || rows<=0 || width<=0 || capacity<=0)return int(cudaErrorInvalidValue);
     affine_encode<false><<<rows,32,0,stream>>>(input,output,scales,zero,width,position,capacity);return int(cudaGetLastError());
 }
+int indexer_affine16_rank(const float* query,const int16_t* keys,const uint16_t* scales,
+    const int16_t* zero,const int64_t* positions,float* output,int queries,int heads,int width,int blocks,int keep,cudaStream_t stream) {
+    if(keep>0 && keep<=blocks && query && keys && scales && zero && positions && output && queries>1 && heads>0 && width>0) {
+        const int status=launch_affine_scores_tensor(query,keys,scales,zero,positions,output,
+            queries,heads,width,blocks,stream,4,keep);
+        if(status!=int(cudaErrorNotSupported))return status;
+    }
+    return indexer_affine16_scores(query,keys,scales,zero,positions,output,queries,heads,width,blocks,stream);
+}
 int indexer_affine16_scores(const float* query,const int16_t* keys,const uint16_t* scales,
     const int16_t* zero,const int64_t* positions,float* output,int queries,int heads,int width,int blocks,cudaStream_t stream) {
     if (!query || !keys || !scales || !zero || !positions || !output || queries<=0 || heads<=0 || width<=0 || blocks<=0)
