@@ -1,5 +1,6 @@
 import { freemem, totalmem } from 'node:os';
 import { ServerError } from '../errors.ts';
+import { checkpointFile } from './model-files.ts';
 import type { Hardware } from '../hardware.ts';
 import { KvBudget, type KvTierBudget } from './kv-budget.ts';
 import type { CacheProfile, LoadOptions, LoadPlan } from './types.ts';
@@ -27,7 +28,7 @@ export class LoadPlanner {
     this.ssdAvailable = ssdAvailableBytes;
     // Routed CUDA weights can be read from the checkpoint independently of KV spill.
     this.streamExperts = cuda && Array.isArray(inspection.paths) &&
-      inspection.paths.some(path => typeof path === 'string' && /\.(tq|gguf)$/i.test(path)) &&
+      inspection.paths.some(path => typeof path === 'string' && checkpointFile(path)) &&
       environment.TYLOINFER_MOE_SSD_EXPERTS !== '0' &&
       !Number(environment.TYLOINFER_MOE_ASSERT_RESIDENT);
     const limit = Number(environment.TYLOINFER_MOE_HOST_CACHE_BYTES);

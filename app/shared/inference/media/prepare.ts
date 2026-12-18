@@ -96,25 +96,29 @@ export async function decodeMedia(
         '-select_streams',
         'v:0',
         '-show_entries',
-        'stream=width,height,avg_frame_rate,duration' + (video ? ':frame=best_effort_timestamp_time' : ''),
+        'stream=width,height,avg_frame_rate,r_frame_rate,duration' + (video ? ':frame=best_effort_timestamp_time' : ''),
         '-of',
         'json',
       ],
       signal,
     ),
   );
-  const { width, height, avg_frame_rate, duration: seconds } = probe.streams?.[0] ?? {};
+  const { width, height, avg_frame_rate, r_frame_rate, duration: seconds } = probe.streams?.[0] ?? {};
   if (!(width > 0 && height > 0 && width <= 32768 && height <= 32768 && width * height <= 33554432))
     invalid('Invalid image dimensions');
-  const [a, b] = String(avg_frame_rate).split('/').map(Number);
-  const fps = video ? a! / b! : 1;
-  if (!Number.isFinite(fps) || fps <= 0) invalid('Invalid frame rate');
-  const times: number[] = video
-    ? (probe.frames ?? []).map((frame: { best_effort_timestamp_time?: string }, i: number) =>
-        Number(frame.best_effort_timestamp_time ?? i / fps),
-      )
-    : [0];
-  if (!times.length || !times.every(Number.isFinite)) invalid('Invalid video timestamps');
+  const rate = (value: unknown) => {
+    const [a, b] = String(value).split('/').map(Number);
+    return a! / b!;
+  };
+  const fps = video ? [rate(avg_frame_rate), rate(r_frame_rate)].find(n => Number.isFinite(n) && n > 0) : 1;
+  if (!fps) return invalid('Invalid frame rate');
+  const frames: { best_effort_timestamp_time?: string }[] = probe.frames ?? [];
+  // The container may start at a nonzero PTS. Keep the measured spacing of variable-rate frames.
+  const start = Number(frames[0]?.best_effort_timestamp_time ?? 0);
+  const times = video ? frames.map(({ best_effort_timestamp_time: pts }, i) =>
+    pts == null ? i / fps : Number(pts) - start,
+  ) : [0];
+  if (!times.length || !times.every(t => Number.isFinite(t) && t >= 0)) invalid('Invalid video timestamps');
   const duration = Number(seconds) > 0 ? Number(seconds) : times.length / fps;
   const indices = video ? await selectFrames?.(times, fps) : [0];
   if (!indices?.length || indices.some((n, i) =>
@@ -147,7 +151,7 @@ export async function decodeMedia(
     signal,
   );
   if ((await stat(output)).size !== size) invalid('Incomplete video or image');
-  return { type, width, height, fps, duration, indices, timestamps: indices.map((i) => i / fps), size };
+  return { type, width, height, fps, duration, indices, timestamps: indices.map(i => times[i]!), size };
 }
 
 type MediaInput = Awaited<ReturnType<typeof decodeMedia>> & { cached_hash?: string };
@@ -161,6 +165,7 @@ export async function prepareMedia(
   storage?: ModelsOptions['media'],
   cache?: { sessionId: string; videos: VideoCache },
 ) {
+  signal?.throwIfAborted();
   const texts: string[] = [];
   const parts: MessagePart[] = [];
   const inputs: { type: string; role: string }[] = [];
@@ -185,7 +190,7 @@ export async function prepareMedia(
     const result = await host.request('model.plan_media', {
       processor, inputs, texts,
       ...(videoIndex === undefined ? { validate_only: true } : { video_index: videoIndex, times, fps }),
-    });
+    }, undefined, undefined, signal);
     signal?.throwIfAborted();
     if (typeof result.separator !== 'string' || (videoIndex !== undefined && !Array.isArray(result.indices)))
       throw new ServerError(502, 'runtime_protocol', 'Invalid media plan');
@@ -194,7 +199,8 @@ export async function prepareMedia(
   };
   if (!inputs.some(input => input.type === 'video_url')) await plan();
   const directory = await mkdtemp(join(tmpdir(), 'tylo-media-'));
-  const cleanup = () => rm(directory, { recursive: true, force: true });
+  const cleanup = () => rm(directory, { recursive: true, force: true, maxRetries: 3 });
+  let preparing: ReturnType<NativeHost['request']> | undefined;
   try {
     const decoded: MediaInput[] = [];
     const videos: { key: string; index: number }[] = [];
@@ -230,8 +236,9 @@ export async function prepareMedia(
     }
     if (separator === undefined) await plan();
     signal?.throwIfAborted();
-    await writeFile(join(directory, 'mfq-multimodal-input.bin'), '', { flag: 'wx', mode: 0o600 });
-    const { media, placeholders, video_hashes: hashes } = await host.request(
+    await writeFile(join(directory, 'mfq-multimodal-input.bin'), '', { flag: 'wx', mode: 0o600, signal });
+    signal?.throwIfAborted();
+    preparing = host.request(
       'model.prepare',
       {
         directory,
@@ -241,6 +248,8 @@ export async function prepareMedia(
       },
       120000,
     );
+    const { media, placeholders, video_hashes: hashes } = await waitForPreparation(preparing, signal);
+    preparing = undefined;
     signal?.throwIfAborted();
     if (
       !media ||
@@ -279,7 +288,23 @@ export async function prepareMedia(
       ),
     };
   } catch (error) {
-    await cleanup();
+    if (preparing && signal?.aborted) {
+      // The native worker can still have the tensor file open until it replies.
+      void preparing.then(cleanup, cleanup).catch(() => process.emitWarning('Failed to remove cancelled media files'));
+    } else await cleanup();
     throw error;
+  }
+}
+
+async function waitForPreparation<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return pending;
+  const cancelled = Promise.withResolvers<never>();
+  const abort = () => cancelled.reject(signal.reason);
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    if (signal.aborted) abort();
+    return await Promise.race([pending, cancelled.promise]);
+  } finally {
+    signal.removeEventListener('abort', abort);
   }
 }

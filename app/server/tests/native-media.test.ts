@@ -5,10 +5,28 @@ import { mkdtemp, open, readFile, rm, stat, truncate, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { prepareMedia, type VideoCache } from '../../shared/inference/media/prepare.ts';
+import { decodeMedia, prepareMedia, type VideoCache } from '../../shared/inference/media/prepare.ts';
 import { openAudio } from '../../shared/inference/realtime-audio.ts';
 import { NativeHost } from '../../shared/inference/native-host.ts';
 import { executable, native } from './fixtures/native-host.ts';
+
+test('video planning and time markers share the clip-relative frame timestamps', async t => {
+  if (['ffmpeg', 'ffprobe'].some(name => spawnSync(name, ['-version']).status !== 0))
+    return t.skip('requires ffmpeg and ffprobe');
+  const directory = await mkdtemp(join(tmpdir(), 'tylo-media-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, 'variable.mp4');
+  const ffmpeg = spawnSync('ffmpeg', [
+    '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=64x64:rate=10:duration=1',
+    '-vf', 'setpts=20+if(lt(N\\,5)\\,N\\,5+(N-5)*5)', '-fps_mode', 'vfr', '-c:v', 'mpeg4', file,
+  ]);
+  assert.equal(ffmpeg.status, 0, ffmpeg.stderr.toString());
+  let planned: number[] = [];
+  const input = await decodeMedia(directory, 0, 'video_url', await readFile(file), 1 << 20, undefined,
+    async times => { planned = times; return [0, 5, 7, 9]; });
+  assert.deepEqual(input.timestamps, [0, 0.5, 1.5, 2.5]);
+  assert.deepEqual(input.timestamps, input.indices?.map(i => planned[i]));
+});
 
 const shapes = {
   qwen_image: [308, 1536],

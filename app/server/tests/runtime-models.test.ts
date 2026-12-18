@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, writeFile, rm, stat, symlink, realpath } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm, stat, symlink, realpath, rename } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,8 @@ import { once } from 'node:events';
 import { Database } from '../../shared/inference/db/database.ts';
 import { Models, type ModelsOptions } from '../../shared/inference/models/models.ts';
 import { Engine } from '../../shared/inference/engine.ts';
+import { NativeHost } from '../../shared/inference/native-host.ts';
+import { ServerError } from '../../shared/inference/errors.ts';
 import { KvBudget } from '../../shared/inference/models/kv-budget.ts';
 import type { GenerationEvent } from '../../shared/inference/types.ts';
 
@@ -104,6 +106,23 @@ async function fixture(options: Partial<ModelsOptions> = {}) {
     },
   };
 }
+
+test('inspector overload does not mark a checkpoint unreadable and the next registration can retry', async t => {
+  const host = new NativeHost();
+  const f = await fixture({ host, roots: [] });
+  t.after(() => f.close());
+  const inspect = t.mock.method(host, 'request', async () => ({
+    config: { model_type: 'fixture' }, tensors: { weight: { shape: [2, 2], nbytes: 4 } },
+  }));
+  inspect.mock.mockImplementationOnce(async () => { throw new ServerError(429, 'inspection_busy', 'Try again'); });
+  await assert.rejects(f.models.register(f.path), { status: 429, code: 'inspection_busy' });
+  assert.equal((await f.models.list()).length, 0);
+  const model = await f.models.register(f.path);
+  assert.ok(model.describe().summary);
+  inspect.mock.mockImplementationOnce(async () => { throw new ServerError(504, 'runtime_timeout', 'Timed out'); });
+  await assert.rejects(model.analysis(), { status: 504, code: 'runtime_timeout' });
+  assert.ok(model.describe().summary);
+});
 
 async function useCudaPlanner(f: Awaited<ReturnType<typeof fixture>>) {
   if (process.platform !== 'darwin') return;
@@ -281,6 +300,23 @@ test('directory discovery persists roots without inventing directory identities'
   }
 });
 
+test('discovery keeps independent checkpoints beside safetensors even during a partial download', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const folder = join(f.directory, 'mixed');
+  await mkdir(folder);
+  await writeFile(join(folder, 'config.json'), '{}');
+  await writeFile(join(folder, 'tokenizer.gguf'), 'vocab');
+  await writeFile(join(folder, 'weights.safetensors.index.json'), '{}');
+  await writeFile(join(folder, 'other.gguf'), 'other');
+  assert.deepEqual((await f.models.discover(folder)).map(m => m.name), ['other']);
+  await writeFile(join(folder, 'weights.safetensors'), 'weights');
+  await writeFile(join(folder, 'incomplete-00001-of-00002.gguf'), 'incomplete');
+  const models = await f.models.list({ refresh: true });
+  assert.deepEqual(models.map(m => m.name), ['fixture', 'mixed', 'other']);
+  assert.equal(models[1]!.bytes, 2 + 5 + 2 + 7);
+});
+
 test('refresh forgets missing directories, their models and aliases, and missing individual files', async t => {
   const f = await fixture({ roots: [] });
   t.after(() => f.close());
@@ -303,6 +339,36 @@ test('refresh forgets missing directories, their models and aliases, and missing
   await rm(f.path);
   await f.models.refresh();
   assert.deepEqual(await f.models.list(), []);
+});
+
+test('a temporarily unavailable volume retains the model root, aliases and profiles', async t => {
+  const f = await fixture({ roots: [] });
+  t.after(() => f.close());
+  const drive = join(f.directory, 'volume');
+  const detached = join(f.directory, 'detached');
+  const folder = join(drive, 'checkpoints');
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, 'portable.tq'), 'weights');
+  await f.models.discover(folder);
+  const local = await f.models.get('portable');
+  await f.models.setAlias('favorite', local.id);
+  await f.models.saveProfile({ name: 'test', modelId: local.id, options: {} });
+  await rename(drive, detached);
+  const reopened = new Models(f.database, { ...f.models.options, roots: [] });
+  try {
+    await reopened.refresh();
+    assert.equal((await reopened.get('favorite')).id, local.id);
+    assert.equal(reopened.profiles()[0]?.modelId, local.id);
+    assert.equal(reopened.options.roots.length, 1);
+    await assert.rejects((await reopened.get('favorite')).load(), { code: 'model_file_missing' });
+    await rename(detached, drive);
+    await reopened.refresh();
+    const restored = await reopened.get('favorite');
+    await restored.load();
+    assert.equal(restored.describe().state, 'loaded');
+  } finally {
+    await reopened.close();
+  }
 });
 
 test('refresh skips incomplete downloads and waits for loaded models to unload before pruning', async t => {
@@ -342,6 +408,26 @@ test('registering any GGUF shard imports one complete checkpoint without a shard
     assert.equal(custom.describe().name, 'Custom model name');
     assert.equal(reads.mock.callCount(), 0);
   } finally { await f.close(); }
+});
+
+test('raw GGUF parts register and refresh as one checkpoint, including unpadded numbers', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  for (let i = 1; i <= 10; ++i) await writeFile(join(f.directory, 'Example.gguf.part-' + i + '-of-10'), 'gg');
+  const last = await f.models.register(join(f.directory, 'Example.gguf.part-10-of-10'));
+  const discovered = (await f.models.discover(f.directory)).filter(model => model.format === 'gguf');
+  assert.equal(discovered.length, 1);
+  assert.equal(discovered[0]!.id, last.id);
+  assert.equal(last.describe().name, 'Example');
+  assert.equal(last.describe().bytes, 20);
+  assert.equal(last.describe().gguf?.shards, 10);
+  const inspect = t.mock.method(f.models, 'inspect');
+  await writeFile(join(f.directory, 'Example.gguf.part-7-of-10'), 'longer');
+  await f.models.refresh();
+  assert.equal(inspect.mock.callCount(), 1);
+  assert.equal(last.describe().bytes, 24);
+  await rm(join(f.directory, 'Example.gguf.part-5-of-10'));
+  await assert.rejects(f.models.register(join(f.directory, 'Example.gguf.part-1-of-10')), { code: 'model_shard_missing' });
 });
 
 test('registering a later GGUF shard rejects a missing first shard', async () => {
@@ -490,6 +576,31 @@ test('queued requests can be cancelled and forced unload cancels all outstanding
   await first.return(undefined);
   assert.equal(model.describe().activeRequests, 0);
   assert.equal(model.describe().state, 'unloaded');
+});
+
+test('forced unload interrupts startup and a simultaneous settings reload cannot reopen the model', { timeout: 10000 }, async t => {
+  const f = await fixture({ startupTimeoutMs: 4000 });
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await writeFile(f.executable, fakeEngine.replace("else send({type:'ready'});", ""));
+  const load = assert.rejects(model.load(), (error: Error) => {
+    assert.doesNotMatch(error.message, /did not become ready/);
+    return true;
+  });
+  for (let n = 0; n < 100 && !model.describe().loadProgress; ++n) await delay(10);
+  assert.equal(model.describe().state, 'loading');
+  await model.unload({ force: true });
+  await load;
+  assert.equal(model.describe().state, 'unloaded');
+  await writeFile(f.executable, fakeEngine);
+  await model.load();
+  const changed = model.configure({ contextSize: 8192 });
+  const closing = model.unload({ force: true });
+  await Promise.allSettled([changed]);
+  await closing;
+  assert.equal(model.describe().state, 'unloaded');
+  await model.load();
+  assert.equal(model.describe().state, 'loaded');
 });
 
 test('a missing complete frame is not recorded as a successful generation', async () => {
@@ -944,6 +1055,28 @@ test('registration persists only the header summary and refreshes it after file 
   }
 });
 
+test('shutdown drains a running catalog refresh before releasing its database', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  t.mock.method(f.models, 'inspect', async () => {
+    entered.resolve();
+    await resume.promise;
+    return { config: { model_type: 'fixture' }, tensors: {} };
+  });
+  const refresh = f.models.refresh();
+  await entered.promise;
+  let closed = false;
+  const closing = f.models.close().then(() => { closed = true; });
+  await delay(0);
+  const early = closed;
+  resume.resolve();
+  await Promise.all([refresh, closing]);
+  assert.equal(early, false);
+  await assert.rejects(f.models.refresh(), { code: 'models_closed' });
+});
+
 test('an unreadable header is retried on refresh, never on a catalog read', async t => {
   const f = await fixture();
   t.after(() => f.close());
@@ -1000,6 +1133,17 @@ test('GGUF discovery groups auxiliary tensors without counting or loading them a
   const args = (await main.status()).runtime!.args as string[];
   assert.equal(args[args.indexOf('--gguf-companion') + 1], await realpath(camera));
   await main.unload();
+  await rename(camera, camera + '.offline');
+  await assert.rejects(main.loadPlan({ companionPaths: [camera] }), { status: 404, code: 'companion_missing' });
+  await assert.rejects(main.load({ companionPaths: [camera] }), { code: 'companion_missing' });
+  await main.load();
+  assert.equal(((await main.status()).runtime!.args as string[]).includes('--gguf-companion'), false);
+  assert.equal(main.describe().gguf?.projectorId, undefined);
+  assert.equal(main.describe().summary?.weights?.dense, 8);
+  await main.unload();
+  await rename(camera + '.offline', camera);
+  await f.models.refresh();
+  assert.equal(main.describe().gguf?.projectorId, projector.id);
   await writeFile(join(f.directory, 'Other.gguf'), 'weights');
   await f.models.refresh();
   assert.equal(main.describe().gguf?.projectorId, undefined);

@@ -5,18 +5,19 @@ import { promisify } from 'node:util';
 import { Api } from '../api/server.ts';
 import { Sessions } from '../sessions/sessions.ts';
 import { executable, native } from './fixtures/native-host.ts';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { InferenceService } from '../../shared/inference/service.ts';
 import { NativeHost } from '../../shared/inference/native-host.ts';
 import { Engine } from '../../shared/inference/engine.ts';
 
 // One full-attention layer with a tiny vocabulary, no downloads or Python.
-async function checkpoint(path: string, video = false) {
-  const architecture = video ? 'qwen4' : 'qwen3_5';
+async function checkpoint(path: string, videoModel?: 'qwen4' | 'qwen3_5') {
+  const architecture = videoModel ?? 'qwen3_5';
+  const video = !!videoModel;
   const vocabSize = video ? 36 : 32;
   await mkdir(path);
   const save = (file: string, value: unknown) => writeFile(join(path, file), JSON.stringify(value));
@@ -33,14 +34,14 @@ async function checkpoint(path: string, video = false) {
     text_config: {
       model_type: architecture + '_text',
       vocab_size: vocabSize,
-      ...(video && {
+      ...(video && { rope_parameters: { mrope_section: [12, 10, 10], mrope_interleaved: true } }),
+      ...(architecture === 'qwen4' && {
         full_attention_interval: 1, hc_count: 1, hc_lowrank: 8,
         linear_num_key_heads: 1, linear_num_value_heads: 1, linear_key_head_dim: 64,
         linear_value_head_dim: 64, linear_conv_kernel_dim: 4,
         indexer_n_heads: 1, indexer_head_dim: 64, indexer_compress_ratio: 4, indexer_budget: 2048,
         indexer_kv_heads: 1, ple_conv_kernel_size: 4, ngram_size: 2, heads_per_ngram: 1,
         split_ngram_parts: 1, ngram_vocab_size_base: 32, ple_embed_dim: 64,
-        rope_parameters: { mrope_section: [12, 10, 10], mrope_interleaved: true },
       }),
       hidden_size: 64,
       intermediate_size: 128,
@@ -61,7 +62,10 @@ async function checkpoint(path: string, video = false) {
     bos_token: '<bos>',
     eos_token: '<eos>',
     pad_token: '<bos>',
-    chat_template: '{% for m in messages %}{{ m.content }}{% endfor %}',
+    // Keep the fixture's "ab" merge from crossing a video conversation turn.
+    chat_template: video
+      ? '{% for m in messages %}{{ m.content }}.{% endfor %}'
+      : '{% for m in messages %}{{ m.content }}{% endfor %}',
     add_bos_token: false,
   });
   const markers = video ? ['<|image_pad|>', '<|video_pad|>', '<|vision_start|>', '<|vision_end|>'] : [];
@@ -105,10 +109,12 @@ async function checkpoint(path: string, video = false) {
   weight(block + 'mlp.gate_proj', 128, 64);
   weight(block + 'mlp.up_proj', 128, 64);
   weight(block + 'mlp.down_proj', 64, 128);
-  if (video) {
+  if (architecture === 'qwen4') {
     weight(block + 'self_attn.indexer.q_layernorm', 64);
     weight(block + 'self_attn.indexer.k_layernorm', 64);
     weight(block + 'self_attn.indexer.index_qk_proj', 128, 64);
+  }
+  if (video) {
     function visual(name: string, output: number, ...shape: number[]) {
       weight('model.visual.' + name, output, ...shape);
       weight('model.visual.' + name + '.bias', output);
@@ -171,6 +177,16 @@ test(
     const first = (await model.status()).runtime;
     assert.ok(first.sequence >= 1);
     assert.equal(first.instance_id, first.activity.instance_id);
+    const transport = runtime.models.options.host!;
+    const unload = t.mock.method(transport, 'request');
+    unload.mock.mockImplementationOnce(async op => {
+      assert.equal(op, 'engine.unload');
+      throw new Error('temporary transport failure');
+    });
+    await assert.rejects(model.unload(), /temporary transport failure/);
+    unload.mock.restore();
+    assert.equal(model.describe().state, 'loaded');
+    assert.equal((await model.status()).runtime.instance_id, first.instance_id);
     await model.unload();
     assert.equal(runtime.models.resources().loadedModels, 0);
     const host = runtime.models.options.host!;
@@ -182,6 +198,21 @@ test(
     assert.notEqual((await model.status()).runtime.instance_id, first.instance_id);
   },
 );
+
+test('closing during host startup prevents a late spawn', { timeout: 5_000 }, async t => {
+  const host = new NativeHost();
+  const root = await mkdtemp(join(tmpdir(), 'tylo-startup-'));
+  t.after(async () => {
+    await host.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const starting = host.start(join(root, 'not-started'));
+  const closing = host.close();
+  await assert.rejects(starting, { code: 'host_connection', message: 'Host closed' });
+  await closing;
+  assert.equal(host.pid, undefined);
+  await assert.rejects(host.start(join(root, 'not-restarted')), { code: 'host_connection' });
+});
 
 test(
   'native host isolates cancellation, failed loads, budget conflicts and worker exit',
@@ -201,6 +232,10 @@ test(
     assert.equal(summary.tensors, undefined);
     const page = await host.request('model.inspect', { path, companions: [], offset: 1, limit: 2 });
     assert.equal(Object.keys(page.tensors).length, 2);
+    const batch = await Promise.all(Array.from({ length: 8 }, (_, offset) =>
+      host.request('model.inspect', { path, companions: [], offset, limit: 1 })));
+    for (const entry of batch) assert.equal(Object.keys(entry.tensors).length, 1);
+    assert.equal((await host.hardware()).engines, 0);
     const worker = (model: string, file = path, bytes = 60) =>
       new Engine({
         command: executable,
@@ -237,6 +272,10 @@ test(
     assert.equal(second.alive, false);
     assert.equal((await host.hardware()).engines, 0);
     assert.notEqual(host.pid, oldHost);
+    const interrupted = worker('interrupted');
+    const starting = assert.rejects(interrupted.start(), { code: 'runtime_closed' });
+    await Promise.all([starting, interrupted.close()]);
+    assert.equal((await host.hardware()).engines, 0);
     const restarted = worker('second');
     await restarted.start();
     await restarted.close();
@@ -279,13 +318,102 @@ test('live acceptance checks the Server and unloads only the model it started', 
   }
 });
 
-test('Qwen4 CUDA reuses a video prefix across mixed attachments and text follow-ups', native, async t => {
+test('QSA reports the loaded packed KV precision and clears it when switching to block encoding', native, async t => {
+  if (process.platform === 'darwin') return t.skip('requires the CUDA block cache');
+  const directory = await mkdtemp(join(tmpdir(), 'tylo-packed-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'tiny');
+  await checkpoint(path, 'qwen4');
+  const runtime = await InferenceService.open({ directory, executable });
+  try {
+    const model = await runtime.models.register(path);
+    for (const bits of [8, 3.5]) {
+      await model.load({ contextSize: 2048, kvPlacement: 'ram', kvQuantizationBits: bits });
+      const status = (await model.status()).runtime;
+      assert.equal(status?.kv_quantization_supported, 1);
+      assert.equal(status?.kv_quantization_bits, bits);
+      await model.unload();
+    }
+    await model.load({ contextSize: 2048, kvPlacement: 'ram', qsaMode: 'affine8' });
+    const status = (await model.status()).runtime;
+    assert.equal(status?.kv_quantization_bits, 0);
+    assert.equal(status?.qsa_kv_ram_enabled, 1);
+    assert.equal(status?.qsa_kv_ssd_enabled, 0);
+    assert.equal(status?.qsa_kv_fixed_bits, 8);
+    assert.equal(status?.qsa_kv_adaptive, 0);
+    assert.equal(model.describe().settings.kvQuantizationBits, undefined);
+    const plan = await model.loadPlan({ kvQuantizationBits: 4 });
+    assert.equal(plan.cacheMode, 'legacy');
+    assert.equal(plan.precision, 4);
+    for (const qsaMode of ['tq4', 'auto'] as const) {
+      await model.unload();
+      await model.load({ contextSize: 2048, kvPlacement: 'auto_ssd', qsaMode });
+      const cache = (await model.status()).runtime;
+      assert.equal(cache?.qsa_kv_ssd_enabled, 1);
+      assert.equal(cache?.qsa_kv_fixed_bits, qsaMode === 'auto' ? 0 : 4);
+      assert.equal(cache?.qsa_kv_adaptive, qsaMode === 'auto' ? 1 : 0);
+    }
+  } finally {
+    await runtime.close();
+  }
+});
+
+test('cancel during visual preparation frees the request while the host still owns the files', native, async t => {
+  if (process.platform === 'darwin' || ['ffmpeg', 'ffprobe'].some(name => spawnSync(name, ['-version']).status !== 0))
+    return t.skip('requires CUDA, ffmpeg and ffprobe');
+  const directory = await mkdtemp(join(tmpdir(), 'tylo-cancel-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'tiny');
+  await checkpoint(path, 'qwen4');
+  const runtime = await InferenceService.open({ directory, executable });
+  const started = Promise.withResolvers<string>();
+  const release = Promise.withResolvers<void>();
+  try {
+    const model = await runtime.models.register(path);
+    await model.load({ contextSize: 2048, maxConcurrentRequests: 1 });
+    const host = runtime.models.options.host!;
+    const request = host.request.bind(host);
+    t.mock.method(host, 'request', async (...args: Parameters<NativeHost['request']>) => {
+      if (args[0] === 'model.prepare') {
+        started.resolve(String(args[1]!.directory));
+        await release.promise;
+      }
+      return request(...args);
+    });
+    const image = await runtime.media.put(execFileSync('ffmpeg', [
+      '-v', 'error', '-f', 'lavfi', '-i', 'color=green:size=64x64', '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-',
+    ]), { name: 'pixel.png', mimeType: 'image/png' });
+    const controller = new AbortController();
+    const turn = model.generate([{ role: 'user', content: [
+      { type: 'image', mediaId: image.id }, { type: 'text', text: 'Describe.' },
+    ] }], { signal: controller.signal, maxTokens: 4 });
+    const next = turn.next();
+    const workspace = await Promise.race([started.promise, next.then(() => assert.fail('media not prepared'))]);
+    controller.abort();
+    const aborted = assert.rejects(next, { name: 'AbortError' });
+    await Promise.race([aborted, sleep(1500, undefined, { ref: false }).then(() => assert.fail('stalled cancellation'))]);
+    assert.equal(model.describe().activeRequests, 0);
+    assert.ok((await stat(join(workspace, '0.raw'))).size);
+    release.resolve();
+    for (let i = 0; i < 100 && await stat(workspace).catch(() => null); ++i) await sleep(20);
+    await assert.rejects(stat(workspace), { code: 'ENOENT' });
+    let completed = false;
+    for await (const event of model.generate([{ role: 'user', content: 'Hello' }], { maxTokens: 4 }))
+      if (event.event === 'complete') completed = true;
+    assert.equal(completed, true);
+  } finally {
+    release.resolve();
+    await runtime.close();
+  }
+});
+
+async function verifyVideoSession(t: TestContext, family: 'qwen4' | 'qwen3_5') {
   if (process.platform === 'darwin' || ['ffmpeg', 'ffprobe'].some(name => spawnSync(name, ['-version']).status !== 0))
     return t.skip('requires CUDA, ffmpeg and ffprobe');
   const directory = await mkdtemp(join(tmpdir(), 'tylo-video-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, 'tiny');
-  await checkpoint(path, true);
+  await checkpoint(path, family);
   const runtime = await InferenceService.open({ directory, executable });
   const { database, models, media, downloads, hub } = runtime;
   const sessions = new Sessions(database, media);
@@ -339,7 +467,8 @@ test('Qwen4 CUDA reuses a video prefix across mixed attachments and text follow-
       });
       const result = await response.json();
       assert.equal(response.status, 200, JSON.stringify(result));
-      assert.ok(result.usage.prompt_tokens > Math.max(384, previous));
+      assert.ok(result.usage.prompt_tokens > Math.max(384, previous),
+        JSON.stringify({ family, previous, usage: result.usage }));
       if (cleared) assert.equal(result.usage.prompt_tokens_details.cached_tokens, 0);
       else if (previous) assert.ok(result.usage.prompt_tokens_details.cached_tokens >= previous - 1, JSON.stringify(result.usage));
       assert.equal(result.usage.completion_tokens, 4);
@@ -357,4 +486,67 @@ test('Qwen4 CUDA reuses a video prefix across mixed attachments and text follow-
     try { await api.close(); }
     finally { await runtime.close(); }
   }
-});
+}
+
+for (const family of ['qwen4', 'qwen3_5'] as const) {
+  test(`${family} CUDA reuses a video prefix across mixed attachments and text follow-ups`, native,
+    t => verifyVideoSession(t, family));
+}
+
+for (const family of ['D1', 'D3'] as const) {
+  const decisionModel = process.env['TYLOINFER_TEST_' + family + '_MODEL'];
+  test('native ' + family + ' decisions survive text, media and a rejected request through the local API', {
+    ...native, skip: native.skip || !decisionModel, timeout: 120_000,
+  }, async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'tylo-decide-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const runtime = await InferenceService.open({ directory, executable });
+    const { database, models, media, downloads, hub } = runtime;
+    const api = new Api({ database, models, media, downloads, hub, sessions: new Sessions(database, media) });
+    try {
+      const model = await models.register(decisionModel!);
+      await model.load({ contextSize: 4096 });
+      const { port } = await api.listen('127.0.0.1', 0);
+      const call = (path: string, extra: Record<string, unknown> = {}) => fetch('http://127.0.0.1:' + port + path, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: model.id, state: 'A green circle.',
+          questions: { green: { type: 'noul', instructions: 'Does the input mention green?' } }, ...extra }),
+      });
+      const check = async (response: Response) => {
+        const result = await response.json();
+        assert.equal(response.status, 200, JSON.stringify(result));
+        assert.equal(result.answers?.green?.type, 'noul');
+      };
+      await check(await call('/v1/systemone'));
+      assert.equal((await call('/v1/decisions', { questions: {} })).status, 400);
+      const health = await model.capabilities();
+      const decision = health.decision_capabilities as { features?: { image_input?: boolean } };
+      await t.test(decision?.features?.image_input ? 'accepts an image and a video together' : 'rejects images on a text-only checkpoint', async child => {
+        if (!decision?.features?.image_input) {
+          const response = await call('/v1/decisions', { images: ['data:image/png;base64,iVBORw0KGgo='] });
+          assert.equal(response.status, 422);
+          assert.equal((await response.json()).error.code, 'image_unavailable');
+          return;
+        }
+        if (['ffmpeg', 'ffprobe'].some(name => spawnSync(name, ['-version']).status !== 0))
+          return child.skip('requires ffmpeg and ffprobe');
+        const png = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=green:size=256x256',
+          '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-']);
+        const clip = join(directory, 'sample.mp4');
+        execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=green:size=256x256:rate=6:duration=1',
+          '-c:v', 'mpeg4', clip]);
+        const mediaRequest = { images: ['data:image/png;base64,' + png.toString('base64')],
+          videos: ['data:video/mp4;base64,' + (await readFile(clip)).toString('base64')] };
+        const requests = t.mock.method(models.options.host!, 'request');
+        const results = await Promise.all(Array.from({ length: 4 }, () => call('/v1/decisions', mediaRequest)));
+        for (const response of results) await check(response);
+        assert.ok(requests.mock.calls.some(call => call.arguments[0] === 'model.prepare'));
+      });
+      await check(await call('/api/models/' + model.id + '/decide'));
+      assert.equal(model.describe().activeRequests, 0);
+    } finally {
+      try { await api.close(); }
+      finally { await runtime.close(); }
+    }
+  });
+}

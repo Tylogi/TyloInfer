@@ -34,10 +34,12 @@ export class NativeHost {
   private restarting?: Promise<void>;
   private closing = false;
 
-  start(command: string, environment?: NodeJS.ProcessEnv) {
+  async start(command: string, environment?: NodeJS.ProcessEnv, signal?: AbortSignal) {
+    if (this.closing) throw failure('Host closed');
+    if (this.command) throw failure('Host already started');
     this.command = command;
     this.environment = environment;
-    return this.session.start(command, environment);
+    return this.session.start(command, environment, signal);
   }
 
   get pid() {
@@ -53,7 +55,7 @@ export class NativeHost {
     return text;
   }
 
-  async request(op: string, params: Json = {}, timeout?: number, listener?: Listener) {
+  async request(op: string, params: Json = {}, timeout?: number, listener?: Listener, signal?: AbortSignal) {
     if (this.closing) throw failure('Host closed');
     if (['hardware.status', 'model.inspect', 'model.decode_tokens', 'model.plan_media', 'model.prepare', 'engine.load'].includes(op)) {
       if (this.session.failed && !this.restarting) {
@@ -63,7 +65,7 @@ export class NativeHost {
       }
       if (this.restarting) await this.restarting;
     }
-    return this.session.request(op, params, timeout, listener);
+    return this.session.request(op, params, timeout, listener, signal);
   }
 
   send(op: string, params: Json, id: string) {
@@ -100,7 +102,7 @@ class HostSession {
   private exited = Promise.resolve();
   failed?: Error;
 
-  async start(command: string, environment?: NodeJS.ProcessEnv) {
+  async start(command: string, environment?: NodeJS.ProcessEnv, signal?: AbortSignal) {
     const token = randomUUID();
     let connected = 0;
     const directory = process.platform === 'win32' ? undefined : await mkdtemp('/tmp/tylo-');
@@ -112,6 +114,7 @@ class HostSession {
       started.reject(error);
       this.fail(error);
     };
+    const abort = () => fail(signal!.reason);
     const timer = setTimeout(() => fail(failure('Host handshake timed out')), 15_000);
     try {
       const roles = ['control', 'inference'] as const;
@@ -133,6 +136,8 @@ class HostSession {
             }),
         ),
       );
+      signal?.throwIfAborted();
+      if (this.failed) throw this.failed;
       const child = (this.child = spawn(command, ['--serve'], {
         env: { ...process.env, ...environment },
         stdio: ['pipe', 'ignore', 'inherit'],
@@ -146,11 +151,13 @@ class HostSession {
         JSON.stringify({ token, control: endpoint('control'), inference: endpoint('inference') }) +
           '\n',
       );
+      signal?.addEventListener('abort', abort, { once: true });
       await started.promise;
     } catch (error) {
       await this.close();
       throw error;
     } finally {
+      signal?.removeEventListener('abort', abort);
       clearTimeout(timer);
       for (const server of servers) if (server.listening) server.close();
       if (directory) await rmdir(directory).catch(() => {});
@@ -274,13 +281,13 @@ class HostSession {
     });
   }
 
-  async request(op: string, params: Json = {}, timeout = 30_000, listener?: Listener): Promise<Json> {
+  async request(op: string, params: Json = {}, timeout = 30_000, listener?: Listener, signal?: AbortSignal): Promise<Json> {
+    signal?.throwIfAborted();
     const id = randomUUID();
     const result = Promise.withResolvers<Json>();
-    const timer = setTimeout(() => {
-      const error = new ServerError(504, 'runtime_timeout', op + ' timed out');
+    const cancel = (error: Error) => {
+      if (!this.pending.delete(id)) return;
       if (op === 'engine.load') {
-        this.pending.delete(id);
         void this.request('engine.abort_load', { target_id: id }, 10_000).then(
           () => result.reject(error),
           (reason) => result.reject(reason),
@@ -289,7 +296,9 @@ class HostSession {
       }
       if (op === 'engine.abort_load' || op === 'engine.unload') this.fail(error);
       result.reject(error);
-    }, timeout);
+    };
+    const timer = setTimeout(() => cancel(new ServerError(504, 'runtime_timeout', op + ' timed out')), timeout);
+    const abort = () => cancel(signal!.reason);
     this.pending.set(id, (frame) => {
       if (frame instanceof Error) return result.reject(frame);
       if (frame.type === 'log' || frame.type === 'load_progress') return listener?.(frame);
@@ -315,10 +324,12 @@ class HostSession {
       result.resolve(data);
     });
     try {
+      signal?.addEventListener('abort', abort, { once: true });
       void this.send(op, params, id).catch(result.reject);
       return await result.promise;
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
       this.pending.delete(id);
     }
   }

@@ -12,6 +12,7 @@ import { prepareMedia, type VideoCache } from '../media/prepare.ts';
 import { modelOutput, outputDialect } from '../model-output.ts';
 import { ModelCache } from './cache.ts';
 import { LoadPlanner } from './load-plan.ts';
+import { storageUnavailable } from './model-files.ts';
 
 import type { LoadOptions, ModelDescription, ModelStatus, CacheQuery } from './types.ts';
 export type { LoadOptions, ModelDescription } from './types.ts';
@@ -26,10 +27,15 @@ type PreparedInput = {
   cleanup(): Promise<void>;
 };
 
-function mergeLoadSettings(saved: LoadOptions, options: LoadOptions): LoadOptions {
+export function mergeLoadSettings(saved: LoadOptions, options: LoadOptions): LoadOptions {
   const settings = { ...saved, ...options };
   if (options.automaticContext === true && options.contextSize === undefined)
     delete settings.contextSize;
+  // A newly selected codec supersedes the other codec saved by an earlier load.
+  if (options.qsaMode && options.qsaMode !== 'legacy' && options.kvQuantizationBits === undefined)
+    delete settings.kvQuantizationBits;
+  if (options.kvQuantizationBits && options.qsaMode === undefined)
+    delete settings.qsaMode;
   return settings;
 }
 
@@ -48,7 +54,7 @@ export class Model {
   private error: string | undefined;
   private active = new Set<AbortController>();
   private signalCleanup = new Map<AbortController, () => void>();
-  private configuring = false;
+  private configuring?: Promise<void>;
   private deleting = false;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -65,7 +71,7 @@ export class Model {
     this.state = 'deleted';
   }
   get transitioning(): boolean {
-    return !!this.loading || !!this.unloading || this.configuring || this.deleting;
+    return !!this.loading || !!this.unloading || !!this.configuring || this.deleting;
   }
 
   /** A read-only snapshot for transaction-time session validation. */
@@ -260,7 +266,7 @@ export class Model {
       return;
     }
     const settings = mergeLoadSettings(this.models.settings(this.id), options);
-    if (this.engine?.alive) {
+    if (this.state === 'loaded' && this.engine?.alive) {
       if (JSON.stringify(settings) !== JSON.stringify(this.models.settings(this.id)))
         throw new ServerError(409, 'model_loaded', 'Use configure to change a loaded model');
       return;
@@ -314,9 +320,17 @@ export class Model {
   }
 
   private async loadEngine(savedSettings: LoadOptions): Promise<void> {
-    const { settings, qsaWorkingSet, estimate } = await this.resolveLoadSettings(savedSettings);
+    this.models.assertOpen();
+    if (this.unloading) throw new ServerError(409, 'model_busy', 'Model is unloading');
     if (!this.record.path)
       throw new ServerError(404, 'model_file_missing', 'Local model path is missing');
+    try {
+      await stat(this.record.path);
+    } catch (error) {
+      if (!storageUnavailable(error)) throw error;
+      throw new ServerError(404, 'model_file_missing', 'Model storage is unavailable. Reconnect the drive or check the model path.');
+    }
+    const { settings, qsaWorkingSet, estimate } = await this.resolveLoadSettings(savedSettings);
     if (!this.models.options.executable)
       throw new ServerError(503, 'engine_unconfigured', 'Configure a native engine executable');
     if (this.engine) {
@@ -324,7 +338,6 @@ export class Model {
       this.engine = undefined;
       this.models.release(this.id);
     }
-    await stat(this.record.path);
     // Plan both contexts before reserving the single shared worker.
     const jevArgs: string[] = [];
     if (settings.jevModelId) {
@@ -415,6 +428,8 @@ export class Model {
       };
       for (const [key, value] of Object.entries(variables))
         if (value !== undefined) environment[key] = String(value);
+      this.models.assertOpen();
+      if (this.unloading) throw new ServerError(409, 'model_busy', 'Model is unloading');
       const host = this.models.options.host;
       const policy = this.models.configuration();
       this.engine = new Engine({
@@ -468,13 +483,15 @@ export class Model {
       await this.models.policy.applyWeightBudget(this.id);
       this.scheduleIdleUnload();
     } catch (error) {
-      if (this.engine) {
-        await this.engine.close();
-        this.engine = undefined;
-      }
-      this.models.release(this.id);
       this.state = 'failed';
       this.error = error instanceof Error ? error.message : String(error);
+      try {
+        await this.engine?.close();
+      } catch (cleanupError) {
+        if (this.engine?.alive) throw new AggregateError([error, cleanupError], this.error);
+      }
+      this.engine = undefined;
+      this.models.release(this.id);
       throw error;
     }
   }
@@ -489,7 +506,7 @@ export class Model {
     if (this.active.size && !options.force)
       throw new ServerError(409, 'model_busy', 'Model has active requests');
     if (this.unloading) return this.unloading;
-    this.unloading = this.unloadEngine();
+    this.unloading = this.stopAndUnload();
     try {
       await this.unloading;
     } finally {
@@ -497,22 +514,32 @@ export class Model {
     }
   }
 
+  private async stopAndUnload() {
+    for (const controller of this.active) controller.abort();
+    const starting = this.loading ?? this.configuring;
+    if (starting) {
+      if (this.state === 'loading') await this.engine?.close().catch(() => {});
+      await starting.catch(() => {});
+    }
+    await this.unloadEngine();
+  }
+
   private async unloadEngine(): Promise<void> {
     this.videoCache.clear();
     clearTimeout(this.idleTimer);
-    for (const controller of this.active) controller.abort();
-    if (this.loading) {
-      try {
-        await this.loading;
-      } catch {
-        /* Failed load already released its process. */
-      }
-    }
+    const previous = this.state;
     this.state = 'unloading';
-    if (this.engine) {
-      await this.engine.close();
-      this.engine = undefined;
+    try {
+      await this.engine?.close();
+    } catch (error) {
+      if (this.engine?.alive) {
+        this.state = previous;
+        this.scheduleIdleUnload();
+        throw error;
+      }
+      // An exit notification can win the race with the unload acknowledgement.
     }
+    this.engine = undefined;
     this.models.release(this.id);
     if (!this.deleting) this.state = 'unloaded';
   }
@@ -534,25 +561,29 @@ export class Model {
     if (this.record.source === 'remote')
       throw new ServerError(409, 'remote_model', 'Remote model settings are owned by its server');
     const settings = { ...options };
-    const loaded = this.engine?.alive === true;
-    this.configuring = true;
+    if (!this.engine?.alive) {
+      this.models.saveSettings(this.id, settings);
+      return this.describe();
+    }
+    this.configuring = this.reloadEngine(settings, previous);
     try {
-      if (loaded) {
-        await this.unloadEngine();
-        try {
-          await this.loadEngine(settings);
-        } catch (error) {
-          try {
-            await this.loadEngine(previous);
-          } catch {
-            /* Failed restoration remains visible in model status. */
-          }
-          throw error;
-        }
-      } else this.models.saveSettings(this.id, settings);
+      await this.configuring;
       return this.describe();
     } finally {
-      this.configuring = false;
+      this.configuring = undefined;
+    }
+  }
+
+  private async reloadEngine(settings: LoadOptions, previous: LoadOptions) {
+    await this.unloadEngine();
+    try {
+      await this.loadEngine(settings);
+    } catch (error) {
+      if (!this.unloading) {
+        try { await this.loadEngine(previous); }
+        catch { /* Failed restoration remains visible in model status. */ }
+      }
+      throw error;
     }
   }
 

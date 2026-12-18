@@ -87,6 +87,7 @@ export class Engine {
   private pending = new Map<string, Reply>();
   private cancellations = new Map<string, Promise<void>>();
   private startPromise: Promise<void> | undefined;
+  private readonly loadController = new AbortController();
   private closePromise: Promise<void> | undefined;
   private exited: Promise<void> = Promise.resolve();
   private fatal: Error | undefined;
@@ -139,6 +140,7 @@ export class Engine {
         },
         this.options.startupTimeoutMs ?? 300_000,
         (frame) => this.receiveManaged(frame),
+        this.loadController.signal,
       );
       if (this.fatal) throw this.fatal;
       this.instance = { id: String(data.instance_id), pid: Number(data.pid) };
@@ -518,12 +520,24 @@ export class Engine {
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.closing = true;
-    this.closePromise = this.closeProcess();
+    this.closePromise = this.closeProcess().catch(error => {
+      // A rejected unload may leave a live instance. Permit a later retry.
+      if (this.options.managed && this.instance) {
+        this.closePromise = undefined;
+        this.closing = false;
+      }
+      throw error;
+    });
     return this.closePromise;
   }
 
   private async closeProcess(): Promise<void> {
     if (this.options.managed) {
+      // Wait for abort acknowledgement or a concurrently published instance.
+      if (!this.instance && this.startPromise) {
+        this.loadController.abort(new ServerError(503, 'runtime_closed', 'Load cancelled'));
+        await this.startPromise.catch(() => {});
+      }
       if (this.instance) {
         await this.options.managed.host.request(
           'engine.unload',

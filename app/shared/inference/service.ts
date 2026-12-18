@@ -63,12 +63,14 @@ export class InferenceService {
     }
   }
 
-  static async open(options: InferenceOptions) {
+  static async open(options: InferenceOptions, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const inference = new InferenceService(options);
     try {
-      await inference.host?.start(options.executable!, options.runtimeEnvironment);
-      await inference.models.refresh();
-      await inference.downloads.start();
+      await inference.host?.start(options.executable!, options.runtimeEnvironment, signal);
+      await inference.models.refresh(signal);
+      signal?.throwIfAborted();
+      inference.downloads.start();
       return inference;
     } catch (error) {
       await inference.close();

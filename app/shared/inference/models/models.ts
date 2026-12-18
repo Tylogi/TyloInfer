@@ -2,12 +2,12 @@ import type { NativeHost } from '../native-host.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { readdir, realpath, stat } from 'node:fs/promises';
-import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { Optimizations } from './optimizations.ts';
 import { Database } from '../db/database.ts';
 import { errorMessage, ServerError } from '../errors.ts';
-import { Model, type LoadOptions, type ModelDescription } from './model.ts';
+import { Model, mergeLoadSettings, type LoadOptions, type ModelDescription } from './model.ts';
 import { ModelPolicy } from './policy.ts';
 import type {
   CacheProfile,
@@ -17,8 +17,7 @@ import type {
   NativeRuntimeStatus,
 } from './types.ts';
 import type { Hardware } from '../hardware.ts';
-import { checkpoint, missing, modelFiles, removeModelFiles, validateConfig, type FileEntry } from './model-files.ts';
-import { ggufShard } from './gguf-shard.ts';
+import { checkpoint, checkpointEntry, checkpointFile, missing, tqManifest, tqSources, modelFiles, removeModelFiles, storageUnavailable, validateConfig, type FileEntry } from './model-files.ts';
 import { summarizeInspection, type ModelSummary } from './analysis.ts';
 import { modelComponents } from './components.ts';
 import { companionCandidates } from './gguf-companions.ts';
@@ -55,6 +54,7 @@ export interface ModelsOptions {
 
 export interface ModelRecord {
   signature?: string;
+  tqParts?: string[];
   summary?: ModelSummary;
   inspectionError?: string;
   projector?: { signature: string; summary: ModelSummary };
@@ -79,11 +79,21 @@ export interface RemoteNode {
   models?: Record<string, string>;
 }
 
+function localModelId(path: string) {
+  return createHash('sha256').update('local:' + path).digest('hex').slice(0, 24);
+}
+
+// Older catalogs registered shared tables and non-entry shards as models.
+function secondaryShard(record: ModelRecord) {
+  return record.format === 'tq' && !!record.path && !checkpointEntry(basename(record.path));
+}
+
 // A partial download or unreadable folder must not prevent startup.
 function skipUnavailable(error: unknown) {
+  if (storageUnavailable(error)) return;
   const code = (error as NodeJS.ErrnoException).code;
   if (code && [
-    'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ESTALE', 'model_shard_missing',
+    'model_shard_missing', 'model_component',
     'model_directory_depth', 'model_file_type', 'model_symlink', 'invalid_model',
   ].includes(code)) return;
   throw error;
@@ -105,6 +115,8 @@ export class Models {
     return this.options.host?.reservations ?? this.localReservations;
   }
   private refreshPromise: Promise<void> | undefined;
+  private scanSignal?: AbortSignal;
+  private readonly catalogWrites = new Set<Promise<unknown>>();
   private initialized = false;
   private closed = false;
   private remoteActive = new Map<string, number>();
@@ -152,7 +164,7 @@ export class Models {
     this.assertOpen();
     if (!this.initialized || options.refresh) await this.refresh();
     return this.records()
-      .filter(record => options.includeComponents || !record.gguf?.component)
+      .filter(record => !secondaryShard(record) && (options.includeComponents || !record.gguf?.component))
       .map((record) => this.object(record).describe())
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   }
@@ -187,6 +199,8 @@ export class Models {
       record = matches[0];
     }
     if (!record) throw new ServerError(404, 'model_not_found', `Unknown model: ${idOrAlias}`);
+    if (secondaryShard(record))
+      throw new ServerError(422, 'model_component', 'Load the main checkpoint for this TQ shard');
     return record;
   }
 
@@ -222,9 +236,26 @@ export class Models {
     return row ? (JSON.parse(row.record) as ModelRecord) : undefined;
   }
 
-  async refresh(): Promise<void> {
+  private async catalogWrite<T>(operation: () => Promise<T>): Promise<T> {
     this.assertOpen();
-    this.refreshPromise ??= this.scan().finally(() => { this.refreshPromise = undefined; });
+    const pending = operation();
+    this.catalogWrites.add(pending);
+    try {
+      return await pending;
+    } finally {
+      this.catalogWrites.delete(pending);
+    }
+  }
+
+  async refresh(signal?: AbortSignal): Promise<void> {
+    this.assertOpen();
+    if (!this.refreshPromise) {
+      signal?.throwIfAborted();
+      this.scanSignal = signal;
+      this.refreshPromise = this.catalogWrite(() => this.scan()).finally(() => {
+        this.refreshPromise = this.scanSignal = undefined;
+      });
+    }
     return this.refreshPromise;
   }
 
@@ -241,8 +272,11 @@ export class Models {
     if (removed.size) {
       this.saveRoots(this.database.getSetting<string[]>('modelRoots', []).filter(root => !removed.has(root)));
     }
+    const removedRoots = [...removed];
     for (const record of this.records()) {
-      if (!record.path || !await missing(record.path, record.format === 'safetensors' ? 'directory' : 'file')) continue;
+      const path = record.path;
+      if (!path || (!removedRoots.some(root => inside(root, path)) &&
+          !await missing(path, record.format === 'safetensors' ? 'directory' : 'file'))) continue;
       const model = this.instances.get(record.id);
       const state = model?.describe();
       if (model?.transitioning || state?.activeRequests || (state && !['unloaded', 'failed'].includes(state.state))) continue;
@@ -270,8 +304,11 @@ export class Models {
     this.initialized = true;
   }
 
-  async discover(directory: string): Promise<ModelDescription[]> {
-    this.assertOpen();
+  discover(directory: string): Promise<ModelDescription[]> {
+    return this.catalogWrite(() => this.discoverDirectory(directory));
+  }
+
+  private async discoverDirectory(directory: string): Promise<ModelDescription[]> {
     await this.pruneMissing();
     const canonical = await realpath(directory);
     if (!(await stat(canonical)).isDirectory())
@@ -281,7 +318,7 @@ export class Models {
     const roots = this.database.getSetting<string[]>('modelRoots', []);
     if (!roots.includes(canonical)) this.saveRoots([...roots, canonical]);
     return this.records()
-      .filter((record) => record.path && inside(canonical, record.path))
+      .filter((record) => record.path && inside(canonical, record.path) && !secondaryShard(record))
       .map((record) => this.object(record).describe());
   }
 
@@ -289,17 +326,21 @@ export class Models {
     if (depth > 32)
       throw new ServerError(400, 'model_directory_depth', 'Model directory nesting exceeds 32 levels');
     const entries = await readdir(directory, { withFileTypes: true });
-    if (entries.some(e => e.name === 'config.json') &&
-        entries.some(e => /\.safetensors(?:\.index\.json)?$/.test(e.name))) {
-      await this.registerFile(directory);
-      return;
+    if (entries.some(e => e.isFile() && e.name === 'config.json') &&
+        entries.some(e => e.isFile() && e.name.endsWith('.safetensors'))) {
+      try { await this.registerFile(directory); }
+      catch (error) {
+        if (!automatic) throw error;
+        skipUnavailable(error);
+      }
     }
     for (const entry of entries) {
+      this.scanSignal?.throwIfAborted();
       if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
       const path = join(directory, entry.name);
       try {
         if (entry.isDirectory()) await this.scanDirectory(path, depth + 1, automatic);
-        else if (entry.isFile() && /\.(tq|gguf)$/i.test(entry.name) && (ggufShard(entry.name)?.index ?? 1) === 1)
+        else if (entry.isFile() && checkpointEntry(entry.name))
           await this.registerFile(path);
       } catch (error) {
         if (!automatic) throw error;
@@ -308,20 +349,31 @@ export class Models {
     }
   }
 
-  async register(path: string, name?: string): Promise<Model> {
-    const model = await this.registerFile(path, name);
-    await this.linkCompanions();
-    return model;
+  register(path: string, name?: string): Promise<Model> {
+    return this.catalogWrite(async () => {
+      const model = await this.registerFile(path, name);
+      await this.linkCompanions();
+      return model;
+    });
   }
 
   private async registerFile(path: string, name?: string): Promise<Model> {
-    this.assertOpen();
-    const { path: canonical, name: defaultName, format, manifest } = await checkpoint(path);
-    const id = createHash('sha256').update(`local:${canonical}`).digest('hex').slice(0, 24);
-    const signature = createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
+    const { path: canonical, name: defaultName, format, manifest, selectedPart } = await checkpoint(path);
+    const id = localModelId(canonical);
+    const checkSelection = (record: ModelRecord) => {
+      if (selectedPart && !record.tqParts?.includes(selectedPart))
+        throw new ServerError(409, 'model_shard_missing', 'Selected shard does not belong to this TQ checkpoint');
+    };
     const previous = this.record(id);
+    const digest = (files: FileEntry[]) => createHash('sha256').update(JSON.stringify(files)).digest('hex');
+    let signature = digest(manifest);
+    if (format === 'tq' && previous?.tqParts) {
+      try { signature = digest(await tqManifest(manifest[0]!, previous.tqParts)); }
+      catch (error) { skipUnavailable(error); }
+    }
     const modelName = name?.trim() || previous?.name || defaultName;
     if (previous?.signature === signature && previous.summary) {
+      checkSelection(previous);
       if (previous.name !== modelName) {
         previous.name = modelName;
         this.saveRecord(previous);
@@ -337,12 +389,21 @@ export class Models {
       try {
         const inspection = await this.inspect(record, false, {});
         if (format === 'gguf') record.gguf = { shards: manifest.length, ...modelComponents(inspection) };
+        if (format === 'tq') {
+          record.tqParts = tqSources(canonical, inspection.paths);
+          if (record.tqParts) {
+            const files = await tqManifest(manifest[0]!, record.tqParts);
+            record.signature = digest(files);
+            record.bytes = files.reduce((sum, file) => sum + file.bytes, 0);
+          }
+        }
         record.summary = summarizeInspection(inspection, format);
       } catch (error) {
         if (!inspectionFailed(error)) throw error;
         record.inspectionError = 'Model metadata could not be read';
       }
     } else record.inspectionError = 'No model inspector configured';
+    checkSelection(record);
     this.saveRecord(record);
     return this.object(record);
   }
@@ -378,8 +439,8 @@ export class Models {
         return { signature, summary: { ...summary, shards: model.gguf.shards } };
       }
     } catch (error) {
-      // An incompatible optional projector must not prevent text-only inference.
-      if (!inspectionFailed(error)) throw error;
+      // The optional projector may disappear during a rescan.
+      if (!inspectionFailed(error) && !(error instanceof ServerError && error.code === 'companion_missing')) throw error;
     }
   }
 
@@ -497,7 +558,7 @@ export class Models {
   }
 
   effectiveSettings(id: string): LoadOptions {
-    return { ...this.policy.defaults(), ...this.configuration().defaults, ...this.settings(id) };
+    return mergeLoadSettings({ ...this.policy.defaults(), ...this.configuration().defaults }, this.settings(id));
   }
 
   plannedReservation(id: string, requested?: number): number | null {
@@ -567,6 +628,8 @@ export class Models {
   async inspect(record: ModelRecord, analysis = false, settings = this.effectiveSettings(record.id)): Promise<Record<string, unknown>> {
     if (!record.path)
       throw new ServerError(409, 'remote_model', 'File analysis is available for local models');
+    const signal = this.scanSignal;
+    signal?.throwIfAborted();
     const { executable, host, runtimeArguments: args = [], runtimeEnvironment } = this.options;
     if (!executable)
       throw new ServerError(503, 'engine_unconfigured', 'Configure a native engine executable for model analysis');
@@ -577,12 +640,13 @@ export class Models {
           path: record.path, include_tensors: true, analysis,
           companions: await this.companionPaths(record, settings),
           config: config >= 0 ? args[config + 1] : undefined,
-        });
+        }, undefined, undefined, signal);
       }
       const companions = await this.companionArguments(record, settings);
       const { stdout } = await execute(executable, [...args, '--model', record.path, '--inspect-model-json', ...companions], {
         env: { ...process.env, ...runtimeEnvironment },
         maxBuffer: 16 * 1024 * 1024,
+        signal,
         timeout: 30_000,
         windowsHide: true,
       });
@@ -591,6 +655,8 @@ export class Models {
         throw new Error('Inspector returned invalid metadata');
       return value as Record<string, unknown>;
     } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof ServerError) throw error;
       throw new ServerError(422, 'model_inspection_failed', errorMessage(error));
     }
   }
@@ -621,8 +687,24 @@ export class Models {
       paths.add(await realpath(head.path));
     }
     for (const path of companions) {
-      const canonical = await realpath(path),
+      let canonical: string;
+      let info;
+      try {
+        canonical = await realpath(path);
         info = await stat(canonical);
+      } catch (error) {
+        if (!storageUnavailable(error)) throw error;
+        if (!projector)
+          throw new ServerError(404, 'companion_missing', 'Selected model companion is unavailable');
+        // A previously auto-matched projector is optional for text inference.
+        const current = this.record(record.id);
+        if (current?.gguf?.projectorId === projector.id) {
+          delete current.gguf.projectorId;
+          delete current.projector;
+          this.saveRecord(current);
+        }
+        continue;
+      }
       const registered = this.records().find(item => item.path && inside(item.path, canonical));
       if (!registered) {
         const roots = await Promise.all(this.options.roots.map(root => realpath(root).catch(() => undefined)));
@@ -636,14 +718,19 @@ export class Models {
       if (info.isDirectory()) {
         if (!(await readdir(canonical)).some((name) => /\.(safetensors|tq)$/.test(name)))
           throw new ServerError(400, 'invalid_companion', 'Companion folder has no table files');
-      } else if (!info.isFile() || !['.gguf', '.tq'].includes(extname(canonical).toLowerCase()))
+      } else if (!info.isFile() || !checkpointFile(basename(canonical)))
         throw new ServerError(400, 'invalid_companion', 'Select a GGUF table, TQ shard, or table folder');
       paths.add(canonical);
     }
     return [...paths];
   }
 
-  readonly files = modelFiles;
+  async files(path: string, removable = false) {
+    const files = await modelFiles(path);
+    if (files.length !== 1 || !path.toLowerCase().endsWith('.tq')) return files;
+    const record = this.record(localModelId(path));
+    return tqManifest(files[0]!, record?.tqParts, removable);
+  }
 
   async deletion(
     record: ModelRecord,
@@ -655,7 +742,7 @@ export class Models {
       throw new ServerError(409, 'model_path_changed', 'Model path changed since registration');
     if (this.options.roots.some((root) => resolve(root) === path))
       throw new ServerError(409, 'model_root', 'Cannot delete a configured model root');
-    const files = (await this.files(path)).sort((a, b) => a.path.localeCompare(b.path));
+    const files = (await this.files(path, true)).sort((a, b) => a.path.localeCompare(b.path));
     const token = createHash('sha256')
       .update(JSON.stringify({ id: record.id, files }))
       .digest('hex');
@@ -671,7 +758,7 @@ export class Models {
     const overlaps = (path: string) => plan.files.some(file => inside(path, file.path));
     for (const other of this.records()) {
       if (other.id === record.id) continue;
-      if (other.path && overlaps(other.path))
+      if ((other.path && overlaps(other.path)) || other.tqParts?.some(overlaps))
         throw new ServerError(409, 'model_files_shared', 'Other registered models reference these files');
       const settings = this.effectiveSettings(other.id);
       if ([other.gguf?.projectorId, settings.jevModelId, settings.draftModelId, settings.mtpModelId].includes(record.id))
@@ -983,8 +1070,14 @@ export class Models {
 
   async close(): Promise<void> {
     this.closed = true;
-    await this.optimizations.close();
-    await Promise.all([...this.instances.values()].map((model) => model.unload({ force: true })));
+    // Let admitted inspections finish writing before the owner closes SQLite.
+    const results = await Promise.allSettled([
+      this.optimizations.close(),
+      ...[...this.instances.values()].map(model => model.unload({ force: true })),
+    ]);
+    await Promise.allSettled(this.catalogWrites);
+    const failures = results.filter(result => result.status === 'rejected');
+    if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Could not close models');
   }
 }
 

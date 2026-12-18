@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
+#include <deque>
 #include <cstring>
 #include <iostream>
 #include <optional>
@@ -113,7 +115,15 @@ class Host {
     std::mutex mutex;
     std::map<std::string, Worker> instances;
     std::atomic<bool> stopping{false};
-    std::atomic<int> inspections{0};
+    struct ModelRequest {
+        std::string id, op;
+        json params;
+        std::size_t bytes;
+    };
+    std::mutex inspection_mutex;
+    std::condition_variable inspection_ready;
+    std::deque<ModelRequest> inspections;
+    std::size_t queued_bytes = 0;
     ipc::Writer control, inference;
     json machine;
     Clock::time_point sampled;
@@ -328,11 +338,29 @@ class Host {
         publish_reservations();
         std::thread(&Host::supervise, this, w, params).detach();
     }
-    void model_request(const std::string& id, const json& params, const std::string& op) {
-        if (inspections >= 2)
-            return error(id, "inspection_busy", "Too many model inspections", 429);
-        ++inspections;
-        std::thread([this, id, params, op] {
+    void model_request(const std::string& id, json&& params, const std::string& op, std::size_t bytes) {
+        // Keep control and cancellation responsive while the two workers process media and headers.
+        {
+            std::lock_guard lock(inspection_mutex);
+            if (inspections.size() >= 64 || bytes > ipc::frame_limit - queued_bytes)
+                return error(id, "inspection_busy", "Model preparation queue is full", 429);
+            inspections.push_back({id, op, std::move(params), bytes});
+            queued_bytes += bytes;
+        }
+        inspection_ready.notify_one();
+    }
+    void prepare_models() {
+        for (;;) {
+            ModelRequest request;
+            {
+                std::unique_lock lock(inspection_mutex);
+                inspection_ready.wait(lock, [this] { return !inspections.empty(); });
+                if (stopping) return;
+                request = std::move(inspections.front());
+                inspections.pop_front();
+                queued_bytes -= request.bytes;
+            }
+            const auto& [id, op, params, bytes] = request;
             try {
                 if (op == "model.plan_media") reply(id, media::plan(params));
                 else if (op == "model.prepare") reply(id, media::prepare(params));
@@ -342,8 +370,7 @@ class Host {
                 error(id, (op == "model.prepare" || op == "model.plan_media") ? "media_invalid" :
                           op == "model.decode_tokens" ? "cache_decode_failed" : "model_inspection_failed", e.what(), 422);
             }
-            --inspections;
-        }).detach();
+        }
     }
     json inspect_model(const json& params) {
         std::vector<std::filesystem::path> companions;
@@ -377,7 +404,7 @@ class Host {
             throw std::runtime_error("Model metadata exceeds 16 MiB");
         return result;
     }
-    void dispatch(json frame, bool commands, std::string ordered) {
+    void dispatch(json frame, bool commands, std::string ordered, std::size_t bytes) {
         const auto id = frame.at("id").get<std::string>();
         const auto op = frame.at("op").get<std::string>();
         auto& params = frame.at("params");
@@ -386,7 +413,7 @@ class Host {
         if (!commands && (op == "request.cancel" || op == "shutdown"))
             return error(id, "runtime_protocol", "Control command on inference channel", 400);
         if (commands && (op == "model.plan_media" || op == "model.prepare" || op == "model.inspect" || op == "model.decode_tokens"))
-            return model_request(id, params, op);
+            return model_request(id, std::move(params), op, bytes);
         std::lock_guard lock(mutex);
         if (stopping)
             return;
@@ -497,7 +524,7 @@ class Host {
                     decision.at("params").erase("instance_id");
                     ordered = decision.dump();
                 }
-                dispatch(std::move(frame), commands, std::move(ordered));
+                dispatch(std::move(frame), commands, std::move(ordered), line.size());
             } catch (const std::exception& e) {
                 if (id.empty())
                     break;
@@ -513,6 +540,7 @@ public:
           inference_fd(connect_channel(hello, "inference")), control(control_fd, [this] { stop(); }),
           inference(inference_fd, [this] { stop(); }), machine(hardware()), sampled(Clock::now()) {}
     [[noreturn]] void run() {
+        for (int i = 0; i < 2; ++i) std::thread(&Host::prepare_models, this).detach();
         std::thread([this] {
             std::cin.get();
             stop();
