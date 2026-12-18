@@ -495,6 +495,29 @@ void qwen4_source(const std::filesystem::path& directory) {
         require(data.size() == header + 24 * 256 * sizeof(float), "mmproj patch extent mismatch");
         for (std::size_t i = header; i < data.size(); ++i)
             require(data[i] == std::byte((i - header) / (256 * sizeof(float))), "mmproj temporal order mismatch");
+
+        const auto dense_path = directory / "qwen35-vision.gguf";
+        auto* dense = gguf_init_empty();
+        gguf_set_val_str(dense, "general.architecture", "qwen35");
+        gguf_set_val_u32(dense, "qwen35.embedding_length", 256);
+        gguf_set_val_u32(dense, "qwen35.block_count", 1);
+        gguf_set_val_u32(dense, "qwen35.attention.head_count", 4);
+        gguf_set_val_f32(dense, "qwen35.rope.freq_base", 10000.f);
+        const uint32_t sections[]{12, 10, 10, 0};
+        gguf_set_arr_data(dense, "qwen35.rope.dimension_sections", GGUF_TYPE_UINT32, sections, 4);
+        gguf_set_arr_str(dense, "tokenizer.ggml.tokens", tokens, 3);
+        auto* embedding = ggml_new_tensor_2d(tensors, GGML_TYPE_F16, 256, 3);
+        ggml_set_name(embedding, "token_embd.weight");
+        gguf_add_tensor(dense, embedding);
+        require(gguf_write_to_file(dense, dense_path.string().c_str(), false), "Qwen3.5 fixture write failed");
+        gguf_free(dense);
+        const tyloi::models::GgufSource dense_video(dense_path, {path});
+        const auto dense_cfg = nlohmann::json::parse(tyloi::models::config_json(dense_video));
+        require(dense_cfg.at("vision_config") == cfg.at("vision_config") &&
+                dense_cfg.at("image_token_id") == 2 && dense_cfg.at("video_token_id") == 1 &&
+                dense_cfg.at("rope_parameters").at("mrope_section") == nlohmann::json::array({12, 10, 10}) &&
+                read_tensor(dense_video, "vision.patch_embedding.weight") == data,
+                "Qwen3.5 mmproj lost grid geometry, token IDs or temporal order");
     }
     gguf_set_val_str(main, "tokenizer.ggml.pre", "qwen35");
     gguf_free(main); gguf_free(companion); ggml_free(tensors);

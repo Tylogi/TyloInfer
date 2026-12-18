@@ -615,7 +615,8 @@ Tensor segmented_attention(const Tensor& query_tensor, const Tensor& key_tensor,
     compatible(query, key);
     compatible(query, value);
     require_cuda(query);
-    return owner(cuda::ops::segmented_attention(query, key, value, lengths));
+    return owner(cuda::ops::segmented_attention(query, key, value, lengths,
+        cuda::Executor::current().attention_options().kernels.mma_prefill));
 }
 
 Tensor low_rank(const Tensor& value_tensor, const Tensor& output_a, const Tensor& output_b,

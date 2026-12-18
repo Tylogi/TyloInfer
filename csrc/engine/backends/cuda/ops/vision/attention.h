@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend.h"
+#include "engine/backends/cuda/ops/attention/launch.h"
 
 #include <cmath>
 #include <cstdint>
@@ -75,7 +76,7 @@ inline DenseTensor segmented_attention(
     const DenseTensor& query,
     const DenseTensor& key,
     const DenseTensor& value,
-    const std::vector<std::int32_t>& lengths) {
+    const std::vector<std::int32_t>& lengths, bool mma_prefill) {
     if (query.dim() != 3 || query.sizes() != key.sizes() || query.sizes() != value.sizes() ||
         query.size(1) <= 0 || query.size(2) <= 0)
         throw std::invalid_argument("vision attention requires matching [patches, heads, width] tensors");
@@ -90,15 +91,34 @@ inline DenseTensor segmented_attention(
 
     MfqCudaGuard guard(query.device());
     const double scale = 1.0 / std::sqrt(static_cast<double>(query.size(2)));
+    const auto width = query.size(2);
+    const auto tile = attention_mma_bidirectional_width(width);
+    int major = 0;
+    if (mma_prefill && tile)
+        TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, query.get_device()));
+    const bool mma = major >= 7;
     std::vector<DenseTensor> outputs;
     outputs.reserve(lengths.size());
     std::int64_t offset = 0;
     for (const auto length : lengths) {
-        const auto segment = [offset, length](const DenseTensor& input) {
-            return input.narrow(0, offset, length).transpose(0, 1).unsqueeze(0).contiguous().to(kFloat16);
+        const auto segment = [&](const DenseTensor& input) {
+            auto view = input.narrow(0, offset, length).transpose(0, 1).unsqueeze(0);
+            if (!mma || tile == width) return view.contiguous().to(kFloat16);
+            auto padded = cuda::zeros({1, query.size(1), length, tile}, input.options().dtype(kFloat16));
+            padded.narrow(-1, 0, width).copy_(view.to(kFloat16));
+            return padded;
         };
-        auto attended = vision_attention(segment(query), segment(key), segment(value), nullptr, scale);
-        outputs.push_back(attended.index({0}).transpose(0, 1).contiguous());
+        auto q = segment(query), k = segment(key), v = segment(value);
+        if (mma) {
+            // The kernel returns token-major output. Padding must not change the attention scale.
+            auto output = attention_mma_bidirectional_cuda(q.to(kFloat32), k, v, scale);
+            outputs.push_back(output.index({0}).narrow(-1, 0, width).to(kFloat16).contiguous());
+        } else {
+            auto attended = attention_cuda_supports_width(width)
+                ? attention_cuda(q, k, v, scale, false)
+                : vision_attention(q, k, v, nullptr, scale);
+            outputs.push_back(attended.index({0}).transpose(0, 1).contiguous());
+        }
         offset += length;
     }
     return outputs.size() == 1

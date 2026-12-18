@@ -313,15 +313,13 @@ static ::tyloi::DenseTensor mfq_attention_mma_launch(
     auto out = ::tyloi::cuda::empty({B, T, Hq, DV}, q.options());
     using Bound = std::conditional_t<Prefix, std::int64_t, int>;
     const auto kernel = flash_attn_ext_f16<DKQ, DV, ncols1, ncols2, false, false, !Prefix && !Noncausal, Prefix>;
-    static bool shared_limit_set[32] = {};
-    if (!(device >= 0 && device < 32))
-        throw std::runtime_error("mfq_attention_mma256: unsupported CUDA device index");
-    if (!shared_limit_set[device]) {
+    static thread_local int configured_device = -1;
+    if (configured_device != device) {
         const auto status = cudaFuncSetAttribute(
             kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)shared_total);
         if (!(status == cudaSuccess))
             throw std::runtime_error(std::string("mfq_attention_mma256: cudaFuncSetAttribute failed: ") + cudaGetErrorString(status));
-        shared_limit_set[device] = true;
+        configured_device = device;
     }
 
     const int iter_j = (T + ncols1 - 1) / ncols1;
@@ -362,17 +360,25 @@ static ::tyloi::DenseTensor mfq_attention_mma_launch(
     return out;
 }
 
-::tyloi::DenseTensor attention_mma256_bidirectional_cuda(
+::tyloi::DenseTensor attention_mma_bidirectional_cuda(
         ::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v, double scale) {
     if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat32 &&
           k.is_cuda() && k.is_contiguous() && k.scalar_type() == ::tyloi::kFloat16 &&
           v.is_cuda() && v.is_contiguous() && v.scalar_type() == ::tyloi::kFloat16 &&
           q.dim() == 4 && k.dim() == 4 && v.sizes() == k.sizes() &&
           q.device() == k.device() && q.device() == v.device() && q.size(0) == k.size(0) &&
-          q.size(3) == 256 && k.size(3) == 256 && k.size(1) > 0 &&
+          q.size(3) == k.size(3) && q.size(0) > 0 && q.size(1) > 0 && k.size(1) > 0 &&
           q.size(1) % k.size(1) == 0 && q.size(2) > 0 && k.size(2) > 0))
         throw std::invalid_argument("invalid bidirectional MMA attention geometry");
-    return mfq_attention_mma_launch<256, 256, 32, 1, false, true>(q, k, v, scale, false, 0);
+    switch (q.size(3)) {
+        case 64: return mfq_attention_mma_launch<64, 64, 32, 1, false, true>(q, k, v, scale, false, 0);
+        case 80: return mfq_attention_mma_launch<80, 80, 32, 1, false, true>(q, k, v, scale, false, 0);
+        case 96: return mfq_attention_mma_launch<96, 96, 32, 1, false, true>(q, k, v, scale, false, 0);
+        case 112: return mfq_attention_mma_launch<112, 112, 32, 1, false, true>(q, k, v, scale, false, 0);
+        case 128: return mfq_attention_mma_launch<128, 128, 32, 1, false, true>(q, k, v, scale, false, 0);
+        case 256: return mfq_attention_mma_launch<256, 256, 32, 1, false, true>(q, k, v, scale, false, 0);
+        default: throw std::invalid_argument("unsupported bidirectional MMA attention width");
+    }
 }
 
 ::tyloi::DenseTensor mfq_attention_mma256_prefix_cuda(

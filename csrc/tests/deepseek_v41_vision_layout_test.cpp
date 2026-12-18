@@ -1,6 +1,7 @@
 #include "engine/models/deepseek_v41/axial_patch_vision.h"
 
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -37,6 +38,20 @@ int main() {
             rejected = true;
         }
         require(rejected, "invalid axial patch vision config was accepted");
+
+        constexpr int maximum = std::numeric_limits<int>::max();
+        const auto reject = [](auto check) {
+            try { check(); }
+            catch (const std::invalid_argument&) { return; }
+            throw std::runtime_error("oversized vision geometry was accepted");
+        };
+        require(aligned_grid(maximum, 1, 2).height == maximum / 2 + 1, "aligner rounding overflow");
+        reject([&] { auto bad = config; bad.patch_size = maximum; bad.validate(); });
+        reject([&] { auto bad = config; bad.downsample_ratio = maximum; bad.validate(); });
+        reject([&] { gather_indices(maximum, 2, 2); });
+        reject([&] { gather_indices(1, 1, maximum); });
+        reject([&] { span_token_types(maximum, 1); });
+        reject([&] { validate_span(0, 2, 20000, 20000, 20000, 20000, 2, 1, {0, 3}); });
 
         const auto non_square = aligned_grid(7, 5, 3);
         require(

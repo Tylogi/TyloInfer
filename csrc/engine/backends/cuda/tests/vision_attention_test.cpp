@@ -1,4 +1,5 @@
 #include "execution_fixture.h"
+#include "engine/backends/cuda/ops/vision/attention.h"
 #include "engine/models/common/vision/block.h"
 #include "engine/ops/ops.h"
 
@@ -32,10 +33,34 @@ static void check_pre_norm_block(tyloi::Device device) {
     assert(std::abs(siglip[0] - (-2.f - .15880801f)) < 3e-5f);
 }
 
+static void check_attention_widths(tyloi::Device device) {
+    using namespace tyloi;
+    const std::vector<std::int32_t> lengths{1, 17, 65, 129};
+    constexpr int tokens = 212, heads = 2;
+    for (const int width : {64, 72, 80, 96, 112, 128, 132, 256, 260, 516}) {
+        const auto input = [&](float phase) {
+            std::vector<float> data(tokens * heads * width);
+            for (std::size_t i = 0; i < data.size(); ++i)
+                data[i] = .5f * std::sin(.017f * i + phase);
+            return ops::reshape(ops::cast(ops::tensor(data, device), kFloat16), {tokens, heads, width});
+        };
+        const auto q = input(.1f), k = input(.8f), v = input(1.7f);
+        const auto reference = ops::read_floats(cuda::ops::segmented_attention(
+            q.dense(), k.dense(), v.dense(), lengths, false));
+        auto result = ops::segmented_attention(q, k, v, lengths);
+        assert(result.dense().sizes() == q.dense().sizes());
+        const auto actual = ops::read_floats(result);
+        assert(actual.size() == reference.size());
+        for (std::size_t i = 0; i < actual.size(); ++i)
+            assert(std::abs(actual[i] - reference[i]) < .001f);
+    }
+}
+
 int main() try {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
     TestExecution execution;
+    check_attention_widths(execution.device);
     using namespace tyloi;
     constexpr int heads = 2, width = 72, tokens = 64;
     const auto input = [&](float phase) {
@@ -48,6 +73,15 @@ int main() try {
         return ops::read_floats(ops::segmented_attention(q, k, v, lengths));
     };
     const auto whole = run({tokens});
+    const auto reference_input = [](const Tensor& tensor) {
+        return ops::unsqueeze(ops::contiguous(ops::transpose(ops::cast(tensor, kFloat32), 0, 1)), 0);
+    };
+    const auto reference = ops::attention(reference_input(q), reference_input(k), reference_input(v),
+                                          {}, 1.0 / std::sqrt(double(width)));
+    const auto expected_whole = ops::read_floats(ops::contiguous(ops::transpose(reference, 1, 2)));
+    assert(whole.size() == expected_whole.size());
+    for (std::size_t i = 0; i < whole.size(); ++i)
+        assert(std::abs(whole[i] - expected_whole[i]) < .001f);
     const auto split = run({17, tokens - 17});
     const auto prefix = [](const Tensor& t) { return ops::slice(t, 0, 0, 17); };
     const auto first = ops::read_floats(ops::segmented_attention(prefix(q), prefix(k), prefix(v), {17}));

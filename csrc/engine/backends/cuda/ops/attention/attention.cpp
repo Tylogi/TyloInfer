@@ -332,7 +332,7 @@ tyloi::ops::AttentionResult ops::attention(const tyloi::ops::AttentionInput& inp
             const auto state_rows = std::clamp(prefix - request.cache_position, std::int64_t(0), tokens);
             const auto attend = [&](std::int64_t first, std::int64_t count, std::int64_t end) {
                 if (mma) {
-                    auto result = attention_mma256_bidirectional_cuda(
+                    auto result = attention_mma_bidirectional_cuda(
                         query.narrow(2, first, count).to(kFloat32).contiguous(),
                         key.narrow(2, 0, end).contiguous(), value.narrow(2, 0, end).contiguous(), attn_scale);
                     return result.transpose(1, 2).contiguous();

@@ -405,6 +405,16 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
             layers.push_back(shapes.contains(prefix + "linear_attention.qkv.weight") ? "linear_attention" : "full_attention");
         }
         if (!loop) config["layer_types"] = std::move(layers);
+        if (arch == "qwen4exp" || (arch == "qwen35" && shapes.contains("vision.patch_embedding.weight"))) {
+            config["rope_parameters"] = {{"rope_theta", config.at("rope_theta")},
+                {"partial_rotary_factor", config.at("partial_rotary_factor")}};
+            if (const auto sections = number("rope.dimension_sections"); !sections.is_null()) {
+                auto dimensions = sections.get<std::vector<int64_t>>();
+                if (dimensions.size() == 4 && dimensions.back() == 0) dimensions.pop_back();
+                config["rope_parameters"]["mrope_section"] = dimensions;
+                config["rope_parameters"]["mrope_interleaved"] = true;
+            }
+        }
         if (arch == "qwen35") {
             const auto predictors = number("nextn_predict_layers", 0).get<std::int64_t>();
             if (predictors < 0 || (predictors && predictors >= count))
@@ -459,14 +469,6 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
                      {"ple_conv_kernel_size", "ple.conv_kernel"}, {"eos_token_id", "ple.eos_token_id"}}) {
                 if (!meta.contains(key(src.c_str()))) throw std::runtime_error("missing GGUF metadata: " + key(src.c_str()));
                 config[dst] = meta[key(src.c_str())];
-            }
-            config["rope_parameters"] = {{"rope_theta", config.at("rope_theta")},
-                {"partial_rotary_factor", config.at("partial_rotary_factor")}};
-            if (const auto sections = number("rope.dimension_sections"); !sections.is_null()) {
-                std::vector<int64_t> dimensions;
-                for (const auto& section : sections) if (section.get<int64_t>() > 0) dimensions.push_back(section.get<int64_t>());
-                config["rope_parameters"]["mrope_section"] = dimensions;
-                config["rope_parameters"]["mrope_interleaved"] = true;
             }
             int64_t ratio = 0;
             for (const auto& value : number("attention.compress_ratios", json::array())) {

@@ -14,6 +14,12 @@ int checked_positive(std::int64_t value, const char* name) {
     return static_cast<int>(value);
 }
 
+int span_size(int height, int width) {
+    if (height <= 0 || width <= 0)
+        throw std::invalid_argument("DeepSeek-V4.1 image span grid must be positive");
+    return checked_positive(std::int64_t(height) * (std::int64_t(width) + 1) + 2, "image span size");
+}
+
 } // namespace
 
 void Config::validate() const {
@@ -24,7 +30,9 @@ void Config::validate() const {
     checked_positive(patch_size, "patch size");
     checked_positive(downsample_ratio, "downsample ratio");
     checked_positive(output_hidden, "output hidden size");
-    if (selected_hidden % selected_heads != 0 ||
+    if (patch_size > std::numeric_limits<int>::max() / 3 / patch_size ||
+        hidden > std::numeric_limits<int>::max() / downsample_ratio / downsample_ratio ||
+        selected_hidden % selected_heads != 0 ||
         (selected_hidden / selected_heads) % 4 != 0 ||
         !std::isfinite(rope_theta) || rope_theta <= 0.0 ||
         !std::isfinite(rms_eps) || rms_eps <= 0.0) {
@@ -39,8 +47,8 @@ AlignedGrid aligned_grid(int vit_height, int vit_width, int ratio) {
             "axial patch vision grid and downsample ratio must be positive");
     }
     return {
-        (vit_height + ratio - 1) / ratio,
-        (vit_width + ratio - 1) / ratio,
+        1 + (vit_height - 1) / ratio,
+        1 + (vit_width - 1) / ratio,
     };
 }
 
@@ -49,6 +57,8 @@ std::vector<std::int32_t> gather_indices(
     int width,
     int ratio) {
     const auto grid = aligned_grid(height, width, ratio);
+    if (grid.count() > std::numeric_limits<std::int32_t>::max() / ratio / ratio)
+        throw std::invalid_argument("axial patch vision gather exceeds the index range");
     const int padding = height * width;
     std::vector<std::int32_t> indices;
     indices.reserve(static_cast<std::size_t>(grid.count() * ratio * ratio));
@@ -72,13 +82,8 @@ std::vector<std::int32_t> gather_indices(
 std::vector<std::int64_t> span_token_types(
     int llm_height,
     int llm_width) {
-    if (llm_height <= 0 || llm_width <= 0) {
-        throw std::invalid_argument(
-            "DeepSeek-V4.1 image span grid must be positive");
-    }
     std::vector<std::int64_t> types;
-    types.reserve(static_cast<std::size_t>(
-        llm_height * (llm_width + 1) + 2));
+    types.reserve(static_cast<std::size_t>(span_size(llm_height, llm_width)));
     types.push_back(0);
     for (int row = 0; row < llm_height; ++row) {
         types.insert(
@@ -114,10 +119,9 @@ void validate_span(
         throw std::invalid_argument(
             "DeepSeek-V4.1 image span grid disagrees with the aligner");
     }
-    const auto expected = span_token_types(llm_height, llm_width);
-    if (token_types.size() !=
-            static_cast<std::size_t>(end - begin) ||
-        token_types != expected) {
+    if (span_size(llm_height, llm_width) != end - begin ||
+        token_types.size() != static_cast<std::size_t>(end - begin) ||
+        token_types != span_token_types(llm_height, llm_width)) {
         throw std::invalid_argument(
             "DeepSeek-V4.1 image span token layout is invalid");
     }

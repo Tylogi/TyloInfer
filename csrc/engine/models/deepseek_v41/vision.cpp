@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -49,9 +50,12 @@ std::vector<Span> validate_media(
         const auto* bound = media.image_bounds.data() + 4 * i;
         const auto* grid = media.vision_grid.data() + 4 * i;
         const int64_t h = grid[0], w = grid[1], rows = grid[2], columns = grid[3];
-        if (bound[0] != 0 || bound[1] != int64_t(i) || h <= 0 || w <= 0 || h > int64_t(maximum) / w ||
-            rows != (h + ratio - 1) / ratio || columns != (w + ratio - 1) / ratio || bound[2] < previous ||
-            bound[3] > int64_t(tokens.size()) || bound[3] - bound[2] != rows * (columns + 1) + 2 ||
+        if (h <= 0 || w <= 0 || h > std::numeric_limits<int>::max() / w || h > int64_t(maximum) / w)
+            throw std::invalid_argument("DeepSeek-V4.1 vision grid is invalid");
+        const auto aligned = tyloi::models::axial_patch_vision::aligned_grid(int(h), int(w), int(ratio));
+        if (bound[0] != 0 || bound[1] != int64_t(i) || rows != aligned.height || columns != aligned.width ||
+            bound[2] < previous || bound[3] <= bound[2] || bound[3] > int64_t(tokens.size()) ||
+            bound[3] - bound[2] != rows * (columns + 1) + 2 ||
             rows * columns > config.vision.max_image_tokens)
             throw std::invalid_argument("DeepSeek-V4.1 image span is invalid");
         for (auto position = bound[2]; position < bound[3]; ++position)
@@ -78,7 +82,7 @@ Vision::Vision(std::shared_ptr<const tyloi::ModelSource> source, tyloi::weights:
 Vision Vision::load(
     std::shared_ptr<const tyloi::ModelSource> source, tyloi::weights::Loader weights, const CommonConfig& config) {
     if (!(source && config.has_vision() && config.image_token_id >= 0 && config.image_token_id < config.vocab &&
-            config.vision.hidden % config.vision.n_heads == 0 &&
+            config.vision.n_heads > 0 && config.vision.hidden % config.vision.n_heads == 0 &&
             (config.vision.hidden / config.vision.n_heads) % 4 == 0))
         throw std::runtime_error("invalid DeepSeek-V4.1 CUDA vision config");
     for (const auto* name : {"vision.special_token.start", "vision.special_token.newline", "vision.special_token.end"}) {
