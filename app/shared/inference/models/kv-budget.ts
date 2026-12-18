@@ -1,4 +1,5 @@
 import { ServerError } from '../errors.ts';
+import { usesQsa } from './cache-profile.ts';
 import type { CacheProfile, LoadOptions } from './types.ts';
 
 export interface KvTierBudget {
@@ -31,7 +32,7 @@ export class KvBudget {
     // CUDA defaults to fixed Affine8. The explicit "auto" setting is adaptive.
     if (!requested && (!cuda || this.object(this.inspection.qsa_cache_layout).tokens_per_block !== 4))
       return 'legacy';
-    if (!['qwen4', 'qwen4_text', 'qwen4_moe', 'qwen4_moe_text'].includes(kind) && !kind.startsWith('qwen4_exp')) {
+    if (!usesQsa(kind)) {
       if (requested && requested !== 'auto')
         this.invalid('qsa_cache_unsupported', 'This model does not use the encoded QSA cache');
       return 'legacy';
@@ -184,7 +185,7 @@ export class KvBudget {
     )
       this.invalid('qsa_cache_unsupported', 'Invalid QSA layer types');
     let count = Array.isArray(layers)
-      ? layers.filter((value) => value === 'full_attention').length
+      ? layers.filter((value) => value === 'full_attention' || value === 'indexed_attention').length
       : Math.floor(geometry('num_hidden_layers') / geometry('full_attention_interval', 4));
     if (
       Object.keys(this.object(this.inspection.tensors)).some(

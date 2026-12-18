@@ -49,6 +49,9 @@ test('QSA index allocation differs between Metal and CUDA', () => {
   };
   const metal = cacheProfile(qsa, [], false)!;
   const cuda = cacheProfile(qsa, [], true)!;
+  for (const model_type of ['qwen4', 'qwen4_text', 'qwen4_exp', 'qwen4_exp_text', 'qwen4_moe_text']) {
+    assert.deepEqual(cacheProfile({ ...qsa, model_type }, [], true), cuda);
+  }
   assert.equal(metal.fixed_bytes, 58368 + 578);
   assert.equal(cuda.fixed_bytes, 58368);
   assert.deepEqual(

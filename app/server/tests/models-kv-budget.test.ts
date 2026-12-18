@@ -290,6 +290,14 @@ test('QSA padded head dimensions, explicit layer schedules and predictor layers 
   await compareCases(cases);
 });
 
+test('indexed attention consumes the same block budget as a full QSA layer', () => {
+  const estimate = (kind: string) => new KvBudget(inspection({
+    num_hidden_layers: 3, layer_types: ['linear_attention', kind, 'full_attention'],
+  }), null).qsa(4096, { kvPlacement: 'ram' }, 'affine8');
+  assert.deepEqual(estimate('indexed_attention'), estimate('full_attention'));
+  assert.ok(estimate('indexed_attention').ramRequiredBytes > estimate('linear_attention').ramRequiredBytes);
+});
+
 test('dense QSA uses its explicit shared cache, while private cache is charged once per layer', async () => {
   const cases: OracleCase[] = [];
   for (const model_type of ['qwen4_exp', 'qwen4', 'qwen4_text']) {

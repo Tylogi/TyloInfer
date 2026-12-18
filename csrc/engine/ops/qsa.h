@@ -209,6 +209,8 @@ public:
     Qsa(const Qsa&) = delete;
     Qsa& operator=(const Qsa&) = delete;
 
+    /** Packed TurboQuant precision, independent of the block archive codec. */
+    state::KvQuantization kv_quantization() const noexcept;
     /** Return the committed request cache position. */
     std::int64_t position(const State&) const;
     /** Report whether managed backing is active for the request. */

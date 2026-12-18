@@ -1,5 +1,6 @@
 #include "engine/models/qwen4_exp/components.h"
 
+#include "engine/models/common/qsa.h"
 #include "engine/models/load.h"
 #include "engine/models/qwen4_exp/ops.h"
 #include "engine/models/qwen4_exp/predictor.h"
@@ -22,8 +23,7 @@ tyloi::models::Info Model::info() const {
     const bool decode_graph = device.is_cuda();
     auto result = tyloi::models::Info{metadata.vocab_size, config.maximum, metadata.model_type,
         std::size_t(metadata.hidden_size) * sizeof(float) * 8, decode_graph, decode_graph};
-    result.streamed_kv = device.is_cuda() && std::any_of(layers.begin(), layers.end(),
-        [](const auto& layer) { return bool(layer->qsa); });
+    result.streamed_kv = device.is_cuda() && first_qsa(layers);
     result.decision_readout = device.is_cuda() || device.is_metal();
     result.graph = device.is_cuda() ? tyloi::models::GraphOwner::model : tyloi::models::GraphOwner::executor;
     result.graph_weights = tyloi::models::GraphWeights::native;
@@ -45,8 +45,9 @@ tyloi::engine::Metrics Model::metrics() const {
     const bool vision_declared = graph.has_component("vision");
     const auto* draft = predictor();
     const bool mtp_declared = graph.has_component("predictor") || (draft && !draft->target_layers().empty());
-    return {{"kv_memory_supported", 0.0}, {"kv_quantization_supported", 0.0},
-        {"kv_quantization_bits", 0.0}, {"vision_declared", double(vision_declared)},
+    const auto* qsa = first_qsa(layers);
+    return {{"kv_memory_supported", 0.0}, {"kv_quantization_supported", double(qsa != nullptr)},
+        {"kv_quantization_bits", qsa ? qsa->kv_quantization().bits : 0.0}, {"vision_declared", double(vision_declared)},
         {"vision_supported", double(vision_declared)}, {"vision_available", double(vision)},
         {"mtp_declared", double(mtp_declared)}, {"mtp_supported", double(mtp_declared)},
         {"mtp_available", double(draft != nullptr)}};

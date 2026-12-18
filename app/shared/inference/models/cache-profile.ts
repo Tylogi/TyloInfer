@@ -7,6 +7,10 @@ function object(value: unknown): value is Config {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+export function usesQsa(kind: string) {
+  return ['qwen4', 'qwen4_text', 'qwen4_moe', 'qwen4_moe_text'].includes(kind) || kind.startsWith('qwen4_exp');
+}
+
 function integer(value: unknown, minimum = 1): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum)
     throw new RangeError('Invalid cache geometry');
@@ -114,7 +118,7 @@ export function cacheProfile(config: unknown, names: string[], cuda: boolean): C
     }
     const windowRows = () =>
       cuda ? Math.min(maximum, n('sliding_window') + 7) : n('sliding_window');
-    const qsa = ['qwen4_exp', 'qwen4_exp_text', 'qwen4_moe', 'qwen4_moe_text'].includes(kind);
+    const qsa = usesQsa(kind);
     if (kind === 'deepseek_v4') {
       const dim = n('head_dim'),
         index = n('index_head_dim');
