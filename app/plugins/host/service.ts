@@ -17,7 +17,7 @@ export class PluginService {
     const saved = this.inference.database.getSetting<{ port: number } | null>('listener', null);
     try { await this.api.listen('127.0.0.1', saved?.port ?? 8090); }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+      if (!(error instanceof ServerError) || error.code !== 'listener_port_in_use') throw error;
       await this.api.listen('127.0.0.1', 0);
     }
   }
@@ -28,14 +28,7 @@ export class PluginService {
       authentication: { enabled: this.api.auth.enabled, has_key: this.api.auth.enabled, environment: this.api.auth.environment } };
   }
   async configure(port: number) {
-    if (port !== this.api.address.port) {
-      try { await this.api.listen('127.0.0.1', port, true); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE')
-          throw new ServerError(409, 'port_in_use', 'The requested port is already in use');
-        throw error;
-      }
-    }
+    await this.api.listen('127.0.0.1', port, true);
     return this.snapshot();
   }
   close() { return this.api.close(); }

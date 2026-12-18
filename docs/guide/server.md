@@ -30,6 +30,8 @@ Use `build/tyloi-host` on Linux and `build/tyloi-host.exe` on Windows. Omit `--w
 
 The standalone server, Studio and Agent share `~/.tyloinfer/` by default. Use `--data-dir` to select another directory for the standalone server. Only one backend may open a directory at a time. Studio can connect to an existing server.
 
+On upgrade, the server reuses an existing catalog in its original directory when the default directory has no catalog. If Studio and the CLI already have separate catalogs, each keeps its own.
+
 Load plans estimate GPU, RAM, and SSD requirements. The native engine reports actual allocation failures. [Load planning design](../architecture/server.md#6-downloads-and-model-operations)
 
 ## Listener and authentication

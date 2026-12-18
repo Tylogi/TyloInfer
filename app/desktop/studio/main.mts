@@ -1,4 +1,4 @@
-import { DEFAULT_DATA_DIR } from '../../shared/inference/data-dir.ts';
+import { dataPaths } from '../../shared/inference/data-dir.ts';
 import { configureDesktopData } from '../../shared/desktop.ts';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, protocol, safeStorage, shell } from 'electron';
 import crypto from 'node:crypto';
@@ -46,12 +46,13 @@ const state = createStudioState();
 let mainWindow: BrowserWindow | null = null;
 let sessionCredential = '';
 
+const { settingsDir, serverDir } = dataPaths();
 const deps = {
   fs, net: netModule, spawn, state,
   env: process.env,
   randomUUID: () => crypto.randomUUID(),
   expectedVersion: '',
-  paths: { dataDir: DEFAULT_DATA_DIR, execPath: '', resourceDir },
+  paths: { dataDir: settingsDir, serverDir, execPath: '', resourceDir },
   development: !app.isPackaged,
   origin: `${pageUrl.protocol}//${pageUrl.host}`,
   platform: process.platform,

@@ -1,12 +1,12 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_DATA_DIR } from './inference/data-dir.ts';
+import { dataPaths } from './inference/data-dir.ts';
 
 type FileSystem = typeof import('node:fs');
 export type RuntimeLookup = { execPath: string; resourceDir: string; fs: FileSystem; platform: NodeJS.Platform; development?: boolean };
 
 export function configureDesktopData(app: Pick<import('electron').App, 'setPath'>, profile: 'studio' | 'agent') {
-  const directory = join(DEFAULT_DATA_DIR, profile);
+  const directory = join(dataPaths().root, profile);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   app.setPath('userData', directory);
   app.setPath('sessionData', directory);

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -98,4 +98,31 @@ test("CLI starts TS Server, refuses another owner, and recovers after process ex
     }
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test("CLI stops during the initial scan without opening a listener or retaining the data directory", { timeout: 15_000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "tylo-cli-early-"));
+  const models = join(directory, "models");
+  await mkdir(models);
+  await writeFile(join(models, "fixture.tq"), "weights");
+  const inspector = join(directory, "inspect.mjs");
+  await writeFile(inspector, "setTimeout(() => console.log('{}'), 4000);");
+  const child = spawn(process.execPath, [main, "--data-dir", directory, "--port", "0",
+    "--runtime", process.execPath, "--runtime-argument", inspector, "--exit-on-stdin-close"], { stdio: "pipe" });
+  const closed = once(child, "close");
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await closed;
+    await rm(directory, { recursive: true, force: true });
+  });
+  let output = "", error = "";
+  child.stdout.on("data", data => { output += data; });
+  child.stderr.on("data", data => { error += data; });
+  child.stdin.end();
+  const [code] = await closed;
+  assert.equal(code, 0, error);
+  assert.equal(output, "");
+  const next = await start(directory);
+  next.child.stdin.end();
+  assert.equal((await next.closed)[0], 0);
 });

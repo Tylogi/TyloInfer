@@ -5,6 +5,8 @@ import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { stat, realpath } from "node:fs/promises";
 import { resolve, sep, extname, dirname } from "node:path";
+import { finished } from "node:stream/promises";
+import type { Socket } from "node:net";
 import type { Database } from "../../shared/inference/db/database.ts";
 import { ServerError } from "../../shared/inference/errors.ts";
 import type { Models } from "../../shared/inference/models/models.ts";
@@ -56,8 +58,11 @@ export class Api {
   readonly #directories: Directories;
   readonly #monitor = new ResourceMonitor();
   readonly #startedAt = new Date().toISOString();
-  readonly #connections = new Set<FastifyReply>();
+  readonly #connections = new Set<Socket>();
   readonly #realtime = new Set<Promise<void>>();
+  readonly #retiring = new Set<Promise<void>>();
+  #binding?: Promise<{ host: string; port: number }>;
+  #closing?: Promise<void>;
   #server?: FastifyInstance;
   #host = "127.0.0.1";
   #port = 0;
@@ -93,6 +98,23 @@ export class Api {
     port: number,
     persist = false,
   ): Promise<{ host: string; port: number }> {
+    if (this.#closing)
+      throw new ServerError(503, "server_closing", "The server is shutting down");
+    if (this.#binding)
+      throw new ServerError(409, "listener_changing", "The listening address is already changing");
+    if (this.#server && host === this.#host && port === this.#port) {
+      if (persist) this.#options.database.setSetting("listener", this.address);
+      return this.address;
+    }
+    this.#binding = this.bind(host, port, persist);
+    try {
+      return await this.#binding;
+    } finally {
+      this.#binding = undefined;
+    }
+  }
+
+  private async bind(host: string, port: number, persist: boolean) {
     if (!["127.0.0.1", "::1", "localhost"].includes(host) && !this.auth.enabled)
       throw new ServerError(
         400,
@@ -109,6 +131,12 @@ export class Api {
       frameworkErrors: (_error, request, reply) =>
         this.fail(new ServerError(400, "invalid_path", "Invalid URL path"), request, reply),
     });
+    // Include sockets still reading headers and upgraded connections on old ports.
+    server.server.on("connection", socket => {
+      if (this.#closing) return socket.destroy();
+      this.#connections.add(socket);
+      socket.once("close", () => this.#connections.delete(socket));
+    });
     await server.register(websocket, {
       options: {
         maxPayload: 16 * 1024 * 1024,
@@ -118,6 +146,8 @@ export class Api {
     this.routes(server);
     try {
       await server.listen({ host, port });
+      if (this.#closing)
+        throw new ServerError(503, "server_closing", "The server is shutting down");
       const address = server.server.address();
       if (!address || typeof address === "string")
         throw new Error("Missing TCP listener address");
@@ -129,22 +159,33 @@ export class Api {
       this.#port = address.port;
     } catch (error) {
       await server.close();
+      if ((error as NodeJS.ErrnoException).code === "EADDRINUSE")
+        throw new ServerError(409, "listener_port_in_use", "The requested port is already in use");
       throw error;
     }
     const previous = this.#server;
     this.#server = server;
     this.#host = host;
-    void previous?.close();
+    // The request changing the port can still be awaiting its response on the old listener.
+    if (previous) {
+      const closing = previous.close().catch(error => {
+        process.stderr.write(`Listener shutdown: ${String(error)}\n`);
+      }).finally(() => this.#retiring.delete(closing));
+      this.#retiring.add(closing);
+    }
     return this.address;
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    return this.#closing ??= this.shutdown();
+  }
+
+  private async shutdown() {
+    await this.#binding?.catch(() => {});
     const server = this.#server;
     this.#server = undefined;
-    if (!server) return;
-    for (const reply of this.#connections) reply.raw.destroy();
-    for (const socket of server.websocketServer.clients) socket.terminate();
-    await server.close();
+    for (const socket of this.#connections) socket.destroy();
+    await Promise.all([...this.#retiring, server?.close()]);
     await Promise.allSettled(this.#realtime);
   }
 
@@ -277,10 +318,6 @@ export class Api {
     }
     if (request.ws && !request.routeOptions.config.realtime)
       throw new ServerError(404, "not_found", "Realtime route not found");
-    if (!request.ws) {
-      this.#connections.add(reply);
-      reply.raw.once("close", () => this.#connections.delete(reply));
-    }
     reply.raw.setHeader("x-content-type-options", "nosniff");
     reply.raw.setHeader("x-tyloinfer-server", this.id);
     reply.raw.setHeader("cache-control", "no-store");
@@ -306,6 +343,14 @@ export class Api {
     if (error instanceof Error && "code" in error) {
       switch (error.code) {
         case "FST_ERR_CTP_BODY_TOO_LARGE":
+          // Fastify closes the connection on parse errors. Discard in-flight bytes
+          // first so an active upload can receive the 413 instead of a TCP reset.
+          if (!request.raw.readableEnded && !request.raw.destroyed) {
+            const drained = finished(request.raw, { cleanup: true, signal: AbortSignal.timeout(1500) });
+            request.raw.resume();
+            await drained.catch(() => {});
+            if (reply.raw.destroyed) return;
+          }
           error = new ServerError(413, "body_too_large", "Request body is too large");
           break;
         case "FST_ERR_CTP_INVALID_MEDIA_TYPE":
@@ -664,7 +709,7 @@ export class Api {
         );
       if (
         !body.enabled &&
-        !["127.0.0.1", "::1", "localhost"].includes(this.#host)
+        (this.#binding || !["127.0.0.1", "::1", "localhost"].includes(this.#host))
       )
         throw new ServerError(
           409,

@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import { resolve } from "node:path";
-import { DEFAULT_DATA_DIR } from "../shared/inference/data-dir.ts";
+import { dataPaths } from "../shared/inference/data-dir.ts";
 import { InferenceService } from "../shared/inference/service.ts";
 import { Sessions } from "./sessions/sessions.ts";
 import { Api } from "./api/server.ts";
@@ -13,7 +13,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
       id: { type: "string" },
       host: { type: "string" },
       port: { type: "string" },
-      "data-dir": { type: "string", default: DEFAULT_DATA_DIR },
+      "data-dir": { type: "string" },
       models: { type: "string", multiple: true, default: [] },
       runtime: { type: "string" },
       "runtime-argument": { type: "string", multiple: true, default: [] },
@@ -33,12 +33,14 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     );
     return;
   }
-  const directory = resolve(values["data-dir"]);
+  const directory = resolve(values["data-dir"] ?? dataPaths().cliDir);
   let inference: InferenceService | undefined;
   let api: Api | undefined;
   let closing: Promise<void> | undefined;
+  const startup = new AbortController();
   const onSignal = (): void => {
-    void close();
+    if (inference) void close();
+    else startup.abort();
   };
   const close = (): Promise<void> =>
     (closing ??= (async () => {
@@ -54,6 +56,12 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
         catch (error) { process.stderr.write(`Shutdown: ${String(error)}\n`); }
       }
     })());
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  if (values["exit-on-stdin-close"]) {
+    process.stdin.once("end", onSignal);
+    process.stdin.resume();
+  }
   try {
     inference = await InferenceService.open({
       directory,
@@ -63,7 +71,8 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
       maxInstances: Number(values["max-models"]),
       maxRequests: values["max-requests"] === undefined ? undefined : Number(values["max-requests"]),
       memoryBudgetBytes: values["memory-budget"] === undefined ? undefined : Number(values["memory-budget"]),
-    });
+    }, startup.signal);
+    if (startup.signal.aborted) return await close();
     const { database, models, media, downloads, voice, hardware, hub } = inference;
     const sessions = new Sessions(database, media);
     api = new Api({
@@ -88,18 +97,14 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
       values.host ?? listener.host,
       values.port === undefined ? listener.port : Number(values.port),
     );
-    process.once("SIGINT", onSignal);
-    process.once("SIGTERM", onSignal);
-    if (values["exit-on-stdin-close"]) {
-      process.stdin.resume();
-      process.stdin.once("end", onSignal);
-    }
+    if (closing) return await closing;
     process.stdout.write(
       `${JSON.stringify({ event: "listening", server: api.id, ...address })}\n`,
     );
   } catch (error) {
+    const stopping = startup.signal.aborted || !!closing;
     await close();
-    throw error;
+    if (!stopping) throw error;
   }
 }
 

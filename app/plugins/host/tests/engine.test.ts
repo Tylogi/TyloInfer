@@ -43,6 +43,18 @@ test('plugin HTTP API shares models, listener changes, and authentication with t
   assert.equal(f.model.describe().state, 'loaded');
 });
 
+test('plugin startup uses an available port when the saved port is occupied', async t => {
+  const f = await fixture(t);
+  const occupied = new PluginService(f.runtime);
+  const service = new PluginService(f.runtime);
+  t.after(async () => { await service.close(); await occupied.close(); });
+  const saved = await occupied.api.listen('127.0.0.1', 0, true);
+  await service.start();
+  assert.notEqual(service.api.address.port, saved.port);
+  assert.equal((await fetch(service.snapshot().openai_base_url + '/models')).status, 200);
+  assert.deepEqual(f.runtime.database.getSetting('listener', null), saved);
+});
+
 const owner = { principal: { kind: 'owner' } };
 const hardware = async () => ({ cpuName: 'fixture', cpuCores: 1, memoryArchitecture: 'unknown' as const, host: { totalBytes: 2 ** 30, availableBytes: 2 ** 30 }, devices: [] });
 async function fixture(t: any, ...args: string[]) {

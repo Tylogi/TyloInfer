@@ -12,6 +12,8 @@ import { Downloads } from "../../shared/inference/models/downloads/index.ts";
 import { Hub } from "../../shared/inference/models/hub.ts";
 import { Api } from "../api/server.ts";
 import { request as httpRequest } from "node:http";
+import { createConnection } from "node:net";
+import { once } from "node:events";
 import { WebSocket } from "ws";
 
 async function fixture(token?: string) {
@@ -136,6 +138,29 @@ test("decision requests accept up to 16 MiB of JSON", async (t) => {
   const state = "x".repeat(16 * 1024 * 1024 - JSON.stringify({ state: "" }).length);
   assert.equal((await f.call(path, "POST", { state })).status, 200);
   assert.equal((await f.call(path, "POST", { state: state + "x" })).status, 413);
+});
+
+test("oversized chunked requests return a structured error and leave the API usable", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const response = await new Promise<{ status?: number; body: string }>((resolve, reject) => {
+    const request = httpRequest(f.url + "/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json", "transfer-encoding": "chunked" },
+    }, reply => {
+      let body = "";
+      reply.setEncoding("utf8");
+      reply.on("data", chunk => { body += chunk; });
+      reply.on("error", reject);
+      reply.on("end", () => resolve({ status: reply.statusCode, body }));
+    });
+    request.on("error", reject);
+    request.write(Buffer.alloc(8 * 1024 * 1024, 32));
+    request.end("{}");
+  });
+  assert.equal(response.status, 413);
+  assert.equal(JSON.parse(response.body).error.code, "body_too_large");
+  assert.equal((await f.call("/health")).status, 200);
 });
 
 test("decision media accepts only image and video parts", async (t) => {
@@ -534,6 +559,52 @@ test("authentication configuration and key rotation persist only hashes", async 
   } finally {
     await f.close();
   }
+});
+
+test("resaving an address is safe and a busy port leaves the listener intact", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const other = await fixture();
+  t.after(() => other.close());
+  const path = "/api/server/listener";
+  const previous = f.api.address;
+  const unchanged = await f.call(path, "PUT", previous);
+  assert.equal(unchanged.status, 200);
+  assert.deepEqual(await unchanged.json(), previous);
+  const busy = await f.call(path, "PUT", other.api.address);
+  assert.equal(busy.status, 409);
+  assert.equal((await busy.json()).error.code, "listener_port_in_use");
+  assert.deepEqual(f.database.getSetting("listener", null), previous);
+  assert.equal((await f.call("/health")).status, 200);
+});
+
+test("shutdown closes partial requests on both current and retiring listeners", { timeout: 5000 }, async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const incomplete = async () => {
+    const socket = createConnection(f.api.address);
+    t.after(() => { socket.destroy(); });
+    await once(socket, "connect");
+    socket.write("GET /health HTTP/1.1\r\nHost: localhost\r\n");
+    socket.on("error", () => {});
+    return { closed: new Promise<void>(resolve => socket.once("close", () => resolve())) };
+  };
+  const previous = await incomplete();
+  await f.api.listen("127.0.0.1", 0);
+  const current = await incomplete();
+  await Promise.all([f.api.close(), f.api.close(), previous.closed, current.closed]);
+  await assert.rejects(f.api.listen("127.0.0.1", 0), { code: "server_closing" });
+});
+
+test("shutdown cannot leave a replacement listener running", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const pending = f.api.listen("127.0.0.1", 0, true);
+  const stopped = f.api.close();
+  await Promise.allSettled([pending]);
+  await stopped;
+  const url = "http://127.0.0.1:" + f.api.address.port + "/health";
+  await assert.rejects(fetch(url, { signal: AbortSignal.timeout(2000) }));
 });
 
 test("listener persistence failure preserves the current listening socket", async () => {

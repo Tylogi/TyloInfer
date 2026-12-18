@@ -3,7 +3,7 @@ import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, dialog } from 'electron';
 import { startHost } from './host.mts';
-import { DEFAULT_DATA_DIR } from '../../shared/inference/data-dir.ts';
+import { dataPaths } from '../../shared/inference/data-dir.ts';
 import { configureDesktopData, packagedRuntime, engineEnvironment } from '../../shared/desktop.ts';
 
 const appId = 'com.tylogi.tyloinfer.agent';
@@ -42,7 +42,7 @@ async function main() {
     if (!allowed) event.preventDefault();
   }
   const contents = window.webContents;
-  const home = join(DEFAULT_DATA_DIR, 'dsh');
+  const { dshDir: home, serverDir } = dataPaths();
   contents.on('will-frame-navigate', guardNavigation);
   contents.on('will-redirect', guardNavigation);
   contents.on('will-attach-webview', event => event.preventDefault());
@@ -56,7 +56,7 @@ async function main() {
     if (app.isPackaged && !engine) throw new Error('The package is missing the TyloInfer engine.');
     const env = engineEnvironment({ fs, platform: process.platform, execPath: process.execPath, resourceDir,
       pathSeparator: delimiter, baseEnv: process.env, runtimePath: engine });
-    env.TYLOINFER_DATA_DIR = DEFAULT_DATA_DIR;
+    env.TYLOINFER_DATA_DIR = serverDir;
     if (engine) env.TYLOINFER_RUNTIME = engine;
     host = startHost(runtime, home, app.getPath('home'), env);
     const { url } = await host.ready;

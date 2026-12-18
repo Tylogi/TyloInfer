@@ -59,7 +59,7 @@ When an independent official installation already exists, replace `./app/node_mo
 
 The bundle registers `tyloinfer-engine` in DSH. After a model is loaded it becomes available in the conversation model selector. It does not need the `llm-pi-ai` `baseURL` configuration. On Windows the engine is `mfq-runtime.exe`; on macOS it is `mfq-decode-metal`. The model adapter and platform dynamic libraries are produced by the [desktop build](build.md#agent); the desktop Agent sets these paths automatically.
 
-The CLI plugin, desktop Agent, Studio and standalone server share `~/.tyloinfer/` by default. Close the other backend before switching. Set `TYLOINFER_DATA_DIR` to give the CLI plugin a separate data directory. The desktop Agent uses `~/.tyloinfer/dsh/` for its private DSH profile.
+The CLI plugin, desktop Agent, Studio and standalone server share `~/.tyloinfer/` by default. Close the other backend before switching. Set `TYLOINFER_DATA_DIR` to give the CLI plugin a separate data directory. New desktop Agent profiles use `~/.tyloinfer/dsh/` by default. Upgrades keep the existing DSH profile when the new profile directory is absent.
 
 Private profiles, caches, and temporary files all live under `DSH_HOME`. The authentication entry for the first Web connection is provided by the official Web output and must not be spread as a public link, in logs, or in release resources.
 
