@@ -811,6 +811,7 @@ void RoutedExpertCache::prime_registered_sources(Device device, std::size_t work
             trim_host_cache();
         });
     std::lock_guard lock(mutex_);
+    release_mirrors_if_resident();
     if (seed_routes) plan.register_routes([&](std::span<const std::uint64_t> sources, std::span<const float> heat) {
         std::array<const RoutedExpertBank*, 3> group{};
         for (std::size_t role = 0; role < sources.size(); ++role)
@@ -1063,6 +1064,7 @@ void RoutedExpertCache::exchange_resident_slots(Device device, std::size_t works
         throw;
     }
     if (boundary) retire_prompt();
+    release_mirrors_if_resident();
     if (boundary && fetched_ != before_recovery && cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false))
         std::fprintf(stderr, "runtime_routed_source_recovery bytes=%llu\n",
             static_cast<unsigned long long>(fetched_ - before_recovery));
@@ -1433,6 +1435,25 @@ struct RoutedExpertCache::ImageSources {
     std::vector<std::shared_ptr<const RoutedLayerUpload>> dependencies;
     source::Source::TensorReader read;
     source::Source::TensorBatchReader read_batch;
+    bool upload_only = false;
+    std::size_t packet_reads = 0, packet_read_bytes = 0;
+
+    void read_packet(std::byte* packet, const RoutedExpertBank& bank, std::span<const std::int64_t> ids,
+            std::span<const std::size_t> uploads, std::span<const std::size_t> offsets) {
+        std::vector<ReadSpan> reads;
+        reads.reserve(snapshot.missing.size());
+        for (std::size_t slot = 0; slot < uploads.size(); ++slot) {
+            const auto i = uploads[slot];
+            if (snapshot.host[i]) continue;
+            const auto bytes = bank.bytes(ids[i]);
+            reads.push_back({bank.offset(ids[i]), packet + offsets[slot], bytes});
+            packet_read_bytes += bytes;
+        }
+        if (reads.empty()) return;
+        read_routed_images(read, read_batch, reads, true);
+        packet_reads = reads.size();
+        if (auto* profile = cuda::routed_replay_profile) profile->source_bytes += packet_read_bytes;
+    }
 };
 
 void RoutedExpertCache::use_device_image(const RoutedExpertBank& bank, std::int64_t id,
@@ -1817,7 +1838,7 @@ void RoutedExpertCache::read_missing_images(const RoutedExpertBank& bank, std::s
     std::size_t requested = 0;
     for (const auto i : missing) requested = engine::prefill_budget_add(requested, bank.bytes(ids[i]));
     const auto image_key = [](auto key) { return key; };
-    bool transient, registering_source = false;
+    bool transient, registering_source;
     {
         std::lock_guard lock(mutex_);
         registering_source = source_registration_first_ && bank.source_id > *source_registration_first_;
@@ -1826,15 +1847,23 @@ void RoutedExpertCache::read_missing_images(const RoutedExpertBank& bank, std::s
         // New unpublished sources may spend spare capacity and redundant
         // mirrors, never an old source's only RAM or device image.
         scratch_upload |= registering_source;
-        transient = prepare_routed_host_sources(host_, device_, requested, requested,
-            routed_host_headroom(host_limit_), scratch_upload, image_key,
-            [&](auto deficit) { reclaim_host_locked(deficit, true); });
+        const bool fits = *device_.limit() >= device_demand_;
+        sources.upload_only = fits && use == ImageUse::prime_device;
+        if (sources.upload_only || (fits && route_warmup_depth_)) {
+            transient = true;
+        } else {
+            transient = prepare_routed_host_sources(host_, device_, requested, requested,
+                routed_host_headroom(host_limit_), scratch_upload, image_key,
+                [&](auto deficit) { reclaim_host_locked(deficit, true); });
+        }
     }
     if (registering_source) {
         trim_host_cache();
         if (requested > routed_host_headroom(host_limit_))
             throw MfqResourceExhausted("insufficient RAM to initialize a required routed source: " + bank.name);
-    } else if (!transient) reclaim_host(requested, host_limit_);
+    } else if (!transient || sources.upload_only) reclaim_host(requested, host_limit_);
+    // GPU slots are already allocated. Read missing images directly into the upload packet.
+    if (sources.upload_only) return;
     const auto reserved = trace ? Clock::now() : Clock::time_point{};
     std::vector<ReadSpan> reads;
     reads.reserve(missing.size());
@@ -2240,7 +2269,8 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
         }
         return target;
     };
-    const bool direct = std::all_of(uploads.begin(), uploads.end(), [&](auto i) { return host[i]->mapped; });
+    const bool direct = !sources.upload_only &&
+        std::all_of(uploads.begin(), uploads.end(), [&](auto i) { return host[i]->mapped; });
     std::shared_ptr<cuda::Event> ready;
     std::size_t direct_bytes = 0;
     bool staging_wait = false;
@@ -2288,6 +2318,7 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
                 ready = cuda::make_graph_resource<cuda::Event>();
                 try {
                     auto* packet = slot->packet.defined() ? slot->packet.data_ptr<std::byte>() : nullptr;
+                    if (sources.upload_only) sources.read_packet(packet, bank, ids, uploads, offsets);
                     const auto* option = cuda::env_lookup("TYLOINFER_MOE_NATIVE_DMA_BATCH");
                     const auto mode = option ? std::clamp(std::atoi(option), 0, 2) : 2;
                     const bool native = mode && uploads.size() > 1 && cuda::NativeDmaBatch::available();
@@ -2307,6 +2338,10 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
                         auto& target = allocate_target(index);
                         const auto& image = host[uploads[index]];
                         const auto bytes = bank.bytes(ids[uploads[index]]);
+                        if (!image) {
+                            copies.push_back({target.data_ptr(), packet + offsets[index], bytes});
+                            continue;
+                        }
                         const auto* source = image->tensor.data_ptr<std::byte>();
                         if (direct || (mixed && image->mapped)) {
                             copies.push_back({target.data_ptr(), source, bytes});
@@ -2358,15 +2393,23 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
     }
     if (ready) result.ready_.insert(ready);
     else {
+        DenseTensor packet;
+        if (sources.upload_only) {
+            packet = cuda::empty({static_cast<std::int64_t>(packet_bytes)}, TensorOptions{}.device(kCPU).dtype(kUInt8));
+            sources.read_packet(packet.data_ptr<std::byte>(), bank, ids, uploads, offsets);
+        }
         for (std::size_t slot = 0; slot < uploads.size(); ++slot) {
             auto& target = allocate_target(slot);
-            cuda::copy_into(target, host[uploads[slot]]->tensor, false);
+            const auto& image = host[uploads[slot]];
+            cuda::copy_into(target, image ? image->tensor : packet.narrow(0, offsets[slot], target.nbytes()), false);
         }
     }
     auto completion = ready ? std::make_shared<UploadCompletion>(UploadCompletion{ready, {}}) : nullptr;
     std::unique_lock residency(residency_);
     std::lock_guard lock(mutex_);
     transferred_ += upload_bytes;
+    reads_ += sources.packet_reads;
+    fetched_ += sources.packet_read_bytes;
     staging_waits_ += staging_wait;
     direct_upload_bytes_ += direct_bytes;
     for (std::size_t slot = 0; slot < retained; ++slot) {
@@ -2378,6 +2421,11 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
         }
     }
     return result;
+}
+
+void RoutedExpertCache::release_mirrors_if_resident() {
+    // Fixed CPU sources live outside the LRU. In-flight transfers own their own references.
+    if (device_.entries().size() == device_image_count_ && !host_.empty()) host_.clear();
 }
 
 void RoutedExpertCache::record_resident_change(std::uint64_t key) {
@@ -2643,6 +2691,7 @@ void RoutedExpertCache::return_workspace(std::optional<WorkspaceRegions> writes,
             transferred_ += bytes;
             restored_bytes_ += bytes;
         });
+    release_mirrors_if_resident();
     std::size_t replaced = 0;
     for (const auto& [outgoing, incoming] : replacements) {
         if (const auto* image = device_.find(incoming)) {

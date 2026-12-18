@@ -178,6 +178,7 @@ private:
         const cuda::StreamHandle* upload = nullptr, PrefillHostPacket* host_packet = nullptr,
         std::span<const std::size_t> packed = {}, std::span<const DenseTensor> slots = {});
     void record_resident_change(std::uint64_t key);
+    void release_mirrors_if_resident();
     bool recoverable_device(std::uint64_t key, bool grouped) const;
     bool preserve_device_source(std::uint64_t key, const DeviceImage& image,
         const std::unordered_set<std::uint64_t>& protected_keys,

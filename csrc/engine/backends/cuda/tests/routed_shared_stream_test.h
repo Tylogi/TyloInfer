@@ -230,8 +230,8 @@ inline void verify_routed_shared_stream_cases(int kind, bool profiling,
                             if (permanent && !profiling) {
                                 std::cout << "shared F32 graph nodes rows=" << rows << " parallel=" << parallel
                                     << " original=" << original_window->nodes() << " candidate=" << window.nodes() << '\n';
-                                require(original_window->nodes()==window.nodes()+(rows==1?6:0),
-                                    "shared F32 graph did not remove exactly two nodes per singleton layer");
+                                require(original_window->nodes() == window.nodes() + 3 * layers.size(),
+                                    "shared F32 reduction did not fuse gate, cast and add per layer");
                             }
                         }
                         pool_lifetime = executor.branches().side(device.index).pool();
