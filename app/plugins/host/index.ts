@@ -1,7 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import z from '@deepseek-ai/schemastery';
+import { DEFAULT_DATA_DIR } from '../../shared/inference/data-dir.ts';
 import { InferenceService } from '../../shared/inference/service.ts';
 import { EngineAdapter, PROVIDER } from './engine.ts';
 import { createRpcHandler } from './rpc.ts';
@@ -25,7 +24,7 @@ export const Config = z.object({
 // shortcut: ctx is the official Cordis context; type it when Cordis becomes a direct dependency.
 export async function apply(ctx: any, config: HostConfig) {
   const inference = await InferenceService.open({
-    directory: process.env.TYLOINFER_DATA_DIR || join(homedir(), '.tyloinfer-ts'),
+    directory: process.env.TYLOINFER_DATA_DIR || DEFAULT_DATA_DIR,
     executable: process.env.TYLOINFER_RUNTIME,
   });
   const service = new PluginService(inference);

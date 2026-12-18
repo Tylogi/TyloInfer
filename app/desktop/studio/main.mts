@@ -1,4 +1,5 @@
-import { coreDataDir } from '../../shared/desktop.ts';
+import { DEFAULT_DATA_DIR } from '../../shared/inference/data-dir.ts';
+import { configureDesktopData } from '../../shared/desktop.ts';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, protocol, safeStorage, shell } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -50,7 +51,7 @@ const deps = {
   env: process.env,
   randomUUID: () => crypto.randomUUID(),
   expectedVersion: '',
-  paths: { dataDir: '', execPath: '', resourceDir },
+  paths: { dataDir: DEFAULT_DATA_DIR, execPath: '', resourceDir },
   development: !app.isPackaged,
   origin: `${pageUrl.protocol}//${pageUrl.host}`,
   platform: process.platform,
@@ -211,13 +212,11 @@ function registerIpcHandlers() {
     nativeTheme.themeSource = theme === 'light' || theme === 'dark' ? theme : 'system';
   });
 
-  const updates = studioUpdateHandlers(app, () => state.lock.use(() => stopOwnedServer(state)), deps.expectedVersion);
+  const updates = studioUpdateHandlers(app, deps.paths.dataDir, () => state.lock.use(() => stopOwnedServer(state)), deps.expectedVersion);
   for (const [name, handler] of Object.entries(updates)) handle(name, (args: never) => handler(args));
 }
 
 async function main() {
-  deps.paths.dataDir = coreDataDir(app);
-  fs.mkdirSync(deps.paths.dataDir, { recursive: true });
   deps.paths.execPath = process.execPath;
   deps.expectedVersion = getServerVersion();
 
@@ -234,6 +233,7 @@ async function main() {
   await window.loadURL(page);
 }
 
+configureDesktopData(app, 'studio');
 protocol.registerSchemesAsPrivileged([
   { scheme: 'tyloinfer', privileges: { standard: true, secure: true, corsEnabled: true, supportFetchAPI: true, stream: true } },
 ]);

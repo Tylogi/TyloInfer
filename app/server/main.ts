@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
-import { resolve, join } from "node:path";
-import { homedir } from "node:os";
+import { resolve } from "node:path";
+import { DEFAULT_DATA_DIR } from "../shared/inference/data-dir.ts";
 import { InferenceService } from "../shared/inference/service.ts";
 import { Sessions } from "./sessions/sessions.ts";
 import { Api } from "./api/server.ts";
@@ -13,7 +13,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
       id: { type: "string" },
       host: { type: "string" },
       port: { type: "string" },
-      "data-dir": { type: "string", default: join(homedir(), ".tyloinfer-ts") },
+      "data-dir": { type: "string", default: DEFAULT_DATA_DIR },
       models: { type: "string", multiple: true, default: [] },
       runtime: { type: "string" },
       "runtime-argument": { type: "string", multiple: true, default: [] },

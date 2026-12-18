@@ -115,28 +115,28 @@ test('scopes settings presentation without replacing native settings or configur
     assert.ok(!/settings\/(?:update|mutate|replace)/.test(artifact));
   } finally { scope.dispose(); }
 });
-test('renders inventory through the native selector hook contract', () => {
+test('waits for the model catalog before showing an empty library', () => {
   const scope = harness();
   try {
     const row = scope.registrations.find((row: any) => row.options.name === 'main');
     const state = { models: [], loading: false, pending: null, uncertainty: null, error: null };
     const markup = renderToStaticMarkup(React.createElement(row.Component, { t: (key: any) => key,
       useSelection: (selector: any) => selector('models'), useModelState: (selector: any) => selector(state), ...row.options.inject() }));
-    assert.match(markup, /Search local checkpoints/);
-    assert.match(markup, /No local models yet/);
+    assert.match(markup, /role="status">loading/);
+    assert.doesNotMatch(markup, /No local models yet|model-library-summary/);
     assert.match(markup, /screen-header/);
     assert.doesNotMatch(markup, /Track an existing operation|Operation ID|tylo-model-restore/);
     assert.doesNotMatch(markup, /tylo-model-registration/);
   } finally { scope.dispose(); }
 });
-test('the model page shows model identity and state directly', () => {
+test('a loaded instance cannot produce a card before the catalog arrives', () => {
   const scope = harness();
   try {
     const row = scope.registrations.find((item: any) => item.options.name === 'main');
     const model = { id: 'model-id', name: 'Fixture', source: 'local', state: 'loaded', bytes: 1024, activeRequests: 0, settings: {} };
     const state = { models: [model], loading: false, pending: null, uncertainty: null, error: null };
     const markup = renderToStaticMarkup(React.createElement(row.Component, { t: (key: any) => key, useSelection: (selector: any) => selector('models'), useModelState: (selector: any) => selector(state), ...row.options.inject() }));
-    assert.match(markup, /Fixture/); assert.match(markup, /model-state active/); assert.match(markup, /Unload/); assert.match(markup, /Configure/);
+    assert.doesNotMatch(markup, /Fixture|model-state active|Unload|Configure/);
     assert.doesNotMatch(markup, /Operation ID|Runtime instance/);
   } finally { scope.dispose(); }
 });
@@ -160,7 +160,7 @@ test('keeps all seven restored page structures inside the native main slot', () 
   const scope = harness();
   try {
     const row = scope.registrations.find((row: any) => row.options.name === 'main');
-    const expected = { overview: 'Serving statistics', models: 'Local checkpoints', service: 'Inference controls', resources: 'Resource breakdown', downloads: 'model-browser-tabs', analysis: 'analysis-checkpoint-bar', logs: 'Service events' };
+    const expected = { overview: 'Serving statistics', models: 'Add model', service: 'Inference controls', resources: 'Resource breakdown', downloads: 'model-browser-tabs', analysis: 'analysis-checkpoint-bar', logs: 'Service events' };
     for (const [view, marker] of Object.entries(expected)) {
       const state = { models: [], loading: false, pending: null, uncertainty: null, error: null };
       const markup = renderToStaticMarkup(React.createElement(row.Component, { t: (key: any) => key, useSelection: (selector: any) => selector(view), useModelState: (selector: any) => selector(state), ...row.options.inject() }));

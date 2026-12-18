@@ -2,7 +2,7 @@ import { dirname } from 'node:path';
 import type { InferenceService } from '../../shared/inference/service.ts';
 import { Directories } from '../../shared/inference/directories.ts';
 import { ResourceMonitor } from '../../shared/inference/monitor.ts';
-import { cacheProfile, decisionWeightMemory } from '../../shared/inference/models/cache-profile.ts';
+import { cacheProfile } from '../../shared/inference/models/cache-profile.ts';
 import { analysisView, artifactView, record } from '../../shared/views/nativeViews.ts';
 import { instanceView, statusView, statusWithCapabilities } from '../../shared/views/runtimeViews.ts';
 import { servingView, resourceView } from '../../shared/views/telemetry.ts';
@@ -19,7 +19,7 @@ export function resolveStudioRead(payload: any): RpcCall | null {
     || payload.path !== undefined && !text(payload.path, 4096)) return null;
   if (['analysis', 'cache_profile'].includes(payload.resource) && !payload.model) return null;
   return { kind: 'read', resource: payload.resource === 'analysis' ? 'model_analysis' : undefined,
-    maintenance: ['analysis', 'catalog', 'cache_profile'].includes(payload.resource), validResult: object };
+    maintenance: ['analysis', 'cache_profile'].includes(payload.resource), validResult: object };
 }
 
 export function studioReads(inference: InferenceService) {
@@ -69,13 +69,10 @@ export function studioReads(inference: InferenceService) {
       case 'instances': return { data: (await statuses()).map(instanceView) };
       case 'resources': return resourceView(await hardware(), await monitor.sample());
       case 'serving': return servingView(inference.models.metricTotals(p.scope === 'alltime' ? undefined : startedAt) ?? {}, (await statuses()).filter(m => !p.model || m.id === p.model), p.scope ?? 'session', startedAt);
-      case 'catalog': return { directory: inference.models.options.roots.at(-1) ?? '', data: await Promise.all((await inference.models.list()).filter(m => m.source === 'local').map(async description => {
-        try {
-          const details = await inspection(description.id);
-          return { ...artifactView(description, details), structured_decisions: !!details.structured_decisions,
-            jev_weight_memory: details.structured_decisions ? decisionWeightMemory(record(details.config), details) : undefined };
-        } catch (error) { return { ...artifactView(description), complete: false, loadable: false, error: error instanceof Error ? error.message : String(error) }; }
-      })) };
+      case 'catalog': return {
+        directory: inference.models.options.roots.at(-1) ?? '',
+        data: (await inference.models.list({ includeComponents: true })).filter(m => m.source === 'local').map(artifactView),
+      };
       case 'analysis': {
         const model = await inference.models.get(p.model!);
         return analysisView(model.describe(), await inspection(p.model!, true));

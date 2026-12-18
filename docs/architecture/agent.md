@@ -26,7 +26,7 @@ If a submitted write times out, the RPC returns `tyloinfer/outcome-unknown`. The
 
 `GET /tyloinfer/status` reports plugin readiness, model count, DSH settings namespaces and active Loader entries. The optional `connectionFile` stores the authenticated DSH browser entry URL for private local use.
 
-Desktop Agent and Studio use the same existing model data directory. Only one process may open it at a time; close the other application before switching. CLI installations can choose a separate `TYLOINFER_DATA_DIR`. Agent does not start or package TyloInfer Server. Its package contains DSH's Node runtime, the plugin with shared model code, the native engine, the frozen numerical adapter and platform libraries.
+Agent, Studio and the standalone server use `~/.tyloinfer/` by default. Only one backend may open it at a time. The CLI plugin can use a separate directory through `TYLOINFER_DATA_DIR`. Agent does not start or package TyloInfer Server. Its package contains DSH's Node runtime, the plugin with shared model code, the native engine, the frozen numerical adapter and platform libraries.
 
 ## Browser Client
 

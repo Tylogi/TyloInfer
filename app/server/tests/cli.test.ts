@@ -49,7 +49,8 @@ async function start(directory: string) {
 }
 
 test("CLI starts TS Server, refuses another owner, and recovers after process exit", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "tylo-cli-"));
+  const home = await mkdtemp(join(tmpdir(), "tylo-cli-"));
+  const directory = join(home, ".tyloinfer");
   let running: Awaited<ReturnType<typeof start>> | undefined;
   try {
     const help = spawnSync(process.execPath, [main, "--help"], {
@@ -70,8 +71,12 @@ test("CLI starts TS Server, refuses another owner, and recovers after process ex
     assert.equal(identity.pid, running.child.pid);
     const duplicate = spawnSync(
       process.execPath,
-      [main, "--data-dir", directory, "--port", "0"],
-      { encoding: "utf8", timeout: 10000 },
+      [main, "--port", "0"],
+      {
+        env: { ...process.env, HOME: home, USERPROFILE: home },
+        encoding: "utf8",
+        timeout: 10000,
+      },
     );
     assert.notEqual(duplicate.status, 0);
     assert.match(duplicate.stderr, /Another TyloInfer process/);
@@ -91,6 +96,6 @@ test("CLI starts TS Server, refuses another owner, and recovers after process ex
       running.child.kill("SIGKILL");
       await running.closed;
     }
-    await rm(directory, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
   }
 });

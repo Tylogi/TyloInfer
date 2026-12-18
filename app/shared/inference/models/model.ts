@@ -76,19 +76,23 @@ export class Model {
 
   describe(): ModelDescription {
     if (this.state === 'loaded' && this.engine && !this.engine.alive) this.state = 'failed';
+    const settings = this.state === 'deleted' || this.record.source === 'remote'
+      ? {} : this.models.effectiveSettings(this.id);
+    const summary = settings.companionPaths === undefined && this.record.projector
+      ? this.record.projector.summary : this.record.summary;
     return {
       id: this.id,
       name: this.record.name,
       source: this.record.source,
       format: this.record.format,
+      ...(this.record.gguf && { gguf: this.record.gguf }),
       bytes: this.record.bytes,
       state: this.state,
       activeRequests: this.active.size,
       ...(this.state === 'loading' && this.progress ? { loadProgress: this.progress } : {}),
-      settings:
-        this.state === 'deleted' || this.record.source === 'remote'
-          ? {}
-          : this.models.effectiveSettings(this.id),
+      settings,
+      ...(summary && { summary }),
+      ...(this.record.inspectionError && { inspectionError: this.record.inspectionError }),
       ...(this.error ? { error: this.error } : {}),
     };
   }
@@ -235,7 +239,13 @@ export class Model {
       throw new ServerError(400, 'conflicting_drafts', 'A native MTP head requires native MTP loading');
   }
 
+  private assertStandalone() {
+    if (this.record.gguf?.component)
+      throw new ServerError(422, 'model_component', 'A GGUF companion must be loaded with its main model');
+  }
+
   async load(options: LoadOptions = {}): Promise<void> {
+    this.assertStandalone();
     this.usable();
     if (this.record.source === 'remote')
       throw new ServerError(
@@ -1045,6 +1055,7 @@ export class Model {
   }
 
   async loadPlan(options: LoadOptions = {}, streamLayerWeights?: boolean) {
+    this.assertStandalone();
     this.validateSettings(options);
     const settings = mergeLoadSettings(this.models.effectiveSettings(this.id), options);
     if (settings.kvAllocation === 'safe') settings.maxConcurrentRequests ??= this.models.configuration().maxRequests;

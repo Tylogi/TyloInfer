@@ -203,9 +203,10 @@ PDF, and DOCX dependencies.
 The desktop process starts Node. The package includes Node, compiled TS, dependencies, and the native host. The desktop
 verifies the process it started through the service UUID and PID. Closing stdin triggers a normal exit.
 
-Standalone startup uses `~/.tyloinfer-ts` by default. The desktop uses a new `ts` subdirectory under the original application data
-root. `owner.sqlite` holds an operating-system file lock, released by SQLite when the process exits. `server.sqlite` stores the new
-business data.
+The standalone server, Studio and Agent share `~/.tyloinfer/` by default. The root contains `server.sqlite`, `models/`,
+`media/` and `cache/`. SQLite releases the exclusive lock on `owner.sqlite` when the backend exits.
+Studio and Agent keep their Electron profiles in `studio/` and `agent/` respectively. Desktop Agent uses `dsh/` for DSH state.
+Studio saves settings and encrypted credentials at the root and downloads updates into `updates/`.
 
 Studio manages sessions and voice components through the Server's resource interfaces. The Agent plugin calls the model and download
 code in `shared/inference` directly, without going through the Server.

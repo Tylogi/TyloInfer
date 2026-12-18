@@ -509,7 +509,12 @@ GgufSource::GgufSource(const std::filesystem::path& path,
         impl_->metadata["gguf_hadamard"] = descriptors.dump();
         impl_->metadata["gguf_requires_hadamard"] = "true";
     }
-    if (impl_->arch == "qwen4exp") {
+    // A detached prediction head has no backbone configuration or PLE tables.
+    const auto has_prefix = [&](std::string_view prefix) {
+        return std::ranges::any_of(impl_->tensors, [&](const auto& tensor) { return tensor.name.starts_with(prefix); });
+    };
+    const bool head_only = has_prefix("predictor.block.") && !has_prefix("model.block.");
+    if (!head_only && impl_->arch == "qwen4exp") {
         const auto blocks = meta.at("qwen4exp.block_count").get<std::int64_t>();
         const auto join_indexer = [&](const std::string& root) {
             const auto q = impl_->records.find(root + "query.weight");
@@ -551,7 +556,10 @@ GgufSource::GgufSource(const std::filesystem::path& path,
             }
         }
     }
-    auto model_config = gguf_config(meta, shapes, impl_->arch);
+    auto model_config = head_only ? json{{"model_type", "mtp"}} : gguf_config(meta, shapes, impl_->arch);
+    if (meta.value("clip.has_vision_encoder", false) &&
+            (meta.contains("clip.projector_type") || has_prefix("mm.")))
+        model_config["asset_kind"] = "mmproj";
     if (!vision.is_null()) {
         model_config["vision_config"] = std::move(vision);
         model_config["image_token_id"] = *image_id;

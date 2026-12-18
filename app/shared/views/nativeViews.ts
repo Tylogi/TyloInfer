@@ -1,19 +1,12 @@
 ﻿import type { ModelDescription, LoadOptions } from '../inference/models/types';
 
-import { isNativeMtpHead } from '../inference/models/components.ts';
+import { storedTensors } from '../inference/models/analysis.ts';
+import type { ModelArtifact } from '../types/contracts/models.ts';
 
 export type ObjectValue = Record<string, unknown>;
 export const record = (value: unknown): ObjectValue => value && typeof value === 'object' && !Array.isArray(value) ? value as ObjectValue : {};
 export const numeric = (value: unknown, fallback = 0): number => typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 export const text = (value: unknown, fallback = ''): string => typeof value === 'string' ? value : fallback;
-
-function storedTensors(value: ObjectValue): [string, ObjectValue][] {
-  const storage = record(value.tensors);
-  return Object.entries(storage).filter(([name]) => {
-    const member = /^(.*\.mlp\.experts\.)\d+\.(.+)$/.exec(name);
-    return !member?.[1] || !member[2] || !Object.hasOwn(storage, member[1] + member[2]);
-  }).map(([name, tensor]) => [name, record(tensor)]);
-}
 
 export function loadOptions(body: ObjectValue): LoadOptions {
   const context = record(body.context_management), memory = record(body.kv_memory);
@@ -101,41 +94,34 @@ export function analysisView(model: ModelDescription, value: ObjectValue) {
     warnings: Array.isArray(value.warnings) ? value.warnings.map(String) : [] };
 }
 
-export function artifactView(model: ModelDescription, inspection: ObjectValue = {}) {
-  const config = record(inspection.config), c = record(config.text_config ?? config);
+export function artifactView(model: ModelDescription): ModelArtifact {
+  const { summary, gguf, settings } = model;
   const draft = /(?:^|[-_])(dflash2?|dspark|dfly2)(?:[-_]|$)/i.exec(model.name);
-  const declaredKind = text(inspection.asset_kind);
-  const assetKind = isNativeMtpHead(inspection) ? 'mtp'
-    : ['model', 'ple', 'engram', 'dflash2', 'mtp'].includes(declaredKind) ? declaredKind
+  const kind = summary?.assetKind;
+  const assetKind = gguf?.component ?? (
+    kind === 'model' || kind === 'ple' || kind === 'engram' || kind === 'dflash2' || kind === 'mtp' || kind === 'mmproj' ? kind
     : draft ? 'dflash2' : /(?:^|[-_])engram(?:[-_]|$)/i.test(model.name) ? 'engram'
-      : /^(?:ngram|ple)(?:[-_]|$)/i.test(model.name) ? 'ple' : 'model';
-  const target = text(inspection.dflash2_target ?? config.target_model_name ?? config.target_model,
-    draft ? model.name.slice(0, draft.index) : '');
-  const tensors = storedTensors(inspection).map(([, tensor]) => tensor);
-  const byRole = { dense: 0, experts: 0, embedding: 0 };
-  let ple = 0;
-  for (const t of tensors) {
-    const bytes = numeric(t.nbytes), role = text(t.category);
-    if (role === 'ple') ple += bytes;
-    else if (role === 'routed_experts') byRole.experts += bytes;
-    else if (role === 'embedding') byRole.embedding += bytes;
-    else if (role !== 'predictor') byRole.dense += bytes;
-  }
-  return { id: model.id, name: model.name, architecture: text(c.model_type ?? inspection.architecture),
-    format: model.format === 'safetensors' ? 'hf' : model.format, asset_kind: assetKind, dflash2_target: target || null,
-    native_mtp_draft: model.settings.mtpModelId,
-    dflash2_draft: model.settings.draftModelId,
-    native_mtp_loading: model.settings.loadNativeMtp,
-    has_native_mtp: assetKind === 'model' && !model.settings.mtpModelId && Object.keys(record(inspection.tensors)).some(name => /^predictor\.block\.\d+\./.test(name)),
-    gguf_companion_required: inspection.gguf_companion_required === true, total_bytes: model.bytes,
-    shard_count: Array.isArray(inspection.paths) ? inspection.paths.length : 1, tensor_count: tensors.length,
-    record_count: tensors.length, dtypes: [...new Set(tensors.map(t => text(t.dtype)).filter(Boolean))],
-    complete: true, loadable: model.source === 'local' && assetKind === 'model', modified_at: '',
-    context_capacity: c.max_position_embeddings ?? null, ssd_ple_bytes: tensors.length ? ple : null,
-    sparse_attention: inspection.sparse_attention === true,
-    qsa_cache_supported: record(inspection.qsa_cache_layout).tokens_per_block === 4,
-    default_context_size: numeric(inspection.default_context_size, inspection.sparse_attention ? 262144 : 32768),
-    manual_kv_settings: true, jev_weight_policy: inspection.structured_decisions === true,
-    estimated_resident_weight_bytes: tensors.length ? Object.values(byRole).reduce((a, b) => a + b, 0) : null,
-    estimated_weight_bytes_by_role: tensors.length ? byRole : undefined, error: model.error ?? null };
+      : /^(?:ngram|ple)(?:[-_]|$)/i.test(model.name) ? 'ple' : 'model');
+  const weights = summary?.weights;
+  const complete = !model.inspectionError;
+  return {
+    id: model.id, name: model.name, architecture: summary?.architecture ?? '',
+    format: model.format === 'safetensors' ? 'hf' : model.format === 'gguf' ? 'gguf' : 'tq',
+    asset_kind: assetKind, dflash2_target: summary?.draftTarget || (draft ? model.name.slice(0, draft.index) : null),
+    native_mtp_draft: settings.mtpModelId, dflash2_draft: settings.draftModelId,
+    native_mtp_loading: settings.loadNativeMtp,
+    has_native_mtp: assetKind === 'model' && !settings.mtpModelId && !!(gguf?.hasNativeMtp ?? summary?.hasNativeMtp),
+    projector_id: gguf?.projectorId, mtp_ids: gguf?.mtpIds,
+    gguf_companion_required: summary?.companionRequired, total_bytes: model.bytes,
+    shard_count: gguf?.shards ?? summary?.shards ?? 1, tensor_count: summary?.tensorCount ?? 0,
+    record_count: summary?.tensorCount ?? 0, dtypes: summary?.dtypes ?? [],
+    complete, loadable: complete && model.source === 'local' && assetKind === 'model', modified_at: '',
+    context_capacity: summary?.contextCapacity, ssd_ple_bytes: summary?.pleBytes,
+    sparse_attention: summary?.sparseAttention, qsa_cache_supported: summary?.qsaCacheSupported,
+    default_context_size: summary?.defaultContextSize, manual_kv_settings: true,
+    structured_decisions: summary?.structuredDecisions, jev_weight_policy: summary?.structuredDecisions,
+    jev_weight_memory: summary?.decisionMemory,
+    estimated_resident_weight_bytes: weights ? weights.dense + weights.experts + weights.embedding : null,
+    estimated_weight_bytes_by_role: weights, error: model.inspectionError ?? model.error ?? null,
+  };
 }

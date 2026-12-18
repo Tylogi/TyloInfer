@@ -6,6 +6,7 @@ import { AnalysisContent } from '../../plugins/client/analysis-page';
 import { ModelsContent } from '../../plugins/client/models-page';
 import { ServiceContent } from '../../plugins/client/service-page';
 import { ModelLoadProgress } from '../../shared/features/models/ModelLoadProgress';
+import { summarizeInspection } from '@shared/inference/models/analysis';
 import { artifactView, analysisView } from '../../shared/views/nativeViews';
 import { statusView, instanceView } from '../../shared/views/runtimeViews';
 import { resourceView, servingView } from '../../shared/views/telemetry';
@@ -20,7 +21,7 @@ const hardware = { cpuName: 'CPU', cpuCores: 8, memoryArchitecture: 'discrete', 
 const status = { ...statusView(native, hardware), source: 'native-instances' };
 const inspection = { config: { model_type: 'qwen4', num_hidden_layers: 2, hidden_size: 256, num_attention_heads: 4, num_key_value_heads: 2, max_position_embeddings: 262144 }, sparse_attention: true,
   tensors: { 'layers.0.self_attn.q_proj.weight': { shape: [256, 256], nbytes: 32768, dtype: 'Q4_K', category: 'attention', projection: 'q', layer: 0 } }, paths: ['sample.gguf'] };
-const catalog = { data: [artifactView(model, inspection)] };
+const catalog = { data: [artifactView({ ...model, summary: summarizeInspection(inspection) })] };
 const values = { status: { value: status }, instances: { value: { data: [instanceView(native)] } }, catalog: { value: catalog }, resources: { value: resourceView(hardware, { sampledAt: Date.now(), intervalMs: 1000, cpuPercent: 18, gpuPercent: { '0': 42 } }) } };
 const wrap = (child, jobs = []) => <SharedPresenters tr={tr} jobs={jobs}>{child}</SharedPresenters>;
 beforeAll(() => {
@@ -152,7 +153,7 @@ it.each([false, true])('only sends decision-model streaming settings when suppor
 
 it('classifies separate native MTP heads and loads them without retaining a previous external draft', async () => {
   const headModel = { ...model, id: 'mtp-head', name: 'Separate head', state: 'unloaded' };
-  const head = artifactView(headModel, { tensors: { 'predictor.block.0.attention.key.weight': { shape: [2, 2], nbytes: 8 } } });
+  const head = artifactView({ ...headModel, gguf: { component: 'mtp', shards: 1 } });
   expect(head.asset_kind).toBe('mtp'); expect(head.loadable).toBe(false);
   const unloaded = { ...model, state: 'unloaded', settings: { draftModelId: 'old-draft', draftEnabled: false } };
   const load = vi.fn().mockResolvedValue(true);

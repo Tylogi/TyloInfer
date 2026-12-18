@@ -7,10 +7,20 @@ import test from 'node:test';
 import { readyMessage, startHost } from './host.mts';
 
 test('Agent entry finishes loading while Electron readiness is still pending', { timeout: 5000 }, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'tylo-agent-'));
+  const key = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+  const previous = process.env[key];
+  process.env[key] = home;
+  t.after(async () => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+    await rm(home, { recursive: true, force: true });
+  });
   const electron = 'data:text/javascript,' + encodeURIComponent(`
     export const BrowserWindow = class {}, dialog = {};
     export const app = {
       on() {}, setAppUserModelId() {},
+      setPath(key, value) { this[key] = value; },
       whenReady() { this.waiting = true; return new Promise(() => {}); }
     };
   `);
@@ -21,7 +31,10 @@ test('Agent entry finishes loading while Electron readiness is still pending', {
   });
   t.after(() => hooks.deregister());
   await import('./main.mts');
-  assert.equal((await import(electron)).app.waiting, true);
+  const { app } = await import(electron);
+  assert.equal(app.waiting, true);
+  assert.equal(app.userData, join(home, '.tyloinfer', 'agent'));
+  assert.equal(app.sessionData, app.userData);
 });
 
 test('only the authenticated loopback announcement is accepted', () => {

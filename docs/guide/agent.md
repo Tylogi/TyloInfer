@@ -40,8 +40,7 @@ Upstream versions are pinned by `app/package.json` to the official `0.2.3-alpha.
 After building the plugin, run the following commands from the repository root. Set private directories as your deployment requires.
 
 ```sh
-export DSH_HOME=$PWD/.tyloinfer/agent/home
-export TYLOINFER_DATA_DIR=$PWD/.tyloinfer/agent/models
+export DSH_HOME="$HOME/.tyloinfer/dsh"
 export TYLOINFER_RUNTIME=/absolute/path/to/tyloi-host
 ./app/node_modules/.bin/dsh --profile tyloinfer-web --from-default-profile web --dump-config
 ./app/node_modules/.bin/dsh plugin --profile tyloinfer-web add file:$PWD/app/plugins/dist/dsh
@@ -54,7 +53,7 @@ When an independent official installation already exists, replace `./app/node_mo
 
 The bundle registers `tyloinfer-engine` in DSH. After a model is loaded it becomes available in the conversation model selector. It does not need the `llm-pi-ai` `baseURL` configuration. On Windows the engine is `mfq-runtime.exe`; on macOS it is `mfq-decode-metal`. The model adapter and platform dynamic libraries are produced by the [desktop build](build.md#agent); the desktop Agent sets these paths automatically.
 
-The model directory is specified by `TYLOINFER_DATA_DIR`; the CLI default is `~/.tyloinfer-ts`. The desktop Agent reuses the Studio model directory; the two must not open the same directory at the same time. Close the other application before switching. Models, configuration, and download records in the existing directory are preserved.
+The CLI plugin, desktop Agent, Studio and standalone server share `~/.tyloinfer/` by default. Close the other backend before switching. Set `TYLOINFER_DATA_DIR` to give the CLI plugin a separate data directory. The desktop Agent uses `~/.tyloinfer/dsh/` for its private DSH profile.
 
 Private profiles, caches, and temporary files all live under `DSH_HOME`. The authentication entry for the first Web connection is provided by the official Web output and must not be spread as a public link, in logs, or in release resources.
 

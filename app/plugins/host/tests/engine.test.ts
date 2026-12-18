@@ -78,7 +78,7 @@ test('Studio reads provide complete page data through the owner RPC', async t =>
   assert.equal(catalog.ok, true); if (!catalog.ok) return;
   assert.equal(catalog.value.data[0].id, f.model.id); assert.equal(catalog.value.data[0].tensor_count, 1);
   assert.equal(catalog.value.data[0].estimated_resident_weight_bytes, 32768);
-  await f.call('studio/read', { resource: 'catalog' }); assert.equal(inspections, 1);
+  await f.call('studio/read', { resource: 'catalog' }); assert.equal(inspections, 0);
   await f.model.load({ contextSize: 512 });
   for (const resource of ['status', 'instances', 'serving', 'analysis', 'cache_profile']) {
     const result = await f.call('studio/read', { resource, model: f.model.id });

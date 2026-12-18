@@ -67,6 +67,7 @@ export class InferenceService {
     const inference = new InferenceService(options);
     try {
       await inference.host?.start(options.executable!, options.runtimeEnvironment);
+      await inference.models.refresh();
       await inference.downloads.start();
       return inference;
     } catch (error) {

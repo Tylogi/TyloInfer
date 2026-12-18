@@ -34,7 +34,18 @@ export interface LoadOptions {
   streamLayerWeights?: boolean;
 }
 
+export interface GgufDetails {
+  shards: number;
+  component?: 'mtp' | 'mmproj';
+  hasNativeMtp?: boolean;
+  projectorId?: string;
+  mtpIds?: string[];
+}
+
 export interface ModelDescription {
+  summary?: import('./analysis.ts').ModelSummary;
+  inspectionError?: string;
+  gguf?: GgufDetails;
   id: string;
   name: string;
   source: 'local' | 'remote';

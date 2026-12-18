@@ -3,7 +3,8 @@ import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, dialog } from 'electron';
 import { startHost } from './host.mts';
-import { coreDataDir, packagedRuntime, engineEnvironment } from '../../shared/desktop.ts';
+import { DEFAULT_DATA_DIR } from '../../shared/inference/data-dir.ts';
+import { configureDesktopData, packagedRuntime, engineEnvironment } from '../../shared/desktop.ts';
 
 const appId = 'com.tylogi.tyloinfer.agent';
 const agentDirectory = app.isPackaged ? import.meta.dirname : join(import.meta.dirname, '../../../desktop/agent');
@@ -13,6 +14,7 @@ let host: ReturnType<typeof startHost> | undefined;
 let quitting = false;
 let stopped = false;
 
+configureDesktopData(app, 'agent');
 if (process.platform === 'win32') app.setAppUserModelId(appId);
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', event => {
@@ -40,7 +42,7 @@ async function main() {
     if (!allowed) event.preventDefault();
   }
   const contents = window.webContents;
-  const home = join(app.getPath('appData'), appId, 'dsh');
+  const home = join(DEFAULT_DATA_DIR, 'dsh');
   contents.on('will-frame-navigate', guardNavigation);
   contents.on('will-redirect', guardNavigation);
   contents.on('will-attach-webview', event => event.preventDefault());
@@ -54,7 +56,7 @@ async function main() {
     if (app.isPackaged && !engine) throw new Error('The package is missing the TyloInfer engine.');
     const env = engineEnvironment({ fs, platform: process.platform, execPath: process.execPath, resourceDir,
       pathSeparator: delimiter, baseEnv: process.env, runtimePath: engine });
-    env.TYLOINFER_DATA_DIR = join(coreDataDir(app), 'ts');
+    env.TYLOINFER_DATA_DIR = DEFAULT_DATA_DIR;
     if (engine) env.TYLOINFER_RUNTIME = engine;
     host = startHost(runtime, home, app.getPath('home'), env);
     const { url } = await host.ready;

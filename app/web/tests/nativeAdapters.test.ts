@@ -9,6 +9,7 @@ import { presetsApi } from '../shared/api/resources/presets';
 import { modelObjects } from '../shared/api/resources/modelObjects';
 import { hubApi } from '../shared/api/resources/hub';
 import { recommendedCatalog, groupRecommendations, repositoryLabel } from '@shared/features/models/recommendedModels';
+import { summarizeInspection } from '@shared/inference/models/analysis';
 import { analysisView, artifactView } from '../shared/api/nativeViews';
 import type { ModelDescription } from '../shared/api/resources/modelObjects';
 
@@ -36,18 +37,17 @@ beforeEach(() => {
   }));
 });
 
-it('keeps the third local model loadable under the host inspection limit', async () => {
-  let active = 0;
-  handler = async path => {
-    if (path === '/api/models') return { models: ['a', 'b', 'c'].map(id => ({ ...model, id })) };
-    if (active >= 2) throw new Error('Too many model inspections');
-    active++;
-    await Promise.resolve();
-    active--;
-    return inspection;
-  };
-  const artifacts = await modelsApi.modelArtifacts();
+it('renders the registered summaries without scanning the directory or requesting analysis', async () => {
+  const summary = summarizeInspection({ ...inspection, tensors: {
+    'model.block.0.mlp.experts.down.weight': { nbytes: 64, dtype: 'Q8_0' },
+    'model.block.0.position_embedding.weight': { nbytes: 32 },
+  } });
+  handler = () => ({ models: ['a', 'b', 'c'].map(id => ({ ...model, id, summary })) });
+  const artifacts = await modelsApi.modelArtifacts(false, true);
+  expect(calls.map(call => call.path)).toEqual(['/api/models?components=true']);
   expect(artifacts.filter(m => m.loadable).map(m => m.id)).toEqual(['a', 'b', 'c']);
+  expect(artifacts[0]).toMatchObject({ architecture: 'qwen4_exp', sparse_attention: true, qsa_cache_supported: true,
+    estimated_resident_weight_bytes: 64, ssd_ple_bytes: 32, dtypes: ['Q8_0'] });
 });
 
 it('uses the same encoded QSA precision for the load preview and actual loading', async () => {
@@ -79,9 +79,7 @@ it.each(['head-a', null])('loads a selected native MTP head (%s) and clears the 
   const accepted = await modelsApi.loadModel('Sample', 32768, 'auto', { mtp_artifact_id: headId, dflash2_artifact_id: null });
   await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'));
   expect(calls.find(c => c.path.endsWith('/load'))?.body).toMatchObject({ mtpModelId: headId, draftModelId: null, draftEnabled: true });
-  const artifact = artifactView({ ...model, settings: { mtpModelId: headId } }, {
-    tensors: { 'model.block.0.attention.key.weight': { nbytes: 8 }, 'predictor.block.0.attention.key.weight': { nbytes: 8 } },
-  });
+  const artifact = artifactView({ ...model, settings: { mtpModelId: headId }, gguf: { shards: 1, hasNativeMtp: true } });
   expect(artifact.native_mtp_draft).toBe(headId);
   expect(artifact.has_native_mtp).toBe(headId === null);
 });

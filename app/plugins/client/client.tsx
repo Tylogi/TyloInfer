@@ -100,10 +100,14 @@ function InferencePanel({ t, useSelection, useModelState, watchModels, modelActi
   const readLoadContext = useCallback(name => loadContext(state.models.find(model => model.name === name)?.settings), [state.models]);
   const language = t('languageCode'); const tr = useCallback((zh, en) => language === 'zh' ? zh : en, [language]);
   const refresh = useCallback(() => { void modelActions.refresh(); setRefreshKey(value => value + 1); }, [modelActions]);
-  useEffect(() => watchModels(), [watchModels]);
+  const onModelsPage = view === 'models';
+  useEffect(() => {
+    if (!onModelsPage) return watchModels();
+    void modelActions.refresh();
+  }, [onModelsPage, watchModels, modelActions]);
   useEffect(() => { pageElement.current?.scrollTo({ top: 0 }); setDirectoryOpen(false); }, [view]);
   useEffect(() => { if (!state.models.some(model => model.id === selectedModel)) setSelectedModel(state.models.find(model => model.state === 'loaded')?.id || state.models[0]?.id || ''); }, [state.models, selectedModel]);
-  const page = usePageRead(pageApi, view, { status: selectedModel ? { model: selectedModel } : {}, metrics: { ...(selectedModel ? { model: selectedModel } : {}), limit: 100 }, nodes: { refresh: true } }, refreshKey);
+  const page = usePageRead(pageApi, view, onModelsPage ? {} : { status: selectedModel ? { model: selectedModel } : {}, metrics: { ...(selectedModel ? { model: selectedModel } : {}), limit: 100 }, nodes: { refresh: true } }, refreshKey);
   const write = useWrite(refresh, refreshKey);
   const props = { values: { ...page.values, jobs: { value: { data: jobs } } }, models: state.models, api: pageApi, write, tr, go: navigate, refreshKey, refresh, directoryOpen, onDirectoryChange: setDirectoryOpen, selectedModel, selectModel: setSelectedModel, loading: page.loading, logsPaused, analysisSelection, setAnalysisSelection };
   const subtitles = {

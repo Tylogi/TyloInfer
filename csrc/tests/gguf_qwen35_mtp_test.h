@@ -1,5 +1,5 @@
 void qwen35_nextn_companion_source(const std::filesystem::path& directory) {
-    const auto fixture=[&](const char* filename,bool head,int64_t hidden=32,bool complete=true,int64_t nextn=1) {
+    const auto fixture=[&](const char* filename,bool head,int64_t hidden=32,bool complete=true,int64_t nextn=1,bool detached=false) {
         const auto path=directory/filename;
         auto tensors=std::unique_ptr<ggml_context,decltype(&ggml_free)>(ggml_init({1<<20,nullptr,false}),ggml_free);
         auto file=std::unique_ptr<gguf_context,decltype(&gguf_free)>(gguf_init_empty(),gguf_free);
@@ -20,7 +20,9 @@ void qwen35_nextn_companion_source(const std::filesystem::path& directory) {
             else std::memset(tensor->data,21,ggml_nbytes(tensor));
             gguf_add_tensor(file.get(),tensor);
         };
-        add("token_embd.weight",hidden,7);add("output_norm.weight",hidden);add("blk.0.attn_norm.weight",hidden);
+        if (!detached) {
+            add("token_embd.weight",hidden,7);add("output_norm.weight",hidden);add("blk.0.attn_norm.weight",hidden);
+        }
         if(head) {
             add("blk.1.nextn.eh_proj.weight",2*hidden,hidden,GGML_TYPE_Q8_0);
             if(complete)add("blk.1.nextn.enorm.weight",hidden);
@@ -37,6 +39,9 @@ void qwen35_nextn_companion_source(const std::filesystem::path& directory) {
     };
     const auto main=fixture("qwen35-backbone.gguf",false),head=fixture("qwen35-with-nextn.gguf",true);
     const tyloi::models::GgufSource plain(main),standalone(head),combined(main,{head});
+    const tyloi::models::GgufSource detached(fixture("standalone-head.gguf",true,32,true,1,true));
+    require(nlohmann::json::parse(tyloi::models::config_json(detached)).at("model_type")=="mtp" &&
+        detached.find_tensor("predictor.block.0.attention.query.weight"),"detached NextN head requires backbone metadata");
     const auto first_shard=directory/"qwen35-nextn-00001-of-00002.gguf";
     const auto last_shard=directory/"qwen35-nextn-00002-of-00002.gguf";
     {

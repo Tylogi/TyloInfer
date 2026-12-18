@@ -60,9 +60,12 @@ export interface ModelProfile {
 const endpoint = (id: string) => `/api/models/${encodeURIComponent(id)}`;
 
 export const modelObjects = {
-  async list(refresh = false): Promise<ModelDescription[]> {
+  async list(refresh = false, includeComponents = false): Promise<ModelDescription[]> {
+    const query = new URLSearchParams();
+    if (refresh) query.set('refresh', 'true');
+    if (includeComponents) query.set('components', 'true');
     return (
-      await request<{ models: ModelDescription[] }>(`/api/models${refresh ? '?refresh=true' : ''}`)
+      await request<{ models: ModelDescription[] }>(`/api/models${query.size ? '?' + query : ''}`)
     ).models;
   },
   get(id: string): Promise<ModelDescription> {

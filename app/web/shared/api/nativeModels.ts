@@ -1,29 +1,15 @@
 import type { CheckpointAnalysis, ModelArtifact, ModelCacheProfile, ModelDeletionPlan } from '@shared/types/api';
 import type { ModelLoadPlan, ModelLoadPlanQuery, ModelLoadContextSettings } from '@shared/types/models';
-import { cacheProfile, decisionWeightMemory } from '../../../shared/inference/models/cache-profile';
+import { cacheProfile } from '../../../shared/inference/models/cache-profile';
 import { modelObjects, type LoadOptions } from './resources/modelObjects';
 import { analysisView, artifactView, loadOptions, record } from './nativeViews';
 import { cached, hardware, selectModel, invalidateNativeState } from './nativeState';
 import { startOperation } from './operations';
 
 export const inspect = (id: string) => cached(`analysis:${id}`, () => modelObjects.analysis(id), 60000);
-export async function modelArtifacts(refresh = false, _includeComponents = false): Promise<ModelArtifact[]> {
+export async function modelArtifacts(refresh = false, includeComponents = false): Promise<ModelArtifact[]> {
   if (refresh) invalidateNativeState();
-  const artifacts: ModelArtifact[] = [];
-  // Leave one of the host's two inspection slots free for interactive requests.
-  for (const m of await modelObjects.list(refresh)) {
-    if (m.source !== 'local') continue;
-    try {
-      const value = await inspect(m.id), cfg = record(value.config), details = record(value);
-      const weight = details.structured_decisions ? decisionWeightMemory(cfg, details) : undefined;
-      artifacts.push({ ...artifactView(m, details), structured_decisions: !!details.structured_decisions, jev_weight_memory: weight } as ModelArtifact);
-    } catch (error) {
-      const asset = artifactView(m);
-      artifacts.push({ ...asset, complete: asset.asset_kind !== 'model', loadable: false,
-        error: asset.asset_kind === 'model' ? error instanceof Error ? error.message : String(error) : null } as ModelArtifact);
-    }
-  }
-  return artifacts;
+  return (await modelObjects.list(refresh, includeComponents)).filter(m => m.source === 'local').map(artifactView);
 }
 export async function checkpointAnalysis(id: string, _signal?: AbortSignal): Promise<CheckpointAnalysis> {
   return analysisView(await modelObjects.get(id), await inspect(id) as unknown as Record<string, unknown>) as CheckpointAnalysis;
@@ -42,7 +28,8 @@ export async function deleteModel(id: string, token: string) {
   return { files: plan.files.length, total_bytes: plan.bytes };
 }
 export async function registerModelDirectory(directoryId: string) {
-  await modelObjects.discover(directoryId); return modelArtifacts(true);
+  const registered = await modelObjects.discover(directoryId);
+  return registered.map(artifactView);
 }
 export async function nativeLoadOptions(id: string, options: LoadOptions): Promise<LoadOptions> {
   const inspection = await inspect(id), result = { ...options };
@@ -54,7 +41,7 @@ export async function nativeLoadOptions(id: string, options: LoadOptions): Promi
     }
   }
   if (result.companionPaths?.length) {
-    const models = await modelObjects.list();
+    const models = await modelObjects.list(false, true);
     result.companionPaths = (await Promise.all(result.companionPaths.map(async path =>
       models.some(model => model.id === path) ? (await modelObjects.files(path)).map(file => file.path) : [path]))).flat();
   }

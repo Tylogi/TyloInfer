@@ -239,7 +239,8 @@ fi
 `;
 
 export function studioUpdateHandlers(
-  app: Pick<App, 'isPackaged' | 'getPath' | 'getAppPath' | 'getVersion' | 'exit'>,
+  app: Pick<App, 'isPackaged' | 'getAppPath' | 'getVersion' | 'exit'>,
+  dataDir: string,
   stopOwnedServer: () => void | Promise<void>,
   developmentVersion?: string,
 ) {
@@ -249,8 +250,7 @@ export function studioUpdateHandlers(
   const supported = (mac && process.arch === 'arm64') || (windows && process.arch === 'x64');
   const launcher = process.env.TYLOINFER_STUDIO_LAUNCHER ?? '';
   const standalone = windows && isAbsolute(launcher) && extname(launcher).toLowerCase() === '.exe';
-  const localData = (windows ? process.env.LOCALAPPDATA : null) || app.getPath('appData');
-  const root = join(localData, 'com.tylogi.tyloinfer', 'updates', standalone ? 'standalone' : '');
+  const root = join(dataDir, 'updates', standalone ? 'standalone' : '');
   const versions = join(root, 'versions');
   const preferencesPath = join(root, 'update-preferences.json');
   const releasesPath = join(root, 'releases.json');

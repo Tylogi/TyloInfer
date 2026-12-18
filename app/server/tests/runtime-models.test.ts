@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm, stat, symlink, realpath } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm, stat, symlink, realpath } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -281,7 +281,45 @@ test('directory discovery persists roots without inventing directory identities'
   }
 });
 
-test('registering any GGUF shard imports one complete checkpoint without a shard suffix', async () => {
+test('refresh forgets missing directories, their models and aliases, and missing individual files', async t => {
+  const f = await fixture({ roots: [] });
+  t.after(() => f.close());
+  const folder = join(f.directory, 'imported');
+  await mkdir(folder);
+  await writeFile(join(folder, 'local.tq'), 'local');
+  await f.models.discover(folder);
+  const local = await f.models.get('local');
+  await f.models.setAlias('favorite', local.id);
+  await f.models.saveProfile({ name: 'test', modelId: local.id, options: {} });
+  const single = await f.models.register(f.path);
+  await rm(folder, { recursive: true });
+  await f.models.refresh();
+  assert.deepEqual(f.database.getSetting('modelRoots', null), []);
+  assert.deepEqual(f.models.options.roots, []);
+  assert.deepEqual(f.models.aliases(), []);
+  assert.deepEqual(f.models.profiles(), []);
+  assert.equal(local.describe().state, 'deleted');
+  assert.deepEqual((await f.models.list()).map(item => item.id), [single.id]);
+  await rm(f.path);
+  await f.models.refresh();
+  assert.deepEqual(await f.models.list(), []);
+});
+
+test('refresh skips incomplete downloads and waits for loaded models to unload before pruning', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  await writeFile(join(f.directory, 'Incomplete-00001-of-00002.gguf'), 'first');
+  const model = await f.models.get('fixture');
+  await model.load();
+  await rm(f.path);
+  await f.models.refresh();
+  assert.equal((await f.models.get(model.id)).describe().state, 'loaded');
+  await model.unload();
+  await f.models.refresh();
+  await assert.rejects(f.models.get(model.id), { code: 'model_not_found' });
+});
+
+test('registering any GGUF shard imports one complete checkpoint without a shard suffix', async t => {
   const f = await fixture();
   try {
     const first = join(f.directory, 'Sample-Q4_K_M-00001-of-00002.gguf');
@@ -294,11 +332,15 @@ test('registering any GGUF shard imports one complete checkpoint without a shard
     assert.equal(selectedFirst.describe().name, 'Sample-Q4_K_M');
     assert.equal(selectedFirst.describe().bytes, 11);
     assert.deepEqual((await f.models.files(second)).map(file => file.path), [first, second]);
+    const files = await f.models.files(f.directory);
+    assert.deepEqual(files.filter(file => file.path.endsWith('.gguf')).map(file => file.path), [first, second]);
     const discovered = (await f.models.discover(f.directory)).filter(model => model.format === 'gguf');
     assert.equal(discovered.length, 1);
     assert.equal(discovered[0]!.id, selectedFirst.id);
+    const reads = t.mock.method(f.models, 'inspect');
     const custom = await f.models.register(second, 'Custom model name');
     assert.equal(custom.describe().name, 'Custom model name');
+    assert.equal(reads.mock.callCount(), 0);
   } finally { await f.close(); }
 });
 
@@ -363,6 +405,10 @@ test('aborted model requests remain tracked until engine cleanup without rejecti
 
 const queuedEngine = String.raw`
 import readline from 'node:readline';
+if (process.argv.includes('--inspect-model-json')) {
+  console.log(JSON.stringify({config:{model_type:'fixture'},tensors:{}}));
+  process.exit(0);
+}
 const name = process.argv[process.argv.indexOf('--model-name') + 1];
 const limit = Number(process.argv[process.argv.indexOf('--continuous-batching') + 1]);
 const active = new Map(), waiting = new Map();
@@ -481,6 +527,24 @@ test('native input preparation and output transformation are request scoped and 
   } finally {
     await f.close();
   }
+});
+
+test('directory deletion protects shared files and rejects a changed manifest', async t => {
+  const f = await fixture({ roots: [] });
+  t.after(() => f.close());
+  const folder = join(f.directory, 'checkpoint');
+  await mkdir(folder);
+  await writeFile(join(folder, 'config.json'), '{}');
+  await writeFile(join(folder, 'weights.safetensors'), 'weights');
+  const model = await f.models.register(folder);
+  const plan = await model.deletion() as { token: string };
+  const nested = join(folder, 'other.tq');
+  await writeFile(nested, 'other');
+  await assert.rejects(model.delete(plan.token), { code: 'deletion_changed' });
+  await f.models.register(nested);
+  const current = await model.deletion() as { token: string };
+  await assert.rejects(model.delete(current.token), { code: 'model_files_shared' });
+  assert.equal(await readFile(nested, 'utf8'), 'other');
 });
 
 test('stale deletion plans and loaded model deletion are rejected', async () => {
@@ -837,6 +901,115 @@ test('Model loads QSA with payload RAM minus mandatory working memory without pe
   } finally {
     await f.close();
   }
+});
+
+test('registration persists only the header summary and refreshes it after file changes', async t => {
+  const f = await fixture({ roots: [] });
+  t.after(() => f.close());
+  const inspect = t.mock.method(f.models, 'inspect', async () => ({
+    config: { text_config: { model_type: 'fixture', max_position_embeddings: 4096 } },
+    tensors: {
+      'model.block.0.mlp.experts.up.weight': { nbytes: 128, dtype: 'Q8' },
+      'model.block.0.mlp.experts.0.up.weight': { nbytes: 64, dtype: 'Q8' },
+      'model.block.0.attention.key': { nbytes: 16, dtype: 'F16' },
+      'model.token_embedding.weight': { nbytes: 32, dtype: 'F16' },
+      'model.block.0.engram.table': { nbytes: 256 },
+      'predictor.block.0.key': { nbytes: 8 },
+      'tokenizer': { dtype: 'BLOB', nbytes: 1024 },
+    },
+  }));
+  const model = await f.models.register(f.path);
+  const summary = model.describe().summary!;
+  assert.equal(summary.contextCapacity, 4096);
+  assert.equal(summary.hasNativeMtp, true);
+  assert.equal(summary.tensorCount, 5);
+  assert.deepEqual(summary.weights, { dense: 16, experts: 128, embedding: 32 });
+  assert.equal(summary.pleBytes, 256);
+  assert.deepEqual(summary.dtypes, ['Q8', 'F16']);
+  assert.equal(inspect.mock.calls[0]!.arguments[1], false);
+  assert.doesNotMatch(JSON.stringify(f.database.connection.prepare('SELECT record FROM models').all()), /model\.block|tensors/);
+
+  const reopened = new Models(f.database, f.models.options);
+  try {
+    const reads = t.mock.method(reopened, 'inspect');
+    assert.deepEqual((await reopened.list())[0]!.summary?.weights, summary.weights);
+    await writeFile(f.path, 'replacement weights');
+    assert.equal((await reopened.list())[0]!.summary?.pleBytes, 256);
+    assert.equal(reads.mock.callCount(), 0);
+    await reopened.refresh();
+    assert.equal((await reopened.list())[0]!.summary?.weights?.dense, 4);
+    assert.equal(reads.mock.callCount(), 1);
+  } finally {
+    await reopened.close();
+  }
+});
+
+test('an unreadable header is retried on refresh, never on a catalog read', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  await writeFile(f.executable, 'process.exit(1)');
+  await f.models.refresh();
+  await writeFile(f.executable, fakeEngine);
+  assert.equal((await f.models.list())[0]!.inspectionError, 'Model metadata could not be read');
+  const [model] = await f.models.list({ refresh: true });
+  assert.equal(model!.inspectionError, undefined);
+  assert.equal(model!.summary?.architecture, 'fixture');
+});
+
+test('GGUF discovery groups auxiliary tensors without counting or loading them as models', async t => {
+  const f = await fixture({ runtimeEnvironment: { TEST_PAIR: '1' } });
+  t.after(() => f.close());
+  await writeFile(f.executable, fakeEngine.replace(
+    "{config:{model_type:'fixture'},tensors:{weight:{shape:[2,2],nbytes:4}}}",
+    `(() => {
+      const path = process.argv[process.argv.indexOf('--model') + 1];
+      if (path.endsWith('camera.gguf') || path.endsWith('mmproj-Other.gguf')) return {tensors:{'mm.0.weight':{},'v.blk.0.key':{}}};
+      const head = {'predictor.block.0.key':{}};
+      if (path.endsWith('mtp-Orion-Q8_0.gguf')) return {tensors:head};
+      const vision = process.argv.includes('--gguf-companion');
+      if (vision && path.endsWith('Other.gguf')) throw new Error('incompatible projector');
+      return {config:vision ? {vision_config:{depth:4}} : {}, tensors:{...head,'model.block.0.key':{nbytes:vision?16:8}}};
+    })()`,
+  ));
+  for (const dir of ['Q8_0', 'MTP']) await mkdir(join(f.directory, dir));
+  const camera = join(f.directory, 'camera.gguf');
+  for (const file of ['camera.gguf', 'MTP/mtp-Orion-Q8_0.gguf',
+    'Q8_0/Orion-Q8_0-00001-of-00002.gguf', 'Q8_0/Orion-Q8_0-00002-of-00002.gguf'])
+    await writeFile(join(f.directory, file), 'weights');
+  await f.models.discover(f.directory);
+  const reads = t.mock.method(f.models, 'inspect');
+  const catalog = await f.models.list({ refresh: true, includeComponents: true });
+  const main = await f.models.get('Orion-Q8_0');
+  assert.equal(reads.mock.callCount(), 0);
+  assert.equal(main.describe().summary?.weights?.dense, 16);
+  await writeFile(camera, 'replacement projector');
+  await f.models.refresh();
+  assert.equal(reads.mock.callCount(), 2);
+  const head = catalog.find(m => m.gguf?.component === 'mtp')!;
+  const projector = catalog.find(m => m.gguf?.component === 'mmproj')!;
+  assert.deepEqual(main.describe().gguf, { shards: 2, hasNativeMtp: true, projectorId: projector.id, mtpIds: [head.id] });
+  assert.deepEqual((await f.models.list()).filter(m => m.format === 'gguf').map(m => m.id), [main.id]);
+  for (const asset of [head, projector]) {
+    const component = await f.models.get(asset.id);
+    await assert.rejects(component.load(), { code: 'model_component' });
+    await assert.rejects(component.loadPlan(), { code: 'model_component' });
+  }
+  await assert.rejects(main.load({ mtpModelId: head.id }), /already contains/);
+  await assert.rejects(main.loadPlan({ companionPaths: [join(f.directory, 'MTP/mtp-Orion-Q8_0.gguf')] }), /already contains/);
+  await main.load();
+  const args = (await main.status()).runtime!.args as string[];
+  assert.equal(args[args.indexOf('--gguf-companion') + 1], await realpath(camera));
+  await main.unload();
+  await writeFile(join(f.directory, 'Other.gguf'), 'weights');
+  await f.models.refresh();
+  assert.equal(main.describe().gguf?.projectorId, undefined);
+  assert.equal(main.describe().summary?.weights?.dense, 8);
+  assert.deepEqual(main.describe().gguf?.mtpIds, [head.id]);
+  const other = await f.models.get('Other');
+  assert.equal(other.describe().gguf?.mtpIds, undefined);
+  await writeFile(join(f.directory, 'mmproj-Other.gguf'), 'weights');
+  await f.models.refresh();
+  assert.equal(other.describe().gguf?.projectorId, undefined);
 });
 
 test('native MTP companions are validated, forwarded and can replace an external draft', async t => {

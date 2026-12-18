@@ -3,6 +3,10 @@ if (process.argv.includes('--runtime-info-json')) {
   console.log(JSON.stringify({ backend: 'metal' }));
   process.exit(0);
 }
+if (process.argv.includes('--inspect-model-json')) {
+  console.log(JSON.stringify({ config: { model_type: 'fixture' }, tensors: { 'model.block.0.attention.q.weight': { nbytes: 32768, dtype: 'Q4_K' } } }));
+  process.exit(0);
+}
 const model = process.argv[process.argv.indexOf('--model-name') + 1];
 const pending = new Set();
 const send = frame => process.stdout.write(JSON.stringify(frame) + '\n');

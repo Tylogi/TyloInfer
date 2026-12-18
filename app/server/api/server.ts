@@ -454,6 +454,7 @@ export class Api {
     });
     app.get<Id>("/v1/models/:id", read, async ({ params, headers }) => {
       const model = (await models.get(params.id)).describe();
+      if (model.gguf?.component) throw new ServerError(404, "model_not_found", "Unknown model");
       return headers["anthropic-version"] || headers["x-api-key"]
         ? { id: model.id, type: "model", display_name: model.name, created_at: "1970-01-01T00:00:00Z" }
         : { id: model.id, object: "model", created: 0, owned_by: "tyloinfer" };
@@ -463,6 +464,7 @@ export class Api {
       return {
         models: await models.list({
           refresh: http.url.searchParams.get("refresh") === "true",
+          includeComponents: http.url.searchParams.get("components") === "true",
         }),
       };
     });

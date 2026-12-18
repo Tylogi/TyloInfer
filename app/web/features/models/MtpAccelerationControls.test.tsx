@@ -43,3 +43,10 @@ it('keeps the loaded model head fixed and allows pausing acceleration', async ()
   fireEvent.click(screen.getByRole('switch', { name: 'Enable MTP acceleration' }));
   await waitFor(() => expect(toggle).toHaveBeenCalledWith(false));
 });
+
+it('does not offer a second native predictor for a model with an embedded head', () => {
+  const head = { ...model, id: 'head', name: 'External head', asset_kind: 'mtp' as const };
+  render(<MtpAccelerationControls {...props} model={{ ...model, has_native_mtp: true }} artifacts={[model, head]} />);
+  expect(screen.queryByRole('option', { name: head.name })).toBeNull();
+  expect(screen.getByRole('combobox')).toHaveValue('builtin');
+});

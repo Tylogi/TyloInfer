@@ -1,13 +1,13 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import type { ModelArtifact } from '@shared/types/api';
+import type { JobResource, ModelArtifact } from '@shared/types/api';
 import type { useModelCatalog } from './useModelCatalog';
 import { LocalCheckpoints } from '@shared/features/models/LocalCheckpoints';
 import userEvent from '@testing-library/user-event';
+import { useJobStore } from '../../stores/jobStore';
 import { DEFAULT_LOAD_CONTEXT } from './loadContextDefaults';
 
 vi.mock('../settings/SettingsProvider', () => ({ useSettings: () => ({ tr: (_zh: string, en: string) => en }) }));
-vi.mock('@shared/features/models/ModelLoadProgress', () => ({ ModelLoadProgress: () => null }));
 
 it('displays the whole checkpoint name while preserving its registered load identity', async () => {
   const artifact = { id: 'sharded', name: 'Sample-Q4_K_M-00001-of-00002', format: 'gguf',
@@ -91,6 +91,21 @@ it('selects only complete registered GGUF companion identities when embedded in 
   expect(screen.getByRole('button', { name: 'Load' })).toBeDisabled();
 });
 
+it('hides only the loading model’s memory estimate and keeps its load progress visible', () => {
+  const artifacts = ['First', 'Second'].map(name => ({ id: name, name, loadable: true, complete: true, format: 'gguf' }));
+  const catalog = { artifacts, filteredArtifacts: artifacts, instances: [], pendingLoadId: 'First', modelFilter: '' } as unknown as ReturnType<typeof useModelCatalog>;
+  const view = render(<LocalCheckpoints catalog={catalog} />);
+  const first = within(screen.getByText('First', { selector: 'strong' }).closest('.model-row') as HTMLElement);
+  expect(first.queryByRole('progressbar')).toBeNull();
+  expect(screen.getAllByRole('progressbar')).toHaveLength(1);
+  const job = { id: 'load', kind: 'model.load', status: 'queued', payload: { artifact_id: 'First' } } as JobResource;
+  act(() => useJobStore.getState().setJobs([job]));
+  view.rerender(<LocalCheckpoints catalog={{ ...catalog, pendingLoadId: null }} />);
+  expect(first.getByRole('progressbar')).toHaveAccessibleName('First load progress');
+  act(() => useJobStore.getState().setJobs([]));
+  expect(first.getByRole('progressbar')).toHaveAccessibleName(/Estimated share/);
+});
+
 it('uses the instance list for unload, reload and deletion while the summary is stale', async () => {
   const artifact = { id: 'a', name: 'Model', architecture: 'qwen35', format: 'tq', shard_count: 1,
     total_bytes: 100, tensor_count: 1, record_count: 1, dtypes: [], complete: true, loadable: true, modified_at: '' } as ModelArtifact;
@@ -104,8 +119,12 @@ it('uses the instance list for unload, reload and deletion while the summary is 
   await userEvent.click(screen.getByRole('button', { name: 'Delete model: Model' }));
   expect(prepareModelDeletion).toHaveBeenCalledExactlyOnceWith('a');
   catalog.runtime = { model: 'Model' };
-  catalog.instances = [{ id: 'instance', model: 'Model', state: 'ready' } as typeof catalog.instances[number]];
+  catalog.instances = [{ id: 'instance', model: 'Model', state: 'loading' } as typeof catalog.instances[number]];
   view.rerender(<LocalCheckpoints catalog={catalog} />);
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  catalog.instances[0].state = 'ready';
+  view.rerender(<LocalCheckpoints catalog={catalog} />);
+  expect(screen.queryByRole('progressbar')).toBeNull();
   expect(screen.getByRole('button', { name: 'Delete model: Model' })).toBeDisabled();
   await userEvent.click(screen.getByRole('button', { name: 'Unload' }));
   expect(catalog.unloadInstance).toHaveBeenCalledExactlyOnceWith('instance');
@@ -116,8 +135,13 @@ it('uses the instance list for unload, reload and deletion while the summary is 
   await userEvent.click(screen.getByRole('button', { name: 'Unload' }));
   expect(catalog.unloadInstance).toHaveBeenCalledTimes(2);
 
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  catalog.instances[0].state = 'unloading';
+  view.rerender(<LocalCheckpoints catalog={catalog} />);
+  expect(screen.queryByRole('progressbar')).toBeNull();
   catalog.instances = [];
   view.rerender(<LocalCheckpoints catalog={catalog} />);
+  expect(screen.getByRole('progressbar')).toHaveAccessibleName(/Estimated share/);
   const load = screen.getByRole('button', { name: 'Load' });
   expect(load).toBeEnabled();
   await userEvent.click(load);
@@ -289,7 +313,7 @@ it('lists independent tables with file access but no load controls or pressure b
   render(<LocalCheckpoints catalog={catalog} />);
   const group = screen.getByRole('region', { name: 'Qwen3.8-Flash-Next' });
   expect(group.querySelectorAll('.model-row')).toHaveLength(3);
-  expect(screen.getByText('1 local models · 2 companion assets')).toBeInTheDocument();
+  expect(screen.getByText('1 local model · 2 companion assets')).toBeInTheDocument();
   for (const kind of ['PLE', 'Engram']) {
     const row = screen.getByText(`Independently usable ${kind}`).closest('.model-row')!;
     expect(row).toHaveTextContent('1 GiB · 2 shards');
@@ -300,4 +324,23 @@ it('lists independent tables with file access but no load controls or pressure b
     expect(openModelFiles).toHaveBeenLastCalledWith(kind.toLowerCase());
   }
   expect(screen.getAllByRole('button', { name: 'Load' })).toHaveLength(1);
+});
+
+it('shows the built-in head and groups the projector and optional head with their GGUF model', () => {
+  const base = { architecture: 'clip', format: 'gguf', shard_count: 1, complete: true, loadable: false, total_bytes: 1024 };
+  const artifacts = [
+    { ...base, id: 'vision', name: 'mmproj-BF16', asset_kind: 'mmproj' },
+    { ...base, id: 'head', name: 'mtp-Orion-Q8_0', asset_kind: 'mtp' },
+    { ...base, id: 'main', name: 'Orion-Q8_0', architecture: 'orion', asset_kind: 'model', has_native_mtp: true,
+      shard_count: 2, projector_id: 'vision', mtp_ids: ['head'], loadable: true },
+  ] as ModelArtifact[];
+  const catalog = { artifacts, filteredArtifacts: artifacts, instances: [], busy: false, modelFilter: '' } as unknown as ReturnType<typeof useModelCatalog>;
+  render(<LocalCheckpoints catalog={catalog} />);
+  const group = within(screen.getByRole('region', { name: 'Orion' }));
+  expect(group.getByText('Built-in MTP')).toBeVisible();
+  expect(group.getByText('External MTP head')).toBeVisible();
+  expect(group.getByText('Vision projector')).toBeVisible();
+  expect(group.getAllByRole('button', { name: 'Load' })).toHaveLength(1);
+  expect(group.getAllByRole('button', { name: 'Model files' })).toHaveLength(3);
+  expect(screen.getByText('1 local model · 2 companion assets')).toBeVisible();
 });

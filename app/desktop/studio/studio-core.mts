@@ -1,5 +1,4 @@
 import type { ChildProcess } from 'node:child_process';
-import { join } from 'node:path';
 import { engineEnvironment, packagedRuntime, usableProgram, type RuntimeLookup } from '../../shared/desktop.ts';
 import type { Writable } from 'node:stream';
 import type { StudioConfig, StudioStatus } from '../../web/shared/platform/studio.ts';
@@ -298,13 +297,13 @@ export async function startLocal(
     throw new Error('Studio\u2019s server is already starting or unavailable. Retry after it stops; a second backend will not be launched.');
   }
 
-  const dataDir = join(paths.dataDir, 'ts');
+  const { dataDir } = paths;
   await checkLocalPort(deps.net, config.local_service_port);
   signal?.throwIfAborted();
   const { program, entry } = resolveServerProgram({
     fs, platform, ...paths, development: deps.development,
   });
-  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const logPath = `${dataDir}/${LOG_FILE}`;
   const logFd = openLog({ fs }, logPath);
   const logOffset = fs.fstatSync(logFd).size;

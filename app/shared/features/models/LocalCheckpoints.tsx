@@ -1,10 +1,11 @@
 import { useEffect, useId, useState, type CSSProperties } from 'react';
-import { useSharedDisplay } from '@shared/presentation';
+import { useSharedDisplay, useSharedJobStore } from '@shared/presentation';
 import { ListToolbar } from '@shared/ui/ListToolbar';
 import { Icon, SectionLabel, TMPanel, EmptyPanel } from '@shared/ui/display';
 import type { ModelCatalog } from '@shared/types/catalog';
 import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
-import { ModelLoadProgress } from '@shared/features/models/ModelLoadProgress';
+import { findModelLoadJob } from '@shared/features/models/ModelLoadProgress';
+import { ModelLoadProgressView } from '@shared/features/models/ModelLoadProgressView';
 import { formatNumber } from '@shared/formatters';
 import { ModelPressureBars } from '@shared/features/models/ModelMemoryPressure';
 import { availableResidentMemory, hasSeparateVram } from '@shared/features/runtime/memoryArchitecture';
@@ -14,9 +15,14 @@ import { serverCapabilities } from '@shared/types/server-capabilities';
 import { groupCheckpoints } from '@shared/features/models/checkpointGroups';
 import { ggufShard } from '@shared/inference/models/gguf-shard';
 
+function countLabel(count: number, noun: string) {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`;
+}
+
 /** Render catalog artifacts and connect lifecycle actions to their human-readable names. */
 export function LocalCheckpoints({ catalog, capabilities: suppliedCapabilities = {}, companionMode = 'both' }: { catalog: ModelCatalog; capabilities?: { files?: boolean; settings?: boolean; deletion?: boolean; modelDeletion?: boolean; companions?: boolean }; companionMode?: 'path' | 'registered-id' | 'both' }) {
   const { tr, readLoadContext } = useSharedDisplay();
+  const jobs = useSharedJobStore(state => state.jobs);
   const { runtime, artifacts, busy, instances, modelFilter,
     setModelFilter, filteredArtifacts, unloadInstance, loadArtifact, chooseModelDirectory, openModelFiles, prepareModelDeletion } = catalog;
   const capabilities = { ...serverCapabilities(), ...suppliedCapabilities };
@@ -28,6 +34,7 @@ export function LocalCheckpoints({ catalog, capabilities: suppliedCapabilities =
   const headingId = useId();
   const isComponent = (item: typeof artifacts[number]) => !!item.asset_kind && item.asset_kind !== 'model';
   const components = artifacts.filter(isComponent).length;
+  const modelCount = artifacts.length - components;
   useEffect(() => { setCompanions({}); }, [catalog.connectionRevision]);
   const activeInstances = new Map(instances.filter(item => item.state !== 'failed').map(item => [item.model, item]));
   const visibleArtifacts = filteredArtifacts.filter(item =>
@@ -51,8 +58,8 @@ export function LocalCheckpoints({ catalog, capabilities: suppliedCapabilities =
     <>
       <SectionLabel
         title={tr('本地检查点', 'Local checkpoints')}
-        subtitle={tr(`${artifacts.length - components} 个本地模型${components ? ` · ${components} 个配套资产` : ''}`,
-          `${artifacts.length - components} local models${components ? ` · ${components} companion assets` : ''}`)}
+        subtitle={tr(`${modelCount} 个本地模型${components ? ` · ${components} 个配套资产` : ''}`,
+          `${countLabel(modelCount, 'local model')}${components ? ` · ${countLabel(components, 'companion asset')}` : ''}`)}
       />
       <ListToolbar label={tr('搜索本地检查点', 'Search local checkpoints')} placeholder={tr('按模型名称搜索', 'Search model names')}
         query={modelFilter} onQueryChange={setModelFilter} count={visibleArtifacts.length} total={artifacts.length}
@@ -81,7 +88,7 @@ export function LocalCheckpoints({ catalog, capabilities: suppliedCapabilities =
               <span>{(() => {
                 const count = family.models.reduce((sum, group) => sum + group.artifacts.filter(isComponent).length, 0);
                 return tr(`${family.count - count} 个版本${count ? ` · ${count} 个配套资产` : ''}`,
-                  `${family.count - count} variants${count ? ` · ${count} companion assets` : ''}`);
+                  `${countLabel(family.count - count, 'variant')}${count ? ` · ${countLabel(count, 'companion asset')}` : ''}`);
               })()}</span>
             </header>
             <div className="model-list" style={{ '--checkpoint-group-rows': family.models.map(group => `auto repeat(${group.artifacts.length}, minmax(0, 1fr))`).join(' ') } as CSSProperties}>
@@ -95,7 +102,9 @@ export function LocalCheckpoints({ catalog, capabilities: suppliedCapabilities =
               const validCompanion = Boolean(companion && (companionMode === 'path'
                 || (companionMode === 'both' && /^(?:\/(?!\/)|[A-Za-z]:[\\/])/.test(companion))
                 || artifacts.some(candidate => candidate.id === companion && candidate.id !== item.id && candidate.format === 'gguf' && candidate.complete === true && isCompanionId)));
-              const componentLabel = item.asset_kind === 'mtp' ? tr('原生 MTP 头', 'Native MTP head')
+              const linked = component && group.artifacts.some(model => model.projector_id === item.id || model.mtp_ids?.includes(item.id));
+              const componentLabel = item.asset_kind === 'mmproj' ? tr('视觉投影', 'Vision projector')
+                : item.asset_kind === 'mtp' ? tr('外置 MTP 头', 'External MTP head')
                 : item.asset_kind === 'engram' ? tr('可独立使用的Engram', 'Independently usable Engram')
                 : item.asset_kind === 'dflash2' ? item.architecture === 'dfly2' ? tr('DFly2 草稿', 'DFly2 draft')
                   : item.architecture === 'dspark' ? tr('DSpark 草稿', 'DSpark draft')
@@ -103,11 +112,13 @@ export function LocalCheckpoints({ catalog, capabilities: suppliedCapabilities =
                   : tr('DFlash2 草稿 · 目标未知', 'DFlash2 draft · Target unknown') : tr('可独立使用的PLE', 'Independently usable PLE');
               const instance = activeInstances.get(item.name);
               const loaded = Boolean(instance);
+              const loadJob = findModelLoadJob(jobs, item.name, item.id);
+              const showMemory = !loaded && !loadJob && catalog.pendingLoadId !== item.id;
               const placement = instance?.memory?.ram_weight_bytes != null
                 ? instance.memory.ram_weight_bytes > 0 ? 'stream' : 'vram'
                 : (catalog.loadContextForModel?.(item.name) ?? readLoadContext(item.name)).jev_weights ?? 'stream';
               const memory = estimateModelWeights(item, placement);
-              const streamsExperts = !loaded && item.loadable && (item.estimated_weight_bytes_by_role?.experts ?? 0) > 0
+              const streamsExperts = showMemory && item.loadable && (item.estimated_weight_bytes_by_role?.experts ?? 0) > 0
                 && loadMemory != null && item.estimated_resident_weight_bytes != null && item.estimated_resident_weight_bytes > loadMemory;
               const unavailableLabel = item.support_error ? tr('后端暂不支持', 'Backend unsupported') : item.complete && item.format === 'hf'
                 ? tr('需先转换', 'Convert first') : item.missing_shards
@@ -115,15 +126,19 @@ export function LocalCheckpoints({ catalog, capabilities: suppliedCapabilities =
               const streamingNotice = tr('剩余内存不足，超出部分专家会被放入 SSD 进行流式加载推理。',
                 'Insufficient remaining memory. Experts that do not fit will be streamed from SSD during inference.');
               return (
-                <div className={component ? 'model-row component-asset-row' : 'model-row'} key={item.id}>
+                <div className={component ? 'model-row component-asset-row' : 'model-row'} data-linked={linked || undefined} key={item.id}>
                   <span className={component ? 'model-state' : loaded ? 'model-state active'
                     : item.loadable ? 'model-state' : 'model-state failed'} />
                   <div className="checkpoint-row-details">
                     <strong>{item.format === 'gguf' ? ggufShard(item.name)?.stem ?? item.name : item.name}</strong>
-                    {component && <small className="component-asset-label">{componentLabel}</small>}
+                    {component && <small className="component-asset-label"><span>{componentLabel}</span>
+                      {linked && item.asset_kind === 'mmproj' && tr(' · 默认随主模型加载', ' · Loads with the model by default')}
+                      {linked && item.asset_kind === 'mtp' && tr(' · 仅在主模型没有内置 MTP 时可选', ' · Optional when no built-in head is present')}
+                    </small>}
+                    {item.has_native_mtp && <small>{tr('内置 MTP', 'Built-in MTP')}</small>}
                     <small>{gib(item.total_bytes)} · {item.missing_shards
                       ? tr(`${item.shard_count} 个分片，缺 ${item.missing_shards} 片`, `${item.shard_count} shards, ${item.missing_shards} missing`)
-                      : tr(`${item.shard_count} 个分片`, `${item.shard_count} shards`)}</small>
+                      : tr(`${item.shard_count} 个分片`, countLabel(item.shard_count, 'shard'))}</small>
                     {!component && <small>{item.structured_decisions
                       ? placement === 'stream' ? <>{tr('按需使用 RAM 与 SSD 流式加载', 'Streams from RAM and SSD on demand')}</>
                         : <>{tr('预计显存常驻', 'Estimated resident VRAM')} {gib(memory?.vram)}</>
@@ -134,7 +149,7 @@ export function LocalCheckpoints({ catalog, capabilities: suppliedCapabilities =
                       {instance.context_size != null && ` · ${formatNumber(instance.context_size)} ctx`}
                       {instance.pinned ? ` · ${tr('固定', 'Pinned')}` : instance.idle_ttl_seconds != null ? ` · TTL ${instance.idle_ttl_seconds}s` : ''}
                     </small>}
-                    {!component && <ModelLoadProgress model={item.name} artifactId={item.id} />}
+                    {!component && loadJob && <ModelLoadProgressView job={loadJob} model={item.name} tr={tr} />}
                     {!loaded && item.gguf_companion_required && <details className="model-companion-picker">
                       <summary>{tr('Engram 配套文件', 'Engram companion')}</summary>
                       {companionMode !== 'path' &&
@@ -153,7 +168,7 @@ export function LocalCheckpoints({ catalog, capabilities: suppliedCapabilities =
                       {!loaded && !item.loadable && <em className="failed" id={`checkpoint-unavailable-${item.id}`} title={item.support_error || item.error || unavailableLabel}>{unavailableLabel}</em>}
                       {streamsExperts && <small className="model-streaming-notice" id={`expert-streaming-${item.id}`} title={streamingNotice}>{streamingNotice}</small>}
                     </div>
-                    {!(item.structured_decisions && placement === 'stream') && <div className="local-checkpoint-memory">
+                    {showMemory && !(item.structured_decisions && placement === 'stream') && <div className="local-checkpoint-memory">
                     <ModelPressureBars weights={memory?.total} roles={item.estimated_weight_bytes_by_role}
                       combineMemory={item.structured_decisions && placement === 'stream'}
                       system={system} available={available} combineMoe showDetails={false}

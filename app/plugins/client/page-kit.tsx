@@ -45,7 +45,7 @@ export function usePageRead(api, view, params, refreshKey) {
   const identity = view + ':' + key + ':' + refreshKey;
   useEffect(() => {
     const controller = new AbortController();
-    const polling = ['overview', 'models', 'resources', 'downloads'].includes(view);
+    const polling = ['overview', 'resources', 'downloads'].includes(view);
     let timer; let pending = false;
     setSnapshot({ loading: true, values: {}, identity });
     async function read() {

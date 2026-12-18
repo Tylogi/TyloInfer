@@ -1,23 +1,27 @@
 import type { NativeHost } from '../native-host.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { readdir, readFile, realpath, stat, lstat, rm, rmdir } from 'node:fs/promises';
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { readdir, realpath, stat } from 'node:fs/promises';
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { Optimizations } from './optimizations.ts';
 import { Database } from '../db/database.ts';
-import { ServerError } from '../errors.ts';
+import { errorMessage, ServerError } from '../errors.ts';
 import { Model, type LoadOptions, type ModelDescription } from './model.ts';
 import { ModelPolicy } from './policy.ts';
 import type {
   CacheProfile,
+  GgufDetails,
   ModelsConfiguration,
   ModelResources,
   NativeRuntimeStatus,
 } from './types.ts';
 import type { Hardware } from '../hardware.ts';
+import { checkpoint, missing, modelFiles, removeModelFiles, validateConfig, type FileEntry } from './model-files.ts';
 import { ggufShard } from './gguf-shard.ts';
-import { isNativeMtpHead } from './components.ts';
+import { summarizeInspection, type ModelSummary } from './analysis.ts';
+import { modelComponents } from './components.ts';
+import { companionCandidates } from './gguf-companions.ts';
 
 const execute = promisify(execFile);
 
@@ -50,6 +54,11 @@ export interface ModelsOptions {
 }
 
 export interface ModelRecord {
+  signature?: string;
+  summary?: ModelSummary;
+  inspectionError?: string;
+  projector?: { signature: string; summary: ModelSummary };
+  gguf?: GgufDetails;
   id: string;
   name: string;
   path?: string;
@@ -70,11 +79,18 @@ export interface RemoteNode {
   models?: Record<string, string>;
 }
 
-interface FileEntry {
-  path: string;
-  bytes: number;
-  modified: number;
-  inode: number;
+// A partial download or unreadable folder must not prevent startup.
+function skipUnavailable(error: unknown) {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code && [
+    'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ESTALE', 'model_shard_missing',
+    'model_directory_depth', 'model_file_type', 'model_symlink', 'invalid_model',
+  ].includes(code)) return;
+  throw error;
+}
+
+function inspectionFailed(error: unknown) {
+  return error instanceof RangeError || error instanceof ServerError && error.code === 'model_inspection_failed';
 }
 
 export class Models {
@@ -82,6 +98,7 @@ export class Models {
   readonly database: Database;
   readonly optimizations: Optimizations;
   readonly options: ModelsOptions;
+  private readonly configuredRoots: Set<string>;
   private instances = new Map<string, Model>();
   private localReservations = new Map<string, number | null>();
   private get reservations() {
@@ -95,16 +112,11 @@ export class Models {
 
   constructor(database: Database, options: ModelsOptions) {
     this.database = database;
+    this.configuredRoots = new Set(options.roots.map(root => resolve(root)));
     this.optimizations = new Optimizations(options, () => this.reservations.size > 0);
     this.options = {
       ...options,
-      roots: [
-        ...new Set(
-          [...options.roots, ...database.getSetting<string[]>('modelRoots', [])].map((root) =>
-            resolve(root),
-          ),
-        ),
-      ],
+      roots: [...new Set([...this.configuredRoots, ...database.getSetting<string[]>('modelRoots', [])])],
     };
     for (const [name, value] of Object.entries({
       maxInstances: options.maxInstances,
@@ -136,10 +148,11 @@ export class Models {
     this.policy = new ModelPolicy(this);
   }
 
-  async list(options: { refresh?: boolean } = {}): Promise<ModelDescription[]> {
+  async list(options: { refresh?: boolean; includeComponents?: boolean } = {}): Promise<ModelDescription[]> {
     this.assertOpen();
     if (!this.initialized || options.refresh) await this.refresh();
     return this.records()
+      .filter(record => options.includeComponents || !record.gguf?.component)
       .map((record) => this.object(record).describe())
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   }
@@ -149,7 +162,7 @@ export class Models {
   }
 
   async get(idOrAlias: string): Promise<Model> {
-    if (this.closed) throw new ServerError(503, 'models_closed', 'Models are shutting down');
+    this.assertOpen();
     if (!this.initialized) await this.refresh();
     return this.object(this.lookup(idOrAlias));
   }
@@ -187,11 +200,20 @@ export class Models {
   }
 
   private records(): ModelRecord[] {
-    return (
-      this.database.connection.prepare('SELECT record FROM models').all() as Array<{
-        record: string;
-      }>
-    ).map((row) => JSON.parse(row.record) as ModelRecord);
+    const rows = this.database.connection.prepare('SELECT record FROM models').all();
+    return rows.map(row => JSON.parse(row.record as string) as ModelRecord);
+  }
+
+  private saveRecord(record: ModelRecord): void {
+    this.database.connection.prepare(
+      'INSERT INTO models(id,record) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record',
+    ).run(record.id, JSON.stringify(record));
+    this.instances.get(record.id)?.updateRecord(record);
+  }
+
+  private forget(id: string): void {
+    this.instances.get(id)?.invalidate();
+    this.instances.delete(id);
   }
 
   private record(id: string): ModelRecord | undefined {
@@ -200,115 +222,165 @@ export class Models {
     return row ? (JSON.parse(row.record) as ModelRecord) : undefined;
   }
 
-  refresh(): Promise<void> {
-    if (this.closed)
-      return Promise.reject(new ServerError(503, 'models_closed', 'Models are shutting down'));
-    if (!this.refreshPromise)
-      this.refreshPromise = this.scan().finally(() => {
-        this.refreshPromise = undefined;
-      });
+  async refresh(): Promise<void> {
+    this.assertOpen();
+    this.refreshPromise ??= this.scan().finally(() => { this.refreshPromise = undefined; });
     return this.refreshPromise;
   }
 
+  private saveRoots(roots: string[]): void {
+    this.database.setSetting('modelRoots', roots);
+    this.options.roots = [...new Set([...this.configuredRoots, ...roots])];
+  }
+
+  private async pruneMissing(): Promise<void> {
+    const removed = new Set<string>();
+    for (const root of this.database.getSetting<string[]>('modelRoots', [])) {
+      if (await missing(root, 'directory')) removed.add(root);
+    }
+    if (removed.size) {
+      this.saveRoots(this.database.getSetting<string[]>('modelRoots', []).filter(root => !removed.has(root)));
+    }
+    for (const record of this.records()) {
+      if (!record.path || !await missing(record.path, record.format === 'safetensors' ? 'directory' : 'file')) continue;
+      const model = this.instances.get(record.id);
+      const state = model?.describe();
+      if (model?.transitioning || state?.activeRequests || (state && !['unloaded', 'failed'].includes(state.state))) continue;
+      const result = this.database.connection.prepare('DELETE FROM models WHERE id=? AND record=?')
+        .run(record.id, JSON.stringify(record));
+      if (result.changes) this.forget(record.id);
+    }
+  }
+
   private async scan(): Promise<void> {
+    await this.pruneMissing();
     for (const root of this.options.roots) {
       try {
-        await this.scanDirectory(await realpath(root), 0);
+        await this.scanDirectory(await realpath(root), 0, true);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        skipUnavailable(error);
       }
     }
+    // A file registered directly need not belong to a discovery root.
+    for (const { path } of this.records()) {
+      if (!path || this.options.roots.some(root => inside(root, path))) continue;
+      if (await realpath(path).catch(() => null) === path) await this.registerFile(path).catch(skipUnavailable);
+    }
+    await this.linkCompanions();
     this.initialized = true;
   }
 
   async discover(directory: string): Promise<ModelDescription[]> {
-    if (this.closed) throw new ServerError(503, 'models_closed', 'Models are shutting down');
+    this.assertOpen();
+    await this.pruneMissing();
     const canonical = await realpath(directory);
     if (!(await stat(canonical)).isDirectory())
       throw new ServerError(400, 'model_directory', 'Expected a model directory');
     await this.scanDirectory(canonical, 0);
-    const roots = new Set([
-      ...this.options.roots,
-      ...this.database.getSetting<string[]>('modelRoots', []),
-      canonical,
-    ]);
-    this.database.setSetting('modelRoots', [...roots]);
-    this.options.roots = [...roots];
+    await this.linkCompanions();
+    const roots = this.database.getSetting<string[]>('modelRoots', []);
+    if (!roots.includes(canonical)) this.saveRoots([...roots, canonical]);
     return this.records()
       .filter((record) => record.path && inside(canonical, record.path))
       .map((record) => this.object(record).describe());
   }
 
-  private async scanDirectory(directory: string, depth: number): Promise<void> {
+  private async scanDirectory(directory: string, depth: number, automatic = false): Promise<void> {
     if (depth > 32)
-      throw new ServerError(
-        400,
-        'model_directory_depth',
-        'Model directory nesting exceeds 32 levels',
-      );
+      throw new ServerError(400, 'model_directory_depth', 'Model directory nesting exceeds 32 levels');
     const entries = await readdir(directory, { withFileTypes: true });
-    if (
-      entries.some((entry) => entry.name === 'config.json') &&
-      entries.some(
-        (entry) =>
-          entry.name.endsWith('.safetensors') || entry.name.endsWith('.safetensors.index.json'),
-      )
-    ) {
-      await this.register(directory);
+    if (entries.some(e => e.name === 'config.json') &&
+        entries.some(e => /\.safetensors(?:\.index\.json)?$/.test(e.name))) {
+      await this.registerFile(directory);
       return;
     }
     for (const entry of entries) {
       if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
       const path = join(directory, entry.name);
-      if (entry.isDirectory()) await this.scanDirectory(path, depth + 1);
-      else if (entry.isFile() && ['.tq', '.gguf'].includes(extname(entry.name).toLowerCase())) {
-        const shard = extname(entry.name).toLowerCase() === '.gguf' ? ggufShard(entry.name) : null;
-        if (!shard || shard.index === 1) await this.register(path);
+      try {
+        if (entry.isDirectory()) await this.scanDirectory(path, depth + 1, automatic);
+        else if (entry.isFile() && /\.(tq|gguf)$/i.test(entry.name) && (ggufShard(entry.name)?.index ?? 1) === 1)
+          await this.registerFile(path);
+      } catch (error) {
+        if (!automatic) throw error;
+        skipUnavailable(error);
       }
     }
   }
 
   async register(path: string, name?: string): Promise<Model> {
-    if (this.closed) throw new ServerError(503, 'models_closed', 'Models are shutting down');
-    let canonical = await realpath(path);
-    const info = await stat(canonical);
-    let format: ModelRecord['format'];
-    if (info.isDirectory()) {
-      const config: unknown = JSON.parse(await readFile(join(canonical, 'config.json'), 'utf8'));
-      if (!config || typeof config !== 'object' || Array.isArray(config))
-        throw new ServerError(400, 'invalid_model', 'Model config must be an object');
-      const files = await readdir(canonical);
-      if (!files.some((file) => file.endsWith('.safetensors')))
-        throw new ServerError(400, 'invalid_model', 'Model directory has no safetensors weights');
-      format = 'safetensors';
-    } else if (info.isFile() && extname(canonical).toLowerCase() === '.gguf') format = 'gguf';
-    else if (info.isFile() && extname(canonical).toLowerCase() === '.tq') format = 'tq';
-    else
-      throw new ServerError(
-        400,
-        'invalid_model',
-        'Expected a TQ/GGUF file or a safetensors model directory',
-      );
-    const manifest = await this.files(canonical);
-    const shard = format === 'gguf' ? ggufShard(basename(canonical)) : null;
-    if (shard) canonical = manifest[0]!.path;
+    const model = await this.registerFile(path, name);
+    await this.linkCompanions();
+    return model;
+  }
+
+  private async registerFile(path: string, name?: string): Promise<Model> {
+    this.assertOpen();
+    const { path: canonical, name: defaultName, format, manifest } = await checkpoint(path);
     const id = createHash('sha256').update(`local:${canonical}`).digest('hex').slice(0, 24);
+    const signature = createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
+    const previous = this.record(id);
+    const modelName = name?.trim() || previous?.name || defaultName;
+    if (previous?.signature === signature && previous.summary) {
+      if (previous.name !== modelName) {
+        previous.name = modelName;
+        this.saveRecord(previous);
+      }
+      return this.object(previous);
+    }
+    if (format === 'safetensors') await validateConfig(canonical);
     const record: ModelRecord = {
-      id,
-      name: name?.trim() || shard?.stem || basename(canonical, extname(canonical)),
-      path: canonical,
-      source: 'local',
-      format,
+      id, signature, name: modelName, path: canonical, source: 'local', format,
       bytes: manifest.reduce((sum, file) => sum + file.bytes, 0),
     };
-    this.database.connection
-      .prepare(
-        'INSERT INTO models(id,record) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record',
-      )
-      .run(id, JSON.stringify(record));
-    const existing = this.instances.get(id);
-    if (existing) existing.updateRecord(record);
+    if (this.options.executable) {
+      try {
+        const inspection = await this.inspect(record, false, {});
+        if (format === 'gguf') record.gguf = { shards: manifest.length, ...modelComponents(inspection) };
+        record.summary = summarizeInspection(inspection, format);
+      } catch (error) {
+        if (!inspectionFailed(error)) throw error;
+        record.inspectionError = 'Model metadata could not be read';
+      }
+    } else record.inspectionError = 'No model inspector configured';
+    this.saveRecord(record);
     return this.object(record);
+  }
+
+  private async linkCompanions() {
+    for (const { model, mtpIds, projectors } of companionCandidates(this.records())) {
+      const candidate = projectors.length === 1 ? projectors[0] : undefined;
+      const projector = candidate && await this.projectorSummary(model, candidate);
+      const gguf = {
+        ...model.gguf,
+        mtpIds: mtpIds.length ? mtpIds : undefined,
+        projectorId: projector ? candidate?.id : undefined,
+      };
+      const updated = { ...model, gguf, projector };
+      const before = JSON.stringify(model);
+      const after = JSON.stringify(updated);
+      if (before === after) continue;
+      const result = this.database.connection.prepare('UPDATE models SET record=? WHERE id=? AND record=?')
+        .run(after, model.id, before);
+      if (result.changes) this.instances.get(model.id)?.updateRecord(updated);
+    }
+  }
+
+  private async projectorSummary(model: ModelRecord, projector: ModelRecord & { path: string }) {
+    const signature = projector.signature;
+    if (!signature || await realpath(projector.path).catch(() => null) !== projector.path) return;
+    if (model.projector?.signature === signature) return model.projector;
+    try {
+      const inspection = await this.inspect(model, false, { companionPaths: [projector.path] });
+      const config = inspection.config as Record<string, unknown> | undefined;
+      if (config?.vision_config && model.gguf) {
+        const summary = summarizeInspection(inspection, model.format);
+        return { signature, summary: { ...summary, shards: model.gguf.shards } };
+      }
+    } catch (error) {
+      // An incompatible optional projector must not prevent text-only inference.
+      if (!inspectionFailed(error)) throw error;
+    }
   }
 
   aliases(): Array<{ alias: string; modelId: string }> {
@@ -495,59 +567,46 @@ export class Models {
   async inspect(record: ModelRecord, analysis = false, settings = this.effectiveSettings(record.id)): Promise<Record<string, unknown>> {
     if (!record.path)
       throw new ServerError(409, 'remote_model', 'File analysis is available for local models');
-    if (!this.options.executable)
-      throw new ServerError(
-        503,
-        'engine_unconfigured',
-        'Configure a native engine executable for model analysis',
-      );
+    const { executable, host, runtimeArguments: args = [], runtimeEnvironment } = this.options;
+    if (!executable)
+      throw new ServerError(503, 'engine_unconfigured', 'Configure a native engine executable for model analysis');
     try {
-      const companions = await this.companionArguments(record, settings);
-      if (this.options.host) {
-        const args = this.options.runtimeArguments ?? [];
+      if (host) {
         const config = args.indexOf('--config');
-        return await this.options.host.request('model.inspect', {
-          path: record.path, include_tensors: true, analysis, companions: companions.filter((_,i) => i % 2 === 1),
+        return await host.request('model.inspect', {
+          path: record.path, include_tensors: true, analysis,
+          companions: await this.companionPaths(record, settings),
           config: config >= 0 ? args[config + 1] : undefined,
         });
       }
-      const result = await execute(
-        this.options.executable,
-        [
-          ...(this.options.runtimeArguments ?? []),
-          '--model',
-          record.path,
-          '--inspect-model-json',
-          ...companions,
-        ],
-        {
-          env: { ...process.env, ...this.options.runtimeEnvironment },
-          maxBuffer: 16 * 1024 * 1024,
-          timeout: 30_000,
-          windowsHide: true,
-        },
-      );
-      const value: unknown = JSON.parse(result.stdout);
+      const companions = await this.companionArguments(record, settings);
+      const { stdout } = await execute(executable, [...args, '--model', record.path, '--inspect-model-json', ...companions], {
+        env: { ...process.env, ...runtimeEnvironment },
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: 30_000,
+        windowsHide: true,
+      });
+      const value: unknown = JSON.parse(stdout);
       if (!value || typeof value !== 'object' || Array.isArray(value))
         throw new Error('Inspector returned invalid metadata');
       return value as Record<string, unknown>;
     } catch (error) {
-      throw new ServerError(
-        422,
-        'model_inspection_failed',
-        error instanceof Error ? error.message : String(error),
-      );
+      throw new ServerError(422, 'model_inspection_failed', errorMessage(error));
     }
   }
 
   async companionArguments(record: ModelRecord, settings: LoadOptions): Promise<string[]> {
-    if (!settings.companionPaths?.length && !settings.mtpModelId) return [];
+    const paths = await this.companionPaths(record, settings);
+    return paths.flatMap(path => ['--gguf-companion', path]);
+  }
+
+  private async companionPaths(record: ModelRecord, settings: LoadOptions): Promise<string[]> {
+    const projector = record.gguf?.projectorId && settings.companionPaths === undefined
+      ? this.record(record.gguf.projectorId) : undefined;
+    const companions = settings.companionPaths ?? (projector?.path ? [projector.path] : []);
+    if (!companions.length && !settings.mtpModelId) return [];
     if (record.format !== 'gguf')
-      throw new ServerError(
-        422,
-        'companion_unsupported',
-        'External GGUF companions require a GGUF model',
-      );
+      throw new ServerError(422, 'companion_unsupported', 'External GGUF companions require a GGUF model');
     const paths = new Set<string>();
     if (settings.mtpModelId) {
       if (settings.draftModelId)
@@ -555,81 +614,36 @@ export class Models {
       const head = this.record(settings.mtpModelId);
       if (!head?.path || head.source !== 'local' || head.format !== 'gguf' || head.id === record.id)
         throw new ServerError(400, 'invalid_mtp_model', 'Native MTP requires a separate registered GGUF head');
-      if (!isNativeMtpHead(await this.inspect(head, false, {})))
+      if (record.gguf?.hasNativeMtp)
+        throw new ServerError(409, 'conflicting_drafts', 'This checkpoint already contains a native MTP head');
+      if (modelComponents(await this.inspect(head, false, {})).component !== 'mtp')
         throw new ServerError(422, 'invalid_mtp_model', 'The selected checkpoint is not a native MTP head');
       paths.add(await realpath(head.path));
     }
-    for (const path of settings.companionPaths ?? []) {
+    for (const path of companions) {
       const canonical = await realpath(path),
         info = await stat(canonical);
-      const registered = this.records().some(
-        (item) => item.path && (item.path === canonical || inside(item.path, canonical)),
-      );
-      const rooted = await Promise.all(
-        this.options.roots.map(async (root) => {
-          const canonicalRoot = await realpath(root).catch(() => undefined);
-          return canonicalRoot !== undefined && inside(canonicalRoot, canonical);
-        }),
-      );
-      if (!registered && !rooted.some(Boolean))
-        throw new ServerError(
-          403,
-          'companion_unregistered',
-          'Register the table model or its directory before using it as a companion',
-        );
+      const registered = this.records().find(item => item.path && inside(item.path, canonical));
+      if (!registered) {
+        const roots = await Promise.all(this.options.roots.map(root => realpath(root).catch(() => undefined)));
+        if (!roots.some(root => root && inside(root, canonical)))
+          throw new ServerError(403, 'companion_unregistered', 'Register the table model or its directory before using it as a companion');
+      }
+      if (record.gguf?.hasNativeMtp && registered?.gguf?.component === 'mtp')
+        throw new ServerError(409, 'conflicting_drafts', 'This checkpoint already contains a native MTP head');
       if (canonical === record.path)
         throw new ServerError(400, 'invalid_companion', 'Model cannot be its own table companion');
       if (info.isDirectory()) {
         if (!(await readdir(canonical)).some((name) => /\.(safetensors|tq)$/.test(name)))
           throw new ServerError(400, 'invalid_companion', 'Companion folder has no table files');
       } else if (!info.isFile() || !['.gguf', '.tq'].includes(extname(canonical).toLowerCase()))
-        throw new ServerError(
-          400,
-          'invalid_companion',
-          'Select a GGUF table, TQ shard, or table folder',
-        );
+        throw new ServerError(400, 'invalid_companion', 'Select a GGUF table, TQ shard, or table folder');
       paths.add(canonical);
     }
-    return [...paths].flatMap((path) => ['--gguf-companion', path]);
+    return [...paths];
   }
 
-  async files(path: string): Promise<FileEntry[]> {
-    const info = await lstat(path);
-    if (info.isSymbolicLink())
-      throw new ServerError(409, 'model_symlink', 'Model deletion does not follow symbolic links');
-    if (info.isDirectory()) {
-      const result: FileEntry[] = [];
-      for (const entry of await readdir(path))
-        result.push(...(await this.files(join(path, entry))));
-      return [...new Map(result.map((file) => [file.path, file])).values()];
-    }
-    if (!info.isFile())
-      throw new ServerError(409, 'model_file_type', 'Model contains a non-regular file');
-    const match = extname(path).toLowerCase() === '.gguf' ? ggufShard(basename(path)) : null;
-    if (match) {
-      const result: FileEntry[] = [];
-      for (let index = 1; index <= match.count; index++) {
-        const shard = join(
-          dirname(path),
-          `${match.stem}-${String(index).padStart(5, '0')}-of-${match.total}${match.extension}`,
-        );
-        const item = await lstat(shard).catch(error => {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-            throw new ServerError(409, 'model_shard_missing', 'One or more GGUF shards are missing');
-          throw error;
-        });
-        if (!item.isFile() || item.isSymbolicLink())
-          throw new ServerError(
-            409,
-            'model_shard_missing',
-            'Every GGUF shard must be a regular file',
-          );
-        result.push({ path: shard, bytes: item.size, modified: item.mtimeMs, inode: item.ino });
-      }
-      return result;
-    }
-    return [{ path, bytes: info.size, modified: info.mtimeMs, inode: info.ino }];
-  }
+  readonly files = modelFiles;
 
   async deletion(
     record: ModelRecord,
@@ -654,57 +668,23 @@ export class Models {
     const actual = Buffer.from(token);
     if (actual.length !== expected.length || !timingSafeEqual(expected, actual))
       throw new ServerError(409, 'deletion_changed', 'Deletion confirmation is stale');
-    const overlap = this.records().filter(
-      (other) =>
-        other.id !== record.id &&
-        other.path &&
-        plan.files.some((file) => file.path === other.path || inside(other.path!, file.path)),
-    );
-    if (overlap.length)
-      throw new ServerError(
-        409,
-        'model_files_shared',
-        'Other registered models reference these files',
-      );
-    for (const other of this.records().filter((item) => item.id !== record.id)) {
+    const overlaps = (path: string) => plan.files.some(file => inside(path, file.path));
+    for (const other of this.records()) {
+      if (other.id === record.id) continue;
+      if (other.path && overlaps(other.path))
+        throw new ServerError(409, 'model_files_shared', 'Other registered models reference these files');
       const settings = this.effectiveSettings(other.id);
-      if (settings.jevModelId === record.id || settings.draftModelId === record.id || settings.mtpModelId === record.id)
+      if ([other.gguf?.projectorId, settings.jevModelId, settings.draftModelId, settings.mtpModelId].includes(record.id))
         throw new ServerError(409, 'model_files_shared', 'Remove the model pairing before deleting these files');
       for (const companion of settings.companionPaths ?? []) {
         const path = await realpath(companion).catch(() => undefined);
-        if (path && plan.files.some((file) => file.path === path || inside(path, file.path)))
-          throw new ServerError(
-            409,
-            'model_files_shared',
-            'Another model uses these companion tables',
-          );
+        if (path && overlaps(path))
+          throw new ServerError(409, 'model_files_shared', 'Another model uses these companion tables');
       }
     }
-    const directory = (await lstat(record.path!)).isDirectory();
-    for (const file of plan.files) {
-      const current = await lstat(file.path);
-      if (
-        !current.isFile() ||
-        current.isSymbolicLink() ||
-        current.ino !== file.inode ||
-        current.mtimeMs !== file.modified ||
-        current.size !== file.bytes
-      )
-        throw new ServerError(409, 'deletion_changed', 'Model files changed during deletion');
-      await rm(file.path);
-    }
-    if (directory) await this.removeEmptyDirectories(record.path!);
+    await removeModelFiles(record.path!, plan.files);
     this.database.connection.prepare('DELETE FROM models WHERE id=?').run(record.id);
-    this.instances.delete(record.id);
-  }
-
-  private async removeEmptyDirectories(path: string): Promise<void> {
-    for (const entry of await readdir(path, { withFileTypes: true })) {
-      if (!entry.isDirectory() || entry.isSymbolicLink())
-        throw new ServerError(409, 'deletion_changed', 'New files appeared during deletion');
-      await this.removeEmptyDirectories(join(path, entry.name));
-    }
-    await rmdir(path);
+    this.forget(record.id);
   }
 
   private storedNodes(): RemoteNode[] {
@@ -805,10 +785,7 @@ export class Models {
         this.database.connection.prepare('DELETE FROM models WHERE id=?').run(modelId);
       this.database.connection.prepare('DELETE FROM model_nodes WHERE id=?').run(id);
     });
-    for (const modelId of modelIds) {
-      this.instances.get(modelId)?.invalidate();
-      this.instances.delete(modelId);
-    }
+    for (const modelId of modelIds) this.forget(modelId);
     this.remoteHealth.delete(id);
   }
 
@@ -869,26 +846,20 @@ export class Models {
         };
         if (current.has(record.id)) throw new Error('Remote model identities are duplicated');
         current.add(record.id);
-        this.database.connection
-          .prepare(
-            'INSERT INTO models(id,record) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record',
-          )
-          .run(record.id, JSON.stringify(record));
-        this.instances.get(record.id)?.updateRecord(record);
+        this.saveRecord(record);
       }
       for (const record of this.records().filter(
         (item) => item.nodeId === node.id && !current.has(item.id),
       )) {
         if (this.instances.get(record.id)?.describe().activeRequests) continue;
         this.database.connection.prepare('DELETE FROM models WHERE id=?').run(record.id);
-        this.instances.get(record.id)?.invalidate();
-        this.instances.delete(record.id);
+        this.forget(record.id);
       }
       this.remoteHealth.set(node.id, { healthy: true, checkedAt: new Date().toISOString() });
     } catch (error) {
       this.remoteHealth.set(node.id, {
         healthy: false,
-        error: error instanceof Error ? error.message : String(error),
+        error: errorMessage(error),
         checkedAt: new Date().toISOString(),
       });
     }
@@ -1019,10 +990,5 @@ export class Models {
 
 function inside(parent: string, child: string): boolean {
   const path = relative(parent, child);
-  return (
-    path === '' ||
-    (!path.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) &&
-      path !== '..' &&
-      !isAbsolute(path))
-  );
+  return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
 }

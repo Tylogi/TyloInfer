@@ -2,8 +2,8 @@ import type { JobResource } from '@shared/types/api';
 import { isNativePhaseLoad, nativeLoadPhase } from '@shared/features/jobs/jobProgress';
 import '@shared/features/models/model-load-progress.css';
 
-export function ModelLoadProgressView({ job, label, tr }: {
-  job: JobResource; label: string; tr: (zh: string, en: string) => string;
+export function ModelLoadProgressView({ job, model, tr }: {
+  job: JobResource; model: string; tr: (zh: string, en: string) => string;
 }) {
   const native = isNativePhaseLoad(job);
   const completed = job.progress_data?.completed_layers;
@@ -24,7 +24,7 @@ export function ModelLoadProgressView({ job, label, tr }: {
       <span className="model-load-progress-count">{layers
         ? tr(`${completed} / ${total} 层 · ${percent}`, `${completed} / ${total} layers · ${percent}`) : percent}</span>
     </div>
-    <div className="model-load-progress-track" role="progressbar" aria-label={label}
+    <div className="model-load-progress-track" role="progressbar" aria-label={tr(`${model} 加载进度`, `${model} load progress`)}
       aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress == null ? undefined : Math.round(progress * 100)}
       aria-valuetext={layers ? `${phase} · ${completed} / ${total} · ${percent}` : phase}>
       <span style={{ width: `${(progress ?? 0) * 100}%` }} />

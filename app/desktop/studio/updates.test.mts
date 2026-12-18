@@ -32,23 +32,19 @@ test('the catalog only offers verified assets for the selected Studio package', 
 test('existing update preferences and catalog are reused without fetching', async t => {
   const localData = await mkdtemp(join(tmpdir(), 'tyloinfer-studio-updates-'));
   t.after(() => rm(localData, { recursive: true, force: true }));
-  const oldLocalData = process.env.LOCALAPPDATA;
   const oldLauncher = process.env.TYLOINFER_STUDIO_LAUNCHER;
-  process.env.LOCALAPPDATA = localData;
   delete process.env.TYLOINFER_STUDIO_LAUNCHER;
   t.after(() => {
-    if (oldLocalData === undefined) delete process.env.LOCALAPPDATA;
-    else process.env.LOCALAPPDATA = oldLocalData;
     if (oldLauncher !== undefined) process.env.TYLOINFER_STUDIO_LAUNCHER = oldLauncher;
   });
-  const root = join(localData, 'com.tylogi.tyloinfer', 'updates');
+  const root = join(localData, 'updates');
   await mkdir(root, { recursive: true });
   await writeFile(join(root, 'update-preferences.json'), JSON.stringify({ automatic_check: false, automatic_download: true }));
   await writeFile(join(root, 'releases.json'), JSON.stringify({ checked_at_epoch_seconds: 1, releases: [
     normalizeRelease({ tag_name: 'v0.2.0', assets: [] }, '', false),
   ] }));
   const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('Unexpected network call'); });
-  const handlers = studioUpdateHandlers({ isPackaged: false, getPath: () => localData, getAppPath: () => localData, getVersion: () => '0.1.0', exit: () => {} }, () => {}, '0.1.0');
+  const handlers = studioUpdateHandlers({ isPackaged: false, getAppPath: () => localData, getVersion: () => '0.1.0', exit: () => {} }, localData, () => {}, '0.1.0');
   const status = await handlers.studio_update_status();
   assert.equal(status.automatic_check, false);
   assert.equal(status.automatic_download, true);
@@ -62,18 +58,14 @@ test('existing update preferences and catalog are reused without fetching', asyn
 test('only verified Windows downloads are published and cached bytes are checked again before install', async t => {
   const localData = await mkdtemp(join(tmpdir(), 'tyloinfer-studio-download-'));
   t.after(() => rm(localData, { recursive: true, force: true }));
-  const oldLocalData = process.env.LOCALAPPDATA;
   const oldLauncher = process.env.TYLOINFER_STUDIO_LAUNCHER;
-  process.env.LOCALAPPDATA = localData;
   delete process.env.TYLOINFER_STUDIO_LAUNCHER;
   t.after(() => {
-    if (oldLocalData === undefined) delete process.env.LOCALAPPDATA;
-    else process.env.LOCALAPPDATA = oldLocalData;
     if (oldLauncher !== undefined) process.env.TYLOINFER_STUDIO_LAUNCHER = oldLauncher;
   });
   t.mock.property(process, 'platform', 'win32');
   t.mock.property(process, 'arch', 'x64');
-  const root = join(localData, 'com.tylogi.tyloinfer', 'updates');
+  const root = join(localData, 'updates');
   const versions = join(root, 'versions');
   const name = 'TyloInfer_0.2.0_x64-setup.exe';
   const bytes = Buffer.alloc(1024);
@@ -86,8 +78,8 @@ test('only verified Windows downloads are published and cached bytes are checked
   const stopOwnedServer = t.mock.fn();
   const handlers = studioUpdateHandlers({
     isPackaged: true, getVersion: () => '0.1.0', getAppPath: () => localData,
-    getPath: () => localData, exit: () => {},
-  }, stopOwnedServer);
+    exit: () => {},
+  }, localData, stopOwnedServer);
   t.mock.method(globalThis, 'fetch', () => new Response(bytes));
 
   const catalog = join(root, 'releases.json');

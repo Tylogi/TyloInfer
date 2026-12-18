@@ -1,14 +1,17 @@
-import { dirname, join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { DEFAULT_DATA_DIR } from './inference/data-dir.ts';
 
 type FileSystem = typeof import('node:fs');
 export type RuntimeLookup = { execPath: string; resourceDir: string; fs: FileSystem; platform: NodeJS.Platform; development?: boolean };
 
-export function coreDataDir(app: { getPath(name: 'appData' | 'home'): string }, platform = process.platform, env = process.env) {
-  const appId = 'com.tylogi.tyloinfer';
-  if (platform === 'win32') return join(env.LOCALAPPDATA || join(dirname(app.getPath('appData')), 'Local'), appId);
-  if (platform === 'darwin') return join(app.getPath('appData'), appId);
-  return join(env.XDG_DATA_HOME || join(app.getPath('home'), '.local', 'share'), appId);
+export function configureDesktopData(app: Pick<import('electron').App, 'setPath'>, profile: 'studio' | 'agent') {
+  const directory = join(DEFAULT_DATA_DIR, profile);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  app.setPath('userData', directory);
+  app.setPath('sessionData', directory);
 }
+
 function dirnameOf(value: string) {
   const index = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'));
   return index <= 0 ? value : value.slice(0, index);

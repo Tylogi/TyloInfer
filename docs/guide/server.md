@@ -28,7 +28,7 @@ node app/dist/server/main.js --runtime "$PWD/build/metal/tyloi-host" \
 
 Use `build/tyloi-host` on Linux and `build/tyloi-host.exe` on Windows. Omit `--web` for an API-only process. Use `--token-env NAME` to read a key from an environment variable.
 
-The default data directory is `~/.tyloinfer-ts`. Use `--data-dir` to select another directory.
+The standalone server, Studio and Agent share `~/.tyloinfer/` by default. Use `--data-dir` to select another directory for the standalone server. Only one backend may open a directory at a time. Studio can connect to an existing server.
 
 Load plans estimate GPU, RAM, and SSD requirements. The native engine reports actual allocation failures. [Load planning design](../architecture/server.md#6-downloads-and-model-operations)
 
@@ -41,6 +41,15 @@ The default address is `127.0.0.1:11435`. `--host`, `--port`, `--origin`, and `-
 ## API access
 
 Private clients use `/api/models`, `/api/sessions`, `/api/downloads`, and `/api/media`. Session generation requires `requestId`, `expectedRevision`, `model`, and `messages`. Download progress and retry belong to the Download resource.
+
+Registration stores a compact model summary in SQLite. The Models page reads this summary from `GET /api/models?components=true`. Startup and explicit scans (`GET /api/models?refresh=true`) check file sizes, modification times and file identities to reuse unchanged summaries. Re-register a model after replacing its files to update its summary immediately. Use `GET /api/models/:id/analysis` for tensor and expert details.
+
+Startup, explicit scans and directory registration remove missing directories and missing local models from the catalog, including their aliases and profiles. A scan keeps entries on permission or I/O errors and defers removing busy models until a scan after unload. Cleanup leaves model files on disk untouched.
+
+The native inspector distinguishes standalone GGUF prediction heads and vision projectors from loadable models.
+Use `GET /api/models?components=true` to include them in the catalog. A compatible, unambiguous projector
+loads with its model by default. Set `companionPaths` to an empty array for text-only loading or supply explicit
+companion paths. Select a separate prediction head with `mtpModelId` only when the model has no built-in head.
 
 The OpenAI and Anthropic endpoints are `/v1/chat/completions` and `/v1/messages`. Both use the same listener and reject unsupported request fields. [API overview](../architecture/server.md#7-interfaces)
 
