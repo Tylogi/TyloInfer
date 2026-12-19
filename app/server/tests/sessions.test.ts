@@ -46,6 +46,23 @@ test('identity, transaction rollback, and revisions protect session state', asyn
   assert.deepEqual(session.messages().map((message) => message.content), ['hello', 'world']);
 });
 
+test('media preflight cannot overwrite a newer turn or repeat a completed request', async t => {
+  const { sessions } = await fixture(t);
+  const session = sessions.create();
+  const first = session.prepare(request());
+  const retry = session.prepare(request());
+  const stale = session.prepare(request({ requestId: 'different' }));
+  assert.ok(first.start && retry.start && stale.start);
+  assert.equal(first.start().started, true);
+  assert.throws(() => retry.start!(), { code: 'generation_active' });
+  session.complete('first', { role: 'assistant', content: 'ok' });
+  session.release('first');
+  assert.equal(retry.start().started, false);
+  assert.throws(() => stale.start!(), { code: 'revision_conflict' });
+  assert.equal(session.messages().length, 2);
+  assert.equal(session.requests().length, 1);
+});
+
 test('replays completed requests and rejects reuse with a different payload', async (t) => {
   const { sessions } = await fixture(t);
   const session = sessions.create();

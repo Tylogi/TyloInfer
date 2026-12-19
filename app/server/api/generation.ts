@@ -167,11 +167,15 @@ export class GenerationController {
     http.signal.throwIfAborted();
     const session = this.#sessions.get(sessionId);
     const { requestId } = input;
-    const accepted = session.begin(input, () => this.#models.mediaCapabilities(input.model));
+    const plan = session.prepare(input);
+    if (plan.replay) return plan.replay.record;
+    const model = await this.#models.get(input.model);
+    const inputs = plan.needsVision ? await model.sessionMediaCapabilities(http.signal) : undefined;
+    http.signal.throwIfAborted();
+    const accepted = plan.start(inputs);
     if (!accepted.started) return accepted.record;
     try {
       const signal = AbortSignal.any([http.signal, accepted.signal!]);
-      const model = await this.#models.get(input.model);
       if (emitAccepted)
         await http.event("accepted", { requestId, session: session.snapshot() });
       for await (const event of model.generate(accepted.messages, {

@@ -78,10 +78,11 @@ export class Model {
     return !!this.loading || !!this.unloading || !!this.configuring || this.deleting;
   }
 
-  /** A read-only snapshot for transaction-time session validation. */
-  get mediaCapabilities(): ReturnType<typeof visionInputs> | undefined {
-    return this.state === 'loaded' && !this.record.nodeId && !this.models.candidates(this.id).length
-      ? this.inputs : undefined;
+  async sessionMediaCapabilities(signal: AbortSignal) {
+    if (this.record.nodeId || this.models.candidates(this.id).length) return;
+    await this.loadForRequest(signal);
+    signal.throwIfAborted();
+    return this.inputs;
   }
 
   observeLoadProgress(listener: (progress: LoadProgress) => void, signal: AbortSignal) {

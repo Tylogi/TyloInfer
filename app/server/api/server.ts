@@ -59,7 +59,7 @@ export class Api {
   readonly #monitor = new ResourceMonitor();
   readonly #startedAt = new Date().toISOString();
   readonly #connections = new Set<Socket>();
-  readonly #realtime = new Set<Promise<void>>();
+  readonly #inflight = new Set<Promise<unknown>>();
   readonly #retiring = new Set<Promise<void>>();
   #binding?: Promise<{ host: string; port: number }>;
   #closing?: Promise<void>;
@@ -184,9 +184,15 @@ export class Api {
     await this.#binding?.catch(() => {});
     const server = this.#server;
     this.#server = undefined;
+    this.#options.sessions.close();
     for (const socket of this.#connections) socket.destroy();
     await Promise.all([...this.#retiring, server?.close()]);
-    await Promise.allSettled(this.#realtime);
+    await Promise.allSettled(this.#inflight);
+  }
+
+  private track<T>(operation: Promise<T>): Promise<T> {
+    this.#inflight.add(operation);
+    return operation.finally(() => this.#inflight.delete(operation));
   }
 
   private checkOrigin(request: FastifyRequest): string | undefined {
@@ -458,10 +464,10 @@ export class Api {
         if (request.headers["x-tyloinfer-session-id"] !== undefined)
           await sessionAccess(request);
       }],
-    }, ({ http }) => this.#generation.openai(http));
-    app.post("/v1/messages", generate, ({ http }) => this.#generation.anthropic(http));
+    }, ({ http }) => this.track(this.#generation.openai(http)));
+    app.post("/v1/messages", generate, ({ http }) => this.track(this.#generation.anthropic(http)));
     for (const path of ["/v1/systemone", "/v1/decisions"])
-      app.post(path, decisions, ({ http }) => this.#generation.decide(http));
+      app.post(path, decisions, ({ http }) => this.track(this.#generation.decide(http)));
     app.get("/v1/models", read, async ({ http, headers }) => {
       let items = await models.list();
       if (headers["anthropic-version"] || headers["x-api-key"]) {
@@ -528,17 +534,15 @@ export class Api {
     app.put("/api/models/configuration", write, async ({ body: input }) =>
       models.configure(object(input)));
     app.post<Id>("/api/models/:id/generate", generate, ({ http, params }) =>
-      this.#generation.generate(http, params.id));
+      this.track(this.#generation.generate(http, params.id)));
     app.post<Id>("/api/models/:id/decide", decisions, ({ http, params }) =>
-      this.#generation.decide(http, params.id));
+      this.track(this.#generation.decide(http, params.id)));
     app.get<Id>("/api/models/:id/realtime", {
       websocket: true,
       config: { realtime: true },
       onRequest: [this.handshake, generate.onRequest],
     }, (socket, { params }) => {
-      const operation = this.realtime(socket, params.id);
-      this.#realtime.add(operation);
-      return operation.finally(() => this.#realtime.delete(operation));
+      return this.track(this.realtime(socket, params.id));
     });
     app.get<Id>("/api/models/:id", read, async ({ params: { id } }) => {
       const model = await models.get(id);
@@ -848,7 +852,7 @@ export class Api {
     });
     app.post<Id>("/api/sessions/:id/generate", {
       onRequest: this.auth.authorize("generate"),
-    }, ({ http, params }) => this.#generation.session(http, params.id));
+    }, ({ http, params }) => this.track(this.#generation.session(http, params.id)));
     app.get<Id>("/api/sessions/:id", async ({ params: { id } }) =>
       sessions.get(id).snapshot());
     app.patch<Id>("/api/sessions/:id", async ({ params: { id }, body: input }) =>

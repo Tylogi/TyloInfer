@@ -179,11 +179,6 @@ export class Models {
     return this.object(this.lookup(idOrAlias));
   }
 
-  mediaCapabilities(idOrAlias: string) {
-    if (!this.initialized) return;
-    return this.instances.get(this.lookup(idOrAlias).id)?.mediaCapabilities;
-  }
-
   private lookup(idOrAlias: string): ModelRecord {
     let record = this.record(idOrAlias);
     if (!record) {

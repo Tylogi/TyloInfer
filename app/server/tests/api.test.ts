@@ -274,6 +274,65 @@ test("HTTP uses model objects, native generation and standard chat protocols", a
   }
 });
 
+test("unknown session models leave the request ID, history and revision available for retry", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const session = f.sessions.create({});
+  const send = (model: string) => f.call(`/api/sessions/${session.id}/generate`, "POST", {
+    requestId: "retry", expectedRevision: 0, model,
+    messages: [{ role: "user", content: "hello" }],
+  });
+  assert.equal((await send("missing-model")).status, 404);
+  assert.equal(session.snapshot().revision, 0);
+  assert.deepEqual(session.messages(), []);
+  assert.deepEqual(session.requests(), []);
+  assert.equal((await send((await f.models.list())[0]!.id)).status, 200);
+  assert.equal(session.messages().length, 2);
+});
+
+test("unsupported media on first use does not break the next text turn", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const session = f.sessions.create({});
+  const model = (await f.models.list())[0]!.id;
+  const send = (content: unknown) => f.call(`/api/sessions/${session.id}/generate`, "POST", {
+    requestId: "retry", expectedRevision: 0, model,
+    messages: [{ role: "user", content }],
+  });
+  const rejected = await send([{ type: "video_url", video_url: { url: "data:video/mp4;base64,YWJj" } }]);
+  assert.equal(rejected.status, 422);
+  assert.deepEqual(session.messages(), []);
+  assert.equal((await send("hello")).status, 200);
+  assert.equal(session.messages().length, 2);
+});
+
+test("server close waits for session generation cleanup before releasing the database", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const session = f.sessions.create({});
+  const model = await f.models.get((await f.models.list())[0]!.id);
+  let cleaned = false;
+  t.mock.method(model, "generate", async function* (_messages, { signal }) {
+    yield { event: "delta", delta: { content: "partial" } };
+    if (!signal.aborted) await once(signal, "abort");
+    await new Promise(resolve => setTimeout(resolve, 30));
+    cleaned = true;
+    signal.throwIfAborted();
+  });
+  const response = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
+    requestId: "active", expectedRevision: 0, model: model.id, stream: true,
+    messages: [{ role: "user", content: "hello" }],
+  });
+  const reader = response.body!.getReader();
+  await reader.read();
+  const drained = reader.read().catch(() => undefined);
+  await f.api.close();
+  await drained;
+  assert.equal(cleaned, true);
+  assert.equal(session.request("active").state, "interrupted");
+  assert.equal(session.messages().length, 1);
+});
+
 test("session generation commits messages and replays without a model lookup", async () => {
   const f = await fixture();
   try {
@@ -688,6 +747,9 @@ test("OpenAI and native sessions preserve media across text follow-ups", async t
     body: JSON.stringify({ model: record.id, messages: [{ role: "user", content }], stream }),
   });
   const histories: unknown[] = [];
+  t.mock.method(model, "sessionMediaCapabilities", async () => ({
+    architecture: "qwen4", image_input: true, video_input: true, interleaved_vision: true,
+  }));
   t.mock.method(model, "generate", async function* (messages, options) {
     assert.equal(options.sessionId, session.id);
     histories.push(messages);
