@@ -76,7 +76,8 @@ test('uses a lazy Host factory with external React and preserves the native root
   try {
     assert.equal(scope.definition.id, '@tyloinfer/dsh-plugin');
     assert.deepEqual(scope.imports, ['react']);
-    assert.deepEqual(scope.registrations.map((row: any) => row.options.name), ['sidebar.brand.mark', 'sidebar.brand.name', 'conversation.hero.brand.mark', 'shell.overlay', 'settings.launcher', 'main', 'shell.overlay']);
+    assert.deepEqual(scope.registrations.map((row: any) => row.options.name), ['sidebar.brand.mark', 'sidebar.brand.name', 'conversation.hero.brand.mark', 'shell.overlay', 'settings.launcher', 'main', 'settings.models.provider-card', 'shell.overlay']);
+    assert.equal(scope.registrations.find((row: any) => row.options.name === 'settings.models.provider-card').options.key, 'tyloinfer-host');
     assert.equal(scope.registrations.find((row: any) => row.options.name === 'main').options.key, 'tyloinfer.inference');
     assert.equal(scope.registrations.find((row: any) => row.options.name === 'settings.launcher').options.priority, -100);
     // The unminified artifact carries module path comments, so match the calls

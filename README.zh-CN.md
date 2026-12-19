@@ -74,10 +74,12 @@ NVIDIA RTX 3090 Ti · 4K input · 256 output
 
 ```sh
 make build
-make serve
+make serve studio  # 也可以用 make serve
 ```
 
 打开 **http://127.0.0.1:11435/** 下载或加载模型。Studio 连接 TypeScript Server，由它启动 `tyloi-host` 管理本地推理进程 `tyloi-engine`。OpenAI 客户端使用同一端口的 `/v1`，Anthropic 客户端使用 `/v1/messages`。鉴权和请求示例见[服务指南](docs/guide/server.md)。
+
+要使用 [Agent 网页版](docs/guide/agent.md)，请先停止 Studio，再运行 `make serve agent`。首次启动会在 `tyloinfer` 配置中安装插件，之后直接复用。浏览器会自动打开本机的 8092 端口。
 
 ### 桌面端和测试
 

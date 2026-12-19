@@ -7,3 +7,5 @@
 - insert:
     - id: tyloinfer-host
       name: '@tyloinfer/dsh-plugin'
+      config:
+        generation: {}

@@ -74,10 +74,12 @@ Install Node.js (`^24.22.3 || >=26.13.1`), pnpm, Ninja, CMake and a C++ toolchai
 
 ```sh
 make build
-make serve
+make serve studio  # or make serve
 ```
 
 Open **http://127.0.0.1:11435/** to download or load a model. Studio uses the TypeScript Server, which starts `tyloi-host` to manage local `tyloi-engine` processes. OpenAI clients use `/v1` and Anthropic clients use `/v1/messages` on the same port. See the [server guide](docs/guide/server.md) for authentication and API examples.
+
+For [Agent Web](docs/guide/agent.md), stop Studio and run `make serve agent`. It installs the plugin in the `tyloinfer` profile on first use, reuses it on later runs, and opens the browser on local port 8092.
 
 ### Desktop and tests
 

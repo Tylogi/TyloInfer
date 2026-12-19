@@ -15,6 +15,7 @@ import { usePageRead, useWrite, WriteStatus } from './page-kit.tsx';
 import { OverviewContent, ResourcesContent, LogsContent } from './runtime-pages.tsx';
 import { LogUpdateControl } from '@shared/features/runtime/LogUpdateControl.tsx';
 import { ServiceContent } from './service-page.tsx';
+import { ProviderSettings } from './provider-settings.tsx';
 import { AnalysisContent } from './analysis-page.tsx';
 import { DownloadsContent } from './download-page.tsx';
 import { BrandMark, BrandName, HomeMark, ProductTitle, applyProductIcon, productName, productVersion } from './branding.tsx';
@@ -118,7 +119,7 @@ function InferencePanel({ t, useSelection, useModelState, watchModels, modelActi
   return <section ref={pageElement} className="tylo-studio-inference" aria-label={t('engine')} data-inference-page={view} data-studio-theme={appearance.active?.colorScheme || appearance.preference}>
     <SharedPresenters tr={tr} jobs={jobs} readLoadContext={readLoadContext}><div className="tylo-restored-page">
     <ScreenHeader title={view === 'downloads' ? tr('模型下载', 'Model downloads') : t(view)} subtitle={subtitles[view]} trailing={<>{view === 'logs' && <LogUpdateControl paused={logsPaused} onChange={setLogsPaused} tr={tr} />}{view === 'models' && <><button onClick={() => showInference('downloads')}><Icon name="download" size={14} />{tr('模型下载', 'Model downloads')}</button><button className="primary" onClick={() => setDirectoryOpen(true)}><Icon name="folder" size={14} />{tr('添加模型', 'Add model')}</button></>}<button onClick={backToChat}>{t('back')}</button><button disabled={state.loading || page.loading} onClick={refresh}><Icon name="refresh" size={14} />{t('refresh')}</button></>} />
-    {(state.loading || page.loading) && <p role="status">{t('loading')}</p>}{state.error && <p role="alert">{state.error.message}</p>}
+    {page.loading && !Object.keys(page.values).length && <p role="status">{t('loading')}</p>}{state.error && <p role="alert">{state.error.message}</p>}
     <WriteStatus write={write} tr={tr} refreshKey={refreshKey} ready={!page.loading && !state.loading && !state.error && Object.values(page.values).every(entry => !entry.error)} />
     {view === 'overview' && <OverviewContent {...props} />}{view === 'models' && <ModelsContent {...props} state={state} actions={modelActions} />}
     {view === 'service' && <ServiceContent {...props} openSettings={openProductSettings} />}{view === 'resources' && <ResourcesContent {...props} />}
@@ -157,7 +158,8 @@ function applyProductShell(ctx) {
   }));
 }
 
-export const inject = ['slots', 'layout', 'locale', 'theme', 'connection', 'modules'];
+export const inject = ['slots', 'layout', 'locale', 'theme', 'connection', 'modules',
+  ...(__TYLOINFER_DSBOT__ ? [] : ['configForms', 'remote', 'remote.session'])];
 export function apply(ctx) {
   ctx.effect(() => ctx.locale.register(namespace, messages));
   if (!__TYLOINFER_DSBOT__) applyProductShell(ctx);
@@ -190,6 +192,13 @@ export function apply(ctx) {
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: mainKey, locale: namespace,
     inject: () => ({ hooks: { selection, modelState: modelManager }, watchModels: modelManager.watch, modelActions, pageApi, showInference, openProductSettings, theme: ctx.theme, subscribeTheme, backToChat: () => ctx.layout.selectPanel(null) }) }, InferencePanel));
   if (!__TYLOINFER_DSBOT__) {
+    ctx.slots.inject('settings.models.provider-card', () => ctx.slots.register({
+      name: 'settings.models.provider-card', key: 'tyloinfer-host', locale: namespace,
+      inject: () => {
+        const form = ctx.configForms.get('tyloinfer-host');
+        return { hooks: { settings: form }, form, remote: ctx.remote };
+      },
+    }, ProviderSettings));
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'tyloinfer-theme', order: 100, locale: namespace,
       inject: () => ({ theme: ctx.theme, subscribeTheme, panelInfo: ctx.layout.panelInfo, setTheme: (value) => ctx.theme.setTheme(value) }) }, ThemeControls));
   }

@@ -110,6 +110,35 @@ body.tylo-studio-product [data-shortcut-modal='settings'] button[aria-pressed] >
   width: 15px;
   height: 15px;
 }
+/* DSH's generic Edit button only opens a read-only hint for external adapters. */
+li:has(> [data-slot="settings.models.provider-card"] > .tylo-provider) > div:first-child button { display: none; }
+.tylo-provider { width: 100%; padding-block: 8px; }
+.tylo-provider fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  align-items: end;
+  margin: 12px 0;
+  padding: 0;
+  border: 0;
+}
+.tylo-provider label { display: grid; gap: 4px; min-width: 0; }
+.tylo-provider :is(input, select) {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  padding-inline: 8px;
+  color: inherit;
+  border: 1px solid var(--dsw-alias-border-l1);
+}
+.tylo-provider button {
+  min-height: 34px;
+  border-radius: 7px;
+  background: var(--dsw-alias-brand-primary);
+  color: white;
+  cursor: pointer;
+}
+.tylo-provider button:disabled { opacity: .55; cursor: default; }
 @media (max-width: 680px) {
   body.tylo-studio-product [data-shortcut-modal='settings'] {
     width: 100vw;

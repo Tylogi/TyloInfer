@@ -40,14 +40,14 @@ export function EmptyGuidance({ tr, go, title }) {
     <button type="button" onClick={() => go('models')}>{tr('管理本地模型', 'Manage local models')}</button><button type="button" onClick={() => go('downloads')}>{tr('打开下载', 'Open downloads')}</button></div>;
 }
 export function usePageRead(api, view, params, refreshKey) {
-  const [snapshot, setSnapshot] = useState({ loading: true, values: {}, identity: '' });
+  const [snapshot, setSnapshot] = useState(null);
   const key = JSON.stringify(params);
-  const identity = view + ':' + key + ':' + refreshKey;
+  const identity = view + ':' + key;
   useEffect(() => {
     const controller = new AbortController();
     const polling = ['overview', 'resources', 'downloads'].includes(view);
     let timer; let pending = false;
-    setSnapshot({ loading: true, values: {}, identity });
+    setSnapshot(previous => previous?.identity === identity ? previous : null);
     async function read() {
       if (pending || controller.signal.aborted) return;
       clearTimeout(timer);
@@ -56,8 +56,8 @@ export function usePageRead(api, view, params, refreshKey) {
       try {
         const values = await api.page(view, JSON.parse(key), controller.signal);
         if (!controller.signal.aborted) setSnapshot(previous => {
-          if (previous.identity === identity) for (const [resource, entry] of Object.entries(values)) if (entry.error && previous.values[resource]?.value !== undefined) values[resource] = { ...entry, value: previous.values[resource].value };
-          return { loading: false, values, identity };
+          if (previous?.identity === identity) for (const [resource, entry] of Object.entries(values)) if (entry.error && previous.values[resource]?.value !== undefined) values[resource] = { ...entry, value: previous.values[resource].value };
+          return { values, identity, refreshKey };
         });
       } finally { pending = false; if (polling && !controller.signal.aborted) timer = setTimeout(read, 5000); }
     }
@@ -66,7 +66,8 @@ export function usePageRead(api, view, params, refreshKey) {
     void read();
     return () => { controller.abort(); clearTimeout(timer); if (polling) document.removeEventListener('visibilitychange', visible); };
   }, [api, view, key, refreshKey]);
-  return snapshot.identity === identity ? snapshot : { loading: true, values: {} };
+  if (snapshot?.identity !== identity) return { loading: true, values: {} };
+  return { loading: snapshot.refreshKey !== refreshKey, values: snapshot.values };
 }
 
 export function useWrite(refresh, refreshKey) {

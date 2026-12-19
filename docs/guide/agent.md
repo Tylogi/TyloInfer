@@ -4,9 +4,13 @@ The [desktop Agent package](build.md#agent) ships the DSH Host, the TyloInfer pl
 
 [Build the plugin](#build-the-plugin) · [Start the Host](#usage) · [DS Bot](#use-in-ds-bot) · [Models and output budget](#model-registration-and-output-budget) · [Upgrade and rollback](#upgrade-and-rollback)
 
-The remaining steps in this document apply to deployments that use the official `dsh` CLI directly. Profile creation, bundle installation, and patch stacking are done by the official CLI.
-
 ## Startup
+
+From the repository root, run `make serve agent`. It builds the native Host and plugin if missing and initializes the `tyloinfer` Web profile under `$DSH_HOME/profiles` (default `~/.tyloinfer/dsh/profiles`). It links the local plugin once so subsequent launches pick up rebuilt files. An earlier `file:` installation from this checkout is converted to a link on the next launch, preserving profile settings. If the browser does not open, use the private login link printed for `127.0.0.1:8092`.
+
+Stop Agent before running `make serve studio` (or `make serve`) with the same data directory. Studio requires `make build` first.
+
+The remaining steps are for manual installation and maintenance with the official `dsh` CLI.
 
 With the CLI, specify the native Host through `TYLOINFER_RUNTIME`. The plugin connects to the Host over a local socket. `dsh --port` only sets the DSH web port. [Agent architecture](../architecture/agent.md#host)
 
@@ -42,12 +46,14 @@ After building the plugin, run the following commands from the repository root. 
 ```sh
 export DSH_HOME="$HOME/.tyloinfer/dsh"
 export TYLOINFER_RUNTIME=/absolute/path/to/tyloi-host
-./app/node_modules/.bin/dsh --profile tyloinfer-web --from-default-profile web --dump-config
-./app/node_modules/.bin/dsh plugin --profile tyloinfer-web add file:$PWD/app/plugins/dist/dsh
-./app/node_modules/.bin/dsh --profile tyloinfer-web --host 127.0.0.1 --port 8092
+if [ ! -d "$DSH_HOME/profiles/tyloinfer" ]; then
+  ./app/node_modules/.bin/dsh --profile tyloinfer --from-default-profile web --dump-config
+fi
+./app/node_modules/.bin/dsh plugin --profile tyloinfer add "file:$PWD/app/plugins/dist/dsh" '--allow-build=!onnxruntime-node'
+./app/node_modules/.bin/dsh --profile tyloinfer --host 127.0.0.1 --port 8092
 ```
 
-`--from-default-profile web` is only used when a new profile must be created; it replaces the same-named profile with the official Web template. `--dump-config` only prints the composed profile tree; it does not mount or write user settings. `dsh plugin` passes the remaining arguments verbatim to the pnpm in the profile directory; the line above installs this repository's `app/plugins/dist/dsh/` into the profile as a `file:` dependency; this step requires network access and pnpm. The command forms above come from `dsh --help` and `dsh plugin --help`; this documentation change did not execute the installation step.
+Only use `--from-default-profile web` for a new profile because it replaces any existing profile of the same name. The `plugin` command uses pnpm to install the local build as a `file:` dependency and skips the `onnxruntime-node` install script to match the app workspace. It may need network access. Repeat this command after rebuilding the plugin to update the installed copy.
 
 When an independent official installation already exists, replace `./app/node_modules/.bin/dsh` with that installation's CLI path; `DSH_HOME` still decides where the profile lands. Do not reuse your existing DS Bot profile directory.
 
@@ -72,7 +78,11 @@ The DS Bot sidebar shows an "Inference engine" entry. Before starting DS Bot, se
 
 ## Model registration and output budget
 
-Agent and DS Bot read the model list through the shared model code. Register and load a model on the inference engine page first, then select it from the conversation model selector. The model loading page sets the context size; `maxTokens` and `temperature` in conversation requests are passed directly to the engine.
+Agent and DS Bot read the model list through the shared model code. Register and load a model on the inference engine page first, then select it from the conversation model selector. Set the context size when loading the model.
+
+In Agent, **Settings → Models → TyloInfer** stays visible even when no model is loaded. Select a loaded model to save defaults for Thinking, maximum output tokens, temperature, Top P, Top K, penalties and seed. Clear a field to restore the model default. The conversation model selector offers only the Thinking switch and effort levels the model advertises. An explicit conversation choice takes priority over the saved default.
+
+For models with a Thinking switch, **off** disables thinking and **default** enables it at the model's own effort. The initial selection follows the engine's thinking setting. Named levels such as **high** and **max** enable thinking with that explicit effort.
 
 `tyloinfer-engine` uses the model's own loading configuration. Existing profiles need to select `tyloinfer-engine` in the model selector; the plugin does not read or migrate old Server provider configuration.
 
@@ -86,7 +96,7 @@ Run from the project root; the paths below are the installation and private-stat
 
 ```sh
 DSH_HOME=<private-state>/home ./app/node_modules/.bin/dsh --version
-DSH_HOME=<private-state>/home ./app/node_modules/.bin/dsh --profile tyloinfer-web --dump-config
+DSH_HOME=<private-state>/home ./app/node_modules/.bin/dsh --profile tyloinfer --dump-config
 (cd app && pnpm list --depth=0)
 ```
 

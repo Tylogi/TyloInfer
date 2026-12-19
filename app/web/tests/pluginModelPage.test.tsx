@@ -16,6 +16,27 @@ it('reads the plugin model page on entry and explicit refresh only', async () =>
   } finally { vi.useRealTimers(); }
 });
 
+it('keeps the catalog visible during refresh and clears it when the query changes', async () => {
+  const catalog = { catalog: { value: { data: [{ id: 'model-id' }] } } };
+  const first = Promise.withResolvers<object>();
+  const refresh = Promise.withResolvers<object>();
+  const api = { page: vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(refresh.promise) };
+  const { result, rerender } = renderHook(({ view, key }) => usePageRead(api, view, {}, key), {
+    initialProps: { view: 'models', key: 0 },
+  });
+  await act(async () => first.resolve(catalog));
+  rerender({ view: 'models', key: 1 });
+  expect(result.current).toEqual({ loading: true, values: catalog });
+  const updated = { ...catalog, instances: { value: { data: [{ state: 'ready' }] } } };
+  await act(async () => refresh.resolve(updated));
+  expect(result.current).toEqual({ loading: false, values: updated });
+  const next = Promise.withResolvers<object>();
+  api.page.mockReturnValueOnce(next.promise);
+  rerender({ view: 'analysis', key: 1 });
+  expect(result.current).toEqual({ loading: true, values: {} });
+  await act(async () => next.resolve({}));
+});
+
 it('shows the empty or detailed library only after the plugin receives the catalog', () => {
   const tr = (_zh: string, en: string) => en;
   const model = { id: 'model-id', name: 'Fixture', source: 'local', state: 'loaded', settings: {} };

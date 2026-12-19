@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import z from '@deepseek-ai/schemastery';
 import { DEFAULT_DATA_DIR } from '../../shared/inference/data-dir.ts';
 import { InferenceService } from '../../shared/inference/service.ts';
-import { EngineAdapter, PROVIDER } from './engine.ts';
+import { EngineAdapter, PROVIDER, type GenerationDefaults } from './engine.ts';
 import { createRpcHandler } from './rpc.ts';
 import { PluginService } from './service.ts';
 
@@ -12,10 +12,26 @@ const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.me
 const runtimeVersion = process.env.TYLOINFER_DSH_VERSION;
 const dshVersion = typeof runtimeVersion === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(runtimeVersion) ? runtimeVersion : null;
 
-interface HostConfig { connectionFile: string; requestTimeoutMs: number; maintenanceTimeoutMs: number }
+interface HostConfig {
+  connectionFile: string;
+  requestTimeoutMs: number;
+  maintenanceTimeoutMs: number;
+  generation: { get(): Record<string, GenerationDefaults> };
+}
 export const name = 'tyloinfer-host';
 export const inject = ['settings', 'webServer', 'connection', 'loader', 'llm'];
-export const Config = z.object({
+export const Config: z = z.object({
+  generation: z.dict(z.object({
+    reasoningEffort: z.string(),
+    maxTokens: z.natural().min(1),
+    temperature: z.number().min(0),
+    topP: z.number().min(0).max(1),
+    topK: z.natural(),
+    presencePenalty: z.number(),
+    frequencyPenalty: z.number(),
+    repetitionPenalty: z.number().min(0),
+    seed: z.natural(),
+  })).default({}).volatile(),
   connectionFile: z.string().default(''),
   requestTimeoutMs: z.natural().min(1).max(300000).default(5000),
   maintenanceTimeoutMs: z.natural().min(1).max(300000).default(300000),
@@ -31,17 +47,28 @@ export async function apply(ctx: any, config: HostConfig) {
   try { await service.start(); }
   catch (error) { await inference.close(); throw error; }
   ctx.effect(() => () => service.close().finally(() => inference.close()));
-  ctx.llm.registerAdapter([PROVIDER], new EngineAdapter(inference.models, async (ref, signal) => {
+  const adapter = new EngineAdapter(inference.models, async (ref, signal) => {
     const attachments = ctx.get('attachments');
     if (!attachments) throw new Error('Image input requires the attachment service');
     return attachments.readImage(ref, signal);
-  }));
+  }, id => config.generation.get()[id] ?? {});
+  ctx.llm.registerAdapter([PROVIDER], adapter);
+  ctx.llm.registerConfigurableProviders([{
+    provider: PROVIDER, displayName: adapter.providerInfo(PROVIDER).name, settingsNs: name, settingsPath: ['generation'],
+  }]);
+  let catalog = '[]';
   const lifetime = new AbortController();
   let discoveryTimer: ReturnType<typeof setTimeout> | undefined;
   let discoveryRunning = false;
   let discoveryRequested = false;
   async function syncProviderModels() {
-    const available = (await inference.models.list()).filter(model => model.state === 'loaded' || model.source === 'remote');
+    const available = await adapter.listModels(PROVIDER);
+    if (lifetime.signal.aborted) return;
+    const next = JSON.stringify(available);
+    if (next !== catalog) {
+      catalog = next;
+      ctx.emit('llm/models-updated', PROVIDER);
+    }
     const defaults = ctx.get('agentDefaultModel');
     const selection = defaults?.currentSelection();
     if (available.length && selection?.provider === PROVIDER && !selection.model) {
@@ -103,7 +130,7 @@ export async function apply(ctx: any, config: HostConfig) {
       const entry = entries.find(entry => entry.open);
       if (!entry) throw new Error('The Web Host did not supply a browser entry URL.');
       writeFileSync(config.connectionFile, JSON.stringify({
-        url: entry.url, origin, profile: 'tyloinfer-web'
+        url: entry.url, origin, profile: ctx.get('profileContext')?.name ?? 'tyloinfer'
       }), { mode: 0o600 });
     }).catch((error: any) => ctx.logger.error('TyloInfer connection handoff failed: %s', error.name));
   }
