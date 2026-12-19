@@ -78,13 +78,6 @@ export class Model {
     return !!this.loading || !!this.unloading || !!this.configuring || this.deleting;
   }
 
-  async sessionMediaCapabilities(signal: AbortSignal) {
-    if (this.record.nodeId || this.models.candidates(this.id).length) return;
-    await this.loadForRequest(signal);
-    signal.throwIfAborted();
-    return this.inputs;
-  }
-
   observeLoadProgress(listener: (progress: LoadProgress) => void, signal: AbortSignal) {
     signal.throwIfAborted();
     this.progressListeners.add(listener);
@@ -622,6 +615,7 @@ export class Model {
   async *generate(
     messages: Message[],
     options: GenerationOptions = {},
+    acceptInput?: () => Promise<void>,
   ): AsyncGenerator<GenerationEvent> {
     this.usable();
     if (this.models.policy.busy) throw new ServerError(409, 'configuration_busy', 'A settings update is running');
@@ -658,6 +652,10 @@ export class Model {
             { ...options, signal: controller.signal },
           )) {
             emitted = true;
+            if (acceptInput) {
+              await acceptInput();
+              acceptInput = undefined;
+            }
             if (event.event === 'complete') {
               complete = true;
               metrics = event.metrics;
@@ -697,6 +695,10 @@ export class Model {
           ...options,
           reasoningFormat: prepared.reasoningFormat ?? options.reasoningFormat,
         });
+        if (acceptInput) {
+          await acceptInput();
+          acceptInput = undefined;
+        }
         if (prepared.media) params.media = prepared.media;
         if (prepared.prompt)
           (params.input as Record<string, unknown>).preformatted_prompt = prepared.prompt;

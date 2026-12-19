@@ -491,6 +491,18 @@ async function verifyVideoSession(t: TestContext, family: 'qwen4' | 'qwen3_5') {
     assert.equal(status?.video_available, health.video_available);
     const { port } = await api.listen('127.0.0.1', 0);
     const session = sessions.create({});
+    const invalid = await fetch('http://127.0.0.1:' + port + '/api/sessions/' + session.id + '/generate', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        requestId: 'bad-video', model: model.id, expectedRevision: 0, stream: true,
+        messages: [{ role: 'user', content: [{ type: 'video_url', video_url: { url: 'data:video/mp4;base64,YWJj' } }] }],
+      }),
+    });
+    assert.equal(invalid.status, 422);
+    assert.equal((await invalid.json()).error.code, 'media_invalid');
+    assert.deepEqual(session.messages(), []);
+    assert.deepEqual(session.requests(), []);
+    assert.equal(session.snapshot().revision, 0);
     const file = join(directory, 'test.mp4');
     execFileSync('ffmpeg', [
       '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=512x256:rate=10:duration=3', '-c:v', 'mpeg4', file,

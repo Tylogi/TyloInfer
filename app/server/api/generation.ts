@@ -170,19 +170,25 @@ export class GenerationController {
     const plan = session.prepare(input);
     if (plan.replay) return plan.replay.record;
     const model = await this.#models.get(input.model);
-    const inputs = plan.needsVision ? await model.sessionMediaCapabilities(http.signal) : undefined;
     http.signal.throwIfAborted();
-    const accepted = plan.start(inputs);
+    const accepted = plan.start({ deferMedia: true });
     if (!accepted.started) return accepted.record;
-    try {
-      const signal = AbortSignal.any([http.signal, accepted.signal!]);
+    const signal = AbortSignal.any([http.signal, accepted.signal!]);
+    let pending = accepted.pendingInput;
+    const accept = async () => {
+      signal.throwIfAborted();
+      pending?.commit();
+      pending = undefined;
       if (emitAccepted)
         await http.event("accepted", { requestId, session: session.snapshot() });
+    };
+    try {
+      if (!pending) await accept();
       for await (const event of model.generate(accepted.messages, {
         ...input.options,
         sessionId,
         signal,
-      })) {
+      }, pending ? accept : undefined)) {
         result.accept(event);
         await onEvent(event);
       }
@@ -199,8 +205,9 @@ export class GenerationController {
         );
       return record;
     } catch (error) {
-      if (http.signal.aborted || accepted.signal?.aborted)
+      if (signal.aborted)
         session.cancel(requestId);
+      else if (pending) pending.discard();
       else session.fail(requestId, errorMessage(error));
       throw error;
     } finally {

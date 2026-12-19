@@ -306,6 +306,31 @@ test("unsupported media on first use does not break the next text turn", async t
   assert.equal(session.messages().length, 2);
 });
 
+test("a media request can be cancelled during decoding without attaching the rejected input", { timeout: 5000 }, async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const session = f.sessions.create({});
+  const model = await f.models.get((await f.models.list())[0]!.id);
+  const started = Promise.withResolvers<void>();
+  t.mock.method(model, "generate", async function* (_messages, { signal }) {
+    started.resolve();
+    if (!signal.aborted) await once(signal, "abort");
+    signal.throwIfAborted();
+  });
+  const base = "/api/sessions/" + session.id;
+  const response = f.call(base + "/generate", "POST", {
+    requestId: "media", expectedRevision: 0, model: model.id,
+    messages: [{ role: "user", content: [{ type: "video_url", video_url: { url: "data:video/mp4;base64,YWJj" } }] }],
+  }).catch(() => undefined);
+  await started.promise;
+  assert.equal(session.messages().length, 0);
+  assert.equal((await f.call(base + "/requests/media/cancel", "POST")).status, 200);
+  await response;
+  assert.equal(session.request("media").state, "cancelled");
+  assert.equal(session.snapshot().revision, 0);
+  assert.equal(session.messages().length, 0);
+});
+
 test("server close waits for session generation cleanup before releasing the database", async t => {
   const f = await fixture();
   t.after(() => f.close());
@@ -747,11 +772,10 @@ test("OpenAI and native sessions preserve media across text follow-ups", async t
     body: JSON.stringify({ model: record.id, messages: [{ role: "user", content }], stream }),
   });
   const histories: unknown[] = [];
-  t.mock.method(model, "sessionMediaCapabilities", async () => ({
-    architecture: "qwen4", image_input: true, video_input: true, interleaved_vision: true,
-  }));
-  t.mock.method(model, "generate", async function* (messages, options) {
+  t.mock.method(model, "generate", async function* (messages, options, acceptInput) {
     assert.equal(options.sessionId, session.id);
+    await acceptInput?.();
+    assert.equal(session.messages().length, messages.length);
     histories.push(messages);
     yield { event: "delta", delta: { content: "red" } };
     yield { event: "complete", finish_reason: "stop" };

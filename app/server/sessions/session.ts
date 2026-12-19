@@ -62,7 +62,7 @@ export class Session {
   begin(input: BeginGeneration, inputs?: () => ReturnType<typeof visionInputs> | undefined): PreparedGeneration {
     const plan = this.prepare(input);
     if (plan.replay) return plan.replay;
-    return plan.start(plan.needsVision ? inputs?.() : undefined);
+    return plan.start({ inputs: plan.needsVision ? inputs?.() : undefined });
   }
 
   prepare(input: BeginGeneration) {
@@ -81,31 +81,51 @@ export class Session {
     history.push(...input.messages);
     if (!history.length) throw new ServerError(400, 'empty_messages', 'Generation requires at least one message.');
     const media = validateMediaInput(history, this.sessions.media, input.options?.enableVision);
+    const hasMedia = Boolean(media.images || media.videos || media.audio || media.documents);
     return {
       needsVision: Boolean(media.images || media.videos),
-      start: (inputs?: ReturnType<typeof visionInputs>) => {
+      start: ({ inputs, deferMedia = false }: { inputs?: ReturnType<typeof visionInputs>; deferMedia?: boolean } = {}) => {
         if (inputs) validateMediaCapabilities(media, inputs);
-        return this.start(input, fingerprint, history);
+        return this.start(input, fingerprint, history, deferMedia && hasMedia);
       },
     };
   }
 
   // Model resolution can yield. Recheck the request and revision before writing.
-  private start(input: BeginGeneration, fingerprint: string, history: Message[]): PreparedGeneration {
+  private start(input: BeginGeneration, fingerprint: string, history: Message[], deferInput: boolean): PreparedGeneration {
     const controller = new AbortController();
-    const result = this.sessions.database.transaction(() => {
+    const result: PreparedGeneration = this.sessions.database.transaction(() => {
       const duplicate = this.requestRow(input.requestId);
       if (duplicate) return this.replay(duplicate, fingerprint);
       this.writable(input.expectedRevision);
       this.sessions.media.requireReferences(input.messages);
-      const appended = this.insertMessages(input.messages);
+      const appended = deferInput ? [] : this.insertMessages(input.messages);
       if (appended.length) this.advance();
       this.sessions.database.connection.prepare(`INSERT INTO session_requests
         (session_id,request_id,fingerprint,model,state,input_ids,output_ids,snapshot,created_at) VALUES(?,?,?,?,'running',?,'[]',?,?)`)
         .run(this.id, input.requestId, fingerprint, input.model, json(appended.map((item) => item.id)), json(history), new Date().toISOString());
       return { started: true, record: this.request(input.requestId), messages: immutable(history), signal: controller.signal };
     });
-    if (result.started) this.active.set(input.requestId, controller);
+    if (!result.started) return result;
+    const { requestId } = input;
+    this.active.set(requestId, controller);
+    // Reserve the request ID for cancellation while the media decoder runs.
+    // A rejected attachment must never become part of the next turn.
+    if (deferInput) result.pendingInput = {
+      commit: () => this.sessions.database.transaction(() => {
+        controller.signal.throwIfAborted();
+        this.sessions.media.requireReferences(input.messages);
+        const appended = this.insertMessages(input.messages);
+        if (appended.length) this.advance();
+        this.sessions.database.connection.prepare("UPDATE session_requests SET input_ids=? WHERE session_id=? AND request_id=? AND state='running'")
+          .run(json(appended.map(item => item.id)), this.id, requestId);
+      }),
+      discard: () => {
+        this.sessions.database.connection.prepare("DELETE FROM session_requests WHERE session_id=? AND request_id=? AND state='running'")
+          .run(this.id, requestId);
+        this.active.delete(requestId);
+      },
+    };
     return result;
   }
 
