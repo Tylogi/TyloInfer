@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { ServerError } from '../errors.ts';
+import { waitWithSignal } from '../wait.ts';
 import { inlineData, validateMediaInput } from './validation.ts';
 import type { ModelsOptions } from '../models/models.ts';
 import type { NativeHost } from '../native-host.ts';
@@ -248,7 +249,7 @@ export async function prepareMedia(
       },
       120000,
     );
-    const { media, placeholders, video_hashes: hashes } = await waitForPreparation(preparing, signal);
+    const { media, placeholders, video_hashes: hashes } = await waitWithSignal(preparing, signal);
     preparing = undefined;
     signal?.throwIfAborted();
     if (
@@ -293,18 +294,5 @@ export async function prepareMedia(
       void preparing.then(cleanup, cleanup).catch(() => process.emitWarning('Failed to remove cancelled media files'));
     } else await cleanup();
     throw error;
-  }
-}
-
-async function waitForPreparation<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return pending;
-  const cancelled = Promise.withResolvers<never>();
-  const abort = () => cancelled.reject(signal.reason);
-  signal.addEventListener('abort', abort, { once: true });
-  try {
-    if (signal.aborted) abort();
-    return await Promise.race([pending, cancelled.promise]);
-  } finally {
-    signal.removeEventListener('abort', abort);
   }
 }

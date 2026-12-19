@@ -239,17 +239,16 @@ export class Api {
       | undefined;
     let received = Promise.resolve();
     let queued = 0;
-    let closed = false;
+    const disconnect = new AbortController();
     const ready = this.#options.models
       .get(id)
-      .then((model) => model.realtime())
+      .then((model) => model.realtime(disconnect.signal))
       .then((value) => {
         channel = value;
         return value;
       });
     socket.once("close", () => {
-      closed = true;
-      void ready.then((value) => value.close()).catch(() => {});
+      disconnect.abort();
     });
     socket.on("message", (data, binary) => {
       if (binary || ++queued > 64) {
@@ -260,7 +259,8 @@ export class Api {
         .then(async () => {
           try {
             const value = object(JSON.parse(data.toString()));
-            if (!closed) await (await ready).send(value);
+            const connection = await ready;
+            if (!disconnect.signal.aborted) await connection.send(value);
           } finally {
             queued--;
           }
@@ -271,9 +271,9 @@ export class Api {
     });
     try {
       channel = await ready;
-      if (closed) return;
+      if (disconnect.signal.aborted) return;
       for await (const event of channel.events()) {
-        if (closed) break;
+        if (disconnect.signal.aborted) break;
         if (socket.bufferedAmount > 8 * 1024 * 1024)
           throw new ServerError(
             429,

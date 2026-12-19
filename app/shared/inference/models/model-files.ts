@@ -51,7 +51,11 @@ export async function tqManifest(entry: FileEntry, parts?: string[], removable =
     throw new ServerError(409, 'model_shard_missing', 'TQ shard list no longer matches this model');
   for (const path of checked ?? []) {
     if (removable && isSharedTable(basename(path))) continue;
-    const info = await lstat(path);
+    const info = await lstat(path).catch(error => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+        throw new ServerError(409, 'model_shard_missing', 'One or more TQ shards are missing');
+      throw error;
+    });
     if (!info.isFile() || info.isSymbolicLink())
       throw new ServerError(409, 'model_shard_missing', 'Every TQ shard must be a regular file');
     files.push({ path, bytes: info.size, modified: info.mtimeMs, inode: info.ino });
@@ -132,9 +136,13 @@ async function collect(path: string, info: Stats, files: Map<string, FileEntry>,
   }
 }
 
-export async function modelFiles(path: string): Promise<FileEntry[]> {
+export async function modelFiles(path: string, weightsOnly = false): Promise<FileEntry[]> {
+  return manifestFor(path, await lstat(path), weightsOnly);
+}
+
+async function manifestFor(path: string, info: Stats, weightsOnly: boolean) {
   const files = new Map<string, FileEntry>();
-  await collect(path, await lstat(path), files);
+  await collect(path, info, files, weightsOnly);
   return [...files.values()];
 }
 
@@ -171,13 +179,11 @@ export async function checkpoint(path: string) {
   else if (info.isFile() && extension === '.tq') format = 'tq';
   else throw new ServerError(400, 'invalid_model', 'Expected a TQ/GGUF file or a safetensors model directory');
 
-  const files = new Map<string, FileEntry>();
-  await collect(canonical, info, files, format === 'safetensors');
-  const manifest = [...files.values()];
+  const manifest = await manifestFor(canonical, info, info.isDirectory());
   const shard = format === 'gguf' ? ggufShard(basename(canonical)) : tq || null;
   return {
     path: shard ? manifest[0]!.path : canonical,
-    name: shard?.stem ?? basename(canonical, extname(canonical)),
+    name: info.isDirectory() ? basename(canonical) : shard?.stem ?? basename(canonical, extname(canonical)),
     format, manifest, selectedPart: selected !== canonical ? selected : undefined,
   };
 }

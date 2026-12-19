@@ -315,6 +315,42 @@ test('discovery keeps independent checkpoints beside safetensors even during a p
   const models = await f.models.list({ refresh: true });
   assert.deepEqual(models.map(m => m.name), ['fixture', 'mixed', 'other']);
   assert.equal(models[1]!.bytes, 2 + 5 + 2 + 7);
+  const model = await f.models.get('mixed');
+  const files = await model.files() as { path: string; bytes: number }[];
+  assert.equal(files.reduce((sum, file) => sum + file.bytes, 0), model.describe().bytes);
+  assert.ok(files.some(file => file.path.endsWith('tokenizer.gguf')));
+  assert.equal(files.some(file => file.path.endsWith('other.gguf')), false);
+});
+
+test('discovery preserves versioned directory names and explicit aliases on refresh', async t => {
+  const f = await fixture({ roots: [] });
+  t.after(() => f.close());
+  for (const name of ['Example3.5-Base', 'Example3.8-Base']) {
+    const folder = join(f.directory, name);
+    await mkdir(folder);
+    await writeFile(join(folder, 'config.json'), '{}');
+    await writeFile(join(folder, 'weights.safetensors'), 'weights');
+  }
+  await f.models.discover(f.directory);
+  const names = (await f.models.list()).filter(m => m.format === 'safetensors').map(m => m.name);
+  assert.deepEqual(names.sort(), ['Example3.5-Base', 'Example3.8-Base']);
+  const renamed = await f.models.register(join(f.directory, 'Example3.8-Base'), 'Preferred');
+  await f.models.refresh();
+  assert.equal((await f.models.get('Preferred')).id, renamed.id);
+});
+
+test('importing a mixed folder registers complete checkpoints while a sibling shard is missing', async t => {
+  const f = await fixture({ roots: [] });
+  t.after(() => f.close());
+  const first = join(f.directory, 'Example-00001-of-00002.gguf');
+  const last = join(f.directory, 'Example-00002-of-00002.gguf');
+  await writeFile(first, 'first');
+  const found = await f.models.discover(f.directory);
+  assert.deepEqual(found.map(model => model.name), ['fixture']);
+  await assert.rejects(f.models.register(first), { code: 'model_shard_missing' });
+  await writeFile(last, 'last');
+  await f.models.refresh();
+  assert.equal((await f.models.get('Example')).describe().bytes, 9);
 });
 
 test('refresh forgets missing directories, their models and aliases, and missing individual files', async t => {
@@ -383,6 +419,23 @@ test('refresh skips incomplete downloads and waits for loaded models to unload b
   await model.unload();
   await f.models.refresh();
   await assert.rejects(f.models.get(model.id), { code: 'model_not_found' });
+});
+
+test('an imported split model requires every shard before starting a worker', async t => {
+  const f = await fixture({ roots: [] });
+  t.after(() => f.close());
+  const first = join(f.directory, 'Split-00001-of-00002.gguf');
+  const second = join(f.directory, 'Split-00002-of-00002.gguf');
+  await writeFile(first, 'first');
+  await writeFile(second, 'second');
+  const model = await f.models.register(first);
+  await rm(second);
+  await f.models.refresh();
+  await assert.rejects(model.load(), { code: 'model_shard_missing' });
+  assert.equal(model.describe().state, 'unloaded');
+  await writeFile(second, 'second');
+  await model.load();
+  assert.equal(model.describe().state, 'loaded');
 });
 
 test('registering any GGUF shard imports one complete checkpoint without a shard suffix', async t => {
@@ -576,6 +629,81 @@ test('queued requests can be cancelled and forced unload cancels all outstanding
   await first.return(undefined);
   assert.equal(model.describe().activeRequests, 0);
   assert.equal(model.describe().state, 'unloaded');
+});
+
+for (const action of ['unload', 'close'] as const) {
+  test(action + ' cancels a pending model inspection before it starts a worker', { timeout: 5000 }, async t => {
+    const host = new NativeHost();
+    const f = await fixture({ host, roots: [] });
+    t.after(() => f.close());
+    const entered = Promise.withResolvers<AbortSignal | undefined>();
+    const release = Promise.withResolvers<void>();
+    const inspect = t.mock.method(host, 'request', async (..._args: Parameters<NativeHost['request']>) => ({
+      config: { model_type: 'fixture' }, tensors: { weight: { shape: [2, 2], nbytes: 4 } },
+    }));
+    const model = await f.models.register(f.path);
+    const reserve = t.mock.method(f.models, 'reserve');
+    inspect.mock.mockImplementationOnce(async (...args) => {
+      const signal = args[4];
+      entered.resolve(signal);
+      await new Promise<void>(resolve => {
+        signal?.addEventListener('abort', () => resolve(), { once: true });
+        void release.promise.then(resolve);
+      });
+      signal?.throwIfAborted();
+      throw new Error('Inspection was not cancelled');
+    });
+    if (action === 'close') await writeFile(f.path, 'changed weight');
+    const started = action === 'close' ? f.models.refresh() : model.load({ automaticContext: true });
+    const result = started.catch(error => error);
+    const signal = await entered.promise;
+    const stopped = action === 'close' ? f.models.close() : model.unload({ force: true });
+    release.resolve();
+    await stopped;
+    assert.equal(signal?.aborted, true);
+    assert.equal(await result, signal?.reason);
+    assert.equal(reserve.mock.callCount(), 0);
+    assert.equal(model.describe().state, 'unloaded');
+  });
+}
+
+test('abandoning one request during cold load keeps the other load waiter alive', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const original = f.models.companionArguments.bind(f.models);
+  t.mock.method(f.models, 'companionArguments', async (...args: Parameters<typeof original>) => {
+    entered.resolve();
+    await release.promise;
+    return original(...args);
+  });
+  const keep = model.load();
+  await entered.promise;
+  const controller = new AbortController();
+  const output = model.generate([{ role: 'user', content: 'hello' }], { signal: controller.signal });
+  const stopped = Promise.all([
+    assert.rejects(output.next(), { name: 'AbortError' }),
+    assert.rejects(model.decide({}, { signal: controller.signal }), { name: 'AbortError' }),
+  ]);
+  await delay(0);
+  controller.abort();
+  await delay(0);
+  const busy = model.describe().activeRequests;
+  release.resolve();
+  await Promise.all([stopped, keep]);
+  assert.equal(busy, 0);
+  assert.equal(model.describe().state, 'loaded');
+});
+
+test('a long idle timeout keeps a model loaded past the first timer tick', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await model.load({ idleTimeoutSeconds: 30 * 24 * 60 * 60 });
+  await delay(80);
+  assert.equal(model.describe().state, 'loaded');
 });
 
 test('forced unload interrupts startup and a simultaneous settings reload cannot reopen the model', { timeout: 10000 }, async t => {

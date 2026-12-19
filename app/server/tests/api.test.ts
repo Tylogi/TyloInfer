@@ -730,6 +730,32 @@ test("OpenAI and native sessions preserve media across text follow-ups", async t
   assert.equal(session.messages().length, 8);
 });
 
+test("closing a realtime socket releases its request before cold load finishes", async t => {
+  const f = await fixture("root-test");
+  t.after(() => f.close());
+  const model = await f.models.get("fixture");
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  t.mock.method(model, "load", async () => {
+    entered.resolve();
+    await release.promise;
+    throw new Error("test load ended");
+  });
+  const base = f.url.replace(/^http/, "ws");
+  const auth = ["tyloinfer", `auth.${Buffer.from("root-test").toString("base64url")}`];
+  const socket = new WebSocket(`${base}/api/models/${model.id}/realtime`, auth);
+  await once(socket, "open");
+  await entered.promise;
+  const closed = once(socket, "close");
+  socket.close();
+  await closed;
+  for (let i = 0; i < 25 && model.describe().activeRequests; i++)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  const active = model.describe().activeRequests;
+  release.resolve();
+  assert.equal(active, 0);
+});
+
 test("realtime WebSocket checks origin, query and scope before upgrade", async t => {
   const f = await fixture("root-test");
   t.after(() => f.close());

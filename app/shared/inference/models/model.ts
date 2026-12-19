@@ -4,6 +4,7 @@ import { Engine, type Realtime } from '../engine.ts';
 import { validateMediaCapabilities, visionInputs } from '../media/capabilities.ts';
 import { validateMediaInput } from '../media/validation.ts';
 import { ServerError } from '../errors.ts';
+import { waitWithSignal } from '../wait.ts';
 import type { GenerationEvent, GenerationOptions, Message, MessagePart, Usage } from '../types.ts';
 import type { ModelRecord, Models, RemoteNode, RealtimeAdapter } from './models.ts';
 import { launchOptions } from './launch.ts';
@@ -49,6 +50,7 @@ export class Model {
   private decisionInputs = visionInputs({});
   private readonly videoCache: VideoCache = new Map();
   private loading: Promise<void> | undefined;
+  private loadController?: AbortController;
   private unloading: Promise<void> | undefined;
   private state: ModelDescription['state'] = 'unloaded';
   private error: string | undefined;
@@ -279,7 +281,7 @@ export class Model {
     }
   }
 
-  private async resolveLoadSettings(settings: LoadOptions, streamLayerWeights?: boolean) {
+  private async resolveLoadSettings(settings: LoadOptions, signal: AbortSignal, streamLayerWeights?: boolean) {
     if (this.models.policy.busy) throw new ServerError(409, 'configuration_busy', 'A settings update is running');
     settings = mergeLoadSettings({ ...this.models.policy.defaults(), ...this.models.configuration().defaults }, settings);
     this.validateSettings(settings);
@@ -290,7 +292,7 @@ export class Model {
       settings.kvPlacement === 'auto_ssd' ||
       (settings.qsaMode !== undefined && settings.qsaMode !== 'legacy')
     ) {
-      const plan = await this.loadPlan(settings, streamLayerWeights);
+      const plan = await this.loadPlan(settings, streamLayerWeights, signal);
       if (!plan.usable || !plan.contextSize) {
         const capacity = (bytes: number | null) =>
           bytes === null ? 'unknown' : `${(bytes / 2 ** 30).toFixed(2)} GiB`;
@@ -309,7 +311,7 @@ export class Model {
       estimate = plan.residentBytes ?? undefined;
       if (plan.cacheMode !== 'legacy') qsaWorkingSet = plan.ramWorkingSetBytes ?? 0;
     } else if (settings.mtpModelId) {
-      await this.models.inspect(this.record, false, settings);
+      await this.models.inspect(this.record, false, settings, signal);
     }
     if (settings.maxContextSize !== undefined) {
       if (settings.contextSize !== undefined && settings.contextSize > settings.maxContextSize)
@@ -320,17 +322,29 @@ export class Model {
   }
 
   private async loadEngine(savedSettings: LoadOptions): Promise<void> {
+    const controller = this.loadController = new AbortController();
+    try {
+      await this.startEngine(savedSettings, controller.signal);
+    } finally {
+      this.loadController = undefined;
+    }
+  }
+
+  private async startEngine(savedSettings: LoadOptions, signal: AbortSignal): Promise<void> {
     this.models.assertOpen();
     if (this.unloading) throw new ServerError(409, 'model_busy', 'Model is unloading');
     if (!this.record.path)
       throw new ServerError(404, 'model_file_missing', 'Local model path is missing');
     try {
-      await stat(this.record.path);
+      if (this.record.format === 'safetensors') await stat(this.record.path);
+      else await this.models.files(this.record.path);
     } catch (error) {
       if (!storageUnavailable(error)) throw error;
       throw new ServerError(404, 'model_file_missing', 'Model storage is unavailable. Reconnect the drive or check the model path.');
     }
-    const { settings, qsaWorkingSet, estimate } = await this.resolveLoadSettings(savedSettings);
+    signal.throwIfAborted();
+    const { settings, qsaWorkingSet, estimate } = await this.resolveLoadSettings(savedSettings, signal);
+    signal.throwIfAborted();
     if (!this.models.options.executable)
       throw new ServerError(503, 'engine_unconfigured', 'Configure a native engine executable');
     if (this.engine) {
@@ -344,11 +358,12 @@ export class Model {
       const auxiliary = await this.models.get(settings.jevModelId);
       if (!auxiliary.record.path || auxiliary.id === this.id || auxiliary.deleting)
         throw new ServerError(400, 'invalid_jev_model', 'Jev must be a different local model');
-      const { settings: jev } = await auxiliary.resolveLoadSettings(this.models.settings(auxiliary.id), true);
+      const { settings: jev } = await auxiliary.resolveLoadSettings(this.models.settings(auxiliary.id), signal, true);
       jevArgs.push('--jev-model', auxiliary.record.path, '--jev-priority', settings.jevPriority ?? 'primary');
       if (jev.contextSize !== undefined) jevArgs.push('--jev-ctx-size', String(jev.contextSize));
       if (jev.yarn) jevArgs.push('--jev-yarn-context-extension');
     }
+    signal.throwIfAborted();
     const reservation = this.models.reserve(this.id, settings.residentMemoryBytes);
     this.progress = undefined;
     this.state = 'loading';
@@ -375,7 +390,7 @@ export class Model {
     if (settings.moeGpuCacheGb !== undefined)
       args.push('--moe-gpu-cache-gb', String(settings.moeGpuCacheGb));
     try {
-      args.push(...(await this.models.companionArguments(this.record, settings)));
+      args.push(...(await this.models.companionArguments(this.record, settings, signal)));
       if (settings.draftModelId) {
         const draft = await this.models.get(settings.draftModelId);
         if (!draft.record.path || draft.id === this.id)
@@ -516,6 +531,7 @@ export class Model {
 
   private async stopAndUnload() {
     for (const controller of this.active) controller.abort();
+    this.loadController?.abort(new ServerError(409, 'model_busy', 'Model is unloading'));
     const starting = this.loading ?? this.configuring;
     if (starting) {
       if (this.state === 'loading') await this.engine?.close().catch(() => {});
@@ -651,7 +667,7 @@ export class Model {
             throw error;
         }
       }
-      await this.load();
+      await this.loadForRequest(controller.signal);
       controller.signal.throwIfAborted();
       validateMediaCapabilities(media, this.inputs);
       const dialect = outputDialect(this.record.architecture);
@@ -983,7 +999,7 @@ export class Model {
           );
         return (await response.json()) as Record<string, unknown>;
       }
-      await this.load();
+      await this.loadForRequest(controller.signal);
       controller.signal.throwIfAborted();
       if (messages.length) {
         validateMediaCapabilities(summary, this.decisionInputs);
@@ -1001,7 +1017,12 @@ export class Model {
     }
   }
 
-  async realtime(): Promise<ModelRealtime> {
+  private async loadForRequest(signal: AbortSignal) {
+    signal.throwIfAborted();
+    await waitWithSignal(this.load(), signal);
+  }
+
+  async realtime(signal?: AbortSignal): Promise<ModelRealtime> {
     this.usable();
     if (this.record.source === 'remote')
       throw new ServerError(
@@ -1010,13 +1031,21 @@ export class Model {
         'Realtime channels require a local native model',
       );
     if (this.active.size) throw new ServerError(409, 'model_busy', 'Model has active requests');
-    const controller = this.admit();
+    const controller = this.admit(signal);
     let adapter: RealtimeAdapter | undefined;
     try {
-      await this.load();
+      await this.loadForRequest(controller.signal);
       controller.signal.throwIfAborted();
-      adapter = await this.models.options.realtime?.(await this.engine!.request('status'));
-      const connection = new ModelRealtime(await this.engine!.realtime(), controller, adapter);
+      const engine = this.engine!;
+      if (this.models.options.realtime) {
+        const status = await engine.request('status');
+        controller.signal.throwIfAborted();
+        if (status.duplex_available === false)
+          throw new ServerError(501, 'unsupported_operation', 'This model does not support realtime audio');
+        adapter = await this.models.options.realtime(status);
+        controller.signal.throwIfAborted();
+      }
+      const connection = new ModelRealtime(await engine.realtime(), controller, adapter);
       void connection.finished.finally(() => this.release(controller));
       return connection;
     } catch (error) {
@@ -1085,14 +1114,14 @@ export class Model {
     return analyzeInspection(inspection);
   }
 
-  async loadPlan(options: LoadOptions = {}, streamLayerWeights?: boolean) {
+  async loadPlan(options: LoadOptions = {}, streamLayerWeights?: boolean, signal?: AbortSignal) {
     this.assertStandalone();
     this.validateSettings(options);
     const settings = mergeLoadSettings(this.models.effectiveSettings(this.id), options);
     if (settings.kvAllocation === 'safe') settings.maxConcurrentRequests ??= this.models.configuration().maxRequests;
     const reservation = this.models.plannedReservation(this.id, settings.residentMemoryBytes);
     if (reservation !== null) settings.residentMemoryBytes = reservation;
-    const inspection = await this.models.inspect(this.record, false, settings);
+    const inspection = await this.models.inspect(this.record, false, settings, signal);
     const profile =
       (await this.models.options.profile?.(this.record, inspection)) ?? null;
     const hardware = await this.models.options.hardware?.();
@@ -1182,10 +1211,16 @@ export class Model {
     if (this.state === 'deleted' || this.active.size || !this.engine?.alive) return;
     const settings = this.models.effectiveSettings(this.id);
     if (settings.pinned || !settings.idleTimeoutSeconds) return;
-    this.idleTimer = setTimeout(() => {
-      void this.unload().catch(() => {});
-    }, settings.idleTimeoutSeconds * 1_000);
-    this.idleTimer.unref();
+    // Node turns delays larger than a signed 32-bit integer into a 1 ms timer.
+    const schedule = (remaining: number) => {
+      const wait = Math.min(remaining, 0x7fffffff);
+      this.idleTimer = setTimeout(() => {
+        if (remaining > wait) schedule(remaining - wait);
+        else void this.unload().catch(() => {});
+      }, wait);
+      this.idleTimer.unref();
+    };
+    schedule(settings.idleTimeoutSeconds * 1_000);
   }
 }
 

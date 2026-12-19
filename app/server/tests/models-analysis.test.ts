@@ -112,6 +112,13 @@ test('TQ shards and a shared Engram table register as one model with only privat
   assert.equal(catalog[0]?.name, 'Example-TQ3');
   assert.equal(catalog[0]?.bytes, parts.reduce((sum, part) => sum + part.length, 0));
   assert.equal((await model.files()).length, 3);
+  await rm(table);
+  await service.models.refresh();
+  await assert.rejects(model.files(), { code: 'model_shard_missing' });
+  await assert.rejects(model.load(), { code: 'model_shard_missing' });
+  await writeFile(table, parts[1]!);
+  assert.equal((await model.files()).length, 3);
+  await service.models.refresh();
   const reads = t.mock.method(service.models, 'inspect');
   await service.models.refresh();
   assert.equal(reads.mock.callCount(), 0);

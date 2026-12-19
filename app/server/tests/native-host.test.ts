@@ -168,6 +168,9 @@ test(
     assert.equal(typeof machine.sample_age_ms, 'number');
     await model.load({ contextSize: 128 });
     assert.equal(runtime.models.resources().loadedModels, 1);
+    await assert.rejects(model.realtime(), { code: 'unsupported_operation', status: 501 });
+    assert.equal(model.describe().activeRequests, 0);
+    assert.equal(model.describe().state, 'loaded');
     const events = [];
     for await (const event of model.generate([{ role: 'user', content: 'ab' }], { maxTokens: 4, topK: 1 }))
       events.push(event.event);
@@ -249,6 +252,10 @@ test(
     const engine = worker('first');
     await Promise.all([engine.start(), assert.rejects(other.start(), { code: 'model_memory_budget' })]);
     assert.equal((await host.hardware()).engines, 1);
+    const pid = engine.pid;
+    await assert.rejects(engine.realtime(), { code: 'unsupported_operation', status: 501 });
+    assert.equal(engine.alive, true);
+    assert.equal(engine.pid, pid);
     const controller = new AbortController();
     const params = {
       input: { messages: [{ role: 'user', content: 'ab' }] },

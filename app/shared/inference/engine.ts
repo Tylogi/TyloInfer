@@ -510,7 +510,8 @@ export class Engine {
       );
     } catch (error) {
       this.pending.delete(reply.id);
-      await this.close();
+      // A terminal rejection leaves no open channel to recover.
+      if (!reply.terminal) await this.close();
       throw error;
     } finally {
       clearTimeout(timer);

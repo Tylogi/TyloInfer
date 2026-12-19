@@ -115,6 +115,7 @@ export class Models {
     return this.options.host?.reservations ?? this.localReservations;
   }
   private refreshPromise: Promise<void> | undefined;
+  private readonly lifetime = new AbortController();
   private scanSignal?: AbortSignal;
   private readonly catalogWrites = new Set<Promise<unknown>>();
   private initialized = false;
@@ -251,7 +252,7 @@ export class Models {
     this.assertOpen();
     if (!this.refreshPromise) {
       signal?.throwIfAborted();
-      this.scanSignal = signal;
+      this.scanSignal = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
       this.refreshPromise = this.catalogWrite(() => this.scan()).finally(() => {
         this.refreshPromise = this.scanSignal = undefined;
       });
@@ -343,6 +344,8 @@ export class Models {
         else if (entry.isFile() && checkpointEntry(entry.name))
           await this.registerFile(path);
       } catch (error) {
+        // Incomplete shard sets can coexist with usable checkpoints during downloads.
+        if (error instanceof ServerError && error.code === 'model_shard_missing') continue;
         if (!automatic) throw error;
         skipUnavailable(error);
       }
@@ -367,9 +370,15 @@ export class Models {
     const previous = this.record(id);
     const digest = (files: FileEntry[]) => createHash('sha256').update(JSON.stringify(files)).digest('hex');
     let signature = digest(manifest);
+    let unavailablePart: unknown;
     if (format === 'tq' && previous?.tqParts) {
       try { signature = digest(await tqManifest(manifest[0]!, previous.tqParts)); }
-      catch (error) { skipUnavailable(error); }
+      catch (error) {
+        skipUnavailable(error);
+        // Inspection can locate a moved shared table. Preserve the last complete
+        // manifest if it cannot resolve all parts this time.
+        unavailablePart = error;
+      }
     }
     const modelName = name?.trim() || previous?.name || defaultName;
     if (previous?.signature === signature && previous.summary) {
@@ -385,6 +394,7 @@ export class Models {
       id, signature, name: modelName, path: canonical, source: 'local', format,
       bytes: manifest.reduce((sum, file) => sum + file.bytes, 0),
     };
+    if (unavailablePart && !this.options.executable) throw unavailablePart;
     if (this.options.executable) {
       try {
         const inspection = await this.inspect(record, false, {});
@@ -400,6 +410,7 @@ export class Models {
         record.summary = summarizeInspection(inspection, format);
       } catch (error) {
         if (!inspectionFailed(error)) throw error;
+        if (unavailablePart) throw unavailablePart;
         record.inspectionError = 'Model metadata could not be read';
       }
     } else record.inspectionError = 'No model inspector configured';
@@ -625,10 +636,15 @@ export class Models {
     };
   }
 
-  async inspect(record: ModelRecord, analysis = false, settings = this.effectiveSettings(record.id)): Promise<Record<string, unknown>> {
+  async inspect(
+    record: ModelRecord,
+    analysis = false,
+    settings = this.effectiveSettings(record.id),
+    cancel = this.scanSignal,
+  ): Promise<Record<string, unknown>> {
     if (!record.path)
       throw new ServerError(409, 'remote_model', 'File analysis is available for local models');
-    const signal = this.scanSignal;
+    const signal = cancel ? AbortSignal.any([cancel, this.lifetime.signal]) : this.lifetime.signal;
     signal?.throwIfAborted();
     const { executable, host, runtimeArguments: args = [], runtimeEnvironment } = this.options;
     if (!executable)
@@ -638,11 +654,11 @@ export class Models {
         const config = args.indexOf('--config');
         return await host.request('model.inspect', {
           path: record.path, include_tensors: true, analysis,
-          companions: await this.companionPaths(record, settings),
+          companions: await this.companionPaths(record, settings, signal),
           config: config >= 0 ? args[config + 1] : undefined,
         }, undefined, undefined, signal);
       }
-      const companions = await this.companionArguments(record, settings);
+      const companions = await this.companionArguments(record, settings, signal);
       const { stdout } = await execute(executable, [...args, '--model', record.path, '--inspect-model-json', ...companions], {
         env: { ...process.env, ...runtimeEnvironment },
         maxBuffer: 16 * 1024 * 1024,
@@ -661,12 +677,12 @@ export class Models {
     }
   }
 
-  async companionArguments(record: ModelRecord, settings: LoadOptions): Promise<string[]> {
-    const paths = await this.companionPaths(record, settings);
+  async companionArguments(record: ModelRecord, settings: LoadOptions, signal?: AbortSignal): Promise<string[]> {
+    const paths = await this.companionPaths(record, settings, signal);
     return paths.flatMap(path => ['--gguf-companion', path]);
   }
 
-  private async companionPaths(record: ModelRecord, settings: LoadOptions): Promise<string[]> {
+  private async companionPaths(record: ModelRecord, settings: LoadOptions, signal?: AbortSignal): Promise<string[]> {
     const projector = record.gguf?.projectorId && settings.companionPaths === undefined
       ? this.record(record.gguf.projectorId) : undefined;
     const companions = settings.companionPaths ?? (projector?.path ? [projector.path] : []);
@@ -682,7 +698,7 @@ export class Models {
         throw new ServerError(400, 'invalid_mtp_model', 'Native MTP requires a separate registered GGUF head');
       if (record.gguf?.hasNativeMtp)
         throw new ServerError(409, 'conflicting_drafts', 'This checkpoint already contains a native MTP head');
-      if (modelComponents(await this.inspect(head, false, {})).component !== 'mtp')
+      if (modelComponents(await this.inspect(head, false, {}, signal)).component !== 'mtp')
         throw new ServerError(422, 'invalid_mtp_model', 'The selected checkpoint is not a native MTP head');
       paths.add(await realpath(head.path));
     }
@@ -726,9 +742,10 @@ export class Models {
   }
 
   async files(path: string, removable = false) {
-    const files = await modelFiles(path);
-    if (files.length !== 1 || !path.toLowerCase().endsWith('.tq')) return files;
     const record = this.record(localModelId(path));
+    // Deletion still needs the full list to protect sibling checkpoints.
+    const files = await modelFiles(path, !removable && record?.format === 'safetensors');
+    if (files.length !== 1 || !path.toLowerCase().endsWith('.tq')) return files;
     return tqManifest(files[0]!, record?.tqParts, removable);
   }
 
@@ -1070,6 +1087,7 @@ export class Models {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.lifetime.abort(new ServerError(503, 'service_closed', 'Model service is closing'));
     // Let admitted inspections finish writing before the owner closes SQLite.
     const results = await Promise.allSettled([
       this.optimizations.close(),
