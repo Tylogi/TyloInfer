@@ -107,6 +107,37 @@ async function fixture(options: Partial<ModelsOptions> = {}) {
   };
 }
 
+test('cancelling a catalog refresh does not cancel a concurrent manual import', { timeout: 5000 }, async t => {
+  const host = new NativeHost();
+  const f = await fixture({ host, roots: [] });
+  t.after(() => f.close());
+  const inspection = { config: { model_type: 'fixture' }, tensors: { weight: { shape: [2, 2], nbytes: 4 } } };
+  const inspect = t.mock.method(host, 'request', async (..._args: Parameters<NativeHost['request']>) => inspection);
+  await f.models.register(f.path);
+  const other = join(f.directory, 'independent.tq');
+  await writeFile(other, 'second');
+  await writeFile(f.path, 'changed weight');
+  const scanning = Promise.withResolvers<void>();
+  const importing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  inspect.mock.mockImplementation(async (...args) => {
+    if (args[1]?.path === other) importing.resolve();
+    else scanning.resolve();
+    await release.promise;
+    args[4]?.throwIfAborted();
+    return inspection;
+  });
+  const controller = new AbortController();
+  const refresh = assert.rejects(f.models.refresh(controller.signal), { name: 'AbortError' });
+  await scanning.promise;
+  const imported = f.models.register(other);
+  await importing.promise;
+  controller.abort();
+  release.resolve();
+  const [, model] = await Promise.all([refresh, imported]);
+  assert.equal(model.describe().name, 'independent');
+});
+
 test('inspector overload does not mark a checkpoint unreadable and the next registration can retry', async t => {
   const host = new NativeHost();
   const f = await fixture({ host, roots: [] });
@@ -664,6 +695,31 @@ for (const action of ['unload', 'close'] as const) {
     assert.equal(await result, signal?.reason);
     assert.equal(reserve.mock.callCount(), 0);
     assert.equal(model.describe().state, 'unloaded');
+  });
+}
+
+for (const step of ['profile', 'hardware'] as const) {
+  test('unload does not wait for a stalled ' + step + ' probe', { timeout: 5000 }, async t => {
+    const entered = Promise.withResolvers<void>();
+    const probe = Promise.withResolvers<never>();
+    const f = await fixture({
+      [step]: async () => {
+        entered.resolve();
+        return probe.promise;
+      },
+    });
+    t.after(() => f.close());
+    const model = await f.models.get('fixture');
+    const started = model.load({ automaticContext: true }).catch(error => error);
+    await entered.promise;
+    const stop = model.unload({ force: true });
+    const stopped = await Promise.race([stop.then(() => true), delay(200, false)]);
+    probe.reject(new Error('Probe returned late'));
+    await stop;
+    assert.equal(stopped, true);
+    assert.equal((await started).code, 'model_busy');
+    assert.equal(model.describe().state, 'unloaded');
+    assert.equal(f.models.resources().loadedModels, 0);
   });
 }
 

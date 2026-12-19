@@ -262,6 +262,16 @@ test(
       stream: true,
       sampling: { max_new_tokens: 64, top_k: 1 },
     };
+    // A host-side rejection can arrive before worker registration and carry
+    // only the request ID. Neither the next request nor the worker should stall.
+    const send = host.send.bind(host);
+    const intercept = t.mock.method(host, 'send');
+    intercept.mock.mockImplementationOnce((_op, target, id) =>
+      send('request.cancel', { instance_id: target.instance_id }, id));
+    await assert.rejects(engine.stream('generate', params, AbortSignal.timeout(1500)).next(),
+      { code: 'runtime_protocol', status: 400 });
+    intercept.mock.restore();
+    assert.equal(engine.pid, pid);
     const successful = Array.fromAsync(engine.stream('generate', params));
     const pending = engine.stream('generate', params, controller.signal).next();
     controller.abort();

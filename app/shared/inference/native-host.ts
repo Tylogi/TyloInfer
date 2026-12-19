@@ -68,7 +68,7 @@ export class NativeHost {
   }
 
   send(op: string, params: Json, id: string) {
-    return this.session.send(op, params, id);
+    return this.session.sendToInstance(op, params, id);
   }
 
   async hardware() {
@@ -98,6 +98,8 @@ class HostSession {
   private sockets = new Map<Channel, Socket>();
   private pending = new Map<string, Listener>();
   private instances = new Map<string, Listener>();
+  // Host rejections can precede worker registration and omit the instance ID.
+  private awaitingFirstReply = new Map<string, string>();
   private exited = Promise.resolve();
   failed?: Error;
 
@@ -225,9 +227,21 @@ class HostSession {
       const id = frame.instance_id!;
       this.instances.get(id)?.(new ServerError(503, 'runtime_exited', 'Native engine exited'));
       this.instances.delete(id);
+      for (const [request, instance] of this.awaitingFirstReply)
+        if (instance === id) this.awaitingFirstReply.delete(request);
       return;
     }
     if (typeof frame.id !== 'string') throw failure('Host frame lacks a request ID');
+    if (this.awaitingFirstReply.size) {
+      const instance = this.awaitingFirstReply.get(frame.id);
+      if (instance !== undefined) {
+        this.awaitingFirstReply.delete(frame.id);
+        if (!frame.instance_id) {
+          frame.instance_id = instance;
+          if (frame.type === 'error') frame.rejected = true;
+        }
+      }
+    }
     const handler = this.pending.get(frame.id) ?? this.instances.get(frame.instance_id!);
     handler?.(frame);
   }
@@ -240,10 +254,24 @@ class HostSession {
     for (const handler of [...this.pending.values(), ...this.instances.values()]) handler(error);
     this.reservations.clear();
     this.instances.clear();
+    this.awaitingFirstReply.clear();
     this.pending.clear();
   }
 
-  async send(op: string, params: Json, id: string) {
+  async sendToInstance(op: string, params: Json, id: string) {
+    const instance = params.instance_id;
+    if (typeof instance !== 'string' || !this.instances.has(instance))
+      throw new ServerError(503, 'instance_unavailable', 'Engine unavailable');
+    this.awaitingFirstReply.set(id, instance);
+    try {
+      await this.send(op, params, id);
+    } catch (error) {
+      this.awaitingFirstReply.delete(id);
+      throw error;
+    }
+  }
+
+  private async send(op: string, params: Json, id: string) {
     if (this.failed) throw this.failed;
     const role = [
       'health',

@@ -116,7 +116,6 @@ export class Models {
   }
   private refreshPromise: Promise<void> | undefined;
   private readonly lifetime = new AbortController();
-  private scanSignal?: AbortSignal;
   private readonly catalogWrites = new Set<Promise<unknown>>();
   private initialized = false;
   private closed = false;
@@ -252,9 +251,9 @@ export class Models {
     this.assertOpen();
     if (!this.refreshPromise) {
       signal?.throwIfAborted();
-      this.scanSignal = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
-      this.refreshPromise = this.catalogWrite(() => this.scan()).finally(() => {
-        this.refreshPromise = this.scanSignal = undefined;
+      const scanning = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
+      this.refreshPromise = this.catalogWrite(() => this.scan(scanning)).finally(() => {
+        this.refreshPromise = undefined;
       });
     }
     return this.refreshPromise;
@@ -287,21 +286,30 @@ export class Models {
     }
   }
 
-  private async scan(): Promise<void> {
+  private async scan(signal: AbortSignal): Promise<void> {
     await this.pruneMissing();
     for (const root of this.options.roots) {
+      if (this.closed) return;
+      signal.throwIfAborted();
       try {
-        await this.scanDirectory(await realpath(root), 0, true);
+        await this.scanDirectory(await realpath(root), 0, true, signal);
       } catch (error) {
         skipUnavailable(error);
       }
     }
     // A file registered directly need not belong to a discovery root.
     for (const { path } of this.records()) {
+      if (this.closed) return;
       if (!path || this.options.roots.some(root => inside(root, path))) continue;
-      if (await realpath(path).catch(() => null) === path) await this.registerFile(path).catch(skipUnavailable);
+      signal.throwIfAborted();
+      if (await realpath(path).catch(() => null) === path)
+        await this.registerFile(path, undefined, signal).catch(skipUnavailable);
     }
-    await this.linkCompanions();
+    // A completed write may finish as shutdown begins. Do not start a new
+    // companion scan or turn an already committed update into an error.
+    if (this.closed) return;
+    await this.linkCompanions(signal);
+    signal.throwIfAborted();
     this.initialized = true;
   }
 
@@ -323,26 +331,28 @@ export class Models {
       .map((record) => this.object(record).describe());
   }
 
-  private async scanDirectory(directory: string, depth: number, automatic = false): Promise<void> {
+  private async scanDirectory(directory: string, depth: number, automatic = false, signal = this.lifetime.signal): Promise<void> {
+    signal.throwIfAborted();
     if (depth > 32)
       throw new ServerError(400, 'model_directory_depth', 'Model directory nesting exceeds 32 levels');
     const entries = await readdir(directory, { withFileTypes: true });
     if (entries.some(e => e.isFile() && e.name === 'config.json') &&
         entries.some(e => e.isFile() && e.name.endsWith('.safetensors'))) {
-      try { await this.registerFile(directory); }
+      try { await this.registerFile(directory, undefined, signal); }
       catch (error) {
         if (!automatic) throw error;
         skipUnavailable(error);
       }
     }
     for (const entry of entries) {
-      this.scanSignal?.throwIfAborted();
+      if (this.closed) return;
+      signal.throwIfAborted();
       if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
       const path = join(directory, entry.name);
       try {
-        if (entry.isDirectory()) await this.scanDirectory(path, depth + 1, automatic);
+        if (entry.isDirectory()) await this.scanDirectory(path, depth + 1, automatic, signal);
         else if (entry.isFile() && checkpointEntry(entry.name))
-          await this.registerFile(path);
+          await this.registerFile(path, undefined, signal);
       } catch (error) {
         // Incomplete shard sets can coexist with usable checkpoints during downloads.
         if (error instanceof ServerError && error.code === 'model_shard_missing') continue;
@@ -360,7 +370,8 @@ export class Models {
     });
   }
 
-  private async registerFile(path: string, name?: string): Promise<Model> {
+  private async registerFile(path: string, name?: string, signal = this.lifetime.signal): Promise<Model> {
+    signal.throwIfAborted();
     const { path: canonical, name: defaultName, format, manifest, selectedPart } = await checkpoint(path);
     const id = localModelId(canonical);
     const checkSelection = (record: ModelRecord) => {
@@ -397,7 +408,7 @@ export class Models {
     if (unavailablePart && !this.options.executable) throw unavailablePart;
     if (this.options.executable) {
       try {
-        const inspection = await this.inspect(record, false, {});
+        const inspection = await this.inspect(record, false, {}, signal);
         if (format === 'gguf') record.gguf = { shards: manifest.length, ...modelComponents(inspection) };
         if (format === 'tq') {
           record.tqParts = tqSources(canonical, inspection.paths);
@@ -419,10 +430,11 @@ export class Models {
     return this.object(record);
   }
 
-  private async linkCompanions() {
+  private async linkCompanions(signal = this.lifetime.signal) {
+    signal.throwIfAborted();
     for (const { model, mtpIds, projectors } of companionCandidates(this.records())) {
       const candidate = projectors.length === 1 ? projectors[0] : undefined;
-      const projector = candidate && await this.projectorSummary(model, candidate);
+      const projector = candidate && await this.projectorSummary(model, candidate, signal);
       const gguf = {
         ...model.gguf,
         mtpIds: mtpIds.length ? mtpIds : undefined,
@@ -438,12 +450,12 @@ export class Models {
     }
   }
 
-  private async projectorSummary(model: ModelRecord, projector: ModelRecord & { path: string }) {
+  private async projectorSummary(model: ModelRecord, projector: ModelRecord & { path: string }, signal: AbortSignal) {
     const signature = projector.signature;
     if (!signature || await realpath(projector.path).catch(() => null) !== projector.path) return;
     if (model.projector?.signature === signature) return model.projector;
     try {
-      const inspection = await this.inspect(model, false, { companionPaths: [projector.path] });
+      const inspection = await this.inspect(model, false, { companionPaths: [projector.path] }, signal);
       const config = inspection.config as Record<string, unknown> | undefined;
       if (config?.vision_config && model.gguf) {
         const summary = summarizeInspection(inspection, model.format);
@@ -640,11 +652,12 @@ export class Models {
     record: ModelRecord,
     analysis = false,
     settings = this.effectiveSettings(record.id),
-    cancel = this.scanSignal,
+    cancel?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     if (!record.path)
       throw new ServerError(409, 'remote_model', 'File analysis is available for local models');
-    const signal = cancel ? AbortSignal.any([cancel, this.lifetime.signal]) : this.lifetime.signal;
+    const signal = cancel && cancel !== this.lifetime.signal
+      ? AbortSignal.any([cancel, this.lifetime.signal]) : this.lifetime.signal;
     signal?.throwIfAborted();
     const { executable, host, runtimeArguments: args = [], runtimeEnvironment } = this.options;
     if (!executable)

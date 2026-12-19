@@ -1133,9 +1133,11 @@ export class Model {
     const reservation = this.models.plannedReservation(this.id, settings.residentMemoryBytes);
     if (reservation !== null) settings.residentMemoryBytes = reservation;
     const inspection = await this.models.inspect(this.record, false, settings, signal);
-    const profile =
-      (await this.models.options.profile?.(this.record, inspection)) ?? null;
-    const hardware = await this.models.options.hardware?.();
+    const probes = this.models.options;
+    signal?.throwIfAborted();
+    const profile = probes.profile ? await waitWithSignal(probes.profile(this.record, inspection), signal) : null;
+    signal?.throwIfAborted();
+    const hardware = probes.hardware ? await waitWithSignal(probes.hardware(), signal) : undefined;
     const cuda =
       /cuda|hip/i.test(this.models.options.executable ?? '') || process.platform !== 'darwin';
     let ssdAvailable: number | null = null;
@@ -1143,10 +1145,11 @@ export class Model {
       let directory = resolve(this.models.options.cacheDirectory);
       while (true) {
         try {
-          const volume = await statfs(directory);
+          const volume = await waitWithSignal(statfs(directory), signal);
           ssdAvailable = volume.bavail * volume.bsize;
           break;
         } catch (error) {
+          signal?.throwIfAborted();
           if (
             (error as NodeJS.ErrnoException).code !== 'ENOENT' ||
             dirname(directory) === directory
