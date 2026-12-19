@@ -315,6 +315,7 @@ Qsa::State::State(const Qsa& model) : impl_(std::make_unique<Impl>(*model.impl_)
 Qsa::State::~State() = default;
 Qsa::State::State(State&&) noexcept = default;
 Qsa::State& Qsa::State::operator=(State&&) noexcept = default;
+state::KvQuantization Qsa::kv_quantization() const noexcept { return impl_->config.quantization; }
 std::int64_t Qsa::position(const State& state) const { return state.impl_->keys.position(); }
 bool Qsa::managed_memory(const State&) const { return false; }
 std::int64_t Qsa::graph_capacity(const State&) const { return 0; }

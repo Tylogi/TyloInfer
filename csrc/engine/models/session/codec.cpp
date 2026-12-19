@@ -8,11 +8,21 @@
 #include "engine/models/source/model.h"
 #include "engine/weights/encoding/readers/window.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <filesystem>
 #include <sstream>
 #include <stdexcept>
+
+namespace {
+
+bool has_magic(const SessionBlockPayload& payload, const SessionBlockMagic::Tag& magic) {
+    return payload && payload->size() >= magic.size() &&
+        std::equal(magic.begin(), magic.end(), payload->begin());
+}
+
+} // namespace
 
 namespace tyloi::models {
 
@@ -24,9 +34,9 @@ std::string prefix_cache_compatibility_key(
     std::ostringstream key;
     const auto backend = device.is_cuda() ? "cuda" : "metal";
     const bool qwen4 = source.architecture() == "qwen4_moe" || source.architecture() == "qwen4_moe_text";
-    key << "mfq-" << backend << "-prefix-v1\n"
-        << "codec=" << backend << '-' << (qwen4 ? "qwen4-session-v2" : source.architecture()=="qwen4_exp" ? "qwen4-session-v1" :
-            source.architecture()=="deepseek_v41" ? "deepseek-v41-session-v1" : "full-attention-kv-v1") << '\n'
+    key << "mfq-" << backend << "-prefix\n"
+        << "codec=" << backend << '-' << (qwen4 ? "qwen4-session" : source.architecture()=="qwen4_exp" ? "qwen4-exp-session" :
+            source.architecture()=="deepseek_v41" ? "deepseek-v41-session" : "full-attention-kv") << '\n'
         << "context=" << max_position_embeddings << '\n'
         << "architecture=" << source.architecture() << '\n';
     if(!kv_fingerprint.empty())key<<"kv="<<kv_fingerprint<<'\n';
@@ -58,15 +68,15 @@ TextSessionState SessionOps::decode(
     const std::vector<SessionBlockPayload>& payloads,
     const std::vector<std::int64_t>& tokens,
     std::size_t block_size) {
-    if (!payloads.empty() && payloads.front() && payloads.front()->size() > 6 && (*payloads.front())[6] == '2')
+    if (!payloads.empty() && has_magic(payloads.front(), SessionBlockMagic::qwen4_exp))
         return tyloi::models::qwen4_exp::decode_session(payloads, tokens, block_size);
-    if (!payloads.empty() && payloads.front() && payloads.front()->size() > 6 && (*payloads.front())[6] == '3')
+    if (!payloads.empty() && has_magic(payloads.front(), SessionBlockMagic::deepseek))
         return tyloi::models::deepseek_v41::decode_session(payloads, tokens, block_size);
-    if (!payloads.empty() && payloads.front() && payloads.front()->size() > 6 && (*payloads.front())[6] == '4')
+    if (!payloads.empty() && has_magic(payloads.front(), SessionBlockMagic::hybrid))
         return decode_hybrid_paged_session(payloads, tokens, block_size);
-    if (!payloads.empty() && payloads.front() && payloads.front()->size() > 6 && (*payloads.front())[6] == '5')
+    if (!payloads.empty() && has_magic(payloads.front(), SessionBlockMagic::hy4))
         return hy4_flash::decode_session(payloads, tokens, block_size);
-    if (!payloads.empty() && payloads.front() && payloads.front()->size() > 6 && (*payloads.front())[6] == '6')
+    if (!payloads.empty() && has_magic(payloads.front(), SessionBlockMagic::qwen4))
         return tyloi::models::qwen4::decode_session(payloads, tokens, block_size);
     return decode_paged_session(payloads, tokens, block_size);
 }
@@ -79,10 +89,8 @@ TextSessionState SessionOps::load_prefix(tyloi::cache::PrefixBlockStore& cache,
         if(const auto first=cache.borrow(blocks.front());first && first->payload_bytes>=8) {
             std::array<std::uint8_t,8> magic{};
             first->read_range_into(0,magic.data(),magic.size());
-            constexpr std::array<std::uint8_t,8> qwen4{'M','F','Q','C','U','D','2',0};
-            if(magic==qwen4)return tyloi::models::qwen4_exp::decode_prefix(cache,blocks,prompt);
-            constexpr std::array<std::uint8_t,8> current_qwen4{'M','F','Q','C','U','D','6',0};
-            if(magic==current_qwen4)return tyloi::models::qwen4::decode_prefix(cache,blocks,prompt);
+            if(magic==SessionBlockMagic::qwen4_exp)return tyloi::models::qwen4_exp::decode_prefix(cache,blocks,prompt);
+            if(magic==SessionBlockMagic::qwen4)return tyloi::models::qwen4::decode_prefix(cache,blocks,prompt);
         }
     }
     const auto block_size=cache.block_size_tokens();
@@ -103,6 +111,8 @@ TextSessionState SessionOps::load_prefix(tyloi::cache::PrefixBlockStore& cache,
 
 SessionBlockPayload SessionOps::encode(
     const Snapshot& state, std::size_t block_size, std::size_t index) {
+    if (!block_size || !state.media_spans.empty())
+        throw std::invalid_argument("invalid paged text session boundary");
     // Borrowed prefix images retain immutable file versions. Serializing one
     // block visits adjacent small KV/index ranges; share the existing bounded
     // read window across every codec without retaining another payload cache.
@@ -163,16 +173,8 @@ std::size_t SessionOps::token_count(const SessionBlockPayload& payload) {
 size_t paged_payload_tokens(const SessionBlockPayload& payload) {
     if(!payload)throw CudaSessionStateError("null CUDA prefix block");
     SessionBlockReader reader(*payload);std::array<uint8_t,8> magic{};reader.raw(magic.data(),magic.size(),"magic");
-    constexpr std::array<uint8_t,8> qwen4_magic{'M','F','Q','C','U','D','2',0};
-    constexpr std::array<uint8_t,8> current_qwen4_magic{'M','F','Q','C','U','D','6',0};
-    constexpr std::array<uint8_t,8> full_magic{'M','F','Q','C','U','D','1',0};
-    constexpr std::array<uint8_t,8> deepseek_magic{'M','F','Q','C','U','D','3',0};
-    constexpr std::array<uint8_t,8> hybrid_magic{'M','F','Q','C','U','D','4',0};
-    constexpr std::array<uint8_t,8> latent_magic{'M','F','Q','C','U','D','5',0};
-    const auto version=reader.scalar<uint32_t>("version");
-    if((magic!=qwen4_magic && magic!=current_qwen4_magic && magic!=full_magic && magic!=deepseek_magic && magic!=hybrid_magic && magic!=latent_magic) ||
-        (version!=1 && !((magic==qwen4_magic || magic==current_qwen4_magic) && (version==2 || version==3)) &&
-            !(magic==hybrid_magic && (version==2 || version==3))))
+    if(magic!=SessionBlockMagic::qwen4_exp && magic!=SessionBlockMagic::qwen4 && magic!=SessionBlockMagic::full && magic!=SessionBlockMagic::deepseek &&
+        magic!=SessionBlockMagic::hybrid && magic!=SessionBlockMagic::hy4)
         throw CudaSessionStateError("invalid CUDA prefix block header");
     (void)reader.scalar<uint32_t>("start");return reader.scalar<uint32_t>("count");
 }
@@ -180,24 +182,24 @@ size_t paged_decodable_blocks(const std::vector<SessionBlockPayload>& payloads, 
     for(size_t count=payloads.size();count>0;--count) {
         const auto& payload=payloads[count-1];
         (void)paged_payload_tokens(payload);
-        if((*payload)[6]=='1')return count;
-        if((*payload)[6]=='3') {
-            if(tyloi::models::deepseek_v41::exact(payload))return count;
+        if (has_magic(payload, SessionBlockMagic::full)) return predictor ? 0 : count;
+        if(has_magic(payload, SessionBlockMagic::deepseek)) {
+            if(tyloi::models::deepseek_v41::exact(payload, predictor))return count;
             continue;
         }
-        if ((*payload)[6] == '4') {
+        if (has_magic(payload, SessionBlockMagic::hybrid)) {
             if (hybrid_paged_exact(payload, predictor)) return count;
             continue;
         }
-        if ((*payload)[6] == '5') {
-            if (tyloi::models::hy4_flash::exact(payload)) return count;
+        if (has_magic(payload, SessionBlockMagic::hy4)) {
+            if (tyloi::models::hy4_flash::exact(payload, predictor)) return count;
             continue;
         }
-        if ((*payload)[6] == '6') {
-            if (tyloi::models::qwen4::exact(payload)) return count;
+        if (has_magic(payload, SessionBlockMagic::qwen4)) {
+            if (tyloi::models::qwen4::exact(payload, predictor)) return count;
             continue;
         }
-        if(tyloi::models::qwen4_exp::exact(payload))return count;
+        if(has_magic(payload, SessionBlockMagic::qwen4_exp) && tyloi::models::qwen4_exp::exact(payload, predictor))return count;
     }
     return 0;
 }

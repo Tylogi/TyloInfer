@@ -3,13 +3,13 @@
 #include "core/block.h"
 #include "core/vision_block.h"
 #include "engine/generation/sequence.h"
-#include "models/nemotron_h/vision.h"
+#include "models/nemotron_h/vision_config.h"
 #include "storage/weight_loader.h"
 
 #include "hip_execution.h"
 #include "engine/requests/media.h"
 #include "mfq_hip_activation_ops.h"
-#include "engine/models/common/model_graph.h"
+#include "engine/models/source/model_graph.h"
 #include "backends/cpu/storage/prefix_blocks.h"
 
 #include <cstdint>
@@ -317,7 +317,7 @@ class CudaRadioPromptComponent {
                                          const RadioVisionConfig &config,
                                          std::string input_contract,
                                          std::string position_policy) {
-        if (input_contract != mfq::kMfqRadioCpeInputContract) {
+        if (input_contract != tyloi::kRadioCpeInputContract) {
             throw std::invalid_argument("unsupported RADIO vision input contract: " +
                                         input_contract);
         }

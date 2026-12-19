@@ -7,14 +7,17 @@ import type {
   Usage,
 } from "../../shared/inference/types.ts";
 import type { Models } from "../../shared/inference/models/models.ts";
+import type { BeginGeneration } from "../sessions/types.ts";
 import type { Sessions } from "../sessions/sessions.ts";
 import { HttpRequest } from "./http.ts";
 import {
+  decision,
   generationOptions,
   integer,
   messages,
   object,
   string,
+  systemOne,
 } from "./validation.ts";
 import { errorMessage, ServerError } from "../../shared/inference/errors.ts";
 
@@ -85,8 +88,14 @@ export class GenerationController {
     this.#sessions = sessions;
   }
 
+  async decide(http: HttpRequest, modelId?: string) {
+    const input = modelId === undefined ? systemOne(http.request.body) : decision(http.request.body);
+    const model = await this.#models.get(modelId ?? string(input.model, "model", 512));
+    return model.decide(input, { signal: http.signal });
+  }
+
   async generate(http: HttpRequest, modelId: string): Promise<void> {
-    const input = object(await http.json(), ["messages", "options", "stream"]);
+    const input = object(http.request.body, ["messages", "options", "stream"]);
     const history = messages(input.messages);
     const options = generationOptions(input.options);
     if (input.stream !== undefined && typeof input.stream !== "boolean")
@@ -101,12 +110,12 @@ export class GenerationController {
       if (input.stream) await http.event(event.event, event);
     }
     result.check();
-    if (input.stream) http.response.end();
-    else http.send(result.json());
+    if (input.stream) http.reply.raw.end();
+    else http.reply.send(result.json());
   }
 
   async session(http: HttpRequest, sessionId: string): Promise<void> {
-    const input = object(await http.json(), [
+    const input = object(http.request.body, [
       "requestId",
       "expectedRevision",
       "model",
@@ -124,44 +133,64 @@ export class GenerationController {
     );
     if (input.stream !== undefined && typeof input.stream !== "boolean")
       throw new ServerError(400, "invalid_stream", "stream must be boolean");
+    const result = new GenerationResult();
+    const record = await this.runSession(
+      http, sessionId,
+      { requestId, expectedRevision, model: modelId, messages: history, options },
+      result,
+      async event => {
+        if (input.stream && event.event !== "complete") await http.event(event.event, event);
+      },
+      !!input.stream,
+    );
+    const session = this.#sessions.get(sessionId);
+    const output = {
+      request: record,
+      session: session.snapshot(),
+      messages: session.messages(),
+      ...(result.completed ? { result: result.json() } : {}),
+    };
+    if (input.stream) {
+      await http.event("complete", output);
+      http.reply.raw.end();
+    } else http.reply.send(output);
+  }
+
+  private async runSession(
+    http: HttpRequest,
+    sessionId: string,
+    input: BeginGeneration,
+    result: GenerationResult,
+    onEvent: (event: GenerationEvent) => Promise<void>,
+    emitAccepted = false,
+  ) {
     http.signal.throwIfAborted();
     const session = this.#sessions.get(sessionId);
-    const accepted = session.begin({
-      requestId,
-      expectedRevision,
-      model: modelId,
-      messages: history,
-      options,
-    });
-    if (!accepted.started) {
-      const output = {
-        request: accepted.record,
-        session: session.snapshot(),
-        messages: session.messages(),
-      };
-      if (input.stream) {
-        await http.event("complete", output);
-        http.response.end();
-      } else http.send(output);
-      return;
-    }
-    const result = new GenerationResult();
+    const { requestId } = input;
+    const plan = session.prepare(input);
+    if (plan.replay) return plan.replay.record;
+    const model = await this.#models.get(input.model);
+    http.signal.throwIfAborted();
+    const accepted = plan.start({ deferMedia: true });
+    if (!accepted.started) return accepted.record;
+    const signal = AbortSignal.any([http.signal, accepted.signal!]);
+    let pending = accepted.pendingInput;
+    const accept = async () => {
+      signal.throwIfAborted();
+      pending?.commit();
+      pending = undefined;
+      if (emitAccepted)
+        await http.event("accepted", { requestId, session: session.snapshot() });
+    };
     try {
-      const signal = AbortSignal.any([http.signal, accepted.signal!]);
-      const model = await this.#models.get(modelId);
-      if (input.stream)
-        await http.event("accepted", {
-          requestId,
-          session: session.snapshot(),
-        });
+      if (!pending) await accept();
       for await (const event of model.generate(accepted.messages, {
-        ...options,
+        ...input.options,
         sessionId,
         signal,
-      })) {
+      }, pending ? accept : undefined)) {
         result.accept(event);
-        if (input.stream && event.event !== "complete")
-          await http.event(event.event, event);
+        await onEvent(event);
       }
       result.check();
       const record = session.complete(requestId, result.message, {
@@ -174,19 +203,11 @@ export class GenerationController {
           "generation_cancelled",
           "Generation was cancelled before its output was committed",
         );
-      const output = {
-        request: record,
-        session: session.snapshot(),
-        messages: session.messages(),
-        result: result.json(),
-      };
-      if (input.stream) {
-        await http.event("complete", output);
-        http.response.end();
-      } else http.send(output);
+      return record;
     } catch (error) {
-      if (http.signal.aborted || accepted.signal?.aborted)
+      if (signal.aborted)
         session.cancel(requestId);
+      else if (pending) pending.discard();
       else session.fail(requestId, errorMessage(error));
       throw error;
     } finally {
@@ -195,7 +216,7 @@ export class GenerationController {
   }
 
   async openai(http: HttpRequest): Promise<void> {
-    const input = object(await http.json(), [
+    const input = object(http.request.body, [
       "model",
       "messages",
       "stream",
@@ -290,24 +311,33 @@ export class GenerationController {
         "invalid_stream_options",
         "include_usage must be boolean",
       );
-    const model = await this.#models.get(modelId);
     const result = new GenerationResult();
     const base = {
       id: `chatcmpl-${randomUUID()}`,
       created: Math.floor(Date.now() / 1000),
       model: modelId,
     };
-    for await (const event of model.generate(history, {
-      ...options,
-      signal: http.signal,
-    })) {
-      result.accept(event);
+    const writeDelta = async (event: GenerationEvent) => {
       if (input.stream && event.event === "delta")
         await http.data({
           ...base,
           object: "chat.completion.chunk",
           choices: [{ index: 0, delta: event.delta, finish_reason: null }],
         });
+    };
+    const header = http.request.headers["x-tyloinfer-session-id"];
+    if (header !== undefined) {
+      const sessionId = string(header, "X-TyloInfer-Session-Id", 128);
+      const { revision } = this.#sessions.get(sessionId).snapshot();
+      await this.runSession(http, sessionId, {
+        requestId: base.id, expectedRevision: revision, model: modelId, messages: history, options,
+      }, result, writeDelta);
+    } else {
+      const model = await this.#models.get(modelId);
+      for await (const event of model.generate(history, { ...options, signal: http.signal })) {
+        result.accept(event);
+        await writeDelta(event);
+      }
     }
     result.check();
     if (input.stream) {
@@ -324,9 +354,9 @@ export class GenerationController {
           usage: result.usage,
         });
       await http.data("[DONE]");
-      http.response.end();
+      http.reply.raw.end();
     } else
-      http.send({
+      http.reply.send({
         ...base,
         object: "chat.completion",
         choices: [
@@ -341,7 +371,7 @@ export class GenerationController {
   }
 
   async anthropic(http: HttpRequest): Promise<void> {
-    const input = object(await http.json(), [
+    const input = object(http.request.body, [
       "model",
       "messages",
       "system",
@@ -627,7 +657,7 @@ export class GenerationController {
       output_tokens: result.usage?.completion_tokens ?? 0,
     };
     if (!input.stream) {
-      http.send({
+      http.reply.send({
         id,
         type: "message",
         role: "assistant",
@@ -660,6 +690,6 @@ export class GenerationController {
       usage,
     });
     await emit("message_stop", {});
-    http.response.end();
+    http.reply.raw.end();
   }
 }

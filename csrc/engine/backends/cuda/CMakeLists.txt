@@ -428,7 +428,7 @@ if(BUILD_TESTING)
     function(tyloinfer_rescan_cuda_test target)
         if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
             target_link_libraries(${target} PRIVATE
-                "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving>")
+                "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving,tyloinfer-d1-kernels>")
         endif()
     endfunction()
 
@@ -438,8 +438,21 @@ if(BUILD_TESTING)
     mfq_add_cuda_test(tyloinfer-cuda-build-smoke-test
         ${PROJECT_SOURCE_DIR}/tests/cuda_build_smoke_test.cpp mfq-cuda-engine mfq-engine)
 
+    if(TARGET mfq-protocol)
+        mfq_add_cuda_test(tyloinfer-d1-serving-test
+            ${TYLOINFER_CUDA_ROOT}/tests/d1_serving_test.cpp tyloinfer-d1-serving mfq-protocol mfq-cuda-engine)
+        tyloinfer_rescan_cuda_test(tyloinfer-d1-serving-test)
+    endif()
+
+    foreach(suite attention prepare)
+        mfq_add_cuda_test(tyloinfer-cuda-vision-${suite}-test
+            ${TYLOINFER_CUDA_ROOT}/tests/vision_${suite}_test.cpp mfq-cuda-engine mfq-engine)
+        tyloinfer_rescan_cuda_test(tyloinfer-cuda-vision-${suite}-test)
+    endforeach()
+
     mfq_add_cuda_test(tyloinfer-bidirectional-attention-test
         ${PROJECT_SOURCE_DIR}/tests/bidirectional_attention_test.cpp mfq-cuda-engine mfq-engine)
+    tyloinfer_rescan_cuda_test(tyloinfer-bidirectional-attention-test)
 
     mfq_add_cuda_test(tyloinfer-model-optimization-test
         ${TYLOINFER_CUDA_ROOT}/tests/model_optimization_test.cpp mfq-cuda-engine mfq-engine)
@@ -1027,6 +1040,7 @@ if(BUILD_TESTING)
     set_tests_properties(tyloinfer-cuda-gguf-runtime-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_configure_cuda_engine_target(mfq-deepseek-v41-ced-test)
     target_link_libraries(mfq-deepseek-v41-ced-test PRIVATE mfq-cuda-engine)
+    tyloinfer_rescan_cuda_test(mfq-deepseek-v41-ced-test)
     target_compile_definitions(mfq-deepseek-v41-ced-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     add_test(NAME mfq-deepseek-v41-ced-test COMMAND mfq-deepseek-v41-ced-test)
     set_tests_properties(mfq-deepseek-v41-ced-test PROPERTIES SKIP_RETURN_CODE 77)
@@ -1039,6 +1053,7 @@ if(BUILD_TESTING)
     add_executable(mfq-deepseek-v41-vision-test ${TYLOINFER_CUDA_ROOT}/tests/deepseek_v41_vision_test.cpp)
     mfq_configure_cuda_engine_target(mfq-deepseek-v41-vision-test)
     target_link_libraries(mfq-deepseek-v41-vision-test PRIVATE mfq-cuda-engine)
+    tyloinfer_rescan_cuda_test(mfq-deepseek-v41-vision-test)
     target_compile_definitions(mfq-deepseek-v41-vision-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     add_test(NAME mfq-deepseek-v41-vision-test COMMAND mfq-deepseek-v41-vision-test)
     set_tests_properties(mfq-deepseek-v41-vision-test PROPERTIES SKIP_RETURN_CODE 77)
@@ -1052,6 +1067,7 @@ if(BUILD_TESTING)
     target_compile_definitions(mfq-cuda-deepseek-v41-axial-vision-test PRIVATE
         TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     target_link_libraries(mfq-cuda-deepseek-v41-axial-vision-test PRIVATE mfq-cuda-engine)
+    tyloinfer_rescan_cuda_test(mfq-cuda-deepseek-v41-axial-vision-test)
     target_compile_features(mfq-cuda-deepseek-v41-axial-vision-test PRIVATE cxx_std_20)
     add_test(NAME mfq-cuda-deepseek-v41-axial-vision-test
         COMMAND mfq-cuda-deepseek-v41-axial-vision-test)

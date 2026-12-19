@@ -16,7 +16,7 @@ namespace tyloi::models::qwen4_exp {
 
 std::string State::session_cache_key() const {
     if (!model_.device.is_metal()) return {};
-    return model_.activation_type == kBFloat16 ? "metal-qwen4-bf16-v2" : "metal-qwen4-fp16-v2";
+    return model_.activation_type == kBFloat16 ? "metal-qwen4-bf16" : "metal-qwen4-fp16";
 }
 
 namespace {
@@ -486,8 +486,8 @@ std::vector<std::pair<Device, std::size_t>> State::plan_growth(std::int64_t inpu
     } else {
         shape = {tokens};
     }
-    if (positions) {
-        std::vector<int64_t> current_shape = input.positions ? shape_of(input.positions) : std::vector<int64_t>{tokens};
+    if (positions && input.positions) {
+        auto current_shape = shape_of(input.positions);
         if (current_shape.size() > 1 && current_shape.front() == 4) current_shape.front() = 3;
         if (current_shape.size() != shape.size() || current_shape.empty() || current_shape.back() != tokens ||
             !std::equal(current_shape.begin(), current_shape.end() - 1, shape.begin()))
@@ -525,6 +525,7 @@ std::vector<std::pair<Device, std::size_t>> State::plan_growth(std::int64_t inpu
 std::vector<::tyloi::Tensor> State::storage() const {
     std::vector<::tyloi::Tensor> result;
     const auto add=[&](const ::tyloi::Tensor& value) { if(value.defined())result.push_back(value); };
+    for (const auto& value : images.storage()) add(value);
     add(positions);
     if (graph_registry) for (const auto& value : graph_registry->storage()) add(value);
     for (std::size_t i=0;i<model_.layers.size();++i) {

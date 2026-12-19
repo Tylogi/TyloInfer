@@ -4,7 +4,9 @@
 #include "engine/config.h"
 #include "engine/engine.h"
 #include "engine/generation/mtp/limits.h"
+#include "engine/io/path.h"
 #include "engine/load.h"
+#include "engine/weights/expert_load_progress.h"
 #if TYLOINFER_CLI_METAL
 #include "engine/backends/metal/native/device.h"
 #endif
@@ -12,6 +14,7 @@
 #include "cuda_startup.h"
 #include <cuda_runtime_api.h>
 #include "plugins/abi.h"
+#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
 #include "engine/models/lfm3/serving.h"
 #endif
@@ -46,6 +49,7 @@ nlohmann::json inspect(const ModelSource& source, const std::string& config_path
     result["structured_decisions"] = decision.has_value();
     if (decision) result["decision_vocabulary_readout"] = decision->vocabulary_readout;
 #if TYLOINFER_CLI_CUDA
+    if (decision) result["vision_resident"] = cuda::options::vision_resident();
     const auto& config = result.at("config");
     const auto& text = config.contains("text_config") ? config.at("text_config") : config;
     const auto kind = text.value("model_type", std::string{});
@@ -262,14 +266,15 @@ int run_transport_runtime(RuntimeOptions& options) {
         throw std::runtime_error(
             "model runtime does not accept an external model config");
     }
+    const auto model_path = path_from_utf8(options.model_path);
     bool d1 = false;
 #if TYLOINFER_CLI_CUDA
     if (options.device.is_cuda())
-        d1 = models::lfm3::d1::has_model_config(std::filesystem::u8path(options.model_path));
+        d1 = models::lfm3::d1::has_model_config(model_path);
 #endif
     std::shared_ptr<const ModelSource> source;
     if (!d1) {
-        source = tyloi::open_model_source(options.model_path, options.gguf_companions);
+        source = tyloi::open_model_source(model_path, options.gguf_companions);
         if (!source->has_asset(tyloi::kModelConfigAsset) ||
                 (!source->has_asset(tyloi::kTokenizerGgufAsset) && options.tokenizer_model.empty() &&
                     !tyloi::engine::has_embedded_hf_tokenizer(*source))) {
@@ -279,7 +284,11 @@ int run_transport_runtime(RuntimeOptions& options) {
 
     if (options.stdio_mode && tyloi::engine::environment_value("TYLOINFER_REPORT_LOAD_PROGRESS"))
         options.load_progress = report_stdio_load_progress;
-    auto engine = tyloi::engine::load(options);
+    auto engine = [&] {
+        const tyloi::weights::ExpertLoadProgressScope progress(
+            options.load_progress ? report_stdio_expert_progress : nullptr);
+        return tyloi::engine::load(options);
+    }();
     std::unique_ptr<tyloi::engine::Engine> jev;
 #if TYLOINFER_CLI_CUDA
     if (!options.jev_model.empty()) {
@@ -352,7 +361,7 @@ int run_transport_runtime(RuntimeOptions& options) {
 int execute_runtime(RuntimeOptions options) {
     return with_command_errors([&]() -> int {
         if (options.inspect_model_json) {
-            const auto result = host::inspect(*open_model_source(options.model_path, options.gguf_companions), options.config_path);
+            const auto result = host::inspect(*open_model_source(path_from_utf8(options.model_path), options.gguf_companions), options.config_path);
             std::cout << result.dump() << '\n';
             return 0;
         }

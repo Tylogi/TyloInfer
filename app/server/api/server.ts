@@ -1,17 +1,12 @@
 import manifest from "#manifest" with { type: "json" };
-import {
-  createServer,
-  type Server as HttpServer,
-  type IncomingMessage,
-  type ServerResponse,
-} from "node:http";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import websocket, { type WebSocket } from "@fastify/websocket";
 import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { stat, realpath } from "node:fs/promises";
 import { resolve, sep, extname, dirname } from "node:path";
-import { pipeline } from "node:stream/promises";
-import { WebSocketServer, WebSocket } from "ws";
-import type { Duplex } from "node:stream";
+import { finished } from "node:stream/promises";
+import type { Socket } from "node:net";
 import type { Database } from "../../shared/inference/db/database.ts";
 import { ServerError } from "../../shared/inference/errors.ts";
 import type { Models } from "../../shared/inference/models/models.ts";
@@ -24,12 +19,21 @@ import type { Media } from "../../shared/inference/media/media.ts";
 import type { Voice } from "../../shared/inference/voice.ts";
 import type { Hardware } from "../../shared/inference/hardware.ts";
 import type { CacheQuery } from "../../shared/inference/models/types.ts";
-import { Auth, type Scope } from "./auth.ts";
+import { Auth } from "./auth.ts";
 import { HttpRequest } from "./http.ts";
 import { GenerationController } from "./generation.ts";
 import { integer, messages, object, string } from "./validation.ts";
 import { Directories } from "../directories.ts";
 import { ResourceMonitor } from "../monitor.ts";
+
+type Id = { Params: { id: string } };
+type RequestId = { Params: { id: string; requestId: string } };
+
+declare module "fastify" {
+  interface FastifyContextConfig {
+    realtime?: boolean;
+  }
+}
 
 export interface ApiOptions {
   id?: string;
@@ -54,15 +58,12 @@ export class Api {
   readonly #directories: Directories;
   readonly #monitor = new ResourceMonitor();
   readonly #startedAt = new Date().toISOString();
-  readonly #connections = new Set<AbortController>();
-  readonly #webSockets = new WebSocketServer({
-    noServer: true,
-    maxPayload: 16 * 1024 * 1024,
-    handleProtocols: (protocols) =>
-      protocols.has("tyloinfer") ? "tyloinfer" : false,
-  });
-  readonly #realtime = new Set<Promise<void>>();
-  #server?: HttpServer;
+  readonly #connections = new Set<Socket>();
+  readonly #inflight = new Set<Promise<unknown>>();
+  readonly #retiring = new Set<Promise<void>>();
+  #binding?: Promise<{ host: string; port: number }>;
+  #closing?: Promise<void>;
+  #server?: FastifyInstance;
   #host = "127.0.0.1";
   #port = 0;
 
@@ -97,6 +98,23 @@ export class Api {
     port: number,
     persist = false,
   ): Promise<{ host: string; port: number }> {
+    if (this.#closing)
+      throw new ServerError(503, "server_closing", "The server is shutting down");
+    if (this.#binding)
+      throw new ServerError(409, "listener_changing", "The listening address is already changing");
+    if (this.#server && host === this.#host && port === this.#port) {
+      if (persist) this.#options.database.setSetting("listener", this.address);
+      return this.address;
+    }
+    this.#binding = this.bind(host, port, persist);
+    try {
+      return await this.#binding;
+    } finally {
+      this.#binding = undefined;
+    }
+  }
+
+  private async bind(host: string, port: number, persist: boolean) {
     if (!["127.0.0.1", "::1", "localhost"].includes(host) && !this.auth.enabled)
       throw new ServerError(
         400,
@@ -104,65 +122,81 @@ export class Api {
         "A root token is required when listening outside loopback",
       );
     integer(port, "port", 0, 65535);
-    const server = createServer(
-      { maxHeaderSize: 16384, requestTimeout: 300000 },
-      (request, response) => {
-        void this.handle(request, response);
+    const server = Fastify({
+      http: { maxHeaderSize: 16384 },
+      requestTimeout: 300000,
+      exposeHeadRoutes: false,
+      bodyLimit: 8 * 1024 * 1024,
+      routerOptions: { maxParamLength: 4096, ignoreTrailingSlash: true },
+      frameworkErrors: (_error, request, reply) =>
+        this.fail(new ServerError(400, "invalid_path", "Invalid URL path"), request, reply),
+    });
+    // Include sockets still reading headers and upgraded connections on old ports.
+    server.server.on("connection", socket => {
+      if (this.#closing) return socket.destroy();
+      this.#connections.add(socket);
+      socket.once("close", () => this.#connections.delete(socket));
+    });
+    await server.register(websocket, {
+      options: {
+        maxPayload: 16 * 1024 * 1024,
+        handleProtocols: protocols => protocols.has("tyloinfer") ? "tyloinfer" : false,
       },
-    );
-    server.on("upgrade", (request, socket, head) => {
-      this.upgrade(request, socket, head);
     });
-    server.on("clientError", (_error, socket) =>
-      socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"),
-    );
-    await new Promise<void>((accept, reject) => {
-      server.once("error", reject);
-      server.listen(port, host, () => {
-        server.off("error", reject);
-        accept();
-      });
-    });
-    const address = server.address();
-    if (!address || typeof address === "string")
-      throw new Error("Missing TCP listener address");
+    this.routes(server);
     try {
+      await server.listen({ host, port });
+      if (this.#closing)
+        throw new ServerError(503, "server_closing", "The server is shutting down");
+      const address = server.server.address();
+      if (!address || typeof address === "string")
+        throw new Error("Missing TCP listener address");
       if (persist)
         this.#options.database.setSetting("listener", {
           host,
           port: address.port,
         });
+      this.#port = address.port;
     } catch (error) {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await server.close();
+      if ((error as NodeJS.ErrnoException).code === "EADDRINUSE")
+        throw new ServerError(409, "listener_port_in_use", "The requested port is already in use");
       throw error;
     }
     const previous = this.#server;
     this.#server = server;
     this.#host = host;
-    this.#port = address.port;
-    previous?.close();
+    // The request changing the port can still be awaiting its response on the old listener.
+    if (previous) {
+      const closing = previous.close().catch(error => {
+        process.stderr.write(`Listener shutdown: ${String(error)}\n`);
+      }).finally(() => this.#retiring.delete(closing));
+      this.#retiring.add(closing);
+    }
     return this.address;
   }
 
-  async close(): Promise<void> {
-    for (const controller of this.#connections) controller.abort();
-    for (const socket of this.#webSockets.clients) socket.terminate();
-    await Promise.allSettled(this.#realtime);
+  close(): Promise<void> {
+    return this.#closing ??= this.shutdown();
+  }
+
+  private async shutdown() {
+    await this.#binding?.catch(() => {});
     const server = this.#server;
     this.#server = undefined;
-    if (!server) return;
-    await new Promise<void>((accept, reject) => {
-      server.close((error) => (error ? reject(error) : accept()));
-      server.closeAllConnections();
-    });
+    this.#options.sessions.close();
+    for (const socket of this.#connections) socket.destroy();
+    await Promise.all([...this.#retiring, server?.close()]);
+    await Promise.allSettled(this.#inflight);
   }
 
-  private scope(request: IncomingMessage, scope: Scope): void {
-    this.auth.require(request, scope);
+  private track<T>(operation: Promise<T>): Promise<T> {
+    this.#inflight.add(operation);
+    return operation.finally(() => this.#inflight.delete(operation));
   }
 
-  private checkOrigin(request: IncomingMessage): string | undefined {
-    const host = new URL(`http://${request.headers.host ?? ""}`).hostname;
+  private checkOrigin(request: FastifyRequest): string | undefined {
+    const host = URL.parse(`http://${request.headers.host ?? ""}`)?.hostname ?? "";
     if (
       ["127.0.0.1", "::1", "localhost"].includes(this.#host) &&
       !["127.0.0.1", "localhost", "[::1]"].includes(host)
@@ -175,7 +209,7 @@ export class Api {
     const origin = request.headers.origin;
     if (
       origin &&
-      new URL(origin).host !== request.headers.host &&
+      URL.parse(origin)?.host !== request.headers.host &&
       !(this.#options.origins ?? []).includes(origin)
     )
       throw new ServerError(
@@ -186,48 +220,23 @@ export class Api {
     return origin;
   }
 
-  private upgrade(
-    request: IncomingMessage,
-    socket: Duplex,
-    head: Buffer,
-  ): void {
-    try {
-      const url = new URL(request.url ?? "/", "http://localhost");
-      const match = /^\/api\/models\/([^/]+)\/realtime$/.exec(url.pathname);
-      if (!match || url.search)
-        throw new ServerError(404, "not_found", "Realtime route not found");
-      this.checkOrigin(request);
-      const protocols = (request.headers["sec-websocket-protocol"] ?? "")
-        .split(",")
-        .map((value) => value.trim());
-      if (!protocols.includes("tyloinfer"))
-        throw new ServerError(
-          400,
-          "realtime_protocol",
-          "Use the tyloinfer WebSocket protocol",
-        );
-      const credential = protocols.find((protocol) =>
-        protocol.startsWith("auth."),
+  private async handshake(request: FastifyRequest): Promise<void> {
+    if (!request.ws || request.http.url.search)
+      throw new ServerError(404, "not_found", "Realtime route not found");
+    const protocols = (request.headers["sec-websocket-protocol"] ?? "")
+      .split(",")
+      .map((value) => value.trim());
+    if (!protocols.includes("tyloinfer"))
+      throw new ServerError(
+        400,
+        "realtime_protocol",
+        "Use the tyloinfer WebSocket protocol",
       );
-      if (credential)
-        request.headers.authorization = `Bearer ${Buffer.from(credential.slice(5), "base64url").toString("utf8")}`;
-      this.scope(request, "generate");
-      this.#webSockets.handleUpgrade(request, socket, head, (connection) => {
-        const operation = this.realtime(
-          connection,
-          decodeURIComponent(match[1]!),
-        );
-        this.#realtime.add(operation);
-        void operation
-          .finally(() => this.#realtime.delete(operation))
-          .catch(() => connection.terminate());
-      });
-    } catch (error) {
-      const status = error instanceof ServerError ? error.status : 400;
-      socket.end(
-        `HTTP/1.1 ${status} Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
-      );
-    }
+    const credential = protocols.find((protocol) =>
+      protocol.startsWith("auth."),
+    );
+    if (credential)
+      request.headers.authorization = `Bearer ${Buffer.from(credential.slice(5), "base64url").toString("utf8")}`;
   }
 
   private async realtime(socket: WebSocket, id: string): Promise<void> {
@@ -236,20 +245,16 @@ export class Api {
       | undefined;
     let received = Promise.resolve();
     let queued = 0;
-    let closed = false;
+    const disconnect = new AbortController();
     const ready = this.#options.models
       .get(id)
-      .then((model) => model.realtime())
+      .then((model) => model.realtime(disconnect.signal))
       .then((value) => {
         channel = value;
         return value;
       });
     socket.once("close", () => {
-      closed = true;
-      void ready.then((value) => value.close()).catch(() => {});
-    });
-    socket.on("error", () => {
-      socket.terminate();
+      disconnect.abort();
     });
     socket.on("message", (data, binary) => {
       if (binary || ++queued > 64) {
@@ -260,7 +265,8 @@ export class Api {
         .then(async () => {
           try {
             const value = object(JSON.parse(data.toString()));
-            if (!closed) await (await ready).send(value);
+            const connection = await ready;
+            if (!disconnect.signal.aborted) await connection.send(value);
           } finally {
             queued--;
           }
@@ -271,9 +277,9 @@ export class Api {
     });
     try {
       channel = await ready;
-      if (closed) return;
+      if (disconnect.signal.aborted) return;
       for await (const event of channel.events()) {
-        if (closed) break;
+        if (disconnect.signal.aborted) break;
         if (socket.bufferedAmount > 8 * 1024 * 1024)
           throw new ServerError(
             429,
@@ -288,7 +294,7 @@ export class Api {
       }
       socket.close(1000);
     } catch (error) {
-      if (socket.readyState === WebSocket.OPEN) {
+      if (socket.readyState === socket.OPEN) {
         socket.send(
           JSON.stringify({
             type: "error",
@@ -310,144 +316,162 @@ export class Api {
     }
   }
 
-  private async handle(
-    request: IncomingMessage,
-    response: ServerResponse,
-  ): Promise<void> {
-    let http: HttpRequest;
+  private async begin(request: FastifyRequest, reply: FastifyReply): Promise<void> {
     try {
-      http = new HttpRequest(request, response);
+      request.http = new HttpRequest(request, reply);
     } catch {
-      response.writeHead(400, { "content-type": "application/json" });
-      response.end(
-        JSON.stringify({
-          error: { code: "invalid_url", message: "Invalid request URL" },
-        }),
+      throw new ServerError(400, "invalid_url", "Invalid request URL");
+    }
+    if (request.ws && !request.routeOptions.config.realtime)
+      throw new ServerError(404, "not_found", "Realtime route not found");
+    reply.raw.setHeader("x-content-type-options", "nosniff");
+    reply.raw.setHeader("x-tyloinfer-server", this.id);
+    reply.raw.setHeader("cache-control", "no-store");
+    const origin = this.checkOrigin(request);
+    if (origin) {
+      reply.raw.setHeader("access-control-allow-origin", origin);
+      reply.raw.setHeader("vary", "origin");
+    }
+    if (request.method === "OPTIONS") return;
+    if (
+      request.headers["x-tyloinfer-server"] &&
+      request.headers["x-tyloinfer-server"] !== this.id
+    )
+      throw new ServerError(
+        409,
+        "server_changed",
+        "The Server identity changed. Reconnect before sending another request.",
       );
-      return;
-    }
-    const connection = new AbortController();
-    const close = () => response.destroy();
-    connection.signal.addEventListener("abort", close, { once: true });
-    this.#connections.add(connection);
-    response.setHeader("x-content-type-options", "nosniff");
-    response.setHeader("x-tyloinfer-server", this.id);
-    try {
-      const origin = this.checkOrigin(request);
-      if (origin) {
-        response.setHeader("access-control-allow-origin", origin);
-        response.setHeader("vary", "origin");
-      }
-      if (request.method === "OPTIONS") {
-        response.writeHead(204, {
-          "access-control-allow-methods":
-            "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-          "access-control-allow-headers":
-            "authorization, content-type, x-file-name, x-tyloinfer-server, last-event-id, x-api-key, anthropic-version",
-        });
-        response.end();
-        return;
-      }
-      if (
-        request.headers["x-tyloinfer-server"] &&
-        request.headers["x-tyloinfer-server"] !== this.id
-      )
-        throw new ServerError(
-          409,
-          "server_changed",
-          "The Server identity changed. Reconnect before sending another request.",
-        );
-      await this.route(http);
-    } catch (error) {
-      if (http.signal.aborted || response.destroyed) return;
-      const known = error instanceof ServerError;
-      const code = known ? error.code : "internal_error";
-      const message = known
-        ? error.message
-        : "The request could not be completed";
-      const status = known ? error.status : 500;
-      const anthropic =
-        http.url.pathname.startsWith("/v1/messages") ||
-        (http.url.pathname.startsWith("/v1/models") &&
-          !!(
-            request.headers["anthropic-version"] || request.headers["x-api-key"]
-          ));
-      const type =
-        status === 401
-          ? "authentication_error"
-          : status === 403
-            ? "permission_error"
-            : status === 404
-              ? "not_found_error"
-              : status === 413
-                ? "request_too_large"
-                : status === 429
-                  ? "rate_limit_error"
-                  : status >= 500
-                    ? "api_error"
-                    : "invalid_request_error";
-      const payload = anthropic
-        ? { type: "error", error: { type, message } }
-        : {
-            error: {
-              code,
-              message,
-              ...(http.url.pathname.startsWith("/v1/")
-                ? { type, param: null }
-                : {}),
-            },
-          };
-      if (!known)
-        process.stderr.write(
-          `${error instanceof Error ? error.stack : String(error)}\n`,
-        );
-      if (response.headersSent) {
-        await http.event("error", payload).catch(() => {});
-        response.end();
-      } else http.send(payload, status);
-    } finally {
-      this.#connections.delete(connection);
-      connection.signal.removeEventListener("abort", close);
-    }
   }
 
-  private async route(http: HttpRequest): Promise<void> {
-    const { request } = http;
-    const method = request.method ?? "GET";
-    const path = http.url.pathname;
-    const { models, sessions, media, downloads, hub, database } = this.#options;
-    if (method === "GET" && path === "/health") {
-      http.send({
-        status: "ok",
-        server: this.id,
-        version: manifest.version,
-        pid: process.pid,
+  private async fail(error: unknown, request: FastifyRequest, reply: FastifyReply) {
+    if (reply.raw.destroyed) return;
+    if (error instanceof Error && "code" in error) {
+      switch (error.code) {
+        case "FST_ERR_CTP_BODY_TOO_LARGE":
+          // Fastify closes the connection on parse errors. Discard in-flight bytes
+          // first so an active upload can receive the 413 instead of a TCP reset.
+          if (!request.raw.readableEnded && !request.raw.destroyed) {
+            const drained = finished(request.raw, { cleanup: true, signal: AbortSignal.timeout(1500) });
+            request.raw.resume();
+            await drained.catch(() => {});
+            if (reply.raw.destroyed) return;
+          }
+          error = new ServerError(413, "body_too_large", "Request body is too large");
+          break;
+        case "FST_ERR_CTP_INVALID_MEDIA_TYPE":
+          error = new ServerError(415, "content_type", "Use application/json");
+          break;
+        case "FST_ERR_CTP_INVALID_JSON_BODY":
+        case "FST_ERR_CTP_EMPTY_JSON_BODY":
+        case "FST_ERR_CTP_INVALID_CONTENT_LENGTH":
+          error = new ServerError(400, "invalid_json", "Request body must contain valid JSON");
+      }
+    }
+    const known = error instanceof ServerError ? error : undefined;
+    const code = known?.code ?? "internal_error";
+    const message = known?.message ?? "The request could not be completed";
+    const status = known?.status ?? 500;
+    const anthropic =
+      request.url.startsWith("/v1/messages") ||
+      (request.url.startsWith("/v1/models") &&
+        !!(
+          request.headers["anthropic-version"] || request.headers["x-api-key"]
+        ));
+    const type =
+      status === 401
+        ? "authentication_error"
+        : status === 403
+          ? "permission_error"
+          : status === 404
+            ? "not_found_error"
+            : status === 413
+              ? "request_too_large"
+              : status === 429
+                ? "rate_limit_error"
+                : status >= 500
+                  ? "api_error"
+                  : "invalid_request_error";
+    const payload = anthropic
+      ? { type: "error", error: { type, message } }
+      : {
+          error: {
+            code,
+            message,
+            ...(request.url.startsWith("/v1/")
+              ? { type, param: null }
+              : {}),
+          },
+        };
+    if (!known)
+      process.stderr.write(
+        `${error instanceof Error ? error.stack : String(error)}\n`,
+      );
+    if (reply.raw.headersSent) {
+      await request.http.event("error", payload).catch(() => {});
+      reply.raw.end();
+    } else reply.code(status).send(payload);
+  }
+
+  private routes(app: FastifyInstance): void {
+    app.decorateRequest("http");
+    app.removeAllContentTypeParsers();
+    const parseJson = app.getDefaultJsonParser("error", "error");
+    app.addContentTypeParser<string>(/^[^/;]+\/json(?:;|$)/i, { parseAs: "string" }, (request, body, done) => {
+      // Studio also sends a JSON content type on bodyless actions such as cancel and delete.
+      if (body.length === 0) done(null, undefined);
+      else parseJson(request, body, done);
+    });
+    app.addHook("onRequest", this.begin.bind(this));
+    app.setErrorHandler(this.fail.bind(this));
+    app.options("*", async (_request, reply) => {
+      reply.code(204).headers({
+        "access-control-allow-methods":
+          "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+        "access-control-allow-headers":
+          "authorization, content-type, x-file-name, x-tyloinfer-server, x-tyloinfer-session-id, last-event-id, x-api-key, anthropic-version",
       });
-      return;
-    }
-    if (path === "/v1/chat/completions" && method === "POST") {
-      this.scope(request, "generate");
-      await this.#generation.openai(http);
-      return;
-    }
-    if (path === "/v1/messages" && method === "POST") {
-      this.scope(request, "generate");
-      await this.#generation.anthropic(http);
-      return;
-    }
-    if (path === "/v1/models" && method === "GET") {
-      this.scope(request, "models:read");
+    });
+    app.setNotFoundHandler(async ({ http, method }) => {
+      if (method === "GET" && (await this.static(http))) return;
+      throw new ServerError(404, "not_found", "Route not found");
+    });
+
+    app.get("/health", async () => ({
+      status: "ok",
+      server: this.id,
+      version: manifest.version,
+      pid: process.pid,
+    }));
+    this.serverRoutes(app);
+    this.modelRoutes(app);
+    app.register(async group => this.sessionRoutes(group));
+    app.register(async group => this.mediaRoutes(group));
+    app.register(async group => this.downloadRoutes(group));
+  }
+
+  private modelRoutes(app: FastifyInstance): void {
+    const { models } = this.#options;
+    const read = { onRequest: this.auth.authorize("models:read") };
+    const write = { onRequest: this.auth.authorize("models:write") };
+    const generate = { onRequest: this.auth.authorize("generate") };
+    const decisions = { ...generate, bodyLimit: 16 * 1024 * 1024 };
+    const admin = { onRequest: this.auth.authorize("admin") };
+    const sessionAccess = this.auth.authorize("sessions");
+
+    app.post("/v1/chat/completions", {
+      onRequest: [generate.onRequest, async request => {
+        if (request.headers["x-tyloinfer-session-id"] !== undefined)
+          await sessionAccess(request);
+      }],
+    }, ({ http }) => this.track(this.#generation.openai(http)));
+    app.post("/v1/messages", generate, ({ http }) => this.track(this.#generation.anthropic(http)));
+    for (const path of ["/v1/systemone", "/v1/decisions"])
+      app.post(path, decisions, ({ http }) => this.track(this.#generation.decide(http)));
+    app.get("/v1/models", read, async ({ http, headers }) => {
       let items = await models.list();
-      if (
-        request.headers["anthropic-version"] ||
-        request.headers["x-api-key"]
-      ) {
-        const limit = integer(
-          this.queryInt(http, "limit", 20),
-          "limit",
-          1,
-          1000,
-        );
+      if (headers["anthropic-version"] || headers["x-api-key"]) {
+        const limit = integer(this.queryInt(http, "limit", 20), "limit", 1, 1000);
         for (const key of ["after_id", "before_id"]) {
           const id = http.url.searchParams.get(key);
           if (!id) continue;
@@ -465,76 +489,222 @@ export class Api {
             display_name: model.name,
             created_at: "1970-01-01T00:00:00Z",
           }));
-        http.send({
+        return {
           data,
           has_more: items.length > limit,
           first_id: data[0]?.id ?? null,
           last_id: data.at(-1)?.id ?? null,
-        });
-      } else
-        http.send({
-          object: "list",
-          data: items.map((model) => ({
-            id: model.id,
-            object: "model",
-            created: 0,
-            owned_by: "tyloinfer",
-          })),
-        });
-      return;
-    }
-    if (/^\/v1\/models\/[^/]+$/.test(path) && method === "GET") {
-      this.scope(request, "models:read");
-      const model = (
-        await models.get(decodeURIComponent(path.slice("/v1/models/".length)))
-      ).describe();
-      http.send(
-        request.headers["anthropic-version"] || request.headers["x-api-key"]
-          ? {
-              id: model.id,
-              type: "model",
-              display_name: model.name,
-              created_at: "1970-01-01T00:00:00Z",
-            }
-          : {
-              id: model.id,
-              object: "model",
-              created: 0,
-              owned_by: "tyloinfer",
-            },
+        };
+      }
+      return {
+        object: "list",
+        data: items.map(model => ({
+          id: model.id, object: "model", created: 0, owned_by: "tyloinfer",
+        })),
+      };
+    });
+    app.get<Id>("/v1/models/:id", read, async ({ params, headers }) => {
+      const model = (await models.get(params.id)).describe();
+      if (model.gguf?.component) throw new ServerError(404, "model_not_found", "Unknown model");
+      return headers["anthropic-version"] || headers["x-api-key"]
+        ? { id: model.id, type: "model", display_name: model.name, created_at: "1970-01-01T00:00:00Z" }
+        : { id: model.id, object: "model", created: 0, owned_by: "tyloinfer" };
+    });
+
+    app.get("/api/models", read, async ({ http }) => {
+      return {
+        models: await models.list({
+          refresh: http.url.searchParams.get("refresh") === "true",
+          includeComponents: http.url.searchParams.get("components") === "true",
+        }),
+      };
+    });
+    app.post("/api/models", write, async ({ body: input }, reply) => {
+      const body = object(input, ["path"]);
+      reply.code(201);
+      return (await models.register(string(body.path, "path"))).describe();
+    });
+    app.post("/api/models/discover", write, async ({ body: input }) => {
+      const body = object(input, ["directory"]);
+      return {
+        models: await models.discover(string(body.directory, "directory")),
+      };
+    });
+    app.get("/api/models/configuration", read, async () => models.configuration());
+    app.put("/api/models/configuration", write, async ({ body: input }) =>
+      models.configure(object(input)));
+    app.post<Id>("/api/models/:id/generate", generate, ({ http, params }) =>
+      this.track(this.#generation.generate(http, params.id)));
+    app.post<Id>("/api/models/:id/decide", decisions, ({ http, params }) =>
+      this.track(this.#generation.decide(http, params.id)));
+    app.get<Id>("/api/models/:id/realtime", {
+      websocket: true,
+      config: { realtime: true },
+      onRequest: [this.handshake, generate.onRequest],
+    }, (socket, { params }) => {
+      return this.track(this.realtime(socket, params.id));
+    });
+    app.get<Id>("/api/models/:id", read, async ({ params: { id } }) => {
+      const model = await models.get(id);
+      return model.describe();
+    });
+    app.get<Id>("/api/models/:id/status", read, async ({ params: { id } }) => {
+      const model = await models.get(id);
+      return model.status();
+    });
+    app.post<Id>("/api/models/:id/load", write, async ({ params: { id }, body: input }) => {
+      const model = await models.get(id);
+      const options = object(input);
+      await model.load(options as LoadOptions);
+      return model.describe();
+    });
+    app.post<Id>("/api/models/:id/unload", write, async ({ params: { id }, body: input }) => {
+      const model = await models.get(id);
+      const body = object(input, ["force"]);
+      if (body.force !== undefined && typeof body.force !== "boolean")
+        throw new ServerError(
+          400,
+          "invalid_force",
+          "force must be boolean",
+        );
+      await model.unload({ force: body.force as boolean | undefined });
+      return model.describe();
+    });
+    app.put<Id>("/api/models/:id/configuration", write, async ({ params: { id }, body: input }) => {
+      const model = await models.get(id);
+      return model.configure(object(input) as LoadOptions);
+    });
+    app.get<Id>("/api/models/:id/analysis", read, async ({ params: { id } }) => {
+      const model = await models.get(id);
+      return model.analysis();
+    });
+    app.post<Id>("/api/models/:id/load-plan", write, async ({ params: { id }, body: input }) => {
+      const model = await models.get(id);
+      return model.loadPlan(object(input) as LoadOptions);
+    });
+    app.get<Id>("/api/models/:id/files", read, async ({ params: { id } }) => {
+      const model = await models.get(id);
+      return { files: await model.files() };
+    });
+    app.get<Id>("/api/models/:id/directory", admin, async ({ params: { id } }) => {
+      const model = await models.get(id);
+      const files = await model.files() as Array<{ path: string }>;
+      if (!files[0]) throw new ServerError(404, "model_files_missing", "Model files are unavailable");
+      return this.#directories.browse(dirname(files[0].path));
+    });
+    app.get<Id>("/api/models/:id/capabilities", read, async ({ params: { id } }) => {
+      const model = await models.get(id);
+      return model.capabilities();
+    });
+    app.get<Id>("/api/models/:id/logs", read, async ({ params: { id } }) => {
+      const model = await models.get(id);
+      return { logs: model.logs() };
+    });
+    app.get<Id>("/api/models/:id/deletion", read, async ({ params: { id } }) => {
+      const model = await models.get(id);
+      return model.deletion();
+    });
+    app.delete<Id>("/api/models/:id", write, async ({ params: { id }, body: input }) => {
+      const model = await models.get(id);
+      const body = object(input, ["token"]);
+      await model.delete(string(body.token, "token"));
+      return { deleted: id };
+    });
+    app.post<Id>("/api/models/:id/cache", write, async ({ params: { id }, body: input }) => {
+      const model = await models.get(id);
+      const body = object(input, ["action", "parameters"]);
+      const operation = string(body.action, "action");
+      if (!["clear", "trim", "budget", "refresh"].includes(operation))
+        throw new ServerError(400, "cache_action", "Unknown cache action");
+      return model.cache(
+        operation as "clear" | "trim" | "budget" | "refresh",
+        body.parameters === undefined ? {} : object(body.parameters),
       );
-      return;
-    }
-    if (path === "/api/server" && method === "GET") {
-      this.scope(request, "models:read");
-      http.send({
+    });
+    app.get<Id>("/api/models/:id/cache/entries", read, async ({ params: { id }, http }) => {
+      const model = await models.get(id);
+      const query: Record<string, unknown> = Object.fromEntries(
+        http.url.searchParams,
+      );
+      object(query, [
+        "namespace",
+        "offset",
+        "limit",
+        "query",
+        "searchIn",
+        "text",
+        "chain",
+        "sort",
+      ]);
+      for (const key of ["offset", "limit"])
+        if (query[key] !== undefined)
+          query[key] = this.queryInt(http, key, 0);
+      return model.cacheEntries(query as CacheQuery);
+    });
+    app.delete<Id>("/api/models/:id/cache/entries", write, async ({ params: { id }, http }) => {
+      const model = await models.get(id);
+      return model.purgeCache(
+        http.url.searchParams.get("namespace") ?? undefined,
+      );
+    });
+    app.get<Id>("/api/models/:id/cache/text", read, async ({ params: { id }, http }) => {
+      const model = await models.get(id);
+      return model.cacheText(
+        string(http.url.searchParams.get("namespace"), "namespace"),
+        string(http.url.searchParams.get("id"), "id"),
+        this.queryInt(http, "offset", 0),
+        this.queryInt(http, "limit", 1024),
+      );
+    });
+
+    app.get("/api/aliases", read, async () => ({ aliases: models.aliases() }));
+    app.put<Id>("/api/aliases/:id", write, async ({ params: { id }, body: input }) => {
+      const body = object(input, ["model"]);
+      await models.setAlias(id, string(body.model, "model"));
+      return { alias: id, model: body.model };
+    });
+    app.delete<Id>("/api/aliases/:id", write, async ({ params: { id } }) => {
+      models.removeAlias(id);
+      return { deleted: id };
+    });
+    app.get("/api/profiles", read, async () => ({ profiles: models.profiles() }));
+    app.post("/api/profiles", write, async ({ body }, reply) => {
+      reply.code(201);
+      return this.saveProfile(body);
+    });
+    app.put<Id>("/api/profiles/:id", write, ({ body, params }) => this.saveProfile(body, params.id));
+    app.delete<Id>("/api/profiles/:id", write, async ({ params: { id } }) => {
+      models.deleteProfile(id);
+      return { deleted: id };
+    });
+  }
+
+  private serverRoutes(app: FastifyInstance): void {
+    const { models } = this.#options;
+    const read = { onRequest: this.auth.authorize("models:read") };
+    const admin = { onRequest: this.auth.authorize("admin") };
+    const downloadAccess = { onRequest: this.auth.authorize("downloads") };
+
+    app.get("/api/server", read, async () => {
+      return {
         id: this.id,
         version: manifest.version,
         listener: this.address,
         authentication: this.auth.enabled,
         authenticationEnvironment: this.auth.environment,
-      });
-      return;
-    }
-    if (path === "/api/server/policy" && (method === "GET" || method === "PUT")) {
-      this.scope(request, method === "GET" ? "models:read" : "admin");
-      http.send(method === "GET" ? models.policy.snapshot() : await models.policy.configure(object(await http.json())));
-      return;
-    }
-    if (path === "/api/directories" && method === "GET") {
-      this.scope(request, "admin");
-      http.send(await this.#directories.browse(http.url.searchParams.get("path") ?? undefined));
-      return;
-    }
-    if (path === "/api/directories/open" && method === "POST") {
-      this.scope(request, "admin");
-      const body = object(await http.json(), ["path"]);
-      http.send(await this.#directories.open(string(body.path, "path")));
-      return;
-    }
-    if (path === "/api/server/authentication" && method === "PUT") {
-      this.scope(request, "admin");
-      const body = object(await http.json(), ["enabled"]);
+      };
+    });
+    app.get("/api/server/policy", read, async () => models.policy.snapshot());
+    app.put("/api/server/policy", admin, ({ body }) =>
+      models.policy.configure(object(body)));
+    app.get("/api/directories", admin, async ({ http }) =>
+      this.#directories.browse(http.url.searchParams.get("path") ?? undefined));
+    app.post("/api/directories/open", admin, async ({ body: input }) => {
+      const body = object(input, ["path"]);
+      return this.#directories.open(string(body.path, "path"));
+    });
+    app.put("/api/server/authentication", admin, async ({ body: input }) => {
+      const body = object(input, ["enabled"]);
       if (typeof body.enabled !== "boolean")
         throw new ServerError(
           400,
@@ -543,629 +713,248 @@ export class Api {
         );
       if (
         !body.enabled &&
-        !["127.0.0.1", "::1", "localhost"].includes(this.#host)
+        (this.#binding || !["127.0.0.1", "::1", "localhost"].includes(this.#host))
       )
         throw new ServerError(
           409,
           "authentication_required",
           "Authentication must remain enabled outside loopback",
         );
-      http.send(this.auth.configure(body.enabled));
-      return;
-    }
-    if (path === "/api/server/listener" && method === "PUT") {
-      this.scope(request, "admin");
-      const body = object(await http.json(), ["host", "port"]);
-      const address = await this.listen(
+      return this.auth.configure(body.enabled);
+    });
+    app.put("/api/server/listener", admin, async ({ body: input }) => {
+      const body = object(input, ["host", "port"]);
+      return this.listen(
         string(body.host, "host", 255),
         integer(body.port, "port", 1, 65535),
         true,
       );
-      http.send(address);
-      return;
-    }
-    if (path === "/api/keys") {
-      this.scope(request, "admin");
-      if (method === "GET") {
-        http.send({ keys: this.auth.list() });
-        return;
-      }
-      if (method === "POST") {
-        const body = object(await http.json(), ["name", "scopes", "expiresAt"]);
-        if (
-          !Array.isArray(body.scopes) ||
-          body.scopes.some((value) => typeof value !== "string")
-        )
-          throw new ServerError(
-            400,
-            "invalid_scopes",
-            "scopes must be an array of strings",
-          );
-        http.send(
-          this.auth.create(
-            string(body.name, "name", 128),
-            body.scopes as string[],
-            body.expiresAt === undefined
-              ? undefined
-              : string(body.expiresAt, "expiresAt", 64),
-          ),
-          201,
-        );
-        return;
-      }
-    }
-    const parts = path
-      .split("/")
-      .filter(Boolean)
-      .map((value) => {
-        try {
-          return decodeURIComponent(value);
-        } catch {
-          throw new ServerError(400, "invalid_path", "Invalid URL path");
-        }
-      });
-    if (parts[0] !== "api") {
+    });
+    app.get("/api/keys", admin, async () => ({ keys: this.auth.list() }));
+    app.post("/api/keys", admin, async ({ body: input }, reply) => {
+      const body = object(input, ["name", "scopes", "expiresAt"]);
       if (
-        method === "GET" &&
-        !path.startsWith("/v1/") &&
-        (await this.static(http))
+        !Array.isArray(body.scopes) ||
+        body.scopes.some((value) => typeof value !== "string")
       )
-        return;
-      throw new ServerError(404, "not_found", "Route not found");
-    }
-    const resource = parts[1];
-    const id = parts[2];
-    const action = parts[3];
-    if (
-      parts.length > 4 &&
-      !(resource === "models" && action === "cache" && parts.length === 5) &&
-      !(
-        resource === "sessions" &&
-        action === "requests" &&
-        (parts.length === 5 || (parts.length === 6 && parts[5] === "cancel"))
-      ) &&
-      !(resource === "hub" && parts.length === 5 && parts[4] === "readme")
-    )
-      throw new ServerError(404, "not_found", "Route not found");
-    if (
-      action &&
-      ["aliases", "nodes", "profiles", "presets", "documents"].includes(
-        resource ?? "",
-      )
-    )
-      throw new ServerError(404, "not_found", "Route not found");
-    if (resource === "optimizations" && !action) {
-      this.scope(request, "admin");
-      if (method === "GET") {
-        http.send(id ? models.optimizations.status(id) :
-          await models.optimizations.list(http.url.searchParams.get("refresh") === "true"));
-        return;
-      }
-      if (id && method === "POST") {
-        const body = object(await http.json(), ["version"]);
-        http.send(models.optimizations.install(id, string(body.version, "version", 128)), 202);
-        return;
-      }
-      if (id && method === "PUT") {
-        const body = object(await http.json(), ["enabled"]);
-        if (typeof body.enabled !== "boolean")
-          throw new ServerError(400, "invalid_setting", "enabled must be boolean");
-        http.send(models.optimizations.configure(id, body.enabled));
-        return;
-      }
-    }
-    if (resource === "hardware" && !id && method === "GET") {
-      this.scope(request, "models:read");
+        throw new ServerError(
+          400,
+          "invalid_scopes",
+          "scopes must be an array of strings",
+        );
+      reply.code(201);
+      return this.auth.create(
+        string(body.name, "name", 128),
+        body.scopes as string[],
+        body.expiresAt === undefined
+          ? undefined
+          : string(body.expiresAt, "expiresAt", 64),
+      );
+    });
+    app.delete<Id>("/api/keys/:id", admin, async ({ params: { id } }) => {
+      this.auth.revoke(id);
+      return { deleted: id };
+    });
+    app.post<Id>("/api/keys/:id/rotate", admin, async ({ params: { id } }) => this.auth.rotate(id));
+
+    app.get("/api/optimizations", admin, async ({ http }) =>
+      models.optimizations.list(http.url.searchParams.get("refresh") === "true"));
+    app.get<Id>("/api/optimizations/:id", admin, async ({ params: { id } }) =>
+      models.optimizations.status(id));
+    app.post<Id>("/api/optimizations/:id", admin, async ({ params: { id }, body: input }, reply) => {
+      const body = object(input, ["version"]);
+      reply.code(202);
+      return models.optimizations.install(id, string(body.version, "version", 128));
+    });
+    app.put<Id>("/api/optimizations/:id", admin, async ({ params: { id }, body: input }) => {
+      const body = object(input, ["enabled"]);
+      if (typeof body.enabled !== "boolean")
+        throw new ServerError(400, "invalid_setting", "enabled must be boolean");
+      return models.optimizations.configure(id, body.enabled);
+    });
+    app.get("/api/hardware", read, async () => {
       if (!this.#options.hardware)
         throw new ServerError(
           503,
           "hardware_unavailable",
           "Hardware probing is unavailable",
         );
-      http.send(await this.#options.hardware());
-      return;
-    }
-    if (resource === "voice" && !action) {
-      this.scope(request, method === "GET" ? "models:read" : "downloads");
-      if (!this.#options.voice)
-        throw new ServerError(
-          503,
-          "voice_unavailable",
-          "Voice installation is unavailable",
-        );
-      if (!id && method === "GET") {
-        http.send(this.#options.voice.status());
-        return;
-      }
-      if (id === "download" && method === "POST") {
-        object(await http.json(), []);
-        http.send(await this.#options.voice.download(), 202);
-        return;
-      }
-    }
-    if (
-      resource === "keys" &&
-      id &&
-      parts.length === 3 &&
-      method === "DELETE"
-    ) {
-      this.scope(request, "admin");
-      this.auth.revoke(id);
-      http.send({ deleted: id });
-      return;
-    }
-    if (
-      resource === "keys" &&
-      id &&
-      action === "rotate" &&
-      parts.length === 4 &&
-      method === "POST"
-    ) {
-      this.scope(request, "admin");
-      http.send(this.auth.rotate(id));
-      return;
-    }
-    if (resource === "models") {
-      this.scope(
-        request,
-        method === "GET"
-          ? "models:read"
-          : action === "generate" || action === "decide"
-            ? "generate"
-            : "models:write",
-      );
-      if (!id && method === "GET") {
-        http.send({
-          models: await models.list({
-            refresh: http.url.searchParams.get("refresh") === "true",
-          }),
-        });
-        return;
-      }
-      if (!id && method === "POST") {
-        const body = object(await http.json(), ["path"]);
-        http.send(
-          (await models.register(string(body.path, "path"))).describe(),
-          201,
-        );
-        return;
-      }
-      if (id === "discover" && !action && method === "POST") {
-        const body = object(await http.json(), ["directory"]);
-        http.send({
-          models: await models.discover(string(body.directory, "directory")),
-        });
-        return;
-      }
-      if (id === "configuration" && !action) {
-        if (method === "GET") {
-          http.send(models.configuration());
-          return;
-        }
-        if (method === "PUT") {
-          http.send(models.configure(object(await http.json())));
-          return;
-        }
-      }
-      if (id) {
-        if (action === "generate" && method === "POST") {
-          await this.#generation.generate(http, id);
-          return;
-        }
-        const model = await models.get(id);
-        if (!action && method === "GET") {
-          http.send(model.describe());
-          return;
-        }
-        if (action === "status" && method === "GET") {
-          http.send(await model.status());
-          return;
-        }
-        if (action === "load" && method === "POST") {
-          const options = object(await http.json());
-          await model.load(options as LoadOptions);
-          http.send(model.describe());
-          return;
-        }
-        if (action === "unload" && method === "POST") {
-          const body = object(await http.json(), ["force"]);
-          if (body.force !== undefined && typeof body.force !== "boolean")
-            throw new ServerError(
-              400,
-              "invalid_force",
-              "force must be boolean",
-            );
-          await model.unload({ force: body.force as boolean | undefined });
-          http.send(model.describe());
-          return;
-        }
-        if (action === "configuration" && method === "PUT") {
-          http.send(
-            await model.configure(object(await http.json()) as LoadOptions),
-          );
-          return;
-        }
-        if (action === "analysis" && method === "GET") {
-          http.send(await model.analysis());
-          return;
-        }
-        if (action === "load-plan" && method === "POST") {
-          http.send(
-            await model.loadPlan(object(await http.json()) as LoadOptions),
-          );
-          return;
-        }
-        if (action === "files" && method === "GET") {
-          http.send({ files: await model.files() });
-          return;
-        }
-        if (action === "directory" && method === "GET") {
-          this.scope(request, "admin");
-          const files = await model.files() as Array<{ path: string }>;
-          if (!files[0]) throw new ServerError(404, "model_files_missing", "Model files are unavailable");
-          http.send(await this.#directories.browse(dirname(files[0].path)));
-          return;
-        }
-        if (action === "capabilities" && method === "GET") {
-          http.send(await model.capabilities());
-          return;
-        }
-        if (action === "logs" && method === "GET") {
-          http.send({ logs: model.logs() });
-          return;
-        }
-        if (action === "deletion" && method === "GET") {
-          http.send(await model.deletion());
-          return;
-        }
-        if (!action && method === "DELETE") {
-          const body = object(await http.json(), ["token"]);
-          await model.delete(string(body.token, "token"));
-          http.send({ deleted: id });
-          return;
-        }
-        if (action === "cache" && !parts[4] && method === "POST") {
-          const body = object(await http.json(), ["action", "parameters"]);
-          const operation = string(body.action, "action");
-          if (!["clear", "trim", "budget", "refresh"].includes(operation))
-            throw new ServerError(400, "cache_action", "Unknown cache action");
-          http.send(
-            await model.cache(
-              operation as "clear" | "trim" | "budget" | "refresh",
-              body.parameters === undefined ? {} : object(body.parameters),
-            ),
-          );
-          return;
-        }
-        if (action === "cache" && parts[4] === "entries" && method === "GET") {
-          const query: Record<string, unknown> = Object.fromEntries(
-            http.url.searchParams,
-          );
-          object(query, [
-            "namespace",
-            "offset",
-            "limit",
-            "query",
-            "searchIn",
-            "text",
-            "chain",
-            "sort",
-          ]);
-          for (const key of ["offset", "limit"])
-            if (query[key] !== undefined)
-              query[key] = this.queryInt(http, key, 0);
-          http.send(await model.cacheEntries(query as CacheQuery));
-          return;
-        }
-        if (
-          action === "cache" &&
-          parts[4] === "entries" &&
-          method === "DELETE"
-        ) {
-          http.send(
-            await model.purgeCache(
-              http.url.searchParams.get("namespace") ?? undefined,
-            ),
-          );
-          return;
-        }
-        if (action === "cache" && parts[4] === "text" && method === "GET") {
-          http.send(
-            await model.cacheText(
-              string(http.url.searchParams.get("namespace"), "namespace"),
-              string(http.url.searchParams.get("id"), "id"),
-              this.queryInt(http, "offset", 0),
-              this.queryInt(http, "limit", 1024),
-            ),
-          );
-          return;
-        }
-        if (action === "decide" && method === "POST") {
-          http.send(
-            await model.decide(object(await http.json(16 * 1024 * 1024)), {
-              signal: http.signal,
-            }),
-          );
-          return;
-        }
-      }
-    }
-    if (resource === "aliases") {
-      this.scope(request, method === "GET" ? "models:read" : "models:write");
-      if (!id && method === "GET") {
-        http.send({ aliases: models.aliases() });
-        return;
-      }
-      if (id && method === "PUT") {
-        const body = object(await http.json(), ["model"]);
-        await models.setAlias(id, string(body.model, "model"));
-        http.send({ alias: id, model: body.model });
-        return;
-      }
-      if (id && method === "DELETE") {
-        models.removeAlias(id);
-        http.send({ deleted: id });
-        return;
-      }
-    }
-    if (resource === "nodes") {
-      this.scope(request, "admin");
-      if (!id && method === "GET") {
-        http.send({
-          nodes: await models.listNodes(
-            http.url.searchParams.get("refresh") === "true",
-          ),
-        });
-        return;
-      }
-      if (method === "PUT" && id) {
-        const body = object(await http.json(), [
-          "name",
-          "url",
-          "enabled",
-          "keyEnvironment",
-          "models",
-        ]);
-        http.send(
-          await models.saveNode({ ...body, id } as Parameters<
-            Models["saveNode"]
-          >[0]),
-        );
-        return;
-      }
-      if (method === "DELETE" && id) {
-        await models.removeNode(id);
-        http.send({ deleted: id });
-        return;
-      }
-    }
-    if (resource === "resources" && id === "monitor" && method === "GET") {
-      this.scope(request, "models:read");
-      http.send(await this.#monitor.sample());
-      return;
-    }
-    if (resource === "resources" && !id && method === "GET") {
-      this.scope(request, "models:read");
-      http.send(models.resources());
-      return;
-    }
-    if (resource === "metrics" && id === "summary" && method === "GET") {
-      this.scope(request, "models:read");
+      return this.#options.hardware();
+    });
+    app.get("/api/voice", read, async () => this.voice.status());
+    app.post("/api/voice/download", downloadAccess, async ({ body: input }, reply) => {
+      object(input, []);
+      reply.code(202);
+      return this.voice.download();
+    });
+
+    app.get("/api/nodes", admin, async ({ http }) => {
+      return {
+        nodes: await models.listNodes(
+          http.url.searchParams.get("refresh") === "true",
+        ),
+      };
+    });
+    app.put<Id>("/api/nodes/:id", admin, async ({ params: { id }, body: input }) => {
+      const body = object(input, [
+        "name",
+        "url",
+        "enabled",
+        "keyEnvironment",
+        "models",
+      ]);
+      return models.saveNode({ ...body, id } as Parameters<
+        Models["saveNode"]
+      >[0]);
+    });
+    app.delete<Id>("/api/nodes/:id", admin, async ({ params: { id } }) => {
+      await models.removeNode(id);
+      return { deleted: id };
+    });
+    app.get("/api/resources/monitor", read, async () => this.#monitor.sample());
+    app.get("/api/resources", read, async () => models.resources());
+    app.get("/api/metrics/summary", read, async ({ http }) => {
       const since = http.url.searchParams.get("since") ?? (http.url.searchParams.get("scope") === "session" ? this.#startedAt : undefined);
-      http.send({ ...models.metricTotals(since), sessionStartedAt: this.#startedAt });
-      return;
-    }
-    if (resource === "metrics" && !id && method === "GET") {
-      this.scope(request, "models:read");
-      http.send({
+      return { ...models.metricTotals(since), sessionStartedAt: this.#startedAt };
+    });
+    app.get("/api/metrics", read, async ({ http }) => {
+      return {
         metrics: models.metrics(
           http.url.searchParams.get("model") ?? undefined,
           this.queryInt(http, "limit", 100),
         ),
+      };
+    });
+  }
+
+  private sessionRoutes(app: FastifyInstance): void {
+    const { sessions } = this.#options;
+    app.addHook("onRequest", this.auth.authorize("sessions"));
+
+    app.get("/api/sessions", async ({ http }) => {
+      return {
+        sessions: sessions.list({
+          limit: this.queryInt(http, "limit", 100),
+          offset: this.queryInt(http, "offset", 0),
+          archived: http.url.searchParams.get("archived") === "true",
+        }),
+      };
+    });
+    app.post("/api/sessions", async ({ body: input }, reply) => {
+      const body = object(input, ["title", "metadata"]);
+      reply.code(201);
+      return sessions.create(body).snapshot();
+    });
+    app.post("/api/sessions/import", { bodyLimit: 768 * 1024 * 1024 }, async ({ body }, reply) => {
+      const session = await sessions.import(body as SessionArchive);
+      reply.code(201);
+      return session.snapshot();
+    });
+    app.post<Id>("/api/sessions/:id/generate", {
+      onRequest: this.auth.authorize("generate"),
+    }, ({ http, params }) => this.track(this.#generation.session(http, params.id)));
+    app.get<Id>("/api/sessions/:id", async ({ params: { id } }) =>
+      sessions.get(id).snapshot());
+    app.patch<Id>("/api/sessions/:id", async ({ params: { id }, body: input }) =>
+      sessions.get(id).update(object(input, ["title", "metadata"])));
+    app.delete<Id>("/api/sessions/:id", async ({ params: { id } }) => {
+      const session = sessions.get(id);
+      const modelIds = session.requests().map((item) => item.model);
+      session.delete();
+      await this.closeContexts(modelIds, id);
+      return { deleted: id };
+    });
+    app.get<Id>("/api/sessions/:id/messages", async ({ params: { id } }) =>
+      ({ messages: sessions.get(id).messages() }));
+    app.post<Id>("/api/sessions/:id/messages", async ({ params: { id }, body: input }) => {
+      const body = object(input, [
+        "messages",
+        "expectedRevision",
+      ]);
+      return sessions.get(id).append(
+        messages(body.messages),
+        integer(body.expectedRevision, "expectedRevision"),
+      );
+    });
+    app.get<Id>("/api/sessions/:id/requests", async ({ params: { id } }) =>
+      ({ requests: sessions.get(id).requests() }));
+    app.post<Id>("/api/sessions/:id/fork", async ({ params: { id }, body: input }, reply) => {
+      const session = sessions.get(id);
+      const body = object(input, ["messageId", "title", "expectedRevision"]);
+      reply.code(201);
+      return session
+        .fork(string(body.messageId, "messageId"), {
+          title:
+            body.title === undefined
+              ? undefined
+              : string(body.title, "title"),
+          expectedRevision:
+            body.expectedRevision === undefined
+              ? undefined
+              : integer(body.expectedRevision, "expectedRevision"),
+        })
+        .snapshot();
+    });
+    app.post<Id>("/api/sessions/:id/rewind", async ({ params: { id }, body: input }) => {
+      const session = sessions.get(id);
+      const body = object(input, [
+        "messageId",
+        "expectedRevision",
+      ]);
+      const modelIds = session.requests().map((item) => item.model);
+      const snapshot = session.rewind(
+        body.messageId === null
+          ? null
+          : string(body.messageId, "messageId"),
+        integer(body.expectedRevision, "expectedRevision"),
+      );
+      await this.closeContexts(modelIds, id);
+      return snapshot;
+    });
+    app.post<Id>("/api/sessions/:id/archive", async ({ params: { id } }) =>
+      sessions.get(id).archive());
+    app.get<Id>("/api/sessions/:id/export", async ({ params: { id } }) =>
+      sessions.get(id).export());
+    app.get<RequestId>("/api/sessions/:id/requests/:requestId", async ({ params }) =>
+      sessions.get(params.id).request(params.requestId));
+    app.post<RequestId>("/api/sessions/:id/requests/:requestId/cancel", async ({ params }) =>
+      sessions.get(params.id).cancel(params.requestId));
+    app.get("/api/presets", async () => ({ presets: sessions.presets.list() }));
+    app.post("/api/presets", async ({ body: input }, reply) => {
+      reply.code(201);
+      return sessions.presets.create(
+        object(input) as Parameters<
+          typeof sessions.presets.create
+        >[0],
+      );
+    });
+    app.put<Id>("/api/presets/:id", async ({ params: { id }, body: input }) => {
+      const body = object(input, [
+        "name",
+        "model",
+        "systemPrompt",
+        "options",
+        "metadata",
+      ]);
+      return sessions.presets.update(id, {
+        ...body,
+        name: string(body.name, "name"),
       });
-      return;
-    }
-    if (resource === "profiles") {
-      this.scope(request, method === "GET" ? "models:read" : "models:write");
-      if (!id && method === "GET") {
-        http.send({ profiles: models.profiles() });
-        return;
-      }
-      if ((!id && method === "POST") || (id && method === "PUT")) {
-        const body = object(await http.json(), ["name", "modelId", "options"]);
-        const profileId = await models.saveProfile({
-          id,
-          name: string(body.name, "name"),
-          modelId: string(body.modelId, "modelId"),
-          options: object(body.options) as LoadOptions,
-        });
-        http.send({ id: profileId }, id ? 200 : 201);
-        return;
-      }
-      if (id && method === "DELETE") {
-        models.deleteProfile(id);
-        http.send({ deleted: id });
-        return;
-      }
-    }
-    if (resource === "sessions") {
-      this.scope(request, "sessions");
-      if (!id && method === "GET") {
-        http.send({
-          sessions: sessions.list({
-            limit: this.queryInt(http, "limit", 100),
-            offset: this.queryInt(http, "offset", 0),
-            archived: http.url.searchParams.get("archived") === "true",
-          }),
-        });
-        return;
-      }
-      if (!id && method === "POST") {
-        const body = object(await http.json(), ["title", "metadata"]);
-        http.send(sessions.create(body).snapshot(), 201);
-        return;
-      }
-      if (id === "import" && method === "POST") {
-        http.send(
-          (
-            await sessions.import(
-              (await http.json(768 * 1024 * 1024)) as SessionArchive,
-            )
-          ).snapshot(),
-          201,
-        );
-        return;
-      }
-      if (id) {
-        if (action === "generate" && method === "POST") {
-          this.scope(request, "generate");
-          await this.#generation.session(http, id);
-          return;
-        }
-        const session = sessions.get(id);
-        if (!action && method === "GET") {
-          http.send(session.snapshot());
-          return;
-        }
-        if (!action && method === "PATCH") {
-          http.send(
-            session.update(object(await http.json(), ["title", "metadata"])),
-          );
-          return;
-        }
-        if (!action && method === "DELETE") {
-          const modelIds = session.requests().map((item) => item.model);
-          session.delete();
-          await this.closeContexts(modelIds, id);
-          http.send({ deleted: id });
-          return;
-        }
-        if (action === "messages" && method === "GET") {
-          http.send({ messages: session.messages() });
-          return;
-        }
-        if (action === "messages" && method === "POST") {
-          const body = object(await http.json(), [
-            "messages",
-            "expectedRevision",
-          ]);
-          http.send(
-            session.append(
-              messages(body.messages),
-              integer(body.expectedRevision, "expectedRevision"),
-            ),
-          );
-          return;
-        }
-        if (action === "requests" && !parts[5] && method === "GET") {
-          http.send(
-            parts[4]
-              ? session.request(parts[4])
-              : { requests: session.requests() },
-          );
-          return;
-        }
-        if (
-          action === "requests" &&
-          parts[4] &&
-          parts[5] === "cancel" &&
-          method === "POST"
-        ) {
-          http.send(session.cancel(parts[4]));
-          return;
-        }
-        if (action === "fork" && method === "POST") {
-          const body = object(await http.json(), [
-            "messageId",
-            "title",
-            "expectedRevision",
-          ]);
-          http.send(
-            session
-              .fork(string(body.messageId, "messageId"), {
-                title:
-                  body.title === undefined
-                    ? undefined
-                    : string(body.title, "title"),
-                expectedRevision:
-                  body.expectedRevision === undefined
-                    ? undefined
-                    : integer(body.expectedRevision, "expectedRevision"),
-              })
-              .snapshot(),
-            201,
-          );
-          return;
-        }
-        if (action === "rewind" && method === "POST") {
-          const body = object(await http.json(), [
-            "messageId",
-            "expectedRevision",
-          ]);
-          const modelIds = session.requests().map((item) => item.model);
-          const snapshot = session.rewind(
-            body.messageId === null
-              ? null
-              : string(body.messageId, "messageId"),
-            integer(body.expectedRevision, "expectedRevision"),
-          );
-          await this.closeContexts(modelIds, id);
-          http.send(snapshot);
-          return;
-        }
-        if (action === "archive" && method === "POST") {
-          http.send(session.archive());
-          return;
-        }
-        if (action === "export" && method === "GET") {
-          http.send(await session.export());
-          return;
-        }
-      }
-    }
-    if (resource === "presets") {
-      this.scope(request, "sessions");
-      if (!id && method === "GET") {
-        http.send({ presets: sessions.presets.list() });
-        return;
-      }
-      if (!id && method === "POST") {
-        http.send(
-          sessions.presets.create(
-            object(await http.json()) as Parameters<
-              typeof sessions.presets.create
-            >[0],
-          ),
-          201,
-        );
-        return;
-      }
-      if (id && method === "PUT") {
-        const body = object(await http.json(), [
-          "name",
-          "model",
-          "systemPrompt",
-          "options",
-          "metadata",
-        ]);
-        http.send(
-          sessions.presets.update(id, {
-            ...body,
-            name: string(body.name, "name"),
-          }),
-        );
-        return;
-      }
-      if (id && method === "DELETE") {
-        sessions.presets.delete(id);
-        http.send({ deleted: id });
-        return;
-      }
-    }
-    if (resource === "media") {
-      this.scope(request, "media");
-      if (!id && method === "POST") {
-        const name = request.headers["x-file-name"];
+    });
+    app.delete<Id>("/api/presets/:id", async ({ params: { id } }) => {
+      sessions.presets.delete(id);
+      return { deleted: id };
+    });
+  }
+
+  private mediaRoutes(app: FastifyInstance): void {
+    const { media } = this.#options;
+    app.addHook("onRequest", this.auth.authorize("media"));
+    app.register(async uploads => {
+      uploads.removeAllContentTypeParsers();
+      uploads.addContentTypeParser("*", (_request, stream, done) => done(null, stream));
+      uploads.post("/api/media", async ({ raw, headers }, reply) => {
+        const name = headers["x-file-name"];
         let filename = "upload";
         try {
           if (typeof name === "string") filename = decodeURIComponent(name);
@@ -1176,227 +965,187 @@ export class Api {
             "File name must be URL encoded",
           );
         }
-        http.send(
-          await media.put(request, {
-            name: filename,
-            mimeType: (
-              request.headers["content-type"] ?? "application/octet-stream"
-            ).split(";")[0]!,
-          }),
-          201,
-        );
-        return;
-      }
-      if (id && (!action || action === "metadata") && method === "GET") {
-        if (action === "metadata") {
-          http.send(media.get(id));
-          return;
-        }
-        const info = media.get(id);
-        const handle = await media.open(id);
-        http.response.writeHead(200, {
-          "content-type": info.mimeType,
-          "content-length": info.size,
-          "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(info.name)}`,
-          "content-security-policy": "default-src 'none'; sandbox",
+        reply.code(201);
+        return media.put(raw, {
+          name: filename,
+          mimeType: (headers["content-type"] ?? "application/octet-stream").split(";")[0]!,
         });
-        try {
-          await pipeline(handle.createReadStream(), http.response, {
-            signal: http.signal,
-          });
-        } finally {
-          await handle.close();
-        }
-        return;
-      }
-    }
-    if (resource === "documents") {
-      this.scope(request, "media");
-      if (!id && method === "POST") {
-        const body = object(await http.json(), ["mediaId"]);
-        http.send(
-          await media.extractDocument(string(body.mediaId, "mediaId")),
-          201,
-        );
-        return;
-      }
-      if (id && method === "GET") {
-        http.send(media.documents.get(id));
-        return;
-      }
-    }
-    if (resource === "downloads") {
-      this.scope(request, "downloads");
-      if (!id && method === "GET") {
-        http.send({
-          downloads: downloads.list({
-            limit: this.queryInt(http, "limit", 100),
-            offset: this.queryInt(http, "offset", 0),
-          }),
-        });
-        return;
-      }
-      if (!id && method === "POST") {
-        http.send(
-          downloads.create(await this.downloadInput(http)).snapshot(),
-          202,
-        );
-        return;
-      }
-      if (id === "reuse" && !action && method === "POST") {
-        http.send({
-          files: await downloads.reuse(await this.downloadInput(http)),
-        });
-        return;
-      }
-      if (id === "storage" && !action && method === "PUT") {
-        const body = object(await http.json(), ["evictPrefixCache"]);
-        http.send({ directory: downloads.configureStorage(body.evictPrefixCache as boolean) });
-        return;
-      }
-      if (id === "directory" && !action) {
-        if (method === "GET") {
-          http.send({ directory: downloads.directory() });
-          return;
-        }
-        if (method === "PUT") {
-          const body = object(await http.json(), ["path"]);
-          await downloads.setDirectory(string(body.path, "path"));
-          http.send({ directory: downloads.directory() });
-          return;
-        }
-      }
-      if (id) {
-        const download = downloads.get(id);
-        if (!action && method === "GET") {
-          http.send(download.snapshot());
-          return;
-        }
-        if (!action && method === "DELETE") {
-          await downloads.remove(id);
-          http.send({ deleted: id });
-          return;
-        }
-        if (action === "cancel" && method === "POST") {
-          http.send(await download.cancel());
-          return;
-        }
-        if (action === "retry" && method === "POST") {
-          http.send(await download.retry());
-          return;
-        }
-        if (action === "events" && method === "GET") {
-          const after = this.queryInt(
-            http,
-            "after",
-            Number(request.headers["last-event-id"] ?? 0),
-          );
-          if (request.headers.accept?.includes("text/event-stream")) {
-            for await (const event of download.watch(after, http.signal))
-              await http.event("download", event, String(event.sequence));
-            http.response.end();
-          } else http.send({ events: download.events(after) });
-          return;
-        }
-      }
-    }
-    if (resource === "hub") {
-      this.scope(request, "downloads");
-      if (id === "resolve" && !action && method === "POST") {
-        const body = object(await http.json(), ["reference", "provider"]);
-        http.send(
-          hub.resolve(
-            string(body.reference, "reference"),
-            body.provider === undefined
-              ? undefined
-              : this.provider(body.provider),
-          ),
-        );
-        return;
-      }
+      });
+    });
+    app.get<Id>("/api/media/:id/metadata", async ({ params }) => media.get(params.id));
+    app.get<Id>("/api/media/:id", async ({ params }, reply) => {
+      const info = media.get(params.id);
+      const handle = await media.open(params.id);
+      reply.headers({
+        "content-type": info.mimeType,
+        "content-length": info.size,
+        "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(info.name)}`,
+        "content-security-policy": "default-src 'none'; sandbox",
+      });
+      return handle.createReadStream();
+    });
+    app.post("/api/documents", async ({ body: input }, reply) => {
+      const body = object(input, ["mediaId"]);
+      reply.code(201);
+      return media.extractDocument(string(body.mediaId, "mediaId"));
+    });
+    app.get<Id>("/api/documents/:id", async ({ params: { id } }) =>
+      media.documents.get(id));
+  }
+
+  private downloadRoutes(app: FastifyInstance): void {
+    const { downloads, hub } = this.#options;
+    app.addHook("onRequest", this.auth.authorize("downloads"));
+
+    app.get("/api/downloads", async ({ http }) => {
+      return {
+        downloads: downloads.list({
+          limit: this.queryInt(http, "limit", 100),
+          offset: this.queryInt(http, "offset", 0),
+        }),
+      };
+    });
+    app.post("/api/downloads", async ({ body: input }, reply) => {
+      reply.code(202);
+      return downloads.create(await this.downloadInput(input)).snapshot();
+    });
+    app.post("/api/downloads/reuse", async ({ body: input }) => {
+      return {
+        files: await downloads.reuse(await this.downloadInput(input)),
+      };
+    });
+    app.put("/api/downloads/storage", async ({ body: input }) => {
+      const body = object(input, ["evictPrefixCache"]);
+      return { directory: downloads.configureStorage(body.evictPrefixCache as boolean) };
+    });
+    app.get("/api/downloads/directory", async () =>
+      ({ directory: downloads.directory() }));
+    app.put("/api/downloads/directory", async ({ body: input }) => {
+      const body = object(input, ["path"]);
+      await downloads.setDirectory(string(body.path, "path"));
+      return { directory: downloads.directory() };
+    });
+    app.get<Id>("/api/downloads/:id", async ({ params: { id } }) =>
+      downloads.get(id).snapshot());
+    app.delete<Id>("/api/downloads/:id", async ({ params: { id } }) => {
+      downloads.remove(id);
+      return { deleted: id };
+    });
+    app.post<Id>("/api/downloads/:id/cancel", async ({ params: { id } }) =>
+      downloads.get(id).cancel());
+    app.post<Id>("/api/downloads/:id/retry", async ({ params: { id } }) =>
+      downloads.get(id).retry());
+    app.get<Id>("/api/downloads/:id/events", async ({ params: { id }, http, headers }) => {
+      const download = downloads.get(id);
+      const after = this.queryInt(
+        http,
+        "after",
+        Number(headers["last-event-id"] ?? 0),
+      );
+      if (headers.accept?.includes("text/event-stream")) {
+        for await (const event of download.watch(after, http.signal))
+          await http.event("download", event, String(event.sequence));
+        http.reply.raw.end();
+      } else return { events: download.events(after) };
+    });
+
+    app.post("/api/hub/resolve", async ({ body: input }) => {
+      const body = object(input, ["reference", "provider"]);
+      return hub.resolve(
+        string(body.reference, "reference"),
+        body.provider === undefined
+          ? undefined
+          : this.provider(body.provider),
+      );
+    });
+    app.get("/api/hub/official", async ({ http }) =>
+      hub.official(http.url.searchParams.get("refresh") === "true"));
+    app.get("/api/hub/official/local", async () => hub.officialLocal());
+    app.post("/api/hub/probe", async ({ body: input }) => {
+      const body = object(input, [
+        "provider",
+        "repository",
+        "revision",
+        "paths",
+      ]);
       if (
-        id === "official" &&
-        method === "GET" &&
-        (!action || action === "local")
-      ) {
-        http.send(
-          action === "local"
-            ? hub.officialLocal()
-            : await hub.official(
-                http.url.searchParams.get("refresh") === "true",
-              ),
+        body.paths !== undefined &&
+        (!Array.isArray(body.paths) ||
+          body.paths.length > 20 ||
+          body.paths.some((value) => typeof value !== "string"))
+      )
+        throw new ServerError(
+          400,
+          "invalid_paths",
+          "paths must contain at most 20 repository paths",
         );
-        return;
-      }
-      if (id === "probe" && !action && method === "POST") {
-        const body = object(await http.json(), [
-          "provider",
-          "repository",
-          "revision",
-          "paths",
-        ]);
+      return {
+        files: await hub.probe(
+          this.provider(body.provider),
+          string(body.repository, "repository"),
+          body.revision === undefined
+            ? undefined
+            : string(body.revision, "revision"),
+          body.paths as string[] | undefined,
+        ),
+      };
+    });
+    app.post("/api/hub/speed", async ({ body: input }) => {
+      const body = object(input, ["provider", "repository", "revision"]);
+      return hub.measure(
+        this.provider(body.provider),
+        string(body.repository, "repository"),
+        body.revision === undefined ? undefined : string(body.revision, "revision"),
+      );
+    });
+    for (const provider of ["huggingface", "modelscope"] as const) {
+      app.get<Id>(`/api/hub/${provider}/:id/readme`, async ({ http, params }) => {
+        const revision = http.url.searchParams.get("revision") ?? undefined;
+        return { text: await hub.readme(provider, params.id, revision) };
+      });
+      app.get<Id>(`/api/hub/${provider}/:id`, async ({ http, params }) =>
+        hub.get(provider, params.id, http.url.searchParams.get("revision") ?? undefined));
+      app.get(`/api/hub/${provider}`, async ({ http }) => {
+        const format = http.url.searchParams.get("format") ?? undefined;
+        const sort = http.url.searchParams.get("sort") ?? undefined;
         if (
-          body.paths !== undefined &&
-          (!Array.isArray(body.paths) ||
-            body.paths.length > 20 ||
-            body.paths.some((value) => typeof value !== "string"))
+          (format && !["tq", "gguf", "hf", "mlx"].includes(format)) ||
+          (sort && !["downloads", "likes", "updated"].includes(sort))
         )
           throw new ServerError(
             400,
-            "invalid_paths",
-            "paths must contain at most 20 repository paths",
+            "invalid_filter",
+            "Unknown model search filter",
           );
-        http.send({
-          files: await hub.probe(
-            this.provider(body.provider),
-            string(body.repository, "repository"),
-            body.revision === undefined
-              ? undefined
-              : string(body.revision, "revision"),
-            body.paths as string[] | undefined,
-          ),
+        return hub.search(provider, http.url.searchParams.get("q") ?? "", {
+          limit: this.queryInt(http, "limit", 20),
+          cursor: http.url.searchParams.get("cursor") ?? undefined,
+          format: format as "tq" | "gguf" | "hf" | "mlx" | undefined,
+          sort: sort as "downloads" | "likes" | "updated" | undefined,
         });
-        return;
-      }
-      if (id === "speed" && !action && method === "POST") {
-        const body = object(await http.json(), ["provider", "repository", "revision"]);
-        http.send(await hub.measure(this.provider(body.provider), string(body.repository, "repository"),
-          body.revision === undefined ? undefined : string(body.revision, "revision")));
-        return;
-      }
-      if ((id === "huggingface" || id === "modelscope") && method === "GET") {
-        if (action) {
-          const revision = http.url.searchParams.get("revision") ?? undefined;
-          if (parts[4] === "readme" && parts.length === 5)
-            http.send({ text: await hub.readme(id, action, revision) });
-          else if (parts.length === 4)
-            http.send(await hub.get(id, action, revision));
-          else throw new ServerError(404, "not_found", "Route not found");
-        } else {
-          const format = http.url.searchParams.get("format") ?? undefined;
-          const sort = http.url.searchParams.get("sort") ?? undefined;
-          if (
-            (format && !["tq", "gguf", "hf", "mlx"].includes(format)) ||
-            (sort && !["downloads", "likes", "updated"].includes(sort))
-          )
-            throw new ServerError(
-              400,
-              "invalid_filter",
-              "Unknown model search filter",
-            );
-          http.send(
-            await hub.search(id, http.url.searchParams.get("q") ?? "", {
-              limit: this.queryInt(http, "limit", 20),
-              cursor: http.url.searchParams.get("cursor") ?? undefined,
-              format: format as "tq" | "gguf" | "hf" | "mlx" | undefined,
-              sort: sort as "downloads" | "likes" | "updated" | undefined,
-            }),
-          );
-        }
-        return;
-      }
+      });
     }
-    throw new ServerError(404, "not_found", "Route not found");
+  }
+
+  private get voice(): Voice {
+    if (!this.#options.voice)
+      throw new ServerError(
+        503,
+        "voice_unavailable",
+        "Voice installation is unavailable",
+      );
+    return this.#options.voice;
+  }
+
+  private async saveProfile(value: unknown, id?: string) {
+    const body = object(value, ["name", "modelId", "options"]);
+    const profileId = await this.#options.models.saveProfile({
+      id,
+      name: string(body.name, "name"),
+      modelId: string(body.modelId, "modelId"),
+      options: object(body.options) as LoadOptions,
+    });
+    return { id: profileId };
   }
 
   private queryInt(http: HttpRequest, name: string, fallback: number): number {
@@ -1417,8 +1166,8 @@ export class Api {
     return value;
   }
 
-  private async downloadInput(http: HttpRequest) {
-    const body = object(await http.json(), [
+  private async downloadInput(value: unknown) {
+    const body = object(value, [
       "provider",
       "repository",
       "revision",
@@ -1466,6 +1215,7 @@ export class Api {
     } catch {
       return false;
     }
+    if (/^\/(api|v1)(\/|$)/.test(pathname)) return false;
     const candidate = resolve(root, `.${pathname}`);
     if (candidate !== root && !candidate.startsWith(root + sep)) return false;
     let file: string;
@@ -1476,7 +1226,7 @@ export class Api {
     } catch {
       if (
         extname(pathname) ||
-        !/^\/(?:inference|models|runtime|resources|logs|versions|analysis|model-hub)(?:\/|$)/.test(
+        !/^\/(?:inference|chat|models|runtime|resources|logs|versions|analysis|model-hub)(?:\/|$)/.test(
           pathname,
         )
       )
@@ -1493,14 +1243,12 @@ export class Api {
       ".woff2": "font/woff2",
       ".json": "application/json",
     };
-    http.response.writeHead(200, {
+    http.reply.headers({
       "content-type": mime[extname(file)] ?? "application/octet-stream",
       "content-security-policy":
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' http: https: ws: wss:",
     });
-    await pipeline(createReadStream(file), http.response, {
-      signal: http.signal,
-    });
+    await http.reply.send(createReadStream(file));
     return true;
   }
 }

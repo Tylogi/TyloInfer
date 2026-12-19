@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/models/common/model_graph.h"
+#include "engine/models/source/model_graph.h"
 
 #include <string>
 #include <string_view>
@@ -44,6 +44,7 @@ struct CudaModelPlan {
     CudaBackbone backbone = CudaBackbone::unsupported;
     CudaVisionAdapter vision = CudaVisionAdapter::none;
     CudaPredictorAdapter predictor = CudaPredictorAdapter::none;
+    std::string_view media_processor;
 };
 
 struct CudaCapabilityMatrix {
@@ -96,22 +97,26 @@ inline constexpr CudaBackbone cuda_backbone(
 }
 
 inline CudaModelPlan cuda_model_plan(
-        const ModelGraph& graph) noexcept {
+        const tyloi::ModelGraph& graph) noexcept {
     CudaModelPlan result;
     result.backbone = cuda_backbone(graph.backbone);
     const auto* vision = graph.component("vision");
     if ((graph.backbone == "qwen3_5" || graph.backbone == "qwen4_exp" || graph.backbone == "qwen4") && vision != nullptr &&
         vision->tensor_root == "vision" &&
         vision->implementation == "grid_vit" &&
-        vision->input_contract == kMfqGridVisionInputContract &&
-        vision->position_policy == kMfqGridMropePositionPolicy) {
+        vision->input_contract == tyloi::kGridVisionInputContract &&
+        vision->position_policy == tyloi::kGridMropePositionPolicy) {
         result.vision = CudaVisionAdapter::grid_vit;
+        result.media_processor = result.backbone == CudaBackbone::generic_qwen ? "qwen_image" : "qwen_grid";
     }
     const auto* audio = graph.component("audio_input");
     if(result.backbone==CudaBackbone::deepseek_v41 && vision && vision->tensor_root=="vision" &&
             vision->implementation=="deepseek_v41_vision" &&
-            vision->input_contract=="deepseek_v41_vision.v1" &&
-            vision->position_policy=="deepseek_v41_positions")result.vision=CudaVisionAdapter::deepseek_v41;
+            vision->input_contract=="deepseek_v41_vision" &&
+            vision->position_policy=="deepseek_v41_positions") {
+        result.vision = CudaVisionAdapter::deepseek_v41;
+        result.media_processor = "deepseek_v41";
+    }
     const auto* tts = graph.component("audio_output");
     // The current CUDA MiniCPM adapter is one composite implementation.  Do
     // not advertise a partially declared graph as supported until those
@@ -122,15 +127,17 @@ inline CudaModelPlan cuda_model_plan(
         audio->implementation == "minicpmo45_audio" &&
         tts->implementation == "minicpmo45_tts") {
         result.vision = CudaVisionAdapter::minicpmo45;
+        result.media_processor = "minicpm";
     }
     // Cropped-position-embedding towers are selected by their declared data
     // contract alone: the graph names the implementation and the patch
     // contract, and RADIO's graph carries no multimodal position policy.
     if (vision != nullptr && vision->tensor_root == "vision" &&
         vision->implementation == "radio" &&
-        vision->input_contract == kMfqRadioCpeInputContract &&
+        vision->input_contract == tyloi::kRadioCpeInputContract &&
         vision->position_policy.empty()) {
         result.vision = CudaVisionAdapter::radio;
+        result.media_processor = "radio";
     }
     const auto* predictor = graph.component("predictor");
     if (graph.backbone == "qwen3_5" && predictor != nullptr &&
@@ -174,7 +181,7 @@ inline constexpr CudaCapabilityMatrix cuda_capability_matrix(
 }
 
 inline CudaComponentState cuda_component_state(
-        const ModelGraph& graph,
+        const tyloi::ModelGraph& graph,
         const CudaModelPlan& plan,
         bool vision_loaded,
         bool mtp_loaded,
@@ -195,7 +202,7 @@ inline CudaComponentState cuda_component_state(
 }
 
 inline CudaCapabilityMatrix cuda_runtime_capabilities(
-        const ModelGraph& graph,
+        const tyloi::ModelGraph& graph,
         const CudaModelPlan& plan,
         const CudaComponentState& components,
         bool multimodal_available,

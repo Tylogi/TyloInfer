@@ -2,6 +2,7 @@ import { render, screen, fireEvent, within, waitFor } from '@testing-library/rea
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { ModelsContent } from '../../plugins/client/models-page';
 import { SharedPresenters } from '../../plugins/client/shared-presenters';
+import { summarizeInspection } from '@shared/inference/models/analysis';
 import { artifactView } from '../../shared/views/nativeViews';
 
 const dialogMethods = Object.fromEntries(['showModal', 'close'].map(name =>
@@ -22,7 +23,7 @@ it('uses the complete checkpoint title in the DSH list and dialog without changi
     state: 'unloaded', bytes: 100, activeRequests: 0, settings: {} };
   const load = vi.fn().mockResolvedValue(true);
   const tr = (_zh, en) => en;
-  const artifact = artifactView(model, { config: { model_type: 'qwen4', max_position_embeddings: 262144 }, paths: ['a', 'b'] });
+  const artifact = artifactView({ ...model, summary: summarizeInspection({ config: { model_type: 'qwen4', max_position_embeddings: 262144 }, paths: ['a', 'b'] }) });
   render(<SharedPresenters tr={tr}><ModelsContent state={{ models: [model] }} actions={{ load }} api={{ cacheProfile: async () => null }} write={{}} refresh={vi.fn()}
     tr={tr} directoryOpen={false} onDirectoryChange={vi.fn()} values={{ catalog: { value: { data: [artifact] } }, instances: { value: { data: [] } }, status: { value: { source: 'native-instances' } } }} /></SharedPresenters>);
   expect(screen.getByText('Sample-Q4_K_M')).toBeVisible();

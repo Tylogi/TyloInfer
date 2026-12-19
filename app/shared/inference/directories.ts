@@ -2,8 +2,7 @@ import { readdir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, parse } from 'node:path';
 import { spawn } from 'node:child_process';
 import { ServerError } from './errors.ts';
-
-const supported = /\.(gguf|tq|safetensors)$/i;
+import { checkpointFile } from './models/model-files.ts';
 
 export class Directories {
   private readonly roots: () => string[];
@@ -21,7 +20,7 @@ export class Directories {
         shortcuts: this.roots().map(path => ({ path, name: basename(path) || path })) };
     }
     const location = await this.resolve(path), entries = await readdir(location, { withFileTypes: true });
-    const files = await Promise.all(entries.filter(entry => entry.isFile() && supported.test(entry.name)).map(async entry => {
+    const files = await Promise.all(entries.filter(entry => entry.isFile() && (checkpointFile(entry.name) || /\.safetensors$/i.test(entry.name))).map(async entry => {
       const info = await stat(join(location, entry.name));
       return { name: entry.name, bytes: info.size };
     }));

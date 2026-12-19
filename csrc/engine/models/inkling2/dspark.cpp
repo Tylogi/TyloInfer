@@ -418,7 +418,7 @@ std::unique_ptr<Mtp> load_dspark(const CausalModel& target, const Config& config
     const GgufSource source(file);
     const auto device = owner.placement.target;
     auto draft = std::make_unique<Draft>(target, geometry(source, config, head_rows), device,
-        prefix_cache_compatibility_key(source, config.metadata.max_position_embeddings, device, "dspark-kv-v1"));
+        prefix_cache_compatibility_key(source, config.metadata.max_position_embeddings, device, "dspark-kv"));
     const auto& g = draft->g;
     const auto loader = owner.cache().loader(source, owner.options, owner.placement);
     const auto canonical = [&](const std::string& name) { return gguf_name(name, source.architecture()); };

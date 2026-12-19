@@ -1,6 +1,7 @@
 #include "engine.h"
 #include "layer_weights.h"
 #include "request.h"
+#include "engine/models/common/vision/prepare.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/weights/layer_stream.h"
@@ -229,6 +230,7 @@ int blocks(std::size_t n) {
 struct Engine::Impl {
     models::lfm3::Config c;
     cublasHandle_t handle = nullptr;
+    std::unique_ptr<Vision> vision;
     bool fused, streaming;
     std::string format;
     double load_ms = 0, conversion_ms = 0;
@@ -300,6 +302,10 @@ struct Engine::Impl {
                     pack(a + "fused", {a + "q_proj.weight", a + "k_proj.weight", a + "v_proj.weight", a + "gate_proj.weight"});
                 }
             }
+        }
+        if (input.has_visual()) {
+            vision = std::make_unique<Vision>(input, Device(kCUDA, device_id));
+            resident_bf16_bytes += vision->bytes();
         }
         check(cudaStreamSynchronize(stream()));
         if (streaming) prepare_stream();
@@ -507,10 +513,19 @@ struct Engine::Impl {
         } else embedding_kernel<<<blocks(output.count), 256, 0, stream()>>>(table.data, ids, output.data, c.hidden, rows);
         check(cudaGetLastError()); return output;
     }
-    Tensor run(const int* ids, const std::vector<int>& host_ids, const std::vector<int>& slots, const std::vector<int>& candidates, const int* dslots, const int* dcandidates) {
+    Tensor run(const int* ids, const std::vector<int>& host_ids, const std::vector<int>& slots,
+            const std::vector<int>& candidates, const int* dslots, const int* dcandidates,
+            const VisualInput* media) {
         packed_dispatch.clear(); packed_kernel_dispatch.clear(); bf16_gemm_calls = 0; packed_embedding_rows = 0;
         layer_h2d_bytes = 0; embedding_h2d_bytes = 0;
         auto x = embedding(ids, tokens, host_ids);
+        if (media) {
+            models::Prepared prompt;
+            prompt.token_ids.assign(host_ids.begin(), host_ids.end());
+            prompt.embeddings = ops::from_blob(x.data, {1, tokens, c.hidden},
+                TensorOptions{}.device(x.backing.device()).dtype(kBFloat16));
+            models::vision::inject(prompt, media->features, media->indices);
+        }
         auto hidden = models::lfm3::forward(c, *this, std::move(x));
         Tensor chosen(std::size_t(slots.size()) * c.hidden);
         auto output_weights = embedding(dcandidates, int(candidates.size()), candidates);
@@ -548,9 +563,15 @@ nlohmann::json Engine::ready() const {
         {"weight_placement", impl_->streaming ? "stream" : "vram"}, {"streamed_weight_bytes", impl_->host_bytes + (impl_->layer_stream ? impl_->layer_stream->host_bytes() : 0)},
         {"file_layer_weight_bytes", impl_->layer_stream ? impl_->layer_stream->file_bytes() : 0},
         {"layer_buffer_bytes", impl_->layer_stream ? impl_->layer_stream->device_bytes() : 0}, {"layer_buffer_count", impl_->streaming ? 2 : 0},
-        {"device_used_after_load_bytes", impl_->ready_device_used}, {"tensors", impl_->tensor_manifest}};
+        {"device_used_after_load_bytes", impl_->ready_device_used}, {"vision_available", bool(impl_->vision)},
+        {"tensors", impl_->tensor_manifest}};
 }
-nlohmann::json Engine::evaluate(const nlohmann::json& request) {
+VisualInput Engine::prepare_media(const MfqMultimodalInput& input, std::span<const int> prefix) const {
+    if (!impl_->vision) throw std::invalid_argument("D1 visual input requires vision weights");
+    return impl_->vision->prepare(input, prefix);
+}
+
+nlohmann::json Engine::evaluate(const nlohmann::json& request, const VisualInput* media) {
     auto& m = *impl_;
     blas(cublasSetStream(m.handle, stream()));
     const auto input = Request::parse(request, m.c);
@@ -572,7 +593,8 @@ nlohmann::json Engine::evaluate(const nlohmann::json& request) {
     const auto wall = Clock::now();
     for (int i = -warmup; i < iterations; ++i) {
         check(cudaEventRecord(begin, stream()));
-        result = m.run(static_cast<const int*>(dids.p), ids, slots, candidates, static_cast<const int*>(dslots.p), static_cast<const int*>(dcandidates.p));
+        result = m.run(static_cast<const int*>(dids.p), ids, slots, candidates,
+            static_cast<const int*>(dslots.p), static_cast<const int*>(dcandidates.p), media);
         check(cudaEventRecord(end, stream())); check(cudaEventSynchronize(end));
         float elapsed = 0; check(cudaEventElapsedTime(&elapsed, begin, end));
         if (i >= 0) milliseconds.push_back(elapsed);

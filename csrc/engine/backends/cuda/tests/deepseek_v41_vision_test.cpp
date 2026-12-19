@@ -1,4 +1,5 @@
 #include "execution_fixture.h"
+#include "engine/generation/prefill/preparation.h"
 #include "engine/models/deepseek_v41/vision.h"
 #include "engine/models/deepseek_v41/state.h"
 #include "engine/generation/prefill/prefill.h"
@@ -73,13 +74,6 @@ std::shared_ptr<Source> fixture() {
     return s;
 }
 
-models::Prepared run(Vision& vision,deepseek_v41::Model& language,
-                       const std::vector<int64_t>& ids,const MfqMultimodalInput& media) {
-    models::Prepared result;auto preparation=vision.prepare(language,language.media,ids,media);
-    int steps=0;while(auto step=preparation.next()){if(step.value)result=std::move(*step.value);else ++steps;}
-    check(result.embeddings.defined() && steps>0,"vision preparation did not yield a prepared prompt");return result;
-}
-
 void test() {
     TestExecution execution;
     deepseek_v41::Model language;
@@ -103,7 +97,19 @@ void test() {
     media.pixel_shape={1,20,12};media.pixel_values.assign(240,.3f);media.vision_grid={4,5,2,2};
     media.vision_grid_shape={1,4};media.image_bounds={0,0,1,9};
     std::vector<int64_t> ids{1,7,7,7,7,7,7,7,7,2};
-    auto prepared=run(vision,language,ids,media);
+    auto target = language.make_state();
+    auto& state = dynamic_cast<deepseek_v41::State&>(*target);
+    auto prepare = [&] {
+        return engine::Preparation(vision.prepare(language, state.images, ids, media),
+            execution.executor, execution.weights);
+    };
+    auto run = [&] {
+        auto preparation = prepare();
+        while (auto step = preparation.next())
+            if (step.value) return std::move(*step.value);
+        throw std::runtime_error("vision preparation did not yield a prepared prompt");
+    };
+    auto prepared=run();
     check(!prepared.positions.defined(),"DeepSeek-V4.1 Vision must retain implicit causal cache positions");
     auto actual=prepared.embeddings.dense().to(tyloi::kCPU,tyloi::kFloat32).contiguous();
     const auto* data=actual.data_ptr<float>();
@@ -135,8 +141,6 @@ void test() {
         }
     }
     check(prepared.image_mask.is_cpu() && prepared.image_mask.numel()==10,"vision prompt mask storage differs");
-    auto target=language.make_state();
-    auto& state=dynamic_cast<deepseek_v41::State&>(*target);
     state.reset(1);
     state.cache_pos=1;
     tyloi::engine::InferenceRequest request;
@@ -158,15 +162,20 @@ void test() {
             "image participation survived the target forward");
     }
     check(state.position()==11,"vision chunks did not advance the target cursor");
-    const auto reads=source->tower_reads;auto cached=run(vision,language,ids,media);
+    const auto reads = source->tower_reads;
+    ids.front() = 3;
+    auto cached = run();
+    check(cached.token_ids.front() == 3, "cached vision reused the previous text prompt");
     check(source->tower_reads==reads && cached.cache_key==prepared.cache_key,"image cache reloaded the vision tower");
     media.image_bounds[3]=8;
-    try{run(vision,language,ids,media);throw std::logic_error("malformed image span was accepted");}
+    try{run();throw std::logic_error("malformed image span was accepted");}
     catch(const std::invalid_argument&){}
     media.image_bounds[3]=9;
     media.pixel_values[0]+=.1f;
-    {auto cancelled=vision.prepare(language,language.media,ids,media);check(bool(cancelled.next()),"vision preparation made no cancellable progress");}
-    run(vision,language,ids,media);
+    {auto cancelled=prepare();check(bool(cancelled.next()),"vision preparation made no cancellable progress");}
+    const auto after_cancel = source->tower_reads;
+    run();
+    check(source->tower_reads > after_cancel, "cancelled encoding polluted the cache");
     std::cout<<"DeepSeek-V4.1 streamed vision, padding, sentinels, mask, cache and cancellation PASS\n";
 }
 }

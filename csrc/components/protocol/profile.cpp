@@ -154,9 +154,9 @@ static const std::array<MfqModelCapabilityRegistration, 13>
         {{{"qwen3_5_text", nullptr, nullptr}},
          {"qwen3_5", true, false, false, false, false, false, true}},
         {{{"qwen4_exp", "qwen4_exp_text", nullptr}},
-         {"qwen4_exp", true, true, true, false, false, false, true}},
+         {"qwen4_exp", true, true, true, false, false, false, true, "", true}},
         {{{"qwen4", "qwen4_text", nullptr}},
-         {"qwen4", true, true, true, false, false, false, true}},
+         {"qwen4", true, true, true, false, false, false, true, "", true}},
         {{{"glm5_next", "glm5_next_text", nullptr}},
          {"glm5_next", true, true, true, false, false, false, true}},
     }};
@@ -178,6 +178,7 @@ json model_capability_profile_json(
         const MfqModelCapabilityProfile & profile) {
     return {
         {"architecture_family", profile.family},
+        {"media_processor", profile.media_processor},
         {"source", profile.source.empty()
             ? "architecture-registry:" + profile.family
             : profile.source},
@@ -189,6 +190,7 @@ json model_capability_profile_json(
             {"audio_output", profile.audio_output},
             {"full_duplex", profile.full_duplex},
             {"mtp", profile.mtp},
+            {"interleaved_vision", profile.interleaved_vision},
         }},
     };
 }

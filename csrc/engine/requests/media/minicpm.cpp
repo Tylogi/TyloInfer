@@ -123,6 +123,26 @@ struct Patch {
 
 } // namespace
 
+std::vector<int> minicpm_frames(std::span<const double> times, double) {
+    std::vector<int> result;
+    double next = 0;
+    for (size_t i = 0; i < times.size() && result.size() < 64; ++i) {
+        if (times[i] < next) continue;
+        result.push_back(int(i));
+        next = times[i] + 1;
+    }
+    return result;
+}
+
+void minicpm_mel(const std::vector<Input>& inputs, Output& output) {
+    require(inputs.size() == 1 && inputs.front().type == "input_audio", "Expected a single waveform");
+    const auto& input = inputs.front();
+    const auto features = mel(input.audio(), input.fixed_floor);
+    output.add("features", {80, int64_t(features.size() / 80)}, features);
+    output.tensors["processor"] = "minicpmo";
+    output.placeholders.emplace_back();
+}
+
 void minicpm(const std::vector<Input>& inputs, Output& output) {
     std::vector<Patch> patches;
     std::vector<std::vector<float>> audio; // flat [80, frames] each
@@ -246,7 +266,7 @@ void minicpm(const std::vector<Input>& inputs, Output& output) {
         output.add("audio_features", {int64_t(audio.size()), 80, int64_t(max_frames)}, padded);
         output.add("audio_lengths", {int64_t(audio.size())}, lengths);
     }
-    output.tensors["version"] = 1;
+    output.tensors["processor"] = "minicpmo";
 }
 
 } // namespace tyloi::media

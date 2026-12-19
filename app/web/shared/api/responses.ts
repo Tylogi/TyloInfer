@@ -64,7 +64,7 @@ export async function streamResponse(
         frames.push({ type: 'response.tool_call.delta', response_id: body.request_id, index: Number(call.index), arguments_delta: String(record(call.function).arguments ?? '') });
       }
       for (const payload of frames) {
-      const frame = validateResponseFrame({ protocol_version: '1.0', session_id: sessionId, sequence: sequence + 1, timestamp: new Date().toISOString(), payload }, sessionId);
+      const frame = validateResponseFrame({ session_id: sessionId, sequence: sequence + 1, timestamp: new Date().toISOString(), payload }, sessionId);
       if (frame.sequence !== sequence + 1)
         throw new Error('TyloInfer Server returned an out-of-order response event');
       sequence = frame.sequence;

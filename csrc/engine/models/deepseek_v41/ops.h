@@ -3,7 +3,6 @@
 #include "engine/backends/cuda/ops/norm/rms.h"
 #include "engine/models/common/ffn.h"
 #include "engine/ops/ops.h"
-#include "engine/state/media.h"
 #include "engine/models/deepseek_v41/causal_lm.h"
 
 #include "engine/models/source/model_graph.h"
@@ -1001,7 +1000,6 @@ struct Model : tyloi::models::CausalModel {
     deepseek_v41_runtime::ModelTables tables;
     std::unique_ptr<deepseek_v41_runtime::Vision> vision;
     std::unique_ptr<tyloi::models::Mtp> mtp;
-    tyloi::cache::Media media;
 
     // ---- helpers absorbed from the retired CausalLm plumbing
     ::tyloi::DenseTensor device_ids(::tyloi::DenseTensor ids) const {

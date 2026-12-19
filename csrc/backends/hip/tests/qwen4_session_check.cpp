@@ -45,7 +45,7 @@ std::vector<Tensor> qwen4_session_check(const nlohmann::json& p) {
             auto broken=blocks;auto contents=std::make_shared<std::vector<uint8_t>>(*blocks.front());
             if(failure==0)contents->resize(7);
             else if(failure==1)(*contents)[0]^=0x40;
-            else if(failure==2)(*contents)[28]=2;
+            else if(failure==2)(*contents)[24]=2;
             else contents->push_back(0);
             broken.front()=contents;bool caught=false;
             try {decode_cuda_qwen4_paged_session(broken,state.tokens,block_size);}

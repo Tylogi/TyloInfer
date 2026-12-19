@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -18,13 +19,13 @@ inline constexpr std::string_view kHfSourceMapAsset =
 inline constexpr std::string_view kCanonicalTensorNamespace =
     "mfq.tensor";
 inline constexpr std::string_view kGridVisionInputContract =
-    "grid_vision.v1";
+    "grid_vision";
 inline constexpr std::string_view kGridMropePositionPolicy =
     "grid_mrope";
 // Cropped-position-embedding towers (RADIO) take normalized row-major patches
 // and expose no multimodal position policy.
 inline constexpr std::string_view kRadioCpeInputContract =
-    "radio_cpe.v1";
+    "radio_cpe";
 
 struct ModelGraphTopology {
     std::int64_t text_layers = 0;
@@ -46,18 +47,19 @@ struct ModelGraphComponent {
 };
 
 struct ModelGraph {
-    std::int32_t schema_version = 0;
     std::string architecture;
     std::string graph_kind;
     std::string backbone;
     std::string tensor_namespace;
-    std::int32_t tensor_naming_version = 0;
     std::vector<std::string> component_roots;
     ModelGraphTopology topology;
     std::vector<ModelGraphComponent> components;
     std::vector<std::string> capabilities;
 
     static ModelGraph from_json(std::string_view payload);
+    // GGUF and other sources without model_graph.json describe components implicitly.
+    static ModelGraph infer(std::string_view architecture, std::string_view config_json,
+        const std::function<bool(std::string_view)>& contains_tensor);
 
     const ModelGraphComponent* component(std::string_view kind) const noexcept;
     bool has_component(std::string_view kind) const noexcept {

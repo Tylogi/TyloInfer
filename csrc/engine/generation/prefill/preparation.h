@@ -10,6 +10,8 @@ namespace tyloi::weights { class Cache; class Loan; }
 
 namespace tyloi::engine {
 
+class InferenceOutput;
+
 /** Own a media preparation job and its synchronous workspace loans. */
 class Preparation {
 public:
@@ -22,6 +24,8 @@ public:
 
     /** Advance until the next visible preparation result, retiring any completed loan. */
     StepResult<models::Prepared> next();
+    /** Return pending work until the timed prompt is ready or the request stops. */
+    std::optional<StepState> advance(InferenceOutput& output, std::optional<models::Prepared>& prompt);
 
 private:
     void close() noexcept;

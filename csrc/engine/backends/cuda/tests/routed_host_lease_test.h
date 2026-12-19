@@ -43,9 +43,13 @@ struct Fixture {
         reader_owner = source;
         for (std::size_t i = 0; i < source->size(); ++i) (*source)[i] = byte(i);
         bank->source_id = cache->register_source(bank,
-            [source, count = reads](std::uint64_t offset, std::byte* output, std::size_t bytes) {
+            [source, count = reads, owner = cache.get()](std::uint64_t offset, std::byte* output, std::size_t bytes) {
                 if (offset > source->size() || bytes > source->size() - offset)
                     throw std::out_of_range("routed host lease read range");
+                if (owner->budget())
+                    for (const auto& [key, value] : owner->metrics())
+                        if (key == "ram_expert_physical_bytes")
+                            check(value == 0, "GPU startup allocated RAM expert images before reading");
                 std::memcpy(output, source->data() + offset, bytes);
                 ++*count;
             }, {});
@@ -106,6 +110,29 @@ inline void verify_routed_host_leases(Device device) {
             else env_clear("TYLOINFER_MOE_DIRECT_RAM");
         }
     } settings;
+    {
+        Fixture fixture(device, false);
+        auto held = fixture.lease(0);
+        auto& cache = *fixture.cache;
+        cache.resize(cache.cache_demand());
+        cache.prime_sources(device, 0, {});
+        check(cache.resident_bytes() == cache.cache_demand(), "GPU did not accept both expert images");
+        fixture.accounting(0, Fixture::image_bytes);
+        Fixture::verify(held, 0);
+        held.reset();
+        fixture.accounting(0, 0);
+        cache.resize(0);
+        fixture.accounting(Fixture::total_bytes, Fixture::total_bytes);
+        Fixture::verify(fixture.lease(1), 1);
+        check(fixture.reads->load() == 2, "demotion reread the checkpoint");
+        cache.reclaim(SIZE_MAX);
+        fixture.accounting(0, 0);
+        cache.resize(cache.cache_demand());
+        cache.prime_sources(device, 0, {});
+        check(fixture.reads->load() == 4 && cache.resident_bytes() == Fixture::total_bytes,
+            "cold GPU startup did not read both images into device slots");
+        fixture.accounting(0, 0);
+    }
     for (const bool host_only : {false, true}) {
         Fixture fixture(device, host_only);
         auto first = fixture.lease(0), second = fixture.lease(1), alias = first;

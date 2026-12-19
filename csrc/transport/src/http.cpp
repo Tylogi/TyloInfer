@@ -1,4 +1,5 @@
 #include "protocol.h"
+#include "media.h"
 #include "decision.h"
 #include "transport.h"
 #include "components/error.h"
@@ -93,20 +94,11 @@ int run_mfq_http_transport(
     const json chat_template_capabilities =
         chat_template_capabilities_json(
             engine.chat_template_capabilities());
-    const auto model_capability_profile = config.model_capabilities
-        ? *config.model_capabilities
-        : architecture_capability_profile(config.model_type);
-    const json model_capabilities =
-        model_capability_profile_json(model_capability_profile);
-    const bool vision_supported =
-        model_capability_profile.image_input ||
-        model_capability_profile.video_input;
-    const bool vision_available =
-        engine.supports_multimodal_generation() &&
-        model_capability_profile.image_input;
-    const bool video_available =
-        engine.supports_multimodal_generation() &&
-        model_capability_profile.video_input;
+    const auto loaded = config.model_capabilities.value_or(engine.info().capabilities);
+    const auto capabilities = tyloi::media::available_inputs(loaded, engine.supports_multimodal_generation());
+    const json model_capabilities = model_capability_profile_json(capabilities);
+    const auto decision_inputs = decision_capabilities(engine.info());
+    const bool vision_supported = loaded.image_input || loaded.video_input;
 
     httplib::Server server;
     RuntimeRequestMetrics request_metrics_store;
@@ -560,11 +552,10 @@ int run_mfq_http_transport(
             {"max_requests", engine.info().max_requests},
             {"probability_available", engine.info().probability},
             {"decisions_available", engine.info().decisions},
+            {"decision_capabilities", model_capability_profile_json(decision_inputs)},
             {"model_capabilities", model_capabilities},
             {"vision_supported", vision_supported},
-            {"vision_available", vision_available},
-            {"video_available", video_available},
-            {"mtp_supported", model_capability_profile.mtp},
+            {"mtp_supported", capabilities.mtp},
             {"mtp_available", engine.info().mtp_available},
             {"vision_enabled_default", sampling_defaults.enable_vision},
             {"mtp_enabled_default", sampling_defaults.enable_mtp},
@@ -579,6 +570,7 @@ int run_mfq_http_transport(
         };
         add_runtime_metrics(health);
         add_session_metrics(health);
+        write_media_capabilities(health, capabilities);
         set_json(res, health);
     });
 
@@ -603,10 +595,9 @@ int run_mfq_http_transport(
         status["chat_template_capabilities"] =
             chat_template_capabilities;
         status["model_capabilities"] = model_capabilities;
+        status["decision_capabilities"] = model_capability_profile_json(decision_inputs);
         status["vision_supported"] = vision_supported;
-        status["vision_available"] = vision_available;
-        status["video_available"] = video_available;
-        status["mtp_supported"] = model_capability_profile.mtp;
+        status["mtp_supported"] = capabilities.mtp;
         status["mtp_available"] = engine.info().mtp_available;
         status["vision_enabled_default"] = sampling_defaults.enable_vision;
         status["mtp_enabled_default"] = sampling_defaults.enable_mtp;
@@ -614,6 +605,7 @@ int run_mfq_http_transport(
         status["duplex_active"] = duplex_is_active();
         add_runtime_metrics(status);
         add_session_metrics(status);
+        write_media_capabilities(status, capabilities);
         set_json(res, status);
     });
 
@@ -861,20 +853,20 @@ int run_mfq_http_transport(
         catch (const std::exception& error) { set_json(res, error_body(error.what(), "server_error"), 500); }
     });
 
-    const auto decide = [&](const httplib::Request& req, httplib::Response& res) {
+    server.Post("/runtime/decide", [&](const httplib::Request& req, httplib::Response& res) {
         if (!authorized(req, res, config.api_key)) return;
         try {
             const auto info = engine.info();
             if (!info.decisions)
                 throw ApiError(501, "decisions_unavailable", "decision reads are unavailable for this model");
-            const auto body = parse_body(req);
-            const bool internal = req.path == "/runtime/decide";
+            auto body = parse_body(req);
+            tyloi::engine::EngineRequest work;
             auto decision = info.model_type == "lfm3_d1"
-                ? parse_d1_decision_request(nlohmann::ordered_json::parse(req.body), internal)
-                : parse_decision_request(body, internal);
+                ? parse_runtime_decision(work, nlohmann::ordered_json::parse(req.body),
+                                         decision_inputs, parse_d1_decision_request)
+                : parse_runtime_decision(work, std::move(body), decision_inputs, parse_decision_request);
             if (!decision.model.empty() && decision.model != config.model_name)
                 throw ApiError(404, "model_not_found", "the requested decision model is not served", "model");
-            tyloi::engine::EngineRequest work;
             const auto id = work.id = request_id("decide-");
             work.decision = std::move(decision.input);
             auto output = engine.submit(std::move(work));
@@ -884,10 +876,7 @@ int run_mfq_http_transport(
         } catch (const ApiError& error) { handle_api_error(res, error); }
         catch (const std::invalid_argument& error) { set_json(res, error_body(error.what(), "invalid_request_error"), 400); }
         catch (const std::exception& error) { set_json(res, error_body(error.what(), "server_error"), 500); }
-    };
-    server.Post("/runtime/decide", decide);
-    server.Post("/v1/decisions", decide);
-    server.Post("/v1/systemone", decide);
+    });
 
     server.Post("/runtime/score", [&](const httplib::Request& req, httplib::Response& res) {
         if (!authorized(req, res, config.api_key)) return;
@@ -906,21 +895,8 @@ int run_mfq_http_transport(
         try {
             const json body = runtime_generate_body(parse_body(req), config.model_type);
             auto input = parse_input(body, true, sampling_defaults);
-            if (body.contains("mfq_multimodal")) {
-                if (!input.sampling.enable_vision) {
-                    throw ApiError(
-                        400, "invalid_request_error",
-                        "vision is disabled for this request; set enable_vision=true",
-                        "enable_vision");
-                }
-                if (!engine.supports_multimodal_generation()) {
-                    throw ApiError(
-                        501, "unsupported_parameter",
-                        "the loaded model has no native vision runtime",
-                        "mfq_multimodal");
-                }
-                input.media = parse_mfq_vision(body["mfq_multimodal"]);
-            }
+            if (body.contains("mfq_multimodal"))
+                input.media = parse_media(body["mfq_multimodal"], input.sampling.enable_vision, capabilities);
             RequestWork work = std::move(input);
             const std::string id = request_id("run-");
             const int64_t created = unix_time_seconds();

@@ -2,34 +2,48 @@
 
 #include "engine/tensor/tensor.h"
 
+#include <algorithm>
+#include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace tyloi::cache {
 
-// Preserve the existing single-image cache capacity.
 class Media {
 public:
     ::tyloi::Tensor find(std::string_view key) const {
-        return key_ == key ? value_ : ::tyloi::Tensor{};
+        const auto found = values_.find(std::string(key));
+        return found == values_.end() ? ::tyloi::Tensor{} : found->second;
     }
 
     void store(std::string key, ::tyloi::Tensor value) {
-        key_ = std::move(key);
-        value_ = std::move(value);
+        values_.insert_or_assign(std::move(key), std::move(value));
+    }
+
+    void retain(std::span<const std::string> keys) {
+        for (auto it = values_.begin(); it != values_.end();) {
+            if (std::find(keys.begin(), keys.end(), it->first) == keys.end()) it = values_.erase(it);
+            else ++it;
+        }
     }
 
     void clear() {
-        key_.clear();
-        value_ = ::tyloi::Tensor{};
+        values_.clear();
     }
 
-    const ::tyloi::Tensor& tensor() const noexcept { return value_; }
+    std::vector<::tyloi::Tensor> storage() const {
+        std::vector<::tyloi::Tensor> result;
+        result.reserve(values_.size());
+        for (const auto& entry : values_)
+            if (entry.second && entry.second.defined()) result.push_back(entry.second);
+        return result;
+    }
 
 private:
-    std::string key_;
-    ::tyloi::Tensor value_;
+    std::unordered_map<std::string, ::tyloi::Tensor> values_;
 };
 
 } // namespace tyloi::cache

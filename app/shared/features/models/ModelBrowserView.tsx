@@ -291,7 +291,7 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
   const [officialSource, setOfficialSource] = useState<OfficialModelSource | null>(null);
   const [officialSourceInfo, setOfficialSourceInfo] = useState<HubModelInfo | null>(null);
   const [sourceInfoKey, setSourceInfoKey] = useState('');
-  const repositoryCache = useMemo(() => new RepositoryMetadata(modelsApi.hubModelInfo), [modelsApi.hubModelInfo]);
+  const repositoryCache = useMemo(() => services.repositoryCache ?? new RepositoryMetadata(modelsApi.hubModelInfo), [services.repositoryCache, modelsApi.hubModelInfo]);
   const [automaticSource, setAutomaticSource] = useState<OfficialModelSource | null>(null);
   const [sourceProbing, setSourceProbing] = useState(false);
   const [communityModel, setCommunityModel] = useState<HubModelInfo | null>(null);

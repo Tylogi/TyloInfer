@@ -10,7 +10,7 @@ Server → shared/inference → tyloi-host → tyloi-engine (dual IPC channels)
 Web    → Server
 ```
 
-`shared/inference` contains the engine process protocol, model catalog, loading, cache, downloads, media and numerical adapter. Its `Runtime` opens one catalog and holds its directory lock until workers and downloads close. Server-only HTTP, authentication and sessions stay in `app/server`; common browser controls and contracts stay in `app/shared`. [Shared runtime](../../app/shared/inference/runtime.ts)
+`shared/inference` contains the engine process protocol, model catalog, loading, cache, downloads, media and cache sizing. Its `InferenceService` opens one catalog and holds its directory lock until workers and downloads close. Server-only HTTP, authentication and sessions stay in `app/server`; common browser controls and contracts stay in `app/shared`. [Shared inference service](../../app/shared/inference/service.ts)
 
 ### DSH engine adapter
 
@@ -26,7 +26,7 @@ If a submitted write times out, the RPC returns `tyloinfer/outcome-unknown`. The
 
 `GET /tyloinfer/status` reports plugin readiness, model count, DSH settings namespaces and active Loader entries. The optional `connectionFile` stores the authenticated DSH browser entry URL for private local use.
 
-Desktop Agent and Studio use the same existing model data directory. Only one process may open it at a time; close the other application before switching. CLI installations can choose a separate `TYLOINFER_DATA_DIR`. Agent does not start or package TyloInfer Server. Its package contains DSH's Node runtime, the plugin with shared model code, the native engine, the frozen numerical adapter and platform libraries.
+Agent, Studio and the standalone server use `~/.tyloinfer/` by default. Only one backend may open it at a time. The CLI plugin can use a separate directory through `TYLOINFER_DATA_DIR`. Agent does not start or package TyloInfer Server. Its package contains DSH's Node runtime, the plugin with shared model code, the native engine, the frozen numerical adapter and platform libraries.
 
 ## Browser Client
 

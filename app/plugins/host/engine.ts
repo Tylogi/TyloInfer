@@ -1,21 +1,31 @@
-import { LlmAdapter, LlmError, offloadedImageText } from '@deepseek-ai/dsh-llm';
+import { LlmAdapter, LlmError, offloadedImageText, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import type { ImageBlock, TextBlock, ReasoningBlock, ToolCallBlock, GenerateOptions, LlmResolvedModelInfo, StreamChunk, ToolCallId } from '@deepseek-ai/dsh-llm';
 import type { Models } from '../../shared/inference/models/models.ts';
-import type { Message, MessagePart, ToolCall } from '../../shared/inference/types.ts';
-import type { NativeRuntimeStatus } from '../../shared/inference/models/types.ts';
+import type { GenerationOptions, Message, MessagePart, ToolCall } from '../../shared/inference/types.ts';
 
 export const PROVIDER = 'tyloinfer-engine';
+export type GenerationDefaults = Pick<GenerationOptions, 'maxTokens' | 'temperature' | 'topP' | 'topK' |
+  'presencePenalty' | 'frequencyPenalty' | 'repetitionPenalty' | 'seed'> & { reasoningEffort?: string };
 type ImageRef = ImageBlock['attachment'];
 type ReadImage = (ref: ImageRef, signal?: AbortSignal) => Promise<{ ref: ImageRef; data: Uint8Array }>;
+
+// DSH validates the effort against the model's advertised choices before dispatch.
+function thinkingTemplate(effort?: ReasoningEffortId) {
+  if (effort === undefined) return undefined;
+  if (effort === 'off' || effort === 'on') return { enable_thinking: effort === 'on' };
+  return { enable_thinking: true, reasoning_effort: effort };
+}
 
 export class EngineAdapter extends LlmAdapter {
   private readonly models;
   private readonly readImage;
+  private readonly defaults;
 
-  constructor(models: Models, readImage?: ReadImage) {
+  constructor(models: Models, readImage?: ReadImage, defaults: (id: string) => GenerationDefaults = () => ({})) {
     super();
     this.models = models;
     this.readImage = readImage;
+    this.defaults = defaults;
   }
 
   override providerInfo(provider: string) { return { id: provider, name: 'TyloInfer' }; }
@@ -30,10 +40,26 @@ export class EngineAdapter extends LlmAdapter {
     const model = await this.models.get(id);
     const status = await model.status();
     signal?.throwIfAborted();
-    const native = status.runtime as NativeRuntimeStatus | undefined;
+    const native = status.runtime;
+    const capabilities = native?.chat_template_capabilities;
+    const efforts = [];
+    if (capabilities?.thinking?.supported) {
+      // Existing DSH sessions store "on" for enabled thinking without an explicit effort.
+      efforts.push({ id: ReasoningEffortId('off'), name: 'off' }, { id: ReasoningEffortId('on'), name: 'default' });
+    }
+    for (const level of capabilities?.reasoning_effort?.values ?? []) {
+      efforts.push({ id: ReasoningEffortId(level), name: level });
+    }
+    const defaults = this.defaults(id);
+    // DSH adds a separate "Default" row when the adapter leaves defaultEffort unset.
+    const switchDefault = native?.sampling_defaults?.enable_thinking === false ? 'off' : 'on';
+    const defaultEffort = efforts.find(e => e.id === defaults.reasoningEffort)?.id
+      ?? efforts.find(e => e.id === switchDefault)?.id;
     const context = native?.max_context ?? model.describe().settings.contextSize;
     return {
       provider, id, name: model.describe().name,
+      ...(efforts.length ? { reasoning: { efforts, defaultEffort } } : {}),
+      ...(defaults.maxTokens === undefined ? {} : { defaultMaxTokens: defaults.maxTokens }),
       ...(typeof native?.vision_available === 'boolean' ? { inputModalities: native.vision_available ? ['text', 'image'] : ['text'] } : {}),
       ...(context && context > 0 ? { context: { contextWindow: context } } : {}),
       systemPromptUpdate: 'in-history',
@@ -78,13 +104,18 @@ export class EngineAdapter extends LlmAdapter {
     options.signal?.throwIfAborted();
     const model = await this.models.get(options.model);
     const messages = await this.messages(options);
+    const defaults = this.defaults(options.model);
     const blocks: (TextBlock | ReasoningBlock | ToolCallBlock)[] = [];
     const calls = new Map<number, number>();
     let textIndex: number | undefined;
     let finish = 'stop';
     for await (const event of model.generate(messages, {
       signal: options.signal, sessionId: options.sessionId,
-      maxTokens: options.maxTokens, temperature: options.temperature,
+      maxTokens: options.maxTokens ?? defaults.maxTokens, temperature: options.temperature ?? defaults.temperature,
+      topP: defaults.topP, topK: defaults.topK, seed: defaults.seed,
+      presencePenalty: defaults.presencePenalty, frequencyPenalty: defaults.frequencyPenalty,
+      repetitionPenalty: defaults.repetitionPenalty,
+      template: thinkingTemplate(options.reasoningEffort),
       tools: options.tools?.filter(tool => !tool.deferLoading).map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.parameters } })),
     })) {
       for (const [type, text] of [['reasoning', event.delta?.reasoning_content], ['text', event.delta?.content]] as const) {

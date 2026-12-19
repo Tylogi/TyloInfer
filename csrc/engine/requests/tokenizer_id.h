@@ -10,7 +10,7 @@
 namespace tyloi {
 
 inline constexpr std::string_view tokenizer_identity_format =
-    "mfq.tokenizer-vocabulary.v1";
+    "mfq.tokenizer-vocabulary";
 
 template <typename TokenText>
 std::string tokenizer_identity_bytes(std::int64_t vocabulary, TokenText token_text) {

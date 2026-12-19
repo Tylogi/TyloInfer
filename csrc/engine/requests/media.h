@@ -37,6 +37,10 @@ struct MfqMultimodalInput {
     std::vector<int64_t> audio_features_shape;
     std::vector<int64_t> audio_lengths;
     std::vector<int64_t> audio_bounds;
+    // One digest per video when some pixels are omitted. Empty entries carry pixels.
+    std::vector<std::string> cached_video_hashes;
+    // Locally derived for repeated reads of the same complete request. Never accepted from the wire.
+    std::vector<std::string> grid_pixel_hashes;
 };
 
 // Source compatibility for out-of-tree MiniCPM-o integrations.

@@ -261,7 +261,7 @@ KvQuantization cuda_kv_quantization() {
     TYLOINFER_RUNTIME_CHECK(consumed==std::string(text).size()&&valid_bits(bits),"invalid TurboQuant KV bit width");return {bits};
 }
 int cuda_kv_packed_width(int d,int bits){TYLOINFER_RUNTIME_CHECK(bits>=2&&bits<=8,"invalid TurboQuant component bits");return 1+(rotation_width(d)*bits+31)/32;}
-std::string cuda_kv_quantization_tag(){auto q=cuda_kv_quantization();return q.enabled()?"-tq-v1-k"+std::to_string(q.key_bits())+"v"+std::to_string(q.value_bits()):"";}
+std::string cuda_kv_quantization_tag(){auto q=cuda_kv_quantization();return q.enabled()?"-tq-k"+std::to_string(q.key_bits())+"v"+std::to_string(q.value_bits()):"";}
 tb::Tensor cuda_kv_encode(const tb::Tensor& source,int bits,bool value) {
     TYLOINFER_RUNTIME_CHECK(source.is_cuda()&&source.dim()>0,"TurboQuant requires a CUDA tensor");
     MfqCudaGuard guard(source.get_device());

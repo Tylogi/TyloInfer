@@ -130,7 +130,7 @@ void configure_qsa_kv_memory(engine::KvOptions& policy, const engine::KvLoadOpti
 
 std::string qsa_session_key(const engine::KvOptions& policy) {
     if (!policy.qsa_ram_bits) return {};
-    return ";qsa-ram-session-v3=" + std::to_string(*policy.qsa_ram_bits) +
+    return ";qsa-ram-session=" + std::to_string(*policy.qsa_ram_bits) +
         (policy.qsa_fixed_precision ? "-fixed" : "");
 }
 
@@ -532,8 +532,13 @@ std::vector<std::pair<std::string,double>> KvMemoryManager::metrics() const {
         {"kv_memory_vmm_bytes",double(vmm)}, {"kv_memory_auto_ram",automatic_ram_?1.0:0.0},
         {"kv_memory_resident_cells",double(resident_cells)},
         {"kv_memory_ssd_enabled",options_.placement=="auto_ssd"?1.0:0.0}};
+    // The resident-only cache uses zero as its Affine8 placement marker.
+    const int ram_bits = options_.qsa_ram_bits.value_or(0);
     if(compact)result.insert(result.end(),{
-        {"qsa_kv_offload_enabled",ssd_enabled()?1.0:0.0},{"qsa_kv_ram_enabled",compact_ram?1.0:0.0},
+        {"qsa_kv_offload_enabled",compact_ram?1.0:0.0},{"qsa_kv_ram_enabled",compact_ram?1.0:0.0},
+        {"qsa_kv_ssd_enabled",ssd_enabled()?1.0:0.0},
+        {"qsa_kv_fixed_bits",options_.qsa_fixed_precision ? double(ram_bits ? ram_bits : 8) : 0.0},
+        {"qsa_kv_adaptive",options_.qsa_fixed_precision?0.0:1.0},
         {"qsa_kv_ram_bytes",double(compact_payload)},{"qsa_kv_ssd_bytes",double(compact_disk)},
         {"qsa_kv_metadata_ram_bytes",double(metadata_ram)},{"qsa_kv_metadata_gpu_bytes",double(metadata_gpu)},
         {"qsa_indexer_ram_bytes",double(indexer_ram)},

@@ -349,7 +349,7 @@ void predictor_workspace(metal::Executor& target) {
         bool persistent_prefix_enabled() const noexcept override { return false; }
         state::SessionRestore restore_best(models::State&, Executor&, weights::Cache&, engine::Budget&,
                 models::Mtp*, const std::string&, const std::vector<std::int64_t>&, std::size_t,
-                const std::string&, const std::function<void()>&) override { return {}; }
+                const std::string&, const std::function<void()>&, std::span<const tyloi::MediaSpan>) override { return {}; }
         void store(const std::string&, TextSessionState) override {}
         engine::SessionResult control(const engine::SessionCommand&) override { return {}; }
         std::vector<std::pair<std::string, double>> metrics() const override { return {}; }

@@ -1,5 +1,6 @@
 #include "host/ipc.h"
 #include "protocol.h"
+#include "media.h"
 #include "decision.h"
 #include "transport.h"
 #include "components/error.h"
@@ -48,14 +49,13 @@ struct WorkerChannels {
         if (!tyloi::ipc::write_line(0, frame.dump())) std::_Exit(1);
     }
     void notify(const std::string& id, const char* event) {
-        send({{"v",1},{"id",id},{"type","event"},{"data",{{"event",event}}}});
+        send({{"id",id},{"type","event"},{"data",{{"event",event}}}});
     }
     void listen() {
         tyloi::ipc::Reader reader(0);
         std::string line;
         while (reader.next(line)) {
             const auto frame = json::parse(line);
-            if (frame.at("v") != 1) break;
             if (frame.at("op") == "shutdown") std::_Exit(0);
             std::function<void(const json&)> handle;
             { std::lock_guard lock(requests); handle = dispatch; }
@@ -141,19 +141,11 @@ public:
         const json chat_template_capabilities =
             chat_template_capabilities_json(
                 engine.chat_template_capabilities());
-        const auto capability_profile = config_.model_capabilities
-            ? *config_.model_capabilities
-            : architecture_capability_profile(config_.model_type);
-        const json model_capabilities =
-            model_capability_profile_json(capability_profile);
-        const bool vision_supported = capability_profile.image_input ||
-            capability_profile.video_input;
-        const bool vision_available =
-            engine.supports_multimodal_generation() &&
-            capability_profile.image_input;
-        const bool video_available =
-            engine.supports_multimodal_generation() &&
-            capability_profile.video_input;
+        const auto loaded = config_.model_capabilities.value_or(engine.info().capabilities);
+        const auto capabilities = tyloi::media::available_inputs(loaded, engine.supports_multimodal_generation());
+        const json model_capabilities = model_capability_profile_json(capabilities);
+        const auto decision_inputs = decision_capabilities(decisions.info());
+        const bool vision_supported = loaded.image_input || loaded.video_input;
 
         RuntimeRequestMetrics request_metrics_store;
         std::atomic<int64_t> active_context{config_.max_context};
@@ -178,10 +170,7 @@ public:
         };
         std::vector<Task> tasks;
 
-        const auto send = [](json frame) {
-            frame["v"] = 1;
-            return write_stdio_protocol(frame);
-        };
+        const auto send = [](json frame) { return write_stdio_protocol(frame); };
         const auto send_result = [&](const std::string & id, json data) {
             return send({
                 {"id", id},
@@ -261,11 +250,10 @@ public:
                 {"max_requests", engine.info().max_requests},
                 {"probability_available", engine.info().probability},
                 {"decisions_available", decisions.info().decisions},
+                {"decision_capabilities", model_capability_profile_json(decision_inputs)},
                 {"model_capabilities", model_capabilities},
                 {"vision_supported", vision_supported},
-                {"vision_available", vision_available},
-                {"video_available", video_available},
-                {"mtp_supported", capability_profile.mtp},
+                {"mtp_supported", capabilities.mtp},
                 {"mtp_available", engine.info().mtp_available},
                 {"vision_enabled_default", sampling_defaults.enable_vision},
                 {"mtp_enabled_default", sampling_defaults.enable_mtp},
@@ -279,6 +267,7 @@ public:
                 {"chat_template_capabilities", chat_template_capabilities},
             };
             add_runtime_metrics(value);
+            write_media_capabilities(value, capabilities);
             return value;
         };
         const auto status = [&] {
@@ -292,10 +281,9 @@ public:
             value["chat_template_capabilities"] =
                 chat_template_capabilities;
             value["model_capabilities"] = model_capabilities;
+            value["decision_capabilities"] = model_capability_profile_json(decision_inputs);
             value["vision_supported"] = vision_supported;
-            value["vision_available"] = vision_available;
-            value["video_available"] = video_available;
-            value["mtp_supported"] = capability_profile.mtp;
+            value["mtp_supported"] = capabilities.mtp;
             value["mtp_available"] = engine.info().mtp_available;
             value["vision_enabled_default"] =
                 sampling_defaults.enable_vision;
@@ -303,7 +291,22 @@ public:
             value["duplex_available"] = static_cast<bool>(duplex);
             value["duplex_active"] = duplex_active();
             add_runtime_metrics(value, true);
+            write_media_capabilities(value, capabilities);
             return value;
+        };
+        // Status reads normally use the host's periodic snapshot. Publish changes
+        // on the same ordered channel as their acknowledgement so a subsequent
+        // budget edit cannot restore the previous limits from a stale snapshot.
+        std::mutex snapshot_order;
+        const auto send_session_result = [&](const std::string& id, json result) {
+            add_session_metrics(result);
+            if (!worker) {
+                send_result(id, std::move(result));
+                return;
+            }
+            std::lock_guard lock(snapshot_order);
+            worker->send({{"id", "@snapshot"}, {"type", "result"}, {"data", status()}});
+            worker->send({{"id", id}, {"type", "result"}, {"data", std::move(result)}});
         };
         const auto reap_tasks = [&](bool all) {
             for (auto item = tasks.begin(); item != tasks.end();) {
@@ -367,15 +370,19 @@ public:
                             engine.cancel_async(target);
                             if (jev_) jev_->cancel_async(target);
                         } catch (const std::exception& e) {
-                            worker->send({{"v",1},{"id",id},{"type","error"},{"error",{
+                            worker->send({{"id",id},{"type","error"},{"error",{
                                 {"code","runtime_cancel_failed"},{"message",e.what()},{"status_code",503}}}});
                             return;
                         }
                     }
                 } else if (op == "health") data = health();
-                else if (op == "status") data = status();
+                else if (op == "status") {
+                    std::lock_guard lock(snapshot_order);
+                    worker->send({{"id", id}, {"type", "result"}, {"data", status()}});
+                    return;
+                }
                 else throw std::runtime_error("Unsupported worker control command");
-                worker->send({{"v",1},{"id",id},{"type","result"},{"data",std::move(data)}});
+                worker->send({{"id",id},{"type","result"},{"data",std::move(data)}});
             };
         }
         if (worker) send({{"type", "ready"}, {"transport", "dual"}});
@@ -394,10 +401,10 @@ public:
                         "stdio frame exceeds 64 MiB");
                 }
                 const json request = json::parse(line);
-                if (!request.is_object() || request.value("v", 0) != 1) {
+                if (!request.is_object()) {
                     throw ApiError(
                         400, "backend_protocol_error",
-                        "stdio request requires protocol version 1");
+                        "stdio request must be an object");
                 }
                 if (request.contains("id")) {
                     if (!request["id"].is_string()) {
@@ -413,7 +420,7 @@ public:
                         "stdio request requires a string op");
                 }
                 const std::string op = request["op"].get<std::string>();
-                const json params = request.value("params", json::object());
+                json params = request.value("params", json::object());
                 if (!params.is_object()) {
                     throw ApiError(
                         400, "backend_protocol_error",
@@ -523,9 +530,8 @@ public:
                             {"status", "ok"},
                             {"released_snapshots", engine.session({tyloi::engine::SessionCommand::Kind::clear}).count},
                         };
-                        add_session_metrics(result);
                         reloading.store(false);
-                        send_result(id, std::move(result));
+                        send_session_result(id, std::move(result));
                     } catch (...) {
                         reloading.store(false);
                         throw;
@@ -542,15 +548,13 @@ public:
                         command.weight_bytes = static_cast<uint64_t>(weight);
                     }
                     auto result = json{{"status", "ok"}, {"released_bytes", engine.session(command).count}};
-                    add_session_metrics(result);
-                    send_result(id, std::move(result));
+                    send_session_result(id, std::move(result));
                     continue;
                 }
                 if (op == "cache.refresh") {
                     json result = {{"status", "ok"},
                         {"removed_blocks", engine.session({tyloi::engine::SessionCommand::Kind::refresh}).count}};
-                    add_session_metrics(result);
-                    send_result(id, std::move(result));
+                    send_session_result(id, std::move(result));
                     continue;
                 }
                 if (op == "cache.trim" || op == "cache.budget") {
@@ -578,8 +582,7 @@ public:
                         {"released_bytes", engine.session(command).count},
                         {"target_bytes", target},
                     };
-                    add_session_metrics(result);
-                    send_result(id, std::move(result));
+                    send_session_result(id, std::move(result));
                     continue;
                 }
                 if (op == "reload") {
@@ -945,18 +948,20 @@ public:
                     const auto info = decisions.info();
                     if (!info.decisions)
                         throw ApiError(501, "decisions_unavailable", "decision reads are unavailable for this model");
+                    tyloi::engine::EngineRequest work;
                     auto decision = info.model_type == "lfm3_d1"
-                        ? parse_d1_decision_request(nlohmann::ordered_json::parse(line).at("params"), true)
-                        : parse_decision_request(params, true);
+                        ? parse_runtime_decision(work, std::move(nlohmann::ordered_json::parse(line).at("params")),
+                                                 decision_inputs, parse_d1_decision_request)
+                        : parse_runtime_decision(work, std::move(params), decision_inputs, parse_decision_request);
                     if (!decision.model.empty() && decision.model != config_.model_name)
                         throw ApiError(404, "model_not_found", "the requested decision model is not served", "model");
                     auto done = std::make_shared<std::atomic<bool>>(false);
                     auto submitted = std::make_shared<std::atomic<bool>>(false);
-                    tasks.push_back({std::thread([&, id, decision = std::move(decision), done, submitted, registration]() mutable {
+                    work.id = id;
+                    work.decision = std::move(decision.input);
+                    tasks.push_back({std::thread([&, id, decision = std::move(decision), work = std::move(work),
+                                                  done, submitted, registration]() mutable {
                         try {
-                            tyloi::engine::EngineRequest work;
-                            work.id = id;
-                            work.decision = std::move(decision.input);
                             if (registration && *registration->cancelled)
                                 throw ApiError(499, "cancelled", "Cancelled before submission");
                             auto output = decisions.submit(std::move(work));
@@ -991,20 +996,8 @@ public:
                 const json body = runtime_generate_body(params, config_.model_type);
                 auto input = parse_input(
                     body, true, sampling_defaults);
-                if (body.contains("mfq_multimodal")) {
-                    if (!input.sampling.enable_vision) {
-                        throw ApiError(
-                            400, "invalid_request_error",
-                            "vision is disabled for this request");
-                    }
-                    if (!engine.supports_multimodal_generation()) {
-                        throw ApiError(
-                            501, "unsupported_parameter",
-                            "the loaded model has no native vision runtime");
-                    }
-                    input.media = parse_mfq_vision(
-                        body["mfq_multimodal"]);
-                }
+                if (body.contains("mfq_multimodal"))
+                    input.media = parse_media(body["mfq_multimodal"], input.sampling.enable_vision, capabilities);
                 RequestWork work = std::move(input);
                 auto done = std::make_shared<std::atomic<bool>>(false);
                 auto submitted = std::make_shared<std::atomic<bool>>(false);
@@ -1146,8 +1139,13 @@ void prepare_mfq_ipc_transport() {
     }).detach();
 }
 
+void report_stdio_expert_progress(std::size_t completed_bytes, std::size_t total_bytes) {
+    write_stdio_protocol({{"type", "load_progress"}, {"phase", "experts"},
+        {"completed", completed_bytes}, {"total", total_bytes}});
+}
+
 void report_stdio_load_progress(std::size_t completed, std::size_t total) {
-    write_stdio_protocol({{"v", 1}, {"type", "load_progress"}, {"completed", completed}, {"total", total}});
+    write_stdio_protocol({{"type", "load_progress"}, {"completed", completed}, {"total", total}});
 }
 
 void prepare_mfq_stdio_transport() {

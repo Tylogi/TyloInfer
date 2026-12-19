@@ -255,7 +255,6 @@ export async function mockStudioServer(page: Page, options: MockOptions = {}) {
             .map(
               (payload, sequence) =>
                 `data: ${JSON.stringify({
-                  protocol_version: '1.0',
                   session_id: session.id,
                   sequence,
                   timestamp: createdAt,

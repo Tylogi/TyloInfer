@@ -7,8 +7,6 @@ add_library(mfq-model-graph STATIC
     gguf.h
     hf.cpp
     hf.h
-    legacy_graph.cpp
-    legacy_graph.h
     legacy_names.cpp
     legacy_names.h
     mlx_names.h)

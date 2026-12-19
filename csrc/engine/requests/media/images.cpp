@@ -99,7 +99,6 @@ void deepseek(bool v41, const std::vector<Input>& inputs, Output& output) {
         std::fill_n(mask.begin() + i * maximum, rows * cols, 1);
         output.placeholders.emplace_back("<｜deepseek_image｜>");
     }
-    output.tensors["version"] = 2;
     output.tensors["processor"] = v41 ? "deepseek_v41" : "deepseek_v4";
     output.add("pixel_values", {n, maximum, channels}, pixels);
     output.add("patch_mask", {n, maximum}, mask);
@@ -132,7 +131,7 @@ void radio(const std::vector<Input>& inputs, Output& output) {
         cols = align(cols, rows);
         if (pixels.size() + size_t(rows) * cols * 768 > (1u << 29))
             throw std::runtime_error("RADIO tensor exceeds 2 GiB");
-        auto image = resize(input.frame(), cols * 16, rows * 16, false);
+        auto image = resize(input.frame(), cols * 16, rows * 16, Resize::tensor_float);
         append_patches(image, 16, {.48145466f, .4578275f, .40821073f}, {.26862954f, .26130258f, .27577711f},
                        pixels);
         grids.insert(grids.end(), {1, rows, cols});
@@ -142,8 +141,7 @@ void radio(const std::vector<Input>& inputs, Output& output) {
         output.placeholders.push_back(placeholder + "</img>");
     }
     const int64_t n = inputs.size();
-    output.tensors["version"] = 3;
-    output.tensors["processor"] = "radio_cpe.v1";
+    output.tensors["processor"] = "radio_cpe";
     output.add("pixel_values", {int64_t(pixels.size() / 768), 768}, pixels);
     output.add("vision_grid_thw", {n, 3}, grids);
     output.add("vision_types", {n}, std::vector<int32_t>(n, 1));

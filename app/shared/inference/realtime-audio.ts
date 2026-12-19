@@ -1,5 +1,6 @@
 import { ServerError } from './errors.ts';
 import type { RealtimeAdapter } from './models/models.ts';
+import type { NativeHost } from './native-host.ts';
 import type { NativeRuntimeStatus } from './models/types.ts';
 
 export const SAMPLE_RATE_IN = 16_000;
@@ -300,4 +301,10 @@ export function realtimeAudio(status: NativeRuntimeStatus, renderer: RealtimeRen
       return renderer.close();
     },
   };
+}
+
+export async function openAudio(host: NativeHost | undefined, assets: () => string, status: NativeRuntimeStatus) {
+  if (!host) throw new ServerError(503, 'voice_unavailable', 'Realtime audio requires the native host');
+  const { Token2Wav } = await import('./token2wav.ts');
+  return realtimeAudio(status, new Token2Wav(host, assets()));
 }

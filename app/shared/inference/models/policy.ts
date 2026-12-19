@@ -1,5 +1,6 @@
 import { mkdir, realpath, stat } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
+import type { Engine } from '../engine.ts';
 import type { Models } from './models.ts';
 import type { LoadOptions, NativeRuntimeStatus } from './types.ts';
 import { ServerError } from '../errors.ts';
@@ -111,11 +112,13 @@ export class ModelPolicy {
     } finally { this.updating = false; }
   }
 
-  async applyWeightBudget(id: string) {
-    if (this.current.weightBytes !== null) {
-      const model = await this.models.get(id);
-      const runtime = ((await model.status()).runtime ?? {}) as NativeRuntimeStatus;
-      await model.memoryBudget({ target_bytes: Number(runtime.resident_memory_budget_bytes ?? 0), weight_target_bytes: Math.floor(this.current.weightBytes / this.models.configuration().maxModels) });
-    }
+  async applyWeightBudget(engine: Engine, signal: AbortSignal) {
+    const bytes = this.current.weightBytes;
+    if (bytes === null) return;
+    const status = await engine.request('status', {}, undefined, signal);
+    await engine.request('memory.budget', {
+      target_bytes: Number(status.resident_memory_budget_bytes ?? 0),
+      weight_target_bytes: Math.floor(bytes / this.models.configuration().maxModels),
+    }, undefined, signal);
   }
 }

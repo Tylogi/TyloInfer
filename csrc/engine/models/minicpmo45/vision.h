@@ -1,10 +1,10 @@
 #pragma once
 
-#include "engine/backends/cuda/ops/vision/attention.h"
 #include "engine/backends/cuda/ops/projection/bias.h"
 #include "engine/backends/cuda/ops/norm/layer.h"
 #include "engine/weights/format.h"
 #include "engine/weights/loader.h"
+#include "engine/models/common/vision/block.h"
 #include "engine/models/minicpmo45/media.h"
 #include "engine/ops/ops.h"
 
@@ -12,11 +12,9 @@
 #include "backend.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
-#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -42,48 +40,7 @@ inline ::tyloi::DenseTensor minicpmo45_layer_norm(
 }
 
 struct MiniCPMO45VisionEncoder {
-    struct Layer {
-        tyloi::weights::BiasWeight query;
-        tyloi::weights::BiasWeight key;
-        tyloi::weights::BiasWeight value;
-        tyloi::weights::BiasWeight output;
-        ::tyloi::Tensor norm1_weight, norm1_bias, norm2_weight, norm2_bias;
-        tyloi::weights::BiasWeight fc1;
-        tyloi::weights::BiasWeight fc2;
-        int64_t heads = 0;
-        int64_t head_dim = 0;
-        double layer_norm_eps = 1e-6;
-
-        ::tyloi::DenseTensor forward(
-                ::tyloi::DenseTensor input,
-                MfqOptional<::tyloi::DenseTensor> mask = mfq_nullopt) const {
-            using DenseTensor = ::tyloi::DenseTensor;
-            if (heads <= 0 || head_dim <= 0) {
-                throw std::runtime_error("vision block head geometry is invalid");
-            }
-            const int64_t batch = input.size(0);
-            const int64_t tokens = input.size(1);
-            auto split_heads = [&](DenseTensor value) {
-                return value.reshape({batch, tokens, heads, head_dim}).transpose(1, 2).contiguous();
-            };
-            const double scale = 1.0 / std::sqrt(static_cast<double>(head_dim));
-            auto normalized = minicpmo45_layer_norm(input, norm1_weight, norm1_bias, layer_norm_eps);
-            auto linear = [&](const auto &weight, DenseTensor value) {
-                return tyloi::ops::linear(value, weight.weight, weight.bias).dense();
-            };
-            auto q = split_heads(linear(query, normalized));
-            auto k = split_heads(linear(key, normalized));
-            auto v = split_heads(linear(value, normalized));
-            auto attended = tyloi::cuda::vision_non_causal_attention(std::move(q), std::move(k), std::move(v), mask, scale);
-            auto branch = linear(output, attended.transpose(1, 2).reshape(
-                {batch, tokens, heads * head_dim}));
-            input = (input + branch.to(input.scalar_type())).contiguous();
-            normalized = minicpmo45_layer_norm(input, norm2_weight, norm2_bias, layer_norm_eps);
-            branch = linear(fc2,
-                ::tyloi::cuda::gelu(linear(fc1, normalized), "tanh"));
-            return (input + branch.to(input.scalar_type())).contiguous();
-        }
-    };
+    using Layer = tyloi::models::vision::PreNormBlock;
 
     static Layer load_layer(
             const tyloi::weights::Loader& weights, int index,
@@ -102,7 +59,7 @@ struct MiniCPMO45VisionEncoder {
         result.fc2 = weights.biased(prefix + ".mlp.down.weight", prefix + ".mlp.down.bias");
         result.heads = heads;
         result.head_dim = head_dim;
-        result.layer_norm_eps = 1e-6;
+        result.approximate_gelu = true;
         return result;
     }
 
@@ -151,7 +108,7 @@ struct MiniCPMO45VisionEncoder {
             throw std::runtime_error("MiniCPM-o vision input geometry is invalid");
         }
         using DenseTensor = ::tyloi::DenseTensor;
-        MfqOptional<DenseTensor> attention_mask = mfq_nullopt;
+        tyloi::Tensor attention_mask;
         DenseTensor hidden;
         {
             const auto& patch_weight_value = patch_weight.dense();
@@ -204,13 +161,12 @@ struct MiniCPMO45VisionEncoder {
             }
         }
         co_yield tyloi::StepState::advanced;
-        for (const auto &layer : layers) {
-            hidden = layer.forward(
-                std::move(hidden), attention_mask);
+        tyloi::Tensor states(std::move(hidden));
+        for (const auto& layer : layers) {
+            states = layer.forward(states, attention_mask);
             co_yield tyloi::StepState::advanced;
         }
-        hidden = minicpmo45_layer_norm(hidden, post_norm_weight, post_norm_bias, 1e-6);
-        co_yield ::tyloi::Tensor(std::move(hidden));
+        co_yield tyloi::Tensor(minicpmo45_layer_norm(states.dense(), post_norm_weight, post_norm_bias, 1e-6));
     }
 
     ::tyloi::Tensor forward(

@@ -305,8 +305,7 @@ Agent uses the existing Studio model catalog and data directory. A directory
 lock prevents concurrent access; close Studio before opening Agent with the
 same catalog. CLI users can select a separate `TYLOINFER_DATA_DIR`.
 
-Startup failures report `dsh/agent-startup.log` under Agent's application data
-folder. The desktop host requires readiness within 30 seconds. Run the desktop
+Startup failures report `~/.tyloinfer/dsh/agent-startup.log`. The desktop host requires readiness within 30 seconds. Run the desktop
 lifecycle and update tests with `pnpm --dir app test:electron`.
 
 ### Runtime behavior
@@ -358,7 +357,7 @@ Everything else is the developer's own environment policy, not the repository's.
 | --- | --- |
 | Node | `node_modules/`, `.pnpm-store/` |
 | Native build | `CMakeFiles/`, `CMakeCache.txt`, `cmake_install.cmake`, `compile_commands.json`, `*.o`, `*.obj`, `*.a`, `*.lib`, `*.dll`, `*.dylib`, `*.so`, `*.metallib` |
-| Runtime output of this project | `.tyloinfer/` |
+| Optional project-local runtime output | `.tyloinfer/` |
 | Editors and OS | `.idea/`, `.vscode/`, `*.swp`, `*.swo`, `*~`, `.DS_Store`, `Thumbs.db`, `desktop.ini` |
 
 #### What is not ignored here

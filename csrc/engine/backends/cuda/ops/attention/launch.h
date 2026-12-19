@@ -74,6 +74,10 @@ std::vector<::tyloi::DenseTensor> rotary_normalized_grouped_cuda(
     ::tyloi::DenseTensor cos, ::tyloi::DenseTensor sin,
     ::tyloi::DenseTensor k_cache, ::tyloi::DenseTensor v_cache,
     int64_t rotary_dim);
+// attention_raw::full assigns one thread per head element in blocks up to 512.
+inline constexpr bool attention_cuda_supports_width(int64_t width) {
+    return width > 0 && width <= 512;
+}
 ::tyloi::DenseTensor attention_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v, double scale, bool causal);
 ::tyloi::DenseTensor attention_swa_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v,
                                  double scale, int64_t window);
@@ -86,7 +90,14 @@ std::vector<::tyloi::DenseTensor> rotary_normalized_grouped_cuda(
 ::tyloi::DenseTensor mfq_attention_mma256_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v, double scale);
 ::tyloi::DenseTensor mfq_attention_mma256_prefix_cuda(
     ::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v, double scale);
-::tyloi::DenseTensor attention_mma256_bidirectional_cuda(
+// Equal-width noncausal tiles available in the MMA kernel table.
+inline constexpr int attention_mma_bidirectional_width(int64_t width) {
+    if (width < 1 || width > 256) return 0;
+    if (width <= 64) return 64;
+    if (width <= 128) return int((width + 15) / 16 * 16);
+    return 256;
+}
+::tyloi::DenseTensor attention_mma_bidirectional_cuda(
     ::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v, double scale);
 ::tyloi::DenseTensor mfq_attention_mma128_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v, double scale);
 ::tyloi::DenseTensor minicpm_flash128_q_cast_cuda(

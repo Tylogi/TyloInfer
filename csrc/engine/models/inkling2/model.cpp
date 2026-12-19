@@ -319,7 +319,7 @@ std::vector<std::pair<Device, std::size_t>> Request::preallocate_growth() const 
 }
 
 std::string Request::session_cache_key() const {
-    return model.kv_dtype == kUInt8 ? ";relative-kv-int8-v1" : "";
+    return model.kv_dtype == kUInt8 ? ";relative-kv-int8" : "";
 }
 
 void Request::preallocate() {

@@ -298,6 +298,13 @@ static void check_runtime_config() {
     assert(config.generation.prefill_chunk_size == 16);
     assert(config.session_cache.snapshots.max_sessions == 3);
     assert(config.prefix_cache.block_tokens == 512 && config.prefix_cache.directory == "cache-example");
+    directory.set(nullptr);
+#ifdef _WIN32
+    Environment home("USERPROFILE", "test-home");
+#else
+    Environment home("HOME", "test-home");
+#endif
+    assert(resolve_config(16).prefix_cache.directory == std::filesystem::path("test-home") / ".tyloinfer" / "cache");
     auto batch = resolve_batch_config(2, 16);
     assert(batch.max_sequences == 2 && batch.prefill_token_budget == 7);
     assert(resolve_batch_config(0, 16).max_sequences == 0);

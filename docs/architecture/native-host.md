@@ -25,29 +25,29 @@ Hardware inspection remains available after the last model is unloaded.
 
 ## 1. Who starts whom
 
-Each local TypeScript `Runtime` starts one lightweight `tyloi-host`. The Host stays resident with the Runtime and
+Each local TypeScript `InferenceService` starts one lightweight `tyloi-host`. The Host stays resident with the InferenceService and
 starts and reclaims `tyloi-engine` child processes on demand. This Host is a native process, separate from the
 [DSH Host](agent.md) that runs the Agent plugin. Remote models continue to use the existing remote interfaces.
 
 ```mermaid
 flowchart TD
-    Studio["Studio → TypeScript Server"] --> Runtime["Shared code app/shared/inference"]
-    Agent["Agent → DSH plugin"] --> Runtime
-    Runtime <-->|"control channel"| Host["tyloi-host"]
-    Runtime <-->|"inference channel"| Host
+    Studio["Studio → TypeScript Server"] --> InferenceService["Shared code app/shared/inference"]
+    Agent["Agent → DSH plugin"] --> InferenceService
+    InferenceService <-->|"control channel"| Host["tyloi-host"]
+    InferenceService <-->|"inference channel"| Host
     Host --> Inspector["hardware sampling and model inspection"]
     Host <-->|"separate control and inference channels"| A["tyloi-engine instance A"]
     Host <-->|"separate control and inference channels"| B["tyloi-engine instance B"]
 ```
 
-The two entry points in the diagram reuse the same Runtime code; each Runtime they open owns its own Host.
+The two entry points in the diagram reuse the same InferenceService code; each InferenceService they open owns its own Host.
 The first version does not introduce a machine-wide shared daemon. Two Hosts may observe the free memory of the same card,
 but each reservation ledger only covers the Engines it started. Other processes may take device memory at any time;
 the device's actual allocation result is authoritative.
 
 | Module | Decision and state ownership |
 | --- | --- |
-| TypeScript Runtime | Authentication, model catalog, downloads, sessions, user settings, remote routing, and load policy. Decides when to request load/unload and the resource limits to allow. |
+| TypeScript InferenceService | Authentication, model catalog, downloads, sessions, user settings, remote routing, and load policy. Decides when to request load/unload and the resource limits to allow. |
 | C++ Host | Reads machine and model information, verifies and reserves budgets per device, creates, monitors, and reclaims Engines, forwards requests, and aggregates status. |
 | C++ Engine | Owns weights, device context, KV cache, and request scheduling. Completes template rendering, tokenization, prefill, decode, and sampling in-process. |
 
@@ -59,9 +59,9 @@ execution group can run in the same process.
 
 ## 2. A load and unload cycle
 
-1. **Start**. The Runtime starts the Host after holding the data directory lock. The Runtime passes startup information over
-   stdin, and the Host declares its version, role, and capabilities on both connections.
-   The Runtime only allows local requests after both channels complete the handshake. Zero Engines are allowed when the Host is ready.
+1. **Start**. The InferenceService starts the Host after holding the data directory lock. The InferenceService passes startup information over
+   stdin, and the Host declares its role and capabilities on both connections.
+   The InferenceService only allows local requests after both channels complete the handshake. Zero Engines are allowed when the Host is ready.
 2. **Inspect**. TypeScript can query hardware and models directly. The Host returns facts such as device identity, available
    memory, model context limits, and KV layout.
    TypeScript's `LoadPlanner` estimates the cost of different configurations from these. Missing data is marked with a reason;
@@ -100,7 +100,6 @@ written only after one frame is fully written. Logs go to stderr only. TypeScrip
 
 | Field | Convention |
 | --- | --- |
-| `v` | Protocol major version. Incompatible versions are rejected at handshake; new optional capabilities are declared through the capability list. |
 | `id` | Allocated by TypeScript and unique across all channels of that Host connection. All responses return the original ID. |
 | `params.instance_id` | The operation target. Machine-level queries do not need this field. The Host verifies instance ownership and state before forwarding. |
 | `params.target_id` | The original request a cancellation points to. The cancellation command itself also has an independent ID. |
@@ -113,18 +112,18 @@ The `data.request_id` in generated content is for business records; transport di
 The following is an example of the target protocol. The model instance is `e7`; TypeScript first starts generation, then queries machine status.
 
 ```jsonl
-{"v":1,"id":"g1","op":"generate","params":{"instance_id":"e7","input":{"messages":[{"role":"user","content":"你好"}]},"stream":true}}
-{"v":1,"id":"h1","op":"hardware.status","params":{}}
+{"id":"g1","op":"generate","params":{"instance_id":"e7","input":{"messages":[{"role":"user","content":"你好"}]},"stream":true}}
+{"id":"h1","op":"hardware.status","params":{}}
 ```
 
 TypeScript may receive responses in the following order. The example omits business fields unrelated to dispatch.
 
 ```jsonl
-{"v":1,"id":"g1","type":"event","data":{"event":"delta","delta":{"content":"你"}}}
-{"v":1,"id":"h1","type":"result","data":{"available_bytes":8589934592,"sample_age_ms":42,"stale":false}}
-{"v":1,"id":"g1","type":"event","data":{"event":"delta","delta":{"content":"好"}}}
-{"v":1,"id":"g1","type":"event","data":{"event":"complete","finish_reason":"stop"}}
-{"v":1,"id":"g1","type":"done"}
+{"id":"g1","type":"event","data":{"event":"delta","delta":{"content":"你"}}}
+{"id":"h1","type":"result","data":{"available_bytes":8589934592,"sample_age_ms":42,"stale":false}}
+{"id":"g1","type":"event","data":{"event":"delta","delta":{"content":"好"}}}
+{"id":"g1","type":"event","data":{"event":"complete","finish_reason":"stop"}}
+{"id":"g1","type":"done"}
 ```
 
 The query `h1` completes first; the two fragments of `g1` are still concatenated in their original order.
@@ -136,7 +135,7 @@ Resource release notices on the control channel are handled separately; see the 
 
 | Channel | Representative operations | Handling |
 | --- | --- | --- |
-| Control | `hardware.status`, `model.inspect`, `model.decode_tokens`, `model.prepare`, `engine.load`, `engine.status`, `engine.unload`, `request.cancel` | Fast queries read snapshots. Long operations run asynchronously and return progress by request ID. Model inspection returns a summary by default. Paginate with `offset` and `limit`, at most 1024 items per page. Load planning uses `include_tensors: true`, capped at 16 MiB. |
+| Control | `hardware.status`, `model.inspect`, `model.decode_tokens`, `model.plan_media`, `model.prepare`, `engine.load`, `engine.status`, `engine.unload`, `request.cancel` | Fast queries read snapshots. Long operations run asynchronously and return progress by request ID. Model inspection returns a summary by default. Paginate with `offset` and `limit`, at most 1024 items per page. Load planning uses `include_tensors: true`, capped at 16 MiB. |
 | Inference | `generate`, `decide`, realtime audio data | Forwarded per instance. Each request queues independently, preserves event order, and is written out with fair rotation across requests. |
 
 From the first phase onward, managed mode uses two channels. A single pipe can have a large frame half-written that blocks
@@ -144,8 +143,8 @@ subsequent responses. Use Unix domain sockets on macOS and Linux,
 and named pipes on Windows. The two connections are read and written independently; isolation is required from TypeScript to Host
 and from Host to each Engine. Splitting only the first hop still lets cancellation get stuck behind Engine output.
 
-The Runtime creates two private connections per start, passes endpoints and one-time credentials over stdin, and verifies
-version, role, and capabilities one by one. After the handshake completes, it closes the listening endpoints; stdin is used
+The InferenceService creates two private connections per start, passes endpoints and one-time credentials over stdin, and checks
+the credential, channel role and capabilities on each connection. After the handshake completes, it closes the listening endpoints; stdin is used
 only to detect parent process exit. When the Host creates an Engine, it passes a pair of connected bidirectional endpoints
 directly; the child process takes over the handles and redirects ordinary output to stderr. Neither hop listens on a TCP port.
 Credentials are not placed on the command line or in logs. Public HTTP clients cannot specify executables,
@@ -156,7 +155,7 @@ arbitrary environment variables, or unauthorized local file paths.
 - **Limit backlog**. Limit queued bytes and event count per request and per connection at the same time. When the limit is
   reached, pause output production for that request;
   if it cannot continue, terminate only that request and report `runtime_backpressure`. Tokens must not be silently dropped or buffered without limit.
-  Large media continues to use [controlled binary temporary files](../../csrc/components/protocol/protocol_multimodal.cpp), cleaned up by the creator after the consumer finishes or exits.
+  Large media continues to use [controlled binary temporary files](../../csrc/components/protocol/multimodal.cpp), cleaned up by the creator after the consumer finishes or exits.
 - **Cancellation does not block reads**. [Managed mode](../../csrc/transport/src/stdio.cpp) registers the cancellation intent first,
   lets the submitting task check before and after enqueueing, and asynchronously notifies the scheduler if already enqueued. The control
   read thread does not wait for the GPU, thread exit, or child process startup.
@@ -179,10 +178,10 @@ The first line is sent by the Host, the second by TypeScript, and the last two b
 original generation request `g1` are tracked separately.
 
 ```jsonl
-{"v":1,"id":"g1","type":"event","data":{"event":"request.registered","instance_id":"e7"}}
-{"v":1,"id":"c1","op":"request.cancel","params":{"target_id":"g1","instance_id":"e7"}}
-{"v":1,"id":"c1","type":"result","data":{"accepted":true}}
-{"v":1,"id":"g1","type":"event","data":{"event":"request.released","instance_id":"e7"}}
+{"id":"g1","type":"event","data":{"event":"request.registered","instance_id":"e7"}}
+{"id":"c1","op":"request.cancel","params":{"target_id":"g1","instance_id":"e7"}}
+{"id":"c1","type":"result","data":{"accepted":true}}
+{"id":"g1","type":"event","data":{"event":"request.released","instance_id":"e7"}}
 ```
 
 TypeScript consumes the above control notices internally and must not turn them into chat content. Normal generation waits for both
@@ -236,8 +235,12 @@ follow-up independent work; the current desktop package still needs the model ad
 | 5. Native model preparation | The Host inspects models, decodes caches, and prepares media in the background. Model loading and template rendering are performed by the Engine. | Test Host, Studio, and Agent with the external interpreter disabled. |
 
 `model.inspect` with `analysis: true` returns analysis data. `model.decode_tokens` uses a model path and a token array to browse the
-cache of an unloaded model, preserving control tokens. `model.prepare` reads only the media directory created by TypeScript through the
-private control channel and returns placeholders and tensor descriptions. The three operations share two background task slots.
+cache of an unloaded model, preserving control tokens. The loaded model's `media_processor` selects the
+implementation for both media operations. `model.plan_media` checks roles and reserved tokens and returns
+the separator and any requested frame indices. `model.prepare` reads only the private directory created
+by TypeScript and returns placeholders, tensor descriptions and optional per-video digests. A cached
+video carries its original sampling metadata and digest in place of raw frames. The worker requires a
+matching KV prefix before it can use such a reference.
 
 The Host migration does not change the public HTTP, DSH RPC, or session data formats.
 When migrating each feature, compare the old adapter and the new implementation with the same set of inputs, checking especially
@@ -256,6 +259,6 @@ templates, token sequences, and tool-call fragments.
 | Terminate TypeScript, Host, and Engine separately | No orphaned Engines, leaked reservations, or temporary files; no duplicate generation. |
 
 After building, run `node --test app/server/tests/native-host.test.ts`. The test creates a single-layer synthetic model and checks
-the real Runtime, Host, and Engine, including concurrent cancellation, reload, crash, and recovery. For a non-default build directory,
+the real InferenceService, Host, and Engine, including concurrent cancellation, reload, crash, and recovery. For a non-default build directory,
 set `TYLOINFER_TEST_HOST` to the absolute path of the Host. It is skipped by default when there are no build artifacts.
 Sampling intervals are initial configuration; control latency metrics should be measured on real devices before being finalized.

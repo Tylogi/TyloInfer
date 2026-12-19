@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/models/state.h"
+#include "engine/state/media.h"
 #include "engine/models/session/snapshot.h"
 #include "engine/models/session/size.h"
 
@@ -41,6 +42,7 @@ public:
     std::int64_t position() const noexcept override { return cache_pos; }
     void advance(std::int64_t tokens) noexcept override { cache_pos += tokens; }
     void set_position_delta(std::int64_t delta) noexcept override { decode_position_delta = delta; }
+    tyloi::cache::Media images;
     void set_image_mask(::tyloi::Tensor mask);
     void begin_forward(bool capture_raw_hidden);
     std::vector<::tyloi::Tensor> storage() const override;

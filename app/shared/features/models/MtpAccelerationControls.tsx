@@ -31,7 +31,8 @@ export function MtpAccelerationControls({ model, artifacts, instance, selection,
   const [error, setError] = useState('');
   if (model.structured_decisions || model.asset_kind && model.asset_kind !== 'model') return null;
   const target = draftTarget(model.architecture, backend);
-  const heads = artifacts.filter(item => item.complete && (item.asset_kind === 'mtp' && model.format === 'gguf'
+  const heads = artifacts.filter(item => item.complete && (item.asset_kind === 'mtp' && model.format === 'gguf' && !model.has_native_mtp
+    && (!artifacts.some(owner => owner.mtp_ids?.includes(item.id)) || model.mtp_ids?.includes(item.id))
     || item.asset_kind === 'dflash2' && (!target || item.dflash2_target?.toLowerCase() === target.toLowerCase())));
   const value = draftSelectionValue(selection);
   const busy = Boolean(disabled || pending || downloadPending);

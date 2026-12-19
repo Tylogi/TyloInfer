@@ -110,10 +110,9 @@ async function compareCases(cases: OracleCase[]): Promise<void> {
   cases.forEach((input, index) => compare(input, results[index]!));
 }
 
-// These v1 geometry values are also used by the existing Python numerical tests.
+// These geometry values are also used by the existing Python numerical tests.
 // Shared/private cache capacities are explicit inputs from native inspection.
 const layout = {
-  version: 1,
   tokens_per_block: 4,
   quantize_tokens: 2048,
   gpu_view_bytes: 72,
@@ -291,6 +290,14 @@ test('QSA padded head dimensions, explicit layer schedules and predictor layers 
   await compareCases(cases);
 });
 
+test('indexed attention consumes the same block budget as a full QSA layer', () => {
+  const estimate = (kind: string) => new KvBudget(inspection({
+    num_hidden_layers: 3, layer_types: ['linear_attention', kind, 'full_attention'],
+  }), null).qsa(4096, { kvPlacement: 'ram' }, 'affine8');
+  assert.deepEqual(estimate('indexed_attention'), estimate('full_attention'));
+  assert.ok(estimate('indexed_attention').ramRequiredBytes > estimate('linear_attention').ramRequiredBytes);
+});
+
 test('dense QSA uses its explicit shared cache, while private cache is charged once per layer', async () => {
   const cases: OracleCase[] = [];
   for (const model_type of ['qwen4_exp', 'qwen4', 'qwen4_text']) {
@@ -324,7 +331,7 @@ test('QSA fails for absent layout, unsupported geometry and a GPU budget below s
       operation: 'qsa',
       context: 4096,
       mode: 'auto',
-      inspection: inspection({}, { qsa_cache_layout: { ...layout, version: 2 } }),
+      inspection: inspection({}, { qsa_cache_layout: { ...layout, tokens_per_block: 8 } }),
     },
     { operation: 'qsa', context: 0, mode: 'auto', inspection: inspection() },
     { operation: 'qsa', context: 4096, mode: 'auto', inspection: inspection({ head_dim: 1025 }) },

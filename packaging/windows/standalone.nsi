@@ -29,7 +29,7 @@ Section
   ${GetParameters} $Parameters
   ReadEnvStr $CacheRoot "TYLOINFER_STUDIO_RUNTIME_CACHE"
   ${If} $CacheRoot == ""
-    StrCpy $CacheRoot "$LOCALAPPDATA\com.tylogi.tyloinfer\runtime"
+    StrCpy $CacheRoot "$PROFILE\.tyloinfer\runtime"
   ${EndIf}
   ${GetOptions} $Parameters "/CACHE_DIR=" $0
   ${IfNot} ${Errors}

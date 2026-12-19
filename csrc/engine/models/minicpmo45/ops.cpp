@@ -32,7 +32,7 @@ Model read(std::shared_ptr<const tyloi::ModelSource> source, std::string_view de
     if (vision || audio || tts) {
         if (!vision || !audio || !tts ||
                 vision->implementation != "minicpmo45_vision" || vision->tensor_root != "vision" ||
-                vision->input_contract != "minicpmo45.v1" ||
+                vision->input_contract != "minicpmo45" ||
                 vision->position_policy != "minicpmo45_positions" ||
                 audio->implementation != "minicpmo45_audio" || audio->tensor_root != "audio" ||
                 tts->implementation != "minicpmo45_tts" || tts->tensor_root != "tts")
@@ -178,7 +178,8 @@ tyloi::models::Info Model::info() const {
 MfqModelCapabilities Model::capabilities() const {
     const bool media = vision && resampler && audio;
     return {graph.architecture, graph.has_component("text"), media, media,
-            media, media && tts, media && tts && graph.has_component("duplex"), false, "model"};
+            media, media && tts, media && tts && graph.has_component("duplex"), false, "model",
+            false, "minicpm"};
 }
 tyloi::engine::Metrics Model::metrics() const {
     return {{"kv_memory_supported", 0.0}, {"kv_quantization_supported", 0.0},
@@ -238,7 +239,7 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(
     return result;
 }
 
-State::State(const Model& model) : layers(model.layers.size()) {
+State::State(const Model& model) : layers(model.layers.size()), model_(&model) {
     for (const auto& layer : model.layers) {
         const auto& a = layer.attention;
         layout_.push_back({layer.device, layer.cpu, a.sliding, a.kv_heads, a.attention_head_dim,
@@ -269,6 +270,8 @@ void State::reset(int64_t next_batch) {
 }
 std::vector<::tyloi::Tensor> State::storage() const {
     std::vector<::tyloi::Tensor> result;
+    for (const auto& value : images.storage())
+        if (value.defined()) result.push_back(value);
     for (const auto& cache : layers) {
         if (cache.paged()) {
             if (cache.key_chunk_ptrs.defined()) result.push_back(cache.key_chunk_ptrs);
@@ -399,70 +402,7 @@ Tensor Model::logits(const Tensor& hidden, bool, tyloi::models::LogitPrecision p
     });
     return tyloi::ops::contiguous(tyloi::ops::cast(result, tyloi::kBFloat16));
 }
-tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(
-        const std::vector<std::int64_t>& tokens, const MfqMultimodalInput& media,
-        tyloi::models::State& state) const {
-    if (!dynamic_cast<State*>(&state)) throw std::invalid_argument("MiniCPM text state has the wrong type");
-    if (!vision || !resampler || !audio) throw std::invalid_argument("model has no multimodal component");
-    const auto gpu = tyloi::TensorOptions().device(tyloi::Device(tyloi::kCUDA, primary));
-    auto ids = tyloi::cuda::tensor(tokens, gpu.dtype(tyloi::kInt64)).reshape({1, static_cast<int64_t>(tokens.size())});
-    auto embeddings = embedding(Tensor(ids), primary);
-    std::vector<Tensor> retained{Tensor(ids), embeddings};
-    std::optional<MiniCPMO45AudioEncoder::State> audio_state;
-    tyloi::StepSequence<Tensor> vision_steps, audio_steps;
-    const auto scatter = [&](const Tensor& encoded, const tyloi::models::minicpmo45::MediaBound& bound, int64_t length) {
-        if (!(bound.batch == 0 && bound.source >= 0 && bound.source < encoded.size(0) &&
-            bound.begin >= 0 && bound.end <= ids.size(1) && bound.end - bound.begin == length))
-            throw std::runtime_error("MiniCPM-o media bound does not match encoded length");
-        auto& target = embeddings.dense();
-        target.index({0, Slice(bound.begin, bound.end), Slice()}).copy_(
-            encoded.dense().index({bound.source, Slice(0, length), Slice()}).to(target.scalar_type()));
-    };
-    const auto images = tyloi::models::minicpmo45::media_bounds(media.image_bounds);
-    if (!images.empty()) {
-        auto pixels = tyloi::cuda::tensor(media.pixel_values, gpu.dtype(tyloi::kFloat32)).reshape(media.pixel_shape);
-        auto mask = tyloi::cuda::tensor(media.patch_mask).reshape(media.patch_mask_shape).to(tyloi::kBool);
-        auto sizes = tyloi::cuda::tensor(media.target_sizes).reshape(media.target_sizes_shape);
-        retained.insert(retained.end(), {Tensor(pixels), Tensor(mask), Tensor(sizes)});
-        vision_steps = vision->forward_steps(Tensor(pixels), Tensor(mask), Tensor(sizes));
-        Tensor states;
-        while (auto step = vision_steps.next()) {
-            if (step.value) states = std::move(*step.value);
-            else co_yield step.state;
-        }
-        auto encoded = resampler->forward(states, Tensor(sizes));
-        retained.push_back(states);
-        retained.push_back(encoded);
-        for (const auto& bound : images) scatter(encoded, bound, encoded.size(1));
-        co_yield tyloi::StepState::advanced;
-    }
-    const auto audios = tyloi::models::minicpmo45::media_bounds(media.audio_bounds);
-    if (!audios.empty()) {
-        auto features = tyloi::cuda::tensor(media.audio_features, gpu.dtype(tyloi::kFloat32)).reshape(media.audio_features_shape);
-        auto lengths = tyloi::cuda::tensor(media.audio_lengths);
-        retained.insert(retained.end(), {Tensor(features), Tensor(lengths)});
-        audio_state.emplace(*audio);
-        audio_steps = audio->forward_steps(Tensor(features), Tensor(lengths), *audio_state, false);
-        Tensor encoded;
-        while (auto step = audio_steps.next()) {
-            if (step.value) encoded = std::move(*step.value);
-            else co_yield step.state;
-        }
-        retained.push_back(encoded);
-        const auto pooled = MiniCPMO45AudioEncoder::pooled_lengths(lengths);
-        for (const auto& bound : audios) {
-            if (!(bound.source >= 0 && static_cast<size_t>(bound.source) < pooled.size()))
-                throw std::runtime_error("MiniCPM-o audio bound source is out of range");
-            scatter(encoded, bound, pooled[bound.source]);
-        }
-        co_yield tyloi::StepState::advanced;
-    }
-    tyloi::models::Prepared prepared;
-    prepared.token_ids = tokens;
-    prepared.embeddings = std::move(embeddings);
-    prepared.positions = tyloi::ops::arange(0, static_cast<int64_t>(tokens.size()), tyloi::Device(tyloi::kCUDA, primary));
-    co_yield std::move(prepared);
-}
+
 Tensor Model::forward(tyloi::models::Input input, tyloi::models::State& state_value,
                       const tyloi::models::ForwardOptions& mode) const {
     if (input.suffix) throw std::invalid_argument("MiniCPM text does not support speculative suffix forwarding");

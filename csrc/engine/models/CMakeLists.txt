@@ -52,7 +52,9 @@ set(TYLOINFER_CUDA_MODEL_SOURCES
     ${PROJECT_SOURCE_DIR}/engine/models/gemma4/state.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/glm_dsa/ops.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/minicpmo45/ops.cpp
+    ${PROJECT_SOURCE_DIR}/engine/models/minicpmo45/vision.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/nemotron_h/ops.cpp
+    ${PROJECT_SOURCE_DIR}/engine/models/nemotron_h/vision.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/nemotron_h/components.cpp
 )
 set(TYLOINFER_CUDA_MODEL_SOURCES "${TYLOINFER_CUDA_MODEL_SOURCES}" PARENT_SCOPE)

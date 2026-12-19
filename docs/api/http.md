@@ -1,6 +1,6 @@
 # TyloInfer Server HTTP API
 
-The TyloInfer TypeScript Server provides a persistent HTTP interface for Studio, scripts, and SDKs.
+The TyloInfer TypeScript Server uses Fastify to provide a persistent HTTP interface for Studio, scripts, and SDKs.
 This document is the interface contract itself: fields, constraints, response shapes, and lifecycle semantics are all specified here.
 The server does not publish a machine-readable schema, and there is no `/openapi.json` or Swagger entry point.
 
@@ -39,7 +39,7 @@ Scopes:
 |---|---|
 | `models:read` | Read model catalog, aliases, profiles, resources, metrics, hardware, and service identity |
 | `models:write` | Model registration, aliases, profiles, load/unload, and other non-generating model writes |
-| `generate` | Inference: `/v1/chat/completions`, `/v1/messages`, model `generate`/`decide`, session `generate`, realtime WebSocket |
+| `generate` | Inference: `/v1/chat/completions`, `/v1/messages`, `/v1/systemone`, model `generate`/`decide`, session `generate`, realtime WebSocket |
 | `sessions` | Sessions, messages, requests, and presets |
 | `media` | Media upload/retrieval and document extraction |
 | `downloads` | Downloads and Hub access |
@@ -48,7 +48,7 @@ Scopes:
 | Route area | Required scope |
 |---|---|
 | `GET /v1/models`, `GET /v1/models/{id}`, `GET /api/server`, `GET /api/hardware`, `GET /api/voice`, `GET /api/resources`, `GET /api/metrics` | `models:read` |
-| `POST /v1/chat/completions`, `POST /v1/messages`, realtime WebSocket | `generate` |
+| `POST /v1/chat/completions`, `POST /v1/messages`, `POST /v1/systemone`, `POST /v1/decisions`, realtime WebSocket | `generate` |
 | `/api/models` | `models:read` for GET; `generate` for `generate`/`decide`; `models:write` for other writes |
 | `/api/aliases`, `/api/profiles` | `models:read` for GET; `models:write` for writes |
 | `/api/sessions`, `/api/presets` | `sessions`; `POST /api/sessions/{id}/generate` requires `generate` |
@@ -68,7 +68,7 @@ returns `409 server_changed` and the client must reconnect before sending anothe
 | Notation | Meaning |
 |---|---|
 | JSON body | `Content-Type` must end with `/json`, otherwise `415 content_type` |
-| Body cap | 8 MiB by default, `413 body_too_large`; exceptions: model `decide` 16 MiB, session import 768 MiB, media raw stream 512 MiB |
+| Body cap | 8 MiB by default, `413 body_too_large`; exceptions: Jev and model `decide` 16 MiB, session import 768 MiB, media raw stream 512 MiB |
 | String | Non-empty after trim, at most 4096 characters by default (per-field caps noted below), no NUL; violation `400 invalid_field` |
 | Integer | JavaScript safe integer within the stated range; violation `400 invalid_field` |
 | UUID | Standard UUID string; generated server-side for sessions, keys, downloads, and presets |
@@ -431,8 +431,28 @@ With `stream: true` the response is SSE. Native generation events are forwarded 
 If the native engine ends without a `complete` event, the result is `502 incomplete_generation`.
 Disconnecting the stream aborts the generation.
 
-`POST /api/models/{id}/decide` accepts a free-form JSON object (body cap 16 MiB) and returns the decision
-object; for remote models the request is forwarded to the node.
+`POST /api/models/{id}/decide` takes a state and named questions and returns one decision object.
+For a vision-enabled D3 or D1 checkpoint, the optional `media` array uses the same image and video
+parts as message content. All questions see the same attachments in the order given.
+
+```json
+{
+  "state": "The first attachment is a reference photo.",
+  "media": [
+    {"type": "image", "mediaId": "<image upload id>"},
+    {"type": "video", "mediaId": "<video upload id>"}
+  ],
+  "questions": {
+    "match": {"type": "noul", "instructions": "Does the object in the photo appear in the video?"}
+  }
+}
+```
+
+Use the IDs returned by `POST /api/media`, or supply inline base64 data URLs in `image_url` and
+`video_url` parts. The JSON body limit is 16 MiB. For remote decisions, inline parts stay inline.
+Stored files are sent to the remote node through `POST /api/media` and referenced by their
+SHA-256 IDs. The configured key needs media upload access for stored files.
+The server processes complete files. The loaded decision model must include the vision weights.
 
 ### 3.4 Analysis, files, and deletion
 
@@ -631,7 +651,7 @@ generations verify that every referenced media item exists.
 
 ## 6. The `/v1` compatibility layer
 
-`/v1` serves OpenAI and Anthropic clients directly. `/v1/messages` is always Anthropic; `/v1/models` and
+`/v1` serves OpenAI, Anthropic and Jev clients directly. `/v1/messages` is always Anthropic; `/v1/models` and
 `/v1/models/{id}` return the Anthropic shape when the request carries an `Anthropic-Version` or `X-Api-Key`
 header, and the OpenAI shape otherwise. `/v1/chat/completions` is always OpenAI. There is no
 `/v1/messages/count_tokens` endpoint and no service-advertisement root; unknown `/v1` paths return
@@ -679,6 +699,43 @@ return `400 unknown_field`.
 The `X-TyloInfer-Output-Budget` header overrides the output limit: `default` (no limit) or an integer
 1..2147483647; an invalid value returns `400 invalid_output_budget`. It replaces `max_tokens`/
 `max_completion_tokens`.
+
+**Video input.** Check the loaded model’s `video_available` flag before sending a video in a user message.
+CUDA Qwen4 and Qwen4 Exp allow multiple videos, images and text in any order when
+`model_capabilities.features.interleaved_vision` is true. You can send them together or add new
+attachments on later turns. MiniCPM-o 4.5 allows a single video with text across the entire conversation.
+This endpoint accepts the SGLang `video_url` extension.
+Replace the model alias and base64 payload below with your own values.
+
+```json
+{
+  "model": "qwen4",
+  "messages": [{"role": "user", "content": [
+    {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,<BASE64>"}},
+    {"type": "text", "text": "What happens first?"}
+  ]}],
+  "max_tokens": 256
+}
+```
+
+- The request body limit is 8 MiB. Only inline data URLs are accepted. For larger videos upload the bytes
+  once with `POST /api/media` and use `{"type":"video","mediaId":"<id>"}` in place of the video URL.
+  The complete history is limited to 64 media items and 512 MiB of original media. Repeated references
+  count each time. The 512 MiB decoded limit applies to the media decoded in one attempt.
+- Without a session header, send the full conversation on every turn. For persistent history create a session
+  with `POST /api/sessions` and send `X-TyloInfer-Session-Id: <id>` on every chat request. Send only
+  new messages, including just the text question on a follow-up. This TyloInfer extension requires
+  both `generate` and `sessions` scopes. Uploading requires `media`.
+- Video cannot be combined with separate audio or document attachments. When the server knows that the
+  loaded model rejects a combination, it rejects the turn before saving it. An execution error or cancellation
+  after the input is committed keeps that input. Rewind to remove it before sending a replacement.
+- Install FFmpeg and ffprobe on the inference node. Both models ignore the soundtrack.
+  Qwen4 samples uniformly at a target of two frames per second, with 4–768 frames limited by the
+  source length. A video needs at least two source frames. An unpaired last frame is repeated.
+  MiniCPM samples about once per second from the start and stops at 64 frames.
+- In a Qwen4 session, a matching KV prefix lets the server skip decoding earlier videos. If the
+  prefix is missing or incomplete, the server retries with the original media before streaming any
+  output. The full history must then fit the decoded limit.
 
 Streaming responses are plain SSE data frames (no event line). Each chunk:
 
@@ -757,7 +814,28 @@ Streaming events: `message_start` (initial `usage` is 0), then per content block
 stream, as `content_block_start` + `input_json_delta` + `content_block_stop`; then `message_delta` (final
 `usage` and `stop_reason`) and `message_stop`.
 
-### 6.4 Error envelopes
+### 6.4 `POST /v1/systemone`
+
+The Jev endpoint and its alias `POST /v1/decisions` use the same listener and `generate` scope
+as chat. Set `model` to a registered ID, alias or unambiguous name. For a paired Jev model,
+use the primary model's ID. The response contains one `answers` object keyed by question ID.
+
+```json
+{
+  "model": "d3",
+  "state": "The traffic light is red.",
+  "questions": {
+    "stop": {"type": "noul", "instructions": "Should the driver stop?"}
+  }
+}
+```
+
+D1 and D3 accept `images` and `videos` as arrays of base64 data URLs, with images first.
+For uploaded files or interleaved input, use the ordered `media` array described in section 3.3
+instead. You may omit `state` when including media. Each request carries complete files or
+references and returns one JSON response. The JSON limit is 16 MiB.
+
+### 6.5 Error envelopes
 
 `/v1` errors use the envelopes in 1.3. For OpenAI-shaped requests the error object is
 `{"error": {"code", "message", "type", "param": null}}`; for Anthropic-shaped requests it is

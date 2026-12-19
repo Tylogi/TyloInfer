@@ -1,5 +1,4 @@
 #include "engine/models/session/cache.h"
-#include "engine/models/qwen4_exp/ram_session.h"
 #include "engine/models/qwen4_exp/session_codec.h"
 #include "engine/load.h"
 #include "engine/backends/cuda/executor/executor.h"
@@ -20,10 +19,10 @@
 #include <system_error>
 
 
-namespace qwen = tyloi::models::qwen4_exp;
 using tyloi::state::qsa::IndexArchive;
 using tyloi::state::qsa::Session;
 using tyloi::models::SessionOps;
+namespace qwen = tyloi::models::qwen4_exp;
 
 void setting(const char* name,const std::string& value) {
 #ifdef _WIN32
@@ -74,9 +73,9 @@ void check_adaptive_qsa_policy() {
         "Streaming KV must retain its placement without a context reservation");
     configure_qsa_kv_memory(fixed, {}, true, false);
     require(fixed.qsa_ram_bits == 8 && fixed.qsa_fixed_precision &&
-        qsa_session_key(fixed) == ";qsa-ram-session-v3=8-fixed", "Default fixed INT8 QSA changed");
+        qsa_session_key(fixed) == ";qsa-ram-session=8-fixed", "Default fixed INT8 QSA changed");
     for (const auto* placement : {"ram", "auto", "auto_ssd"})
-        require(qsa_session_key(adaptive_qsa_policy(placement)) == ";qsa-ram-session-v3=8",
+        require(qsa_session_key(adaptive_qsa_policy(placement)) == ";qsa-ram-session=8",
             "Adaptive QSA must use a distinct prefix identity");
 
     KvOptions vram;
@@ -119,7 +118,7 @@ void check_adaptive_qsa_policy() {
     tyloi::cuda::env_set("TYLOINFER_QSA_ADAPTIVE_TQ", "1");
     auto experimental = tyloi::cuda::kv_memory_options();
     configure_qsa_kv_memory(experimental, {}, true, false);
-    require(experimental.qsa_ram_bits == 0 && qsa_session_key(experimental) == ";qsa-ram-session-v3=0",
+    require(experimental.qsa_ram_bits == 0 && qsa_session_key(experimental) == ";qsa-ram-session=0",
         "Experimental adaptive TQ override was changed");
     tyloi::cuda::env_clear("TYLOINFER_QSA_ADAPTIVE_TQ");
 }
@@ -135,92 +134,6 @@ void failed_restore(tyloi::cuda::QsaTqCache& runtime,const Session& state,bool b
 void same(const ::tyloi::DenseTensor& a,const ::tyloi::DenseTensor& b) {
     require(a.sizes()==b.sizes() && !std::memcmp(a.data_ptr(),b.data_ptr(),a.nbytes()),
         "Compressed prefix changed exact index selection or attention output");
-}
-
-std::vector<SessionBlockPayload> legacy_ordinary_pages(const TextSessionState& state, std::size_t page) {
-    const auto& snapshot = std::get<qwen::Snapshot>(state.payload);
-    std::vector<SessionBlockPayload> result;
-    for (std::size_t start = 0; start < state.tokens.size(); start += page) {
-        const auto count = std::min(page, state.tokens.size() - start);
-        const bool exact = start + count == state.tokens.size();
-        SessionBlockWriter writer;
-        writer.raw("MFQCUD2\0", 8);
-        writer.scalar<std::uint32_t>(2);
-        for (auto field : {start, count, snapshot.layers.size(), std::size_t(exact)})
-            writer.scalar<std::uint32_t>(static_cast<std::uint32_t>(field));
-        const auto optional = [&](const tyloi::Tensor& tensor) {
-            writer.scalar<std::uint32_t>(tensor ? 1 : 0);
-            if (tensor) writer.tensor(tensor);
-        };
-        for (const auto& layer : snapshot.layers) {
-            writer.scalar<std::uint32_t>(layer.ram ? 1 : 0);
-            if (layer.ram) {
-                auto ram = *layer.ram;
-                ram.ram_bits = 0;
-                qwen::write_ram_page(writer, ram, start, count, exact);
-            } else {
-                for (const auto* tensor : {&layer.keys, &layer.values, &layer.index})
-                    optional(*tensor ? tyloi::Tensor{tensor->dense().narrow(1, start, count)} : tyloi::Tensor{});
-            }
-            if (exact) {
-                optional(layer.convolution); optional(layer.recurrent); optional(layer.ple_convolution);
-                writer.scalar<std::int64_t>(layer.ple_batch);
-                writer.scalar<std::uint32_t>(static_cast<std::uint32_t>(layer.ple_tokens.size()));
-                for (auto token : layer.ple_tokens) writer.scalar<std::int64_t>(token);
-            }
-        }
-        if (exact) {
-            optional(snapshot.positions.dense().reshape({state.cache_pos}));
-            writer.scalar<std::uint32_t>(0);
-        }
-        result.push_back(std::move(writer).finish());
-    }
-    return result;
-}
-
-TextSessionState convert_legacy_fixture(const TextSessionState& state, std::size_t page) {
-    auto old = legacy_ordinary_pages(state, page);
-    const auto load = [&](std::size_t i) {
-        const auto bytes = old.at(i);
-        auto reader = std::make_shared<tyloinfer::qsa::RamKvReadSource>();
-        reader->bytes = bytes->size();
-        reader->read_range_into = [bytes](std::size_t at, std::uint8_t* destination, std::size_t size) {
-            require(at <= bytes->size() && size <= bytes->size() - at, "legacy QSA fixture read beyond page");
-            std::copy_n(bytes->data() + at, size, destination);
-        };
-        return std::pair{bytes, std::shared_ptr<const tyloinfer::qsa::RamKvReadSource>(std::move(reader))};
-    };
-    bool rejected = false;
-    try { (void)SessionOps::decode(old, state.tokens, page); }
-    catch (const CudaSessionStateError&) { rejected = true; }
-    require(rejected, "normal Qwen4 decoder guessed a legacy v2 layout");
-    auto converted = qwen::decode_legacy_ram_prefix(old.size(), load, state.tokens, page);
-    require(!converted.mtp && converted.decode_position_delta == 0 && converted.tokens == state.tokens,
-        "legacy decoder changed positions or invented predictor state");
-    const auto last = old.back();
-    auto with_predictor = std::make_shared<std::vector<std::uint8_t>>(*last);
-    (*with_predictor)[with_predictor->size() - 4] = 1;
-    old.back() = with_predictor;
-    rejected = false;
-    try { (void)qwen::decode_legacy_ram_prefix(old.size(), load, state.tokens, page); }
-    catch (const CudaSessionStateError&) { rejected = true; }
-    require(rejected, "legacy predictor state was accepted without an adapter");
-    old.back() = last;
-    // The first block of the old adaptive page uses the same encoding as the
-    // captured live image. Corrupt the length without changing its mode tag.
-    const auto first = old.front();
-    auto wrong_length = std::make_shared<std::vector<std::uint8_t>>(*first);
-    constexpr std::size_t first_key_length = 28 + 4 + 7*4 + 4 + 4*8 + 4*4;
-    (*wrong_length)[first_key_length] ^= 1;
-    old.front() = wrong_length;
-    rejected = false;
-    try { (void)qwen::decode_legacy_ram_prefix(old.size(), load, state.tokens, page); }
-    catch (const CudaSessionStateError&) { rejected = true; }
-    require(rejected, "legacy QSA image extent accepted a mismatched precision length");
-    old.front() = first;
-    std::vector<SessionBlockPayload> current;
-    for (std::size_t i = 0; i < old.size(); ++i) current.push_back(SessionOps::encode(converted, page, i));
-    return SessionOps::decode(current, state.tokens, page);
 }
 
 void index_archive_slices(const std::filesystem::path& directory) {
@@ -313,14 +226,6 @@ void run(int bits,size_t page,const std::filesystem::path& directory,
     predictor.positions.push_back(target.positions.dense().clone());
     predictor.lengths.push_back(prefix);
     const auto expected=append(prefix,3);
-    if (adaptive) {
-        const auto migrated = convert_legacy_fixture(state, page);
-        const auto& snapshot = std::get<qwen::Snapshot>(migrated.payload);
-        require(snapshot.layers[0].ram && snapshot.layers[0].ram->ram_bits == bits &&
-            snapshot.layers[1].ple_tokens == target.layers[1].ple_tokens && snapshot.layers[1].recurrent &&
-            bool(snapshot.layers[2].index) && !migrated.mtp, "legacy migration lost shared session fields");
-        runtime.reset(); runtime.restore_session(*snapshot.layers[0].ram, false); same(expected, append(prefix, 3));
-    }
     {
         auto sliced=*std::get<qwen::Snapshot>(state.payload).layers[0].ram;
         auto reads=std::make_shared<std::size_t>(0);

@@ -14,20 +14,19 @@ const namespace = 'a'.repeat(64),
 async function block(directory: string, id: string, parent: string, tokens: number[]) {
   const path = join(directory, namespace, id.slice(0, 2), id + '.tqkv');
   await mkdir(join(directory, namespace, id.slice(0, 2)), { recursive: true });
-  const header = Buffer.alloc(156);
-  header.write('MFQKVB1\0');
-  header.writeUInt32LE(1, 8);
-  Buffer.from(namespace, 'hex').copy(header, 12);
-  Buffer.from(id, 'hex').copy(header, 44);
-  Buffer.from(parent, 'hex').copy(header, 76);
-  header.writeUInt32LE(512, 108);
-  header.writeUInt32LE(tokens.length, 112);
-  header.writeBigUInt64LE(3n, 116);
+  const header = Buffer.alloc(152);
+  header.write('MFQKVB\0\0');
+  Buffer.from(namespace, 'hex').copy(header, 8);
+  Buffer.from(id, 'hex').copy(header, 40);
+  Buffer.from(parent, 'hex').copy(header, 72);
+  header.writeUInt32LE(512, 104);
+  header.writeUInt32LE(tokens.length, 108);
+  header.writeBigUInt64LE(3n, 112);
   await writeFile(path, Buffer.concat([header, Buffer.from('KV!')]));
   const payload = Buffer.alloc(tokens.length * 8);
   tokens.forEach((token, index) => payload.writeBigInt64LE(BigInt(token), index * 8));
   const text = Buffer.alloc(108);
-  text.write('MFQTXT1\0');
+  text.write('MFQTXT\0\0');
   Buffer.from(namespace, 'hex').copy(text, 8);
   Buffer.from(id, 'hex').copy(text, 40);
   text.writeUInt32LE(tokens.length, 72);
@@ -42,7 +41,7 @@ test('model disk cache validates identity, follows prefix chains and decodes che
     await mkdir(join(directory, namespace));
     await writeFile(
       join(directory, namespace, 'identity.txt'),
-      `mfq-cache-identity-v1\nnamespace=${namespace}\nmodel_path=/model.tq\n`,
+      `mfq-cache-identity\nnamespace=${namespace}\nmodel_path=/model.tq\n`,
     );
     await block(directory, first, zero, [65, 66]);
     const path = await block(directory, second, first, [67]);
@@ -80,7 +79,7 @@ test('model disk cache rejects missing ancestors and ignores linked namespaces',
     await mkdir(join(directory, namespace));
     await writeFile(
       join(directory, namespace, 'identity.txt'),
-      `mfq-cache-identity-v1\nnamespace=${namespace}\nmodel_path=/model.tq\n`,
+      `mfq-cache-identity\nnamespace=${namespace}\nmodel_path=/model.tq\n`,
     );
     await block(directory, second, first, [10]);
     const cache = new ModelCache(directory, '/model.tq', async () => 'text');

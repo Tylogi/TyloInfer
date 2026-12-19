@@ -118,6 +118,7 @@ class QsaCore {
               rotary_ && w_->valid_input_projections()))
             throw std::runtime_error("invalid Qwen4 QSA configuration");
     }
+    state::KvQuantization kv_quantization() const noexcept { return quantization_; }
     int64_t position(const State& request) const {
         if (request.adaptive) return request.adaptive->position();
         return request.offload && request.offloaded_kv ? request.offloaded_kv->position() : request.keys.position();
@@ -1646,6 +1647,7 @@ Qsa::State::~State() = default;
 Qsa::State::State(State&&) noexcept = default;
 Qsa::State& Qsa::State::operator=(State&&) noexcept = default;
 
+state::KvQuantization Qsa::kv_quantization() const noexcept { return impl_->core.kv_quantization(); }
 std::int64_t Qsa::position(const State& state) const { return impl_->core.position(state.impl_->cache); }
 bool Qsa::managed_memory(const State& state) const { return impl_->core.managed_memory(state.impl_->cache); }
 std::int64_t Qsa::graph_capacity(const State& state) const { return impl_->core.graph_capacity(state.impl_->cache); }

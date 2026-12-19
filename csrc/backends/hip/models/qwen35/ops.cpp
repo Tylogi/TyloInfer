@@ -273,7 +273,7 @@ namespace mfq::cuda {
 void Qwen35Model::adapter_validate_components(const mfq::ModelGraph &graph) const {
     if (graph.component("vision") != nullptr &&
         cuda_model_plan(graph).vision != CudaVisionAdapter::grid_vit) {
-        throw std::runtime_error("Qwen CUDA vision requires grid_vit/grid_vision.v1/grid_mrope");
+        throw std::runtime_error("Qwen CUDA vision requires grid_vit/grid_vision/grid_mrope");
     }
 }
 

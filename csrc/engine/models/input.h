@@ -2,6 +2,7 @@
 
 #include "engine/tensor/tensor.h"
 #include "engine/ops/ops.h"
+#include "engine/state/session/media.h"
 
 #include <cstdint>
 #include <chrono>
@@ -112,7 +113,10 @@ struct Prepared {
     Tensor positions;
     int decode_position_delta = 0;
     std::string cache_key;
+    std::vector<MediaSpan> media_spans;
     Tensor image_mask;
+    // Omitted media embeddings are valid only behind a restored KV prefix.
+    std::size_t required_prefix_tokens = 0;
 
     bool transformed() const noexcept {
         return (embeddings && embeddings.defined()) ||

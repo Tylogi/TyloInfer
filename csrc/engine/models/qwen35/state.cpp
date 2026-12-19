@@ -524,7 +524,7 @@ std::vector<::tyloi::Tensor> State::storage() const {
     const auto append = [&result](const ::tyloi::Tensor& tensor) {
         if (tensor && tensor.defined()) result.push_back(tensor);
     };
-    append(images.tensor());
+    for (const auto& value : images.storage()) append(value);
     for (const auto& state : layers) {
         if (const auto* cache = std::get_if<tyloi::state::KvView>(&state)) {
             if (cache->paged()) {

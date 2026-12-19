@@ -25,6 +25,7 @@ public:
     std::string format;
     double conversion_ms = 0;
     HostWeight load(const std::string& name, const std::vector<std::int64_t>& shape, bool mapped = false);
+    bool has_visual() const noexcept;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

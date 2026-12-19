@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { downloadServices } from '../../plugins/client/download-services';
+import { createPageApi } from '../../plugins/client/page-api';
 import { downloadJob } from '@shared/catalog/downloadPresentation';
 
 const model = { provider: 'huggingface', repository: 'example/checkpoint', revision: 'main', tags: ['gguf'],
@@ -26,6 +27,16 @@ describe('DSH download presentation adapter', () => {
       revision: 'main', directory: 'checkpoint', files: model.files.slice(0, 2).map(file => file.path) });
     expect(result).toMatchObject({ id: 'download', status: 'running', progress: 1 / 3 });
   });
+  it('reuses repository metadata only within the same plugin instance', async () => {
+    const api = { info: vi.fn().mockResolvedValue(model) };
+    const source = { provider: 'huggingface' as const, repo_id: model.repository, revision: 'main' };
+    const first = downloadServices(api as never, vi.fn()).repositoryCache!;
+    await first.read(source);
+    first.cancelPending();
+    await downloadServices(api as never, vi.fn()).repositoryCache!.read(source);
+    expect(api.info).toHaveBeenCalledOnce();
+    expect(downloadServices({ ...api } as never, vi.fn()).repositoryCache!.peek(source)).toBeUndefined();
+  });
   it('does not start a download when confirmation is cancelled', async () => {
     const services = downloadServices({ info: vi.fn().mockResolvedValue(model) } as never, vi.fn().mockResolvedValue(null));
     expect(await services.createJob('download.huggingface', { repo_id: model.repository, include: ['*.gguf'] })).toBeNull();
@@ -35,12 +46,33 @@ describe('DSH download presentation adapter', () => {
       progress_data: { downloaded_bytes: 9, total_bytes: 27, bytes_per_second: 3 } });
     expect(downloadJob({ ...snapshot, status: 'completed' } as never).status).toBe('succeeded');
   });
-  it('maps the local catalog without requesting a remote refresh', async () => {
-    const api = { officialLocal: vi.fn().mockResolvedValue({ models: [], errors: [], fetchedAt: null }), official: vi.fn() };
-    const services = downloadServices(api as never, vi.fn());
-    const result = await services.modelsApi.localOfficialHubModels!();
+  it('includes local hardware on entry and after a catalog refresh', async () => {
+    const hardware = { cpuName: 'Test CPU', cpuCores: 8, memoryArchitecture: 'discrete',
+      host: { totalBytes: 32 * 2 ** 30 }, devices: [{ id: '0', name: 'Test GPU', totalBytes: 12 * 2 ** 30 }] };
+    const call = vi.fn(async (_channel, method) => ({
+      ok: true, value: method === 'studio/read' ? hardware : { models: [], errors: [], fetchedAt: null },
+    }));
+    const { modelsApi } = downloadServices(createPageApi({ rpc: { call } }), vi.fn());
+    const signal = new AbortController().signal;
+    const result = await modelsApi.localOfficialHubModels!(signal);
     expect(result.data.length).toBeGreaterThan(0);
-    expect(api.officialLocal).toHaveBeenCalledOnce();
-    expect(api.official).not.toHaveBeenCalled();
+    expect(call).toHaveBeenCalledWith('/tyloinfer', 'hub/official-local', {}, signal);
+    expect(call).toHaveBeenCalledWith('/tyloinfer', 'studio/read', { resource: 'hardware' }, signal);
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(result.system).toMatchObject({ cpu_name: 'Test CPU', gpu_names: ['Test GPU'], memory_pools: [
+      { kind: 'ram', capacity_bytes: 32 * 2 ** 30 }, { kind: 'vram', capacity_bytes: 12 * 2 ** 30 },
+    ] });
+    const refreshed = await modelsApi.officialHubModels(true, signal);
+    expect(call).toHaveBeenCalledWith('/tyloinfer', 'hub/official', { refresh: true }, signal);
+    expect(refreshed.system).toEqual(result.system);
+  });
+  it('keeps the catalog available if the hardware query fails', async () => {
+    const api = createPageApi({ rpc: { call: async (_channel, method) => {
+      if (method === 'studio/read') throw new Error('Hardware unavailable');
+      return { ok: true, value: { models: [], errors: [], fetchedAt: null } };
+    } } });
+    const result = await downloadServices(api, vi.fn()).modelsApi.localOfficialHubModels!();
+    expect(result.data.length).toBeGreaterThan(0);
+    expect(result.system.cpu_name).toBeUndefined();
   });
 });

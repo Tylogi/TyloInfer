@@ -22,9 +22,7 @@ using mlx::core::Shape;
 using mlx::core::array;
 
 constexpr std::array<std::uint8_t, 8> kMagic{
-    'M', 'F', 'Q', 'M', 'L', 'X', '1', 0};
-constexpr std::uint32_t kVersion = 4;
-constexpr std::uint32_t kDFlashVersion = 5;
+    'M', 'F', 'Q', '-', 'M', 'L', 'X', 0};
 constexpr std::uint8_t kKvLayer = 1;
 constexpr std::uint8_t kRecurrentLayer = 2;
 constexpr std::uint8_t kRecurrentUnavailableLayer = 3;
@@ -282,10 +280,8 @@ void write_header(
     std::uint32_t runtime,
     std::uint32_t start,
     std::uint32_t count,
-    std::size_t layers,
-    std::uint32_t version = kVersion) {
+    std::size_t layers) {
     writer.raw(kMagic.data(), kMagic.size());
-    writer.scalar<std::uint32_t>(version);
     writer.scalar<std::uint32_t>(runtime);
     writer.scalar<std::uint32_t>(start);
     writer.scalar<std::uint32_t>(count);
@@ -475,14 +471,11 @@ DecodedBlock read_block(const std::vector<std::uint8_t>& payload) {
     Reader reader(payload);
     std::array<std::uint8_t, 8> magic{};
     reader.raw(magic.data(), magic.size(), "magic");
-    const auto version = reader.scalar<std::uint32_t>("version");
-    if (magic != kMagic || version < 1 || version > kDFlashVersion) {
+    if (magic != kMagic) {
         throw std::runtime_error("unsupported MLX cache payload");
     }
     DecodedBlock block;
     block.runtime = reader.scalar<std::uint32_t>("runtime");
-    if (block.runtime == kQwen4Runtime && version < 3)
-        throw std::runtime_error("obsolete Flash-Next index history cache");
     block.start = reader.scalar<std::uint32_t>("start");
     block.count = reader.scalar<std::uint32_t>("count");
     const auto layer_count = reader.scalar<std::uint32_t>("layer count");
@@ -493,24 +486,25 @@ DecodedBlock read_block(const std::vector<std::uint8_t>& payload) {
     for (std::uint32_t index = 0; index < layer_count; ++index) {
         block.layers.push_back(read_layer(reader));
     }
-    if (version >= 2) {
-        if (reader.scalar<std::uint8_t>("MTP hidden presence")) block.last_hidden = reader.tensor();
-        const auto count = reader.scalar<std::uint32_t>("MTP layer count");
-        if (count > 4096 || (count > 0 && !block.last_hidden))
-            throw std::runtime_error("invalid MTP checkpoint");
-        for (std::uint32_t i = 0; i < count; ++i) block.mtp_layers.push_back(read_layer(reader));
-    }
-    if (version == kDFlashVersion) {
+    if (reader.scalar<std::uint8_t>("MTP hidden presence")) block.last_hidden = reader.tensor();
+    const auto mtp_count = reader.scalar<std::uint32_t>("MTP layer count");
+    if (mtp_count > 4096 || (mtp_count > 0 && !block.last_hidden))
+        throw std::runtime_error("invalid MTP checkpoint");
+    for (std::uint32_t i = 0; i < mtp_count; ++i) block.mtp_layers.push_back(read_layer(reader));
+    if (block.runtime == kQwen4Runtime) {
         const auto count = reader.scalar<std::uint32_t>("DFlash2 ring layer count");
-        if (block.runtime != kQwen4Runtime || count == 0 || count > 64)
+        if (count > 64)
             throw std::runtime_error("invalid DFlash2 cache checkpoint");
-        for (std::uint32_t i = 0; i < count; ++i) {
-            auto key = reader.tensor();
-            auto value = reader.tensor();
-            if (key.dtype != mlx::core::bfloat16 || value.dtype != key.dtype ||
-                key.shape.size() != 4 || key.shape[0] != 1 || value.shape != key.shape)
-                throw std::runtime_error("invalid DFlash2 cache ring");
-            block.dflash.emplace_back(std::move(key), std::move(value));
+        if (count) {
+            block.dflash.reserve(count);
+            for (std::uint32_t i = 0; i < count; ++i) {
+                auto key = reader.tensor();
+                auto value = reader.tensor();
+                if (key.dtype != mlx::core::bfloat16 || value.dtype != key.dtype ||
+                    key.shape.size() != 4 || key.shape[0] != 1 || value.shape != key.shape)
+                    throw std::runtime_error("invalid DFlash2 cache ring");
+                block.dflash.emplace_back(std::move(key), std::move(value));
+            }
         }
     }
     reader.expect_end();
@@ -825,8 +819,7 @@ V41Block read_v41_block(const MlxPagedPayload& payload) {
     Reader reader(*payload);
     std::array<std::uint8_t, 8> magic{};
     reader.raw(magic.data(), magic.size(), "magic");
-    if (magic != kMagic || reader.scalar<std::uint32_t>("version") != kVersion ||
-        reader.scalar<std::uint32_t>("runtime") != kDeepseekV41Runtime)
+    if (magic != kMagic || reader.scalar<std::uint32_t>("runtime") != kDeepseekV41Runtime)
         throw std::runtime_error("incompatible DeepSeek-V4.1 cache payload");
     V41Block block;
     block.start = reader.scalar<std::uint32_t>("start");
@@ -927,8 +920,7 @@ std::vector<MlxPagedPayload> encode_state(
             runtime,
             static_cast<std::uint32_t>(start),
             static_cast<std::uint32_t>(count),
-            state.layers.size(),
-            dflash ? kDFlashVersion : kVersion);
+            state.layers.size());
         for (const auto& layer : state.layers) {
             write_layer(
                 writer,
@@ -961,7 +953,7 @@ std::vector<MlxPagedPayload> encode_state(
                     writer.tensor(*layer.keys);
                     writer.tensor(*layer.values);
                 }
-            }
+            } else writer.scalar<std::uint32_t>(0);
         }
         result.push_back(std::move(writer).finish());
     }
@@ -1244,8 +1236,7 @@ MlxPagedSessionCodec<MlxInkling2TextSessionState>::decode(
         Reader reader(*payloads[index]);
         std::array<std::uint8_t, 8> magic{};
         reader.raw(magic.data(), magic.size(), "magic");
-        if (magic != kMagic || reader.scalar<std::uint32_t>("version") != kVersion ||
-            reader.scalar<std::uint32_t>("runtime") != kInkling2Runtime)
+        if (magic != kMagic || reader.scalar<std::uint32_t>("runtime") != kInkling2Runtime)
             throw std::runtime_error("invalid Inkling prefix format");
         DecodedBlock block;
         block.start = reader.scalar<std::uint32_t>("start");
@@ -1453,8 +1444,7 @@ MlxHy4TextSessionState MlxPagedSessionCodec<MlxHy4TextSessionState>::decode(
         Reader reader(*payloads[index]);
         std::array<std::uint8_t, 8> magic{};
         reader.raw(magic.data(), magic.size(), "magic");
-        if (magic != kMagic || reader.scalar<std::uint32_t>("version") != kVersion ||
-            reader.scalar<std::uint32_t>("runtime") != kHy4Runtime)
+        if (magic != kMagic || reader.scalar<std::uint32_t>("runtime") != kHy4Runtime)
             throw std::runtime_error("invalid Hy4 prefix format");
         const auto start = index * block_size, end = start + std::min(block_size, position - start);
         const auto page_start = reader.scalar<std::uint32_t>("start");

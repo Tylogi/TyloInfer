@@ -466,6 +466,16 @@ json Shard::metadata() const {
     return result;
 }
 
+std::optional<std::int64_t> Shard::token_id(std::string_view token) const {
+    const auto* ctx = impl_->context.get();
+    const auto id = gguf_find_key(ctx, "tokenizer.ggml.tokens");
+    if (id < 0 || gguf_get_kv_type(ctx, id) != GGUF_TYPE_ARRAY || gguf_get_arr_type(ctx, id) != GGUF_TYPE_STRING)
+        return {};
+    for (std::size_t i = 0; i < gguf_get_arr_n(ctx, id); ++i)
+        if (token == gguf_get_arr_str(ctx, id, i)) return i;
+    return {};
+}
+
 std::vector<std::byte> Shard::tokenizer() const {
     Gguf tokenizer(gguf_init_empty(), gguf_free);
     gguf_set_kv(tokenizer.get(), impl_->context.get());

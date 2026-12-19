@@ -97,9 +97,8 @@ export class Token2Wav {
         {
           directory,
           token: randomBytes(32).toString('hex'),
-          inputs: [{ type: 'input_audio' }],
-          architecture: 'minicpmo_mel',
-          fixed_floor: fixed,
+          inputs: [{ type: 'input_audio', fixed_floor: fixed }],
+          processor: 'minicpm_mel',
         },
         120000,
       );
@@ -115,7 +114,7 @@ export class Token2Wav {
       const directory = await mkdtemp(join(tmpdir(), 'tylo-media-'));
       try {
         const wav = await readFile(join(this.#assets, 'system_ref_audio.wav'));
-        await decodeMedia(directory, 0, 'input_audio', wav, 'minicpmo', 16000 * 600 * 4);
+        await decodeMedia(directory, 0, 'input_audio', wav, 16000 * 600 * 4);
         const data = await readFile(join(directory, '0.raw'));
         ref = new Float32Array(data.buffer, data.byteOffset, data.length / 4);
       } finally {

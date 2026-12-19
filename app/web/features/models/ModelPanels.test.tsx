@@ -3,7 +3,6 @@ import { useStudioSharedPresentation } from '../../tests/shared-presentation';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import type { useModelCatalog } from './useModelCatalog';
-import { LoadedModels } from './LoadedModels';
 import { LocalCheckpoints } from '@shared/features/models/LocalCheckpoints';
 import { ModelLoadPolicy } from '@shared/features/models/ModelLoadPolicy';
 import { ModelSettingsDialogView } from '@shared/features/models/ModelSettingsDialogView';
@@ -22,9 +21,7 @@ function catalog() {
     busy: false,
     artifacts: [],
     instances: [],
-    availableModelNames: [],
     modelFilter: '',
-    filteredInstances: [],
     filteredArtifacts: [],
     loadPinned: false,
     loadIdleTtl: null,
@@ -41,10 +38,9 @@ function catalog() {
 
 it('空列表操作仍打开模型目录', () => {
   const state = catalog();
-  render(<><LoadedModels catalog={state} /><LocalCheckpoints catalog={state} /></>);
-  fireEvent.click(screen.getByRole('button', { name: '添加模型' }));
+  render(<LocalCheckpoints catalog={state} />);
   fireEvent.click(screen.getByRole('button', { name: '选择模型文件夹' }));
-  expect(state.chooseModelDirectory).toHaveBeenCalledTimes(2);
+  expect(state.chooseModelDirectory).toHaveBeenCalledOnce();
 });
 
 it('固定与空闲卸载仍调用对应策略操作', () => {

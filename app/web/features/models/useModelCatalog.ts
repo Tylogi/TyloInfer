@@ -1,15 +1,15 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { modelsApi } from '../../shared/api/resources/models';
+import { invalidateNativeState } from '../../shared/api/nativeState';
 import { ApiError } from '../../shared/api/client';
 import type { ModelArtifact, ModelDeletionPlan, ModelDirectoryList } from '@shared/types/api';
 import type { ModelDraftSelection } from '@shared/types/catalog';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { useSettings } from '../settings/SettingsProvider';
-import { errorMessage, formatNumber } from '@shared/formatters';
+import { errorMessage } from '@shared/formatters';
 import { isStudio, selectLocalModelDirectory } from '../../studio';
-import { runtimeModelNames } from '@shared/features/runtime/modelSelection';
 import { STUDIO_PATHS, labPath } from '../../navigation';
 import { toast } from '../../stores/toastStore';
 import { useJobStore } from '../../stores/jobStore';
@@ -22,7 +22,6 @@ const defaultPreferences = (name: string): LoadPreferences => ({ context: readLo
 export function useModelCatalog() {
   const {
     runtime,
-    models,
     instances,
     studio,
     setSelectedModel,
@@ -34,9 +33,11 @@ export function useModelCatalog() {
   const jobs = useJobStore((state) => state.jobs);
   const { tr } = useSettings();
   const navigate = useNavigate();
-  const [artifacts, setArtifacts] = useState<ModelArtifact[]>([]);
+  const [listing, setListing] = useState<{ artifacts?: ModelArtifact[]; error?: string }>({});
+  const artifacts = listing.artifacts ?? [];
   const artifactRequest = useRef(0);
   const [busy, setBusy] = useState(false);
+  const [pendingLoadId, setPendingLoadId] = useState<string | null>(null);
   const [modelDeletion, setModelDeletion] = useState<ModelDeletionPlan | null>(null);
   const deletionTriggerRef = useRef<HTMLElement | null>(null);
   const observedActiveLoadJobIds = useRef(new Set<string>());
@@ -79,10 +80,8 @@ export function useModelCatalog() {
   const [modelDirectoryPath, setModelDirectoryPath] = useState(readModelDirectory);
   const modelBrowserTriggerRef = useRef<HTMLElement | null>(null);
   const canUseNativeModelPicker = isStudio() && studio?.config.mode !== 'remote';
-  const availableModelNames = runtimeModelNames(models, instances);
   const openStudioPage = (_view: string, page: 'models') =>
     navigate(labPath(page));
-  const artifactRevision = jobs.map((job) => job.id + ':' + job.status).join(',');
   function setModelBrowserOpen(open: boolean) {
     if (!open) {
       directoryRequest.current += 1;
@@ -102,67 +101,33 @@ export function useModelCatalog() {
     setModelBrowser(null);
     setModelBrowserError('');
     setModelBrowserLoading(false);
-    setArtifacts([]);
+    setListing({});
+    setPendingLoadId(null);
     updateModelBrowserOpen(false);
     setBusy(false);
     setModelDeletion(null);
     setSettingsModel(null);
     setLoadPreferences({});
   }, [connectionRevision]);
+  async function readArtifacts() {
+    const current = connectionScope();
+    const request = ++artifactRequest.current;
+    try {
+      const items = await modelsApi.modelArtifacts(false, true);
+      if (!current() || request !== artifactRequest.current) return;
+      setListing({ artifacts: items });
+      return items;
+    } catch (cause) {
+      if (!current() || request !== artifactRequest.current) return;
+      setListing(previous => ({ ...previous, error: errorMessage(cause, tr) }));
+    }
+  }
   useEffect(() => {
     if (!ready) return;
-    let disposed = false;
-    let polling = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    async function update() {
-      if (disposed || polling) return;
-      clearTimeout(timer);
-      polling = true;
-      try {
-        if (!document.hidden) await refreshRuntime(true);
-      } finally {
-        polling = false;
-        if (!disposed) timer = setTimeout(() => void update(), 5000);
-      }
-    }
-    function visible() { if (!document.hidden) void update(); }
-    document.addEventListener('visibilitychange', visible);
-    void update();
-    return () => { disposed = true; clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
+    void refreshRuntime(true);
+    void readArtifacts();
+    return () => { ++artifactRequest.current; };
   }, [ready, connectionRevision, refreshRuntime]);
-  useEffect(() => {
-    if (!ready) return;
-    let active = true;
-    let polling = false;
-    let reported = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    async function update() {
-      if (!active || polling) return;
-      clearTimeout(timer);
-      if (document.hidden) return;
-      polling = true;
-      const request = ++artifactRequest.current;
-      try {
-        const items = await modelsApi.modelArtifacts(true, true);
-        if (active && request === artifactRequest.current) { setArtifacts(items); reported = false; }
-      } catch (cause) {
-        if (active && request === artifactRequest.current && !reported) { reportError(cause); reported = true; }
-      } finally {
-        polling = false;
-        if (active) timer = setTimeout(() => void update(), 5000);
-      }
-    }
-    function visible() { if (!document.hidden) void update(); }
-    document.addEventListener('visibilitychange', visible);
-    window.addEventListener('focus', visible);
-    void update();
-    return () => {
-      active = false;
-      clearTimeout(timer);
-      document.removeEventListener('visibilitychange', visible);
-      window.removeEventListener('focus', visible);
-    };
-  }, [ready, connectionRevision, artifactRevision]);
   useEffect(() => {
     for (const job of jobs) {
       if (job.kind !== 'model.load') continue;
@@ -180,7 +145,6 @@ export function useModelCatalog() {
       }
     }
   }, [jobs]);
-  const filteredInstances = instances;
   const filteredArtifacts = useMemo(
     () =>
       artifacts.filter((item) =>
@@ -198,13 +162,7 @@ export function useModelCatalog() {
       if (artifact.asset_kind && artifact.asset_kind !== 'model') {
         throw new Error(tr('配套资产不能单独作为模型加载。', 'Companion assets cannot be loaded as standalone models.'));
       }
-      const options = loadPreferences[name] ?? defaultPreferences(name);
-      await requestLoad(artifact, options, companions, draftId, mtpId);
-      if (!current()) return;
-      navigate(STUDIO_PATHS.models);
-      await refreshRuntime(false);
-      if (!current()) return;
-      setSelectedModel(name);
+      await requestLoad(artifact, current, companions, draftId, mtpId);
     } catch (cause) {
       if (current()) reportError(cause);
     } finally {
@@ -229,8 +187,19 @@ export function useModelCatalog() {
       ...(mtpId !== undefined ? { mtp_artifact_id: mtpId, dflash2_artifact_id: null } : {}),
     };
   }
-  function requestLoad(artifact: ModelArtifact, options: LoadPreferences, companions?: string[], draftId?: string, mtpId?: string | null) {
-    return modelsApi.loadModel(artifact.id, options.context.context_size, 'auto', loadPolicy(artifact, options, companions, draftId, mtpId));
+  async function requestLoad(artifact: ModelArtifact, current: () => boolean, companions?: string[], draftId?: string, mtpId?: string | null) {
+    const options = loadPreferences[artifact.name] ?? defaultPreferences(artifact.name);
+    setPendingLoadId(artifact.id);
+    try {
+      await modelsApi.loadModel(artifact.id, options.context.context_size, 'auto', loadPolicy(artifact, options, companions, draftId, mtpId));
+      if (!current()) return;
+      setModelBrowserOpen(false);
+      navigate(STUDIO_PATHS.models);
+      await refreshRuntime(false);
+      if (current()) setSelectedModel(artifact.name);
+    } finally {
+      if (current()) setPendingLoadId(null);
+    }
   }
   async function saveModelSettings() {
     if (busy || !settingsModel) return;
@@ -248,10 +217,9 @@ export function useModelCatalog() {
 
   async function finishModelRegistration(names: string[], current: () => boolean) {
     if (!current()) return;
-    const request = ++artifactRequest.current;
-    const nextArtifacts = await modelsApi.modelArtifacts(true, true);
-    if (!current()) return;
-    if (request === artifactRequest.current) setArtifacts(nextArtifacts);
+    invalidateNativeState();
+    const nextArtifacts = await readArtifacts();
+    if (!current() || !nextArtifacts) return;
     const selected = nextArtifacts.filter((item) => names.includes(item.name));
     const registered = selected.filter(item => !item.asset_kind || item.asset_kind === 'model');
     if (!selected.length) {
@@ -277,9 +245,7 @@ export function useModelCatalog() {
         instances.some((item) => item.model === artifact.name && item.state !== 'failed') ||
         runtime?.model === artifact.name;
       if (!loaded && !artifact.gguf_companion_required) {
-        const options = loadPreferences[artifact.name] ?? defaultPreferences(artifact.name);
-        await requestLoad(artifact, options);
-        if (!current()) return;
+        return requestLoad(artifact, current);
       }
     }
     setModelBrowserOpen(false);
@@ -422,16 +388,12 @@ export function useModelCatalog() {
     if (busy || !modelDeletion) return;
     const plan = modelDeletion;
     setBusy(true);
-    ++artifactRequest.current;
     try {
       await modelsApi.deleteModel(plan.model_id, plan.token);
       if (!current()) return;
-      ++artifactRequest.current;
-      setArtifacts(items => items.filter(item => item.id !== plan.model_id));
+      setListing({ artifacts: artifacts.filter(item => item.id !== plan.model_id) });
       setModelDeletion(null);
-      const request = ++artifactRequest.current;
-      const next = await modelsApi.modelArtifacts(true, true);
-      if (current() && request === artifactRequest.current) setArtifacts(next);
+      await readArtifacts();
     } catch (cause) {
       if (current()) reportError(cause);
     } finally {
@@ -462,12 +424,12 @@ export function useModelCatalog() {
     runtime,
     artifacts,
     busy,
-    ready,
+    pendingLoadId,
+    catalogReady: listing.artifacts !== undefined,
+    catalogError: listing.error,
     instances,
-    availableModelNames,
     modelFilter,
     setModelFilter,
-    filteredInstances,
     filteredArtifacts,
     loadPinned,
     loadContext,

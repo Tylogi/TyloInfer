@@ -52,7 +52,6 @@ const qsaInspection = {
   },
   tensors: { weight: { nbytes: 100 } },
   qsa_cache_layout: {
-    version: 1,
     tokens_per_block: 4,
     quantize_tokens: 2048,
     gpu_view_bytes: 72,

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ModelAdapter } from '../../shared/inference/model-adapter.ts';
 import { modelOutput, outputDialect } from '../../shared/inference/model-output.ts';
 import type { GenerationEvent } from '../../shared/inference/types.ts';
 
@@ -16,8 +15,6 @@ const tools = [
     },
   },
 ];
-const adapter = new ModelAdapter();
-const record = { id: 'test', name: 'test', source: 'local' as const, bytes: 0 };
 const complete: GenerationEvent = {
   event: 'complete',
   finish_reason: 'stop',
@@ -43,11 +40,7 @@ for (const [architecture, markup] of Object.entries({
   test(
     architecture + ' handles split tags and parallel calls without a Python parser',
     async () => {
-      const prepared = architecture.startsWith('deepseek')
-        ? modelOutput(outputDialect(architecture)!, { tools })
-        : await adapter.prepare({ ...record, architecture }, [{ role: 'user', content: 'hello' }], {
-            tools,
-          });
+      const prepared = modelOutput(outputDialect(architecture)!, { tools });
       assert.equal(prepared.reasoningFormat, architecture.startsWith('deepseek') ? 'none' : 'auto');
       const events: GenerationEvent[] = [];
       for (const char of '<think>想</think>ok' + markup + '!')

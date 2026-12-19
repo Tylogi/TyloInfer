@@ -502,7 +502,7 @@ std::unique_ptr<Dfly2> load_dfly2(const CausalModel& model, const Config& target
     if ((config.fusion != "none" && config.fusion != "slot0") || config.recent_window > std::numeric_limits<int>::max())
         throw std::invalid_argument("unsupported DFly2 fusion or local window");
     const auto device = weights.placement.target;
-    auto key = prefix_cache_compatibility_key(draft_source, target.metadata.max_position_embeddings, device, "dfly2-v1");
+    auto key = prefix_cache_compatibility_key(draft_source, target.metadata.max_position_embeddings, device, "dfly2");
     auto draft = std::make_unique<Draft>(model, target, rope, std::move(config), device, std::move(key));
     const auto loader = weights.cache().loader(draft_source, weights.options, weights.placement);
     const TransformerWeightLoader projections{loader};

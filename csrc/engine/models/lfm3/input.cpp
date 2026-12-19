@@ -139,6 +139,10 @@ Input::Input(const std::filesystem::path& assets, const std::filesystem::path& w
     format = "gguf-q8_0-packed-w8a16";
 }
 Input::~Input() = default;
+bool Input::has_visual() const noexcept {
+    return impl_->hf && !config.vision.layers.empty() &&
+        impl_->hf->records().contains("model.vision_tower.patchifier.weight");
+}
 HostWeight Input::load(const std::string& name, const std::vector<std::int64_t>& shape, bool mapped) {
     const auto n = elements(shape);
     HostWeight result;

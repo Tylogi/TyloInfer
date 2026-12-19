@@ -9,13 +9,14 @@ import { presetsApi } from '../shared/api/resources/presets';
 import { modelObjects } from '../shared/api/resources/modelObjects';
 import { hubApi } from '../shared/api/resources/hub';
 import { recommendedCatalog, groupRecommendations, repositoryLabel } from '@shared/features/models/recommendedModels';
+import { summarizeInspection } from '@shared/inference/models/analysis';
 import { analysisView, artifactView } from '../shared/api/nativeViews';
 import type { ModelDescription } from '../shared/api/resources/modelObjects';
 
 const model: ModelDescription = { id: 'model-a', name: 'Sample', format: 'gguf', source: 'local', bytes: 1000,
   state: 'unloaded', activeRequests: 0, settings: {} };
 const inspection = { architecture: 'example', config: { model_type: 'qwen4_exp', num_hidden_layers: 1 },
-  qsa_cache_layout: { version: 1 }, sparse_attention: true, tensors: {}, experts: [], graph: {} };
+  qsa_cache_layout: { tokens_per_block: 4 }, sparse_attention: true, tensors: {}, experts: [], graph: {} };
 const calls: { path: string; method: string; body: any }[] = [];
 let handler: (path: string, method: string, body: any) => unknown | Promise<unknown>;
 beforeEach(() => {
@@ -34,6 +35,19 @@ beforeEach(() => {
     const result = await handler(url, init.method ?? 'GET', body);
     return result instanceof Response ? result : new Response(JSON.stringify(result), { headers: { 'Content-Type': 'application/json' } });
   }));
+});
+
+it('renders the registered summaries without scanning the directory or requesting analysis', async () => {
+  const summary = summarizeInspection({ ...inspection, tensors: {
+    'model.block.0.mlp.experts.down.weight': { nbytes: 64, dtype: 'Q8_0' },
+    'model.block.0.position_embedding.weight': { nbytes: 32 },
+  } });
+  handler = () => ({ models: ['a', 'b', 'c'].map(id => ({ ...model, id, summary })) });
+  const artifacts = await modelsApi.modelArtifacts(false, true);
+  expect(calls.map(call => call.path)).toEqual(['/api/models?components=true']);
+  expect(artifacts.filter(m => m.loadable).map(m => m.id)).toEqual(['a', 'b', 'c']);
+  expect(artifacts[0]).toMatchObject({ architecture: 'qwen4_exp', sparse_attention: true, qsa_cache_supported: true,
+    estimated_resident_weight_bytes: 64, ssd_ple_bytes: 32, dtypes: ['Q8_0'] });
 });
 
 it('uses the same encoded QSA precision for the load preview and actual loading', async () => {
@@ -65,9 +79,7 @@ it.each(['head-a', null])('loads a selected native MTP head (%s) and clears the 
   const accepted = await modelsApi.loadModel('Sample', 32768, 'auto', { mtp_artifact_id: headId, dflash2_artifact_id: null });
   await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'));
   expect(calls.find(c => c.path.endsWith('/load'))?.body).toMatchObject({ mtpModelId: headId, draftModelId: null, draftEnabled: true });
-  const artifact = artifactView({ ...model, settings: { mtpModelId: headId } }, {
-    tensors: { 'model.block.0.attention.key.weight': { nbytes: 8 }, 'predictor.block.0.attention.key.weight': { nbytes: 8 } },
-  });
+  const artifact = artifactView({ ...model, settings: { mtpModelId: headId }, gguf: { shards: 1, hasNativeMtp: true } });
   expect(artifact.native_mtp_draft).toBe(headId);
   expect(artifact.has_native_mtp).toBe(headId === null);
 });
@@ -143,7 +155,7 @@ it.each([[true, 262144], [false, 32768]])('uses the displayed default context fo
   const base = handler;
   handler = (path, method, body) => {
     if (path === '/api/models/model-a/analysis') return { ...inspection, sparse_attention: sparse,
-      qsa_cache_layout: sparse ? { version: 1 } : undefined };
+      qsa_cache_layout: sparse ? { tokens_per_block: 4 } : undefined };
     if (path.endsWith('/load')) return { ...model, state: 'loaded' };
     return base(path, method, body);
   };

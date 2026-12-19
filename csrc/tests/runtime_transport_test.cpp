@@ -1,15 +1,82 @@
 #include "engine/scheduler/scheduler.h"
 #include "engine/generation/step.h"
+#include "components/error.h"
 #include "components/protocol/protocol.h"
+#include "transport/src/media.h"
 #include <array>
 #include <atomic>
 #include <cassert>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <map>
+#include <optional>
+#include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 using namespace tyloi::engine;
 using namespace std::chrono_literals;
+
+std::string base64(const void* data, std::size_t size) {
+    static constexpr char alphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    std::string result;
+    result.reserve((size + 2) / 3 * 4);
+    for (std::size_t offset = 0; offset < size; offset += 3) {
+        const auto remaining = size - offset;
+        const std::uint32_t value = (std::uint32_t(bytes[offset]) << 16) |
+            (remaining > 1 ? std::uint32_t(bytes[offset + 1]) << 8 : 0) |
+            (remaining > 2 ? bytes[offset + 2] : 0);
+        result.push_back(alphabet[(value >> 18) & 63]);
+        result.push_back(alphabet[(value >> 12) & 63]);
+        result.push_back(remaining > 1 ? alphabet[(value >> 6) & 63] : '=');
+        result.push_back(remaining > 2 ? alphabet[value & 63] : '=');
+    }
+    return result;
+}
+
+template <typename Value>
+json tensor(const char* dtype, std::vector<std::int64_t> shape, const std::vector<Value>& values) {
+    return {{"dtype", dtype}, {"shape", std::move(shape)},
+        {"data_base64", base64(values.data(), values.size() * sizeof(Value))}};
+}
+
+json grid_media(std::optional<std::vector<std::string>> cached, bool image = true) {
+    const std::vector<std::int32_t> grid = image
+        ? std::vector<std::int32_t>{1, 1, 1, 2, 1, 1, 1, 1, 2}
+        : std::vector<std::int32_t>{2, 1, 1, 1, 1, 2};
+    const std::vector<std::int32_t> types = image
+        ? std::vector<std::int32_t>{1, 2, 2}
+        : std::vector<std::int32_t>{2, 2};
+    std::size_t rows = image ? 1 : 0;
+    if (!cached) rows += 4;
+    if (cached) {
+        for (const auto& hash : *cached) if (hash.empty()) rows += 2;
+    }
+    json result = {
+        {"processor", "grid_vision"},
+        {"pixel_values", tensor("float32", {static_cast<std::int64_t>(rows), 4},
+            std::vector<float>(rows * 4))},
+        {"vision_grid_thw", tensor("int32", {static_cast<std::int64_t>(types.size()), 3}, grid)},
+        {"vision_types", tensor("int32", {static_cast<std::int64_t>(types.size())}, types)},
+        {"video_grid_thw", tensor("int32", {2, 3},
+            std::vector<std::int32_t>(grid.begin() + (image ? 3 : 0), grid.end()))},
+    };
+    if (image)
+        result["image_grid_thw"] = tensor("int32", {1, 3}, std::vector<std::int32_t>{1, 1, 1});
+    if (cached) result["cached_video_hashes"] = *cached;
+    return result;
+}
+
+template <typename Function>
+void expect_api_error(Function&& function) {
+    bool rejected = false;
+    try { function(); }
+    catch (const tyloi::protocol::ApiError&) { rejected = true; }
+    assert(rejected);
+}
 
 struct FakeEngine final : Engine {
     struct Work { EngineRequest request; int steps = 0; };
@@ -226,6 +293,78 @@ void test_benchmark_input_contract() {
         assert(rejected);
     }
 }
+
+void test_cached_video_media_contract() {
+    using namespace tyloi::protocol;
+    const std::string first_hash(64, 'a');
+    const std::string second_hash(64, 'b');
+    const auto uncached = parse_mfq_vision(grid_media(std::nullopt));
+    assert(uncached.pixel_shape == std::vector<std::int64_t>({5, 4}));
+    assert(uncached.cached_video_hashes.empty());
+    auto cached = grid_media(std::vector<std::string>{first_hash, ""});
+    const auto parsed = parse_mfq_vision(cached);
+    assert(parsed.pixel_shape == std::vector<std::int64_t>({3, 4}));
+    assert(parsed.pixel_values.size() == 12);
+    assert(parsed.cached_video_hashes == std::vector<std::string>({first_hash, ""}));
+
+    const auto all_cached = parse_mfq_vision(
+        grid_media(std::vector<std::string>{first_hash, second_hash}, false));
+    assert(all_cached.pixel_shape == std::vector<std::int64_t>({0, 4}));
+    assert(all_cached.pixel_values.empty());
+
+    auto wrong_count = grid_media(std::vector<std::string>{first_hash});
+    expect_api_error([&] { (void)parse_mfq_vision(wrong_count); });
+    auto uppercase = grid_media(std::vector<std::string>{std::string(63, 'a') + "A", ""});
+    expect_api_error([&] { (void)parse_mfq_vision(uppercase); });
+    expect_api_error([&] {
+        (void)parse_mfq_vision({{"processor", "minicpmo"}, {"cached_video_hashes", json::array()}});
+    });
+
+    auto missing = cached;
+    missing.erase("cached_video_hashes");
+    expect_api_error([&] { (void)parse_mfq_vision(missing); });
+    MfqModelCapabilities model;
+    model.image_input = model.video_input = model.interleaved_vision = true;
+    const auto accepted = parse_media(cached, true, model);
+    assert(accepted.cached_video_hashes == parsed.cached_video_hashes);
+    model.interleaved_vision = false;
+    expect_api_error([&] { (void)parse_media(cached, true, model); });
+}
+
+void test_decision_media_contract() {
+    using namespace tyloi::protocol;
+    EngineInfo info;
+    info.multimodal = info.decisions = true;
+    info.capabilities.media_processor = "fixture";
+    info.capabilities.image_input = info.capabilities.video_input = info.capabilities.interleaved_vision = true;
+    assert(!decision_capabilities(info).image_input);
+    info.decision_capabilities = info.capabilities;
+    info.capabilities = {};
+    info.multimodal = false;
+    const auto capabilities = decision_capabilities(info);
+    assert(capabilities.image_input && capabilities.video_input && !info.capabilities.image_input);
+    auto body = nlohmann::ordered_json::parse(
+        R"({"state":"look","questions":{"z":{"type":"noul"},"a":{"type":"noul"}}})");
+    const auto original = body.dump();
+    body["mfq_multimodal"] = grid_media(std::nullopt);
+    EngineRequest work;
+    const auto parse = [&] { return parse_runtime_decision(work, body, capabilities, parse_d1_decision_request); };
+    expect_api_error(parse);
+    body["media_prompt"] = "<image><video><video>";
+    auto decision = parse();
+    assert(decision.input.model_format_request == original && decision.questions.front().id == "z");
+    assert(work.input.media && work.input.media->pixel_values.size() == 20);
+    assert(work.input.prompt == body["media_prompt"].get<std::string>());
+    EngineRequest second;
+    (void)parse_runtime_decision(second, json(body), capabilities, parse_decision_request);
+    assert(second.input.media && second.input.media->video_grid.size() == 6);
+    expect_api_error([&] { parse_runtime_decision(second, json(body), {}, parse_decision_request); });
+    body["mfq_multimodal"] = grid_media(std::vector<std::string>{std::string(64, 'a'), ""});
+    expect_api_error(parse);
+    body.erase("mfq_multimodal");
+    expect_api_error(parse);
+}
+
 void test_probability_contract() {
     using namespace tyloi::protocol;
     const auto request = parse_score_request({{"prompt", "Q:\nA:"}, {"continuations", {"A", "B"}}, {"mode", "next_token"}});
@@ -307,8 +446,30 @@ int main() {
     test_live_request_metrics();
     test_probability_contract();
     test_benchmark_input_contract();
+    test_cached_video_media_contract();
+    test_decision_media_contract();
     test_token_count_contract();
     test_decode_timing();
+    {
+        FakeEngine engine;
+        Scheduler::Limits limits;
+        limits.input_bytes = 64 * 1024;
+        limits.pixel_bytes = 128 * 1024;
+        TestScheduler scheduler(engine, limits);
+        auto input = request(0, 1);
+        auto& pixels = input.input.media.emplace().pixel_values;
+        pixels.resize(limits.pixel_bytes / sizeof(float));
+        drain(scheduler.submit(input));
+        pixels.push_back(0);
+        try { scheduler.submit(input); assert(false); }
+        catch (const MfqResourceExhausted&) {}
+        pixels.pop_back();
+        input.input.prompt.resize(limits.input_bytes);
+        try { scheduler.submit(input); assert(false); }
+        catch (const MfqResourceExhausted&) {}
+        input.input.prompt.clear();
+        drain(scheduler.submit(input));
+    }
     {
         FakeEngine engine;
         TestScheduler scheduler(engine);

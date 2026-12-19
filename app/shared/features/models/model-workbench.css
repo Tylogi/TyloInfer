@@ -2,8 +2,6 @@
 /* Model workbench hierarchy */
 .model-load-policy { margin-top: 16px; }
 .model-policy-panel { margin-top: 16px; }
-.loaded-model-panel .model-list { grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); margin-top: 0; }
-.loaded-model-panel .model-row { border: 0; padding: 4px 0; background: transparent; }
 .model-library-panel .model-list { grid-template-columns: 1fr; gap: 0; margin-top: 0; }
 .model-library-panel .model-row { grid-template-columns: 8px minmax(0, 1fr) minmax(300px, 430px) 224px; gap: 14px; border: 0; border-radius: 0; padding: 16px 0; background: transparent; }
 .model-library-panel .model-row + .model-row { border-top: 1px solid var(--line-soft); }

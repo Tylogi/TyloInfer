@@ -503,7 +503,7 @@ void validate_components(const tyloi::ModelGraph& graph) {
         (vision->tensor_root != "vision" || vision->implementation != "radio" ||
          vision->input_contract != tyloi::kRadioCpeInputContract || !vision->position_policy.empty()))
         throw std::runtime_error(
-            "Nemotron-H CUDA vision requires the radio/radio_cpe.v1 vision component");
+            "Nemotron-H CUDA vision requires the radio/radio_cpe vision component");
     if (const auto* predictor = graph.component("predictor"); predictor &&
         (predictor->tensor_root != "predictor" || predictor->implementation != "nemotron_h_mtp"))
         throw std::runtime_error(
@@ -782,6 +782,8 @@ void State::rollback_speculative(std::int64_t accepted) {
 
 std::vector<::tyloi::Tensor> State::storage() const {
     std::vector<::tyloi::Tensor> result;
+    for (const auto& value : images.storage())
+        if (value.defined()) result.push_back(value);
     const auto append = [&result](const ::tyloi::Tensor& tensor) {
         if (tensor && tensor.defined()) result.push_back(tensor);
     };

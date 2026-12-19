@@ -13,7 +13,9 @@
 #include <fstream>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <set>
+#include <string_view>
 
 namespace tyloi::models::lfm3::d1 {
 namespace {
@@ -141,9 +143,11 @@ public:
         return ids;
     }
 
-    std::string prefix(const RequestJson& state) const {
+    std::string prefix(const RequestJson& state, std::string_view media = {}) const {
         const auto text = state.is_string() ? state.get<std::string>() : state.dump(2);
-        return tokens_->piece(bos_, true) + "<|im_start|>user\n" + plain(text + "\n\n") + "\nQUESTION:\n";
+        // The processor's markers must bypass plain() to preserve tokenizer controls.
+        return tokens_->piece(bos_, true) + "<|im_start|>user\n" + std::string(media) +
+            plain(text + "\n\n") + "\nQUESTION:\n";
     }
 
     Choice prepare(const RequestJson& question, const std::string& shared) const {
@@ -308,6 +312,7 @@ public:
         auto scope = executor_->enter();
         runtime_ = std::make_unique<d1::Engine>(input, true, streamed);
         const auto weights = runtime_->ready();
+        multimodal_ = weights.at("vision_available").get<bool>();
         metrics_ = {{"ram_weight_bytes", weights.at("streamed_weight_bytes").get<double>()},
             {"resident_weight_bytes", weights.at("resident_packed_weight_bytes").get<double>() +
                 weights.at("resident_bf16_weight_bytes").get<double>()},
@@ -323,8 +328,17 @@ protected:
         info.max_requests = 1;
         info.vocab_size = prompts_.vocabulary();
         info.model_type = info.capabilities.family = "lfm3_d1";
-        info.capabilities.source = "native-d1-text";
+        info.capabilities.source = "native-d1";
         info.capabilities.text = false;
+        auto& decision = info.decision_capabilities;
+        decision = info.capabilities;
+        decision.text = true;
+        if (multimodal_) {
+            decision.media_processor = "d1";
+            decision.image_input = true;
+            decision.video_input = true;
+            decision.interleaved_vision = true;
+        }
         info.decisions = true;
         return info;
     }
@@ -342,16 +356,20 @@ protected:
     }
     void prepare_request(engine::Request& request, bool) override {
         if (!request.submitted.decision)
-            throw std::invalid_argument("d1 is a decision model; use /v1/systemone");
+            throw std::invalid_argument("d1 is a decision model; use the decide operation");
         request.decisions.emplace();
         request.output.emplace(request.input, nullptr, request.submitted.id);
     }
     engine::Generation generate(const engine::RequestId&, engine::Request& request) override {
         const auto& specification = *request.submitted.decision;
+        const auto& media = request.submitted.input.media;
+        const auto& media_prompt = request.submitted.input.prompt;
         if (specification.model_format_request.empty())
             throw std::invalid_argument("d1 requires a structured decision request");
+        if (media && !multimodal_)
+            throw std::invalid_argument("d1 vision weights are unavailable");
         const auto body = RequestJson::parse(specification.model_format_request);
-        const auto prefix = prompts_.prefix(body.at("state"));
+        const auto prefix = prompts_.prefix(body.at("state"), media_prompt);
         const auto shared = body.value("instructions", std::string{});
         std::vector<Choice> choices;
         std::vector<Packed> packs;
@@ -372,12 +390,22 @@ protected:
         auto& output = *request.output;
         const auto longest = std::max_element(packs.begin(), packs.end(),
             [](const auto& a, const auto& b) { return a.tokens.size() < b.tokens.size(); });
-        if (longest != packs.end() && executor_->transient_storage_bytes())
+        if (longest == packs.end()) throw std::invalid_argument("d1 requires at least one question");
+        if (executor_->transient_storage_bytes())
             borrow_execution_storage(Device(kCUDA, device_), runtime_->workspace_bytes(longest->tokens.size()));
+        std::optional<VisualInput> visual;
+        if (media && !output.stopped()) {
+            const auto& first = packs.front();
+            auto timer = executor_->timer();
+            visual = runtime_->prepare_media(*media, std::span(first.tokens).first(first.prefix_tokens));
+            timer->stop({visual->features});
+            output.metrics.multimodal_ms += timer->elapsed_ms();
+        }
         for (const auto& group : packs) {
             if (output.stopped()) co_return;
             const auto result = runtime_->evaluate({{"tokens", group.tokens}, {"question_ids", group.groups},
-                {"state_tokens", group.prefix_tokens}, {"slots", group.slots}, {"candidate_ids", group.candidates}});
+                {"state_tokens", group.prefix_tokens}, {"slots", group.slots}, {"candidate_ids", group.candidates}},
+                visual ? &*visual : nullptr);
             const auto elapsed = result.at("gpu_ms").front().get<double>();
             output.metrics.prefill_tokens += group.tokens.size();
             output.metrics.prefill_ms += elapsed;
@@ -454,6 +482,7 @@ private:
 
     int device_, set_size_ = 0;
     std::int64_t maximum_ = 0;
+    bool multimodal_ = false;
     Prompts prompts_;
     json cal_;
     engine::Metrics metrics_;

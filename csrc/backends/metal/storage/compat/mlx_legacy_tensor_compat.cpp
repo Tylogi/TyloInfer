@@ -1,7 +1,6 @@
 #include "mlx_legacy_tensor_compat.h"
 
 #include "mfq_container.h"
-#include "engine/models/source/legacy_graph.h"
 #include "engine/models/source/legacy_names.h"
 
 #include <stdexcept>
@@ -51,7 +50,7 @@ void install_legacy_tensor_compatibility(MfqContainer& model) {
 
 tyloi::ModelGraph effective_model_graph(const MfqContainer& model) {
     if (auto graph = model.model_graph()) return *graph;
-    return tyloi::synthesize_legacy_model_graph(
+    return tyloi::ModelGraph::infer(
         model.header().architecture,
         legacy_model_config(model),
         [&model](std::string_view name) {

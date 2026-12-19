@@ -1,6 +1,5 @@
 #include "engine/models/source/model_graph.h"
 #include "engine/models/source/model_config.h"
-#include "engine/models/source/legacy_graph.h"
 #include "engine/models/source/legacy_names.h"
 
 #include <iostream>
@@ -49,7 +48,6 @@ int main() {
           ],
           "capabilities": ["text", "vision", "speculative_prediction"]
         })json");
-        require(graph.schema_version == 1, "schema version mismatch");
         require(graph.graph_kind == "causal_lm", "graph kind mismatch");
         require(graph.backbone == "qwen3_5", "backbone mismatch");
         require(graph.tensor_namespace == "mfq.tensor", "namespace mismatch");
@@ -57,6 +55,8 @@ int main() {
         require(graph.has_component("vision"), "Vision component was lost");
         require(graph.component("vision")->implementation == "grid_vit",
                 "Vision implementation mismatch");
+        require(graph.component("vision")->input_contract == "grid_vision",
+                "legacy vision contract was not normalized");
         require(graph.component("vision")->position_policy == "grid_mrope",
                 "position policy mismatch");
         require(graph.has_component("predictor"), "predictor component was lost");
@@ -103,11 +103,11 @@ int main() {
             },
             "duplicate text component was accepted");
 
-        const std::unordered_set<std::string> legacy_qwen_tensors{
+        const std::unordered_set<std::string> inferred_qwen_tensors{
             "model.visual.patch_embed.proj.weight",
             "mtp.fc.weight",
         };
-        const auto legacy_qwen = tyloi::synthesize_legacy_model_graph(
+        const auto inferred_qwen = tyloi::ModelGraph::infer(
             "qwen3_8",
             R"json({
               "model_type":"qwen3_5",
@@ -116,34 +116,34 @@ int main() {
               "vision_config":{"depth":27}
             })json",
             [&](std::string_view name) {
-                return legacy_qwen_tensors.count(std::string(name)) != 0;
+                return inferred_qwen_tensors.count(std::string(name)) != 0;
             });
         require(
-            legacy_qwen.architecture == "qwen3_5" &&
-                legacy_qwen.backbone == "qwen3_5",
-            "legacy Qwen identity was not normalized");
+            inferred_qwen.architecture == "qwen3_5" &&
+                inferred_qwen.backbone == "qwen3_5",
+            "inferred Qwen identity was not normalized");
         require(
-            legacy_qwen.has_component("vision") &&
-                legacy_qwen.has_component("predictor"),
-            "legacy Qwen component inventory was not recovered");
+            inferred_qwen.has_component("vision") &&
+                inferred_qwen.has_component("predictor"),
+            "inferred Qwen component inventory was not recovered");
         require(
-            legacy_qwen.topology.text_layers == 64 &&
-                legacy_qwen.topology.vision_layers == 27 &&
-                legacy_qwen.topology.predictor_layers == 1,
-            "legacy Qwen topology was not recovered");
+            inferred_qwen.topology.text_layers == 64 &&
+                inferred_qwen.topology.vision_layers == 27 &&
+                inferred_qwen.topology.predictor_layers == 1,
+            "inferred Qwen topology was not recovered");
 
-        const auto legacy_qwen4 = tyloi::synthesize_legacy_model_graph(
+        const auto inferred_qwen4 = tyloi::ModelGraph::infer(
             "qwen4_exp-hf-full-mfq",
             R"json({"model_type":"qwen4_exp","text_config":{"model_type":"qwen4_exp_text","num_hidden_layers":2,"mtp_num_hidden_layers":1}})json",
             [](std::string_view name) {
                 return name == "predictor.fusion.hidden.weight";
             });
         require(
-            legacy_qwen4.has_component("predictor") &&
-                legacy_qwen4.topology.predictor_layers == 1,
-            "legacy Qwen4 split predictor fusion was not recovered");
+            inferred_qwen4.has_component("predictor") &&
+                inferred_qwen4.topology.predictor_layers == 1,
+            "inferred Qwen4 split predictor fusion was not recovered");
 
-        const auto qwen4_moe = tyloi::synthesize_legacy_model_graph(
+        const auto qwen4_moe = tyloi::ModelGraph::infer(
             "qwen4_moe",
             R"json({"model_type":"qwen4_moe","text_config":{"model_type":"qwen4_moe_text","num_hidden_layers":40,"mtp_num_hidden_layers":1},"vision_config":{"depth":27}})json",
             [](std::string_view name) {
@@ -170,11 +170,11 @@ int main() {
                 "mtp.layers.0.mlp.experts.down_proj",
             "Qwen4 MoE source tensors were not mapped to shared operators");
 
-        const std::unordered_set<std::string> legacy_v41_tensors{
+        const std::unordered_set<std::string> inferred_v41_tensors{
             "vision.patch_embedding.weight",
             "predictor.stage.0.main_projection.weight",
         };
-        const auto legacy_v41 = tyloi::synthesize_legacy_model_graph(
+        const auto inferred_v41 = tyloi::ModelGraph::infer(
             "deepseek_v41",
             R"json({
               "model_type":"deepseek_v41",
@@ -186,22 +186,22 @@ int main() {
               "vision_config":{"num_hidden_layers":32}
             })json",
             [&](std::string_view name) {
-                return legacy_v41_tensors.count(std::string(name)) != 0;
+                return inferred_v41_tensors.count(std::string(name)) != 0;
             });
         require(
-            legacy_v41.architecture == "deepseek_v41" &&
-                legacy_v41.backbone == "deepseek_v41",
-            "legacy DeepSeek-V4.1 was folded into the V4 runtime");
+            inferred_v41.architecture == "deepseek_v41" &&
+                inferred_v41.backbone == "deepseek_v41",
+            "inferred DeepSeek-V4.1 was folded into the V4 runtime");
         require(
-            legacy_v41.component("vision") != nullptr &&
-                legacy_v41.component("vision")->implementation ==
+            inferred_v41.component("vision") != nullptr &&
+                inferred_v41.component("vision")->implementation ==
                     "deepseek_v41_vision" &&
-                legacy_v41.component("predictor") != nullptr &&
-                legacy_v41.component("predictor")->implementation ==
+                inferred_v41.component("predictor") != nullptr &&
+                inferred_v41.component("predictor")->implementation ==
                     "deepseek_v41_dspark",
-            "legacy DeepSeek-V4.1 components were not recovered");
+            "inferred DeepSeek-V4.1 components were not recovered");
 
-        const auto generic = tyloi::synthesize_legacy_model_graph(
+        const auto generic = tyloi::ModelGraph::infer(
             "qwen2_legacy",
             R"json({"model_type":"qwen2","num_hidden_layers":32})json",
             [](std::string_view) { return false; });
@@ -401,7 +401,7 @@ int main() {
             v41_aliases.canonical_to_stored.at(
                 "predictor.stage.0.markov.embedding.weight") ==
                 "mtp.0.markov_head.embed.weight",
-            "legacy DeepSeek-V4.1 aliases were not canonicalized");
+            "inferred DeepSeek-V4.1 aliases were not canonicalized");
 
         const auto gemma_aliases = tyloi::models::legacy_names(
             "gemma4",

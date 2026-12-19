@@ -27,7 +27,8 @@ all: help
 help:
 	@echo "make build                       all three parts below"
 	@echo "make build engine|server|ui      one part: C++ runtime / TS server / Web UI"
-	@echo "make serve                       start Studio on http://127.0.0.1:11435 (needs make build)"
+	@echo "make serve [studio]              start Studio on http://127.0.0.1:11435 (needs make build)"
+	@echo "make serve agent                 start Agent Web on http://127.0.0.1:8092 (installs plugin once)"
 	@echo "make engine R=<target>           build one native target, e.g. a test binary"
 	@echo "make test engine                 build and run the native C++ tests (R=<target> for one)"
 	@echo "make dev                         build all three parts"
@@ -44,8 +45,7 @@ configure: $(BUILD_DIR)/CMakeCache.txt
 engine: configure
 	cmake --build $(BUILD_DIR) --target $(or $(R),$(TARGET)) --parallel $(JOBS)
 
-# Everything a local run needs; serve depends on none of it. A named part makes
-# make build <part> build just that part.
+# A named part makes make build <part> build just that part.
 build: $(or $(filter $(PARTS),$(MAKECMDGOALS)),$(PARTS))
 
 server: app/node_modules/.modules.yaml
@@ -54,6 +54,7 @@ server: app/node_modules/.modules.yaml
 dev: engine server ui
 
 app/node_modules/.modules.yaml: app/pnpm-lock.yaml app/pnpm-workspace.yaml app/package.json
+app/node_modules/.modules.yaml app/node_modules/.bin/dsh:
 	cd app && pnpm install --frozen-lockfile --prod=false
 
 ui: app/node_modules/.modules.yaml
@@ -62,9 +63,18 @@ ui: app/node_modules/.modules.yaml
 package: app/node_modules/.modules.yaml
 	node packaging/build.ts --app "$(or $(filter studio agent,$(MAKECMDGOALS)),studio)" $(if $(filter --clean,$(MAKECMDGOALS)),--clean)
 
-# Start only; run make build first so the runtime and Web UI exist.
+ifneq ($(filter agent,$(MAKECMDGOALS)),)
+serve: export TYLOINFER_RUNTIME := $(abspath $(RUNTIME))
+serve: $(if $(wildcard $(RUNTIME)),,engine) app/plugins/dist/dsh/package.json
+	node scripts/serve-agent.mjs
+
+app/plugins/dist/dsh/package.json: app/package.json $(wildcard app/plugins/*.ts app/plugins/*.yml app/plugins/host/*.ts app/plugins/client/*) | app/node_modules/.bin/dsh
+	cd app && pnpm build:plugins
+else
+# Studio uses the existing make build output.
 serve:
 	node app/dist/server/main.js --runtime "$(abspath $(RUNTIME))" --web app/web/dist
+endif
 
 # make test engine runs the native tests: the full build covers every test
 # executable CMake configured. R=<target> builds and runs that one only; engine
@@ -73,10 +83,16 @@ test: configure
 	cmake --build $(BUILD_DIR) $(if $(R),--target $(R),) --parallel $(JOBS)
 	ctest --test-dir $(BUILD_DIR) -R '$(or $(R),.)' --output-on-failure
 
-# With package, these goals are arguments, not separate build or cleanup jobs.
+# App names select the package or Web entry point.
+ifneq ($(filter package serve,$(MAKECMDGOALS)),)
+.PHONY: studio agent
+studio agent:
+	@:
+endif
+
 ifneq ($(filter package,$(MAKECMDGOALS)),)
-.PHONY: studio agent --clean
-studio agent --clean:
+.PHONY: --clean
+--clean:
 	@:
 ifneq ($(filter clean,$(MAKECMDGOALS)),)
 $(error Use 'make package $(or $(filter studio agent,$(MAKECMDGOALS)),studio) -- --clean')

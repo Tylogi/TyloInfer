@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { LocalCheckpoints } from '@shared/features/models/LocalCheckpoints';
-import { LoadedModels } from '@shared/features/models/LoadedModels';
 import { ModelLibrarySummary } from '@shared/features/models/ModelLibrarySummary';
 import { ModelDirectoryDialog } from '@shared/features/models/ModelDirectoryDialog';
 import { ModelSettingsDialogView } from '@shared/features/models/ModelSettingsDialogView';
@@ -10,7 +9,7 @@ import { ModelUnloadDialogView } from '@shared/features/models/ModelUnloadDialog
 import { ModelLoadProgress } from '@shared/features/models/ModelLoadProgress';
 import { MtpAccelerationControls, flashNextDraft } from '@shared/features/models/MtpAccelerationControls';
 import { draftLoadOptions } from '@shared/features/models/draftSelection';
-import { artifactView, loadOptions } from '@shared/views/nativeViews';
+import { loadOptions } from '@shared/views/nativeViews';
 import { instanceView } from '@shared/views/runtimeViews';
 import { loadContext } from './model-presentation.ts';
 import { CoreError } from './page-kit.tsx';
@@ -23,6 +22,7 @@ export function ModelsContent({ state, actions, api, write, refresh, tr, directo
   const [draftSelection, setDraftSelection] = useState({ mtpId: null, draftId: null, enabled: true }); const [companions, setCompanions] = useState([]);
   const [draftChanged, setDraftChanged] = useState(false);
   const [downloadingDraft, setDownloadingDraft] = useState(false);
+  const [pendingLoadId, setPendingLoadId] = useState(null);
   const [confirmReload, setConfirmReload] = useState(false);
   const [unload, setUnload] = useState(null); const [force, setForce] = useState(false);
   const [deletion, setDeletion] = useState(null); const [error, setError] = useState(null);
@@ -30,7 +30,7 @@ export function ModelsContent({ state, actions, api, write, refresh, tr, directo
   const [browsing, setBrowsing] = useState(false); const [browserError, setBrowserError] = useState(''); const [filesMode, setFilesMode] = useState(false);
   const trigger = useRef(null); const lifetime = useRef(0); const browseRevision = useRef(0);
   useEffect(() => () => { lifetime.current++; browseRevision.current++; }, []);
-  const artifacts = values.catalog?.value?.data ?? state.models.filter(m => m.source === 'local').map(m => ({ ...artifactView(m), loadable: false }));
+  const artifacts = values.catalog?.value?.data ?? [];
   const instances = values.instances?.value?.data ?? state.models.filter(m => !['unloaded', 'deleted'].includes(m.state)).map(instanceView);
   const runtime = values.status?.value;
   const blocked = Boolean(state.pending || state.uncertainty || write.busy || write.unknown);
@@ -58,7 +58,7 @@ export function ModelsContent({ state, actions, api, write, refresh, tr, directo
   async function register(file) {
     const directory = browser?.current_path; if (!directory) return;
     const result = await write.run(() => file ? api.register(`${directory.replace(/[\\/]$/, '')}/${file}`) : api.discover(directory));
-    if (result) { setFolder(directory); onDirectoryChange(false); refresh(); }
+    if (result) { setFolder(directory); onDirectoryChange(false); }
   }
   async function options() {
     const managed = { ...context, ssd_kv: context.automatic ? Boolean(artifact?.sparse_attention) : context.ssd_kv,
@@ -67,9 +67,9 @@ export function ModelsContent({ state, actions, api, write, refresh, tr, directo
       jev_weights: artifact?.structured_decisions ? context.jev_weights : undefined,
       jev_priority: artifact?.structured_decisions ? context.jev_priority : undefined,
       context_management: managed, pin: pinned, idle_ttl_seconds: pinned ? null : ttl, device_ids: devices,
-      gguf_companions: companions }), ...(draftChanged ? draftLoadOptions(draftSelection) : {}) };
+      gguf_companions: companions.length ? companions : undefined }), ...(draftChanged ? draftLoadOptions(draftSelection) : {}) };
     if (context.context_size == null) result.contextSize = Math.min(artifact?.default_context_size ?? 32768, artifact?.context_capacity || Infinity);
-    if (artifact?.qsa_cache_layout_version === 1 && result.kvPlacement !== 'vram' && result.kvAllocation !== 'dynamic') {
+    if (artifact?.qsa_cache_supported === true && result.kvPlacement !== 'vram' && result.kvAllocation !== 'dynamic') {
       if (!result.qsaMode || result.qsaMode === 'legacy') result.qsaMode = result.kvQuantizationBits === 4 ? 'tq4' : 'affine8';
       delete result.kvQuantizationBits;
     }
@@ -80,14 +80,16 @@ export function ModelsContent({ state, actions, api, write, refresh, tr, directo
   async function submit(load) {
     if (!selected || blocked || !ready) return;
     setError(null);
+    if (load) setPendingLoadId(selected.id);
     try { const settings = await options(); const result = await (load ? actions.load(selected.id, settings) : actions.configure(selected.id, settings)); if (result) { if (!load) setSelection(null); refresh(); } }
     catch (cause) { setError(cause); }
+    finally { if (load) setPendingLoadId(null); }
   }
   const readProfile = useCallback((id, signal) => api.cacheProfile(id, signal), [api]);
   const catalog = {
-    connectionRevision: 0, runtime, artifacts, busy: blocked, ready: !!values.catalog?.value, instances,
-    availableModelNames: artifacts.filter(m => m.loadable).map(m => m.name), modelFilter: query, setModelFilter: setQuery,
-    filteredArtifacts: artifacts.filter(m => m.name.toLowerCase().includes(query.toLowerCase())), filteredInstances: instances,
+    connectionRevision: 0, runtime, artifacts, busy: blocked, pendingLoadId, instances,
+    modelFilter: query, setModelFilter: setQuery,
+    filteredArtifacts: artifacts.filter(m => m.name.toLowerCase().includes(query.toLowerCase())),
     loadPinned: pinned, setLoadPinned: setPinned, loadIdleTtl: ttl, setLoadIdleTtl: setTtl,
     loadContext: context, setLoadContext: setContext, loadContextForModel: name => loadContext(state.models.find(m => m.name === name)?.settings),
     loadDeviceIds: devices, setLoadDeviceIds: setDevices, settingsModel: selection, setSettingsModel: setSelection, modelSettingsTriggerRef: trigger,
@@ -97,7 +99,7 @@ export function ModelsContent({ state, actions, api, write, refresh, tr, directo
     openModelFiles: async id => { rememberTrigger(); setFilesMode(true); onDirectoryChange(true); await browse(undefined, id); },
     modelDeletion: deletion, deletionTriggerRef: trigger, cancelModelDeletion: () => setDeletion(null),
     prepareModelDeletion: async id => { rememberTrigger(); try { const value = await api.deletion(id); setDeletion({ model_id: id, name: artifacts.find(m => m.id === id)?.name, files: value.files.map(f => f.path), total_bytes: value.bytes, token: value.token }); } catch (cause) { setError(cause); } },
-    confirmModelDeletion: async () => { if (deletion && await write.run(() => api.deleteModel(deletion.model_id, deletion.token))) { setDeletion(null); refresh(); } },
+    confirmModelDeletion: async () => { if (deletion && await write.run(() => api.deleteModel(deletion.model_id, deletion.token))) setDeletion(null); },
     modelBrowser: browser, modelBrowserOpen: directoryOpen, setModelBrowserOpen: open => { onDirectoryChange(open); if (!open) setFilesMode(false); },
     modelBrowserError: browserError, modelBrowserLoading: browsing, modelFilesMode: filesMode, modelBrowserTriggerRef: trigger,
     modelDirectoryPath: path, setModelDirectoryPath: setPath, modelFolderPath: folder,
@@ -117,9 +119,10 @@ export function ModelsContent({ state, actions, api, write, refresh, tr, directo
     {state.writeError && <CoreError error={state.writeError} floating />}{error && <CoreError error={error} floating />}
     {values.catalog?.error && <CoreError error={values.catalog.error} />}
     {state.uncertainty && <div role="alert"><p>{tr('请刷新并核实模型状态。', 'Refresh and verify the model state.')}</p><button disabled={!state.uncertainty.reviewed || state.loading} onClick={actions.acknowledge}>{tr('已核实状态', 'I verified the state')}</button></div>}
-    <ModelLibrarySummary artifacts={artifacts} instances={instances} folderPath={folder || values.catalog?.value?.directory} onChooseFolder={() => void catalog.chooseModelDirectory()} busy={blocked} tr={tr} />
-    <LocalCheckpoints catalog={catalog} capabilities={{ files: true, settings: true, modelDeletion: true, companions: true }} companionMode="both" />
-    {instances.some(instance => !artifacts.some(item => item.name === instance.model)) && <LoadedModels catalog={catalog} unlistedOnly />}
+    {values.catalog?.value && <>
+      <ModelLibrarySummary artifacts={artifacts} instances={instances} folderPath={folder || values.catalog?.value?.directory} onChooseFolder={() => void catalog.chooseModelDirectory()} busy={blocked} tr={tr} />
+      <LocalCheckpoints catalog={catalog} capabilities={{ files: true, settings: true, modelDeletion: true, companions: true }} companionMode="both" />
+    </>}
     <ModelDirectoryDialog catalog={catalog} showNativeOpen={false} registerModelFile={filesMode ? undefined : file => register(file)} registering={blocked} />
     <ModelSettingsDialogView key={selection ?? ''} catalog={catalog} disabled={blocked} loadReady={ready} onLoad={() => submit(true)} onSave={() => submit(false)} refreshRuntime={async () => refresh()}
       connectionScope={() => { const revision = lifetime.current; return () => lifetime.current === revision; }}

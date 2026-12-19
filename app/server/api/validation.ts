@@ -1,6 +1,6 @@
 import { ServerError } from "../../shared/inference/errors.ts";
 import type { GenerationOptions, Message } from "../../shared/inference/types.ts";
-import { messages as validateMessages } from "../sessions/validation.ts";
+import { messageParts, messages as validateMessages } from "../sessions/validation.ts";
 
 export function object(
   value: unknown,
@@ -54,6 +54,34 @@ export function integer(
 export function messages(value: unknown): Message[] {
   validateMessages(value);
   return value;
+}
+
+export function decision(value: unknown) {
+  const input = object(value);
+  if (input.media !== undefined) messageParts(input.media);
+  return input;
+}
+
+export function systemOne(value: unknown) {
+  const { images = [], videos = [], ...input } = object(value, [
+    "model", "state", "questions", "instructions", "chat_template_kwargs",
+    "cache_salt", "joint", "media", "images", "videos",
+  ]);
+  const count = Object.keys(object(input.questions)).length;
+  if (!count || count > 64)
+    throw new ServerError(400, "invalid_request_error", "Expected 1 to 64 named questions");
+  if (!Array.isArray(images) || !Array.isArray(videos) || images.length + videos.length > 64)
+    throw new ServerError(400, "invalid_media", "Expected arrays of up to 64 images and videos in total");
+  if (images.length || videos.length) {
+    if (input.media !== undefined)
+      throw new ServerError(400, "invalid_media", "Use either media or images and videos");
+    input.media = [
+      ...images.map(url => ({ type: "image_url", image_url: { url } })),
+      ...videos.map(url => ({ type: "video_url", video_url: { url } })),
+    ];
+  }
+  if (Array.isArray(input.media) && input.media.length) input.state ??= "";
+  return decision(input);
 }
 
 const OPTIONS = [

@@ -1,16 +1,17 @@
+import { loadJobProgress, type LoadProgress } from '@shared/views/loadProgress';
 import type { JobResource } from '@shared/types/api';
 import { ApiError, getApiBaseUrl, getApiToken } from './client';
 import { invalidateNativeState } from './nativeState';
 
 const operations = new Map<string, JobResource>();
-const progress = new Map<string, () => Promise<{ completed: number; total: number } | undefined>>();
+const progress = new Map<string, () => Promise<LoadProgress | undefined>>();
 let scope = '';
 function current() {
   const next = `${getApiBaseUrl()}\0${getApiToken()}`;
   if (next !== scope) { operations.clear(); progress.clear(); scope = next; }
   return scope;
 }
-export function startOperation(kind: string, payload: Record<string, unknown>, run: () => Promise<unknown>, poll?: () => Promise<{ completed: number; total: number } | undefined>): JobResource {
+export function startOperation(kind: string, payload: Record<string, unknown>, run: () => Promise<unknown>, poll?: () => Promise<LoadProgress | undefined>): JobResource {
   const origin = current(), now = new Date().toISOString();
   const job: JobResource = { id: `ui-${crypto.randomUUID()}`, kind, payload, status: 'running', progress: 0, cancel_requested: false, created_at: now, updated_at: now };
   operations.set(job.id, job);
@@ -37,8 +38,8 @@ export async function getOperation(id: string): Promise<JobResource | undefined>
   if (!job) return;
   const value = await progress.get(id)?.();
   if (value && job.status === 'running') {
-    job.progress = value.total ? value.completed / value.total : 0;
-    job.progress_data = { ...value, completed_layers: value.completed, total_layers: value.total }; job.updated_at = new Date().toISOString();
+    Object.assign(job, loadJobProgress(value));
+    job.updated_at = new Date().toISOString();
   }
   return { ...job };
 }

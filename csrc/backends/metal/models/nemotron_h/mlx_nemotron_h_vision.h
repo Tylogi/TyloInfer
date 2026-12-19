@@ -3,7 +3,7 @@
 #include "mfq_container.h"
 #include "mlx_multimodal.h"
 #include "mlx_pre_ln_vision.h"
-#include "models/nemotron_h/vision.h"
+#include "models/nemotron_h/vision_config.h"
 #include "nemotron_h_model.h"
 
 #include <cstdint>

@@ -532,6 +532,8 @@ inline void submit_routed_resident_upload(std::shared_ptr<RoutedResidentUpload> 
             try {
                 const cuda::DeviceGuard guard(transfer->device());
                 transfer->wait(*readers_done);
+                // Retire the producer event before publishing completion so it cannot race pinned RAM reclamation.
+                readers_done.reset();
                 const cuda::WaitingComputeScope waiting;
                 pack_routed_resident_copies(copies, packet);
                 queue_routed_resident_copies(copies, group_ends, packet,

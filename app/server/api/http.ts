@@ -1,72 +1,32 @@
 import { once } from "node:events";
-import type { IncomingMessage, ServerResponse } from "node:http";
-import { ServerError } from "../../shared/inference/errors.ts";
+import type { FastifyReply, FastifyRequest } from "fastify";
+
+declare module "fastify" {
+  interface FastifyRequest {
+    http: HttpRequest;
+  }
+}
 
 export class HttpRequest {
-  readonly request: IncomingMessage;
-  readonly response: ServerResponse;
+  readonly request: FastifyRequest;
+  readonly reply: FastifyReply;
   readonly url: URL;
   readonly signal: AbortSignal;
-  readonly #abort = new AbortController();
 
-  constructor(request: IncomingMessage, response: ServerResponse) {
+  constructor(request: FastifyRequest, reply: FastifyReply) {
     this.request = request;
-    this.response = response;
-    this.url = new URL(request.url ?? "/", "http://localhost");
-    this.signal = this.#abort.signal;
-    request.once("aborted", () => this.#abort.abort());
-    response.once("close", () => {
-      if (!response.writableFinished) this.#abort.abort();
+    this.reply = reply;
+    this.url = new URL(request.url, "http://localhost");
+    const controller = new AbortController();
+    this.signal = controller.signal;
+    reply.raw.once("close", () => {
+      if (!reply.raw.writableFinished) controller.abort();
     });
   }
 
-  async json(limit = 8 * 1024 * 1024): Promise<unknown> {
-    if (
-      !(this.request.headers["content-type"] ?? "")
-        .split(";")[0]
-        ?.trim()
-        .endsWith("/json")
-    )
-      throw new ServerError(415, "content_type", "Use application/json");
-    const chunks: Buffer[] = [];
-    let size = 0;
-    // Keep the request alive so the error handler can send a 413 response.
-    for await (const raw of this.request.iterator({ destroyOnReturn: false })) {
-      const chunk = Buffer.from(raw as Uint8Array);
-      size += chunk.length;
-      if (size > limit) {
-        this.request.resume();
-        throw new ServerError(
-          413,
-          "body_too_large",
-          "Request body is too large",
-        );
-      }
-      chunks.push(chunk);
-    }
-    try {
-      return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    } catch {
-      throw new ServerError(
-        400,
-        "invalid_json",
-        "Request body must contain valid JSON",
-      );
-    }
-  }
-
-  send(value: unknown, status = 200): void {
-    if (this.response.destroyed) return;
-    this.response.writeHead(status, {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-    });
-    this.response.end(JSON.stringify(value));
-  }
-
-  stream(): void {
-    if (!this.response.headersSent)
-      this.response.writeHead(200, {
+  private stream(): void {
+    if (!this.reply.raw.headersSent)
+      this.reply.raw.writeHead(200, {
         "content-type": "text/event-stream; charset=utf-8",
         "cache-control": "no-store",
         "x-accel-buffering": "no",
@@ -87,9 +47,9 @@ export class HttpRequest {
     );
   }
 
-  async write(value: string | Uint8Array): Promise<void> {
+  private async write(value: string): Promise<void> {
     this.signal.throwIfAborted();
-    if (!this.response.write(value))
-      await once(this.response, "drain", { signal: this.signal });
+    if (!this.reply.raw.write(value))
+      await once(this.reply.raw, "drain", { signal: this.signal });
   }
 }

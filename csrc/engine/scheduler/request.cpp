@@ -2,13 +2,16 @@
 #include "../requests/processor.h"
 #include "components/error.h"
 
+#include <algorithm>
+
 namespace tyloi::engine {
 
 void prepare_request(Request &current, const TextProcessor *text, const EngineInfo &info, bool batched, bool mtp_available) {
     if (current.submitted.decision) {
         if (!text || !info.decisions)
             throw InferenceInputError(InferenceInputErrorCode::Unsupported, "decision reads are unavailable for this model");
-        current.decisions = text->prepare_decisions(*current.submitted.decision, info.max_context);
+        current.decisions = text->prepare_decisions(*current.submitted.decision, info.max_context,
+            current.submitted.input.prompt);
         current.input.sampling.max_tokens = 1;
         current.output.emplace(current.input, nullptr, current.submitted.id);
         return;
@@ -32,6 +35,8 @@ void prepare_request(Request &current, const TextProcessor *text, const EngineIn
     if (input.vision && input.cache_plan.minimum_cached_tokens)
         throw InferenceInputError(InferenceInputErrorCode::Invalid,
             "minimum cached tokens requires text-only input", "mfq_min_cached_tokens");
+    // The configured candidate limit can exceed a small model's vocabulary.
+    input.sampling.top_k = std::min(input.sampling.top_k, info.vocab_size);
     input.sampling.max_tokens = plan.generation_tokens;
     input.cache_plan.stable_prefix_tokens = plan.stable_prefix_tokens;
     try {

@@ -17,6 +17,11 @@ using Snapshot = TextSessionState;
 using Restore = tyloi::state::SessionRestore;
 using tyloi::models::SessionOps;
 
+static bool same_snapshot(const Snapshot& a, const Snapshot& b) {
+    return a.mtp.has_value() == b.mtp.has_value() && a.input_key == b.input_key &&
+        a.tokens == b.tokens && a.media_spans == b.media_spans;
+}
+
 SessionResult SessionCache::control(const SessionCommand &command) {
     if (command.kind != SessionCommand::Kind::metrics) ++revision_;
     switch (command.kind) {
@@ -74,7 +79,7 @@ Restore SessionCache::restore_best(tyloi::models::State &state, tyloi::Executor&
         tyloi::weights::Cache& weights, Budget& budget, tyloi::models::Mtp *mtp,
         const std::string &requested_session, const std::vector<int64_t> &prompt,
         size_t maximum_prefix_tokens, const std::string &input_key,
-        const std::function<void()>& before_restore) {
+        const std::function<void()>& before_restore, std::span<const MediaSpan> media) {
     if (!supported_ || prompt.size() < 2) return {};
     if (mtp && (!state.predictor || !state.predictor->belongs_to(*mtp) ||
                 !mtp->supports_session_state(*state.predictor))) return {};
@@ -84,7 +89,8 @@ Restore SessionCache::restore_best(tyloi::models::State &state, tyloi::Executor&
         return restore_paged(std::move(candidate), state, executor, weights, budget,
             requested_session, prompt.size(), mtp);
     };
-    const bool paged = paged_cache_ && snapshots_.max_sessions() && state.supports_paged_text_session_state();
+    const bool paged = media.empty() && paged_cache_ && snapshots_.max_sessions() &&
+        state.supports_paged_text_session_state();
     if (paged && !native_hot_snapshots_) {
         if (auto match = find_paged(prompt, limit, 0, mtp, input_key))
             return restore_paged_match(std::move(*match));
@@ -94,7 +100,8 @@ Restore SessionCache::restore_best(tyloi::models::State &state, tyloi::Executor&
     auto match = snapshots_.find_best(
         (native_hot_snapshots_ || host_snapshots_) && requested_session.empty() ? "\x01prefix-global" : requested_session,
         prompt, maximum_prefix_tokens, [&](const Snapshot &saved) {
-            return saved.input_key == input_key && (!mtp || saved.mtp.has_value());
+            return saved.input_key == input_key && (!mtp || saved.mtp.has_value()) &&
+                matches_media_prefix(saved.media_spans, media, saved.tokens.size());
         });
     const auto restore_hot = [&](const Snapshot& snapshot) {
         if (before_restore) before_restore();
@@ -169,9 +176,7 @@ Restore SessionCache::restore_paged(PagedMatch match, tyloi::models::State &stat
     restored.mtp_last_target_hidden = tyloi::state::restore(state, match.snapshot, executor, weights, budget, mtp);
     if (native_hot_snapshots_ && snapshots_.enabled())
         snapshots_.store(requested_session.empty() ? "\x01prefix-" + std::to_string(++anonymous_snapshots_) : requested_session,
-            std::move(match.snapshot), [](const Snapshot &saved, const Snapshot &candidate) {
-                return saved.tokens == candidate.tokens && saved.input_key == candidate.input_key;
-            });
+            std::move(match.snapshot), same_snapshot);
     if (!requested_session.empty()) paged_bindings_.bind(requested_session, std::move(match.blocks), restored.tokens);
     paged_cache_->record_match(restored.tokens);
     if (trace_) {
@@ -191,8 +196,8 @@ void SessionCache::store(const std::string &session_id, Snapshot state) {
         if (!host) throw std::logic_error("RAM prefix state contains a device tensor");
     } else reserve_ram(state.bytes);
     const bool paged_mtp = SessionOps::paged_mtp(state);
-    bool paged_media = state.input_key.empty();
-    paged_media |= SessionOps::paged_media(state);
+    const bool paged_media = state.media_spans.empty() &&
+        (state.input_key.empty() || SessionOps::paged_media(state));
     if (paged_cache_ && paged_media && (!state.mtp.has_value() || paged_mtp)) {
         store_paged(session_id, state);
         if (!native_hot_snapshots_) return;
@@ -210,9 +215,7 @@ void SessionCache::store(const std::string &session_id, Snapshot state) {
     const auto stored = snapshots_.store(
         (native_hot_snapshots_ || host_snapshots_) && session_id.empty()
             ? "\x01prefix-" + std::to_string(++anonymous_snapshots_) : session_id,
-        std::move(state), [](const Snapshot &saved, const Snapshot &candidate) {
-        return saved.tokens == candidate.tokens && saved.input_key == candidate.input_key;
-    });
+        std::move(state), same_snapshot);
     if (trace_ && stored) {
         std::cerr << "runtime_session_cache action=store session=" << session_id
                   << " tokens=" << stored.state->tokens.size()

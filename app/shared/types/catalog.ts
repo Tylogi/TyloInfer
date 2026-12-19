@@ -9,12 +9,10 @@ export interface ModelCatalog {
     runtime: RuntimeStatus | null;
     artifacts: ModelArtifact[];
     busy: boolean;
-    ready: boolean;
+    pendingLoadId: string | null;
     instances: RuntimeInstance[];
-    availableModelNames: string[];
     modelFilter: string;
     setModelFilter: Dispatch<SetStateAction<string>>;
-    filteredInstances: RuntimeInstance[];
     filteredArtifacts: ModelArtifact[];
     loadPinned: boolean;
     loadContext: LoadContextDefaults;

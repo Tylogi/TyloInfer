@@ -1,6 +1,7 @@
 #include "engine/backends/cuda/load.h"
 #include "engine/engine.h"
 #include "engine/config.h"
+#include "engine/io/path.h"
 #include "engine/models/common/load.h"
 #include "engine/models/prepare.h"
 #include "engine/ops/ops.h"
@@ -52,7 +53,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
 } // namespace
 
 std::unique_ptr<engine::Engine> load(tyloi::engine::EngineOptions options) {
-    const auto path = std::filesystem::u8path(options.model_path);
+    const auto path = path_from_utf8(options.model_path);
     if (models::lfm3::d1::has_model_config(path))
         return models::lfm3::d1::load_decision_engine(path, options.context_size,
             !options.jev_full_vram.value_or(false), options.device.index);
@@ -119,17 +120,18 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                     ? env_text("TYLOINFER_DFLASH2_DRAFT", {}) : options.dflash2_draft_path;
                 const auto native_draft = env_value("TYLOINFER_MTP_NATIVE_GGUF");
                 const bool native_predictor = block_draft.empty() && env_int("TYLOINFER_LOAD_NATIVE_MTP", 1, 0, 1);
+                const auto model_path = path_from_utf8(options.model_path);
                 auto companions = options.gguf_companions;
                 if (native_draft) {
                     if (!block_draft.empty())
                         throw std::invalid_argument("native MTP and DFlash2 drafts cannot both be selected");
                     if (!native_predictor)
                         throw std::invalid_argument("an external native MTP draft requires TYLOINFER_LOAD_NATIVE_MTP=1");
-                    if (!tyloi::is_gguf_file(std::filesystem::u8path(options.model_path)))
+                    if (!tyloi::is_gguf_file(model_path))
                         throw std::invalid_argument("an external MTP GGUF requires a GGUF target");
-                    companions.push_back(std::filesystem::u8path(*native_draft));
+                    companions.push_back(path_from_utf8(*native_draft));
                 }
-                source = tyloi::open_model_source(options.model_path, companions);
+                source = tyloi::open_model_source(model_path, companions);
                 if (native_draft && !source->find_tensor("predictor.embedding_norm.weight"))
                     throw std::invalid_argument("the MTP GGUF companion has no canonical predictor tensors");
                 auto definition = models::config_json(*source, options.config_path);

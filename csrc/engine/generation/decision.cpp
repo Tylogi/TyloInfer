@@ -1,7 +1,9 @@
 #include "engine/engine.h"
 #include "engine/generation/prefill/prefill.h"
+#include "engine/generation/prefill/preparation.h"
 #include "engine/generation/session.h"
 #include "engine/models/source/decision.h"
+#include "engine/models/common/vision/grid_vision.h"
 #include "engine/ops/ops.h"
 #include "engine/scheduler/request.h"
 #include "engine/state/session/sessions.h"
@@ -73,6 +75,8 @@ StepSequence<EventData> Engine::generate_decisions(Request& request) {
     auto& state = *request.state;
     const auto& decisions = *request.decisions;
     const auto* spec = model_->decisions();
+    auto& media = request.submitted.input.media;
+    if (media && decisions.reads.size() > 1) index_grid_pixels(*media);
     const auto& first = decisions.reads.front().prompt;
     auto common = first.size();
     for (const auto& read : decisions.reads) {
@@ -89,7 +93,7 @@ StepSequence<EventData> Engine::generate_decisions(Request& request) {
         reset();
         if (budget_->retire_borrowed_dense_graphs()) budget_->restore_dense(config_.device, 0);
     }};
-    const bool caching = decisions.prefix_cache && cache_->persistent_prefix_enabled() &&
+    const bool caching = !media && decisions.prefix_cache && cache_->persistent_prefix_enabled() &&
         state.supports_text_session_state();
     const std::string readout = spec ? (spec->vocabulary_readout ? "vocabulary" : "trained") : "base";
     for (const auto& read : decisions.reads) {
@@ -102,6 +106,12 @@ StepSequence<EventData> Engine::generate_decisions(Request& request) {
             "", read.prompt, boundary, key).tokens : 0;
         if (prefix && reused != prefix) reused = 0;
         if (!reused) reset();
+        std::optional<models::Prepared> prepared;
+        if (media) {
+            Preparation preparation(model_->prepare(read.prompt, *media, state), *executor_, *weights_);
+            while (auto pending = preparation.advance(output, prepared)) co_yield *pending;
+            if (output.stopped()) co_return;
+        }
         Tensor hidden;
         double prefill_ms = 0.0;
         for (auto offset = reused; offset < total;) {
@@ -111,6 +121,8 @@ StepSequence<EventData> Engine::generate_decisions(Request& request) {
             const auto count = prefix ? limit - offset : std::min<std::size_t>(limit - offset, compute);
             models::Input input;
             input.ids = ops::reshape(ops::tensor(std::span(read.prompt).subspan(offset, count), config_.device), {1, -1});
+            if (prepared && prepared->transformed())
+                slice_prepared_prefill(input, *prepared, offset, count);
             input.advance = true;
             input.bidirectional_prefix = read.bidirectional_prefix;
             input.discard_history = !reused && !offset && !boundary && count == total;

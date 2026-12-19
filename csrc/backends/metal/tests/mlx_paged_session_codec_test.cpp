@@ -150,6 +150,17 @@ int main() {
     const auto encoded =
         MlxPagedSessionCodec<MlxMiniCPMO45TextSessionState>::encode(mini, 4);
     require(encoded.size() == 2, "MiniCPM block encode count mismatch");
+    auto stale_namespace = std::make_shared<std::vector<std::uint8_t>>(*encoded.front());
+    const std::uint8_t stale_magic[] = {'M', 'F', 'Q', 'M', 'L', 'X', '1', 0};
+    std::memcpy(stale_namespace->data(), stale_magic, sizeof(stale_magic));
+    bool stale_rejected = false;
+    try {
+        (void)MlxPagedSessionCodec<MlxMiniCPMO45TextSessionState>::decode(
+            {stale_namespace, encoded[1]}, mini.tokens, 4);
+    } catch (const std::exception&) {
+        stale_rejected = true;
+    }
+    require(stale_rejected, "stale MLX cache namespace was accepted");
     const auto encoded_second =
         MlxPagedSessionCodec<MlxMiniCPMO45TextSessionState>::encode_block(
             mini, 4, 1);

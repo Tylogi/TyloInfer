@@ -3,6 +3,7 @@
 #include "engine/state/recurrent/state.h"
 #include "engine/state/kv/view.h"
 #include "engine/models/state.h"
+#include "engine/state/media.h"
 #include "engine/models/session/snapshot.h"
 
 #include <cstdint>
@@ -71,6 +72,7 @@ public:
     const std::vector<Layout>& layout() const noexcept { return layout_; }
 
     std::vector<LayerState> layers;
+    tyloi::cache::Media images;
     std::int64_t cache_pos = 0, decode_position_delta = 0, batch = 0;
     std::int64_t speculative_start = -1, speculative_confirmed = 0;
 

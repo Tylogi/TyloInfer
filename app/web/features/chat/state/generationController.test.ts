@@ -44,7 +44,6 @@ function persisted(status: ResponseResource['status'] = 'completed'): Conversati
 
 function delta(text: string): ResponseFrame {
   return {
-    protocol_version: '1.0',
     session_id: 'session-a',
     sequence: 1,
     timestamp: '',

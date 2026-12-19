@@ -10,13 +10,13 @@ import { downloadServices } from './download-services';
 import { downloadJob } from '@shared/catalog/downloadPresentation';
 import { OptimizationPackagesView } from '@shared/features/connections/OptimizationPackagesView';
 
-export function DownloadsContent({ values, api, tr, refreshKey, refresh, write, initialTab = 'official' }) {
+export function DownloadsContent({ values, api, tr, refreshKey, write, initialTab = 'official' }) {
   const [tab, setTab] = useState(initialTab);
   const [error, setError] = useState('');
-  const [downloads, setDownloads] = useState([]);
+  const [downloads, setDownloads] = useState(values.downloads?.value?.downloads ?? []);
   const [busy, setBusy] = useState(null);
   const [confirmation, setConfirmation] = useState(null);
-  const [location, setLocation] = useState(null);
+  const [location, setLocation] = useState(values.download_directory?.value?.directory ?? null);
   const [directoryInput, setDirectoryInput] = useState('');
   const pending = useRef(null);
   const alive = useRef(true);
@@ -66,7 +66,7 @@ export function DownloadsContent({ values, api, tr, refreshKey, refresh, write, 
   }
   async function setDirectory() {
     if (blocked) return; setBusy('directory');
-    try { const value = await run(() => api.configureDownloadDirectory({ path: directoryInput })); if (value && alive.current) { setLocation(value.directory); setDirectoryInput(''); refresh?.(); } }
+    try { const value = await run(() => api.configureDownloadDirectory({ path: directoryInput })); if (value && alive.current) { setLocation(value.directory); setDirectoryInput(''); } }
     catch (cause) { if (alive.current) setError(cause.message); }
     finally { if (alive.current) setBusy(null); }
   }

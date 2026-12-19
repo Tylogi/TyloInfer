@@ -1,8 +1,7 @@
 #pragma once
 
 #include "engine/models/common/mtp.h"
-#include "engine/models/nemotron_h/radio_vision.h"
-#include "engine/state/media.h"
+#include "engine/models/nemotron_h/vision.h"
 
 #include <memory>
 #include <optional>
@@ -13,9 +12,8 @@ namespace tyloi::weights { struct Loader; }
 namespace tyloi::cuda::nemotron_h {
 
 struct Components {
-    std::optional<CudaRadioPromptComponent> radio_vision;
+    std::optional<Vision> vision;
     std::unique_ptr<tyloi::models::Mtp> mtp;
-
 };
 
 Components load_components(Model& model, const tyloi::weights::Loader& weights,

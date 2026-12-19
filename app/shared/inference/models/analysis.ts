@@ -1,12 +1,12 @@
+import { decisionWeightMemory } from './cache-profile.ts';
+import { modelComponents } from './components.ts';
+
 // The native inspector resolves canonical names and measures quantized rows.
 const LAYER = /^model\.block\.(\d+)\./;
 const EXPERT = /\.experts\.(?:(\d+)\.)?(gate_up|gate|up|down)(?:_proj)?(?:\.weight)?$/;
 const INTEGER = new Set(['I32', 'I64', 'U32', 'U64', 'U8', 'I8', 'BOOL']);
 
-function labels(name: string): [string, string, number | null] {
-  const match = LAYER.exec(name);
-  const layer = match ? Number(match[1]) : null;
-  const suffix = match ? name.slice(match[0].length) : name;
+function tensorCategory(name: string) {
   let category: string;
   if (name.startsWith('predictor.')) category = 'predictor';
   else if (!name.startsWith('model.')) category = name.split('.', 1)[0] ?? '';
@@ -18,9 +18,17 @@ function labels(name: string): [string, string, number | null] {
     category = 'ple';
   else if (name.includes('.mlp.router.')) category = 'router';
   else if (name.includes('.mlp.')) category = 'ffn';
-  else if (suffix.includes('embedding') || suffix.includes('embed_tokens')) category = 'embedding';
-  else if (suffix.includes('output.weight') || suffix.includes('lm_head')) category = 'output';
+  else if (name.includes('embedding') || name.includes('embed_tokens')) category = 'embedding';
+  else if (name.includes('output.weight') || name.includes('lm_head')) category = 'output';
   else category = 'other';
+  return category;
+}
+
+function labels(name: string): [string, string, number | null] {
+  const match = LAYER.exec(name);
+  const layer = match ? Number(match[1]) : null;
+  const suffix = match ? name.slice(match[0].length) : name;
+  const category = tensorCategory(name);
   const expert = EXPERT.exec(name);
   let projection =
     category === 'routed_experts' && expert?.[2]
@@ -34,6 +42,67 @@ function labels(name: string): [string, string, number | null] {
   }
   return [category, projection, layer];
 }
+
+type Fields = Record<string, unknown>;
+function fields(value: unknown): Fields {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Fields : {};
+}
+
+export function storedTensors(inspection: Fields): [string, Fields][] {
+  const storage = fields(inspection.tensors);
+  return Object.entries(storage).filter(([name]) => {
+    const member = /^(.*\.mlp\.experts\.)\d+\.(.+)$/.exec(name);
+    return !member?.[1] || !member[2] || !Object.hasOwn(storage, member[1] + member[2]);
+  }).map(([name, tensor]) => [name, fields(tensor)]);
+}
+
+// Registration only needs storage totals, never per-expert rows or a graph.
+export function summarizeInspection(inspection: Fields, format?: string) {
+  const config = fields(inspection.config);
+  const text = fields(config.text_config ?? config);
+  const architecture = text.model_type ?? inspection.architecture;
+  const target = inspection.dflash2_target ?? config.target_model_name ?? config.target_model;
+  const tensors = storedTensors(inspection);
+  const components = format === 'gguf' ? undefined : modelComponents(inspection);
+  const dtypes = new Set<string>();
+  const weights = { dense: 0, experts: 0, embedding: 0 };
+  let pleBytes = 0, tensorCount = 0;
+  for (const [name, tensor] of tensors) {
+    // Match the native MFQ analyzer's exclusion of non-weight records.
+    if (format === 'tq' && (tensor.dtype === 'I32' || tensor.dtype === 'I64' || tensor.dtype === 'BLOB')) continue;
+    tensorCount++;
+    if (typeof tensor.dtype === 'string') dtypes.add(tensor.dtype);
+    const bytes = typeof tensor.nbytes === 'number' ? tensor.nbytes : 0;
+    switch (tensorCategory(name)) {
+      case 'ple': pleBytes += bytes; break;
+      case 'routed_experts': weights.experts += bytes; break;
+      case 'embedding': weights.embedding += bytes; break;
+      case 'predictor': break;
+      default: weights.dense += bytes;
+    }
+  }
+  return {
+    architecture: typeof architecture === 'string' ? architecture : '',
+    contextCapacity: typeof text.max_position_embeddings === 'number' ? text.max_position_embeddings : null,
+    defaultContextSize: typeof inspection.default_context_size === 'number' ? inspection.default_context_size
+      : inspection.sparse_attention ? 262144 : 32768,
+    sparseAttention: inspection.sparse_attention === true,
+    qsaCacheSupported: fields(inspection.qsa_cache_layout).tokens_per_block === 4,
+    structuredDecisions: inspection.structured_decisions === true,
+    decisionMemory: inspection.structured_decisions ? decisionWeightMemory(config, inspection) : undefined,
+    assetKind: components?.component ?? (typeof inspection.asset_kind === 'string' ? inspection.asset_kind : undefined),
+    hasNativeMtp: components?.hasNativeMtp,
+    draftTarget: typeof target === 'string' ? target : undefined,
+    companionRequired: inspection.gguf_companion_required === true,
+    shards: Array.isArray(inspection.paths) ? inspection.paths.length : 1,
+    tensorCount,
+    dtypes: [...dtypes],
+    weights: tensorCount ? weights : undefined,
+    pleBytes: tensorCount ? pleBytes : null,
+  };
+}
+
+export type ModelSummary = ReturnType<typeof summarizeInspection>;
 
 function metadata(name: string, record: Record<string, unknown>) {
   const shape: number[] = Array.isArray(record.shape) ? record.shape : [];

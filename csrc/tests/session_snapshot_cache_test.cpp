@@ -59,35 +59,48 @@ public:
 void test_prefix_identity_survives_backbone_aliases() {
     for (const auto& [architecture, backbone, codec] :
          std::vector<std::tuple<std::string, std::string, std::string>>{
-             {"qwen4_exp", "qwen4_exp", "qwen4-session-v1"},
-             {"qwen4_exp_text", "qwen4_exp", "full-attention-kv-v1"},
-             {"qwen4", "qwen4", "full-attention-kv-v1"},
-             {"qwen4_text", "qwen4", "full-attention-kv-v1"},
-             {"deepseek_v41", "deepseek_v41", "deepseek-v41-session-v1"},
-             {"deepseek_v41_text", "deepseek_v41", "full-attention-kv-v1"},
-             {"deepseek_v4", "deepseek_v4", "full-attention-kv-v1"},
-             {"qwen3_5", "qwen3_5", "full-attention-kv-v1"},
-             {"nemotron_h", "nemotron_h", "full-attention-kv-v1"},
-             {"hy4_flash", "hy4_flash", "full-attention-kv-v1"},
-             {"gemma4", "gemma4", "full-attention-kv-v1"},
-             {"sensenova_loop", "sensenova_loop", "full-attention-kv-v1"},
-             {"qwen4_moe", "qwen4_moe", "qwen4-session-v2"}}) {
+             {"qwen4_exp", "qwen4_exp", "qwen4-exp-session"},
+             {"qwen4_exp_text", "qwen4_exp", "full-attention-kv"},
+             {"qwen4", "qwen4", "full-attention-kv"},
+             {"qwen4_text", "qwen4", "full-attention-kv"},
+             {"deepseek_v41", "deepseek_v41", "deepseek-v41-session"},
+             {"deepseek_v41_text", "deepseek_v41", "full-attention-kv"},
+             {"deepseek_v4", "deepseek_v4", "full-attention-kv"},
+             {"qwen3_5", "qwen3_5", "full-attention-kv"},
+             {"nemotron_h", "nemotron_h", "full-attention-kv"},
+             {"hy4_flash", "hy4_flash", "full-attention-kv"},
+             {"gemma4", "gemma4", "full-attention-kv"},
+             {"sensenova_loop", "sensenova_loop", "full-attention-kv"},
+             {"qwen4_moe", "qwen4_moe", "qwen4-session"}}) {
         PrefixIdentitySource source;
         source.identity = architecture;
         for (const auto device : {tyloi::Device{tyloi::DeviceType::cuda, 0}, tyloi::Device{tyloi::DeviceType::metal, 0}}) {
             const std::string backend = device.is_cuda() ? "cuda" : "metal";
-            const auto expected = "mfq-" + backend + "-prefix-v1\ncodec=" + backend + '-' + codec +
+            const auto expected = "mfq-" + backend + "-prefix\ncodec=" + backend + '-' + codec +
                 "\ncontext=32768\narchitecture=" + architecture + "\nkv=int8\n";
             source.graph.reset();
             require(tyloi::models::prefix_cache_compatibility_key(source, 32768, device, "int8") == expected,
-                    "legacy prefix compatibility key changed");
+                    "prefix compatibility key changed");
             source.graph.emplace();
             source.graph->architecture = architecture;
             source.graph->backbone = backbone;
             require(tyloi::models::prefix_cache_compatibility_key(source, 32768, device, "int8") == expected,
-                    "model graph normalization changed an existing prefix key");
+                    "model graph normalization changed the prefix key");
         }
     }
+}
+
+void test_stale_session_payload_is_rejected() {
+    SessionBlockWriter writer;
+    writer.raw("MFQCUD2\0", 8);
+    const auto payload = std::move(writer).finish();
+    bool rejected = false;
+    try {
+        (void)tyloi::models::SessionOps::token_count(payload);
+    } catch (const CudaSessionStateError&) {
+        rejected = true;
+    }
+    require(rejected, "stale session payload was accepted by the current codec");
 }
 
 const auto same_snapshot = [](const State& left, const State& right) {
@@ -371,9 +384,44 @@ void test_paged_checkpoint_tail() {
             checked == std::vector{longer}, "checkpoint search missed the longest usable tail");
 }
 
+void test_media_prefix() {
+    using namespace tyloi;
+    const std::vector<MediaSpan> media{{1, 5, "A", 2}, {7, 11, "A", 2}, {14, 20, "B", 3}};
+    const auto saved = media_prefix(media, 14);
+    require(saved.size() == 2 && media_position_delta(saved) == -4,
+        "a later video changed the saved prefix offset");
+    const auto partial = media_prefix(media, 18);
+    require(partial.back().end == 18 && media_position_delta(partial) == -5 &&
+        matches_media_prefix(partial, media, 18), "incorrect checkpoint inside a frame");
+    std::vector<std::int64_t> prompt(21, 42);
+    state::LiveSession live;
+    live.tokens.assign(prompt.begin(), prompt.begin() + 14);
+    live.media_spans = saved;
+    const auto matches = [&](const auto& spans) {
+        return live.matches(14, prompt, 14, {}, {}, 0, nullptr, 0, spans);
+    };
+    require(matches(media), "appending B invalidated A");
+    auto changed = media;
+    changed.back().key = "A";
+    require(matches(changed) && !matches_media_prefix(partial, changed, 18),
+        "repeated media reused the wrong occurrence");
+    changed.front().key = "C";
+    require(!matches(changed), "identical placeholder tokens reused another video");
+    changed = media;
+    --changed.back().begin;
+    require(!matches(changed), "an additional span overlapped the old prefix");
+    changed = media;
+    ++changed[1].begin;
+    require(!matches(changed), "shifted video group reused the old prefix");
+    require(!matches_media_prefix(saved, {}, 14) && !matches_media_prefix({}, media, 14),
+        "text and three-axis position histories matched");
+}
+
 } // namespace
 
 int main() {
+    test_media_prefix();
+    test_stale_session_payload_is_rejected();
     {
         using tyloi::state::LiveSession;
         LiveSession live{{1, 2, 3}, "conversation", "media-key", 7};

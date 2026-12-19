@@ -203,7 +203,7 @@ tyloi::models::Info Model::info() const {
 MfqModelCapabilities Model::capabilities() const {
     return {graph.architecture, graph.has_component("text"), bool(vision), false,
         false, false, false, bool(predictor()),
-        "model"};
+        "model", false, "deepseek_v41"};
 }
 
 tyloi::engine::Metrics Model::metrics() const {
@@ -228,10 +228,12 @@ std::unique_ptr<tyloi::models::State> Model::make_state() const {
 
 tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(
     const std::vector<std::int64_t>& tokens, const MfqMultimodalInput& media,
-    tyloi::models::State&) const {
-    if (!vision)
-        throw std::invalid_argument("model has no multimodal component");
-    return vision->prepare(const_cast<Model&>(*this), const_cast<Model&>(*this).media, tokens, media);
+    tyloi::models::State& value) const {
+    auto* state = dynamic_cast<State*>(&value);
+    if (!state || !state->belongs_to(*this))
+        throw std::invalid_argument("DeepSeek-V4.1 state belongs to a different model");
+    if (!vision) throw std::invalid_argument("model has no multimodal component");
+    return vision->prepare(*this, state->images, tokens, media);
 }
 
 ::tyloi::Tensor Model::embedding(const tyloi::Tensor& ids, int) const {

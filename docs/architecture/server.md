@@ -44,7 +44,7 @@ flowchart LR
     model -->|"controls"| serverEngine["TypeScript Engine"]
     serverEngine -->|"dual-channel NDJSON"| nativeHost["C++ Host"]
     nativeHost -->|"dual-channel NDJSON"| engine["C++ Engine"]
-    model -->|"prepares input with"| adapter["Model Adapter"]
+    model -->|"prepares input with"| processor["C++ media::Processor"]
     model -->|"sends HTTP requests to"| remote["Remote Server"]
     api -->|"creates and queries"| download["Download"]
     voice["Voice"] -->|"obtains files through"| download
@@ -115,10 +115,32 @@ are read from the designated environment variable.
 After a remote failure, local fallback may be chosen only when no increment has been sent to the client yet. Body, thinking, and
 tool calls all count as increments. When a remote model has no local files, local deletion or load operations are rejected explicitly.
 
-The [shared adapter](../../app/shared/inference/model-adapter.ts) performs request validation, cache budget, and output parsing
-in-process. The Host handles hardware probing, model analysis, and cache decoding. The Engine handles model assets, tokenization,
-and the DeepSeek template. TypeScript calls FFmpeg to decode media; the Host calls the shared C++ preprocessing code to write tensor
-files with random tokens, and TypeScript deletes the directory after generation completes or fails.
+[Model.generate](../../app/shared/inference/models/model.ts) checks media references and the loaded model's capabilities.
+The model selects a [media processor](../../csrc/engine/requests/media/prepare.h) through
+`model_capabilities.media_processor`. Node passes that selection to the native Host for both frame
+planning and tensor preparation. The processor defines sampling, resize geometry, placeholders and
+supported inputs. Node runs FFmpeg and removes temporary files after completion, cancellation or failure.
+For a loaded local model, the session checks the entire history against a snapshot of the model’s media
+capabilities before committing a new turn. The execution node checks again before decoding. For a cold
+or remote model the execution node determines which combinations it supports.
+CUDA Qwen4 and Qwen4 Exp advertise `features.interleaved_vision` when both inputs are available.
+Each video uses its own frame plan. The [Qwen4 video configuration](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/video_preprocessor_config.json)
+uses 16-pixel patches, pairs of frames and a 2 × 2 spatial merge. The video processor aligns height and
+width to 32 and uses a budget of 4,096 to 25,165,824 pixels across the paired frames. Each time marker
+uses the midpoint of its pair. MiniCPM-o 4.5 accepts one video with text per conversation.
+
+Qwen caches visual features by media content and grid geometry. Each occurrence has its own position
+in the prompt. Live state and in-memory checkpoints match both the token prefix and the media spans it
+covers. Appending a video can reuse earlier KV. Replacing a video with one of the same shape invalidates
+checkpoints that include any part of the changed video. Qwen visual checkpoints stay out of the paged
+text cache.
+
+For processors that return video digests, each loaded model keeps up to 64 recent plans keyed by session
+and media content. An earlier video can reuse its grid, timestamps and normalized pixel digest without
+reading the file or running FFprobe, FFmpeg or the vision encoder. The engine still reconstructs all
+positions and validates the restored KV through the last omitted video span. A missing or partial
+prefix raises `prefix_cache_miss` before output. The server retries once with pixels, keeping the original
+session and cache policy. Unloading the model discards the plans.
 
 Realtime voice uses the `/api/models/:id/realtime` WebSocket connection. Authentication uses a subprotocol and does not put keys
 in the URL. Model wraps the native channel; C++ computes Mel features, and TypeScript converts audio tokens to PCM through ONNX
@@ -144,7 +166,7 @@ directly as resident memory size.
 
 `LoadPlanner` checks GPU, RAM, and SSD capacity separately. The private `KvBudget` computes layered budgets for ordinary KV and QSA.
 Automatic context selection uses the same budget formula at every step. QSA depends on the engine's `qsa_cache_layout` output; when
-the layout is missing or the version is unsupported, the estimate is rejected explicitly and sizes are not guessed. SSD capacity comes
+the layout is missing or invalid, the planner rejects the estimate. SSD capacity comes
 from the free space of the volume holding the cache directory.
 
 Numeric regression tests compare TS budget results with fixed reference results item by item. Formula agreement does not mean a real
@@ -178,12 +200,13 @@ directly. When loading files fails, voice requests return an error.
 The TS Server uses the Node.js versions listed in [app/package.json](../../app/package.json). SQLite uses `node:sqlite`. The runtime keeps only the necessary WebSocket,
 PDF, and DOCX dependencies.
 
-The desktop process starts Node. The package includes Node, compiled TS, dependencies, and the private model adapter. The desktop
+The desktop process starts Node. The package includes Node, compiled TS, dependencies, and the native host. The desktop
 verifies the process it started through the service UUID and PID. Closing stdin triggers a normal exit.
 
-Standalone startup uses `~/.tyloinfer-ts` by default. The desktop uses a new `ts` subdirectory under the original application data
-root. `owner.sqlite` holds an operating-system file lock, released by SQLite when the process exits. `server.sqlite` stores the new
-business data.
+The standalone server, Studio and Agent share `~/.tyloinfer/` by default. The root contains `server.sqlite`, `models/`,
+`media/` and `cache/`. SQLite releases the exclusive lock on `owner.sqlite` when the backend exits.
+Studio and Agent keep their Electron profiles in `studio/` and `agent/` respectively. Desktop Agent uses `dsh/` for DSH state.
+Studio saves settings and encrypted credentials at the root and downloads updates into `updates/`.
 
 Studio manages sessions and voice components through the Server's resource interfaces. The Agent plugin calls the model and download
 code in `shared/inference` directly, without going through the Server.

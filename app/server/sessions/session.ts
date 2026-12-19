@@ -1,3 +1,5 @@
+import { validateMediaCapabilities, visionInputs } from '../../shared/inference/media/capabilities.ts';
+import { validateMediaInput } from '../../shared/inference/media/validation.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { ServerError, errorMessage } from '../../shared/inference/errors.ts';
 import type { Message } from '../../shared/inference/types.ts';
@@ -49,13 +51,21 @@ export class Session {
     this.sessions.media.requireReferences(input);
     return this.sessions.database.transaction(() => {
       this.writable(expectedRevision);
+      if (input.some(message => Array.isArray(message.content) && message.content.some(part => part.type !== 'text')))
+        validateMediaInput([...this.messages(), ...input], this.sessions.media);
       const messages = this.insertMessages(input);
       this.advance();
       return { session: this.snapshot(), messages };
     });
   }
 
-  begin(input: BeginGeneration): PreparedGeneration {
+  begin(input: BeginGeneration, inputs?: () => ReturnType<typeof visionInputs> | undefined): PreparedGeneration {
+    const plan = this.prepare(input);
+    if (plan.replay) return plan.replay;
+    return plan.start({ inputs: plan.needsVision ? inputs?.() : undefined });
+  }
+
+  prepare(input: BeginGeneration) {
     object(input, 'Generation request');
     text(input.requestId, 'Request ID', 128);
     text(input.model, 'Model ID', 512);
@@ -65,34 +75,58 @@ export class Session {
     this.sessions.media.requireReferences(input.messages);
     const fingerprint = createHash('sha256').update(canonical(input)).digest('hex');
     const existing = this.requestRow(input.requestId);
-    if (existing) return this.replay(existing, fingerprint);
-    if (this.active.size) throw new ServerError(409, 'session_busy', 'The previous generation is still releasing its resources.');
+    if (existing) return { replay: this.replay(existing, fingerprint) };
+    this.writable(input.expectedRevision);
+    const history = this.messages().map(({ id: _id, createdAt: _createdAt, ...message }) => message);
+    history.push(...input.messages);
+    if (!history.length) throw new ServerError(400, 'empty_messages', 'Generation requires at least one message.');
+    const media = validateMediaInput(history, this.sessions.media, input.options?.enableVision);
+    const hasMedia = Boolean(media.images || media.videos || media.audio || media.documents);
+    return {
+      needsVision: Boolean(media.images || media.videos),
+      start: ({ inputs, deferMedia = false }: { inputs?: ReturnType<typeof visionInputs>; deferMedia?: boolean } = {}) => {
+        if (inputs) validateMediaCapabilities(media, inputs);
+        return this.start(input, fingerprint, history, deferMedia && hasMedia);
+      },
+    };
+  }
+
+  // Model resolution can yield. Recheck the request and revision before writing.
+  private start(input: BeginGeneration, fingerprint: string, history: Message[], deferInput: boolean): PreparedGeneration {
     const controller = new AbortController();
-    this.active.set(input.requestId, controller);
-    try {
-      return this.sessions.database.transaction(() => {
-        const duplicate = this.requestRow(input.requestId);
-        if (duplicate) { this.active.delete(input.requestId); return this.replay(duplicate, fingerprint); }
-        const current = this.snapshot();
-        this.checkRevision(current, input.expectedRevision);
-        if (current.archived) throw new ServerError(409, 'session_archived', 'An archived session cannot generate.');
-        if (this.sessions.database.connection.prepare("SELECT 1 FROM session_requests WHERE session_id=? AND state='running'").get(this.id)) {
-          throw new ServerError(409, 'session_busy', 'This session already has an active generation.');
-        }
+    const result: PreparedGeneration = this.sessions.database.transaction(() => {
+      const duplicate = this.requestRow(input.requestId);
+      if (duplicate) return this.replay(duplicate, fingerprint);
+      this.writable(input.expectedRevision);
+      this.sessions.media.requireReferences(input.messages);
+      const appended = deferInput ? [] : this.insertMessages(input.messages);
+      if (appended.length) this.advance();
+      this.sessions.database.connection.prepare(`INSERT INTO session_requests
+        (session_id,request_id,fingerprint,model,state,input_ids,output_ids,snapshot,created_at) VALUES(?,?,?,?,'running',?,'[]',?,?)`)
+        .run(this.id, input.requestId, fingerprint, input.model, json(appended.map((item) => item.id)), json(history), new Date().toISOString());
+      return { started: true, record: this.request(input.requestId), messages: immutable(history), signal: controller.signal };
+    });
+    if (!result.started) return result;
+    const { requestId } = input;
+    this.active.set(requestId, controller);
+    // Reserve the request ID for cancellation while the media decoder runs.
+    // A rejected attachment must never become part of the next turn.
+    if (deferInput) result.pendingInput = {
+      commit: () => this.sessions.database.transaction(() => {
+        controller.signal.throwIfAborted();
+        this.sessions.media.requireReferences(input.messages);
         const appended = this.insertMessages(input.messages);
         if (appended.length) this.advance();
-        const history = this.messages().map(({ id: _id, createdAt: _createdAt, ...message }) => message);
-        if (!history.length) throw new ServerError(400, 'empty_messages', 'Generation requires at least one message.');
-        this.sessions.database.connection.prepare(`INSERT INTO session_requests
-          (session_id,request_id,fingerprint,model,state,input_ids,output_ids,snapshot,created_at) VALUES(?,?,?,?,'running',?,'[]',?,?)`)
-          .run(this.id, input.requestId, fingerprint, input.model, json(appended.map((item) => item.id)), json(history), new Date().toISOString());
-        return { started: true, record: this.request(input.requestId), messages: immutable(history), signal: controller.signal };
-      });
-    } catch (error) {
-      this.active.delete(input.requestId);
-      controller.abort(error);
-      throw error;
-    }
+        this.sessions.database.connection.prepare("UPDATE session_requests SET input_ids=? WHERE session_id=? AND request_id=? AND state='running'")
+          .run(json(appended.map(item => item.id)), this.id, requestId);
+      }),
+      discard: () => {
+        this.sessions.database.connection.prepare("DELETE FROM session_requests WHERE session_id=? AND request_id=? AND state='running'")
+          .run(this.id, requestId);
+        this.active.delete(requestId);
+      },
+    };
+    return result;
   }
 
   complete(requestId: string, output: Message, metrics?: Record<string, unknown>): GenerationRecord {

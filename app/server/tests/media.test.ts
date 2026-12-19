@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { zipSync, strToU8 } from 'fflate';
 import { Database } from '../../shared/inference/db/database.ts';
+import { validateMediaCapabilities, visionInputs } from '../../shared/inference/media/capabilities.ts';
 import { Media } from '../../shared/inference/media/media.ts';
+import { validateMediaInput } from '../../shared/inference/media/validation.ts';
 
 async function fixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'tyloinfer-media-'));
@@ -14,6 +16,62 @@ async function fixture(t: TestContext) {
   t.after(async () => { database.close(); await rm(directory, { recursive: true, force: true }); });
   return { directory, database, media };
 }
+
+test('media availability follows loaded components even when the model family supports more', () => {
+  const health = {
+    model_type: 'qwen4_text',
+    model_capabilities: { architecture_family: 'qwen4', features: { image_input: true, video_input: true } },
+  };
+  assert.deepEqual(visionInputs({ ...health, vision_available: false, video_available: false }),
+    { architecture: 'qwen4_text', image_input: false, video_input: false, interleaved_vision: false });
+  assert.deepEqual(visionInputs({ ...health, vision_available: 1 }),
+    { architecture: 'qwen4', image_input: true, video_input: false, interleaved_vision: false });
+  assert.deepEqual(visionInputs({ ...health, vision_available: true, video_available: true }),
+    { architecture: 'qwen4', image_input: true, video_input: true, interleaved_vision: false });
+});
+
+test('media validation counts mixed inputs and applies interleaved capability', () => {
+  const messages = [{
+    role: 'user' as const,
+    content: [
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+      { type: 'video_url', video_url: { url: 'data:video/mp4;base64,AAAA' } },
+    ],
+  }];
+  const summary = validateMediaInput(messages);
+  assert.deepEqual(summary, { images: 1, videos: 1, audio: 0, documents: 0 });
+  const legacy = visionInputs({
+    model_type: 'minicpmo45',
+    vision_available: true,
+    video_available: true,
+    model_capabilities: { features: { image_input: true, video_input: true } },
+  });
+  assert.throws(() => validateMediaCapabilities(summary, legacy), { code: 'mixed_video' });
+  const interleaved = visionInputs({
+    model_type: 'qwen4',
+    vision_available: true,
+    video_available: true,
+    model_capabilities: {
+      features: { image_input: true, video_input: true, interleaved_vision: true },
+    },
+  });
+  assert.doesNotThrow(() => validateMediaCapabilities(summary, interleaved));
+});
+
+test('history limits count repeated references and inline bytes together', () => {
+  const video = { type: 'video', mediaId: 'clip' };
+  const storage = {
+    get: () => ({ mimeType: 'video/mp4', size: 256 << 20 }),
+    read: async () => assert.fail('validation read a file'),
+    extractDocument: async () => assert.fail('validation extracted a document'),
+  };
+  const inline = { type: 'video_url', video_url: { url: 'data:video/mp4;base64,YQ==' } };
+  assert.equal(validateMediaInput([{ role: 'user', content: [video, video] }], storage).videos, 2);
+  assert.throws(() => validateMediaInput([{ role: 'user', content: [video, video, inline] }], storage),
+    { code: 'media_too_large' });
+  assert.throws(() => validateMediaInput([{ role: 'user', content: Array(65).fill(inline) }]),
+    { code: 'too_many_media' });
+});
 
 test('uploads are content addressed, streamed, and bounded', async (t) => {
   const { media } = await fixture(t);

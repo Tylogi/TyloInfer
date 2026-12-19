@@ -195,11 +195,10 @@ test('三家架构标识贯穿模型页面，保持描线、无边框和靠右�
   expect(heroMark!.x + heroMark!.width).toBeLessThan(heroButton!.x);
   for (const item of models) await expect(page.locator(`.overview-model-grid [data-model-vendor="${item.vendor}"]`)).toBeVisible();
   await navigateClient(page, '/models');
-  await expect(page.locator('.loaded-model-panel')).toHaveCount(0);
-  await expect(page.locator('.loaded-model-panel').getByRole('button', { name: /Use in chat|Current/ })).toHaveCount(0);
   for (const item of models) {
     await expect(page.locator(`.model-library-panel [data-model-vendor="${item.vendor}"]`)).toBeVisible();
   }
+  await expect(page.locator('.model-row')).toHaveCount(models.length);
   const row = page.locator('.model-library-panel .model-row').first();
   const nameBox = await row.getByText(models[0].name, { exact: true }).boundingBox();
   const markBox = await row.locator('.model-vendor-mark').boundingBox();
@@ -418,8 +417,7 @@ test('加载条显示实际任务进度，部分缺失的资源明细保留已�
   advance();
   await expect(page.locator('.runtime-hero progress')).toHaveAttribute('value', '0.75');
   await navigateClient(page, '/models');
-  await expect(page.locator('.loaded-model-panel progress')).toHaveCount(0);
-  await expect(page.locator('.model-library-panel progress')).toHaveAttribute('value', '0.75');
+  await expect(page.locator('.model-library-panel .model-load-progress [role=progressbar]')).toHaveAttribute('aria-valuenow', '75');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath('model-loading-progress.png') });
   job.status = 'succeeded';

@@ -4,7 +4,7 @@ import {
   randomUUID,
   timingSafeEqual,
 } from "node:crypto";
-import type { IncomingMessage } from "node:http";
+import type { FastifyRequest } from "fastify";
 import type { Database } from "../../shared/inference/db/database.ts";
 import { ServerError } from "../../shared/inference/errors.ts";
 
@@ -71,10 +71,18 @@ export class Auth {
     return { enabled, ...(token ? { token } : {}) };
   }
 
-  require(request: IncomingMessage, scope: Scope): Principal {
+  authorize(scope: Scope) {
+    return async (request: FastifyRequest) => {
+      const { scopes } = this.authenticate(request);
+      if (!scopes.includes("admin") && !scopes.includes(scope))
+        throw new ServerError(403, "forbidden", `Required scope: ${scope}`);
+    };
+  }
+
+  private authenticate(request: FastifyRequest): Principal {
     if (!this.#rootHash) return { id: "local", scopes: ["admin"] };
     const apiKey =
-      request.url?.startsWith("/v1/") && request.headers["x-api-key"];
+      request.url.startsWith("/v1/") && request.headers["x-api-key"];
     const authorization =
       request.headers.authorization ??
       (typeof apiKey === "string" ? `Bearer ${apiKey}` : undefined);
@@ -103,10 +111,7 @@ export class Auth {
         "unauthorized",
         "Invalid or expired bearer token",
       );
-    const scopes = JSON.parse(row.scopes) as string[];
-    if (!scopes.includes("admin") && !scopes.includes(scope))
-      throw new ServerError(403, "forbidden", `Required scope: ${scope}`);
-    return { id: row.id, scopes };
+    return { id: row.id, scopes: JSON.parse(row.scopes) };
   }
 
   list(): unknown[] {

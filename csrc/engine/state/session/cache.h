@@ -32,7 +32,7 @@ public:
         tyloi::weights::Cache& weights, Budget& budget, tyloi::models::Mtp* mtp,
         const std::string& session, const std::vector<std::int64_t>& prompt,
         std::size_t maximum_prefix, const std::string& input_key = {},
-        const std::function<void()>& before_restore = {}) override;
+        const std::function<void()>& before_restore = {}, std::span<const MediaSpan> media = {}) override;
     void store(const std::string& session, TextSessionState state) override;
     SessionResult control(const SessionCommand& command) override;
     std::vector<std::pair<std::string, double>> metrics() const override;

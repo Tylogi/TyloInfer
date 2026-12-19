@@ -196,50 +196,43 @@ describe('useModelCatalog', () => {
     expect(result.current.busy).toBe(false);
   });
 
-  it('removes deleted checkpoints on the next fresh scan without a job change', async () => {
+  it('reads runtime and catalog once per visit, ignoring timers, focus and job updates', async () => {
     vi.useFakeTimers();
     try {
       state.ready = true;
       const { result, unmount } = renderHook(useModelCatalog, { wrapper: Wrapper });
-      await act(async () => { await Promise.resolve(); });
-      expect(modelsApi.modelArtifacts).toHaveBeenLastCalledWith(true, true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
       expect(result.current.artifacts).toEqual([artifact]);
-      vi.mocked(modelsApi.modelArtifacts).mockResolvedValue([]);
-      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-      expect(result.current.artifacts).toEqual([]);
-      expect(result.current.filteredArtifacts).toEqual([]);
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('focus'));
+        useJobStore.getState().setJobs([{ id: 'load', kind: 'model.load', status: 'running', payload: { model: artifact.name } } as JobResource]);
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+      expect(state.refreshRuntime).toHaveBeenCalledExactlyOnceWith(true);
+      expect(modelsApi.modelArtifacts).toHaveBeenCalledExactlyOnceWith(false, true);
       unmount();
-      const calls = vi.mocked(modelsApi.modelArtifacts).mock.calls.length;
-      await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
-      expect(modelsApi.modelArtifacts).toHaveBeenCalledTimes(calls);
+      vi.mocked(modelsApi.modelArtifacts).mockResolvedValue([]);
+      const next = renderHook(useModelCatalog, { wrapper: Wrapper });
+      await act(async () => { await Promise.resolve(); });
+      expect(next.result.current.artifacts).toEqual([]);
+      expect(state.refreshRuntime).toHaveBeenCalledTimes(2);
+      expect(modelsApi.modelArtifacts).toHaveBeenCalledTimes(2);
     } finally { vi.useRealTimers(); }
   });
 
-  it('rescans on focus or visibility without overlapping catalog reads', async () => {
-    vi.useFakeTimers();
-    try {
-      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
-      state.ready = true;
-      let resolve!: (items: ModelArtifact[]) => void;
-      vi.mocked(modelsApi.modelArtifacts).mockReturnValue(new Promise(done => { resolve = done; }));
-      const { result, unmount } = renderHook(useModelCatalog, { wrapper: Wrapper });
-      await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
-      expect(modelsApi.modelArtifacts).not.toHaveBeenCalled();
-      hidden.mockReturnValue(false);
-      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
-      act(() => { window.dispatchEvent(new Event('focus')); });
-      await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
-      expect(modelsApi.modelArtifacts).toHaveBeenCalledTimes(1);
-      await act(async () => { resolve([artifact]); await Promise.resolve(); });
-      expect(result.current.artifacts).toEqual([artifact]);
-      vi.mocked(modelsApi.modelArtifacts).mockResolvedValue([]);
-      await act(async () => { window.dispatchEvent(new Event('focus')); await Promise.resolve(); });
-      expect(modelsApi.modelArtifacts).toHaveBeenCalledTimes(2);
-      expect(result.current.artifacts).toEqual([]);
-      unmount();
-      act(() => { window.dispatchEvent(new Event('focus')); });
-      expect(modelsApi.modelArtifacts).toHaveBeenCalledTimes(2);
-    } finally { vi.useRealTimers(); }
+  it('distinguishes a failed catalog read from a successful empty list', async () => {
+    state.ready = true;
+    vi.mocked(modelsApi.modelArtifacts).mockRejectedValueOnce(new Error('Access denied')).mockResolvedValue([]);
+    const { result, rerender } = renderHook(useModelCatalog, { wrapper: Wrapper });
+    expect(result.current.catalogReady).toBe(false);
+    await waitFor(() => expect(result.current.catalogError).toContain('Access denied'));
+    expect(result.current.catalogReady).toBe(false);
+    state.connectionRevision++;
+    rerender();
+    await waitFor(() => expect(result.current.catalogReady).toBe(true));
+    expect(result.current.catalogError).toBeUndefined();
+    expect(result.current.artifacts).toEqual([]);
   });
 
   it('does not resurrect an old catalog response after changing servers', async () => {
@@ -256,7 +249,7 @@ describe('useModelCatalog', () => {
     expect(result.current.artifacts).toEqual([]);
   });
 
-  it('does not overwrite a newly registered catalog with an older poll', async () => {
+  it('does not overwrite a newly registered catalog with an older initial response', async () => {
     state.ready = true;
     let resolve!: (items: ModelArtifact[]) => void;
     vi.mocked(modelsApi.modelArtifacts).mockReturnValueOnce(new Promise(done => { resolve = done; }))
@@ -305,7 +298,7 @@ describe('useModelCatalog', () => {
     await act(async () => result.current.chooseModelDirectory());
     let pending!: Promise<void>;
     await act(async () => { pending = result.current.registerCurrentModelDirectory(); await Promise.resolve(); });
-    expect(modelsApi.modelArtifacts).toHaveBeenCalledWith(true, true);
+    expect(modelsApi.modelArtifacts).toHaveBeenCalledWith(false, true);
     setApiBaseUrl('http://other-server:8090');
     state.connectionRevision++;
     rerender();
@@ -348,27 +341,17 @@ describe('useModelCatalog', () => {
     expect(state.setSelectedModel).not.toHaveBeenCalled();
   });
 
-  it('pauses hidden-page polling and resumes immediately without overlapping requests', async () => {
-    vi.useFakeTimers();
-    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  it('tracks the requested model before an instance exists and clears it on failure', async () => {
     state.ready = true;
-    let resolve!: () => void;
-    state.refreshRuntime.mockReturnValue(new Promise<void>((done) => { resolve = done; }));
-    const { unmount } = renderHook(useModelCatalog, { wrapper: Wrapper });
-    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
-    expect(state.refreshRuntime).not.toHaveBeenCalled();
-    hidden.mockReturnValue(false);
-    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
-    expect(state.refreshRuntime).toHaveBeenCalledTimes(1);
-    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
-    expect(state.refreshRuntime).toHaveBeenCalledTimes(1);
-    await act(async () => { resolve(); await Promise.resolve(); });
-    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    expect(state.refreshRuntime).toHaveBeenCalledTimes(2);
-    unmount();
-    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
-    expect(state.refreshRuntime).toHaveBeenCalledTimes(2);
-    vi.useRealTimers();
+    let reject!: (error: Error) => void;
+    vi.spyOn(modelsApi, 'loadModel').mockReturnValue(new Promise((_, fail) => { reject = fail; }));
+    const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
+    await waitFor(() => expect(result.current.artifacts).toHaveLength(1));
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.loadArtifact(artifact.name); });
+    expect(result.current.pendingLoadId).toBe(artifact.id);
+    await act(async () => { reject(new Error('load failed')); await pending; });
+    expect(result.current.pendingLoadId).toBeNull();
   });
 
   it.each(['load', 'unload'] as const)('does not show a late %s error after leaving the model page', async (operation) => {
@@ -480,25 +463,6 @@ describe('useModelCatalog', () => {
     await act(async () => result.current.chooseModelDirectory());
     expect(selectLocalModelDirectory).toHaveBeenCalledWith('/native/start');
     expect(result.current.modelFolderPath).toBe('/native/selected');
-  });
-
-  it('refreshes remaining memory while visible and stops polling after leaving the page', async () => {
-    vi.useFakeTimers();
-    try {
-      state.ready = true;
-      const { unmount } = renderHook(useModelCatalog, { wrapper: Wrapper });
-      await act(async () => { await Promise.resolve(); });
-      expect(state.refreshRuntime).toHaveBeenCalledWith(true);
-      state.refreshRuntime.mockClear();
-      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-      expect(state.refreshRuntime).toHaveBeenCalledTimes(1);
-      unmount();
-      state.refreshRuntime.mockClear();
-      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-      expect(state.refreshRuntime).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it('waits for the platform before fetching catalog and filters by model name', async () => {

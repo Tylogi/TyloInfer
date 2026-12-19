@@ -26,6 +26,8 @@
 .model-library-panel .component-asset-row .checkpoint-row-details { grid-column: 2 / -2; }
 .model-library-panel .component-asset-row .model-row-controls { grid-column: -2; }
 .model-library-panel .component-asset-row .model-row-actions { display: flex; justify-content: flex-end; }
+.model-library-panel .component-asset-row[data-linked] { margin-inline-start: 22px; padding-block: 10px; }
+.component-asset-row[data-linked] .model-state { width: 8px; height: 8px; border: solid var(--muted); border-width: 0 0 1px 1px; border-radius: 0; background: none; }
 .component-asset-row .component-asset-label { color: var(--muted); }
 .model-settings-dialog { display: flex; flex-direction: column; width: min(860px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 0; overflow: hidden; }
 .model-settings-dialog > header { flex: 0 0 auto; margin: 0; border-bottom: 1px solid var(--line-soft); padding: 20px 24px; }

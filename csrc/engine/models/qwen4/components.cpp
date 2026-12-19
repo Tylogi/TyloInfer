@@ -1,7 +1,7 @@
 #include "engine/models/qwen4/components.h"
 
+#include "engine/models/common/qsa.h"
 #include "engine/models/load.h"
-#include "engine/models/source/model_config.h"
 #include "engine/models/qwen4/ops.h"
 #include "engine/models/qwen4/predictor.h"
 #include "engine/weights/loader.h"
@@ -23,8 +23,7 @@ tyloi::models::Info Model::info() const {
     const bool decode_graph = device.is_cuda();
     auto result = tyloi::models::Info{metadata.vocab_size, config.maximum, metadata.model_type,
         std::size_t(metadata.hidden_size) * sizeof(float) * 8, decode_graph, decode_graph};
-    result.streamed_kv = device.is_cuda() && std::any_of(layers.begin(), layers.end(),
-        [](const auto& layer) { return bool(layer->qsa); });
+    result.streamed_kv = device.is_cuda() && first_qsa(layers);
     result.decision_readout = device.is_cuda() || device.is_metal();
     result.graph = device.is_cuda() ? tyloi::models::GraphOwner::model : tyloi::models::GraphOwner::executor;
     result.graph_weights = tyloi::models::GraphWeights::native;
@@ -35,18 +34,20 @@ tyloi::models::Info Model::info() const {
 }
 
 MfqModelCapabilities Model::capabilities() const {
-    const bool vision = parts && parts->grid_vision.has_value();
-    return {graph.architecture, graph.has_component("text"), vision, vision,
-        false, false, false, predictor() != nullptr, "model"};
+    const bool vision = parts && parts->vision.has_value();
+    const bool video = vision && parts->vision->supports_video(device);
+    return {graph.architecture, graph.has_component("text"), vision, video,
+        false, false, false, predictor() != nullptr, "model", video, "qwen_grid"};
 }
 
 tyloi::engine::Metrics Model::metrics() const {
-    const bool vision = parts && parts->grid_vision.has_value();
+    const bool vision = parts && parts->vision.has_value();
     const bool vision_declared = graph.has_component("vision");
     const auto* draft = predictor();
     const bool mtp_declared = graph.has_component("predictor") || (draft && !draft->target_layers().empty());
-    return {{"kv_memory_supported", 0.0}, {"kv_quantization_supported", 0.0},
-        {"kv_quantization_bits", 0.0}, {"vision_declared", double(vision_declared)},
+    const auto* qsa = first_qsa(layers);
+    return {{"kv_memory_supported", 0.0}, {"kv_quantization_supported", double(qsa != nullptr)},
+        {"kv_quantization_bits", qsa ? qsa->kv_quantization().bits : 0.0}, {"vision_declared", double(vision_declared)},
         {"vision_supported", double(vision_declared)}, {"vision_available", double(vision)},
         {"mtp_declared", double(mtp_declared)}, {"mtp_supported", double(mtp_declared)},
         {"mtp_available", double(draft != nullptr)}};
@@ -66,8 +67,8 @@ tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(
     auto* state = dynamic_cast<State*>(&state_value);
     if (!state || !state->belongs_to(*this))
         throw std::invalid_argument("Qwen4 state belongs to a different model");
-    if (!parts) throw std::invalid_argument("model has no multimodal component");
-    return parts->prepare(*this, state->images, device, tokens, media);
+    if (!parts || !parts->vision) throw std::invalid_argument("model has no multimodal component");
+    return parts->vision->prepare(*this, state->images, device, tokens, media);
 }
 
 tyloi::engine::Metrics Components::profile_metrics(const Model&, const State& state) const {
@@ -82,15 +83,6 @@ std::optional<tyloi::engine::Metrics> Components::memory_metrics(const Model&, c
     return result;
 }
 
-tyloi::StepSequence<tyloi::models::Prepared> Components::prepare(
-        const Model& language, tyloi::cache::Media& images,
-        Device device,
-        const std::vector<int64_t>& tokens, const MfqMultimodalInput& media) const {
-    if (grid_vision) return grid_vision->prepare(
-        language, images, device, tokens, media);
-    throw std::invalid_argument("model has no multimodal component");
-}
-
 void load_components(
         Components& result,
         Model& model,
@@ -98,41 +90,14 @@ void load_components(
         bool load_optional_components, const tyloi::models::LoadOptions& load_options) {
     if (!load_optional_components) return;
     if (const auto* component = model.graph.component("vision")) {
-        const auto document = nlohmann::json::parse(
-            tyloi::models::config_json(*model.source));
-        const auto& vision = document.at("vision_config");
-        if (vision.value("hidden_act", std::string("gelu_pytorch_tanh")) != "gelu_pytorch_tanh" ||
-                !vision.value("deepstack_visual_indexes", std::vector<int>{}).empty())
-            throw std::runtime_error("unsupported Qwen4 grid-ViT activation or deepstack");
-        tyloi::GridVisionConfig config;
-        config.hidden_size = vision.at("hidden_size").get<int64_t>();
-        config.intermediate_size = vision.at("intermediate_size").get<int64_t>();
-        config.depth = vision.at("depth").get<int64_t>();
-        config.num_heads = vision.at("num_heads").get<int64_t>();
-        config.in_channels = vision.value("in_channels", int64_t{3});
-        config.patch_size = vision.at("patch_size").get<int64_t>();
-        config.temporal_patch_size = vision.at("temporal_patch_size").get<int64_t>();
-        config.spatial_merge_size = vision.value("spatial_merge_size", int64_t{2});
-        config.out_hidden_size = vision.at("out_hidden_size").get<int64_t>();
-        config.num_position_embeddings = vision.at("num_position_embeddings").get<int64_t>();
-        config.rope_theta = vision.value("rope_theta", 10000.0);
-        if (vision.contains("rope_parameters"))
-            config.rope_theta = vision.at("rope_parameters").value("rope_theta", config.rope_theta);
-        config.layer_norm_eps = vision.value("layer_norm_eps", 1e-6);
-        config.validate();
-        const auto image = document.at("image_token_id").get<int64_t>();
-        const auto video = document.at("video_token_id").get<int64_t>();
-        if (config.out_hidden_size != model.config.hidden || model.config.sections.size() != 3 ||
-                image < 0 || video < 0 || image >= model.config.vocab || video >= model.config.vocab || image == video)
-            throw std::runtime_error("invalid Qwen4 grid-ViT text geometry or placeholder IDs");
-        result.grid_vision.emplace(
-            tyloi::models::grid::Vision::load(
-                weights, weights.cache(), config, image, video,
-                component->input_contract, component->position_policy, load_options.vision_resident));
+        if (model.config.sections.size() != 3)
+            throw std::runtime_error("Qwen4 grid-ViT requires three M-RoPE sections");
+        result.vision.emplace(grid::Vision::load_qwen4(weights, *model.source, *component,
+            model.config.hidden, model.config.vocab, load_options.vision_resident));
     }
     if (!load_options.dflash2_draft_path.empty()) {
         auto draft = dflash2::load_predictor(model, load_options.dflash2_draft_path, model.device,
-            model.hidden_size(), model.metadata.vocab_size, model.num_hidden_layers(), "\nattention-input-v1");
+            model.hidden_size(), model.metadata.vocab_size, model.num_hidden_layers(), "\nattention-input");
         if (draft->target_layers().back() + 1 >= model.num_hidden_layers())
             throw std::invalid_argument("Qwen4 draft taps require a following attention layer");
         result.mtp = std::move(draft);

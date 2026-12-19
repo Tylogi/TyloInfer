@@ -1,6 +1,7 @@
 #include "backend.h"
 #include "env.h"
 #include "engine/backends/cuda/kernels/attention/raw.h"
+#include "engine/backends/cuda/ops/attention/launch.h"
 #include <stdexcept>
 #include <sstream>
 #include <algorithm>
@@ -31,7 +32,7 @@ static tyloi::cuda::NumericType attention_type(const ::tyloi::DenseTensor& q) {
         throw std::runtime_error("attention_flash256: head_dim must be 256");
     if (!(k.size(0) == B && v.size(0) == B && k.size(2) == T && v.size(2) == T && v.size(1) == Hk))
         throw std::runtime_error("attention_flash256: only self-attention with matching k/v shapes is supported");
-    if (!(Hq % Hk == 0))
+    if (Hq <= 0 || Hk <= 0 || Hq % Hk != 0)
         throw std::runtime_error("attention_flash256: Hq must be divisible by Hkv");
     auto out = ::tyloi::cuda::empty_like(q);
     tyloi::cuda::attention_raw::Args a;
@@ -54,11 +55,22 @@ static ::tyloi::DenseTensor attention_impl_cuda(::tyloi::DenseTensor q, ::tyloi:
         throw std::runtime_error("attention: q/k/v dtype mismatch");
     if (!(q.scalar_type() == ::tyloi::kFloat16 || q.scalar_type() == ::tyloi::kFloat32))
         throw std::runtime_error("attention: dtype must be f16 or f32");
+    if (q.device() != k.device() || q.device() != v.device() ||
+        q.dim() != 4 || k.dim() != 4 || k.sizes() != v.sizes() ||
+        q.size(0) != k.size(0) || q.size(3) != k.size(3) ||
+        q.size(0) <= 0 || q.size(2) <= 0 || k.size(2) <= 0 ||
+        q.size(0) > INT_MAX || q.size(1) > INT_MAX || q.size(2) > INT_MAX ||
+        k.size(1) > INT_MAX || k.size(2) > INT_MAX ||
+        q.size(0) * q.size(1) > INT_MAX / q.size(2))
+        throw std::runtime_error("attention: invalid q/k/v geometry or device");
+    if (!attention_cuda_supports_width(q.size(3))) {
+        std::ostringstream failure;
+        failure << "attention: unsupported head width " << q.size(3);
+        throw std::runtime_error(failure.str());
+    }
     int B = (int)q.size(0), Hq = (int)q.size(1), T = (int)q.size(2), D = (int)q.size(3);
     int Hk = (int)k.size(1), Tk = (int)k.size(2);
-    if (!(D == (int)k.size(3) && D == (int)v.size(3)))
-        throw std::runtime_error("q/k/v last dim must match");
-    if (!(Hq % Hk == 0))
+    if (Hq <= 0 || Hk <= 0 || Hq % Hk != 0)
         throw std::runtime_error("GQA requires H_q % H_kv == 0");
     auto out = ::tyloi::cuda::empty_like(q);
     int total = B * Hq * T;
@@ -66,14 +78,9 @@ static ::tyloi::DenseTensor attention_impl_cuda(::tyloi::DenseTensor q, ::tyloi:
     const int visible_keys = window > 0 ? std::min(Tk, window) : Tk;
     const char* split_env = tyloi::cuda::env_lookup("TYLOINFER_ATTENTION_SPLITK");
     if (total < 128 && visible_keys >= 512 && !(split_env && split_env[0] == '0')) {
-        parts = (visible_keys + 255) / 256;
+        parts = 1 + (visible_keys - 1) / 256;
         parts = parts < 2 ? 1 : parts;
         parts = parts > 16 ? 16 : parts;
-    }
-    if (!(D<=512)) {
-        std::ostringstream failure;
-        failure << "attention: D>512 unsupported, got " << D;
-        throw std::runtime_error(failure.str());
     }
     ::tyloi::DenseTensor po,pm,pl;
     if(parts>1) {
@@ -136,7 +143,7 @@ static ::tyloi::DenseTensor attention_cache_decode_impl_cuda(
         throw std::runtime_error("attention_cache_decode: seq_len must contain one value per batch row");
     if (!(k_cache.size(0) == B && k_cache.size(3) == D))
         throw std::runtime_error("attention_cache_decode: cache shape mismatch");
-    if (!(Hq % Hk == 0))
+    if (Hq <= 0 || Hk <= 0 || Hq % Hk != 0)
         throw std::runtime_error("attention_cache_decode: GQA requires Hq % Hk == 0");
     auto out = ::tyloi::cuda::empty_like(q);
     if (!(D<=512)) {
@@ -191,7 +198,7 @@ static ::tyloi::DenseTensor attention_cache_decode_split_impl_cuda(
         throw std::runtime_error("attention_cache_decode_split: seq_len must contain one value per batch row");
     if (!(k_cache.size(0) == B && k_cache.size(3) == D))
         throw std::runtime_error("attention_cache_decode_split: cache shape mismatch");
-    if (!(Hq % Hk == 0))
+    if (Hq <= 0 || Hk <= 0 || Hq % Hk != 0)
         throw std::runtime_error("attention_cache_decode_split: GQA requires Hq % Hk == 0");
     if (!(partial_o.dim() == 3 && partial_o.size(0) == total && partial_o.size(2) == D))
         throw std::runtime_error("attention_cache_decode_split: partial_o shape mismatch");
@@ -288,7 +295,7 @@ static ::tyloi::DenseTensor attention_cache_swa_impl_cuda(
         throw std::runtime_error("attention_cache_swa: cache capacity must cover the window");
     if (!(k_cache.size(0) == B && k_cache.size(3) == D))
         throw std::runtime_error("attention_cache_swa: cache shape mismatch");
-    if (!(Hq % Hk == 0))
+    if (Hq <= 0 || Hk <= 0 || Hq % Hk != 0)
         throw std::runtime_error("attention_cache_swa: GQA requires Hq % Hk == 0");
 
     const bool relative = relative_bias.defined() || sinks.defined();

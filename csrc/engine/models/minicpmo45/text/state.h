@@ -3,6 +3,7 @@
 #include "engine/models/session/snapshot.h"
 #include "engine/state/kv/view.h"
 #include "engine/models/state.h"
+#include "engine/state/media.h"
 
 #include <vector>
 
@@ -14,6 +15,7 @@ class State
 {
 public:
     explicit State(const Model&);
+    bool belongs_to(const Model& model) const noexcept { return model_ == &model; }
     State(const State&) = delete;
     State& operator=(const State&) = delete;
     State(State&&) noexcept = default;
@@ -38,6 +40,7 @@ public:
 
     std::vector<tyloi::state::KvView> layers;
     ::tyloi::Tensor attention_mask;
+    tyloi::cache::Media images;
     int64_t cache_pos = 0, decode_position_delta = 0, batch = 0;
 
 private:
@@ -47,6 +50,7 @@ private:
         int64_t heads, head_dim, capacity;
         tyloi::state::KvQuantization quantization;
     };
+    const Model* model_;
     std::vector<Layout> layout_;
 };
 } // namespace tyloi::cuda::minicpmo45::text

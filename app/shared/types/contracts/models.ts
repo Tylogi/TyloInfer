@@ -6,7 +6,9 @@ export interface ModelArtifact {
   architecture: string;
   format: 'tq' | 'hf' | 'gguf';
   default_context_size?: number;
-  asset_kind?: 'model' | 'ple' | 'engram' | 'dflash2' | 'mtp';
+  asset_kind?: 'model' | 'ple' | 'engram' | 'dflash2' | 'mtp' | 'mmproj';
+  projector_id?: string;
+  mtp_ids?: string[];
   has_native_mtp?: boolean;
   native_mtp_draft?: string | null;
   dflash2_draft?: string | null;
@@ -16,6 +18,7 @@ export interface ModelArtifact {
   gguf_companion_required?: boolean;
   structured_decisions?: boolean;
   sparse_attention?: boolean;
+  qsa_cache_supported?: boolean;
   manual_kv_settings?: boolean;
   jev_weight_policy?: boolean;
   jev_weight_memory?: {

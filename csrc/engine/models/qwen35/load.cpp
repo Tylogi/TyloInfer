@@ -238,7 +238,7 @@ Model read(std::shared_ptr<const tyloi::ModelSource> source,
         (vision->tensor_root != "vision" || vision->implementation != "grid_vit" ||
          vision->input_contract != kGridVisionInputContract ||
          vision->position_policy != kGridMropePositionPolicy))
-        throw std::runtime_error("Qwen vision requires grid_vit/grid_vision.v1/grid_mrope");
+        throw std::runtime_error("Qwen vision requires grid_vit/grid_vision/grid_mrope");
     if (const auto* predictor = model.graph.component("predictor"); predictor &&
         (predictor->tensor_root != "predictor" || predictor->implementation != "next_token_prediction" ||
          !predictor->input_contract.empty() || !predictor->position_policy.empty()))
@@ -453,9 +453,7 @@ void load_vision(Model& model, const ::tyloi::weights::Loader& weights, bool res
         if (!config.grid_vision || !config.image_token_id || !config.video_token_id)
             throw std::runtime_error("grid-Vision configuration is incomplete");
         model.vision.emplace(tyloi::models::grid::Vision::load(
-            weights, weights.cache(), *config.grid_vision,
-            *config.image_token_id, *config.video_token_id,
-            component->input_contract, component->position_policy, resident));
+            weights, *component, *config.grid_vision, *config.image_token_id, *config.video_token_id, resident));
     }
 }
 

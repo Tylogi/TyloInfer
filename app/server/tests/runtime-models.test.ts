@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm, stat, symlink, realpath } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm, stat, symlink, realpath, rename } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,8 @@ import { once } from 'node:events';
 import { Database } from '../../shared/inference/db/database.ts';
 import { Models, type ModelsOptions } from '../../shared/inference/models/models.ts';
 import { Engine } from '../../shared/inference/engine.ts';
+import { NativeHost } from '../../shared/inference/native-host.ts';
+import { ServerError } from '../../shared/inference/errors.ts';
 import { KvBudget } from '../../shared/inference/models/kv-budget.ts';
 import type { GenerationEvent } from '../../shared/inference/types.ts';
 
@@ -22,14 +24,15 @@ if(process.argv.includes('--inspect-model-json')) {
 }
 const active = new Map();
 const refuseCancel = new Set();
-const send = value => process.stdout.write(JSON.stringify({v:1,...value})+'\n');
+const send = value => process.stdout.write(JSON.stringify(value)+'\n');
 if(process.env.TYLOINFER_REPORT_LOAD_PROGRESS) send({type:'load_progress',completed:1,total:2});
 if(process.env.TEST_PAIR) setTimeout(()=>send({type:'ready'}),200);
 else send({type:'ready'});
 const finish = id => {const timer=active.get(id);clearTimeout(timer);active.delete(id);send({id,type:'done'});};
 readline.createInterface({input:process.stdin}).on('line',line => {
  const {id,op,params={}}=JSON.parse(line);
- if(op==='health') send({id,type:'result',data:{status:'ok',model:name,model_type:'fixture'}});
+ if(op==='health') send({id,type:'result',data:{status:'ok',model:name,model_type:'fixture',
+  decision_capabilities:process.env.TEST_PAIR?{media_processor:'paired',features:{image_input:true,video_input:true,interleaved_vision:true}}:undefined}});
  else if(op==='status') send({id,type:'result',data:{active:active.size,args:process.env.TEST_PAIR?process.argv.slice(2):undefined}});
  else if(op==='generate') {
   const text = params.input.messages.at(-1).content;
@@ -39,7 +42,7 @@ readline.createInterface({input:process.stdin}).on('line',line => {
   if(text==='error') {send({id,type:'error',error:{status_code:422,code:'invalid_input',message:'bad input'}});return;}
   const data={event:'delta',delta:{content:typeof text==='string'?text:text.map(part=>part.text??'').join('')}};
   if(text==='tool') data.delta={tool_calls:[{index:0,id:'call-1',type:'function',function:{name:'weather',arguments:'{"city":"上海"}'}}]};
-  const frame=Buffer.from(JSON.stringify({v:1,id,type:'event',data})+'\n');
+  const frame=Buffer.from(JSON.stringify({id,type:'event',data})+'\n');
   const middle=frame.indexOf(Buffer.from('好'))+1;
   if(middle>1) {process.stdout.write(frame.subarray(0,middle));process.stdout.write(frame.subarray(middle));}
   else process.stdout.write(frame);
@@ -103,6 +106,54 @@ async function fixture(options: Partial<ModelsOptions> = {}) {
     },
   };
 }
+
+test('cancelling a catalog refresh does not cancel a concurrent manual import', { timeout: 5000 }, async t => {
+  const host = new NativeHost();
+  const f = await fixture({ host, roots: [] });
+  t.after(() => f.close());
+  const inspection = { config: { model_type: 'fixture' }, tensors: { weight: { shape: [2, 2], nbytes: 4 } } };
+  const inspect = t.mock.method(host, 'request', async (..._args: Parameters<NativeHost['request']>) => inspection);
+  await f.models.register(f.path);
+  const other = join(f.directory, 'independent.tq');
+  await writeFile(other, 'second');
+  await writeFile(f.path, 'changed weight');
+  const scanning = Promise.withResolvers<void>();
+  const importing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  inspect.mock.mockImplementation(async (...args) => {
+    if (args[1]?.path === other) importing.resolve();
+    else scanning.resolve();
+    await release.promise;
+    args[4]?.throwIfAborted();
+    return inspection;
+  });
+  const controller = new AbortController();
+  const refresh = assert.rejects(f.models.refresh(controller.signal), { name: 'AbortError' });
+  await scanning.promise;
+  const imported = f.models.register(other);
+  await importing.promise;
+  controller.abort();
+  release.resolve();
+  const [, model] = await Promise.all([refresh, imported]);
+  assert.equal(model.describe().name, 'independent');
+});
+
+test('inspector overload does not mark a checkpoint unreadable and the next registration can retry', async t => {
+  const host = new NativeHost();
+  const f = await fixture({ host, roots: [] });
+  t.after(() => f.close());
+  const inspect = t.mock.method(host, 'request', async () => ({
+    config: { model_type: 'fixture' }, tensors: { weight: { shape: [2, 2], nbytes: 4 } },
+  }));
+  inspect.mock.mockImplementationOnce(async () => { throw new ServerError(429, 'inspection_busy', 'Try again'); });
+  await assert.rejects(f.models.register(f.path), { status: 429, code: 'inspection_busy' });
+  assert.equal((await f.models.list()).length, 0);
+  const model = await f.models.register(f.path);
+  assert.ok(model.describe().summary);
+  inspect.mock.mockImplementationOnce(async () => { throw new ServerError(504, 'runtime_timeout', 'Timed out'); });
+  await assert.rejects(model.analysis(), { status: 504, code: 'runtime_timeout' });
+  assert.ok(model.describe().summary);
+});
 
 async function useCudaPlanner(f: Awaited<ReturnType<typeof fixture>>) {
   if (process.platform !== 'darwin') return;
@@ -208,6 +259,18 @@ test('protocol failure and process exit reject active streams', async () => {
   }
 });
 
+test('empty device selection preserves CUDA visibility and explicit IDs override it', async t => {
+  const f = await fixture({ runtimeEnvironment: { CUDA_VISIBLE_DEVICES: '2' } });
+  t.after(() => f.close());
+  await writeFile(f.executable, fakeEngine.replace('active:active.size', 'devices:process.env.CUDA_VISIBLE_DEVICES'));
+  const model = await f.models.get('fixture');
+  await model.load({ deviceIds: [] });
+  assert.equal((await model.status()).runtime?.devices, '2');
+  await model.unload();
+  await model.load({ deviceIds: ['1', '0'] });
+  assert.equal((await model.status()).runtime?.devices, '1,0');
+});
+
 test('Models reuses object identities and getting a model does not load it', async () => {
   const f = await fixture();
   try {
@@ -268,7 +331,145 @@ test('directory discovery persists roots without inventing directory identities'
   }
 });
 
-test('registering any GGUF shard imports one complete checkpoint without a shard suffix', async () => {
+test('discovery keeps independent checkpoints beside safetensors even during a partial download', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const folder = join(f.directory, 'mixed');
+  await mkdir(folder);
+  await writeFile(join(folder, 'config.json'), '{}');
+  await writeFile(join(folder, 'tokenizer.gguf'), 'vocab');
+  await writeFile(join(folder, 'weights.safetensors.index.json'), '{}');
+  await writeFile(join(folder, 'other.gguf'), 'other');
+  assert.deepEqual((await f.models.discover(folder)).map(m => m.name), ['other']);
+  await writeFile(join(folder, 'weights.safetensors'), 'weights');
+  await writeFile(join(folder, 'incomplete-00001-of-00002.gguf'), 'incomplete');
+  const models = await f.models.list({ refresh: true });
+  assert.deepEqual(models.map(m => m.name), ['fixture', 'mixed', 'other']);
+  assert.equal(models[1]!.bytes, 2 + 5 + 2 + 7);
+  const model = await f.models.get('mixed');
+  const files = await model.files() as { path: string; bytes: number }[];
+  assert.equal(files.reduce((sum, file) => sum + file.bytes, 0), model.describe().bytes);
+  assert.ok(files.some(file => file.path.endsWith('tokenizer.gguf')));
+  assert.equal(files.some(file => file.path.endsWith('other.gguf')), false);
+});
+
+test('discovery preserves versioned directory names and explicit aliases on refresh', async t => {
+  const f = await fixture({ roots: [] });
+  t.after(() => f.close());
+  for (const name of ['Example3.5-Base', 'Example3.8-Base']) {
+    const folder = join(f.directory, name);
+    await mkdir(folder);
+    await writeFile(join(folder, 'config.json'), '{}');
+    await writeFile(join(folder, 'weights.safetensors'), 'weights');
+  }
+  await f.models.discover(f.directory);
+  const names = (await f.models.list()).filter(m => m.format === 'safetensors').map(m => m.name);
+  assert.deepEqual(names.sort(), ['Example3.5-Base', 'Example3.8-Base']);
+  const renamed = await f.models.register(join(f.directory, 'Example3.8-Base'), 'Preferred');
+  await f.models.refresh();
+  assert.equal((await f.models.get('Preferred')).id, renamed.id);
+});
+
+test('importing a mixed folder registers complete checkpoints while a sibling shard is missing', async t => {
+  const f = await fixture({ roots: [] });
+  t.after(() => f.close());
+  const first = join(f.directory, 'Example-00001-of-00002.gguf');
+  const last = join(f.directory, 'Example-00002-of-00002.gguf');
+  await writeFile(first, 'first');
+  const found = await f.models.discover(f.directory);
+  assert.deepEqual(found.map(model => model.name), ['fixture']);
+  await assert.rejects(f.models.register(first), { code: 'model_shard_missing' });
+  await writeFile(last, 'last');
+  await f.models.refresh();
+  assert.equal((await f.models.get('Example')).describe().bytes, 9);
+});
+
+test('refresh forgets missing directories, their models and aliases, and missing individual files', async t => {
+  const f = await fixture({ roots: [] });
+  t.after(() => f.close());
+  const folder = join(f.directory, 'imported');
+  await mkdir(folder);
+  await writeFile(join(folder, 'local.tq'), 'local');
+  await f.models.discover(folder);
+  const local = await f.models.get('local');
+  await f.models.setAlias('favorite', local.id);
+  await f.models.saveProfile({ name: 'test', modelId: local.id, options: {} });
+  const single = await f.models.register(f.path);
+  await rm(folder, { recursive: true });
+  await f.models.refresh();
+  assert.deepEqual(f.database.getSetting('modelRoots', null), []);
+  assert.deepEqual(f.models.options.roots, []);
+  assert.deepEqual(f.models.aliases(), []);
+  assert.deepEqual(f.models.profiles(), []);
+  assert.equal(local.describe().state, 'deleted');
+  assert.deepEqual((await f.models.list()).map(item => item.id), [single.id]);
+  await rm(f.path);
+  await f.models.refresh();
+  assert.deepEqual(await f.models.list(), []);
+});
+
+test('a temporarily unavailable volume retains the model root, aliases and profiles', async t => {
+  const f = await fixture({ roots: [] });
+  t.after(() => f.close());
+  const drive = join(f.directory, 'volume');
+  const detached = join(f.directory, 'detached');
+  const folder = join(drive, 'checkpoints');
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, 'portable.tq'), 'weights');
+  await f.models.discover(folder);
+  const local = await f.models.get('portable');
+  await f.models.setAlias('favorite', local.id);
+  await f.models.saveProfile({ name: 'test', modelId: local.id, options: {} });
+  await rename(drive, detached);
+  const reopened = new Models(f.database, { ...f.models.options, roots: [] });
+  try {
+    await reopened.refresh();
+    assert.equal((await reopened.get('favorite')).id, local.id);
+    assert.equal(reopened.profiles()[0]?.modelId, local.id);
+    assert.equal(reopened.options.roots.length, 1);
+    await assert.rejects((await reopened.get('favorite')).load(), { code: 'model_file_missing' });
+    await rename(detached, drive);
+    await reopened.refresh();
+    const restored = await reopened.get('favorite');
+    await restored.load();
+    assert.equal(restored.describe().state, 'loaded');
+  } finally {
+    await reopened.close();
+  }
+});
+
+test('refresh skips incomplete downloads and waits for loaded models to unload before pruning', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  await writeFile(join(f.directory, 'Incomplete-00001-of-00002.gguf'), 'first');
+  const model = await f.models.get('fixture');
+  await model.load();
+  await rm(f.path);
+  await f.models.refresh();
+  assert.equal((await f.models.get(model.id)).describe().state, 'loaded');
+  await model.unload();
+  await f.models.refresh();
+  await assert.rejects(f.models.get(model.id), { code: 'model_not_found' });
+});
+
+test('an imported split model requires every shard before starting a worker', async t => {
+  const f = await fixture({ roots: [] });
+  t.after(() => f.close());
+  const first = join(f.directory, 'Split-00001-of-00002.gguf');
+  const second = join(f.directory, 'Split-00002-of-00002.gguf');
+  await writeFile(first, 'first');
+  await writeFile(second, 'second');
+  const model = await f.models.register(first);
+  await rm(second);
+  await f.models.refresh();
+  await assert.rejects(model.load(), { code: 'model_shard_missing' });
+  assert.equal(model.describe().state, 'unloaded');
+  await writeFile(second, 'second');
+  await model.load();
+  assert.equal(model.describe().state, 'loaded');
+});
+
+test('registering any GGUF shard imports one complete checkpoint without a shard suffix', async t => {
   const f = await fixture();
   try {
     const first = join(f.directory, 'Sample-Q4_K_M-00001-of-00002.gguf');
@@ -281,12 +482,36 @@ test('registering any GGUF shard imports one complete checkpoint without a shard
     assert.equal(selectedFirst.describe().name, 'Sample-Q4_K_M');
     assert.equal(selectedFirst.describe().bytes, 11);
     assert.deepEqual((await f.models.files(second)).map(file => file.path), [first, second]);
+    const files = await f.models.files(f.directory);
+    assert.deepEqual(files.filter(file => file.path.endsWith('.gguf')).map(file => file.path), [first, second]);
     const discovered = (await f.models.discover(f.directory)).filter(model => model.format === 'gguf');
     assert.equal(discovered.length, 1);
     assert.equal(discovered[0]!.id, selectedFirst.id);
+    const reads = t.mock.method(f.models, 'inspect');
     const custom = await f.models.register(second, 'Custom model name');
     assert.equal(custom.describe().name, 'Custom model name');
+    assert.equal(reads.mock.callCount(), 0);
   } finally { await f.close(); }
+});
+
+test('raw GGUF parts register and refresh as one checkpoint, including unpadded numbers', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  for (let i = 1; i <= 10; ++i) await writeFile(join(f.directory, 'Example.gguf.part-' + i + '-of-10'), 'gg');
+  const last = await f.models.register(join(f.directory, 'Example.gguf.part-10-of-10'));
+  const discovered = (await f.models.discover(f.directory)).filter(model => model.format === 'gguf');
+  assert.equal(discovered.length, 1);
+  assert.equal(discovered[0]!.id, last.id);
+  assert.equal(last.describe().name, 'Example');
+  assert.equal(last.describe().bytes, 20);
+  assert.equal(last.describe().gguf?.shards, 10);
+  const inspect = t.mock.method(f.models, 'inspect');
+  await writeFile(join(f.directory, 'Example.gguf.part-7-of-10'), 'longer');
+  await f.models.refresh();
+  assert.equal(inspect.mock.callCount(), 1);
+  assert.equal(last.describe().bytes, 24);
+  await rm(join(f.directory, 'Example.gguf.part-5-of-10'));
+  await assert.rejects(f.models.register(join(f.directory, 'Example.gguf.part-1-of-10')), { code: 'model_shard_missing' });
 });
 
 test('registering a later GGUF shard rejects a missing first shard', async () => {
@@ -350,10 +575,14 @@ test('aborted model requests remain tracked until engine cleanup without rejecti
 
 const queuedEngine = String.raw`
 import readline from 'node:readline';
+if (process.argv.includes('--inspect-model-json')) {
+  console.log(JSON.stringify({config:{model_type:'fixture'},tensors:{}}));
+  process.exit(0);
+}
 const name = process.argv[process.argv.indexOf('--model-name') + 1];
 const limit = Number(process.argv[process.argv.indexOf('--continuous-batching') + 1]);
 const active = new Map(), waiting = new Map();
-const send = value => process.stdout.write(JSON.stringify({v:1,...value})+'\n');
+const send = value => process.stdout.write(JSON.stringify(value)+'\n');
 function finish(id) {
  clearTimeout(active.get(id));
  active.delete(id); waiting.delete(id); send({id,type:'done'}); pump();
@@ -433,6 +662,209 @@ test('queued requests can be cancelled and forced unload cancels all outstanding
   assert.equal(model.describe().state, 'unloaded');
 });
 
+for (const action of ['unload', 'close'] as const) {
+  test(action + ' cancels a pending model inspection before it starts a worker', { timeout: 5000 }, async t => {
+    const host = new NativeHost();
+    const f = await fixture({ host, roots: [] });
+    t.after(() => f.close());
+    const entered = Promise.withResolvers<AbortSignal | undefined>();
+    const release = Promise.withResolvers<void>();
+    const inspect = t.mock.method(host, 'request', async (..._args: Parameters<NativeHost['request']>) => ({
+      config: { model_type: 'fixture' }, tensors: { weight: { shape: [2, 2], nbytes: 4 } },
+    }));
+    const model = await f.models.register(f.path);
+    const reserve = t.mock.method(f.models, 'reserve');
+    inspect.mock.mockImplementationOnce(async (...args) => {
+      const signal = args[4];
+      entered.resolve(signal);
+      await new Promise<void>(resolve => {
+        signal?.addEventListener('abort', () => resolve(), { once: true });
+        void release.promise.then(resolve);
+      });
+      signal?.throwIfAborted();
+      throw new Error('Inspection was not cancelled');
+    });
+    if (action === 'close') await writeFile(f.path, 'changed weight');
+    const started = action === 'close' ? f.models.refresh() : model.load({ automaticContext: true });
+    const result = started.catch(error => error);
+    const signal = await entered.promise;
+    const stopped = action === 'close' ? f.models.close() : model.unload({ force: true });
+    release.resolve();
+    await stopped;
+    assert.equal(signal?.aborted, true);
+    assert.equal(await result, signal?.reason);
+    assert.equal(reserve.mock.callCount(), 0);
+    assert.equal(model.describe().state, 'unloaded');
+  });
+}
+
+for (const step of ['profile', 'hardware'] as const) {
+  test('unload does not wait for a stalled ' + step + ' probe', { timeout: 5000 }, async t => {
+    const entered = Promise.withResolvers<void>();
+    const probe = Promise.withResolvers<never>();
+    const f = await fixture({
+      [step]: async () => {
+        entered.resolve();
+        return probe.promise;
+      },
+    });
+    t.after(() => f.close());
+    const model = await f.models.get('fixture');
+    const started = model.load({ automaticContext: true }).catch(error => error);
+    await entered.promise;
+    const stop = model.unload({ force: true });
+    const stopped = await Promise.race([stop.then(() => true), delay(200, false)]);
+    probe.reject(new Error('Probe returned late'));
+    await stop;
+    assert.equal(stopped, true);
+    assert.equal((await started).code, 'model_busy');
+    assert.equal(model.describe().state, 'unloaded');
+    assert.equal(f.models.resources().loadedModels, 0);
+  });
+}
+
+test('abandoning one request during cold load keeps the other load waiter alive', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const original = f.models.companionArguments.bind(f.models);
+  t.mock.method(f.models, 'companionArguments', async (...args: Parameters<typeof original>) => {
+    entered.resolve();
+    await release.promise;
+    return original(...args);
+  });
+  const keep = model.load();
+  await entered.promise;
+  const controller = new AbortController();
+  const output = model.generate([{ role: 'user', content: 'hello' }], { signal: controller.signal });
+  const stopped = Promise.all([
+    assert.rejects(output.next(), { name: 'AbortError' }),
+    assert.rejects(model.decide({}, { signal: controller.signal }), { name: 'AbortError' }),
+  ]);
+  await delay(0);
+  controller.abort();
+  await delay(0);
+  const busy = model.describe().activeRequests;
+  release.resolve();
+  await Promise.all([stopped, keep]);
+  assert.equal(busy, 0);
+  assert.equal(model.describe().state, 'loaded');
+});
+
+test('startup timeout follows advancing load progress but ignores repeated frames', { timeout: 10000 }, async t => {
+  const f = await fixture({ startupTimeoutMs: 600 });
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  const program = (stalled: boolean) => fakeEngine.replace("else send({type:'ready'});", `
+    else {
+      for (let n = 1; n <= 5; ++n)
+        setTimeout(() => send({type: 'load_progress', phase: 'experts',
+          completed: ${stalled ? '1' : 'n'}, total: 5}), n * 180);
+      setTimeout(() => send({type: 'ready'}), 1150);
+    }`);
+  await writeFile(f.executable, program(false));
+  const loading = model.load();
+  const result = loading.catch(error => error);
+  for (let i = 0; i < 60 && model.describe().loadProgress?.total !== 5; ++i) await delay(10);
+  const progress = model.describe().loadProgress;
+  assert.equal(await result, undefined);
+  assert.equal(progress?.phase, 'experts');
+  assert.equal(model.describe().state, 'loaded');
+  await model.unload();
+  await writeFile(f.executable, program(true));
+  await assert.rejects(model.load(), { code: 'runtime_start_timeout' });
+});
+
+test('a live settings reload reapplies the weight budget to the replacement worker', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await f.models.policy.configure({ weightBytes: 1024 ** 3 });
+  await model.load({ contextSize: 2048 });
+  const changed = await model.configure({ contextSize: 4096 });
+  assert.equal(changed.state, 'loaded');
+  assert.equal(changed.settings.contextSize, 4096);
+  assert.equal(f.models.resources().loadedModels, 1);
+  const stream = model.generate([{ role: 'user', content: 'ready' }]);
+  try { assert.equal((await stream.next()).value?.delta?.content, 'ready'); }
+  finally { await stream.return(undefined); }
+});
+
+test('a rejected initial weight budget does not persist a failed load configuration', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await f.models.policy.configure({ weightBytes: 1024 ** 3 });
+  await model.configure({ contextSize: 2048 });
+  await writeFile(f.executable, fakeEngine.replace("else if(op==='shutdown')",
+    "else if(op==='memory.budget') send({id,type:'error',error:{status_code:422,code:'invalid_budget',message:'bad budget'}}); else if(op==='shutdown')"));
+  await assert.rejects(model.load({ contextSize: 4096 }), /bad budget/);
+  assert.equal(model.describe().settings.contextSize, 2048);
+  assert.equal(f.models.resources().loadedModels, 0);
+  await writeFile(f.executable, fakeEngine);
+  await model.load();
+  assert.equal(model.describe().state, 'loaded');
+});
+
+test('a pending load plan is visible and prevents competing memory changes', { timeout: 5000 }, async t => {
+  const entered = Promise.withResolvers<void>();
+  const probe = Promise.withResolvers<never>();
+  const f = await fixture({ hardware: async () => {
+    entered.resolve();
+    return probe.promise;
+  } });
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  const started = model.load({ automaticContext: true }).catch(error => error);
+  await entered.promise;
+  try {
+    await assert.rejects(f.models.policy.configure({ weightBytes: 1024 ** 3 }), { code: 'models_busy' });
+    assert.equal((await model.status()).state, 'loading');
+  } finally {
+    await model.unload({ force: true });
+    probe.reject(new Error('Probe returned late'));
+    await started;
+  }
+  assert.equal(model.describe().state, 'unloaded');
+  assert.equal(f.models.resources().loadedModels, 0);
+});
+
+test('a long idle timeout keeps a model loaded past the first timer tick', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await model.load({ idleTimeoutSeconds: 30 * 24 * 60 * 60 });
+  await delay(80);
+  assert.equal(model.describe().state, 'loaded');
+});
+
+test('forced unload interrupts startup and a simultaneous settings reload cannot reopen the model', { timeout: 10000 }, async t => {
+  const f = await fixture({ startupTimeoutMs: 4000 });
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await writeFile(f.executable, fakeEngine.replace("else send({type:'ready'});", ""));
+  const load = assert.rejects(model.load(), (error: Error) => {
+    assert.doesNotMatch(error.message, /did not become ready/);
+    return true;
+  });
+  for (let n = 0; n < 100 && !model.describe().loadProgress; ++n) await delay(10);
+  assert.equal(model.describe().state, 'loading');
+  await model.unload({ force: true });
+  await load;
+  assert.equal(model.describe().state, 'unloaded');
+  await writeFile(f.executable, fakeEngine);
+  await model.load();
+  const changed = model.configure({ contextSize: 8192 });
+  const closing = model.unload({ force: true });
+  await Promise.allSettled([changed]);
+  await closing;
+  assert.equal(model.describe().state, 'unloaded');
+  await model.load();
+  assert.equal(model.describe().state, 'loaded');
+});
+
 test('a missing complete frame is not recorded as a successful generation', async () => {
   const f = await fixture();
   try {
@@ -447,29 +879,19 @@ test('a missing complete frame is not recorded as a successful generation', asyn
   }
 });
 
-test('native input preparation and output transformation are request scoped and cleaned', async () => {
+test('native input preparation and output transformation are request scoped and cleaned', async t => {
   let cleanup = 0;
-  const f = await fixture({
-    inputAdapter: {
-      async prepare(record, messages) {
-        assert.equal(record.architecture, 'fixture');
-        return {
-          messages,
-          prompt: 'prepared',
-          async transform(event) {
-            return event.event === 'delta'
-              ? [{ ...event, delta: { content: 'adapted' } }]
-              : [event];
-          },
-          async cleanup() {
-            cleanup++;
-          },
-        };
-      },
-    },
-  });
+  const f = await fixture();
   try {
     const model = await f.models.get('fixture');
+    t.mock.method(model, 'prepareInput', async messages => ({
+      messages,
+      prompt: 'prepared',
+      async transform(event) {
+        return event.event === 'delta' ? [{ ...event, delta: { content: 'adapted' } }] : [event];
+      },
+      async cleanup() { cleanup++; },
+    }));
     const events: GenerationEvent[] = [];
     for await (const event of model.generate([{ role: 'user', content: 'input' }]))
       events.push(event);
@@ -478,6 +900,24 @@ test('native input preparation and output transformation are request scoped and 
   } finally {
     await f.close();
   }
+});
+
+test('directory deletion protects shared files and rejects a changed manifest', async t => {
+  const f = await fixture({ roots: [] });
+  t.after(() => f.close());
+  const folder = join(f.directory, 'checkpoint');
+  await mkdir(folder);
+  await writeFile(join(folder, 'config.json'), '{}');
+  await writeFile(join(folder, 'weights.safetensors'), 'weights');
+  const model = await f.models.register(folder);
+  const plan = await model.deletion() as { token: string };
+  const nested = join(folder, 'other.tq');
+  await writeFile(nested, 'other');
+  await assert.rejects(model.delete(plan.token), { code: 'deletion_changed' });
+  await f.models.register(nested);
+  const current = await model.deletion() as { token: string };
+  await assert.rejects(model.delete(current.token), { code: 'model_files_shared' });
+  assert.equal(await readFile(nested, 'utf8'), 'other');
 });
 
 test('stale deletion plans and loaded model deletion are rejected', async () => {
@@ -525,27 +965,22 @@ test('analysis runs native inspector and realtime owns its model request slot', 
 test('realtime adapter preserves input ordering, transforms output and closes before releasing its slot', async () => {
   let cleaned = false;
   const f = await fixture({
-    inputAdapter: {
-      async prepare(_record, messages) {
-        return { messages, async cleanup() {} };
-      },
-      async realtime() {
-        return {
-          async input(frame) {
-            return [
-              { sequence: 1, ...frame },
-              { sequence: 2, ...frame },
-            ];
-          },
-          async output(event) {
-            return [{ type: 'response.audio.delta', audio: event.input }];
-          },
-          async close() {
-            await new Promise((resolve) => setTimeout(resolve, 20));
-            cleaned = true;
-          },
-        };
-      },
+    async realtime() {
+      return {
+        async input(frame) {
+          return [
+            { sequence: 1, ...frame },
+            { sequence: 2, ...frame },
+          ];
+        },
+        async output(event) {
+          return [{ type: 'response.audio.delta', audio: event.input }];
+        },
+        async close() {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          cleaned = true;
+        },
+      };
     },
   });
   try {
@@ -574,10 +1009,25 @@ test('realtime adapter preserves input ordering, transforms output and closes be
 });
 
 test('new remote API requires a completed SSE stream and preserves remote identity', async () => {
+  const largeBytes = 12 * 1024 * 1024;
+  const video = { type: 'video', mediaId: 'c'.repeat(64) };
+  let uploaded = 0, uploadStatus = 201;
   const server = createServer((request, response) => {
     if (request.url === '/api/models') {
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify({ models: [{ id: 'remote-one', name: 'remote-chat' }] }));
+      return;
+    }
+    if (request.url === '/api/media' && request.method === 'POST') {
+      assert.equal(request.headers['content-type'], 'video/mp4');
+      assert.equal(request.headers.authorization, 'Bearer remote-secret');
+      request.on('data', chunk => { uploaded += chunk.length; });
+      request.on('end', () => response.writeHead(uploadStatus).end(JSON.stringify({ id: video.mediaId })));
+      return;
+    }
+    if (request.url === '/api/models/remote-one/decide') {
+      response.setHeader('content-type', 'application/json');
+      request.pipe(response);
       return;
     }
     if (request.url === '/api/models/remote-one/generate') {
@@ -598,19 +1048,41 @@ test('new remote API requires a completed SSE stream and preserves remote identi
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const f = await fixture();
+  const f = await fixture({ media: {
+    get: () => ({ mimeType: 'video/mp4', size: largeBytes }),
+    read: async () => Buffer.alloc(largeBytes),
+    extractDocument: async () => assert.fail(),
+  } });
+  const previousKey = process.env.TYLO_TEST_REMOTE_KEY;
   try {
     const address = server.address() as { port: number };
-    f.models.saveNode({ name: 'node', url: `http://127.0.0.1:${address.port}`, enabled: true });
+    process.env.TYLO_TEST_REMOTE_KEY = 'remote-secret';
+    f.models.saveNode({ name: 'node', url: `http://127.0.0.1:${address.port}`, enabled: true, keyEnvironment: 'TYLO_TEST_REMOTE_KEY' });
     await f.models.listNodes(true);
     const model = await f.models.get('remote-chat');
     assert.equal(model.describe().source, 'remote');
+    const decision = {
+      state: 'Which color?',
+      questions: { red: { type: 'noul' } },
+      media: [
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,YQ==' } },
+        { type: 'video_url', video_url: { url: 'data:video/mp4;base64,YQ==' } },
+      ],
+    };
+    assert.deepEqual(await model.decide(decision), decision);
+    const largeDecision = { ...decision, media: [video, video, decision.media[0]!] };
+    assert.deepEqual(await model.decide(largeDecision), largeDecision);
+    assert.equal(uploaded, largeBytes);
+    uploadStatus = 502;
+    await assert.rejects(model.decide(largeDecision), { code: 'remote_media_upload_failed', status: 502 });
     const events: GenerationEvent[] = [];
     for await (const event of model.generate([{ role: 'user', content: 'hi' }])) events.push(event);
     assert.equal(events[0]!.delta!.content, 'remote');
     assert.equal(f.models.resources().loadedModels, 0);
     await assert.rejects(model.load(), /local load/);
   } finally {
+    if (previousKey === undefined) delete process.env.TYLO_TEST_REMOTE_KEY;
+    else process.env.TYLO_TEST_REMOTE_KEY = previousKey;
     await f.close();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -664,28 +1136,23 @@ test('automatic context uses the global fair memory share before native loading'
         devices: [],
       };
     },
-    inputAdapter: {
-      async prepare(_record, messages) {
-        return { messages, async cleanup() {} };
-      },
-      async profile() {
-        return {
-          max_context: 10000,
-          fixed_bytes: 0,
-          fixed_components: [],
-          components: [
-            {
-              name: 'raw_kv',
-              bytes_per_row: 1,
-              tokens_per_row: 1,
-              allocation: 'exact',
-              minimum_rows: 0,
-              row_rounding: 'ceil',
-              active_after: 0,
-            },
-          ],
-        };
-      },
+    async profile() {
+      return {
+        max_context: 10000,
+        fixed_bytes: 0,
+        fixed_components: [],
+        components: [
+          {
+            name: 'raw_kv',
+            bytes_per_row: 1,
+            tokens_per_row: 1,
+            allocation: 'exact',
+            minimum_rows: 0,
+            row_rounding: 'ceil',
+            active_after: 0,
+          },
+        ],
+      };
     },
   });
   try {
@@ -718,7 +1185,6 @@ test('Model loads QSA with payload RAM minus mandatory working memory without pe
     },
     tensors: { weight: { nbytes: 4 } },
     qsa_cache_layout: {
-      version: 1,
       tokens_per_block: 4,
       quantize_tokens: 2048,
       gpu_view_bytes: 72,
@@ -754,13 +1220,8 @@ test('Model loads QSA with payload RAM minus mandatory working memory without pe
         ],
       };
     },
-    inputAdapter: {
-      async prepare(_record, messages) {
-        return { messages, async cleanup() {} };
-      },
-      async profile() {
-        return profile;
-      },
+    async profile() {
+      return profile;
     },
   });
   try {
@@ -815,6 +1276,148 @@ test('Model loads QSA with payload RAM minus mandatory working memory without pe
   }
 });
 
+test('registration persists only the header summary and refreshes it after file changes', async t => {
+  const f = await fixture({ roots: [] });
+  t.after(() => f.close());
+  const inspect = t.mock.method(f.models, 'inspect', async () => ({
+    config: { text_config: { model_type: 'fixture', max_position_embeddings: 4096 } },
+    tensors: {
+      'model.block.0.mlp.experts.up.weight': { nbytes: 128, dtype: 'Q8' },
+      'model.block.0.mlp.experts.0.up.weight': { nbytes: 64, dtype: 'Q8' },
+      'model.block.0.attention.key': { nbytes: 16, dtype: 'F16' },
+      'model.token_embedding.weight': { nbytes: 32, dtype: 'F16' },
+      'model.block.0.engram.table': { nbytes: 256 },
+      'predictor.block.0.key': { nbytes: 8 },
+      'tokenizer': { dtype: 'BLOB', nbytes: 1024 },
+    },
+  }));
+  const model = await f.models.register(f.path);
+  const summary = model.describe().summary!;
+  assert.equal(summary.contextCapacity, 4096);
+  assert.equal(summary.hasNativeMtp, true);
+  assert.equal(summary.tensorCount, 5);
+  assert.deepEqual(summary.weights, { dense: 16, experts: 128, embedding: 32 });
+  assert.equal(summary.pleBytes, 256);
+  assert.deepEqual(summary.dtypes, ['Q8', 'F16']);
+  assert.equal(inspect.mock.calls[0]!.arguments[1], false);
+  assert.doesNotMatch(JSON.stringify(f.database.connection.prepare('SELECT record FROM models').all()), /model\.block|tensors/);
+
+  const reopened = new Models(f.database, f.models.options);
+  try {
+    const reads = t.mock.method(reopened, 'inspect');
+    assert.deepEqual((await reopened.list())[0]!.summary?.weights, summary.weights);
+    await writeFile(f.path, 'replacement weights');
+    assert.equal((await reopened.list())[0]!.summary?.pleBytes, 256);
+    assert.equal(reads.mock.callCount(), 0);
+    await reopened.refresh();
+    assert.equal((await reopened.list())[0]!.summary?.weights?.dense, 4);
+    assert.equal(reads.mock.callCount(), 1);
+  } finally {
+    await reopened.close();
+  }
+});
+
+test('shutdown drains a running catalog refresh before releasing its database', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  t.mock.method(f.models, 'inspect', async () => {
+    entered.resolve();
+    await resume.promise;
+    return { config: { model_type: 'fixture' }, tensors: {} };
+  });
+  const refresh = f.models.refresh();
+  await entered.promise;
+  let closed = false;
+  const closing = f.models.close().then(() => { closed = true; });
+  await delay(0);
+  const early = closed;
+  resume.resolve();
+  await Promise.all([refresh, closing]);
+  assert.equal(early, false);
+  await assert.rejects(f.models.refresh(), { code: 'models_closed' });
+});
+
+test('an unreadable header is retried on refresh, never on a catalog read', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  await writeFile(f.executable, 'process.exit(1)');
+  await f.models.refresh();
+  await writeFile(f.executable, fakeEngine);
+  assert.equal((await f.models.list())[0]!.inspectionError, 'Model metadata could not be read');
+  const [model] = await f.models.list({ refresh: true });
+  assert.equal(model!.inspectionError, undefined);
+  assert.equal(model!.summary?.architecture, 'fixture');
+});
+
+test('GGUF discovery groups auxiliary tensors without counting or loading them as models', async t => {
+  const f = await fixture({ runtimeEnvironment: { TEST_PAIR: '1' } });
+  t.after(() => f.close());
+  await writeFile(f.executable, fakeEngine.replace(
+    "{config:{model_type:'fixture'},tensors:{weight:{shape:[2,2],nbytes:4}}}",
+    `(() => {
+      const path = process.argv[process.argv.indexOf('--model') + 1];
+      if (path.endsWith('camera.gguf') || path.endsWith('mmproj-Other.gguf')) return {tensors:{'mm.0.weight':{},'v.blk.0.key':{}}};
+      const head = {'predictor.block.0.key':{}};
+      if (path.endsWith('mtp-Orion-Q8_0.gguf')) return {tensors:head};
+      const vision = process.argv.includes('--gguf-companion');
+      if (vision && path.endsWith('Other.gguf')) throw new Error('incompatible projector');
+      return {config:vision ? {vision_config:{depth:4}} : {}, tensors:{...head,'model.block.0.key':{nbytes:vision?16:8}}};
+    })()`,
+  ));
+  for (const dir of ['Q8_0', 'MTP']) await mkdir(join(f.directory, dir));
+  const camera = join(f.directory, 'camera.gguf');
+  for (const file of ['camera.gguf', 'MTP/mtp-Orion-Q8_0.gguf',
+    'Q8_0/Orion-Q8_0-00001-of-00002.gguf', 'Q8_0/Orion-Q8_0-00002-of-00002.gguf'])
+    await writeFile(join(f.directory, file), 'weights');
+  await f.models.discover(f.directory);
+  const reads = t.mock.method(f.models, 'inspect');
+  const catalog = await f.models.list({ refresh: true, includeComponents: true });
+  const main = await f.models.get('Orion-Q8_0');
+  assert.equal(reads.mock.callCount(), 0);
+  assert.equal(main.describe().summary?.weights?.dense, 16);
+  await writeFile(camera, 'replacement projector');
+  await f.models.refresh();
+  assert.equal(reads.mock.callCount(), 2);
+  const head = catalog.find(m => m.gguf?.component === 'mtp')!;
+  const projector = catalog.find(m => m.gguf?.component === 'mmproj')!;
+  assert.deepEqual(main.describe().gguf, { shards: 2, hasNativeMtp: true, projectorId: projector.id, mtpIds: [head.id] });
+  assert.deepEqual((await f.models.list()).filter(m => m.format === 'gguf').map(m => m.id), [main.id]);
+  for (const asset of [head, projector]) {
+    const component = await f.models.get(asset.id);
+    await assert.rejects(component.load(), { code: 'model_component' });
+    await assert.rejects(component.loadPlan(), { code: 'model_component' });
+  }
+  await assert.rejects(main.load({ mtpModelId: head.id }), /already contains/);
+  await assert.rejects(main.loadPlan({ companionPaths: [join(f.directory, 'MTP/mtp-Orion-Q8_0.gguf')] }), /already contains/);
+  await main.load();
+  const args = (await main.status()).runtime!.args as string[];
+  assert.equal(args[args.indexOf('--gguf-companion') + 1], await realpath(camera));
+  await main.unload();
+  await rename(camera, camera + '.offline');
+  await assert.rejects(main.loadPlan({ companionPaths: [camera] }), { status: 404, code: 'companion_missing' });
+  await assert.rejects(main.load({ companionPaths: [camera] }), { code: 'companion_missing' });
+  await main.load();
+  assert.equal(((await main.status()).runtime!.args as string[]).includes('--gguf-companion'), false);
+  assert.equal(main.describe().gguf?.projectorId, undefined);
+  assert.equal(main.describe().summary?.weights?.dense, 8);
+  await main.unload();
+  await rename(camera + '.offline', camera);
+  await f.models.refresh();
+  assert.equal(main.describe().gguf?.projectorId, projector.id);
+  await writeFile(join(f.directory, 'Other.gguf'), 'weights');
+  await f.models.refresh();
+  assert.equal(main.describe().gguf?.projectorId, undefined);
+  assert.equal(main.describe().summary?.weights?.dense, 8);
+  assert.deepEqual(main.describe().gguf?.mtpIds, [head.id]);
+  const other = await f.models.get('Other');
+  assert.equal(other.describe().gguf?.mtpIds, undefined);
+  await writeFile(join(f.directory, 'mmproj-Other.gguf'), 'weights');
+  await f.models.refresh();
+  assert.equal(other.describe().gguf?.projectorId, undefined);
+});
+
 test('native MTP companions are validated, forwarded and can replace an external draft', async t => {
   const f = await fixture({ runtimeEnvironment: { TEST_PAIR: '1' } });
   t.after(() => f.close());
@@ -862,11 +1465,26 @@ test('a paired worker reports loading, forwards concurrency settings and survive
   assert.equal(args[args.indexOf('--jev-priority') + 1], 'jev');
   assert.equal(args.includes('--jev-ctx-size'), false);
   const controller = new AbortController();
-  const decision = model.decide({ state: 'hang' }, { signal: controller.signal });
+  const media = [
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,YQ==' } },
+    { type: 'video_url', video_url: { url: 'data:video/mp4;base64,YQ==' } },
+  ];
+  let cleaned = false;
+  t.mock.method(model, 'prepareInput', async (messages, inputs) => {
+    assert.deepEqual(messages, [{ role: 'user', content: media }]);
+    assert.equal(inputs.processor, 'paired');
+    return {
+      messages: [{ role: 'user', content: '<image><video>' }],
+      media: { processor: 'grid_vision' },
+      async cleanup() { cleaned = true; },
+    };
+  });
+  const decision = model.decide({ state: 'hang', media }, { signal: controller.signal });
   for (let i = 0; i < 100 && !(await status()).active; i++) await delay(10);
   assert.equal((await status()).active, 1);
   controller.abort();
   await assert.rejects(decision, { name: 'AbortError' });
+  assert.equal(cleaned, true);
   assert.equal((await status()).active, 0);
   assert.equal((await model.decide({ state: 'ready' })).decision, 'yes');
 });
@@ -880,14 +1498,9 @@ test('a paired Jev worker keeps its own context independent of the primary model
         host: { totalBytes: 8 * 2 ** 30, availableBytes: 8 * 2 ** 30 },
       };
     },
-    inputAdapter: {
-      async prepare(_record, messages) {
-        return { messages, async cleanup() {} };
-      },
-      async profile(record) {
-        assert.match(record.path ?? '', /jev\.tq$/);
-        return { max_context: 262144, fixed_bytes: 0, fixed_components: [], components: [] };
-      },
+    async profile(record) {
+      assert.match(record.path ?? '', /jev\.tq$/);
+      return { max_context: 262144, fixed_bytes: 0, fixed_components: [], components: [] };
     },
   });
   t.after(() => f.close());
@@ -923,12 +1536,9 @@ test('automatic context loads standalone and paired streamed weights larger than
         devices: [{ id: '0', name: 'fixture', totalBytes: 8 * GiB, availableBytes: 8 * GiB, unified: false }],
       };
     },
-    inputAdapter: {
-      async prepare(_record, messages) { return { messages, async cleanup() {} }; },
-      async profile() {
-        return { max_context: 262144, fixed_bytes: 0, fixed_components: [], components: [],
-          weight_memory: { stream_vram_bytes: 2 * GiB, stream_ram_bytes: 40 * GiB, resident_vram_bytes: 40 * GiB } };
-      },
+    async profile() {
+      return { max_context: 262144, fixed_bytes: 0, fixed_components: [], components: [],
+        weight_memory: { stream_vram_bytes: 2 * GiB, stream_ram_bytes: 40 * GiB, resident_vram_bytes: 40 * GiB } };
     },
   });
   t.after(() => f.close());
@@ -946,4 +1556,43 @@ test('automatic context loads standalone and paired streamed weights larger than
   f.models.options.runtimeEnvironment!.TYLOINFER_LAYER_WEIGHT_STREAMING = '1';
   await jev.load();
   assert.equal(jev.describe().state, 'loaded');
+});
+
+test('DeepSeek separates reasoning and final text during generation', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  await writeFile(f.executable, fakeEngine.replaceAll("model_type:'fixture'", "model_type:'deepseek_v4'"));
+  const model = await f.models.get('fixture');
+  const events = await Array.fromAsync(model.generate([{ role: 'user', content: 'reason</think>answer' }]));
+  assert.equal(events.map(event => event.delta?.reasoning_content).join(''), 'reason');
+  assert.equal(events.map(event => event.delta?.content).join(''), 'answer');
+});
+
+test('Qwen returns structured tool calls during generation', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  await writeFile(f.executable, fakeEngine.replaceAll("model_type:'fixture'", "model_type:'qwen3_5'"));
+  const model = await f.models.get('fixture');
+  const content = '<tool_call><function=weather><parameter=city>上海</parameter></function></tool_call>';
+  const events = await Array.fromAsync(model.generate([{ role: 'user', content }], {
+    tools: [{ type: 'function', function: { name: 'weather', parameters: { type: 'object' } } }],
+    template: { enable_thinking: false },
+  }));
+  const call = events.find(event => event.delta?.tool_calls)?.delta?.tool_calls?.[0];
+  assert.equal(call?.function.name, 'weather');
+  assert.deepEqual(JSON.parse(call!.function.arguments), { city: '上海' });
+  assert.equal(events.find(event => event.event === 'complete')?.finish_reason, 'tool_calls');
+});
+
+test('a text-only model rejects images and video before decoding', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  const image = [{ type: 'image_url', image_url: { url: 'data:image/png;base64,YWJj' } }];
+  await assert.rejects(model.generate([{ role: 'user', content: image }]).next(), { code: 'image_unavailable' });
+  const content = [{ type: 'video_url', video_url: { url: 'data:video/mp4;base64,YWJj' } }];
+  await assert.rejects(model.generate([{ role: 'user', content }]).next(), { code: 'video_unavailable' });
+  await assert.rejects(model.decide({ state: 'x', media: image }), { code: 'image_unavailable' });
+  await assert.rejects(model.decide({ state: 'x', media: content }), { code: 'video_unavailable' });
+  assert.equal(model.describe().activeRequests, 0);
 });

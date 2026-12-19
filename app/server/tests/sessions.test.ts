@@ -46,6 +46,23 @@ test('identity, transaction rollback, and revisions protect session state', asyn
   assert.deepEqual(session.messages().map((message) => message.content), ['hello', 'world']);
 });
 
+test('media preflight cannot overwrite a newer turn or repeat a completed request', async t => {
+  const { sessions } = await fixture(t);
+  const session = sessions.create();
+  const first = session.prepare(request());
+  const retry = session.prepare(request());
+  const stale = session.prepare(request({ requestId: 'different' }));
+  assert.ok(first.start && retry.start && stale.start);
+  assert.equal(first.start().started, true);
+  assert.throws(() => retry.start!(), { code: 'generation_active' });
+  session.complete('first', { role: 'assistant', content: 'ok' });
+  session.release('first');
+  assert.equal(retry.start().started, false);
+  assert.throws(() => stale.start!(), { code: 'revision_conflict' });
+  assert.equal(session.messages().length, 2);
+  assert.equal(session.requests().length, 1);
+});
+
 test('replays completed requests and rejects reuse with a different payload', async (t) => {
   const { sessions } = await fixture(t);
   const session = sessions.create();
@@ -121,6 +138,27 @@ test('exports and imports referenced media with a new session identity', async (
   await assert.rejects(sessions.import({ ...archive, media: [] }), { code: 'invalid_archive' });
   await assert.rejects(sessions.import({ ...archive, media: [{ ...archive.media[0]!, data: Buffer.from('tampered').toString('base64') }] }), { code: 'invalid_archive' });
   assert.equal(sessions.list().length, 2);
+});
+
+test('visual history is checked before a new turn and preserved across replay, import and rewind', async t => {
+  const { media, sessions } = await fixture(t);
+  const session = sessions.create();
+  const file = await media.put(Buffer.from('video'), { name: 'video.mp4', mimeType: 'video/mp4' });
+  const video = { type: 'video', mediaId: file.id };
+  const [first] = session.append([{ role: 'user', content: [video] }], 0).messages;
+  const input = request({ expectedRevision: 1, messages: [{ role: 'user', content: [video] }] });
+  const capabilities = { architecture: 'minicpmo', image_input: true, video_input: true, interleaved_vision: false };
+  assert.throws(() => session.begin(input, () => capabilities), { code: 'multiple_videos' });
+  assert.equal(session.snapshot().revision, 1);
+  assert.equal(session.messages().length, 1);
+  session.begin(input, () => ({ ...capabilities, architecture: 'qwen4', interleaved_vision: true }));
+  session.complete('first', { role: 'assistant', content: 'same video' }, {});
+  session.release('first');
+  assert.equal(session.begin(input, () => assert.fail('replay consulted the model')).started, false);
+  const imported = await sessions.import(await session.export());
+  assert.deepEqual(imported.messages().map(m => m.content), [[video], [video], 'same video']);
+  session.rewind(first!.id, session.snapshot().revision);
+  assert.deepEqual(session.messages().map(m => m.content), [[video]]);
 });
 
 test('import rolls back the session and messages when an append fails', async (t) => {

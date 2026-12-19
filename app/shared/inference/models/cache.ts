@@ -8,7 +8,7 @@ import type { CacheEntry, CacheInventory, CacheQuery } from './types.ts';
 
 const hash = /^[a-f0-9]{64}$/;
 const zero = '0'.repeat(64);
-const blockHeader = 156;
+const blockHeader = 152;
 const textHeader = 108;
 interface Block {
   path: string;
@@ -69,7 +69,7 @@ export class ModelCache {
         if ((await file.stat()).size > 32768) return false;
         const lines = (await file.readFile('utf8')).split(/\r?\n/);
         return (
-          lines[0] === 'mfq-cache-identity-v1' &&
+          lines[0] === 'mfq-cache-identity' &&
           lines[1] === `namespace=${namespace}` &&
           lines.includes(`model_path=${this.modelPath}`)
         );
@@ -117,15 +117,14 @@ export class ModelCache {
           const path = join(this.directory, item.name, bucket.name, file.name);
           try {
             const { data, stat } = await this.header(path, blockHeader);
-            const id = data.subarray(44, 76).toString('hex'),
-              parent = data.subarray(76, 108).toString('hex');
-            const size = data.readUInt32LE(108),
-              tokens = data.readUInt32LE(112),
-              payloadBytes = Number(data.readBigUInt64LE(116));
+            const id = data.subarray(40, 72).toString('hex'),
+              parent = data.subarray(72, 104).toString('hex');
+            const size = data.readUInt32LE(104),
+              tokens = data.readUInt32LE(108),
+              payloadBytes = Number(data.readBigUInt64LE(112));
             if (
-              data.subarray(0, 8).toString() !== 'MFQKVB1\0' ||
-              data.readUInt32LE(8) !== 1 ||
-              data.subarray(12, 44).toString('hex') !== item.name ||
+              data.subarray(0, 8).toString() !== 'MFQKVB\0\0' ||
+              data.subarray(8, 40).toString('hex') !== item.name ||
               !file.name.startsWith(id + '.') ||
               bucket.name !== id.slice(0, 2) ||
               !(tokens > 0 && tokens <= size && size <= 65536) ||
@@ -164,7 +163,7 @@ export class ModelCache {
 
   private validText(data: Buffer, block: Block): boolean {
     return (
-      data.subarray(0, 8).toString() === 'MFQTXT1\0' &&
+      data.subarray(0, 8).toString() === 'MFQTXT\0\0' &&
       data.subarray(8, 40).toString('hex') === block.namespace &&
       data.subarray(40, 72).toString('hex') === block.id &&
       data.readUInt32LE(72) === block.tokens

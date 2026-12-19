@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Runtime } from '../../dist/dsh/shared/inference/runtime.js';
+import { InferenceService } from '../../dist/dsh/shared/inference/service.js';
 import { EngineAdapter, PROVIDER } from '../../dist/dsh/lib/host/engine.js';
 import { createRpcHandler } from '../../dist/dsh/lib/host/rpc.js';
 import { PluginService } from '../../dist/dsh/lib/host/service.js';
@@ -43,32 +43,61 @@ test('plugin HTTP API shares models, listener changes, and authentication with t
   assert.equal(f.model.describe().state, 'loaded');
 });
 
+test('plugin startup uses an available port when the saved port is occupied', async t => {
+  const f = await fixture(t);
+  const occupied = new PluginService(f.runtime);
+  const service = new PluginService(f.runtime);
+  t.after(async () => { await service.close(); await occupied.close(); });
+  const saved = await occupied.api.listen('127.0.0.1', 0, true);
+  await service.start();
+  assert.notEqual(service.api.address.port, saved.port);
+  assert.equal((await fetch(service.snapshot().openai_base_url + '/models')).status, 200);
+  assert.deepEqual(f.runtime.database.getSetting('listener', null), saved);
+});
+
 const owner = { principal: { kind: 'owner' } };
 const hardware = async () => ({ cpuName: 'fixture', cpuCores: 1, memoryArchitecture: 'unknown' as const, host: { totalBytes: 2 ** 30, availableBytes: 2 ** 30 }, devices: [] });
-async function fixture(t: any) {
+async function fixture(t: any, ...args: string[]) {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-plugin-'));
-  const prepared: any[] = [];
   let cleaned = 0;
   const options = {
     directory, executable: process.execPath,
-    runtimeArguments: [fileURLToPath(new URL('../../../server/tests/fixtures/engine.mjs', import.meta.url))],
+    runtimeArguments: [fileURLToPath(new URL('../../../server/tests/fixtures/engine.mjs', import.meta.url)), ...args],
     hardware, startupTimeoutMs: 2000,
-    inputAdapter: { async prepare(_record: any, messages: any, options: any) {
-      prepared.push({ messages, options });
-      return { messages: messages.map((message: any) => ({ ...message, content: Array.isArray(message.content) ? 'prepared image' : message.content })), async cleanup() { cleaned++; } };
-    } },
   };
-  const runtime = await Runtime.open(options);
+  const runtime = await InferenceService.open(options);
   t.after(async () => { try { await runtime.close(); } finally { await rm(directory, { recursive: true, force: true }); } });
   const path = join(directory, 'fixture.tq');
   await writeFile(path, 'weights');
   const rpc = createRpcHandler(runtime, 'test');
   const call = (endpoint: string, payload: any, signal?: AbortSignal, peer: any = owner) => rpc(endpoint, payload, signal, peer);
   const model = await runtime.models.register(path);
-  return { runtime, options, path, model, call, prepared, cleaned: () => cleaned };
+  const generate = t.mock.method(model, 'generate').mock;
+  t.mock.method(model, 'prepareInput', async (messages: any) => {
+    return { messages: messages.map((message: any) => ({ ...message, content: Array.isArray(message.content) ? 'prepared image' : message.content })), async cleanup() { cleaned++; } };
+  });
+  return { runtime, options, path, model, call, generate, cleaned: () => cleaned };
 }
 const request = (model: string, text: string) => ({ provider: PROVIDER, model, messages: [{ role: 'user' as const, content: [{ type: 'text' as const, text }] }] });
 async function collect(stream: AsyncIterable<any>) { const result = []; for await (const item of stream) result.push(item); return result; }
+
+test('the plugin tracks expert bytes and waits while loading advances', { timeout: 10000 }, async t => {
+  const f = await fixture(t, '--progressive-load');
+  const rpc = createRpcHandler(f.runtime, 'test', 5000, 600);
+  const loading = rpc('models/load', { id: f.model.id, options: {} }, undefined, owner);
+  for (let i = 0; i < 80 && !f.model.describe().loadProgress; i++)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  const jobs = await rpc('operations/list', {}, undefined, owner);
+  const loaded = await loading;
+  assert.ok(jobs.ok);
+  const data = jobs.value.jobs[0].progress_data;
+  assert.equal(data.phase, 'experts');
+  assert.equal(data.total, 5000);
+  assert.equal(data.completed_layers, undefined);
+  assert.equal(jobs.value.jobs[0].progress, data.completed / data.total);
+  assert.ok(loaded.ok);
+  assert.equal(loaded.value.state, 'loaded');
+});
 
 test('Studio reads provide complete page data through the owner RPC', async t => {
   const f = await fixture(t); let inspections = 0;
@@ -79,7 +108,7 @@ test('Studio reads provide complete page data through the owner RPC', async t =>
   assert.equal(catalog.ok, true); if (!catalog.ok) return;
   assert.equal(catalog.value.data[0].id, f.model.id); assert.equal(catalog.value.data[0].tensor_count, 1);
   assert.equal(catalog.value.data[0].estimated_resident_weight_bytes, 32768);
-  await f.call('studio/read', { resource: 'catalog' }); assert.equal(inspections, 1);
+  await f.call('studio/read', { resource: 'catalog' }); assert.equal(inspections, 0);
   await f.model.load({ contextSize: 512 });
   for (const resource of ['status', 'instances', 'serving', 'analysis', 'cache_profile']) {
     const result = await f.call('studio/read', { resource, model: f.model.id });
@@ -113,13 +142,60 @@ test('plugin manages models and generates through stdio with HTTP unavailable', 
   const chunks = await collect(adapter.stream({ ...request(f.model.id, '你好'), maxTokens: 17, temperature: 0.25, system: 'Be concise', sessionId: 'conversation-1' }));
   assert.deepEqual(chunks.find(chunk => chunk.type === 'block-end').block, { type: 'text', text: '你好' });
   assert.deepEqual(chunks.at(-1), { type: 'finish', reason: { kind: 'stop' } });
-  assert.deepEqual(f.prepared[0].messages[0], { role: 'system', content: 'Be concise' });
-  assert.equal(f.prepared[0].options.maxTokens, 17);
-  assert.equal(f.prepared[0].options.temperature, 0.25);
-  assert.equal(f.prepared[0].options.sessionId, 'conversation-1');
+  const [messages, options] = f.generate.calls[0].arguments;
+  assert.deepEqual(messages[0], { role: 'system', content: 'Be concise' });
+  assert.equal(options.maxTokens, 17);
+  assert.equal(options.temperature, 0.25);
+  assert.equal(options.template, undefined);
+  assert.equal(options.sessionId, 'conversation-1');
   assert.equal(f.cleaned(), 1);
   assert.equal((await f.call('models/unload', { id: f.model.id })).ok, true);
   assert.equal(f.model.describe().state, 'unloaded');
+});
+
+test('DSH selects an advertised effort instead of inserting another default row', async t => {
+  const f = await fixture(t);
+  const runtime = {
+    sampling_defaults: { enable_thinking: true },
+    chat_template_capabilities: { thinking: { supported: true }, reasoning_effort: { values: ['high'] } },
+  };
+  t.mock.method(f.model, 'status', async () => ({ runtime }));
+  const adapter = new EngineAdapter(f.runtime.models);
+  const info = await adapter.resolveModel(PROVIDER, f.model.id);
+  assert.equal(info.reasoning?.defaultEffort, 'on');
+  assert.deepEqual(info.reasoning?.efforts.map(e => e.name), ['off', 'default', 'high']);
+  runtime.sampling_defaults.enable_thinking = false;
+  assert.equal((await adapter.resolveModel(PROVIDER, f.model.id)).reasoning?.defaultEffort, 'off');
+});
+
+test('DSH exposes only supported Thinking controls and passes per-model generation settings to the engine', async t => {
+  const f = await fixture(t);
+  const defaults = { reasoningEffort: 'high', temperature: 0.6, maxTokens: 128, topK: 12, topP: 0.9, seed: 0 };
+  const adapter = new EngineAdapter(f.runtime.models, undefined, id => id === f.model.id ? defaults : {});
+  assert.equal((await adapter.resolveModel(PROVIDER, f.model.id)).reasoning, undefined);
+  t.mock.method(f.model, 'status', async () => ({ runtime: { chat_template_capabilities: {
+    thinking: { supported: true }, reasoning_effort: { values: ['high', 'max'] },
+  } } }));
+  const info = await adapter.resolveModel(PROVIDER, f.model.id);
+  assert.deepEqual(info.reasoning?.efforts.map(e => e.id), ['off', 'on', 'high', 'max']);
+  assert.deepEqual(info.reasoning?.efforts.map(e => e.name), ['off', 'default', 'high', 'max']);
+  assert.equal(info.reasoning?.defaultEffort, 'high');
+  assert.equal(info.defaultMaxTokens, 128);
+  await collect(adapter.stream({ ...request(f.model.id, 'hello'), reasoningEffort: info.reasoning?.defaultEffort }));
+  const options = f.generate.calls[0].arguments[1];
+  assert.deepEqual(options.template, { enable_thinking: true, reasoning_effort: 'high' });
+  assert.equal(options.temperature, 0.6);
+  assert.equal(options.maxTokens, 128);
+  for (const effort of ['off', 'on', 'max']) {
+    await collect(adapter.stream({ ...request(f.model.id, 'hello'), reasoningEffort: effort, temperature: 0, maxTokens: 16 }));
+    const options = f.generate.calls.at(-1).arguments[1];
+    assert.deepEqual(options.template, effort === 'max' ? { enable_thinking: true, reasoning_effort: 'max' } : { enable_thinking: effort === 'on' });
+    assert.equal(options.temperature, 0);
+    assert.equal(options.maxTokens, 16);
+    assert.equal(options.topK, 12);
+    assert.equal(options.topP, 0.9);
+    assert.equal(options.seed, 0);
+  }
 });
 
 test('engine adapter preserves reasoning, tool fragments, token usage and tool history', async t => {
@@ -130,15 +206,16 @@ test('engine adapter preserves reasoning, tool fragments, token usage and tool h
   assert.deepEqual(blocks, [{ type: 'reasoning', text: 'Thinking' }, { type: 'tool-call', id: 'call-1', name: 'weather', arguments: '{"city":"上海"}' }]);
   assert.deepEqual(chunks.find(chunk => chunk.type === 'usage').usage, { inputTokens: 1, outputTokens: 3, totalTokens: 5, cacheReadTokens: 1 });
   assert.deepEqual(chunks.at(-1).reason, { kind: 'tool-calls' });
-  assert.equal(f.prepared[0].options.tools[0].function.name, 'weather');
+  assert.equal(f.generate.calls[0].arguments[1].tools[0].function.name, 'weather');
   const history: any = [
     { role: 'assistant', content: blocks },
     { role: 'tool', toolCallId: 'call-1', content: [{ type: 'text', text: '晴天' }] },
   ];
   await collect(adapter.stream({ provider: PROVIDER, model: f.model.id, messages: history }));
-  assert.equal(f.prepared[1].messages[0].reasoning_content, 'Thinking');
-  assert.equal(f.prepared[1].messages[0].tool_calls[0].function.arguments, '{"city":"上海"}');
-  assert.equal(f.prepared[1].messages[1].tool_call_id, 'call-1');
+  const [messages] = f.generate.calls[1].arguments;
+  assert.equal(messages[0].reasoning_content, 'Thinking');
+  assert.equal(messages[0].tool_calls[0].function.arguments, '{"city":"上海"}');
+  assert.equal(messages[1].tool_call_id, 'call-1');
   const limited = await collect(adapter.stream(request(f.model.id, 'fixture:length')));
   assert.deepEqual(limited.at(-1).reason, { kind: 'max-tokens' });
   const truncated = await collect(adapter.stream(request(f.model.id, 'fixture:truncated-tool')));
@@ -147,14 +224,14 @@ test('engine adapter preserves reasoning, tool fragments, token usage and tool h
 });
 
 test('image input reads the DSH attachment and cancellation releases the model', async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, '--fixture-vision');
   const attachment: any = { id: 'image', mediaType: 'image/png' };
   const adapter = new EngineAdapter(f.runtime.models, async ref => {
     assert.equal(ref, attachment);
     return { ref, data: Buffer.from('fixture-image') };
   });
   await collect(adapter.stream({ provider: PROVIDER, model: f.model.id, messages: [{ role: 'user', content: [{ type: 'image', attachment }] }] }));
-  assert.equal(f.prepared[0].messages[0].content[0].image_url.url, 'data:image/png;base64,' + Buffer.from('fixture-image').toString('base64'));
+  assert.equal(f.generate.calls[0].arguments[0][0].content[0].image_url.url, 'data:image/png;base64,' + Buffer.from('fixture-image').toString('base64'));
   const controller = new AbortController();
   const stream = adapter.stream({ ...request(f.model.id, 'wait'), signal: controller.signal });
   await stream.next();
@@ -184,12 +261,12 @@ test('RPC rejects untrusted, invalid and canceled requests without writes', asyn
   const result = await f.call('models/load', { id: f.model.id, options: {} }, AbortSignal.abort());
   assert.equal(result.ok, false);
   assert.equal(f.model.describe().state, 'unloaded');
-  assert.equal(f.prepared.length, 0);
+  assert.equal(f.generate.callCount(), 0);
 });
 
 test('RPC preserves uncertain writes and runtime locks survive until cleanup', async t => {
   const f = await fixture(t);
-  await assert.rejects(Runtime.open(f.options), { code: 'data_directory_locked' });
+  await assert.rejects(InferenceService.open(f.options), { code: 'data_directory_locked' });
   const original = f.runtime.models.discover.bind(f.runtime.models);
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -205,7 +282,7 @@ test('RPC preserves uncertain writes and runtime locks survive until cleanup', a
   await method.mock.calls[0]!.result;
   await f.runtime.close();
   await f.runtime.close();
-  const reopened = await Runtime.open(f.options);
+  const reopened = await InferenceService.open(f.options);
   try { assert.equal((await reopened.models.get(f.model.id)).describe().state, 'unloaded'); }
   finally { await reopened.close(); }
 });

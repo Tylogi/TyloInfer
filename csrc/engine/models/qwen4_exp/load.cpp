@@ -414,7 +414,7 @@ void read(Model& model, std::shared_ptr<const tyloi::ModelSource> model_source,
         (vision->tensor_root != "vision" || vision->implementation != "grid_vit" ||
          vision->input_contract != kGridVisionInputContract ||
          vision->position_policy != kGridMropePositionPolicy))
-        throw std::runtime_error("Qwen4 vision requires grid_vit/grid_vision.v1/grid_mrope");
+        throw std::runtime_error("Qwen4 vision requires grid_vit/grid_vision/grid_mrope");
     if (const auto* predictor = model.graph.component("predictor"); predictor &&
         (predictor->tensor_root != "predictor" || predictor->implementation != "next_token_prediction" ||
          !predictor->input_contract.empty() || !predictor->position_policy.empty()))

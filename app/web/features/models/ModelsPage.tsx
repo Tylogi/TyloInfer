@@ -4,7 +4,6 @@ import { useSettings } from '../settings/SettingsProvider';
 import { Icon, ScreenHeader } from '@shared/ui/display';
 import { useModelCatalog } from './useModelCatalog';
 import { ModelDirectoryDialog } from '@shared/features/models/ModelDirectoryDialog';
-import { LoadedModels } from './LoadedModels';
 import { ModelSettingsDialog } from './ModelSettingsDialog';
 import { LocalCheckpoints } from '@shared/features/models/LocalCheckpoints';
 import { ModelLibrarySummary } from '@shared/features/models/ModelLibrarySummary';
@@ -17,7 +16,7 @@ export function ModelsPage() {
   const [unloadId, setUnloadId] = useState<string | null>(null);
   const [force, setForce] = useState(false);
   const unloadTrigger = useRef<HTMLElement | null>(null);
-  const unloadModel = catalog.instances?.find(instance => instance.id === unloadId);
+  const unloadModel = catalog.instances.find(instance => instance.id === unloadId);
   const displayedCatalog = { ...catalog, unloadInstance: async (id: string) => {
     unloadTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setForce(false); setUnloadId(id); return true;
@@ -27,8 +26,8 @@ export function ModelsPage() {
   const checkpoints = useRef<HTMLElement | null>(null);
   useEffect(() => {
     if (hash === '#local-checkpoints') checkpoints.current?.scrollIntoView({ block: 'start' });
-  }, [hash]);
-  const { artifacts, busy,
+  }, [hash, catalog.catalogReady]);
+  const { artifacts, busy, catalogReady, catalogError,
     openStudioPage, chooseModelDirectory, modelFolderPath } = catalog;
   return (
     <section className="dashboard-view">
@@ -47,12 +46,15 @@ export function ModelsPage() {
           </>
         }
       />
-      <ModelLibrarySummary artifacts={artifacts} instances={catalog.instances || []} folderPath={modelFolderPath} busy={busy}
-        onChooseFolder={() => void chooseModelDirectory()} tr={tr} />
-      <section id="local-checkpoints" ref={checkpoints}>
-        <LocalCheckpoints catalog={displayedCatalog} />
-      </section>
-      {catalog.instances?.some(instance => !artifacts.some(artifact => artifact.name === instance.model)) && <LoadedModels catalog={displayedCatalog} unlistedOnly />}
+      {catalogError && <p role="alert">{tr('无法读取模型列表。', 'Could not read the model list.')} {catalogError}</p>}
+      {!catalogReady && !catalogError && <p role="status">{tr('正在读取模型列表…', 'Loading models…')}</p>}
+      {catalogReady && <>
+        <ModelLibrarySummary artifacts={artifacts} instances={catalog.instances} folderPath={modelFolderPath} busy={busy}
+          onChooseFolder={() => void chooseModelDirectory()} tr={tr} />
+        <section id="local-checkpoints" ref={checkpoints}>
+          <LocalCheckpoints catalog={displayedCatalog} />
+        </section>
+      </>}
       {unloadModel && <ModelUnloadDialogView model={unloadModel.model} force={force} onForceChange={setForce}
         disabled={busy} pending={busy} onClose={() => setUnloadId(null)} triggerRef={unloadTrigger} tr={tr}
         onSubmit={async event => { event.preventDefault(); if (await catalog.unloadInstance(unloadModel.id, force)) setUnloadId(null); }} />}

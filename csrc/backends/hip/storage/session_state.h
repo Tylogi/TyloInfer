@@ -2,6 +2,7 @@
 
 #include "../../hip/include/backend.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <array>
 #include <cstdint>
@@ -160,6 +161,27 @@ template <typename Model> struct FullAttentionSessionCodec {
 
 using CudaPagedPayload =
     std::shared_ptr<const std::vector<uint8_t>>;
+
+namespace mfq::cuda::paged_session {
+
+// These tags identify the payload layout and backend.  They are deliberately
+// semantic names rather than protocol revisions: a changed layout gets a new
+// semantic tag and old bytes then fail closed as a cache miss.
+inline constexpr std::array<std::uint8_t, 8> full_attention_magic{
+    'M', 'F', 'Q', '-', 'C', 'U', 'D', 'A'};
+inline constexpr std::array<std::uint8_t, 8> qwen4_magic{
+    'M', 'F', 'Q', '-', 'C', 'U', 'Q', '4'};
+inline constexpr std::array<std::uint8_t, 8> deepseek_v41_magic{
+    'M', 'F', 'Q', '-', 'C', 'U', 'D', 'S'};
+
+template <std::size_t Size>
+inline bool has_magic(const CudaPagedPayload& payload,
+        const std::array<std::uint8_t, Size>& magic) noexcept {
+    return payload && payload->size() >= magic.size() &&
+        std::equal(magic.begin(), magic.end(), payload->begin());
+}
+
+} // namespace mfq::cuda::paged_session
 
 class CudaPagedWriter {
 public:

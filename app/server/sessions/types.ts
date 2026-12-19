@@ -42,6 +42,7 @@ export interface PreparedGeneration {
   record: GenerationRecord;
   messages: Message[];
   signal?: AbortSignal;
+  pendingInput?: { commit(): void; discard(): void };
 }
 
 export interface SessionArchive {

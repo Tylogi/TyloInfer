@@ -35,7 +35,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function validateResponseFrame(value: unknown, sessionId: string): ResponseFrame {
   if (
     !isRecord(value) ||
-    value.protocol_version !== '1.0' ||
     value.session_id !== sessionId ||
     !Number.isSafeInteger(value.sequence) ||
     Number(value.sequence) < 0 ||

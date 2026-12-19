@@ -256,7 +256,8 @@ test('Studio starts and stops its bundled Server', async () => {
   assert.equal(deps.spawnSeen.program, bundled.program);
   assert.equal(deps.spawnSeen.args[0], bundled.entry);
   assert.equal(deps.spawnSeen.options.env.TYLOINFER_MODEL_ADAPTER, undefined);
-  assert.equal(deps.spawnSeen.options.cwd, path.join(dataDir, 'ts'));
+  assert.equal(deps.spawnSeen.options.cwd, dataDir);
+  assert.equal(deps.spawnSeen.args[deps.spawnSeen.args.indexOf('--data-dir') + 1], dataDir);
   assert.ok(deps.spawnSeen.args.includes('--exit-on-stdin-close'));
   assert.ok(deps.spawnSeen.args.includes('22f0c4a2-9a5e-4c73-b3a8-8f0a1f6e1c11'));
   assert.equal(deps.spawnSeen.options.detached, true);
@@ -293,8 +294,7 @@ test('startLocal reports a fast server death with only this-launch logs', async 
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(resourceDir, { recursive: true });
   bundleServer(resourceDir);
-  fs.mkdirSync(path.join(dataDir, 'ts'));
-  fs.writeFileSync(path.join(dataDir, 'ts', LOG_FILE), 'old launch text\n');
+  fs.writeFileSync(path.join(dataDir, LOG_FILE), 'old launch text\n');
   const fakeChild = Object.assign(new EventEmitter(), { pid: 7, stdin: { end() {}, on() {} } });
   const deps = {
     fs, net, state: createStudioState(), startupPollMs: 5, env: { PATH: '/usr/bin' },

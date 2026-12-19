@@ -68,28 +68,12 @@ static std::filesystem::path default_prefix_cache_directory() {
         if (configured[0] != '\0') return configured;
     }
 #ifdef _WIN32
-    if (const char* local = std::getenv("LOCALAPPDATA")) {
-        if (local[0] != '\0') {
-            return std::filesystem::path(local) /
-                "TyloQuant" / "MFQ" / "prefix-cache";
-        }
-    }
+    const char* home = std::getenv("USERPROFILE");
 #else
-    if (const char* xdg = std::getenv("XDG_CACHE_HOME")) {
-        if (xdg[0] != '\0') {
-            return std::filesystem::path(xdg) /
-                "tyloquant" / "mfq" / "prefix-cache";
-        }
-    }
-    if (const char* home = std::getenv("HOME")) {
-        if (home[0] != '\0') {
-            return std::filesystem::path(home) / ".cache" /
-                "tyloquant" / "mfq" / "prefix-cache";
-        }
-    }
+    const char* home = std::getenv("HOME");
 #endif
-    return std::filesystem::temp_directory_path() /
-        "tyloquant-mfq-prefix-cache";
+    if (home && *home) return std::filesystem::path(home) / ".tyloinfer" / "cache";
+    return std::filesystem::temp_directory_path() / "tyloinfer-prefix-cache";
 }
 
 static std::size_t checked_size(std::uint64_t value, const char* name) {

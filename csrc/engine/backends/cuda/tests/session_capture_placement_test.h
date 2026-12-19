@@ -9,6 +9,7 @@
 #include "engine/generation/session.h"
 #include "engine/models/qwen4_exp/ops.h"
 #include "engine/models/qwen4/ops.h"
+#include "engine/models/common/vision/grid_vision.h"
 #include "engine/models/qwen4/components.h"
 #include "engine/models/qwen4/session_codec.h"
 #include "engine/models/qwen4_exp/components.h"
@@ -54,7 +55,7 @@ public:
     bool prefer_host_capture() const noexcept override { return host; }
     state::SessionRestore restore_best(models::State&, tyloi::Executor&, weights::Cache&,
         engine::Budget&, models::Mtp*, const std::string&, const std::vector<std::int64_t>&,
-        std::size_t, const std::string&, const std::function<void()>&) override { return {}; }
+        std::size_t, const std::string&, const std::function<void()>&, std::span<const tyloi::MediaSpan>) override { return {}; }
     void store(const std::string&, TextSessionState value) override {
         if (fail) throw std::runtime_error("injected session store failure");
         saved = std::move(value);
@@ -262,6 +263,35 @@ inline void host_capture() {
         native_mtp.layers[0].recurrent.device() == test.device && sink.saved->bytes > sink.saved->mtp->bytes,
         "native predictor fallback changed target placement or snapshot accounting");
     (void)target.prepare_restore(*sink.saved, &predictor);
+
+    // A checkpoint inside A must keep A's identity and exclude B's position offset.
+    const std::vector<std::int64_t> prompt{2, 3, 5, 5, 7, 5, 5, 5, 5};
+    std::vector<MediaSpan> media{{0, 4, "A", 2}, {5, 9, "B", 2}};
+    target.positions = cuda::arange(9, options.dtype(kInt64)).reshape({3, 3});
+    const auto axes = capture_session_tensor(target.positions, true);
+    for (bool use_mtp : {true, false}) {
+        auto* draft = use_mtp ? &predictor : nullptr;
+        engine::SessionCache cache({}, {});
+        target.decode_position_delta = -4;
+        require(engine::save_session(target, cache, "video", prompt, {}, draft, hidden, media) == 3,
+            "visual checkpoint capture failed");
+        const auto restore = [&] {
+            return cache.restore_best(target, test.executor, test.weights, test.budget, draft,
+                "video", prompt, 3, {}, {}, media);
+        };
+        media[0].key = "replacement";
+        require(!restore().tokens, "same-size replacement reused A's KV");
+        media[0].key = "A";
+        media[1].key = "C";
+        const auto restored = restore();
+        require(restored.tokens == 3 && target.decode_position_delta == -1,
+            "visual restore retained a future position offset");
+        same(capture_session_tensor(target.positions, true), axes);
+        if (draft) same(capture_session_tensor(restored.mtp_last_target_hidden, true), wanted_hidden);
+        engine::retain_live_session(target, cache, "video", prompt, {}, draft, hidden, media);
+        require(engine::take_live_session(target, cache, "video", prompt, 3, {}, draft, media).tokens == 3,
+            "live visual prefix was not reused");
+    }
 }
 
 struct Environment {
@@ -383,10 +413,12 @@ inline void qwen4_discovery_retry() {
         DiscoveryRejected() : std::runtime_error("injected Qwen4 discovery admission failure") {}
     };
     std::vector<std::vector<std::pair<Device, std::size_t>>> discoveries;
+    const models::ForwardOptions forward_options{};
+    const models::DecodeOptions decode_options{};
     const auto decode = [&](models::qwen4_exp::State& state, std::int64_t token, bool reject) {
         discoveries.clear();
         engine::Capture capture(test.executor, test.weights, test.budget, test.device);
-        auto job = model.decode({.ids = cuda::full({1, 1}, token, options.dtype(kInt64))}, state, {}, {});
+        auto job = model.decode({.ids = cuda::full({1, 1}, token, options.dtype(kInt64))}, state, forward_options, decode_options);
         std::optional<models::Decoded> result;
         while (auto step = job.next()) {
             if (step.graph) {
@@ -468,6 +500,32 @@ inline void qwen4_draft_taps() {
                     " draft tap mismatch at " + std::to_string(i) + ": " + std::to_string(x) + " vs " + std::to_string(y));
         }
     };
+    // Compare a cold visual prefill with restoring the checkpoint just before B.
+    {
+        phase = "visual prefix";
+        const std::vector<std::int64_t> tokens{1, 3, 3, 3, 3, 2, 4, 4, 4, 4, 5};
+        const std::vector<MediaSpan> media{{1, 5, "A", 2}, {6, 10, "B", 2}};
+        const auto axes = build_grid_mrope_positions(tokens, 3, 4, 2, {{1, 4, 4}}, {{1, 4, 4}});
+        const auto positions = ops::reshape(ops::cast(ops::tensor(axes.values, test.device), kInt64), {3, -1});
+        const auto input = ops::reshape(ops::tensor(tokens, test.device), {1, -1});
+        const auto prefill = [&](State& state, int begin, int end) {
+            return model.forward({.ids = ops::slice(input, 1, begin, end),
+                .positions = ops::slice(positions, 1, begin, end), .advance = true}, state);
+        };
+        State cold(model), first(model), resumed(model);
+        const auto full = prefill(cold, 0, 11);
+        prefill(first, 0, 6);
+        engine::SessionCache cache({}, {});
+        require(engine::save_session(first, cache, "AB", tokens, {}, nullptr, {}, media) == 6,
+            "visual prefix was not captured");
+        const auto hit = cache.restore_best(resumed, test.executor, test.weights, test.budget, nullptr,
+            "AB", tokens, 10, {}, {}, media);
+        require(hit.tokens == 6 && resumed.decode_position_delta == -2, "A checkpoint includes B");
+        const auto suffix = prefill(resumed, 6, 11);
+        close(model.logits(ops::select(suffix, 1, -1)), model.logits(ops::select(full, 1, -1)));
+        same(capture_session_tensor(resumed.positions, true), capture_session_tensor(cold.positions, true));
+        require(axes.decode_delta == media_position_delta(media), "visual decode offset changed");
+    }
     State eager(model);
     models::Input::Trace trace;
     Tensor raw;
@@ -480,10 +538,12 @@ inline void qwen4_draft_taps() {
     phase = "prefill";
     State layered(model);
     layered.reset(1);
+    const models::ForwardOptions forward_options{};
+    const models::DecodeOptions decode_options{};
     models::PrefillOptions policy{.tokens = 129, .compute = 64};
     require(model.prefill_plan(layered, policy).layered, "Qwen4 tap test did not select layered prefill");
     engine::Capture capture(test.executor, test.weights, test.budget, test.device);
-    auto job = model.prefill({.ids = ids, .raw_hidden = &raw, .advance = true}, layered, {}, policy);
+    auto job = model.prefill({.ids = ids, .raw_hidden = &raw, .advance = true}, layered, forward_options, policy);
     bool completed = false;
     while (auto step = job.next()) {
         if (step.graph) capture.step(*step.graph);
@@ -503,7 +563,7 @@ inline void qwen4_draft_taps() {
         (void)model.forward({.ids = next, .trace = &trace, .raw_hidden = &raw, .advance = true}, eager);
         const auto expected = ops::clone(raw);
         engine::Capture decode(test.executor, test.weights, test.budget, test.device);
-        auto sequence = model.decode({.ids = next, .raw_hidden = &raw}, layered, {}, {});
+        auto sequence = model.decode({.ids = next, .raw_hidden = &raw}, layered, forward_options, decode_options);
         bool produced = false;
         while (auto step = sequence.next()) {
             if (step.graph) decode.step(*step.graph);
@@ -517,24 +577,16 @@ inline void qwen4_draft_taps() {
     history.push_back(4); history.push_back(5);
     const auto snapshot = layered.capture_host_text_session_state(history);
     const auto payload = models::SessionOps::encode(snapshot, history.size(), 0);
+    require(!models::SessionOps::decodable_blocks({payload}, true),
+        "target-only prefix satisfied a predictor lookup");
     const auto decoded = models::SessionOps::decode({payload}, history, history.size());
     require(decoded.kind() == (attention_input ? TextSessionStateKind::Qwen4 : TextSessionStateKind::Qwen4Exp),
         "prefix codec restored the other model's snapshot type");
     auto restore = layered.prepare_restore(decoded, nullptr);
     test.budget.reserve(restore->growth());
     restore->stage(); test.executor.submit(restore->storage()); test.executor.drain(); restore->publish();
-    if constexpr (attention_input) {
-        auto legacy = std::make_shared<std::vector<std::uint8_t>>(*payload);
-        (*legacy)[6] = '2';
-        const auto imported = models::qwen4::decode_session({legacy}, history, history.size());
-        require(imported.kind() == TextSessionStateKind::Qwen4,
-            "legacy dense prefix was imported into the wrong model");
-        auto migration = layered.prepare_restore(imported, nullptr);
-        test.budget.reserve(migration->growth());
-        migration->stage(); test.executor.submit(migration->storage()); test.executor.drain(); migration->publish();
-        require(layered.position() == static_cast<std::int64_t>(history.size()),
-            "legacy dense prefix changed its token boundary");
-    }
+    require(layered.position() == static_cast<std::int64_t>(history.size()),
+        "restored prefix changed its token boundary");
     using OtherModel = std::conditional_t<attention_input, models::qwen4_exp::Model, models::qwen4::Model>;
     using OtherLayer = std::conditional_t<attention_input, models::qwen4_exp::Layer, models::qwen4::Layer>;
     using OtherState = std::conditional_t<attention_input, models::qwen4_exp::State, models::qwen4::State>;

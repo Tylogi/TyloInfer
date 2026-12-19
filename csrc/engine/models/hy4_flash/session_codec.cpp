@@ -1,4 +1,5 @@
 #include "engine/models/hy4_flash/session_codec.h"
+#include "engine/models/session/codec.h"
 #include "engine/models/session/snapshot.h"
 #include "engine/ops/ops.h"
 
@@ -8,7 +9,6 @@
 namespace tyloi::models::hy4_flash {
 namespace {
 
-constexpr std::array<std::uint8_t, 8> magic{'M', 'F', 'Q', 'C', 'U', 'D', '5', 0};
 constexpr std::uint32_t exact_flag = 1, predictor_flag = 2;
 
 struct Page {
@@ -18,7 +18,7 @@ struct Page {
 Page read_page(SessionBlockReader& reader) {
     std::array<std::uint8_t, 8> header{};
     reader.raw(header.data(), header.size(), "magic");
-    if (header != magic || reader.scalar<std::uint32_t>("version") != 1)
+    if (header != SessionBlockMagic::hy4)
         throw CudaSessionStateError("unsupported latent attention checkpoint");
     Page page{reader.scalar<std::uint32_t>("start"), reader.scalar<std::uint32_t>("count"),
         reader.scalar<std::uint32_t>("layers"), reader.scalar<std::uint32_t>("flags")};
@@ -69,8 +69,8 @@ SessionBlockPayload encode_block(const TextSessionState& state, std::size_t bloc
     const auto device = snapshot->device;
     const auto flags = terminal ? exact_flag | (state.mtp ? predictor_flag : 0) : 0;
     SessionBlockWriter writer;
-    writer.raw(magic.data(), magic.size());
-    for (const auto number : {std::size_t(1), start, count, snapshot->layers.size(), std::size_t(flags)})
+    writer.raw(SessionBlockMagic::hy4.data(), SessionBlockMagic::hy4.size());
+    for (const auto number : {start, count, snapshot->layers.size(), std::size_t(flags)})
         writer.scalar<std::uint32_t>(static_cast<std::uint32_t>(number));
     for (const auto& layer : snapshot->layers) {
         const auto group = layer.index_group_size;

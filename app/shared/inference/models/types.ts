@@ -34,7 +34,18 @@ export interface LoadOptions {
   streamLayerWeights?: boolean;
 }
 
+export interface GgufDetails {
+  shards: number;
+  component?: 'mtp' | 'mmproj';
+  hasNativeMtp?: boolean;
+  projectorId?: string;
+  mtpIds?: string[];
+}
+
 export interface ModelDescription {
+  summary?: import('./analysis.ts').ModelSummary;
+  inspectionError?: string;
+  gguf?: GgufDetails;
   id: string;
   name: string;
   source: 'local' | 'remote';
@@ -42,7 +53,7 @@ export interface ModelDescription {
   bytes: number;
   state: 'unloaded' | 'loading' | 'loaded' | 'unloading' | 'failed' | 'deleted';
   activeRequests: number;
-  loadProgress?: { completed: number; total: number };
+  loadProgress?: import('../load-progress.ts').LoadProgress;
   settings: LoadOptions;
   error?: string;
 }
@@ -64,7 +75,9 @@ export interface NativeRuntimeStatus {
     reasoning_effort?: { values?: string[] };
   };
   model_capabilities?: { features?: Record<string, boolean> };
+  decision_capabilities?: import('../../types/contracts/runtime').ModelCapabilities;
   vision_available?: boolean;
+  video_available?: boolean;
   mtp_available?: boolean;
   duplex_available?: boolean;
 }

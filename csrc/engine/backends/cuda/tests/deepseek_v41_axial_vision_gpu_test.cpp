@@ -162,9 +162,7 @@ int main(int argc, char** argv) try {
         10'000.0,
         1e-6,
     };
-    auto tower =
-        tyloi::cuda::axial_patch_vision::CudaAxialPatchVisionTower::load(
-            loader, config);
+    auto encoder = tyloi::cuda::axial_patch_vision::Encoder::load(loader, config);
     const auto values = read_floats(arguments.patches);
     const auto expected =
         static_cast<std::size_t>(arguments.height) * arguments.width *
@@ -182,7 +180,7 @@ int main(int argc, char** argv) try {
                            .dtype(tyloi::kFloat32)
                            .device(tyloi::kCPU))
                        .relocated(device);
-    auto steps = tower.encode_steps(std::move(patches), arguments.height, arguments.width);
+    auto steps = encoder.encode(std::move(patches), arguments.height, arguments.width);
     tyloi::weights::Loan loan(weights);
     tyloi::Tensor encoded;
     while (auto step = steps.next()) {
