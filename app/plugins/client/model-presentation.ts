@@ -1,3 +1,4 @@
+import { loadJobProgress, type LoadProgress } from '../../shared/views/loadProgress.ts';
 import type { LoadOptions } from './model-api.ts';
 import type { LoadContextDefaults } from '@shared/types/load-context';
 
@@ -12,8 +13,7 @@ export function loadContext(settings: LoadOptions = {}): LoadContextDefaults {
     jev_priority: settings.jevPriority, yarn_enabled: settings.yarn } as LoadContextDefaults;
 }
 
-export function loadingJob(model: { id: string; name: string; loadProgress?: { completed: number; total: number } }) {
+export function loadingJob(model: { id: string; name: string; loadProgress?: LoadProgress }) {
   return { id: `load:${model.id}`, kind: 'model.load', status: 'running', payload: { model: model.name, artifact_id: model.id },
-    progress: model.loadProgress?.total ? model.loadProgress.completed / model.loadProgress.total : 0,
-    progress_data: { completed_layers: model.loadProgress?.completed, total_layers: model.loadProgress?.total } };
+    ...loadJobProgress(model.loadProgress) };
 }

@@ -1,4 +1,5 @@
 #include "engine/weights/cache/routed_cache.h"
+#include "engine/weights/expert_load_progress.h"
 #include "engine/memory/host_allocation_profile.h"
 #include "engine/weights/moe/residency/prefill_routes.h"
 #include "engine/weights/cache/routed_storage.h"
@@ -762,6 +763,14 @@ void RoutedExpertCache::prime_registered_sources(Device device, std::size_t work
         refresh();
     }
     RoutedStartup plan(sources, profile, &registered_layers);
+    const auto report = ExpertLoadProgressScope::current();
+    std::size_t planned_bytes = 0, loaded_bytes = 0;
+    if (report) {
+        for (const auto& source : sources)
+            for (const auto& image : source.images)
+                if (!image.in_device && !image.in_host) planned_bytes += image.host_bytes;
+    }
+    auto next_report = std::chrono::steady_clock::time_point{};
     const auto materialize = [&](RoutedStartupTier tier, std::uint64_t id, std::span<const std::int64_t> experts,
             std::span<const DenseTensor> slots) {
         try {
@@ -772,6 +781,17 @@ void RoutedExpertCache::prime_registered_sources(Device device, std::size_t work
                 const auto batch = experts.first(std::min(count, experts.size()));
                 const auto targets = slots.empty() ? slots : slots.first(batch.size());
                 prepare_images(bank, batch, nullptr, use, nullptr, nullptr, nullptr, {}, targets);
+                if (report && planned_bytes) {
+                    for (const auto expert : batch) {
+                        const auto& image = sources[id - 1].images[expert];
+                        if (!image.in_device && !image.in_host) loaded_bytes += image.host_bytes;
+                    }
+                    const auto now = std::chrono::steady_clock::now();
+                    if (loaded_bytes && (now >= next_report || loaded_bytes == planned_bytes)) {
+                        try { report(std::min(loaded_bytes, planned_bytes), planned_bytes); } catch (...) {}
+                        next_report = now + std::chrono::milliseconds(250);
+                    }
+                }
                 experts = experts.subspan(batch.size());
                 slots = slots.subspan(targets.size());
             }

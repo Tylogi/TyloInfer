@@ -6,6 +6,7 @@
 #include "engine/generation/mtp/limits.h"
 #include "engine/io/path.h"
 #include "engine/load.h"
+#include "engine/weights/expert_load_progress.h"
 #if TYLOINFER_CLI_METAL
 #include "engine/backends/metal/native/device.h"
 #endif
@@ -283,7 +284,11 @@ int run_transport_runtime(RuntimeOptions& options) {
 
     if (options.stdio_mode && tyloi::engine::environment_value("TYLOINFER_REPORT_LOAD_PROGRESS"))
         options.load_progress = report_stdio_load_progress;
-    auto engine = tyloi::engine::load(options);
+    auto engine = [&] {
+        const tyloi::weights::ExpertLoadProgressScope progress(
+            options.load_progress ? report_stdio_expert_progress : nullptr);
+        return tyloi::engine::load(options);
+    }();
     std::unique_ptr<tyloi::engine::Engine> jev;
 #if TYLOINFER_CLI_CUDA
     if (!options.jev_model.empty()) {

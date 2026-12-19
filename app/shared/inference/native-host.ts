@@ -5,10 +5,11 @@ import { createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { ServerError } from './errors.ts';
 import type { Hardware } from './hardware.ts';
+import { watchLoadProgress, type LoadProgress } from './load-progress.ts';
 
 type Json = Record<string, unknown>;
 type Channel = 'control' | 'inference';
-export type HostFrame = {
+export type HostFrame = Partial<LoadProgress> & {
   type: string;
   id: string;
   instance_id?: string;
@@ -16,8 +17,6 @@ export type HostFrame = {
   error?: Json;
   bytes?: number;
   rejected?: boolean;
-  completed?: number;
-  total?: number;
 };
 type Listener = (frame: HostFrame | Error) => void;
 const limit = 64 * 1024 * 1024;
@@ -298,10 +297,15 @@ class HostSession {
       result.reject(error);
     };
     const timer = setTimeout(() => cancel(new ServerError(504, 'runtime_timeout', op + ' timed out')), timeout);
+    const track = op === 'engine.load' ? watchLoadProgress(timer) : undefined;
     const abort = () => cancel(signal!.reason);
     this.pending.set(id, (frame) => {
       if (frame instanceof Error) return result.reject(frame);
-      if (frame.type === 'log' || frame.type === 'load_progress') return listener?.(frame);
+      if (frame.type === 'load_progress') {
+        if (!track?.(frame)) return cancel(failure('Invalid load progress'));
+        return listener?.(frame);
+      }
+      if (frame.type === 'log') return listener?.(frame);
       if (frame.type === 'error') {
         const error = frame.error;
         return result.reject(

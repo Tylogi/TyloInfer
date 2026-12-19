@@ -2,9 +2,10 @@ import type { NativeHost, HostFrame } from './native-host.ts';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { ServerError } from './errors.ts';
+import { watchLoadProgress, type LoadProgress } from './load-progress.ts';
 
 type JsonObject = Record<string, unknown>;
-type Frame = { bytes?: number; type: string; id?: string; data?: unknown; error?: JsonObject };
+type Frame = Partial<LoadProgress> & { bytes?: number; type: string; id?: string; data?: unknown; error?: JsonObject };
 
 export interface EngineOptions {
   command: string;
@@ -24,7 +25,7 @@ export interface EngineOptions {
   cancelTimeoutMs?: number;
   maxFrameBytes?: number;
   maxPendingEvents?: number;
-  onProgress?: (completed: number, total: number) => void;
+  onProgress?: (completed: number, total: number, phase?: LoadProgress['phase']) => void;
   onLog?: (entry: { time: string; message: string }) => void;
 }
 
@@ -95,6 +96,7 @@ export class Engine {
   private writeTail: Promise<void> = Promise.resolve();
   private readyResolve: (() => void) | undefined;
   private readyReject: ((error: Error) => void) | undefined;
+  private trackLoad?: ReturnType<typeof watchLoadProgress>;
   private buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
 
   constructor(options: EngineOptions) {
@@ -162,7 +164,7 @@ export class Engine {
       return;
     }
     if (frame.type === 'load_progress') {
-      this.options.onProgress?.(frame.completed!, frame.total!);
+      this.options.onProgress?.(frame.completed!, frame.total!, frame.phase);
       return;
     }
     const reply = this.pending.get(frame.id);
@@ -223,12 +225,14 @@ export class Engine {
       () => this.fail(new ServerError(504, 'runtime_start_timeout', 'Runtime did not become ready')),
       this.options.startupTimeoutMs ?? 300_000,
     );
+    this.trackLoad = watchLoadProgress(timer);
     try {
       await ready;
     } catch (error) {
       await this.close();
       throw error;
     } finally {
+      this.trackLoad = undefined;
       clearTimeout(timer);
     }
   }
@@ -249,18 +253,8 @@ export class Engine {
         const frame = value as Frame;
         if (typeof frame.type !== 'string') throw new Error('Runtime frame requires a type');
         if (frame.type === 'load_progress' && frame.id === undefined) {
-          const { completed, total } = value as Record<string, number>;
-          if (
-            completed === undefined ||
-            total === undefined ||
-            !Number.isSafeInteger(completed) ||
-            !Number.isSafeInteger(total) ||
-            completed < 0 ||
-            total <= 0 ||
-            completed > total
-          )
-            throw new Error('Invalid layer progress');
-          this.options.onProgress?.(completed, total);
+          if (!this.trackLoad?.(frame)) throw new Error('Invalid load progress');
+          this.options.onProgress?.(frame.completed, frame.total, frame.phase);
           continue;
         }
         if (frame.type === 'ready' && frame.id === undefined) {

@@ -10,9 +10,11 @@ export function ModelLoadProgressView({ job, model, tr }: {
   const total = job.progress_data?.total_layers;
   const layers = typeof completed === 'number' && Number.isSafeInteger(completed) && completed >= 0
     && typeof total === 'number' && Number.isSafeInteger(total) && total > 0 && completed <= total;
-  const progress = layers ? completed / total
+  const experts = job.progress_data?.phase === 'experts';
+  const progress = experts ? job.progress : layers ? completed / total
     : !native && Number.isFinite(job.progress) && job.progress > 0.02 ? Math.min(1, Math.max(0, job.progress)) : undefined;
-  const phase = native ? nativeLoadPhase(job, tr)
+  const phase = experts && job.status === 'running' ? tr('??????', 'Loading expert cache')
+    : native ? nativeLoadPhase(job, tr)
     : job.status === 'cancelling' ? tr('正在取消', 'Cancelling')
     : job.status === 'queued' ? tr('排队中', 'Queued')
     : job.kind === 'model.unload' ? tr('正在释放模型', 'Releasing model')

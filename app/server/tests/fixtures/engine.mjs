@@ -10,6 +10,12 @@ if (process.argv.includes('--inspect-model-json')) {
 const model = process.argv[process.argv.indexOf('--model-name') + 1];
 const pending = new Set();
 const send = frame => process.stdout.write(JSON.stringify(frame) + '\n');
+if (process.argv.includes('--progressive-load')) {
+  for (let n = 1; n <= 5; n++) {
+    await new Promise(resolve => setTimeout(resolve, 180));
+    send({ type: 'load_progress', phase: 'experts', completed: n * 1000, total: 5000 });
+  }
+}
 send({ type: 'ready' });
 createInterface({ input: process.stdin }).on('line', line => {
   const { id, op, params = {} } = JSON.parse(line);

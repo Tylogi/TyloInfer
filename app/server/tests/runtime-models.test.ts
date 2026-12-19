@@ -697,6 +697,30 @@ test('abandoning one request during cold load keeps the other load waiter alive'
   assert.equal(model.describe().state, 'loaded');
 });
 
+test('startup timeout follows advancing load progress but ignores repeated frames', { timeout: 10000 }, async t => {
+  const f = await fixture({ startupTimeoutMs: 600 });
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  const program = (stalled: boolean) => fakeEngine.replace("else send({type:'ready'});", `
+    else {
+      for (let n = 1; n <= 5; ++n)
+        setTimeout(() => send({type: 'load_progress', phase: 'experts',
+          completed: ${stalled ? '1' : 'n'}, total: 5}), n * 180);
+      setTimeout(() => send({type: 'ready'}), 1150);
+    }`);
+  await writeFile(f.executable, program(false));
+  const loading = model.load();
+  const result = loading.catch(error => error);
+  for (let i = 0; i < 60 && model.describe().loadProgress?.total !== 5; ++i) await delay(10);
+  const progress = model.describe().loadProgress;
+  assert.equal(await result, undefined);
+  assert.equal(progress?.phase, 'experts');
+  assert.equal(model.describe().state, 'loaded');
+  await model.unload();
+  await writeFile(f.executable, program(true));
+  await assert.rejects(model.load(), { code: 'runtime_start_timeout' });
+});
+
 test('a long idle timeout keeps a model loaded past the first timer tick', async t => {
   const f = await fixture();
   t.after(() => f.close());

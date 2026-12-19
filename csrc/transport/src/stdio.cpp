@@ -1125,6 +1125,11 @@ void prepare_mfq_ipc_transport() {
     }).detach();
 }
 
+void report_stdio_expert_progress(std::size_t completed_bytes, std::size_t total_bytes) {
+    write_stdio_protocol({{"type", "load_progress"}, {"phase", "experts"},
+        {"completed", completed_bytes}, {"total", total_bytes}});
+}
+
 void report_stdio_load_progress(std::size_t completed, std::size_t total) {
     write_stdio_protocol({{"type", "load_progress"}, {"completed", completed}, {"total", total}});
 }

@@ -81,6 +81,24 @@ async function fixture(t: any, ...args: string[]) {
 const request = (model: string, text: string) => ({ provider: PROVIDER, model, messages: [{ role: 'user' as const, content: [{ type: 'text' as const, text }] }] });
 async function collect(stream: AsyncIterable<any>) { const result = []; for await (const item of stream) result.push(item); return result; }
 
+test('the plugin tracks expert bytes and waits while loading advances', { timeout: 10000 }, async t => {
+  const f = await fixture(t, '--progressive-load');
+  const rpc = createRpcHandler(f.runtime, 'test', 5000, 600);
+  const loading = rpc('models/load', { id: f.model.id, options: {} }, undefined, owner);
+  for (let i = 0; i < 80 && !f.model.describe().loadProgress; i++)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  const jobs = await rpc('operations/list', {}, undefined, owner);
+  const loaded = await loading;
+  assert.ok(jobs.ok);
+  const data = jobs.value.jobs[0].progress_data;
+  assert.equal(data.phase, 'experts');
+  assert.equal(data.total, 5000);
+  assert.equal(data.completed_layers, undefined);
+  assert.equal(jobs.value.jobs[0].progress, data.completed / data.total);
+  assert.ok(loaded.ok);
+  assert.equal(loaded.value.state, 'loaded');
+});
+
 test('Studio reads provide complete page data through the owner RPC', async t => {
   const f = await fixture(t); let inspections = 0;
   t.mock.method(f.model, 'analysis', async () => { inspections++; return { config: { model_type: 'qwen4', num_hidden_layers: 2, hidden_size: 256, num_attention_heads: 4, num_key_value_heads: 2, max_position_embeddings: 32768 },

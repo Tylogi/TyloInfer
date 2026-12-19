@@ -160,7 +160,7 @@ export function ModelContextSettingsView({ scope = 'all', modelName, runtimeStat
     || separateVram && ramBudget !== savedRamBudget || quantization.enabled !== savedQuantization.enabled || quantization.bits !== savedQuantization.bits
     || memory.placement !== savedMemory.placement || memory.allocation !== savedMemory.allocation;
   const gib = (bytes: number) => `${(bytes / 2 ** 30).toFixed(2)} GiB`;
-  const phases: Record<string, string> = { reloading: tr('准备重载', 'Preparing reload'), weights: tr('加载权重', 'Loading weights'),
+  const phases: Record<string, string> = { experts: tr('??????', 'Loading expert cache'), reloading: tr('准备重载', 'Preparing reload'), weights: tr('加载权重', 'Loading weights'),
     finalizing: tr('准备运行时', 'Preparing runtime'), compiling: tr('编译内核', 'Compiling kernels'), warming: tr('预热', 'Warming up') };
 
   async function apply() {

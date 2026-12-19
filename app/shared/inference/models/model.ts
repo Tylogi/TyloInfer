@@ -5,6 +5,7 @@ import { validateMediaCapabilities, visionInputs } from '../media/capabilities.t
 import { validateMediaInput } from '../media/validation.ts';
 import { ServerError } from '../errors.ts';
 import { waitWithSignal } from '../wait.ts';
+import type { LoadProgress } from '../load-progress.ts';
 import type { GenerationEvent, GenerationOptions, Message, MessagePart, Usage } from '../types.ts';
 import type { ModelRecord, Models, RemoteNode, RealtimeAdapter } from './models.ts';
 import { launchOptions } from './launch.ts';
@@ -46,6 +47,7 @@ export class Model {
   private record: ModelRecord;
   private engine: Engine | undefined;
   private progress: ModelDescription['loadProgress'];
+  private readonly progressListeners = new Set<(progress: LoadProgress) => void>();
   private inputs = visionInputs({});
   private decisionInputs = visionInputs({});
   private readonly videoCache: VideoCache = new Map();
@@ -80,6 +82,12 @@ export class Model {
   get mediaCapabilities(): ReturnType<typeof visionInputs> | undefined {
     return this.state === 'loaded' && !this.record.nodeId && !this.models.candidates(this.id).length
       ? this.inputs : undefined;
+  }
+
+  observeLoadProgress(listener: (progress: LoadProgress) => void, signal: AbortSignal) {
+    signal.throwIfAborted();
+    this.progressListeners.add(listener);
+    signal.addEventListener('abort', () => this.progressListeners.delete(listener), { once: true });
   }
 
   describe(): ModelDescription {
@@ -455,7 +463,10 @@ export class Model {
         environment,
         startupTimeoutMs: this.models.options.startupTimeoutMs,
         cancelTimeoutMs: this.models.options.cancelTimeoutMs,
-        onProgress: (completed, total) => { this.progress = { completed, total }; },
+        onProgress: (completed, total, phase) => {
+          this.progress = phase ? { completed, total, phase } : { completed, total };
+          for (const listener of this.progressListeners) listener(this.progress);
+        },
         onLog: (entry) => this.models.recordLog(this.id, entry),
       });
       await this.engine.start();

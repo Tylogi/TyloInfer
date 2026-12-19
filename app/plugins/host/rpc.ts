@@ -1,3 +1,5 @@
+import { watchLoadProgress } from '../../shared/inference/load-progress.ts';
+import { waitWithSignal } from '../../shared/inference/wait.ts';
 import { validPayload, fields, id, object } from './validation.js';
 import { randomUUID } from 'node:crypto';
 import type { InferenceService } from '../../shared/inference/service.ts';
@@ -18,7 +20,8 @@ export function createRpcHandler(inference: InferenceService, version: string, t
   const studio = studioReads(inference);
   const operations = new Operations(inference);
 
-  async function dispatch(endpoint: string, payload: any) {
+  async function dispatch(endpoint: string, payload: any,
+    watch?: { signal: AbortSignal; progress: ReturnType<typeof watchLoadProgress> }) {
     if (endpoint === 'operations/list') return { jobs: await operations.list() };
     if (endpoint === 'operations/remove') return operations.remove(payload.id);
     if (endpoint.startsWith('service/')) {
@@ -79,6 +82,7 @@ export function createRpcHandler(inference: InferenceService, version: string, t
     }
     if (endpoint.startsWith('models/')) {
       const model = await models.get(payload.id);
+      if (watch) model.observeLoadProgress(watch.progress, watch.signal);
       switch (endpoint) {
         case 'models/get': return model.describe();
         case 'models/status': return model.status();
@@ -104,6 +108,8 @@ export function createRpcHandler(inference: InferenceService, version: string, t
   return async (endpoint, payload, callerSignal, peer) => {
     if (peer?.principal?.kind !== 'owner') return { ok: false, error: { code: 'tyloinfer/forbidden', message: 'Model access requires the owner', details: {} } };
     let submitted = false;
+    const deadline = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const call = typeof endpoint !== 'string' || !validPayload(payload) ? null
         : endpoint === 'operations/list' && fields(payload, []) ? { kind: 'read', validResult: object }
@@ -116,11 +122,16 @@ export function createRpcHandler(inference: InferenceService, version: string, t
         : endpoint.startsWith('models/') ? resolveModelAction(endpoint, payload)
         : resolvePageAction(endpoint, payload);
       if (!call) return { ok: false, error: { code: 'tyloinfer/bad-request', message: 'Choose a supported resource and request', details: {} } };
-      const signal = AbortSignal.any([callerSignal ?? new AbortController().signal, AbortSignal.timeout('maintenance' in call && call.maintenance ? maintenanceTimeoutMs : timeoutMs)]);
+      const timeout = 'maintenance' in call && call.maintenance ? maintenanceTimeoutMs : timeoutMs;
+      const signal = callerSignal ? AbortSignal.any([callerSignal, deadline.signal]) : deadline.signal;
+      timer = setTimeout(() => deadline.abort(), timeout);
+      timer.unref();
+      const watch = endpoint === 'models/load' || endpoint === 'models/configure'
+        ? { signal, progress: watchLoadProgress(timer) } : undefined;
       signal.throwIfAborted();
       inference.models.assertOpen();
       submitted = call.kind === 'write';
-      const value = await untilAborted(operations.run(endpoint, payload, () => dispatch(endpoint, payload)), signal);
+      const value = await waitWithSignal(operations.run(endpoint, payload, () => dispatch(endpoint, payload, watch)), signal);
       if (!call.validResult(value)) throw new Error('Invalid local inference result');
       const limit = 'resource' in call && call.resource === 'model_analysis' ? 32 * 1024 * 1024 : 4 * 1024 * 1024;
       if (Buffer.byteLength(JSON.stringify(value)) > limit) throw new Error('Local inference result exceeded its limit');
@@ -132,21 +143,9 @@ export function createRpcHandler(inference: InferenceService, version: string, t
         message: submitted ? 'The write may have completed; refresh before retrying' : 'Local inference could not complete the request',
         details: submitted ? { mayHaveBeenApplied: true, retryable: false } : {},
       } };
+    } finally {
+      clearTimeout(timer);
+      deadline.abort();
     }
   };
-}
-
-function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  signal.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener('abort', abort, { once: true });
-    Promise.resolve(promise).then(value => {
-      signal.removeEventListener('abort', abort);
-      resolve(value);
-    }, error => {
-      signal.removeEventListener('abort', abort);
-      reject(error);
-    });
-  });
 }

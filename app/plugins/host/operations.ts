@@ -1,3 +1,4 @@
+import { loadJobProgress } from '../../shared/views/loadProgress.ts';
 import { randomUUID } from 'node:crypto';
 import type { InferenceService } from '../../shared/inference/service.ts';
 import { ServerError } from '../../shared/inference/errors.ts';
@@ -6,7 +7,7 @@ const kinds: Record<string, string> = { 'models/load': 'model.load', 'models/unl
   'models/configure': 'model.configure', 'models/register': 'model.register', 'models/discover': 'model.discover',
   'policy/configure': 'runtime.memory.configure' };
 type Operation = { id: string; kind: string; status: string; progress: number; payload: Record<string, unknown>;
-  created_at: string; updated_at: string; error?: { message: string }; progress_data?: Record<string, number> };
+  created_at: string; updated_at: string; error?: { message: string }; progress_data?: ReturnType<typeof loadJobProgress>['progress_data'] };
 
 /** Keeps bounded maintenance history without storing prompts or credentials. */
 export class Operations {
@@ -34,7 +35,7 @@ export class Operations {
     return Promise.all([...this.records.values()].map(async job => {
       if (job.kind === 'model.load' && job.status === 'running' && typeof job.payload.instance_id === 'string') {
         const value = (await this.inference.models.get(job.payload.instance_id)).describe().loadProgress;
-        if (value) { job.progress = value.total ? value.completed / value.total : 0; job.progress_data = { completed_layers: value.completed, total_layers: value.total }; }
+        if (value && job.status === 'running') Object.assign(job, loadJobProgress(value));
       }
       return { ...job };
     }));

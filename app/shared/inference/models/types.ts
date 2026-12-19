@@ -53,7 +53,7 @@ export interface ModelDescription {
   bytes: number;
   state: 'unloaded' | 'loading' | 'loaded' | 'unloading' | 'failed' | 'deleted';
   activeRequests: number;
-  loadProgress?: { completed: number; total: number };
+  loadProgress?: import('../load-progress.ts').LoadProgress;
   settings: LoadOptions;
   error?: string;
 }
