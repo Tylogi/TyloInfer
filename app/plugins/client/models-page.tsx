@@ -58,7 +58,7 @@ export function ModelsContent({ state, actions, api, write, refresh, tr, directo
   async function register(file) {
     const directory = browser?.current_path; if (!directory) return;
     const result = await write.run(() => file ? api.register(`${directory.replace(/[\\/]$/, '')}/${file}`) : api.discover(directory));
-    if (result) { setFolder(directory); onDirectoryChange(false); refresh(); }
+    if (result) { setFolder(directory); onDirectoryChange(false); }
   }
   async function options() {
     const managed = { ...context, ssd_kv: context.automatic ? Boolean(artifact?.sparse_attention) : context.ssd_kv,
@@ -99,7 +99,7 @@ export function ModelsContent({ state, actions, api, write, refresh, tr, directo
     openModelFiles: async id => { rememberTrigger(); setFilesMode(true); onDirectoryChange(true); await browse(undefined, id); },
     modelDeletion: deletion, deletionTriggerRef: trigger, cancelModelDeletion: () => setDeletion(null),
     prepareModelDeletion: async id => { rememberTrigger(); try { const value = await api.deletion(id); setDeletion({ model_id: id, name: artifacts.find(m => m.id === id)?.name, files: value.files.map(f => f.path), total_bytes: value.bytes, token: value.token }); } catch (cause) { setError(cause); } },
-    confirmModelDeletion: async () => { if (deletion && await write.run(() => api.deleteModel(deletion.model_id, deletion.token))) { setDeletion(null); refresh(); } },
+    confirmModelDeletion: async () => { if (deletion && await write.run(() => api.deleteModel(deletion.model_id, deletion.token))) setDeletion(null); },
     modelBrowser: browser, modelBrowserOpen: directoryOpen, setModelBrowserOpen: open => { onDirectoryChange(open); if (!open) setFilesMode(false); },
     modelBrowserError: browserError, modelBrowserLoading: browsing, modelFilesMode: filesMode, modelBrowserTriggerRef: trigger,
     modelDirectoryPath: path, setModelDirectoryPath: setPath, modelFolderPath: folder,

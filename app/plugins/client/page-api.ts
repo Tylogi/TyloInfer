@@ -1,12 +1,64 @@
 import { rpcCall } from './model-api.ts';
-import type { RpcConnection, RpcPayload } from './types.ts';
+import type { ResourceRead, RpcConnection, RpcPayload } from './types.ts';
 import { downloadJob, selectDownloadFiles } from '../../shared/catalog/downloadPresentation.ts';
+export const PAGE_REFRESH_MS = 5000;
 export const pageResources = {
-  overview: ['status', 'instances'], models: ['catalog', 'status', 'instances'],
-  service: ['policy', 'status', 'instances', 'aliases', 'nodes', 'service'],
-  resources: ['resources', 'status', 'instances'], downloads: ['download_directory', 'downloads'], logs: ['metrics'], analysis: ['catalog'],
+  overview: ['status', 'instances', 'service'],
+  models: ['catalog', 'status', 'instances'],
+  service: ['policy', 'status', 'service'],
+  resources: ['resources', 'status', 'instances'],
+  downloads: ['download_directory', 'downloads'],
+  logs: [], // Log history owns its polling and pause control.
+  analysis: ['catalog', 'analysis'],
 };
 export type PageView = keyof typeof pageResources;
+
+function pageReads(read: (resource: string, params: RpcPayload, signal?: AbortSignal) => Promise<unknown>) {
+  let cache = new Map<string, { query: string; value: unknown; updatedAt: number }>();
+
+  function requests(view: PageView, params: RpcPayload) {
+    return pageResources[view].filter(name => name !== 'analysis' || params.analysis?.model).map(name => {
+      const input = params[name] ?? {};
+      // Keep only the last tensor report, and keep global status separate from selected-model status.
+      const slot = name === 'status' && input.model ? 'modelStatus' : name;
+      const query = JSON.stringify(input);
+      const cached = cache.get(slot);
+      return { name, input, slot, query, entry: cached?.query === query ? cached : undefined };
+    });
+  }
+
+  function cachedPage(view: PageView, params: RpcPayload = {}) {
+    const values: Record<string, ResourceRead> = {};
+    for (const { name, entry } of requests(view, params)) {
+      if (entry) values[name] = { value: entry.value };
+    }
+    return values;
+  }
+
+  async function page(view: PageView, params: RpcPayload = {}, signal?: AbortSignal) {
+    const current = cache;
+    const values: Record<string, ResourceRead> = {};
+    await Promise.all(requests(view, params).map(async ({ name, input, slot, query, entry }) => {
+      if (entry && Date.now() - entry.updatedAt < PAGE_REFRESH_MS) {
+        values[name] = { value: entry.value };
+        return;
+      }
+      try {
+        const value = await read(name, input, signal);
+        if (!signal?.aborted) current.set(slot, { query, value, updatedAt: Date.now() });
+        values[name] = { value };
+      } catch (error) {
+        values[name] = { value: entry?.value, error };
+      }
+    }));
+    return values;
+  }
+
+  // Detach pending reads so pre-write responses cannot refill the new cache.
+  function invalidate() { cache = new Map(); }
+  return { cachedPage, page, invalidate };
+}
+
 export function createPageApi(connection: RpcConnection) {
   const call = rpcCall(connection);
   const studio = (resource: string, params: RpcPayload = {}, signal?: AbortSignal) => call('studio/read', { resource, ...params }, signal);
@@ -23,6 +75,7 @@ export function createPageApi(connection: RpcConnection) {
   };
   return {
     read,
+    ...pageReads(read),
     jobs,
     archiveJob,
     clearCompletedJobs: async (signal?: AbortSignal) => {
@@ -37,11 +90,9 @@ export function createPageApi(connection: RpcConnection) {
       if (!files.length) throw new Error('No matching draft files in the repository');
       return call('downloads/create', { ...source, directory: draft.repo_id.replace('/', '--'), files }, signal, true);
     },
-    connectionInfo: (signal?: AbortSignal) => call('service/get', {}, signal),
     configureListener: (port: number, signal?: AbortSignal) => call('service/listen', { port }, signal, true),
     configureAuthentication: (enabled: boolean, signal?: AbortSignal) => call('service/authentication', { enabled }, signal, true),
     configurePolicy: (policy: RpcPayload, signal?: AbortSignal) => call('policy/configure', policy, signal, true),
-    page: async (view: PageView, params: RpcPayload = {}, signal?: AbortSignal) => Object.fromEntries(await Promise.all((pageResources[view] || []).map(async resource => { try { return [resource, { value: await read(resource, params[resource], signal) }]; } catch (error) { return [resource, { error }]; } }))),
     optimizations: (refresh: boolean, signal?: AbortSignal) => call('optimizations/list', { refresh }, signal),
     optimizationJob: (id: string, signal?: AbortSignal) => call('optimizations/job', { id }, signal),
     configureOptimization: (id: string, enabled: boolean, signal?: AbortSignal) => call('optimizations/configure', { id, enabled }, signal, true),
@@ -52,7 +103,6 @@ export function createPageApi(connection: RpcConnection) {
     cacheEntries: (id: string, filters: RpcPayload, signal?: AbortSignal) => call('models/cache-entries', { id, filters }, signal),
     cacheText: (id: string, namespace: string, entry: string, offset = 0, signal?: AbortSignal) => call('models/cache-text', { id, namespace, entry, offset, limit: 16384 }, signal),
     purgeCache: (id: string, namespace?: string, signal?: AbortSignal) => call('models/cache-purge', { id, ...(namespace ? { namespace } : {}), confirmed: true }, signal, true),
-    analysis: (id: string, signal?: AbortSignal) => studio('analysis', { model: id }, signal),
     cacheProfile: async (id: string, signal?: AbortSignal) => (await studio('cache_profile', { model: id }, signal)).profile,
     directory: (path?: string, signal?: AbortSignal) => studio('directory', path ? { path } : {}, signal),
     modelDirectory: (id: string, signal?: AbortSignal) => studio('directory', { model: id }, signal),

@@ -123,7 +123,6 @@ test('waits for the model catalog before showing an empty library', () => {
     const state = { models: [], loading: false, pending: null, uncertainty: null, error: null };
     const markup = renderToStaticMarkup(React.createElement(row.Component, { t: (key: any) => key,
       useSelection: (selector: any) => selector('models'), useModelState: (selector: any) => selector(state), ...row.options.inject() }));
-    assert.match(markup, /role="status">loading/);
     assert.doesNotMatch(markup, /No local models yet|model-library-summary/);
     assert.match(markup, /screen-header/);
     assert.doesNotMatch(markup, /Track an existing operation|Operation ID|tylo-model-restore/);
@@ -165,6 +164,8 @@ test('keeps all seven restored page structures inside the native main slot', () 
     for (const [view, marker] of Object.entries(expected)) {
       const state = { models: [], loading: false, pending: null, uncertainty: null, error: null };
       const markup = renderToStaticMarkup(React.createElement(row.Component, { t: (key: any) => key, useSelection: (selector: any) => selector(view), useModelState: (selector: any) => selector(state), ...row.options.inject() }));
+      assert.match(markup, /aria-busy="true"/, view);
+      assert.doesNotMatch(markup, /role="status">loading/, view);
       assert.ok(markup.includes(marker), view);
       assert.ok(markup.includes('screen-header'), view);
     }

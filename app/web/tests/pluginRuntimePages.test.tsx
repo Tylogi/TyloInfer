@@ -2,6 +2,8 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 import { beforeAll, expect, it, vi } from 'vitest';
 import { SharedPresenters } from '../../plugins/client/shared-presenters';
 import { OverviewContent, ResourcesContent, LogsContent } from '../../plugins/client/runtime-pages';
+import { useLogHistory } from '../../plugins/client/use-log-history';
+import { createPageApi } from '../../plugins/client/page-api';
 import { AnalysisContent } from '../../plugins/client/analysis-page';
 import { ModelsContent } from '../../plugins/client/models-page';
 import { ServiceContent } from '../../plugins/client/service-page';
@@ -24,6 +26,11 @@ const inspection = { config: { model_type: 'qwen4', num_hidden_layers: 2, hidden
 const catalog = { data: [artifactView({ ...model, summary: summarizeInspection(inspection) })] };
 const values = { status: { value: status }, instances: { value: { data: [instanceView(native)] } }, catalog: { value: catalog }, resources: { value: resourceView(hardware, { sampledAt: Date.now(), intervalMs: 1000, cpuPercent: 18, gpuPercent: { '0': 42 } }) } };
 const wrap = (child, jobs = []) => <SharedPresenters tr={tr} jobs={jobs}>{child}</SharedPresenters>;
+function LogPanel(props) {
+  const history = useLogHistory(props.api, props.models, props.logsPaused, props.refreshKey);
+  return <LogsContent {...props} history={history} />;
+}
+
 beforeAll(() => {
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value() { this.setAttribute('open', ''); } });
   Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value() { this.removeAttribute('open'); } });
@@ -48,9 +55,13 @@ it('renders resource budgets and monitored GPU utilization', () => {
 });
 
 it('reads analysis using the selected model ID and renders the full workspace', async () => {
-  const analysis = vi.fn().mockResolvedValue(analysisView(model, inspection));
-  render(wrap(<AnalysisContent values={values} models={[model]} api={{ analysis }} tr={tr} refreshKey={0} refresh={vi.fn()} analysisSelection="sample" setAnalysisSelection={vi.fn()} />));
-  await waitFor(() => expect(analysis).toHaveBeenCalledWith('sample', expect.any(AbortSignal)));
+  const call = vi.fn(async (_channel, _method, payload) => ({
+    ok: true, value: payload.resource === 'analysis' ? analysisView(model, inspection) : catalog,
+  }));
+  const api = createPageApi({ rpc: { call } });
+  const data = await api.page('analysis', { analysis: { model: 'sample' } });
+  expect(call).toHaveBeenCalledWith('/tyloinfer', 'studio/read', { resource: 'analysis', model: 'sample' }, undefined);
+  render(wrap(<AnalysisContent values={data} models={[model]} tr={tr} refresh={vi.fn()} analysisSelection="sample" setAnalysisSelection={vi.fn()} />));
   await waitFor(() => expect(document.querySelector('.analysis-loading')).toBeNull());
   expect(document.querySelector('.analysis-page')).not.toBeNull();
   expect(screen.queryByRole('alert')).toBeNull();
@@ -76,7 +87,7 @@ it('updates loading progress from measured layer counts', () => {
 
 it('renders native request metrics in the accepted log panel', async () => {
   const row = { id: 1, modelId: model.id, createdAt: new Date().toISOString(), usage: { prompt_tokens: 512, completion_tokens: 65 }, metrics: { decode_ms: 1000, prefill_ms: 500, prefill_tokens: 512, first_step_tokens: 1 } };
-  render(wrap(<LogsContent models={[model]} api={{ read: async () => ({ metrics: [row] }), logs: async () => ({ logs: [] }) }} tr={tr} refreshKey={0} logsPaused={false} />));
+  render(wrap(<LogPanel models={[model]} api={{ read: async () => ({ metrics: [row] }), logs: async () => ({ logs: [] }) }} tr={tr} refreshKey={0} logsPaused={false} />));
   await waitFor(() => expect(screen.getByRole('tab', { name: /Requests/ })).toHaveTextContent('1'));
   fireEvent.click(screen.getByRole('tab', { name: /Requests/ }));
   expect(screen.getByText('64 tok/s')).toBeVisible();
@@ -238,7 +249,7 @@ it('queues DFlash2 and opens the downloads progress tab', async () => {
 it('retains job history, time filters, export confirmation and archive actions', async () => {
   const job = { id: 'load-job', kind: 'model.load', payload: { instance_id: 'sample' }, status: 'succeeded', progress: 1, updated_at: new Date().toISOString() };
   const archiveJob = vi.fn().mockResolvedValue(null);
-  render(wrap(<LogsContent models={[model]} api={{ read: async () => ({ metrics: [] }), logs: async () => ({ logs: [] }), jobs: async () => [job], archiveJob }}
+  render(wrap(<LogPanel models={[model]} api={{ read: async () => ({ metrics: [] }), logs: async () => ({ logs: [] }), jobs: async () => [job], archiveJob }}
     write={{ run: async action => action() }} tr={tr} refreshKey={0} logsPaused={false} />));
   await waitFor(() => expect(screen.getByRole('tab', { name: /Jobs/ })).toHaveTextContent('1'));
   fireEvent.click(screen.getByRole('tab', { name: /Jobs/ }));

@@ -16,7 +16,8 @@ export class RepositoryMetadata {
   private queue: Task[] = [];
   private active = 0;
 
-  constructor(private load: Load) {}
+  private readonly load: Load;
+  constructor(load: Load) { this.load = load; }
 
   peek(source: Source) {
     const cached = this.cache.get(repositoryKey(source));
@@ -63,7 +64,7 @@ export class RepositoryMetadata {
       let index = this.queue.findIndex(task => !task.background);
       if (index < 0) index = this.active < 2 && this.queue.length ? 0 : -1;
       if (index < 0) return;
-      const [task] = this.queue.splice(index, 1);
+      const task = this.queue.splice(index, 1)[0]!;
       this.active++;
       void this.run(task);
     }

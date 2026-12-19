@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { PAGE_REFRESH_MS } from './page-api.ts';
 import { useSettings } from './shared-presenters.tsx';
 import { ToastItem } from '@shared/ui/ToastItem.tsx';
 import { ApiError } from '@shared/types/ApiError.ts';
@@ -51,22 +52,26 @@ export function usePageRead(api, view, params, refreshKey) {
     async function read() {
       if (pending || controller.signal.aborted) return;
       clearTimeout(timer);
-      if (polling && document.hidden) { timer = setTimeout(read, 5000); return; }
+      if (polling && document.hidden) { timer = setTimeout(read, PAGE_REFRESH_MS); return; }
       pending = true;
       try {
         const values = await api.page(view, JSON.parse(key), controller.signal);
         if (!controller.signal.aborted) setSnapshot(previous => {
-          if (previous?.identity === identity) for (const [resource, entry] of Object.entries(values)) if (entry.error && previous.values[resource]?.value !== undefined) values[resource] = { ...entry, value: previous.values[resource].value };
+          if (previous?.identity === identity) {
+            for (const [resource, entry] of Object.entries(values)) {
+              if (entry.error && entry.value === undefined) entry.value = previous.values[resource]?.value;
+            }
+          }
           return { values, identity, refreshKey };
         });
-      } finally { pending = false; if (polling && !controller.signal.aborted) timer = setTimeout(read, 5000); }
+      } finally { pending = false; if (polling && !controller.signal.aborted) timer = setTimeout(read, PAGE_REFRESH_MS); }
     }
     function visible() { if (!document.hidden) void read(); }
     if (polling) document.addEventListener('visibilitychange', visible);
     void read();
     return () => { controller.abort(); clearTimeout(timer); if (polling) document.removeEventListener('visibilitychange', visible); };
   }, [api, view, key, refreshKey]);
-  if (snapshot?.identity !== identity) return { loading: true, values: {} };
+  if (snapshot?.identity !== identity) return { loading: true, values: api.cachedPage(view, params) };
   return { loading: snapshot.refreshKey !== refreshKey, values: snapshot.values };
 }
 

@@ -1,24 +1,45 @@
 import { hubSummary, hubInfo, officialCatalog } from '@shared/catalog/presentation';
 import { downloadJob, selectDownloadFiles } from '@shared/catalog/downloadPresentation';
 import { useDownloadReuseView } from '@shared/features/models/useDownloadReuseView';
+import { RepositoryMetadata } from '@shared/features/models/repositoryMetadata';
 import type { ModelBrowserServices } from '@shared/features/models/modelBrowserServices';
 import type { createPageApi } from './page-api';
 import type { DownloadRequest, Download } from '@shared/types/contracts/downloads';
-import type { HubModel, HubProvider, HubSummary } from '@shared/types/contracts/hub';
+import type { HubModel, HubProvider, HubSummary, OfficialModels } from '@shared/types/contracts/hub';
 import type { HubDownloadReuseRequest } from '@shared/types/api';
 
-export function downloadServices(api: ReturnType<typeof createPageApi>, create: (request: DownloadRequest) => Promise<Download | null>): ModelBrowserServices {
+type PageApi = ReturnType<typeof createPageApi>;
+const repositories = new WeakMap<PageApi, RepositoryMetadata>();
+
+export function downloadServices(api: PageApi, create: (request: DownloadRequest) => Promise<Download | null>): ModelBrowserServices {
+  async function catalogWithHardware(request: Promise<OfficialModels>, signal?: AbortSignal) {
+    const [catalog, hardware] = await Promise.all([
+      request,
+      api.read('hardware', {}, signal).catch(() => undefined),
+    ]);
+    signal?.throwIfAborted();
+    return officialCatalog(catalog, hardware);
+  }
+
   const info = (provider: HubProvider, repository: string, revision?: string, signal?: AbortSignal): Promise<HubModel> => api.info({ provider, repository, ...(revision ? { revision } : {}) }, signal);
+  const hubModelInfo: ModelBrowserServices['modelsApi']['hubModelInfo'] = async (provider, repository, revision, signal) =>
+    hubInfo(await info(provider, repository, revision, signal));
+  let repositoryCache = repositories.get(api);
+  if (!repositoryCache) {
+    repositoryCache = new RepositoryMetadata(hubModelInfo);
+    repositories.set(api, repositoryCache);
+  }
   const reuse = async (request: HubDownloadReuseRequest, signal?: AbortSignal) => {
     const result: { files: { path: string; bytes: number; reusable: boolean }[] } = await api.reuse({ provider: request.provider, repository: request.repo_id,
       ...(request.revision ? { revision: request.revision } : {}), directory: request.destination }, signal);
     return { reusable_files: Object.fromEntries(result.files.filter(file => file.reusable).map(file => [file.path, file.bytes])) };
   };
   return {
+    repositoryCache,
     modelsApi: {
-      hubModelInfo: async (provider, repository, revision, signal) => hubInfo(await info(provider, repository, revision, signal)),
-      officialHubModels: async (refresh, signal) => officialCatalog(await api.official({ refresh: Boolean(refresh) }, signal)),
-      localOfficialHubModels: async signal => officialCatalog(await api.officialLocal(signal)),
+      hubModelInfo,
+      officialHubModels: (refresh, signal) => catalogWithHardware(api.official({ refresh: Boolean(refresh) }, signal), signal),
+      localOfficialHubModels: signal => catalogWithHardware(api.officialLocal(signal), signal),
       resolveHubModel: async (reference, provider, signal) => {
         const resolved = await api.resolve({ reference, provider }, signal);
         return hubInfo(await info(resolved.provider, resolved.repository, resolved.revision, signal));

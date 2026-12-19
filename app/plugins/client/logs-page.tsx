@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Icon, TMPanel } from '@shared/ui/display';
 import { LogDetailsView, RequestMetricsView } from '@shared/features/runtime/LogDetailsView';
-import { useLogHistory } from './use-log-history.tsx';
 import { CoreError, number } from './page-kit.tsx';
 import { ConfirmationDialog } from './shared-primitives.tsx';
 const terminalStates = new Set(['succeeded', 'failed', 'cancelled', 'interrupted']);
@@ -13,11 +12,10 @@ function ReadOnlyJobDetails({ job, tr, busy, onRemove }) {
     {terminalStates.has(job.status) && <button className="danger" disabled={busy} onClick={() => onRemove(job)}>{tr('????', 'Archive record')}</button>}
   </LogDetailsView>;
 }
-export function LogsContent({ tr, api, refreshKey, models, logsPaused, write = {} }) {
+export function LogsContent({ tr, api, refreshKey, models, logsPaused, history, write = {} }) {
   const mutation = { busy: false, unknown: false, run: async action => action(), ...write };
   const inventory = { instances: models.map(model => ({ id: model.id, model: model.name })) };
   const [tab, setTab] = useState('logs');
-  const [historyRevision, setHistoryRevision] = useState(0);
   const [query, setQuery] = useState('');
   const [level, setLevel] = useState('');
   const [source, setSource] = useState('');
@@ -27,7 +25,6 @@ export function LogsContent({ tr, api, refreshKey, models, logsPaused, write = {
   const [archiveTarget, setArchiveTarget] = useState(null);
   const writeBlocked = mutation.busy || mutation.unknown || Boolean(mutation.operation && !terminalStates.has(mutation.operation.status));
   const [exportError, setExportError] = useState(null);
-  const history = useLogHistory(api, models, logsPaused, `${refreshKey}:${historyRevision}`);
   const lists = { logs: history.logs, metrics: history.requests, jobs: history.jobs.slice().sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)) };
   useEffect(() => { setExportOpen(false); setArchiveTarget(null); }, [tab, query, level, source, range, refreshKey]);
   const timestamp = item => item.request?.completed_at ?? item.updated_at ?? item.created_at ?? item.captured_at;
@@ -59,7 +56,7 @@ export function LogsContent({ tr, api, refreshKey, models, logsPaused, write = {
 
       return { archived: true };
     });
-    if (result) { setSelected(''); setHistoryRevision(value => value + 1); }
+    if (result) setSelected('');
   }
   const errors = Object.values(history.errors);
   return <><TMPanel className="logs-console">

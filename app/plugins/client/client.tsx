@@ -13,6 +13,7 @@ import { ModelsContent } from './models-page.tsx';
 import { createPageApi } from './page-api.ts';
 import { usePageRead, useWrite, WriteStatus } from './page-kit.tsx';
 import { OverviewContent, ResourcesContent, LogsContent } from './runtime-pages.tsx';
+import { useLogHistory } from './use-log-history.tsx';
 import { LogUpdateControl } from '@shared/features/runtime/LogUpdateControl.tsx';
 import { ServiceContent } from './service-page.tsx';
 import { ProviderSettings } from './provider-settings.tsx';
@@ -22,8 +23,8 @@ import { BrandMark, BrandName, HomeMark, ProductTitle, applyProductIcon, product
 
 const namespace = 'tyloinfer.studio';
 const messages = {
-  en: { languageCode: 'en', engine: 'Inference engine', settings: 'Settings', overview: 'Overview', models: 'Models', service: 'Service', resources: 'Resources', downloads: 'Downloads', analysis: 'Analysis', logs: 'Logs', refresh: 'Refresh', loading: 'Connecting to the inference core…', disconnected: 'Inference core unavailable', back: 'Back to chat', light: 'Light', dark: 'Dark', system: 'Automatic appearance', unknownVersion: 'unknown version' },
-  zh: { languageCode: 'zh', engine: '推理引擎', settings: '设置', overview: '概览', models: '模型', service: '服务', resources: '资源', downloads: '下载', analysis: '分析', logs: '日志', refresh: '刷新', loading: '正在连接推理核心…', disconnected: '推理核心不可用', back: '返回对话', light: '浅色', dark: '深色', system: '自动明暗', unknownVersion: '版本未知' },
+  en: { languageCode: 'en', engine: 'Inference engine', settings: 'Settings', overview: 'Overview', models: 'Models', service: 'Service', resources: 'Resources', downloads: 'Downloads', analysis: 'Analysis', logs: 'Logs', refresh: 'Refresh', loading: 'Loading model settings…', disconnected: 'Inference core unavailable', back: 'Back to chat', light: 'Light', dark: 'Dark', system: 'Automatic appearance', unknownVersion: 'unknown version' },
+  zh: { languageCode: 'zh', engine: '推理引擎', settings: '设置', overview: '概览', models: '模型', service: '服务', resources: '资源', downloads: '下载', analysis: '分析', logs: '日志', refresh: '刷新', loading: '正在加载模型设置…', disconnected: '推理核心不可用', back: '返回对话', light: '浅色', dark: '深色', system: '自动明暗', unknownVersion: '版本未知' },
 };
 const entries = ['overview', 'models', 'service', 'resources', 'downloads', 'analysis', 'logs'];
 const mainKey = 'tyloinfer.inference';
@@ -100,30 +101,36 @@ function InferencePanel({ t, useSelection, useModelState, watchModels, modelActi
   const jobs = loadingModels.map(loadingJob);
   const readLoadContext = useCallback(name => loadContext(state.models.find(model => model.name === name)?.settings), [state.models]);
   const language = t('languageCode'); const tr = useCallback((zh, en) => language === 'zh' ? zh : en, [language]);
-  const refresh = useCallback(() => { void modelActions.refresh(); setRefreshKey(value => value + 1); }, [modelActions]);
-  const onModelsPage = view === 'models';
-  useEffect(() => {
-    if (!onModelsPage) return watchModels();
+  const refresh = useCallback(() => {
+    pageApi.invalidate();
     void modelActions.refresh();
-  }, [onModelsPage, watchModels, modelActions]);
+    setRefreshKey(value => value + 1);
+  }, [modelActions, pageApi]);
+  useEffect(watchModels, [watchModels]);
   useEffect(() => { pageElement.current?.scrollTo({ top: 0 }); setDirectoryOpen(false); }, [view]);
   useEffect(() => { if (!state.models.some(model => model.id === selectedModel)) setSelectedModel(state.models.find(model => model.state === 'loaded')?.id || state.models[0]?.id || ''); }, [state.models, selectedModel]);
-  const page = usePageRead(pageApi, view, onModelsPage ? {} : { status: selectedModel ? { model: selectedModel } : {}, metrics: { ...(selectedModel ? { model: selectedModel } : {}), limit: 100 }, nodes: { refresh: true } }, refreshKey);
+  const params = view === 'analysis' ? { analysis: { model: analysisSelection } }
+    : ['overview', 'resources', 'service'].includes(view) && selectedModel ? { status: { model: selectedModel } } : {};
+  const page = usePageRead(pageApi, view, params, refreshKey);
+  const history = useLogHistory(pageApi, state.models, view !== 'logs' || logsPaused, refreshKey);
   const write = useWrite(refresh, refreshKey);
+  const reviewed = view === 'logs'
+    ? history.refreshKey === refreshKey && !Object.keys(history.errors).length
+    : !page.loading && Object.values(page.values).every(entry => !entry.error);
   const props = { values: { ...page.values, jobs: { value: { data: jobs } } }, models: state.models, api: pageApi, write, tr, go: navigate, refreshKey, refresh, directoryOpen, onDirectoryChange: setDirectoryOpen, selectedModel, selectModel: setSelectedModel, loading: page.loading, logsPaused, analysisSelection, setAnalysisSelection };
   const subtitles = {
     overview: tr('模型状态、请求统计和 API 地址。', 'Model state, request metrics and API addresses.'), models: tr('管理模型的文件、加载状态和配置。', 'Manage model files, loading and configuration.'),
     service: tr('服务器连接、模型别名和远程节点。', 'Server connection, model aliases and remote nodes.'), resources: tr('查看服务器容量和模型缓存。', 'Inspect server capacity and model caches.'),
     downloads: tr('浏览模型仓库，下载所选文件。', 'Browse model repositories and download selected files.'), analysis: tr('检查模型结构和权重信息。', 'Inspect model structure and weights.'), logs: tr('查看模型日志和请求性能。', 'Inspect model logs and request metrics.'),
   };
-  return <section ref={pageElement} className="tylo-studio-inference" aria-label={t('engine')} data-inference-page={view} data-studio-theme={appearance.active?.colorScheme || appearance.preference}>
+  return <section ref={pageElement} className="tylo-studio-inference" aria-label={t('engine')} aria-busy={page.loading} data-inference-page={view} data-studio-theme={appearance.active?.colorScheme || appearance.preference}>
     <SharedPresenters tr={tr} jobs={jobs} readLoadContext={readLoadContext}><div className="tylo-restored-page">
     <ScreenHeader title={view === 'downloads' ? tr('模型下载', 'Model downloads') : t(view)} subtitle={subtitles[view]} trailing={<>{view === 'logs' && <LogUpdateControl paused={logsPaused} onChange={setLogsPaused} tr={tr} />}{view === 'models' && <><button onClick={() => showInference('downloads')}><Icon name="download" size={14} />{tr('模型下载', 'Model downloads')}</button><button className="primary" onClick={() => setDirectoryOpen(true)}><Icon name="folder" size={14} />{tr('添加模型', 'Add model')}</button></>}<button onClick={backToChat}>{t('back')}</button><button disabled={state.loading || page.loading} onClick={refresh}><Icon name="refresh" size={14} />{t('refresh')}</button></>} />
-    {page.loading && !Object.keys(page.values).length && <p role="status">{t('loading')}</p>}{state.error && <p role="alert">{state.error.message}</p>}
-    <WriteStatus write={write} tr={tr} refreshKey={refreshKey} ready={!page.loading && !state.loading && !state.error && Object.values(page.values).every(entry => !entry.error)} />
+    {state.error && <p role="alert">{state.error.message}</p>}
+    <WriteStatus write={write} tr={tr} refreshKey={refreshKey} ready={reviewed && !state.loading && !state.error} />
     {view === 'overview' && <OverviewContent {...props} />}{view === 'models' && <ModelsContent {...props} state={state} actions={modelActions} />}
     {view === 'service' && <ServiceContent {...props} openSettings={openProductSettings} />}{view === 'resources' && <ResourcesContent {...props} />}
-    {view === 'downloads' && <DownloadsContent {...props} initialTab={downloadTab} />}{view === 'analysis' && <AnalysisContent {...props} />}{view === 'logs' && <LogsContent {...props} />}
+    {view === 'downloads' && <DownloadsContent {...props} initialTab={downloadTab} />}{view === 'analysis' && <AnalysisContent {...props} />}{view === 'logs' && <LogsContent {...props} history={history} />}
     </div></SharedPresenters>
   </section>;
 }

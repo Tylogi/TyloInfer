@@ -23,7 +23,7 @@ export function useLogHistory(api, models, paused, refreshKey) {
       ]);
       if (controller.signal.aborted) return;
       setHistory(previous => {
-        const next = { ...previous, errors: {}, updatedAt: Date.now() };
+        const next = { ...previous, errors: {}, updatedAt: Date.now(), refreshKey };
         ['logs', 'requests', 'jobs'].forEach((key, i) => {
           const result = values[i];
           if (result.status === 'fulfilled') next[key] = result.value.slice().sort((a, b) => Date.parse(b.updated_at ?? b.created_at ?? b.captured_at) - Date.parse(a.updated_at ?? a.created_at ?? a.captured_at)).slice(0, 500);

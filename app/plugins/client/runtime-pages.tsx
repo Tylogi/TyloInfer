@@ -14,16 +14,6 @@ import { CacheBrowser } from './cache-browser.tsx';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { bytes, CoreError, Facts, ResourceDetails } from './page-kit.tsx';
 import { ConfirmationDialog } from './shared-primitives.tsx';
-function useModelRead(api, method, id, refreshKey, paused = false) {
-  const [state, setState] = useState({ value: null, error: null });
-  useEffect(() => {
-    const controller = new AbortController(); let timer;
-    setState({ value: null, error: null });
-    async function read() { if (!id || paused) return; try { const value = await api[method](id, controller.signal); if (!controller.signal.aborted) setState({ value, error: null }); } catch (error) { if (!controller.signal.aborted) setState(current => ({ ...current, error })); } finally { if (!controller.signal.aborted) timer = setTimeout(read, 5000); } }
-    void read(); return () => { controller.abort(); clearTimeout(timer); };
-  }, [api, method, id, refreshKey, paused]);
-  return state;
-}
 export function ModelSelection({ models, selected, onSelect, tr }) {
   return <label>{tr('模型', 'Model')}<select value={selected} onChange={event => onSelect(event.target.value)}><option value="">{tr('选择模型', 'Choose model')}</option>{models.map(model => <option key={model.id} value={model.id}>{model.name} · {model.state}</option>)}</select></label>;
 }
@@ -39,15 +29,11 @@ export function OverviewContent({ values, inventory, models, api, tr, go, refres
   const readServing = useCallback((scope, model, signal) => api.read('serving', { scope, ...(selectedModel ? { model: selectedModel } : {}) }, signal), [api, selectedModel]);
   const serving = useServingFeed(readServing, scope, currentModel || undefined, refreshKey);
   const statistics = selectedModel && !currentModel ? undefined : { value: serving.data, error: serving.error ? { message: serving.error } : null };
-  const [connection, setConnection] = useState(null);
-  const [connectionError, setConnectionError] = useState(null);
+  const connection = values.service?.value;
   const [copied, setCopied] = useState(null);
   const [copyError, setCopyError] = useState(null);
   const timer = useRef(null);
-  useEffect(() => { const controller = new AbortController(); setConnection(null); setConnectionError(null); setCopied(null); setCopyError(null);
-    if (api.connectionInfo) void api.connectionInfo(controller.signal).then(value => { if (!controller.signal.aborted) setConnection(value); }).catch(error => { if (!controller.signal.aborted) setConnectionError(error); });
-    return () => { controller.abort(); clearTimeout(timer.current); };
-  }, [api, refreshKey]);
+  useEffect(() => () => clearTimeout(timer.current), []);
   const endpoints = [
     { id: 'openai', name: 'OpenAI', label: tr('OpenAI 兼容端点', 'OpenAI-compatible endpoint'), url: connection?.openai_base_url || null },
     { id: 'anthropic', name: 'Anthropic', label: tr('Anthropic 兼容端点', 'Anthropic-compatible endpoint'), url: connection?.anthropic_base_url ? `${connection.anthropic_base_url}/messages` : null },
@@ -63,7 +49,7 @@ export function OverviewContent({ values, inventory, models, api, tr, go, refres
     {values.status?.error && <CoreError error={values.status.error} />}
     <ServingStatisticsPanel data={statistics?.value || null} error={statistics?.error?.message || null} scope={scope} onScopeChange={setScope} model={currentModel} />
     {runtime && <MemoryHierarchy runtime={runtime} instances={instances} memoryCapacityBytes={residentMemoryCapacity(runtime)} compact />}
-    {connectionError && <CoreError error={connectionError} />}
+    {values.service?.error && <CoreError error={values.service.error} />}
     {copyError && <CoreError error={copyError} />}
     <div className="overview-footer-grid">{connection && <OverviewEndpoints endpoints={endpoints} copied={copied} copyEndpoint={(id, url) => void copyEndpoint(id, url)} tr={tr} />}<ServingTotalsPanel data={statistics?.value || null} scope={scope} runtime={runtime || null} model={currentModel} /></div>
   </>;
