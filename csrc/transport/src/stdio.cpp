@@ -294,6 +294,20 @@ public:
             write_media_capabilities(value, capabilities);
             return value;
         };
+        // Status reads normally use the host's periodic snapshot. Publish changes
+        // on the same ordered channel as their acknowledgement so a subsequent
+        // budget edit cannot restore the previous limits from a stale snapshot.
+        std::mutex snapshot_order;
+        const auto send_session_result = [&](const std::string& id, json result) {
+            add_session_metrics(result);
+            if (!worker) {
+                send_result(id, std::move(result));
+                return;
+            }
+            std::lock_guard lock(snapshot_order);
+            worker->send({{"id", "@snapshot"}, {"type", "result"}, {"data", status()}});
+            worker->send({{"id", id}, {"type", "result"}, {"data", std::move(result)}});
+        };
         const auto reap_tasks = [&](bool all) {
             for (auto item = tasks.begin(); item != tasks.end();) {
                 if (all || item->done->load(std::memory_order_acquire)) {
@@ -362,7 +376,11 @@ public:
                         }
                     }
                 } else if (op == "health") data = health();
-                else if (op == "status") data = status();
+                else if (op == "status") {
+                    std::lock_guard lock(snapshot_order);
+                    worker->send({{"id", id}, {"type", "result"}, {"data", status()}});
+                    return;
+                }
                 else throw std::runtime_error("Unsupported worker control command");
                 worker->send({{"id",id},{"type","result"},{"data",std::move(data)}});
             };
@@ -512,9 +530,8 @@ public:
                             {"status", "ok"},
                             {"released_snapshots", engine.session({tyloi::engine::SessionCommand::Kind::clear}).count},
                         };
-                        add_session_metrics(result);
                         reloading.store(false);
-                        send_result(id, std::move(result));
+                        send_session_result(id, std::move(result));
                     } catch (...) {
                         reloading.store(false);
                         throw;
@@ -531,15 +548,13 @@ public:
                         command.weight_bytes = static_cast<uint64_t>(weight);
                     }
                     auto result = json{{"status", "ok"}, {"released_bytes", engine.session(command).count}};
-                    add_session_metrics(result);
-                    send_result(id, std::move(result));
+                    send_session_result(id, std::move(result));
                     continue;
                 }
                 if (op == "cache.refresh") {
                     json result = {{"status", "ok"},
                         {"removed_blocks", engine.session({tyloi::engine::SessionCommand::Kind::refresh}).count}};
-                    add_session_metrics(result);
-                    send_result(id, std::move(result));
+                    send_session_result(id, std::move(result));
                     continue;
                 }
                 if (op == "cache.trim" || op == "cache.budget") {
@@ -567,8 +582,7 @@ public:
                         {"released_bytes", engine.session(command).count},
                         {"target_bytes", target},
                     };
-                    add_session_metrics(result);
-                    send_result(id, std::move(result));
+                    send_session_result(id, std::move(result));
                     continue;
                 }
                 if (op == "reload") {

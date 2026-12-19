@@ -332,9 +332,15 @@ export class Model {
 
   private async loadEngine(savedSettings: LoadOptions): Promise<void> {
     const controller = this.loadController = new AbortController();
+    const previous = this.state;
+    this.state = 'loading';
+    this.progress = undefined;
+    this.error = undefined;
     try {
       await this.startEngine(savedSettings, controller.signal);
     } finally {
+      // Planning can reject before the worker and its reservation exist.
+      if (this.state === 'loading') this.state = previous;
       this.loadController = undefined;
     }
   }
@@ -374,9 +380,6 @@ export class Model {
     }
     signal.throwIfAborted();
     const reservation = this.models.reserve(this.id, settings.residentMemoryBytes);
-    this.progress = undefined;
-    this.state = 'loading';
-    this.error = undefined;
     const command = this.models.options.executable;
     const args = [
       ...(this.models.options.runtimeArguments ?? []),
@@ -505,9 +508,10 @@ export class Model {
       this.decisionInputs = visionInputs(health, 'decision_capabilities');
       const { architecture } = this.inputs;
       if (typeof architecture === 'string') this.record = { ...this.record, architecture };
+      await this.models.policy.applyWeightBudget(engine, signal);
+      signal.throwIfAborted();
       this.models.saveSettings(this.id, savedSettings);
       this.state = 'loaded';
-      await this.models.policy.applyWeightBudget(this.id);
       this.scheduleIdleUnload();
     } catch (error) {
       this.state = 'failed';

@@ -777,6 +777,60 @@ test('startup timeout follows advancing load progress but ignores repeated frame
   await assert.rejects(model.load(), { code: 'runtime_start_timeout' });
 });
 
+test('a live settings reload reapplies the weight budget to the replacement worker', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await f.models.policy.configure({ weightBytes: 1024 ** 3 });
+  await model.load({ contextSize: 2048 });
+  const changed = await model.configure({ contextSize: 4096 });
+  assert.equal(changed.state, 'loaded');
+  assert.equal(changed.settings.contextSize, 4096);
+  assert.equal(f.models.resources().loadedModels, 1);
+  const stream = model.generate([{ role: 'user', content: 'ready' }]);
+  try { assert.equal((await stream.next()).value?.delta?.content, 'ready'); }
+  finally { await stream.return(undefined); }
+});
+
+test('a rejected initial weight budget does not persist a failed load configuration', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await f.models.policy.configure({ weightBytes: 1024 ** 3 });
+  await model.configure({ contextSize: 2048 });
+  await writeFile(f.executable, fakeEngine.replace("else if(op==='shutdown')",
+    "else if(op==='memory.budget') send({id,type:'error',error:{status_code:422,code:'invalid_budget',message:'bad budget'}}); else if(op==='shutdown')"));
+  await assert.rejects(model.load({ contextSize: 4096 }), /bad budget/);
+  assert.equal(model.describe().settings.contextSize, 2048);
+  assert.equal(f.models.resources().loadedModels, 0);
+  await writeFile(f.executable, fakeEngine);
+  await model.load();
+  assert.equal(model.describe().state, 'loaded');
+});
+
+test('a pending load plan is visible and prevents competing memory changes', { timeout: 5000 }, async t => {
+  const entered = Promise.withResolvers<void>();
+  const probe = Promise.withResolvers<never>();
+  const f = await fixture({ hardware: async () => {
+    entered.resolve();
+    return probe.promise;
+  } });
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  const started = model.load({ automaticContext: true }).catch(error => error);
+  await entered.promise;
+  try {
+    await assert.rejects(f.models.policy.configure({ weightBytes: 1024 ** 3 }), { code: 'models_busy' });
+    assert.equal((await model.status()).state, 'loading');
+  } finally {
+    await model.unload({ force: true });
+    probe.reject(new Error('Probe returned late'));
+    await started;
+  }
+  assert.equal(model.describe().state, 'unloaded');
+  assert.equal(f.models.resources().loadedModels, 0);
+});
+
 test('a long idle timeout keeps a model loaded past the first timer tick', async t => {
   const f = await fixture();
   t.after(() => f.close());

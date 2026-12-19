@@ -135,6 +135,45 @@ async function checkpoint(path: string, videoModel?: 'qwen4' | 'qwen3_5') {
   await writeFile(join(path, 'model.safetensors'), Buffer.concat([length, header, Buffer.alloc(size)]));
 }
 
+test('native configuration reload preserves the worker weight budget and still generates', native, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tylo-reload-'));
+  let runtime: InferenceService | undefined;
+  t.after(async () => {
+    try { await runtime?.close(); }
+    finally { await rm(root, { recursive: true, force: true }); }
+  });
+  const path = join(root, 'checkpoint');
+  await checkpoint(path);
+  runtime = await InferenceService.open({ directory: root, executable, maxInstances: 1 });
+  const model = await runtime.models.register(path);
+  await model.load({ contextSize: 128 });
+  const capabilities = (await model.status()).runtime;
+  if (!capabilities.resident_weight_dynamic_budget) return t.skip('Worker has no dynamic weight budget');
+  await model.unload();
+  const weightBytes = 256 * 1024 * 1024;
+  await runtime.models.policy.configure({ weightBytes });
+  await model.load({ contextSize: 128 });
+  const previous = (await model.status()).runtime;
+  await model.configure({ contextSize: 256 });
+  const current = (await model.status()).runtime;
+  assert.notEqual(previous.instance_id, current.instance_id);
+  assert.equal(current.resident_weight_budget_bytes, weightBytes);
+  const prefixHotBytes = 16 * 1024 * 1024;
+  const prefixRamBytes = 32 * 1024 * 1024;
+  if (current.prefix_cache_ram_max_bytes !== undefined) {
+    // The second edit must preserve the freshly applied RAM limit, even on
+    // workers with host-only snapshots and no separate hot tier.
+    await runtime.models.policy.configure({ prefixRamBytes });
+    await runtime.models.policy.configure({ prefixHotBytes });
+    const after = (await model.status()).runtime;
+    assert.equal(after.prefix_cache_ram_max_bytes, prefixRamBytes);
+  }
+  const events = [];
+  for await (const event of model.generate([{ role: 'user', content: 'ab' }], { maxTokens: 2, topK: 1 }))
+    events.push(event.event);
+  assert.equal(events.filter(name => name === 'complete').length, 1);
+});
+
 test(
   'native runtime inspects without a worker, generates, serves snapshots and reloads',
   native,
