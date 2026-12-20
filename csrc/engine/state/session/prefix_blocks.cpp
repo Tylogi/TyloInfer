@@ -1030,8 +1030,13 @@ public:
              disk->second.token_count != token_count)) {
             erase_corrupt_locked(hash);
         }
-        return disk_.count(hash) != 0 || pending_.count(hash) != 0 ||
-            hot_.count(hash) != 0;
+        if (auto hot = hot_.find(hash); hot != hot_.end()) {
+            // An append reuses full pages without reading their payloads.
+            // A matching partial tail may be discarded when the page grows.
+            if (token_count == config_.block_size_tokens) hot->second.last_used = ++clock_;
+            return true;
+        }
+        return disk_.count(hash) != 0 || pending_.count(hash) != 0;
     }
 
     std::vector<std::size_t> tail_lengths(

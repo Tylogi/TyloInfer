@@ -1227,6 +1227,23 @@ int main() try {
     }
 
     {
+        PrefixBlockStoreConfig cfg{root / "append-prefix", "append", 4, 0, 3};
+        cfg.retain_tail_versions = 0;
+        cfg.spill_hot_on_eviction = true;
+        PagedPrefixCache cache(cfg);
+        const std::vector<std::int64_t> tokens{1, 2, 3, 4, 5, 6, 7, 8, 9};
+        const auto parent = cache.store({}, tokens.data(), 4, payload({1}));
+        const auto stale = cache.store(parent, tokens.data() + 4, 2, payload({2}));
+        const auto child = cache.store(parent, tokens.data() + 4, 4, payload({3}));
+        const auto prefix = cache.match(tokens, {}, false);
+        require(prefix.matched_tokens == 8, "append did not find its parent pages");
+        cache.store(child, tokens.data() + 8, 1, payload({4}));
+        require(cache.match(tokens).matched_tokens == tokens.size() && !cache.blocks.load(stale),
+                "appending a checkpoint evicted a reused parent ahead of an obsolete tail");
+        require(cache.metrics().hits == 1, "append lookup inflated the prefix hit count");
+    }
+
+    {
         PrefixBlockStoreConfig cfg{root / "shared-prefix", "shared", 4, 0, 3};
         cfg.retain_tail_versions = 0;
         cfg.spill_hot_on_eviction = true;
