@@ -43,17 +43,17 @@ function repeating(calls: Call[]) {
   const recent = calls.slice(-maxPeriod);
   if (recent.filter(call => call.args === last.args && call.result === last.result).length > repetitions)
     return true;
-  // Extra reads may separate otherwise identical edit/check pairs.
+  // An intermittent third tool can break the cadence of an otherwise
+  // identical pair. A changed argument or outcome resets that pair.
   const preceding = calls.at(-2);
   if (!preceding || preceding.tool === last.tool) return false;
-  let matches = 1;
-  for (let i = calls.length - 2; i > 0; --i) {
+  let matched = 0;
+  for (let i = calls.length - 1; i >= 0; --i) {
     const call = calls[i]!;
-    if (call.tool !== last.tool) continue;
-    const prior = calls[i - 1]!;
-    if (call.args !== last.args || call.result !== last.result ||
-        prior.args !== preceding.args || prior.result !== preceding.result) return false;
-    if (++matches === repetitions) return true;
+    if (call.tool !== last.tool && call.tool !== preceding.tool) continue;
+    const expected = matched % 2 === 0 ? last : preceding;
+    if (call.args !== expected.args || call.result !== expected.result) return false;
+    if (++matched === repetitions * 2) return true;
   }
   return false;
 }
@@ -92,8 +92,8 @@ export function installLoopNotice(ctx: any) {
     if (!repeating(calls)) return;
     calls.length = 0;
     const text = turn.notices++ === 0
-      ? 'Repeated tool calls returned unchanged results. Check the latest result against the task. If the work is complete, give your final answer now. Otherwise use a different approach.'
-      : 'The same actions repeated after the reminder. Report what succeeded and any outstanding issue using the evidence already available.';
+      ? 'Repeated tool calls returned unchanged results. Do not repeat the same actions. If the task is complete, reply now with the result. Otherwise identify the missing evidence and take a different action.'
+      : 'The same actions repeated after the reminder. Give a concise progress report now using the results already available. State any remaining problem without repeating the same tool calls.';
     agent.inject(createUserMessage({
       source: { kind: 'tyloinfer-tool-notice', form: 'notice', summary: 'Repeated tool calls returned unchanged results.' },
       content: [{ type: 'text', text }],

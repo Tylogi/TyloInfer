@@ -227,6 +227,12 @@ test('only unchanged tool cycles notify the local agent, with bounded reminders'
   assert.equal(notices.length, 4);
   call('test', 2);
   assert.equal(notices.length, 5);
+  hooks.get('agent/status')({ agent: local, status: 'idle' });
+  call('edit', 1); call('test', 2);
+  call('edit', 1); call('read', 3); call('test', 2);
+  assert.equal(notices.length, 5);
+  call('edit', 1); call('test', 2);
+  assert.equal(notices.length, 6);
 });
 
 test('DSH selects an advertised effort instead of inserting another default row', async t => {
