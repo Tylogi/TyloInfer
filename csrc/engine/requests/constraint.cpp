@@ -69,7 +69,7 @@ public:
             trigger_pattern_ptrs.data(), trigger_pattern_ptrs.size(),
             trigger_tokens.data(), trigger_tokens.size());
         if (grammar_ == nullptr) {
-            throw std::runtime_error(
+            throw std::invalid_argument(
                 "failed to initialize chat-template grammar");
         }
         if (!params.grammar_lazy && !params.generation_prompt.empty()) {

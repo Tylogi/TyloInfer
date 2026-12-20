@@ -171,6 +171,20 @@ int main() try {
     TextProcessor recurrent(fixture.path.string(), fixture.vocabulary, "qwen4_exp");
     {
         InferenceInput input;
+        input.sampling.max_tokens = 1;
+        auto& chat = input.chat_input.emplace();
+        chat.preformatted_prompt = "hello";
+        chat.template_inputs.json_schema = R"({"type":"string","minLength":1,"maxLength":2001})";
+        bool rejected = false;
+        try { (void)recurrent.prepare(input, 1024); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        require(rejected, "oversized grammar was not rejected as invalid input");
+        chat.template_inputs.json_schema = R"({"type":"string","minLength":1,"maxLength":2000})";
+        require(recurrent.prepare(input, 1024).token_constraint != nullptr,
+            "grammar at the repetition limit did not produce a constraint");
+    }
+    {
+        InferenceInput input;
         input.chat = false;
         input.prompt = "abc";
         input.sampling.max_tokens = 65536;
