@@ -1,16 +1,8 @@
 import { createHash } from 'node:crypto';
-import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm';
 import { PROVIDER } from './engine.ts';
-
-declare module '@deepseek-ai/dsh-llm' {
-  interface MessageSourceMap {
-    'tyloinfer-tool-notice': { kind: 'tyloinfer-tool-notice'; form: 'notice'; summary: string };
-  }
-}
 
 interface Agent {
   model: { current(): { provider: string } | undefined };
-  inject(message: UserMessage): void;
 }
 interface Execution {
   agent?: Agent;
@@ -60,7 +52,7 @@ function repeating(calls: Call[]) {
 
 // Only retain fingerprints of model-visible outcomes within the current turn.
 export function installLoopNotice(ctx: any) {
-  const turns = new WeakMap<Agent, { calls: Call[]; lastStep?: object; notices: number }>();
+  const turns = new WeakMap<Agent, { calls: Call[]; lastStep?: object; notices: number; pending?: string }>();
   ctx.on('agent/status', ({ agent, status }: { agent: Agent; status: string }) => {
     if (status === 'idle') turns.delete(agent);
   });
@@ -73,8 +65,9 @@ export function installLoopNotice(ctx: any) {
     }
     if (!turns.has(agent)) turns.set(agent, { calls: [], notices: 0 });
     const turn = turns.get(agent)!;
-    if (turn.notices >= 2) return;
     // Parallel siblings are a single decision, not independent retries.
+    turn.pending = undefined;
+    if (turn.notices >= 2) return;
     if (turn.lastStep === exec.toolStep) {
       turn.calls.length = 0;
       return;
@@ -91,12 +84,20 @@ export function installLoopNotice(ctx: any) {
     if (calls.length > maxPeriod * repetitions) calls.shift();
     if (!repeating(calls)) return;
     calls.length = 0;
-    const text = turn.notices++ === 0
+    turn.pending = exec.callId;
+  });
+
+  // Only annotate the next inference. Inserting this into the conversation
+  // would replay the instruction on unrelated follow-ups.
+  return (sessionId: string, callId: string | undefined) => {
+    const agent = ctx.get('agents')?.get(sessionId);
+    const turn = agent && turns.get(agent);
+    if (!turn?.pending) return;
+    const pending = turn.pending;
+    turn.pending = undefined;
+    if (pending !== callId) return;
+    return turn.notices++ === 0
       ? 'Repeated tool calls returned unchanged results. Do not repeat the same actions. If the task is complete, reply now with the result. Otherwise identify the missing evidence and take a different action.'
       : 'The same actions repeated after the reminder. Give a concise progress report now using the results already available. State any remaining problem without repeating the same tool calls.';
-    agent.inject(createUserMessage({
-      source: { kind: 'tyloinfer-tool-notice', form: 'notice', summary: 'Repeated tool calls returned unchanged results.' },
-      content: [{ type: 'text', text }],
-    }));
-  });
+  };
 }

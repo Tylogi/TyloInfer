@@ -179,15 +179,70 @@ test('background title requests do not claim the conversation session', async t 
   assert.equal(f.generate.calls[1]!.arguments[1].prefixCache, false);
 });
 
+test('a tool reminder is delivered once and never leaks into the next prompt', async t => {
+  const f = await fixture(t);
+  await f.model.load({ contextSize: 4096 });
+  const local = { model: { current: () => ({ provider: PROVIDER }) } };
+  const hooks = new Map();
+  const take = installLoopNotice({
+    on: (key: string, handler: unknown) => hooks.set(key, handler),
+    get: () => new Map([['local', local]]),
+  });
+  const repeat = () => {
+    for (let i = 0; i < 3; ++i)
+      hooks.get('tools/result')({ agent: local, toolStep: {}, name: 'read', arguments: {}, signal: new AbortController().signal,
+        callId: 'result', rootCallId: 'result' }, { isError: false, content: [] });
+  };
+  const adapter = new EngineAdapter(f.runtime.models, undefined, undefined, undefined, take);
+  const sessionId = 'local';
+  const initial = request(f.model.id, 'Inspect');
+  const history = [...initial.messages, { role: 'tool', toolCallId: 'result', content: [{ type: 'text', text: 'Done' }] }];
+  repeat();
+  assert.equal(take('unrelated', 'result'), undefined);
+  await collect(adapter.stream({ ...initial, sessionId, messages: history } as any));
+  assert.match(f.generate.calls[0]!.arguments[0].at(-1).content, /unchanged results/);
+  assert.equal(history.length, 2);
+  await collect(adapter.stream({ ...request(f.model.id, 'Read it again'), sessionId }));
+  assert.equal(f.generate.calls[1]!.arguments[0].at(-1).content, 'Read it again');
+  repeat();
+  assert.equal(take(sessionId, 'different'), undefined);
+  assert.equal(take(sessionId, 'result'), undefined);
+  repeat();
+  hooks.get('agent/status')({ agent: local, status: 'idle' });
+  assert.equal(take(sessionId, 'result'), undefined);
+});
+
+test('DSH reminders stay on their tool step and do not duplicate local notices', async t => {
+  const f = await fixture(t);
+  await f.model.load({ contextSize: 4096 });
+  const adapter = new EngineAdapter(f.runtime.models, undefined, undefined, undefined, (_, id) => id && 'Local reminder');
+  const original = request(f.model.id, 'Read');
+  const reminder = { role: 'user', source: { kind: 'repeat-tool-reminder', form: 'notice' },
+    content: [{ type: 'text', text: 'DSH reminder' }] };
+  const history = [...original.messages, { role: 'tool', toolCallId: 'result', content: [{ type: 'text', text: 'Data' }] }, reminder];
+  const send = (messages: unknown[]) => collect(adapter.stream({ ...original, sessionId: 'local', messages } as any));
+  await send(history);
+  assert.deepEqual(f.generate.calls[0]!.arguments[0].map((message: any) => message.content), ['Read', 'Data', 'DSH reminder']);
+  const context = { ...reminder, source: { kind: 'context', form: 'notice' }, content: [{ type: 'text', text: 'Context' }] };
+  await send([...history, ...request(f.model.id, 'Read again').messages, context]);
+  assert.deepEqual(f.generate.calls[1]!.arguments[0].map((message: any) => message.content), ['Read', 'Data', 'Read again', 'Context']);
+});
+
 test('only unchanged tool cycles notify the local agent, with bounded reminders', () => {
   const hooks = new Map();
-  installLoopNotice({ on: (key: string, handler: unknown) => hooks.set(key, handler) });
-  const notices: any[] = [];
-  const local = { model: { current: () => ({ provider: PROVIDER }) }, inject: (msg: unknown) => notices.push(msg) };
-  const other = { ...local, model: { current: () => ({ provider: 'other' }) } };
-  const call = (name: string, result: number, agent = local, toolStep = {}, file = 'a') =>
+  const notices: string[] = [];
+  const local = { model: { current: () => ({ provider: PROVIDER }) } };
+  const other = { model: { current: () => ({ provider: 'other' }) } };
+  const take = installLoopNotice({
+    on: (key: string, handler: unknown) => hooks.set(key, handler),
+    get: () => new Map([['local', local], ['other', other]]),
+  });
+  const call = (name: string, result: number, agent = local, toolStep = {}, file = 'a') => {
     hooks.get('tools/result')({ agent, toolStep, name, arguments: { file }, signal: new AbortController().signal,
       callId: 'call', rootCallId: 'call' }, { isError: false, content: [{ type: 'text', text: String(result) }] });
+    const notice = take(agent === local ? 'local' : 'other', 'call');
+    if (notice) notices.push(notice);
+  };
   const parallel = {};
   for (let i = 0; i < 6; i++) call('read', i);
   for (let i = 0; i < 6; i++) call('read', 0, local, {}, String(i));
@@ -197,7 +252,8 @@ test('only unchanged tool cycles notify the local agent, with bounded reminders'
   assert.equal(notices.length, 0);
   call('edit', 1); call('test', 2);
   assert.equal(notices.length, 1);
-  assert.equal(notices[0].source.kind, 'tyloinfer-tool-notice');
+  assert.match(notices[0]!, /unchanged results/);
+  assert.equal(take('local', 'call'), undefined);
   hooks.get('agent/status')({ agent: local, status: 'idle' });
   call('test', 2); call('test', 2);
   assert.equal(notices.length, 1);

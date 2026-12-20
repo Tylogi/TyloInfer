@@ -7,6 +7,7 @@ import type { GenerationOptions, Message, MessagePart, ToolCall } from '../../sh
 export const PROVIDER = 'tyloinfer-engine';
 export type GenerationDefaults = Pick<GenerationOptions, 'maxTokens' | 'temperature' | 'topP' | 'topK' |
   'presencePenalty' | 'frequencyPenalty' | 'repetitionPenalty' | 'seed'> & { reasoningEffort?: string };
+const repeatNotices = new Set(['repeat-tool-reminder', 'tyloinfer-tool-notice']);
 type ImageRef = ImageBlock['attachment'];
 type ReadImage = (ref: ImageRef, signal?: AbortSignal) => Promise<{ ref: ImageRef; data: Uint8Array }>;
 
@@ -22,16 +23,19 @@ export class EngineAdapter extends LlmAdapter {
   private readonly readImage;
   private readonly defaults;
   private readonly whenIdle;
+  private readonly takeNotice;
 
   constructor(
     models: Models, readImage?: ReadImage, defaults: (id: string) => GenerationDefaults = () => ({}),
     whenIdle?: (sessionId: string) => Promise<void> | undefined,
+    takeNotice?: (sessionId: string, callId: string | undefined) => string | undefined,
   ) {
     super();
     this.models = models;
     this.readImage = readImage;
     this.defaults = defaults;
     this.whenIdle = whenIdle;
+    this.takeNotice = takeNotice;
   }
 
   override providerInfo(provider: string) { return { id: provider, name: 'TyloInfer' }; }
@@ -74,8 +78,18 @@ export class EngineAdapter extends LlmAdapter {
 
   private async messages(options: GenerateOptions<string>) {
     const result: Message[] = options.system ? [{ role: 'system', content: options.system }] : [];
-    for (const message of options.messages) {
+    // DSH records tool reminders in history. Only the generation immediately
+    // after the matching tool result should see one.
+    const boundary = options.messages.findLastIndex(message => message.role === 'tool' ||
+      message.role === 'assistant' || (message.role === 'user' && (!message.source || message.source.kind === 'user')));
+    const last = options.messages[boundary];
+    let reminded = false;
+    for (const [index, message] of options.messages.entries()) {
       options.signal?.throwIfAborted();
+      if (message.role === 'user' && message.source && repeatNotices.has(message.source.kind)) {
+        if (index <= boundary || last?.role !== 'tool' || reminded) continue;
+        reminded = true;
+      }
       const content: MessagePart[] = [];
       const tools: ToolCall[] = [];
       let reasoning = '';
@@ -101,6 +115,10 @@ export class EngineAdapter extends LlmAdapter {
         ...(tools.length ? { tool_calls: tools } : {}),
         ...(message.role === 'tool' ? { tool_call_id: message.toolCallId } : {}),
       });
+    }
+    if (options.purpose === undefined && options.sessionId && this.takeNotice) {
+      const notice = this.takeNotice(options.sessionId, last?.role === 'tool' ? last.toolCallId : undefined);
+      if (notice && !reminded) result.push({ role: 'user', content: notice });
     }
     return result;
   }

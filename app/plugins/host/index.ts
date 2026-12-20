@@ -48,13 +48,13 @@ export async function apply(ctx: any, config: HostConfig) {
   try { await service.start(); }
   catch (error) { await inference.close(); throw error; }
   ctx.effect(() => () => service.close().finally(() => inference.close()));
+  const takeNotice = installLoopNotice(ctx);
   const adapter = new EngineAdapter(inference.models, async (ref, signal) => {
     const attachments = ctx.get('attachments');
     if (!attachments) throw new Error('Image input requires the attachment service');
     return attachments.readImage(ref, signal);
-  }, id => config.generation.get()[id] ?? {}, id => ctx.get('agents')?.get(id)?.whenIdle());
+  }, id => config.generation.get()[id] ?? {}, id => ctx.get('agents')?.get(id)?.whenIdle(), takeNotice);
   ctx.llm.registerAdapter([PROVIDER], adapter);
-  installLoopNotice(ctx);
   ctx.llm.registerConfigurableProviders([{
     provider: PROVIDER, displayName: adapter.providerInfo(PROVIDER).name, settingsNs: name, settingsPath: ['generation'],
   }]);
