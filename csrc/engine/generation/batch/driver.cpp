@@ -76,7 +76,7 @@ void submit_batch(Executor& executor, std::span<const models::Decoded> outputs,
 std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& executor, weights::Cache& weights,
         Budget& budget, Device device, std::vector<models::BatchState*> states, std::vector<Tensor> ids,
         std::span<const models::VerificationRow> verification, weights::Loan* prefill_loan,
-        std::optional<std::size_t>* deferred_workspace) {
+        std::optional<std::size_t>* deferred_workspace, const std::function<bool()>& cancelled) {
     using Clock = std::chrono::steady_clock;
     const auto* profile_flag = std::getenv("TYLOINFER_PROFILE_MTP_ALL_STEPS");
     const bool profile_verification = !verification.empty() && profile_flag && profile_flag[0] == '1';
@@ -121,7 +121,11 @@ std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& execu
                 throw std::logic_error("invalid batch prefill event");
             if(!step)break;
             if(step.state!=StepState::advanced || result)throw std::logic_error("invalid batch prefill event");
-            if(step.layer)work->step(*step.layer);
+            if (step.layer) {
+                work->step(*step.layer);
+                if (step.layer->phase == LayerEvent::Phase::end && cancelled && cancelled())
+                    throw std::runtime_error("prefill cancelled");
+            }
             else if(step.graph) {
                 const auto tick = profile_verification ? Clock::now() : Clock::time_point{};
                 capture.step(*step.graph, false, deferred_workspace);

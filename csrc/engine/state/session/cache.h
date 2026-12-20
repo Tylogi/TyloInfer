@@ -28,6 +28,7 @@ public:
     bool prefer_host_capture() const noexcept override {
         return host_snapshots_ || (native_hot_snapshots_ && !snapshots_.enabled());
     }
+    void touch_prefix(std::span<const std::int64_t> tokens, std::string_view key) override;
     tyloi::state::SessionRestore restore_best(tyloi::models::State& state, tyloi::Executor& executor,
         tyloi::weights::Cache& weights, Budget& budget, tyloi::models::Mtp* mtp,
         const std::string& session, const std::vector<std::int64_t>& prompt,

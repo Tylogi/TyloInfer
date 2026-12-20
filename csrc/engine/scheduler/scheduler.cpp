@@ -403,6 +403,23 @@ void Scheduler::flush(Request& request) {
         box.ready_.notify_all();
     }
 }
+void Scheduler::poll_cancellation(Request& request) {
+    // Do not run other mailbox commands while a numerical operation owns the workspace.
+    bool stop = request.submitted.deadline && *request.submitted.deadline <= Clock::now();
+    {
+        std::lock_guard lock(mutex_);
+        stop |= stopping_;
+        for (auto& command : mailbox_) {
+            auto* pending = std::get_if<Cancel>(&command);
+            if (pending && pending->matches(request)) {
+                pending->observed = true;
+                stop = true;
+            }
+        }
+    }
+    if (stop) cancel(request);
+}
+
 void Scheduler::cancel(Request& request) {
     if (request.finished) {
         if (request.pending.empty()) return;
@@ -552,9 +569,9 @@ void Scheduler::loop() noexcept {
                     catch (...) { requests_.erase(id); throw; }
                     value.reply.set_value();
                 } else if constexpr (std::is_same_v<T, Cancel>) {
-                    bool found = false;
+                    bool found = value.observed;
                     for (auto& [id, request] : requests_) {
-                        if (value.all || (value.session ? request.submitted.input.cache_plan.session_id == value.id : id == value.id)) {
+                        if (value.matches(request)) {
                             cancel(request); found = true;
                         }
                     }
@@ -685,6 +702,8 @@ void Scheduler::loop() noexcept {
                         if (!batched && active) admission_blocked = true;
                         else {
                             engine_.prepare_request(request, batched);
+                            if (request.output)
+                                request.output->poll_cancellation = [this, &request] { poll_cancellation(request); };
                         }
                     }
                     catch (const InferenceInputError& error) {

@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <span>
+#include <string_view>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,6 +37,8 @@ public:
     // Archive-only storage can consume CPU copies without retaining device snapshots.
     // Callers still check the State's host-capture capability.
     virtual bool prefer_host_capture() const noexcept { return host_snapshots(); }
+    // A longer restored snapshot also reuses its shared prompt boundary.
+    virtual void touch_prefix(std::span<const std::int64_t>, std::string_view) {}
     virtual SessionRestore restore_best(models::State& state, Executor& executor,
         weights::Cache& weights, engine::Budget& budget,
         models::Mtp* mtp, const std::string& session, const std::vector<std::int64_t>& prompt,

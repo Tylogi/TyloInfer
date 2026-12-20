@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <optional>
 #include <string>
 #include <unordered_set>
@@ -25,6 +26,12 @@ public:
     TokenOutput append(const std::vector<std::int64_t>& tokens);
     TokenOutput finish();
     bool stopped() const noexcept;
+    // Only the execution thread polls between prefill layers.
+    std::function<void()> poll_cancellation;
+    bool prefill_cancelled() {
+        if (!result.cancelled && poll_cancellation) poll_cancellation();
+        return result.cancelled;
+    }
     InferenceResult result;
     InferenceMetrics metrics;
     // Internal teardown result, checked before the terminal event is built.

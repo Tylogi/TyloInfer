@@ -144,6 +144,7 @@ public:
         PagedPrefixPayload payload,
         std::string_view extra_key = {},
         bool replace_existing = false);
+    void touch_hot_prefix(const std::int64_t* tokens, std::size_t size, std::string_view extra_key);
     bool contains(
         const BlockHash& hash,
         const BlockHash& parent,

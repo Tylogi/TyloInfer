@@ -2,6 +2,7 @@ import type { NativeHost, HostFrame } from './native-host.ts';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { ServerError } from './errors.ts';
+import { readFrames } from './frames.ts';
 import { watchLoadProgress, type LoadProgress } from './load-progress.ts';
 
 type JsonObject = Record<string, unknown>;
@@ -97,7 +98,6 @@ export class Engine {
   private readyResolve: (() => void) | undefined;
   private readyReject: ((error: Error) => void) | undefined;
   private trackLoad?: ReturnType<typeof watchLoadProgress>;
-  private buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
 
   constructor(options: EngineOptions) {
     this.options = options;
@@ -215,7 +215,10 @@ export class Engine {
     process.stdin.on('error', (error) =>
       this.fail(new ServerError(502, 'runtime_connection', error.message)),
     );
-    process.stdout.on('data', (chunk: Buffer) => this.read(chunk));
+    const limit = this.options.maxFrameBytes ?? 64 * 1024 * 1024;
+    void readFrames(process.stdout, () => limit, line => this.read(line), Math.min(this.options.maxPendingEvents ?? 256, 32))
+      .catch(error => this.fail(new ServerError(502, 'runtime_protocol',
+        error instanceof Error ? error.message : String(error))));
     process.stdout.on('end', () => {
       if (!this.closing) this.fail(new ServerError(502, 'runtime_eof', 'Runtime closed stdout'));
     });
@@ -237,44 +240,29 @@ export class Engine {
     }
   }
 
-  private read(chunk: Buffer): void {
+  private read(line: Buffer): void {
     if (this.fatal) return;
-    this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk;
-    const limit = this.options.maxFrameBytes ?? 64 * 1024 * 1024;
-    try {
-      let newline: number;
-      while ((newline = this.buffer.indexOf(10)) !== -1) {
-        if (newline > limit) throw new Error('Runtime frame exceeds the size limit');
-        const line = this.buffer.subarray(0, newline);
-        this.buffer = this.buffer.subarray(newline + 1);
-        const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(line));
-        if (!value || typeof value !== 'object' || Array.isArray(value))
-          throw new Error('Runtime frame must be an object');
-        const frame = value as Frame;
-        if (typeof frame.type !== 'string') throw new Error('Runtime frame requires a type');
-        if (frame.type === 'load_progress' && frame.id === undefined) {
-          if (!this.trackLoad?.(frame)) throw new Error('Invalid load progress');
-          this.options.onProgress?.(frame.completed, frame.total, frame.phase);
-          continue;
-        }
-        if (frame.type === 'ready' && frame.id === undefined) {
-          this.readyResolve?.();
-          continue;
-        }
-        if (typeof frame.id !== 'string') throw new Error('Runtime frame requires a string request ID');
-        if (!['result', 'event', 'done', 'error'].includes(frame.type))
-          throw new Error(`Unknown runtime frame type: ${frame.type}`);
-        const reply = this.pending.get(frame.id);
-        if (!reply) continue;
-        frame.bytes = line.length;
-        this.deliver(reply, frame);
-      }
-      if (this.buffer.length > limit) throw new Error('Runtime frame exceeds the size limit');
-    } catch (error) {
-      this.fail(
-        new ServerError(502, 'runtime_protocol', error instanceof Error ? error.message : String(error)),
-      );
+    const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(line));
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      throw new Error('Runtime frame must be an object');
+    const frame = value as Frame;
+    if (typeof frame.type !== 'string') throw new Error('Runtime frame requires a type');
+    if (frame.type === 'load_progress' && frame.id === undefined) {
+      if (!this.trackLoad?.(frame)) throw new Error('Invalid load progress');
+      this.options.onProgress?.(frame.completed, frame.total, frame.phase);
+      return;
     }
+    if (frame.type === 'ready' && frame.id === undefined) {
+      this.readyResolve?.();
+      return;
+    }
+    if (typeof frame.id !== 'string') throw new Error('Runtime frame requires a string request ID');
+    if (!['result', 'event', 'done', 'error'].includes(frame.type))
+      throw new Error(`Unknown runtime frame type: ${frame.type}`);
+    const reply = this.pending.get(frame.id);
+    if (!reply) return;
+    frame.bytes = line.length;
+    this.deliver(reply, frame);
   }
 
   private deliver(reply: Reply, frame: Frame) {

@@ -51,7 +51,7 @@ struct ContinuousBatchConfig {
     /** Pack independent prompt spans into one numerical operation when supported. */
     bool packed_prefill = true;
     /** Maximum tokens admitted to one packed numerical operation. */
-    std::int64_t packed_tokens = 512;
+    std::int64_t packed_tokens = prefill_token_budget;
     std::int32_t cuda_graph_minimum_tokens = 16;
 };
 

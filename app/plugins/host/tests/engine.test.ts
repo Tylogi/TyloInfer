@@ -9,6 +9,7 @@ import { InferenceService } from '../../dist/dsh/shared/inference/service.js';
 import { EngineAdapter, PROVIDER } from '../../dist/dsh/lib/host/engine.js';
 import { createRpcHandler } from '../../dist/dsh/lib/host/rpc.js';
 import { PluginService } from '../../dist/dsh/lib/host/service.js';
+import { installLoopNotice } from '../../dist/dsh/lib/host/loop-notice.js';
 
 test('plugin HTTP API shares models, listener changes, and authentication with the owner controls', async t => {
   const f = await fixture(t);
@@ -151,6 +152,81 @@ test('plugin manages models and generates through stdio with HTTP unavailable', 
   assert.equal(f.cleaned(), 1);
   assert.equal((await f.call('models/unload', { id: f.model.id })).ok, true);
   assert.equal(f.model.describe().state, 'unloaded');
+});
+
+test('background title requests do not claim the conversation session', async t => {
+  const f = await fixture(t);
+  await f.model.load({ contextSize: 4096 });
+  const idle = Promise.withResolvers<void>();
+  const adapter = new EngineAdapter(f.runtime.models, undefined, undefined, id =>
+    id === 'conversation-1' ? idle.promise : undefined);
+  const conversation = { ...request(f.model.id, 'Hello'), sessionId: 'conversation-1' };
+  const title = { ...request(f.model.id, 'Title'), sessionId: conversation.sessionId, purpose: 'session-title' };
+  const controller = new AbortController();
+  const cancelled = collect(adapter.stream({ ...title, signal: controller.signal }));
+  controller.abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  const pending = collect(adapter.stream(title));
+  await collect(adapter.stream(conversation));
+  assert.equal(f.generate.calls.length, 1);
+  idle.resolve();
+  await pending;
+  const sessions = Object.fromEntries(f.generate.calls.map(({ arguments: [messages, options] }: any) =>
+    [messages[0].content, options.sessionId]));
+  assert.deepEqual(sessions, { Hello: 'conversation-1', Title: undefined });
+  assert.equal(title.sessionId, 'conversation-1');
+  assert.equal(f.generate.calls[0]!.arguments[1].prefixCache, undefined);
+  assert.equal(f.generate.calls[1]!.arguments[1].prefixCache, false);
+});
+
+test('only unchanged tool cycles notify the local agent, with bounded reminders', () => {
+  const hooks = new Map();
+  installLoopNotice({ on: (key: string, handler: unknown) => hooks.set(key, handler) });
+  const notices: any[] = [];
+  const local = { model: { current: () => ({ provider: PROVIDER }) }, inject: (msg: unknown) => notices.push(msg) };
+  const other = { ...local, model: { current: () => ({ provider: 'other' }) } };
+  const call = (name: string, result: number, agent = local, toolStep = {}, file = 'a') =>
+    hooks.get('tools/result')({ agent, toolStep, name, arguments: { file }, signal: new AbortController().signal,
+      callId: 'call', rootCallId: 'call' }, { isError: false, content: [{ type: 'text', text: String(result) }] });
+  const parallel = {};
+  for (let i = 0; i < 6; i++) call('read', i);
+  for (let i = 0; i < 6; i++) call('read', 0, local, {}, String(i));
+  for (let i = 0; i < 6; i++) call('read', 0, other);
+  for (let i = 0; i < 6; i++) call('read', 0, local, parallel);
+  for (let i = 0; i < 2; i++) { call('edit', 1); call('test', 2); }
+  assert.equal(notices.length, 0);
+  call('edit', 1); call('test', 2);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].source.kind, 'tyloinfer-tool-notice');
+  hooks.get('agent/status')({ agent: local, status: 'idle' });
+  call('test', 2); call('test', 2);
+  assert.equal(notices.length, 1);
+  call('test', 2);
+  assert.equal(notices.length, 2);
+  hooks.get('agent/status')({ agent: local, status: 'idle' });
+  for (let i = 0; i < 3; i++) { call('edit', 1, local, {}, String(i)); call('test', 2); }
+  assert.equal(notices.length, 2);
+  hooks.get('agent/status')({ agent: local, status: 'idle' });
+  for (let i = 0; i < 5; i++) { call('edit', 1); call('test', i); }
+  assert.equal(notices.length, 2);
+  hooks.get('agent/status')({ agent: local, status: 'idle' });
+  for (let i = 0; i < 3; i++) {
+    if (i === 1) call('read', i);
+    call('edit', 1);
+    call('test', 2);
+  }
+  assert.equal(notices.length, 3);
+  for (let i = 0; i < 2; i++) call('test', 2);
+  assert.equal(notices.length, 3);
+  call('test', 2);
+  assert.equal(notices.length, 4);
+  for (let i = 0; i < 30; i++) call('test', 2);
+  assert.equal(notices.length, 4);
+  hooks.get('agent/status')({ agent: local, status: 'idle' });
+  call('test', 2); call('test', 2); call('read', 3); call('test', 2);
+  assert.equal(notices.length, 4);
+  call('test', 2);
+  assert.equal(notices.length, 5);
 });
 
 test('DSH selects an advertised effort instead of inserting another default row', async t => {

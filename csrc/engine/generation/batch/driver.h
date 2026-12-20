@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/models/batch.h"
+#include <functional>
 
 namespace tyloi { class Executor; }
 namespace tyloi::weights { class Cache; class Loan; }
@@ -24,7 +25,8 @@ void submit_batch(Executor& executor, std::span<const models::Decoded> outputs,
 std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& executor, weights::Cache& weights,
     Budget& budget, Device device, std::vector<models::BatchState*> states, std::vector<Tensor> ids,
     std::span<const models::VerificationRow> verification = {}, weights::Loan* prefill_loan = nullptr,
-    std::optional<std::size_t>* deferred_workspace = nullptr);
+    std::optional<std::size_t>* deferred_workspace = nullptr,
+    const std::function<bool()>& cancelled = {});
 
 /** Drive a batch graph plan through the shared capture coordinator. */
 std::unique_ptr<models::Batch::Plan> plan_batch(models::Batch& batch, Executor& executor,

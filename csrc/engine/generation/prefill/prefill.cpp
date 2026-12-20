@@ -164,6 +164,7 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
                     throw std::logic_error("invalid prefill layer event");
                 observed = true;
                 work->step(*step.layer);
+                if (step.layer->phase == LayerEvent::Phase::end && output.prefill_cancelled()) break;
                 continue;
             }
             if (step.graph) {

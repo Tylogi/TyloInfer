@@ -47,7 +47,15 @@ private:
         std::promise<void> reply;
         std::size_t input_bytes, pixel_bytes;
     };
-    struct Cancel { std::string id; bool session = false, all = false; std::promise<bool> reply; };
+    struct Cancel {
+        std::string id;
+        bool session = false, all = false;
+        std::promise<bool> reply;
+        bool observed = false;
+        bool matches(const Request& request) const {
+            return all || (session ? request.submitted.input.cache_plan.session_id : request.submitted.id) == id;
+        }
+    };
     struct Control { ControlRequest request; std::promise<ControlResult> reply; };
     struct Session { SessionCommand request; std::promise<SessionResult> reply; };
     struct Reload { std::int64_t context; std::promise<std::int64_t> reply; };
@@ -64,6 +72,7 @@ private:
     void publish(Request& request, EngineEvent event);
     void flush(Request& request);
     void cancel(Request& request);
+    void poll_cancellation(Request& request);
     bool has_active() const;
     EngineStatus execution_status() const;
     std::pair<bool, std::vector<EngineEvent>> advance(const std::vector<RequestId>& eligible);
