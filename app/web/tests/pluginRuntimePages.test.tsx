@@ -114,13 +114,17 @@ it('exposes API listener and authentication controls and reports accepted change
     models={[model]} api={{ read: async () => ({ aliases: [] }), configureListener, configureAuthentication }} write={{ run: async action => action() }} tr={tr}
     selectedModel={model.id} refreshKey={0} go={vi.fn()} />));
   fireEvent.change(screen.getByRole('spinbutton', { name: 'OpenAI port' }), { target: { value: '18091' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Apply', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(configureListener).toHaveBeenCalledWith(18091));
   fireEvent.change(screen.getByRole('combobox', { name: 'Authentication', exact: true }), { target: { value: 'api-key' } });
   await waitFor(() => expect(screen.getByRole('button', { name: 'Apply authentication' })).toBeEnabled());
   fireEvent.click(screen.getByRole('button', { name: 'Apply authentication' }));
-  await waitFor(() => expect(configureAuthentication).toHaveBeenCalledWith(true));
+  await waitFor(() => expect(configureAuthentication).toHaveBeenCalledWith(true, undefined));
+  await waitFor(() => expect(screen.getByLabelText('API Key')).toHaveValue('test-only-generated-token'));
   expect(screen.getByLabelText('API Key')).toHaveAttribute('type', 'password');
+  fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'test-replacement' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Apply authentication' }));
+  await waitFor(() => expect(configureAuthentication).toHaveBeenCalledWith(true, 'test-replacement'));
 });
 
 it('retains loading options when toggling the draft on a loaded model', async () => {
@@ -193,6 +197,10 @@ it.each([false, true])('closes immediately while loading and preserves the next 
   expect(screen.queryByRole('dialog')).toBeNull();
   await waitFor(() => expect(load).toHaveBeenCalledOnce());
   fireEvent.click(screen.getByRole('button', { name: 'Configure model: Sample-QSA' }));
+  const submit = within(screen.getByRole('dialog')).getByRole('button', { name: 'Preparing' });
+  expect(submit).toBeDisabled();
+  fireEvent.click(submit);
+  expect(load).toHaveBeenCalledOnce();
   finish();
   if (failure) await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Load failed'));
   await waitFor(() => expect(screen.getByRole('dialog')).toBeVisible());

@@ -91,17 +91,30 @@ it('selects only complete registered GGUF companion identities when embedded in 
   expect(screen.getByRole('button', { name: 'Load' })).toBeDisabled();
 });
 
-it('hides only the loading model’s memory estimate and keeps its load progress visible', () => {
+it('locks only the requested model from preparation through layer loading and allows retry on failure', async () => {
   const artifacts = ['First', 'Second'].map(name => ({ id: name, name, loadable: true, complete: true, format: 'gguf' }));
-  const catalog = { artifacts, filteredArtifacts: artifacts, instances: [], pendingLoadId: 'First', modelFilter: '' } as unknown as ReturnType<typeof useModelCatalog>;
+  const loadArtifact = vi.fn();
+  const catalog = { artifacts, filteredArtifacts: artifacts, instances: [], loadArtifact, pendingLoadId: 'First', modelFilter: '' } as unknown as ReturnType<typeof useModelCatalog>;
   const view = render(<LocalCheckpoints catalog={catalog} />);
   const first = within(screen.getByText('First', { selector: 'strong' }).closest('.model-row') as HTMLElement);
+  expect(first.getByRole('button', { name: 'Preparing' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Load' })).toBeEnabled();
   expect(first.queryByRole('progressbar')).toBeNull();
   expect(screen.getAllByRole('progressbar')).toHaveLength(1);
-  const job = { id: 'load', kind: 'model.load', status: 'queued', payload: { artifact_id: 'First' } } as JobResource;
+  const job: JobResource = { id: 'load', kind: 'model.load', status: 'queued', payload: { artifact_id: 'First' }, progress: 0, cancel_requested: false, created_at: '', updated_at: '' };
   act(() => useJobStore.getState().setJobs([job]));
   view.rerender(<LocalCheckpoints catalog={{ ...catalog, pendingLoadId: null }} />);
   expect(first.getByRole('progressbar')).toHaveAccessibleName('First load progress');
+  act(() => useJobStore.getState().setJobs([{ ...job, status: 'running' }]));
+  const preparing = first.getByRole('button', { name: 'Preparing' });
+  expect(preparing).toBeDisabled();
+  await userEvent.dblClick(preparing);
+  act(() => useJobStore.getState().setJobs([{ ...job, status: 'running', progress_data: { completed_layers: 0, total_layers: 4 } }]));
+  expect(first.getByRole('button', { name: 'Loading' })).toBeDisabled();
+  expect(first.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0');
+  expect(loadArtifact).not.toHaveBeenCalled();
+  act(() => useJobStore.getState().setJobs([{ ...job, status: 'failed' }]));
+  expect(first.getByRole('button', { name: 'Load' })).toBeEnabled();
   act(() => useJobStore.getState().setJobs([]));
   expect(first.getByRole('progressbar')).toHaveAccessibleName(/Estimated share/);
 });

@@ -1,5 +1,7 @@
+import { checkLocalPort } from '../../shared/inference/port.ts';
 import { packagedRuntime, engineEnvironment } from '../../shared/desktop.ts';
 import assert from 'node:assert/strict';
+import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -8,7 +10,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
-  LOG_FILE, LOG_ROTATE_BYTES, checkLocalPort, configure, connectExisting, createStudioState,
+  LOG_FILE, LOG_ROTATE_BYTES, configure, connectExisting, createStudioState,
   defaultConfig, isLoopbackService, loadConfig, normalizedHttpUrl, openLog, ownsServer,
   acceptsServer, probeServer, releaseServer, resolveServerProgram,
   saveConfig, startLocal, startupFailure, statusFor, stopOwnedServer,
@@ -197,7 +199,7 @@ test('ownership needs pid and instance id and accepts bind url and identity', ()
   const state = createStudioState();
   const server = identity({ pid: 555 });
   assert.ok(!ownsServer(state, server));
-  state.serverInput = { pid: 555, instanceId: server.server, stdin: { end() {}, on() {} } };
+  state.serverInput = { url: 'http://127.0.0.1:8090', pid: 555, instanceId: server.server, stdin: new PassThrough() };
   assert.ok(ownsServer(state, server));
   assert.ok(!ownsServer(state, { ...server, server: 'other' }));
   assert.ok(!ownsServer(state, { ...server, pid: 556 }));
@@ -207,7 +209,7 @@ test('ownership needs pid and instance id and accepts bind url and identity', ()
   assert.ok(!acceptsServer(state, 'http://127.0.0.1:8092', server));
 
   let closed = 0;
-  state.serverInput = { pid: 555, instanceId: server.server, stdin: { end() { closed += 1; } } };
+  state.serverInput = { url: 'http://127.0.0.1:8090', pid: 555, instanceId: server.server, stdin: new PassThrough().on('prefinish', () => { closed += 1; }) };
   releaseServer(state, 999);
   assert.equal(closed, 0);
   releaseServer(state, 555);
@@ -277,7 +279,7 @@ test('stopOwnedServer times out with an error and leaves no pending waiters', as
   const fakeChild = Object.assign(new EventEmitter(), { pid: 9, stdin: { end() {}, on() {} } });
   const state = createStudioState();
   state.serverChild = fakeChild;
-  state.serverInput = { pid: 9, instanceId: 'x', stdin: fakeChild.stdin };
+  state.serverInput = { url: 'http://127.0.0.1:8090', pid: 9, instanceId: 'x', stdin: fakeChild.stdin };
   let ended = false;
   fakeChild.stdin.end = () => { ended = true; };
   await assert.rejects(stopOwnedServer(state, { timeoutMs: 20 }), /did not stop within 30 seconds/);
@@ -335,7 +337,7 @@ test('startLocal refuses to double-start or hijack a foreign server', async () =
   deps.fetchImpl = async () => { throw new TypeError('connection refused'); };
   const fakeChild = Object.assign(new EventEmitter(), { pid: 4242, stdin: { end() {}, on() {} } });
   deps.spawn = () => { throw new Error('must not spawn twice'); };
-  deps.state.serverInput = { pid: 4242, instanceId: 'locked-instance', stdin: { end() {}, on() {} } };
+  deps.state.serverInput = { url: 'http://127.0.0.1:8090', pid: 4242, instanceId: 'locked-instance', stdin: new PassThrough() };
   await assert.rejects(
     startLocal(deps, { ...defaultConfig(), local_service_port: 18814 }),
     /already starting or unavailable/,
@@ -387,11 +389,19 @@ test('external links are limited to the trusted host list', () => {
   }
 });
 
+function localDeps(dataDir: string) {
+  return {
+    fs, net, expectedVersion: VERSION, platform: process.platform, env: {},
+    paths: { dataDir, execPath: process.execPath, resourceDir: dataDir },
+    spawn: () => assert.fail('unexpected spawn'),
+    randomUUID: () => assert.fail('unexpected new instance'),
+  };
+}
+
 test('configure saves remote settings and rejects invalid configs before locking', async () => {
   const directory = tempDir();
   const deps = {
-    fs, state: createStudioState(), expectedVersion: VERSION, paths: { dataDir: directory },
-    credentialGet: async () => '',
+    ...localDeps(directory), state: createStudioState(),
     fetchImpl: async () => { throw new TypeError('offline'); },
   };
   const status = await configure(deps, { mode: 'remote', remote_url: 'https://gpu.example:9443/', local_service_port: 8090 });
@@ -401,28 +411,27 @@ test('configure saves remote settings and rejects invalid configs before locking
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
-test('configure updates an owned server through the TypeScript listener interface', async t => {
+test('configure saves the next port and keeps using the owned server until restart', async t => {
   const dataDir = tempDir();
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const server = identity();
   const state = createStudioState();
-  state.serverInput = { pid: server.pid, instanceId: server.server };
-  let updated = false;
+  state.serverInput = { url: 'http://127.0.0.1:8090', pid: server.pid, instanceId: server.server, stdin: new PassThrough() };
   const deps = {
-    fs, state, expectedVersion: VERSION, paths: { dataDir },
-    credentialGet: async () => 'local-token',
-    fetchImpl: async (url, init) => {
-      if (init.method !== 'PUT') return jsonResponse(server);
-      assert.equal(url, 'http://127.0.0.1:8090/api/server/listener');
-      assert.equal(init.headers['X-TyloInfer-Server'], server.server);
-      assert.equal(init.headers.Authorization, 'Bearer local-token');
-      assert.deepEqual(JSON.parse(init.body), { host: '127.0.0.1', port: 8990 });
-      updated = true;
-      return jsonResponse({});
+    ...localDeps(dataDir), state,
+    fetchImpl: async (url: string, init: RequestInit) => {
+      assert.equal(init.method ?? 'GET', 'GET');
+      assert.equal(url, 'http://127.0.0.1:8090/health');
+      return jsonResponse(server);
     },
   };
-  const status = await configure(deps, { ...defaultConfig(), local_service_port: 8990 });
-  assert.ok(updated);
-  assert.equal(status.service_url, 'http://127.0.0.1:8990');
+  const status = await configure(deps, { ...defaultConfig(), local_service_port: 18990 });
+  assert.equal(status.service_url, 'http://127.0.0.1:8090');
   assert.equal(status.connection, 'managed');
+  const saved = loadConfig({ fs, dataDir });
+  assert.equal(saved.local_service_port, 18990);
+  assert.equal((await statusFor(deps, saved)).service_url, status.service_url);
+  releaseServer(state, server.pid);
+  const restarted = await statusFor({ ...deps, fetchImpl: async () => jsonResponse(server) }, saved);
+  assert.equal(restarted.service_url, 'http://127.0.0.1:18990');
 });

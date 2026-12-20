@@ -4,7 +4,7 @@ import { cacheProfile } from '../../../shared/inference/models/cache-profile';
 import { modelObjects, type LoadOptions } from './resources/modelObjects';
 import { analysisView, artifactView, loadOptions, record } from './nativeViews';
 import { cached, hardware, selectModel, invalidateNativeState } from './nativeState';
-import { startOperation } from './operations';
+import { operationList, startOperation } from './operations';
 
 export const inspect = (id: string) => cached(`analysis:${id}`, () => modelObjects.analysis(id), 60000);
 export async function modelArtifacts(refresh = false, includeComponents = false): Promise<ModelArtifact[]> {
@@ -84,6 +84,8 @@ export async function saveModelSettings(name: string, contextSize: number | null
 }
 export async function loadModel(name: string, contextSize: number | null = null, prefillChunkSize: number | 'auto' = 'auto', policy: NativeModelLoadPolicy = {}): Promise<{ operation_id: string; status: 'accepted' }> {
   const model = await selectModel(name), payload = { ...policy, model: model.name, context_size: contextSize, prefill_chunk_size: prefillChunkSize };
+  const active = operationList().find(job => job.kind === 'model.load' && job.status === 'running' && job.payload.model === model.name);
+  if (active) return { operation_id: active.id, status: 'accepted' };
   const job = startOperation('model.load', payload, async () => {
     if (policy.replace_instance_id) await modelObjects.unload(policy.replace_instance_id);
     return modelObjects.load(model.id, await settingsForLoad(model, contextSize, prefillChunkSize, policy));

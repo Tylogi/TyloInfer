@@ -28,7 +28,7 @@ export function createRpcHandler(inference: InferenceService, version: string, t
       if (!service) throw new ServerError(503, 'service_unavailable', 'The HTTP listener is not running');
       if (endpoint === 'service/get') return service.snapshot();
       if (endpoint === 'service/listen') return service.configure(payload.port);
-      if (endpoint === 'service/authentication') return service.api.auth.configure(payload.enabled);
+      if (endpoint === 'service/authentication') return service.api.auth.configure(payload.enabled, payload.apiKey);
     }
     if (endpoint === 'studio/read') return studio(payload);
     if (endpoint === 'core/read') {

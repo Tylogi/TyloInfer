@@ -24,11 +24,11 @@ export class PluginService {
   snapshot() {
     const { port } = this.api.address;
     const base = `http://127.0.0.1:${port}/v1`;
-    return { port, configurable: true, openai_base_url: base, anthropic_base_url: base,
+    return { port, configuredPort: this.api.configuredPort, configurable: true, openai_base_url: base, anthropic_base_url: base,
       authentication: { enabled: this.api.auth.enabled, has_key: this.api.auth.enabled, environment: this.api.auth.environment } };
   }
   async configure(port: number) {
-    await this.api.listen('127.0.0.1', port, true);
+    await this.api.saveListener(port);
     return this.snapshot();
   }
   close() { return this.api.close(); }
@@ -38,7 +38,7 @@ export function resolveServiceCall(endpoint: string, payload: any): RpcCall | nu
   if (endpoint === 'service/get' && fields(payload, [])) return { kind: 'read', validResult: object };
   if (endpoint === 'service/listen' && fields(payload, ['port'], ['port']) && integer(payload.port, 1, 65535))
     return { kind: 'write', validResult: object };
-  if (endpoint === 'service/authentication' && fields(payload, ['enabled'], ['enabled']) && typeof payload.enabled === 'boolean')
+  if (endpoint === 'service/authentication' && fields(payload, ['enabled', 'apiKey'], ['enabled']) && typeof payload.enabled === 'boolean')
     return { kind: 'write', validResult: object };
   return null;
 }

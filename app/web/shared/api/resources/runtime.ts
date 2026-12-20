@@ -60,10 +60,10 @@ export type {
 export const runtimeApi = {
   servingStatistics: native.servingStatistics,
   authenticationPolicy(): Promise<RuntimeAuthenticationPolicy> {
-    return request<{ authentication: boolean }>('/api/server').then(s => ({ enabled: s.authentication, has_key: s.authentication }));
+    return request<{ authentication: boolean; authenticationEnvironment: boolean }>('/api/server').then(s => ({ enabled: s.authentication, has_key: s.authentication, environment: s.authenticationEnvironment }));
   },
   configureAuthenticationPolicy(enabled: boolean, apiKey?: string): Promise<RuntimeAuthenticationPolicy> {
-    return request<{ enabled: boolean; token?: string }>('/api/server/authentication', { method: 'PUT', body: JSON.stringify({ enabled }) }).then(s => ({ ...s, has_key: s.enabled }));
+    return request<{ enabled: boolean; token?: string }>('/api/server/authentication', { method: 'PUT', body: JSON.stringify({ enabled, apiKey }) }).then(s => ({ ...s, has_key: s.enabled }));
   },
   async inferencePolicy(): Promise<{ mtp_enabled: boolean }> {
     return { mtp_enabled: (await policy.serverPolicy()).mtpEnabled };

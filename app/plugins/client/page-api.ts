@@ -91,7 +91,7 @@ export function createPageApi(connection: RpcConnection) {
       return call('downloads/create', { ...source, directory: draft.repo_id.replace('/', '--'), files }, signal, true);
     },
     configureListener: (port: number, signal?: AbortSignal) => call('service/listen', { port }, signal, true),
-    configureAuthentication: (enabled: boolean, signal?: AbortSignal) => call('service/authentication', { enabled }, signal, true),
+    configureAuthentication: (enabled: boolean, apiKey?: string, signal?: AbortSignal) => call('service/authentication', { enabled, apiKey }, signal, true),
     configurePolicy: (policy: RpcPayload, signal?: AbortSignal) => call('policy/configure', policy, signal, true),
     optimizations: (refresh: boolean, signal?: AbortSignal) => call('optimizations/list', { refresh }, signal),
     optimizationJob: (id: string, signal?: AbortSignal) => call('optimizations/job', { id }, signal),

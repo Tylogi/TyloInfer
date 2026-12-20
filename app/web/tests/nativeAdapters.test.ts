@@ -50,6 +50,14 @@ it('renders the registered summaries without scanning the directory or requestin
     estimated_resident_weight_bytes: 64, ssd_ple_bytes: 32, dtypes: ['Q8_0'] });
 });
 
+it('shares one load operation for simultaneous requests for the same model', async () => {
+  const load = vi.spyOn(modelObjects, 'load').mockResolvedValue({ ...model, state: 'loaded' });
+  const [first, second] = await Promise.all([modelsApi.loadModel(model.id), modelsApi.loadModel(model.name)]);
+  expect(second.operation_id).toBe(first.operation_id);
+  await vi.waitFor(async () => expect((await jobsApi.getJob(first.operation_id)).status).toBe('succeeded'));
+  expect(load).toHaveBeenCalledTimes(1);
+});
+
 it('uses the same encoded QSA precision for the load preview and actual loading', async () => {
   const base = handler;
   handler = (path, method, body) => {

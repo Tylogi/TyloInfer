@@ -569,6 +569,39 @@ test("auth scopes, origin checks and uploaded active content stay isolated", asy
   }
 });
 
+test("custom root keys protect both inference protocols and can be replaced without disabling auth", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const path = "/api/server/authentication";
+  const key = "test-custom-key";
+  const set = (apiKey: unknown, previous?: string) => f.call(path, "PUT", { enabled: true, apiKey }, previous);
+  for (const invalid of ["", "a b", "a\n", "中", "a".repeat(513), null, 42])
+    assert.equal((await set(invalid)).status, 400);
+  assert.deepEqual(await (await set(key)).json(), { enabled: true });
+  assert.equal((await f.call("/v1/models")).status, 401);
+  assert.notEqual(f.database.getSetting("authentication.rootHash", ""), key);
+  const body = { model: "fixture", messages: [{ role: "user", content: "hello" }], max_tokens: 32 };
+  const openai = (token: string) => f.call("/v1/chat/completions", "POST", body, token);
+  const anthropic = (token: string) => fetch(f.url + "/v1/messages", {
+    method: "POST", headers: { "content-type": "application/json", "x-api-key": token }, body: JSON.stringify(body),
+  });
+  assert.equal((await openai("wrong")).status, 401);
+  assert.equal((await anthropic("wrong")).status, 401);
+  assert.equal((await openai(key)).status, 200);
+  assert.equal((await anthropic(key)).status, 200);
+  assert.equal((await set("replacement", "wrong")).status, 401);
+  assert.equal((await set("replacement", key)).status, 200);
+  assert.equal((await openai(key)).status, 401);
+  assert.equal((await anthropic("replacement")).status, 200);
+});
+
+test("environment-managed authentication cannot be overwritten", async t => {
+  const f = await fixture("managed");
+  t.after(() => f.close());
+  assert.equal((await f.call("/api/server/authentication", "PUT", { enabled: true, apiKey: "new" })).status, 409);
+  assert.equal((await f.call("/v1/models")).status, 200);
+});
+
 test("authentication configuration and key rotation persist only hashes", async () => {
   const f = await fixture();
   try {
@@ -659,6 +692,14 @@ test("resaving an address is safe and a busy port leaves the listener intact", a
   assert.equal(busy.status, 409);
   assert.equal((await busy.json()).error.code, "listener_port_in_use");
   assert.deepEqual(f.database.getSetting("listener", null), previous);
+  const next = other.api.address;
+  await other.api.close();
+  assert.equal((await f.call(path, "PUT", { port: next.port })).status, 200);
+  assert.deepEqual(f.database.getSetting("listener", null), next);
+  const status = await (await f.call("/api/server")).json();
+  assert.deepEqual(status.listener, previous);
+  assert.equal(status.configuredPort, next.port);
+  assert.deepEqual(f.api.address, previous);
   assert.equal((await f.call("/health")).status, 200);
 });
 

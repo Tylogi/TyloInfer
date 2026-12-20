@@ -1,12 +1,24 @@
 import { useSharedDisplay, useSharedJobStore } from '@shared/presentation';
 import { modelLoadJobName } from '@shared/features/runtime/modelSelection';
-import { ModelLoadProgressView } from '@shared/features/models/ModelLoadProgressView';
-import type { JobResource } from '@shared/types/api';
+import { modelLoadMetrics, ModelLoadProgressView } from '@shared/features/models/ModelLoadProgressView';
+import type { JobResource, ModelArtifact, RuntimeInstance } from '@shared/types/api';
+import type { ModelCatalog } from '@shared/types/catalog';
 
 export function findModelLoadJob(jobs: JobResource[], model: string, artifactId?: string, artifactNames?: Record<string, string>) {
   return jobs.find(item => item.kind === 'model.load'
     && (modelLoadJobName(item, artifactNames) === model || artifactId != null && item.payload.artifact_id === artifactId)
     && ['queued', 'running', 'cancelling'].includes(item.status));
+}
+
+export function modelLoadState(jobs: JobResource[], catalog: ModelCatalog, artifact: ModelArtifact, instance?: RuntimeInstance) {
+  const loadJob = findModelLoadJob(jobs, artifact.name, artifact.id);
+  const pending = catalog.pendingLoadId === artifact.id;
+  const loading = pending || !!loadJob || instance?.state === 'loading'
+    || !instance && !!catalog.finishingLoads?.includes(artifact.name);
+  const preparing = loadJob
+    ? loadJob.status === 'running' && !loadJob.progress_data?.phase && modelLoadMetrics(loadJob).progress == null
+    : pending;
+  return { loadJob, loading, preparing };
 }
 
 /** Display active loads using native phases or measured legacy progress when supplied. */

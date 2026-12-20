@@ -42,6 +42,7 @@ export function ConnectionsPage() {
     instances,
     selectedModel,
     studio,
+    setStudio,
     reloadService,
   } = useRuntime();
   const capabilities = serverCapabilities();
@@ -68,8 +69,11 @@ export function ConnectionsPage() {
     void runtimeApi.runtimeListener().then(listener => {
       if (!active) return;
       setListeningPort(listener.port);
-      setConfigurable(listener.configurable);
-      if (!studio) { setDraft(current => ({ ...current, local_service_port: listener.port })); applied.current.local_service_port = listener.port; }
+      setConfigurable(studio ? managedLocal : listener.configurable);
+      if (!studio && applied.current.mode === 'local') {
+        applied.current = { ...applied.current, local_service_port: listener.configuredPort };
+        setDraft(applied.current);
+      }
     }).catch(() => { if (active) setConfigurable(managedLocal); });
     return () => { active = false; };
   }, [managedLocal]);
@@ -97,8 +101,6 @@ export function ConnectionsPage() {
     if (applying.current) return;
     if (JSON.stringify(draft) === JSON.stringify(applied.current) && !credentialWritable && !applyState?.error) return;
     const endpoint = getApiBaseUrl();
-    const restartsManagedService = managedLocal && draft.mode === 'local'
-      && studio.config.local_service_port !== draft.local_service_port;
     let credential = getApiToken();
     const current = () => getApiBaseUrl() === endpoint && getApiToken() === credential;
     applying.current = true;
@@ -107,6 +109,23 @@ export function ConnectionsPage() {
     try {
       if (draft.mode === 'local' && (!Number.isInteger(draft.local_service_port) || draft.local_service_port < 1 || draft.local_service_port > 65535)) {
         throw new Error(tr('端口必须为 1–65535 的整数', 'Port must be an integer between 1 and 65535'));
+      }
+      if (draft.mode === 'local' && applied.current.mode === 'local') {
+        if (draft.local_service_port !== applied.current.local_service_port) {
+          if (isStudio()) {
+            const status = await configureStudio(draft);
+            if (!current()) return;
+            setStudio(status);
+          } else {
+            await runtimeApi.configureRuntimeListener(draft.local_service_port);
+            if (!current()) return;
+          }
+        }
+        applied.current = draft;
+        setApplyState({ error: false, text: draft.local_service_port === listeningPort
+          ? tr('已保留当前端口。', 'The current port is retained.')
+          : tr('端口已保存，手动重启服务后生效。', 'Port saved. Restart the service manually to use it.') });
+        return;
       }
       if (isStudio()) {
         await configureStudio(draft);
@@ -118,8 +137,6 @@ export function ConnectionsPage() {
       } else {
         let address = draft.remote_url.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
         if (draft.mode === 'local') {
-          if (draft.local_service_port !== listeningPort) await runtimeApi.configureRuntimeListener(draft.local_service_port);
-          if (!current()) return;
           address = `http://127.0.0.1:${draft.local_service_port}`;
         } else {
           let parsed: URL;
@@ -145,29 +162,19 @@ export function ConnectionsPage() {
         }
         setBrowserServiceUrl(address);
         if (credentialWritable) { setApiToken(token); credential = token.trim(); }
-        if (draft.mode === 'local' && window.location.port === String(listeningPort)
-            && listeningPort !== draft.local_service_port) {
-          const page = new URL(window.location.href);
-          page.port = String(draft.local_service_port);
-          window.location.assign(page.toString());
-          return;
-        }
       }
       if (mounted.current && draft.mode === 'local') setListeningPort(draft.local_service_port);
       const reconnected = await reloadService();
       applied.current = draft;
       if (mounted.current && reconnected) {
         setCredentialWritable(false);
-        setApplyState({ error: false, text: restartsManagedService
-          ? tr('服务已按新端口重启，请在模型页面确认加载状态。', 'The service restarted on the new port. Check model loading status in Models.')
-          : tr('已应用，无需重载模型', 'Applied without reloading models') });
+        setApplyState({ error: false, text: tr('已应用，无需重载模型', 'Applied without reloading models') });
       } else if (mounted.current) {
         setApplyState({ error: true, text: tr('设置已应用，但连接失败，请检查地址和凭据', 'Settings applied, but reconnection failed. Check the address and credentials.') });
       }
     } catch (cause) {
       if (mounted.current && current()) {
-        setDraft({ ...applied.current, local_service_port: listeningPort ?? applied.current.local_service_port });
-        setListeningPort(listeningPort);
+        setDraft(applied.current);
         setApplyState({ error: true, text: errorMessage(cause, tr) });
       }
     } finally {
@@ -211,10 +218,7 @@ export function ConnectionsPage() {
           <div className="server-active-notice">
             <Icon name="info" size={15} />
             <span>
-              {tr(
-                capabilities.runtimeConfiguration ? '服务器正在运行；网络设置失焦或按回车自动应用，无需重载模型。' : managedLocal ? '端口变更由桌面启动器应用，会重启此 App 管理的服务。模型别名与鉴权可直接修改。' : '原生服务的监听端口由启动参数决定。当前可修改模型别名与 API 鉴权。',
-                capabilities.runtimeConfiguration ? 'The server is active. Network settings apply on blur or Enter without reloading models.' : managedLocal ? 'Changing the port restarts the service managed by this app. Model aliases and authentication can be changed directly.' : 'Native listener ports are set at startup. Model aliases and API authentication can be changed here.',
-              )}
+              {tr('端口在输入框失焦或按回车时保存，手动重启服务后生效。', 'Port changes are saved on blur or Enter and take effect after you manually restart the service.')}
             </span>
           </div>
         )}

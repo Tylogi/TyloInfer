@@ -2,9 +2,11 @@ import type { JobResource } from '@shared/types/api';
 import { isNativePhaseLoad, nativeLoadPhase } from '@shared/features/jobs/jobProgress';
 import '@shared/features/models/model-load-progress.css';
 
-export function ModelLoadProgressView({ job, model, tr }: {
+type ModelLoadProgressViewProps = {
   job: JobResource; model: string; tr: (zh: string, en: string) => string;
-}) {
+};
+
+export function modelLoadMetrics(job: JobResource) {
   const native = isNativePhaseLoad(job);
   const completed = job.progress_data?.completed_layers;
   const total = job.progress_data?.total_layers;
@@ -13,7 +15,13 @@ export function ModelLoadProgressView({ job, model, tr }: {
   const experts = job.progress_data?.phase === 'experts';
   const progress = experts ? job.progress : layers ? completed / total
     : !native && Number.isFinite(job.progress) && job.progress > 0.02 ? Math.min(1, Math.max(0, job.progress)) : undefined;
-  const phase = experts && job.status === 'running' ? tr('??????', 'Loading expert cache')
+  return { native, completed, total, layers, experts, progress };
+}
+
+export function ModelLoadProgressView({ job, model, tr }: ModelLoadProgressViewProps) {
+  const { native, completed, total, layers, experts, progress } = modelLoadMetrics(job);
+  const phase = experts && job.status === 'running' ? tr('加载专家缓存', 'Loading expert cache')
+    : layers && !job.progress_data?.phase && job.status === 'running' ? tr('加载中', 'Loading')
     : native ? nativeLoadPhase(job, tr)
     : job.status === 'cancelling' ? tr('正在取消', 'Cancelling')
     : job.status === 'queued' ? tr('排队中', 'Queued')

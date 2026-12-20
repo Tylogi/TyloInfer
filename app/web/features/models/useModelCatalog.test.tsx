@@ -15,6 +15,7 @@ import { isStudio, selectLocalModelDirectory } from '../../studio';
 import { DEFAULT_LOAD_CONTEXT } from './loadContextDefaults';
 
 const state = vi.hoisted(() => ({
+  instances: [],
   ready: false,
   connectionRevision: 0,
   refreshRuntime: vi.fn(),
@@ -25,7 +26,6 @@ vi.mock('../../app/RuntimeProvider', () => ({
     ...state,
     runtime: null,
     models: [],
-    instances: [],
     jobs: [],
     studio: null,
     selectedModel: '',
@@ -339,6 +339,18 @@ describe('useModelCatalog', () => {
     rerender();
     await act(async () => { resolve(); await pending; });
     expect(state.setSelectedModel).not.toHaveBeenCalled();
+  });
+
+  it('keeps a successful load locked until the instance list refreshes', () => {
+    const job: JobResource = { id: 'load', kind: 'model.load', status: 'running', payload: { model: artifact.name },
+      progress: 0, cancel_requested: false, created_at: '', updated_at: '' };
+    const { result, rerender } = renderHook(useModelCatalog, { wrapper: Wrapper });
+    act(() => useJobStore.getState().setJobs([job]));
+    act(() => useJobStore.getState().updateJob(job.id, { status: 'succeeded' }));
+    expect(result.current.finishingLoads).toEqual([artifact.name]);
+    state.instances = [];
+    rerender();
+    expect(result.current.finishingLoads).toEqual([]);
   });
 
   it('tracks the requested model before an instance exists and clears it on failure', async () => {

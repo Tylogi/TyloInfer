@@ -4,7 +4,8 @@ import type { ReactNode } from 'react';
 import { SettingRow } from '@shared/ui/display';
 import { errorMessage } from '@shared/formatters';
 import type { SharedRuntimeApi } from '@shared/types/runtime-api';
-import { useSharedDisplay } from '@shared/presentation';
+import { useSharedDisplay, useSharedJobStore } from '@shared/presentation';
+import { modelLoadState } from '@shared/features/models/ModelLoadProgress';
 
 
 import { ModelLoadPolicy } from '@shared/features/models/ModelLoadPolicy';
@@ -30,6 +31,8 @@ export function ModelSettingsDialogView({ catalog, refreshRuntime, connectionSco
   const artifact = catalog.artifacts.find(model => model.name === name);
   const defaultSection = artifact?.structured_decisions ? 'residency' : 'context';
   const instance = catalog.instances?.find(model => model.model === name && model.state !== 'failed');
+  const jobs = useSharedJobStore(state => state.jobs);
+  const load = artifact && modelLoadState(jobs, catalog, artifact, instance);
   const loaded = instance?.state === 'ready' || instance?.state === 'busy';
   const wasLoaded = useRef(false);
   if (loaded) wasLoaded.current = true;
@@ -112,11 +115,11 @@ export function ModelSettingsDialogView({ catalog, refreshRuntime, connectionSco
       {!loaded && !wasLoaded.current && artifact && <div className="model-settings-actions">
         {onSave && <button type="button" disabled={disabled || catalog.busy || !loadReady || Boolean(instance)}
           onClick={() => void onSave()}>{tr('保存设置', 'Save settings')}</button>}
-        <button type="button" className="primary" disabled={disabled || catalog.busy || !loadReady || !artifact.loadable || Boolean(instance)}
+        <button type="button" className="primary" disabled={disabled || catalog.busy || !loadReady || !artifact.loadable || Boolean(instance) || load?.loading}
           onClick={() => {
             void (onLoad ? onLoad() : catalog.loadArtifact(name));
             catalog.setSettingsModel(null);
-          }}>{tr('加载模型', 'Load model')}</button>
+          }}>{load?.preparing ? tr('准备中', 'Preparing') : load?.loading ? tr('加载中', 'Loading') : tr('加载模型', 'Load model')}</button>
       </div>}
     </div>
   </Dialog>;

@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 
 import {
-  configure, connectExisting, createStudioState, loadConfig, releaseServer, saveConfig, serviceUrl,
+  configure, connectExisting, createStudioState, loadConfig, releaseServer, saveConfig,
   startLocal, statusFor, stopOwnedServer, studioFetchJson, trustedExternalUrl, type CoreDependencies,
 } from './studio-core.mts';
 import { studioUpdateHandlers } from './updates.mts';
@@ -57,9 +57,8 @@ const deps = {
   origin: `${pageUrl.protocol}//${pageUrl.host}`,
   platform: process.platform,
   pathSeparator: path.delimiter,
-  credentialGet: readCredentialToken,
   fetchImpl: fetch,
-} satisfies CoreDependencies & { credentialGet(): string };
+} satisfies CoreDependencies;
 
 function configStore() {
   return { fs, dataDir: deps.paths.dataDir };
@@ -178,7 +177,7 @@ function registerIpcHandlers() {
     if (!status.reachable || !status.server) throw new Error('Connect to and confirm the server before registering a model directory.');
     const response = await studioFetchJson(deps, {
       method: 'POST',
-      url: `${serviceUrl(config)}/api/models/discover`,
+      url: `${status.service_url}/api/models/discover`,
       token: readCredentialToken(),
       serverId: status.server.server,
       body: { directory: selected },

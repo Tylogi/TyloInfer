@@ -39,12 +39,13 @@ export async function servingStatistics(scope: 'session' | 'alltime', _signal?: 
   return servingView(totals, statuses, scope, String(totals.sessionStartedAt));
 }
 export async function runtimeListener() {
-  const s = await request<{ listener: { host: string; port: number } }>('/api/server');
-  return { ...s.listener, configurable: true, anthropic_port: s.listener.port, shared_protocol_port: true };
+  const s = await request<{ listener: { host: string; port: number }; configuredPort?: number }>('/api/server');
+  return { ...s.listener, configuredPort: s.configuredPort ?? s.listener.port, configurable: true, anthropic_port: s.listener.port, shared_protocol_port: true };
 }
 export async function configureRuntimeListener(port: number, _protocol: 'openai' | 'anthropic' = 'openai') {
-  const { host } = await runtimeListener();
-  return { ...await request<{ host: string; port: number }>('/api/server/listener', { method: 'PUT', body: JSON.stringify({ host, port }) }), configurable: true, anthropic_port: port, shared_protocol_port: true };
+  const listener = await runtimeListener();
+  const saved = await request<{ port: number }>('/api/server/listener', { method: 'PUT', body: JSON.stringify({ port }) });
+  return { ...listener, configuredPort: saved.port };
 }
 export async function modelAliases() {
   const [aliases, models] = await Promise.all([modelObjects.aliases(), nativeModels()]);

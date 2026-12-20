@@ -60,7 +60,7 @@ export function ServiceContent({ values, models, api, write, tr, openSettings, g
         {values.service?.error && <CoreError error={values.service.error} />}
         <ApiListenerControls value={values.service?.value} disabled={blocked} tr={tr}
           configureListener={port => write.run(() => api.configureListener(port))}
-          configureAuthentication={enabled => write.run(() => api.configureAuthentication(enabled))} />
+          configureAuthentication={(...args) => write.run(() => api.configureAuthentication(...args))} />
       </div></TMPanel>
       <InferencePolicyView enabled={values.policy?.value?.mtpEnabled} ready={!!values.policy?.value} busy={blocked} tr={tr}
         changeMtp={mtpEnabled => void write.run(() => api.configurePolicy({ mtpEnabled }))} />

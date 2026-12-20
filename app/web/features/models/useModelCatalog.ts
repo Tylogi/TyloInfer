@@ -1,6 +1,7 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { modelsApi } from '../../shared/api/resources/models';
+import { operationList } from '../../shared/api/operations';
 import { invalidateNativeState } from '../../shared/api/nativeState';
 import { ApiError } from '../../shared/api/client';
 import type { ModelArtifact, ModelDeletionPlan, ModelDirectoryList } from '@shared/types/api';
@@ -26,6 +27,7 @@ export function useModelCatalog() {
     studio,
     setSelectedModel,
     refreshRuntime,
+    addJob,
     ready,
     connectionRevision,
   } = useRuntime();
@@ -40,6 +42,7 @@ export function useModelCatalog() {
   const [pendingLoadId, setPendingLoadId] = useState<string | null>(null);
   const [modelDeletion, setModelDeletion] = useState<ModelDeletionPlan | null>(null);
   const deletionTriggerRef = useRef<HTMLElement | null>(null);
+  const [finishingLoads, setFinishingLoads] = useState<string[]>([]);
   const observedActiveLoadJobIds = useRef(new Set<string>());
   const reportedFailedJobIds = useRef(new Set<string>());
   const reportError = (cause: unknown) => {
@@ -128,7 +131,11 @@ export function useModelCatalog() {
     void readArtifacts();
     return () => { ++artifactRequest.current; };
   }, [ready, connectionRevision, refreshRuntime]);
-  useEffect(() => {
+  // A successful job can arrive a frame before the refreshed instance list.
+  useLayoutEffect(() => {
+    setFinishingLoads(previous => previous.length ? [] : previous);
+  }, [instances, connectionRevision]);
+  useLayoutEffect(() => {
     for (const job of jobs) {
       if (job.kind !== 'model.load') continue;
       if (job.status === 'queued' || job.status === 'running' || job.status === 'cancelling') {
@@ -137,6 +144,10 @@ export function useModelCatalog() {
       }
       if (job.status === 'failed' && !job.error?.message) continue;
       const wasActive = observedActiveLoadJobIds.current.delete(job.id);
+      const model = job.payload.model;
+      if (wasActive && job.status === 'succeeded' && typeof model === 'string') {
+        setFinishingLoads(previous => [...previous, model]);
+      }
       if (wasActive && (job.status === 'failed' || job.status === 'interrupted') && !reportedFailedJobIds.current.has(job.id)) {
         reportedFailedJobIds.current.add(job.id);
         toast.error(job.status === 'interrupted'
@@ -191,8 +202,10 @@ export function useModelCatalog() {
     const options = loadPreferences[artifact.name] ?? defaultPreferences(artifact.name);
     setPendingLoadId(artifact.id);
     try {
-      await modelsApi.loadModel(artifact.id, options.context.context_size, 'auto', loadPolicy(artifact, options, companions, draftId, mtpId));
+      const { operation_id } = await modelsApi.loadModel(artifact.id, options.context.context_size, 'auto', loadPolicy(artifact, options, companions, draftId, mtpId));
       if (!current()) return;
+      const job = operationList().find(item => item.id === operation_id);
+      if (job) addJob(job);
       setModelBrowserOpen(false);
       navigate(STUDIO_PATHS.models);
       await refreshRuntime(false);
@@ -425,6 +438,7 @@ export function useModelCatalog() {
     artifacts,
     busy,
     pendingLoadId,
+    finishingLoads,
     catalogReady: listing.artifacts !== undefined,
     catalogError: listing.error,
     instances,

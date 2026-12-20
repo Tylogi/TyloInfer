@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { runtimeApi } from '../shared/api/resources/runtime';
 import { jobsApi } from '../shared/api/resources/jobs';
-import { ApiError } from '../shared/api/client';
+import { ApiError, setApiToken } from '../shared/api/client';
 import type { JobEventResource, JobResource, RuntimeStatus, RuntimeInstance } from '@shared/types/api';
 import { connectExistingStudio, startLocalStudio, studioCredential, studioStatus } from '../studio';
 import { useJobStore } from '../stores/jobStore';
@@ -130,6 +130,22 @@ describe('RuntimeProvider 故障状态', () => {
     await waitFor(() => expect(screen.getByTestId('ready')).toHaveTextContent('true'));
     expect(screen.getByTestId('connection-error')).toHaveTextContent('');
     expect(startLocalStudio).toHaveBeenCalledTimes(calls + 1);
+  });
+
+  it('retries a late 401 from a refresh using the previous key', async () => {
+    render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
+    await waitFor(() => expect(capturedRuntime.ready).toBe(true));
+    const pending = Promise.withResolvers<RuntimeInstance[]>();
+    vi.mocked(runtimeApi.runtimeInstances).mockReturnValueOnce(pending.promise);
+    await act(async () => {
+      const refresh = capturedRuntime.refreshRuntime();
+      setApiToken('test-replacement');
+      pending.reject(new ApiError(401, { error: { code: 'unauthorized', message: 'old key', retryable: false, details: {} } }));
+      expect(await refresh).toBe(true);
+      setApiToken('');
+    });
+    expect(capturedRuntime.authenticationRequired).toBe(false);
+    expect(capturedRuntime.ready).toBe(true);
   });
 
   it('still requires API authentication when the desktop credential vault is unavailable', async () => {

@@ -6,7 +6,8 @@ import { createReadStream } from "node:fs";
 import { stat, realpath } from "node:fs/promises";
 import { resolve, sep, extname, dirname } from "node:path";
 import { finished } from "node:stream/promises";
-import type { Socket } from "node:net";
+import net, { type Socket } from "node:net";
+import { checkLocalPort } from "../../shared/inference/port.ts";
 import type { Database } from "../../shared/inference/db/database.ts";
 import { ServerError } from "../../shared/inference/errors.ts";
 import type { Models } from "../../shared/inference/models/models.ts";
@@ -93,6 +94,18 @@ export class Api {
     return { host: this.#host, port: this.#port };
   }
 
+  get configuredPort(): number {
+    return this.#options.database.getSetting("listener", this.address).port;
+  }
+
+  async saveListener(port: number, host = this.#host) {
+    integer(port, "port", 1, 65535);
+    this.validateHost(host);
+    if (port !== this.#port || host !== this.#host) await checkLocalPort(net, port, host);
+    this.#options.database.setSetting("listener", { host, port });
+    return { host, port };
+  }
+
   async listen(
     host: string,
     port: number,
@@ -114,13 +127,17 @@ export class Api {
     }
   }
 
-  private async bind(host: string, port: number, persist: boolean) {
+  private validateHost(host: string) {
     if (!["127.0.0.1", "::1", "localhost"].includes(host) && !this.auth.enabled)
       throw new ServerError(
         400,
         "authentication_required",
         "A root token is required when listening outside loopback",
       );
+  }
+
+  private async bind(host: string, port: number, persist: boolean) {
+    this.validateHost(host);
     integer(port, "port", 0, 65535);
     const server = Fastify({
       http: { maxHeaderSize: 16384 },
@@ -690,6 +707,7 @@ export class Api {
         id: this.id,
         version: manifest.version,
         listener: this.address,
+        configuredPort: this.configuredPort,
         authentication: this.auth.enabled,
         authenticationEnvironment: this.auth.environment,
       };
@@ -704,7 +722,7 @@ export class Api {
       return this.#directories.open(string(body.path, "path"));
     });
     app.put("/api/server/authentication", admin, async ({ body: input }) => {
-      const body = object(input, ["enabled"]);
+      const body = object(input, ["enabled", "apiKey"]);
       if (typeof body.enabled !== "boolean")
         throw new ServerError(
           400,
@@ -720,14 +738,13 @@ export class Api {
           "authentication_required",
           "Authentication must remain enabled outside loopback",
         );
-      return this.auth.configure(body.enabled);
+      return this.auth.configure(body.enabled, body.apiKey);
     });
     app.put("/api/server/listener", admin, async ({ body: input }) => {
       const body = object(input, ["host", "port"]);
-      return this.listen(
-        string(body.host, "host", 255),
+      return this.saveListener(
         integer(body.port, "port", 1, 65535),
-        true,
+        body.host === undefined ? this.#host : string(body.host, "host", 255),
       );
     });
     app.get("/api/keys", admin, async () => ({ keys: this.auth.list() }));

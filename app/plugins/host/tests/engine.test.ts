@@ -25,6 +25,10 @@ test('plugin HTTP API shares models, listener changes, and authentication with t
   const enabled = await call('service/authentication', { enabled: true }); assert.equal(enabled.ok, true); if (!enabled.ok) return;
   assert.equal((await fetch(base + '/models')).status, 401);
   assert.equal((await fetch(base + '/models', { headers: { Authorization: 'Bearer ' + enabled.value.token } })).status, 200);
+  const changed = await call('service/authentication', { enabled: true, apiKey: 'test-custom-key' });
+  assert.equal(changed.ok, true);
+  assert.equal((await fetch(base + '/models', { headers: { Authorization: 'Bearer ' + enabled.value.token } })).status, 401);
+  assert.equal((await fetch(base + '/models', { headers: { 'x-api-key': 'test-custom-key' } })).status, 200);
   assert.equal((await call('service/authentication', { enabled: false }, { principal: { kind: 'guest' } })).ok, false);
   assert.equal((await call('service/authentication', { enabled: false })).ok, true);
   assert.equal((await fetch(base + '/models')).status, 200);
@@ -34,6 +38,13 @@ test('plugin HTTP API shares models, listener changes, and authentication with t
   assert.equal(rejected.ok, false); assert.equal(service.api.address.port, info.value.port);
   assert.equal((await fetch(base + '/models')).status, 200);
   assert.equal((await call('service/listen', { port: 70000 })).ok, false);
+  const nextPort = occupied.api.address.port;
+  await occupied.close();
+  const saved = await call('service/listen', { port: nextPort });
+  assert.ok(saved.ok);
+  assert.equal(saved.value.port, info.value.port);
+  assert.equal(saved.value.configuredPort, nextPort);
+  assert.equal((await fetch(base + '/models')).status, 200);
   await f.model.unload();
   await call('models/load', { id: f.model.id, options: { contextSize: 512 } });
   const jobs = await call('operations/list'); assert.equal(jobs.ok, true); if (!jobs.ok) return;

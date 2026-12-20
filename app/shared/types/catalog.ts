@@ -10,6 +10,7 @@ export interface ModelCatalog {
     artifacts: ModelArtifact[];
     busy: boolean;
     pendingLoadId: string | null;
+    finishingLoads?: string[];
     instances: RuntimeInstance[];
     modelFilter: string;
     setModelFilter: Dispatch<SetStateAction<string>>;

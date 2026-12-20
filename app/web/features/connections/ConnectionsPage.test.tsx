@@ -12,7 +12,7 @@ const { reloadService, connection } = vi.hoisted(() => ({ reloadService: vi.fn()
 } }));
 vi.mock('../../app/RuntimeProvider', () => ({ useRuntime: () => ({
   runtime: connection.runtime, models: [], instances: [], studio: connection.studio,
-  selectedModel: '', setSelectedModel: vi.fn(), reloadService,
+  selectedModel: '', setStudio: vi.fn(), setSelectedModel: vi.fn(), reloadService,
 }) }));
 vi.mock('../settings/SettingsProvider', () => ({ useSettings: () => ({ tr: (_zh: string, en: string) => en }) }));
 vi.mock('./MemorySettingsPanel', () => ({ MemorySettingsPanel: () => <div className="section-label">Memory plan</div> }));
@@ -25,7 +25,7 @@ vi.mock('./RemoteRoutingPanel', () => ({ RemoteRoutingPanel: () => null }));
 vi.mock('../../studio', () => ({ isStudio: () => connection.desktop, studioCredential: async () => '', configureStudio: vi.fn() }));
 
 beforeEach(() => {
-  vi.spyOn(runtimeApi, 'runtimeListener').mockResolvedValue({ host: '127.0.0.1', port: 8090, configurable: true, anthropic_port: 8090, shared_protocol_port: true });
+  vi.spyOn(runtimeApi, 'runtimeListener').mockResolvedValue({ host: '127.0.0.1', port: 8090, configuredPort: 8090, configurable: true, anthropic_port: 8090, shared_protocol_port: true });
   connection.desktop = false;
   connection.runtime = { model: 'model' };
   connection.studio = null;
@@ -45,7 +45,7 @@ it('exposes native inference and cache settings independently of listener config
   expect(screen.getByRole('tab', { name: 'Advanced' })).toBeVisible();
 });
 
-it('changes a managed native Studio port through its launcher without requesting HTTP listener APIs', async () => {
+it('saves a managed port through the launcher without reloading Studio', async () => {
   connection.desktop = true;
   connection.runtime = { source: 'native-instances' };
   connection.studio = { config: { mode: 'local', local_service_port: 8090, remote_url: 'http://127.0.0.1:8090' },
@@ -58,8 +58,24 @@ it('changes a managed native Studio port through its launcher without requesting
   fireEvent.change(port, { target: { value: '8092' } });
   fireEvent.blur(port);
   await waitFor(() => expect(configureStudio).toHaveBeenCalledWith({ ...connection.studio!.config, local_service_port: 8092 }));
-  await waitFor(() => expect(reloadService).toHaveBeenCalledOnce());
-  expect(await screen.findByText(/The service restarted on the new port/)).toBeInTheDocument();
+  expect(await screen.findByText(/Port saved/)).toBeInTheDocument();
+  expect(reloadService).not.toHaveBeenCalled();
+});
+
+it('keeps the live browser address and can undo a pending port change', async () => {
+  vi.mocked(runtimeApi.runtimeListener).mockResolvedValue({ host: '127.0.0.1', port: 8090, configuredPort: 8092,
+    configurable: true, anthropic_port: 8090, shared_protocol_port: true });
+  const save = vi.spyOn(runtimeApi, 'configureRuntimeListener').mockResolvedValue(await runtimeApi.runtimeListener());
+  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  const port = screen.getByRole('spinbutton', { name: 'OpenAI port' });
+  await waitFor(() => expect(port).toHaveValue(8092));
+  expect(screen.getByText('http://127.0.0.1:8090/v1')).toBeVisible();
+  fireEvent.change(port, { target: { value: '8090' } });
+  fireEvent.keyDown(port, { key: 'Enter' });
+  expect(await screen.findByText(/current port is retained/)).toBeVisible();
+  expect(save).toHaveBeenCalledExactlyOnceWith(8090);
+  expect(reloadService).not.toHaveBeenCalled();
+  expect(localStorage.getItem('tyloinfer.studio.service-url')).toBeNull();
 });
 afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); setApiBaseUrl(''); });
 

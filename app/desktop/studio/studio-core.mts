@@ -1,3 +1,4 @@
+import { checkLocalPort } from '../../shared/inference/port.ts';
 import type { ChildProcess } from 'node:child_process';
 import { engineEnvironment, packagedRuntime, usableProgram, type RuntimeLookup } from '../../shared/desktop.ts';
 import type { Writable } from 'node:stream';
@@ -12,7 +13,7 @@ type ResourcePaths = { execPath: string; resourceDir: string };
 interface StudioState {
   lock: ReturnType<typeof createLock>;
   serverChild: ChildProcess | null;
-  serverInput: { pid: number | undefined; instanceId: string; stdin: Writable } | null;
+  serverInput: { url: string; pid: number | undefined; instanceId: string; stdin: Writable } | null;
   serverExited: number | null;
   externalServer: { url: string; identity: ServerIdentity } | null;
   startupError?: string | null;
@@ -69,8 +70,8 @@ export function localServiceUrl(config: Pick<StudioConfig, 'local_service_port'>
   return `http://127.0.0.1:${config.local_service_port}`;
 }
 
-export function serviceUrl(config: StudioConfig) {
-  return config.mode === 'remote' ? config.remote_url : localServiceUrl(config);
+export function serviceUrl(config: StudioConfig, state?: StudioState) {
+  return config.mode === 'remote' ? config.remote_url : state?.serverInput?.url ?? localServiceUrl(config);
 }
 
 export function isLoopbackService(value: string) {
@@ -105,22 +106,6 @@ export function loadConfig({ fs, dataDir }: ConfigStore) {
 
 export function saveConfig({ fs, dataDir }: ConfigStore, config: StudioConfig) {
   fs.writeFileSync(`${dataDir}/${CONFIG_FILE}`, `${JSON.stringify(config, null, 2)}\n`);
-}
-
-export async function checkLocalPort(net: CoreDependencies['net'], port: number) {
-  await new Promise<void>((resolve, reject) => {
-    const server = net.createServer();
-    server.once('error', (error: NodeJS.ErrnoException) => {
-      if (error.code === 'EADDRINUSE') {
-        reject(new Error(`The server port ${port} is already in use. Close the other service or choose a different port.`));
-      } else if (error.code === 'EACCES') {
-        reject(new Error(`Permission denied for the server port ${port}. Choose a different port.`));
-      } else {
-        reject(new Error(`Could not use the server port ${port}: ${error.message}`));
-      }
-    });
-    server.listen({ host: '127.0.0.1', port }, () => server.close(() => resolve()));
-  });
 }
 
 export function startupFailure({ fs }: { fs: FileSystem }, logPath: string, offset: number, summary: string) {
@@ -235,7 +220,7 @@ export function reapExitedServer(state: StudioState) {
 export async function statusFor(deps: StatusDependencies, config: StudioConfig): Promise<StudioStatus> {
   const { state, fetchImpl, expectedVersion } = deps;
   reapExitedServer(state);
-  const url = serviceUrl(config);
+  const url = serviceUrl(config, state);
   let server: ServerIdentity | null = null;
   let connectionError: string | null = null;
   try { server = await probeServer(fetchImpl, url, { timeoutMs: 2000, expectedVersion }); }
@@ -284,7 +269,7 @@ export async function startLocal(
 ): Promise<StudioStatus> {
   const { fs, state, spawn, fetchImpl, expectedVersion, paths, platform } = deps;
   reapExitedServer(state);
-  const url = localServiceUrl(config);
+  const url = state.serverInput?.url ?? localServiceUrl(config);
   signal?.throwIfAborted();
   const existing = await probeServer(fetchImpl, url, { timeoutMs: 500, expectedVersion });
   if (existing) {
@@ -330,7 +315,7 @@ export async function startLocal(
   state.serverChild = child;
   state.serverExited = null;
   const stdin = child.stdin!;
-  state.serverInput = { pid: child.pid, instanceId, stdin };
+  state.serverInput = { url, pid: child.pid, instanceId, stdin };
   stdin.on('error', () => { /* EPIPE once the server exits: stdin EOF is the stop signal */ });
   // serverExited stays sticky until statusFor/start reap it, so the startup
   // poll below can see an early death.
@@ -392,7 +377,7 @@ export async function connectExisting(deps: StatusDependencies & { fs: FileSyste
   const { fs, state, fetchImpl, expectedVersion } = deps;
   await state.lock.use(async () => {
     const config = loadConfig({ fs, dataDir: deps.paths.dataDir });
-    const url = serviceUrl(config);
+    const url = serviceUrl(config, state);
     const server = await probeServer(fetchImpl, url, { timeoutMs: 2000, expectedVersion });
     if (!server) throw new Error('The server stopped before connecting. Refresh and try again.');
     if (server.server !== serverId || server.pid !== pid) {
@@ -402,38 +387,23 @@ export async function connectExisting(deps: StatusDependencies & { fs: FileSyste
   });
 }
 
-export async function configure(deps: CoreDependencies & { credentialGet(): string | Promise<string> }, rawConfig: StudioConfig) {
-  const { fs, state, fetchImpl, expectedVersion } = deps;
+export async function configure(deps: CoreDependencies, rawConfig: StudioConfig) {
+  const { fs, state } = deps;
   const config = validateConfig(rawConfig);
   return state.lock.use(async () => {
-    const previous = loadConfig({ fs, dataDir: deps.paths.dataDir });
-    if (config.mode === 'local' && previous.local_service_port !== config.local_service_port) {
-      const previousUrl = localServiceUrl(previous);
-      const server = await probeServer(fetchImpl, previousUrl, { timeoutMs: 10000, expectedVersion });
-      if (server) {
-        if (!ownsServer(state, server)) {
-          throw new Error('This server is managed outside Studio. Change its port through its own service settings.');
-        }
-        const response = await studioFetchJson(deps, {
-          method: 'PUT',
-          url: `${previousUrl}/api/server/listener`,
-          token: await deps.credentialGet(),
-          serverId: server.server,
-          body: { host: '127.0.0.1', port: config.local_service_port },
-        });
-        if (!response.ok) {
-          throw new Error(`failed to change server port: ${await response.text()}`);
-        }
-      }
+    const store = { fs, dataDir: deps.paths.dataDir };
+    const previous = loadConfig(store);
+    if (config.mode === 'local' && previous.mode === 'local' && previous.local_service_port !== config.local_service_port) {
+      const status = await statusFor(deps, previous);
+      if (status.connection !== 'managed')
+        throw new Error('This server is managed outside Studio. Change its port through its own service settings.');
+      if (localServiceUrl(config) !== status.service_url) await checkLocalPort(deps.net, config.local_service_port);
+      saveConfig(store, config);
+      return { ...status, config };
     }
-    let status;
-    if (config.mode === 'remote') {
-      status = await statusFor(deps, config);
-    } else {
-      status = await statusFor(deps, config);
-      if (status.connection === 'offline') status = await startLocal(deps, config);
-    }
-    saveConfig({ fs, dataDir: deps.paths.dataDir }, config);
+    let status = await statusFor(deps, config);
+    if (config.mode === 'local' && status.connection === 'offline') status = await startLocal(deps, config);
+    saveConfig(store, config);
     return status;
   });
 }
