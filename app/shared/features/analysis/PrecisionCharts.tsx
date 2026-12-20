@@ -1,17 +1,20 @@
+import type { AnalysisProps } from './analysisData';
+import type { Translate } from '@shared/presentation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
-import type { CheckpointAnalysis } from '@shared/types/api';
-import { analysisCategoryLabel, averageBpw, categoryLabel, expertPoints, ffnPrecisionSeries, isFfnTensor, layerBudgetSeries, otherProjectionSeries, parameterLabel, PRECISION_BPW_MIN, PRECISION_BPW_MAX, precisionColor, specialTensorBudgets, type tensorPrecisionSeries, type Translate } from '@shared/features/analysis/analysisData';
+import { analysisCategoryLabel, averageBpw, categoryLabel, expertPoints, ffnPrecisionSeries, isFfnTensor, layerBudgetSeries, otherProjectionSeries, parameterLabel, PRECISION_BPW_MIN, PRECISION_BPW_MAX, precisionColor, specialTensorBudgets, type tensorPrecisionSeries } from '@shared/features/analysis/analysisData';
 
-export function PrecisionLegend({ tr }: { tr: Translate }) {
+interface PrecisionLegendProps { tr: Translate }
+
+export function PrecisionLegend({ tr }: PrecisionLegendProps) {
   return <div className="precision-legend"><span>{PRECISION_BPW_MIN.toFixed(1)}</span>
     <i style={{ background: `linear-gradient(90deg, ${precisionColor(PRECISION_BPW_MIN)}, ${precisionColor(PRECISION_BPW_MAX)})` }} />
     <span>{PRECISION_BPW_MAX}+ bpw</span><small>{tr('精度越高，颜色越深', 'Higher precision, darker color')}</small></div>;
 }
 
-export function ExpertHeatmap({ analysis, projection, tr }: {
-  analysis: CheckpointAnalysis; projection?: string; tr: Translate;
-}) {
+type ExpertHeatmapProps = AnalysisProps & { projection?: string };
+
+export function ExpertHeatmap({ analysis, projection, tr }: ExpertHeatmapProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const points = useMemo(() => expertPoints(analysis.experts, projection), [analysis.experts, projection]);
   const average = useMemo(() => averageBpw(points.values()), [points]);
@@ -53,7 +56,7 @@ export function ExpertHeatmap({ analysis, projection, tr }: {
       <div className="heatmap-y-axis"><span>{tr('层', 'Layer')}</span>{[...new Set([0, Math.floor((analysis.layer_count - 1) / 2), analysis.layer_count - 1])].map(layer =>
         <i key={layer} style={{ top: `${(layer + 0.5) / analysis.layer_count * 100}%` }}>{layer}</i>)}</div>
       <div className="heatmap-plot"><canvas ref={canvas} role="img" tabIndex={0} onMouseMove={locate} onClick={locate}
-        onMouseLeave={() => setHover(null)} onFocus={() => setHover({ layer: 0, expert: 0 })} onBlur={() => setHover(null)} onKeyDown={keyboard}
+        onMouseLeave={() => { setHover(null); }} onFocus={() => { setHover({ layer: 0, expert: 0 }); }} onBlur={() => { setHover(null); }} onKeyDown={keyboard}
         aria-label={`${title}: ${analysis.layer_count} ${tr('层', 'layers')}, ${analysis.expert_count} ${tr('专家；方向键查看精度', 'experts; arrow keys inspect precision')}`} />
         {hover && <div className="heatmap-crosshair" style={{ left: `${hover.expert / analysis.expert_count * 100}%`, top: `${hover.layer / analysis.layer_count * 100}%`,
           width: `${100 / analysis.expert_count}%`, height: `${100 / analysis.layer_count}%` }} />}
@@ -68,7 +71,7 @@ export function ExpertHeatmap({ analysis, projection, tr }: {
   </section>;
 }
 
-export function LayerBudget({ analysis, tr }: { analysis: CheckpointAnalysis; tr: Translate }) {
+export function LayerBudget({ analysis, tr }: AnalysisProps) {
   const [mode, setMode] = useState<'storage' | 'bpw'>('bpw');
   const [active, setActive] = useState<number | null>(null);
   const layers = useMemo(() => layerBudgetSeries(analysis), [analysis]);
@@ -91,8 +94,8 @@ export function LayerBudget({ analysis, tr }: { analysis: CheckpointAnalysis; tr
   };
   return <section className="precision-chart layer-budget">
     <div className="precision-chart-heading"><h3>{tr('层预算', 'Layer budget')}</h3>
-      <div className="analysis-segmented"><button aria-pressed={mode === 'storage'} onClick={() => setMode('storage')} type="button">GiB</button>
-        <button aria-pressed={mode === 'bpw'} onClick={() => setMode('bpw')} type="button">bpw</button></div></div>
+      <div className="analysis-segmented"><button aria-pressed={mode === 'storage'} onClick={() => { setMode('storage'); }} type="button">GiB</button>
+        <button aria-pressed={mode === 'bpw'} onClick={() => { setMode('bpw'); }} type="button">bpw</button></div></div>
     <div className="budget-legend">{series.map(item => <span key={item.key} className={`budget-series-${item.key}`}><i />{item.label}</span>)}</div>
     <svg viewBox="0 0 670 208" role="img" aria-label={tr('FFN、Attention 与总计的逐层预算折线图', 'Per-layer budget for FFN, Attention and Total')}>
       <text x="52" y="18">{mode === 'storage' ? 'GiB' : 'bpw'}</text>
@@ -105,7 +108,7 @@ export function LayerBudget({ analysis, tr }: { analysis: CheckpointAnalysis; tr
       {layers.map((layer, index) => <g key={layer.layer}>
         <rect x={x(index) - 588 / Math.max(2, analysis.layer_count) / 2} y="24" width={588 / Math.max(1, analysis.layer_count - 1)} height="152" fill="transparent"
           role="button" tabIndex={0} aria-label={`L${layer.layer}: ${series.map(item => `${item.label} ${item.values[index]?.toFixed(3) ?? '—'}`).join(', ')} ${mode === 'storage' ? 'GiB' : 'bpw'}`}
-          onMouseEnter={() => setActive(index)} onFocus={() => setActive(index)} onClick={() => setActive(index)}
+          onMouseEnter={() => { setActive(index); }} onFocus={() => { setActive(index); }} onClick={() => { setActive(index); }}
           onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setActive(index); } }} />
       </g>)}
       <text x="52" y="197">0</text><text x="346" y="197" textAnchor="middle">{tr('层号', 'Layer ID')}</text><text x="640" y="197" textAnchor="end">{analysis.layer_count - 1}</text>
@@ -124,12 +127,14 @@ export function LayerBudget({ analysis, tr }: { analysis: CheckpointAnalysis; tr
   </section>;
 }
 
-function PrecisionBars({ series, title, chartName, controls, className = '', tr }: {
+interface PrecisionBarsProps {
   series: ReturnType<typeof tensorPrecisionSeries>; title: string; chartName: string;
   controls?: ReactNode; className?: string; tr: Translate;
-}) {
+}
+
+function PrecisionBars({ series, title, chartName, controls, className = '', tr }: PrecisionBarsProps) {
   const [active, setActive] = useState<{ series: typeof series; index: number } | null>(null);
-  const activate = (index: number) => setActive({ series, index });
+  const activate = (index: number) => { setActive({ series, index }); };
   const average = useMemo(() => averageBpw(series), [series]);
   const maximum = Math.max(1, ...series.map(item => item.bpw ?? 0)) * 1.1;
   const width = 588 / Math.max(1, series.length);
@@ -148,7 +153,7 @@ function PrecisionBars({ series, title, chartName, controls, className = '', tr 
           fill={precisionColor(item.bpw)} rx="1" />}
         <rect x={52 + index * width} y="24" width={width} height="152" fill="transparent" tabIndex={0} role="button"
           aria-label={`L${index}: ${item.bpw?.toFixed(3) ?? tr('无此投影', 'No projection')} bpw`}
-          onMouseEnter={() => activate(index)} onFocus={() => activate(index)} onClick={() => activate(index)}
+          onMouseEnter={() => { activate(index); }} onFocus={() => { activate(index); }} onClick={() => { activate(index); }}
           onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activate(index); } }} />
       </g>)}
       <text x="52" y="199">0</text><text x="346" y="199" textAnchor="middle">{tr('层号', 'Layer ID')}</text><text x="640" y="199" textAnchor="end">{Math.max(0, series.length - 1)}</text>
@@ -159,7 +164,9 @@ function PrecisionBars({ series, title, chartName, controls, className = '', tr 
   </section>;
 }
 
-export function FfnBars({ analysis, shared = false, tr }: { analysis: CheckpointAnalysis; shared?: boolean; tr: Translate }) {
+type FfnBarsProps = AnalysisProps & { shared?: boolean };
+
+export function FfnBars({ analysis, shared = false, tr }: FfnBarsProps) {
   const charts = useMemo(() => [undefined, 'gate', 'up', 'down'].map(projection => ({
     projection, series: ffnPrecisionSeries(analysis, projection, shared),
   })), [analysis, shared]);
@@ -170,7 +177,7 @@ export function FfnBars({ analysis, shared = false, tr }: { analysis: Checkpoint
   </div>;
 }
 
-export function ProjectionBars({ analysis, tr }: { analysis: CheckpointAnalysis; tr: Translate }) {
+export function ProjectionBars({ analysis, tr }: AnalysisProps) {
   const options = analysis.projections.filter(projection => !isFfnTensor({ category: projection.category, projection: projection.name }) &&
     analysis.tensors.some(tensor => tensor.category === projection.category && tensor.projection === projection.name && tensor.layer != null && tensor.shape.length >= 2));
   const [choice, setChoice] = useState('all');
@@ -178,7 +185,7 @@ export function ProjectionBars({ analysis, tr }: { analysis: CheckpointAnalysis;
   const series = useMemo(() => otherProjectionSeries(analysis, option?.category, option?.name), [analysis, option?.category, option?.name]);
   return <PrecisionBars series={series} title={tr('该类型投影精度', 'Selected projection precision')}
     chartName={option?.name ?? 'All'} tr={tr} className="other-projection-bars" controls={
-      <select aria-label={tr('选择投影', 'Select projection')} value={option ? `${option.category}:${option.name}` : 'all'} onChange={event => setChoice(event.target.value)}>
+      <select aria-label={tr('选择投影', 'Select projection')} value={option ? `${option.category}:${option.name}` : 'all'} onChange={event => { setChoice(event.target.value); }}>
         <option value="all">All (excluding FFN)</option>
         {options.map(item => <option key={`${item.category}:${item.name}`} value={`${item.category}:${item.name}`}>{analysisCategoryLabel(analysis, item.category, item.name)} · {item.name}</option>)}
       </select>} />;

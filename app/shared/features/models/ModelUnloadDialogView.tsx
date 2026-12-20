@@ -2,12 +2,25 @@ import { useSharedDisplay } from '@shared/presentation';
 import type { FormEvent, ReactNode, RefObject } from 'react';
 import { ModelMonogram } from '@shared/ui/display';
 
-export function ModelUnloadDialogView({ model, force, onForceChange, disabled, pending, onClose, onSubmit, triggerRef, tr, children }: {
+interface ModelUnloadDialogViewProps {
   model: string; force: boolean; onForceChange: (value: boolean) => void;
   disabled: boolean; pending: boolean; onClose: () => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void; triggerRef: RefObject<HTMLElement | null>;
   tr: (zh: string, en: string) => string; children?: ReactNode;
-}) {
+}
+
+export function ModelUnloadDialogView({
+  model,
+  force,
+  onForceChange,
+  disabled,
+  pending,
+  onClose,
+  onSubmit,
+  triggerRef,
+  tr,
+  children,
+}: ModelUnloadDialogViewProps) {
   const { Dialog, Switch } = useSharedDisplay();
   return <Dialog open title={tr('确认卸载模型', 'Confirm model unload')} closeLabel={tr('关闭', 'Close')}
     className="model-unload-dialog" returnFocusRef={triggerRef} onOpenChange={open => { if (!open && !pending) onClose(); }}>

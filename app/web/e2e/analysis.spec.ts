@@ -8,7 +8,7 @@ for (const mode of ['light', 'dark', 'system-light', 'system-dark'] as const) {
     const theme = mode.startsWith('system') ? 'system' : mode;
     await mockStudioServer(page);
     await page.emulateMedia({ colorScheme: dark ? 'dark' : 'light' });
-    await page.addInitScript(value => localStorage.setItem('tyloinfer.studio.generation.v1', JSON.stringify({ language: 'en', theme: value })), theme);
+    await page.addInitScript(value => { localStorage.setItem('tyloinfer.studio.generation.v1', JSON.stringify({ language: 'en', theme: value })); }, theme);
     await page.route(/\/api\/v1\/models(?:\?.*)?$/, route => route.fulfill({ json: { data: [analysisArtifacts[1]] } }));
     await page.route('**/api/v1/models/*/analysis', route => route.fulfill({ json: analysisFixture(true) }));
     await page.goto('/analysis');

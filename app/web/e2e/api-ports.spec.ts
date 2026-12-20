@@ -48,7 +48,7 @@ for (const language of ['zh-CN', 'en'] as const) {
     const panel = page.locator('.server-api-panel');
     const port = panel.getByRole('spinbutton', { name: language === 'en' ? 'OpenAI port' : 'OpenAI 端口' });
     await expect(port).toHaveValue('8090');
-    await panel.evaluate(element => element.setAttribute('data-session', 'original'));
+    await panel.evaluate(element => { element.setAttribute('data-session', 'original'); });
     await port.fill('8092');
     expect(writes).toEqual([]);
     await port.press('Enter');

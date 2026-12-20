@@ -2,7 +2,9 @@ import { type Dispatch, type FormEvent, type RefObject, type SetStateAction } fr
 import type { ModelArtifact, ModelDeletionPlan, ModelDirectoryList, RuntimeInstance, RuntimeStatus } from './api';
 import { type LoadContextDefaults } from './load-context';
 
-export type ModelDraftSelection = { mtpId: string | null; draftId: string | null; enabled?: boolean };
+export interface ModelDraftSelection { mtpId: string | null; draftId: string | null; enabled?: boolean }
+
+export interface ModelCatalogProps { catalog: ModelCatalog }
 
 export interface ModelCatalog {
     connectionRevision: number;

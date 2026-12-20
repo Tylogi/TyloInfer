@@ -1,7 +1,7 @@
 ﻿import type { ModelDescription, LoadOptions } from '../inference/models/types';
 
 import { storedTensors } from '../inference/models/analysis.ts';
-import type { ModelArtifact } from '../types/contracts/models.ts';
+import type { CheckpointAnalysis, ModelArtifact } from '../types/contracts/models.ts';
 
 export type ObjectValue = Record<string, unknown>;
 export const record = (value: unknown): ObjectValue => value && typeof value === 'object' && !Array.isArray(value) ? value as ObjectValue : {};
@@ -40,7 +40,8 @@ export function loadOptions(body: ObjectValue): LoadOptions {
   return result;
 }
 
-export function analysisView(model: ModelDescription, value: ObjectValue) {
+export function analysisView(model: ModelDescription, value: ObjectValue): CheckpointAnalysis {
+  const optionalNumber = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : undefined;
   const config = record(value.config), c = record(config.text_config ?? config);
   const tensors = storedTensors(value).map(([name, raw]) => {
     const t = record(raw), shape = Array.isArray(t.shape) ? t.shape as number[] : [];
@@ -74,23 +75,23 @@ export function analysisView(model: ModelDescription, value: ObjectValue) {
     granularity: text(e.granularity), stored_bytes: numeric(e.storedBytes), bpw: numeric(e.bitsPerWeight), format: text(record(record(value.tensors)[text(e.tensor)]).dtype),
   }; });
   return { model_id: model.id, name: model.name, architecture: text(c.model_type ?? value.architecture), format: model.format ?? '',
-    complete: true, layer_count: numeric(c.num_hidden_layers, layers.size), hidden_size: c.hidden_size ?? null,
-    attention_heads: c.num_attention_heads ?? null, kv_heads: c.num_key_value_heads ?? null, head_dim: c.head_dim ?? null,
-    linear_key_heads: c.linear_num_key_heads ?? null, linear_value_heads: c.linear_num_value_heads ?? null,
-    expert_count: numeric(c.num_experts ?? c.n_routed_experts), experts_per_token: c.num_experts_per_tok ?? null,
+    complete: true, layer_count: numeric(c.num_hidden_layers, layers.size), hidden_size: optionalNumber(c.hidden_size) ?? null,
+    attention_heads: optionalNumber(c.num_attention_heads) ?? null, kv_heads: optionalNumber(c.num_key_value_heads) ?? null, head_dim: optionalNumber(c.head_dim) ?? null,
+    linear_key_heads: optionalNumber(c.linear_num_key_heads) ?? null, linear_value_heads: optionalNumber(c.linear_num_value_heads) ?? null,
+    expert_count: numeric(c.num_experts ?? c.n_routed_experts), experts_per_token: optionalNumber(c.num_experts_per_tok) ?? null,
     parameters, stored_bytes: bytes || model.bytes, average_bpw: parameters ? bytes * 8 / parameters : null,
     attention_distribution: Object.fromEntries([...new Set([...layers.values()].map(l => l.attention_type).filter(Boolean))]
       .map(kind => [kind, [...layers.values()].filter(l => l.attention_type === kind).map(l => l.layer)])),
     projections: [...projections.values()], layers: [...layers.values()].sort((a, b) => a.layer - b.layer), experts, tensors,
     graph: { ...record(value.graph), hc_count: c.hc_count, has_ple: tensors.some(t => t.category === 'ple'), has_shared_expert: tensors.some(t => t.category === 'shared_expert') },
-    advanced: { max_context: c.max_position_embeddings, vocab_size: c.vocab_size, ffn_hidden_size: c.intermediate_size, rope_theta: c.rope_theta,
-      expert_hidden_size: c.moe_intermediate_size, shared_expert_hidden_size: c.shared_expert_intermediate_size,
-      hc_count: c.hc_count, hc_lowrank: c.hc_lowrank, ffn_activation: c.hidden_act,
-      indexer_query_heads: c.indexer_n_heads, indexer_kv_heads: c.indexer_kv_heads, indexer_head_dim: c.indexer_head_dim ?? c.index_head_dim,
-      compression_stride: c.indexer_compress_ratio, active_tokens: c.indexer_budget,
-      linear_key_head_dim: c.linear_key_head_dim, linear_value_head_dim: c.linear_value_head_dim,
-      linear_conv_kernel: c.linear_conv_kernel_dim, ple_layer_ids: c.ple_layer_ids,
-      rms_norm_eps: c.rms_norm_eps, rope_partial_factor: c.partial_rotary_factor },
+    advanced: { max_context: optionalNumber(c.max_position_embeddings), vocab_size: optionalNumber(c.vocab_size), ffn_hidden_size: optionalNumber(c.intermediate_size), rope_theta: optionalNumber(c.rope_theta),
+      expert_hidden_size: optionalNumber(c.moe_intermediate_size), shared_expert_hidden_size: optionalNumber(c.shared_expert_intermediate_size),
+      hc_count: optionalNumber(c.hc_count), hc_lowrank: optionalNumber(c.hc_lowrank), ffn_activation: typeof c.hidden_act === 'string' ? c.hidden_act : undefined,
+      indexer_query_heads: optionalNumber(c.indexer_n_heads), indexer_kv_heads: optionalNumber(c.indexer_kv_heads), indexer_head_dim: optionalNumber(c.indexer_head_dim ?? c.index_head_dim),
+      compression_stride: optionalNumber(c.indexer_compress_ratio), active_tokens: optionalNumber(c.indexer_budget),
+      linear_key_head_dim: optionalNumber(c.linear_key_head_dim), linear_value_head_dim: optionalNumber(c.linear_value_head_dim),
+      linear_conv_kernel: optionalNumber(c.linear_conv_kernel_dim), ple_layer_ids: Array.isArray(c.ple_layer_ids) ? c.ple_layer_ids.filter(Number.isInteger) : undefined,
+      rms_norm_eps: optionalNumber(c.rms_norm_eps), rope_partial_factor: optionalNumber(c.partial_rotary_factor) },
     warnings: Array.isArray(value.warnings) ? value.warnings.map(String) : [] };
 }
 

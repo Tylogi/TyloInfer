@@ -5,10 +5,10 @@ import { useJobStore } from '../../../stores/jobStore';
 import { formatNumber, errorMessage } from '@shared/formatters';
 import { ChatComposer } from './ChatComposer';
 import { ChatToolbar } from './ChatToolbar';
-import type { ChatPageState } from '../hooks/useChatPageState';
+import type { ChatPageProps } from '../hooks/useChatPageState';
 
 
-export function ChatInputArea({ page }: { page: ChatPageState }) {
+export function ChatInputArea({ page }: ChatPageProps) {
   const { tr } = useSettings();
   const { chat, active, activeId, scroll } = page;
   const {
@@ -83,7 +83,7 @@ export function ChatInputArea({ page }: { page: ChatPageState }) {
         tr={tr}
         onSend={send}
         onStop={generation.stop}
-        onError={(cause) => conversation.setError(errorMessage(cause))}
+        onError={(cause) => { conversation.setError(errorMessage(cause)); }}
         toolbar={<ChatToolbar />}
       />
       <p>{tr('模型输出可能存在错误，请核对重要信息。',

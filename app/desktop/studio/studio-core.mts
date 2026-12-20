@@ -1,14 +1,15 @@
 import { checkLocalPort } from '../../shared/inference/port.ts';
+import type { Abortable } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { engineEnvironment, packagedRuntime, usableProgram, type RuntimeLookup } from '../../shared/desktop.ts';
+import { engineEnvironment, packagedRuntime, usableProgram, type FileSystemAccess, type RuntimeLookup } from '../../shared/desktop.ts';
 import type { Writable } from 'node:stream';
 import type { StudioConfig, StudioStatus } from '../../web/shared/platform/studio.ts';
 
-type FileSystem = typeof import('node:fs');
-type ServerIdentity = NonNullable<StudioStatus['server']>;
-type ServerFetch = (url: string, init: RequestInit & { signal: AbortSignal }) => Promise<Response>;
-type ConfigStore = { fs: FileSystem; dataDir: string };
-type ResourcePaths = { execPath: string; resourceDir: string };
+export type ServerIdentity = NonNullable<StudioStatus['server']>;
+type ServerRequest = RequestInit & { signal: AbortSignal };
+type ServerFetch = (url: string, init: ServerRequest) => Promise<Response>;
+type ConfigStore = FileSystemAccess & { dataDir: string };
+interface ResourcePaths { execPath: string; resourceDir: string }
 
 interface StudioState {
   lock: ReturnType<typeof createLock>;
@@ -19,11 +20,11 @@ interface StudioState {
   startupError?: string | null;
 }
 
-type StatusDependencies = { state: StudioState; fetchImpl: ServerFetch; expectedVersion: string };
+interface StatusDependencies { state: StudioState; fetchImpl: ServerFetch; expectedVersion: string }
 
 export interface CoreDependencies extends StatusDependencies, Omit<RuntimeLookup, keyof ResourcePaths> {
   net: typeof import('node:net');
-  spawn: typeof import('node:child_process').spawn;
+  spawn(program: string, args: string[], options: import('node:child_process').SpawnOptions): ChildProcess;
   paths: ResourcePaths & { dataDir: string; serverDir?: string };
   env: NodeJS.ProcessEnv;
   randomUUID(): string;
@@ -108,7 +109,7 @@ export function saveConfig({ fs, dataDir }: ConfigStore, config: StudioConfig) {
   fs.writeFileSync(`${dataDir}/${CONFIG_FILE}`, `${JSON.stringify(config, null, 2)}\n`);
 }
 
-export function startupFailure({ fs }: { fs: FileSystem }, logPath: string, offset: number, summary: string) {
+export function startupFailure({ fs }: FileSystemAccess, logPath: string, offset: number, summary: string) {
   let detail = '';
   try {
     const size = fs.statSync(logPath).size;
@@ -124,7 +125,7 @@ export function startupFailure({ fs }: { fs: FileSystem }, logPath: string, offs
   return `${summary}\n\n${detail}\n\nServer log: ${logPath}`;
 }
 
-export function openLog({ fs }: { fs: FileSystem }, path: string) {
+export function openLog({ fs }: FileSystemAccess, path: string) {
   try {
     if (fs.statSync(path).size >= LOG_ROTATE_BYTES) {
       const backup = `${path}.1`;
@@ -139,7 +140,9 @@ export async function fetchJson(fetchImpl: ServerFetch, url: string, timeoutMs: 
   return fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
 }
 
-export async function probeServer(fetchImpl: ServerFetch, baseUrl: string, { timeoutMs, expectedVersion }: { timeoutMs: number; expectedVersion: string }) {
+interface ProbeOptions { timeoutMs: number; expectedVersion: string }
+
+export async function probeServer(fetchImpl: ServerFetch, baseUrl: string, { timeoutMs, expectedVersion }: ProbeOptions) {
   const response = await fetchJson(fetchImpl, `${baseUrl}/health`, timeoutMs, { redirect: 'error' }).catch(() => null);
   if (!response) return null;
   if (!response.ok) {
@@ -168,10 +171,10 @@ export function resolveServerProgram({ fs, platform, execPath, resourceDir, deve
 export function createLock() {
   let tail = Promise.resolve();
   return {
-    async use<T>(fn: () => T | Promise<T>): Promise<T> {
+    async use<T>(fn: () => T | Promise<T>) {
       const previous = tail;
       let release!: () => void;
-      tail = new Promise<void>(done => { release = done; });
+      tail = new Promise(done => { release = done; });
       await previous;
       try { return await fn(); } finally { release(); }
     },
@@ -182,7 +185,7 @@ export function createStudioState(): StudioState {
   return {
     lock: createLock(),
     serverChild: null,
-    serverInput: null, // { pid, instanceId, stdin }
+    serverInput: null,
     serverExited: null,
     externalServer: null, // { url, identity }
   };
@@ -243,16 +246,26 @@ export async function statusFor(deps: StatusDependencies, config: StudioConfig):
   };
 }
 
-function withCredential(init: RequestInit & { headers: Record<string, string> }, token?: string) {
+type AuthenticatedRequest = RequestInit & { headers: Record<string, string> };
+
+function withCredential(init: AuthenticatedRequest, token?: string) {
   const trimmed = String(token || '').trim();
   if (!trimmed) return init;
   return { ...init, headers: { ...init.headers, Authorization: `Bearer ${trimmed}` } };
 }
 
+interface StudioRequest {
+  method: string;
+  url: string;
+  token?: string;
+  serverId?: string;
+  body?: unknown;
+  timeoutMs?: number;
+}
+
 export async function studioFetchJson(
   deps: Pick<StatusDependencies, 'fetchImpl'>,
-  { method, url, token, serverId, body, timeoutMs = 10000 }:
-    { method: string; url: string; token?: string; serverId?: string; body?: unknown; timeoutMs?: number },
+  { method, url, token, serverId, body, timeoutMs = 10000 }: StudioRequest,
 ) {
   const { fetchImpl } = deps;
   const headers: Record<string, string> = {};
@@ -265,7 +278,7 @@ export async function studioFetchJson(
 }
 
 export async function startLocal(
-  deps: CoreDependencies, config: StudioConfig, { signal }: { signal?: AbortSignal } = {},
+  deps: CoreDependencies, config: StudioConfig, { signal }: Abortable = {},
 ): Promise<StudioStatus> {
   const { fs, state, spawn, fetchImpl, expectedVersion, paths, platform } = deps;
   reapExitedServer(state);
@@ -319,7 +332,7 @@ export async function startLocal(
   stdin.on('error', () => { /* EPIPE once the server exits: stdin EOF is the stop signal */ });
   // serverExited stays sticky until statusFor/start reap it, so the startup
   // poll below can see an early death.
-  child.on('exit', code => { state.serverExited = code === null ? -1 : code; });
+  child.on('exit', code => { state.serverExited = code ?? -1; });
   child.on('error', error => {
     if (state.serverChild === child && state.serverExited === null) {
       state.serverExited = -1;
@@ -373,7 +386,10 @@ export async function stopOwnedServer(state: StudioState, { timeoutMs = 30000 } 
   state.serverExited = null;
 }
 
-export async function connectExisting(deps: StatusDependencies & { fs: FileSystem; paths: { dataDir: string } }, serverId: string, pid: number) {
+type ConnectionDependencies = StatusDependencies &
+  FileSystemAccess & { paths: { dataDir: string } };
+
+export async function connectExisting(deps: ConnectionDependencies, serverId: string, pid: number) {
   const { fs, state, fetchImpl, expectedVersion } = deps;
   await state.lock.use(async () => {
     const config = loadConfig({ fs, dataDir: deps.paths.dataDir });

@@ -31,7 +31,7 @@ function mount() {
 it('keeps browser and other desktop platforms free of custom controls', async () => {
   native.studioCustomTitlebar.mockResolvedValue(false);
   mount();
-  await waitFor(() => expect(native.studioCustomTitlebar).toHaveBeenCalled());
+  await waitFor(() => { expect(native.studioCustomTitlebar).toHaveBeenCalled(); });
   expect(screen.getByRole('main')).toHaveTextContent('Workspace');
   expect(screen.queryByRole('banner')).not.toBeInTheDocument();
   expect(native.onWindowMaximizedChanged).not.toHaveBeenCalled();
@@ -69,7 +69,7 @@ it('tracks maximize and focus changes and releases its listener', async () => {
   const unsubscribe = vi.fn();
   native.onWindowMaximizedChanged.mockReturnValue(unsubscribe);
   const view = mount();
-  await waitFor(() => expect(native.onWindowMaximizedChanged).toHaveBeenCalledOnce());
+  await waitFor(() => { expect(native.onWindowMaximizedChanged).toHaveBeenCalledOnce(); });
   act(() => { native.onWindowMaximizedChanged.mock.calls[0][0](true); });
   await screen.findByRole('button', { name: 'Restore window' });
   act(() => { window.dispatchEvent(new Event('blur')); });
@@ -81,12 +81,12 @@ it('tracks maximize and focus changes and releases its listener', async () => {
 it('synchronizes the native window theme with the application preference', async () => {
   function Preference() {
     const { updateSettings } = useSettings();
-    return <button onClick={() => updateSettings({ theme: 'dark' })}>Dark theme</button>;
+    return <button onClick={() => { updateSettings({ theme: 'dark' }); }}>Dark theme</button>;
   }
   render(<SettingsProvider><DesktopWindowFrame><Preference /></DesktopWindowFrame></SettingsProvider>);
-  await waitFor(() => expect(native.windowSetTheme).toHaveBeenCalledWith('system'));
+  await waitFor(() => { expect(native.windowSetTheme).toHaveBeenCalledWith('system'); });
   await userEvent.click(screen.getByRole('button', { name: 'Dark theme' }));
-  await waitFor(() => expect(native.windowSetTheme).toHaveBeenLastCalledWith('dark'));
+  await waitFor(() => { expect(native.windowSetTheme).toHaveBeenLastCalledWith('dark'); });
 });
 
 it('skips subscribing when desktop detection finishes after unmount', async () => {

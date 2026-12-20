@@ -16,6 +16,8 @@ function(tyloinfer_link_engine_test target)
         endif()
     elseif(TARGET mfq-metal-engine)
         target_link_libraries(${target} PRIVATE mfq-metal-engine)
+    elseif(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+        target_link_libraries(${target} PRIVATE "$<LINK_GROUP:RESCAN,mfq-engine,mfq-tensor>")
     endif()
 endfunction()
 
@@ -70,13 +72,15 @@ target_link_libraries(tyloinfer-paged-kv-allocator-test PRIVATE mfq-engine)
 target_compile_features(tyloinfer-paged-kv-allocator-test PRIVATE cxx_std_17)
 add_test(NAME tyloinfer-paged-kv-allocator-test COMMAND tyloinfer-paged-kv-allocator-test)
 
-add_executable(tyloinfer-session-snapshot-cache-test
-    session_snapshot_cache_test.cpp
-)
-tyloinfer_link_engine_test(tyloinfer-session-snapshot-cache-test)
-target_compile_features(tyloinfer-session-snapshot-cache-test PRIVATE cxx_std_17)
-add_test(NAME tyloinfer-session-snapshot-cache-test
-    COMMAND tyloinfer-session-snapshot-cache-test)
+if(TARGET mfq-cuda-engine OR TARGET mfq-metal-engine)
+    add_executable(tyloinfer-session-snapshot-cache-test
+        session_snapshot_cache_test.cpp
+    )
+    tyloinfer_link_engine_test(tyloinfer-session-snapshot-cache-test)
+    target_compile_features(tyloinfer-session-snapshot-cache-test PRIVATE cxx_std_17)
+    add_test(NAME tyloinfer-session-snapshot-cache-test
+        COMMAND tyloinfer-session-snapshot-cache-test)
+endif()
 
 function(tyloinfer_add_core_test target source)
     add_executable(${target} ${source})
@@ -231,9 +235,11 @@ add_executable(tyloinfer-inference-test inference_test.cpp)
 target_link_libraries(tyloinfer-inference-test PRIVATE mfq-engine)
 add_test(NAME tyloinfer-inference-test COMMAND tyloinfer-inference-test)
 
-add_executable(tyloinfer-request-executor-test request_executor_test.cpp)
-tyloinfer_link_engine_test(tyloinfer-request-executor-test)
-add_test(NAME tyloinfer-request-executor-test COMMAND tyloinfer-request-executor-test)
+if(TARGET mfq-cuda-engine OR TARGET mfq-metal-engine)
+    add_executable(tyloinfer-request-executor-test request_executor_test.cpp)
+    tyloinfer_link_engine_test(tyloinfer-request-executor-test)
+    add_test(NAME tyloinfer-request-executor-test COMMAND tyloinfer-request-executor-test)
+endif()
 
 add_executable(tyloinfer-execution-group-test execution_group_test.cpp)
 target_link_libraries(tyloinfer-execution-group-test PRIVATE mfq-engine)
@@ -290,9 +296,11 @@ if(TARGET mfq-protocol)
 endif()
 
 if(TARGET mfq-transport)
-    tyloinfer_add_core_test(tyloinfer-runtime-transport-test runtime_transport_test.cpp)
-    target_link_libraries(tyloinfer-runtime-transport-test PRIVATE mfq-transport mfq-json)
-    tyloinfer_link_engine_test(tyloinfer-runtime-transport-test)
+    if(TARGET mfq-cuda-engine OR TARGET mfq-metal-engine)
+        tyloinfer_add_core_test(tyloinfer-runtime-transport-test runtime_transport_test.cpp)
+        target_link_libraries(tyloinfer-runtime-transport-test PRIVATE mfq-transport mfq-json)
+        tyloinfer_link_engine_test(tyloinfer-runtime-transport-test)
+    endif()
 
     add_executable(tyloinfer-runtime-profile-test runtime_profile_test.cpp)
     target_link_libraries(tyloinfer-runtime-profile-test PRIVATE mfq-transport)

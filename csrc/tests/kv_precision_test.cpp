@@ -40,6 +40,7 @@ int main() {
         require(zero.relative_int8(), "disabling TurboQuant changed existing relative INT8");
         for (const auto bits : {"2", "2.5", "3", "3.5", "4", "6", "8"}) {
             const auto policy = parse_kv_precision("fp16", bits);
+            if (!policy.turboquant_bits) throw std::runtime_error("missing explicit TurboQuant bits");
             require(policy.resolve(packed).bits == *policy.turboquant_bits, "explicit bits lost to raw dtype");
             require(policy.resolve(KvPrecisionCapability::compact_archive).bits == *policy.turboquant_bits,
                 "explicit TurboQuant changed its old archive policy");

@@ -1,13 +1,28 @@
+import type { Translate } from '@shared/presentation';
 import { Icon, ModelMonogram, SectionLabel, TMPanel } from '@shared/ui/display';
 import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
 import { formatNumber } from '@shared/formatters';
 import type { RuntimeInstance, RuntimeStatus } from '@shared/types/api';
 
-type Translate = (zh: string, en: string) => string;
-export function OverviewModels({ names, instances, runtime, selectedModel, busy, selectModel, tr }: {
-  names: string[]; instances: RuntimeInstance[]; runtime?: RuntimeStatus | null; selectedModel: string;
-  busy: boolean; selectModel(name: string): void; tr: Translate;
-}) {
+interface OverviewModelsProps {
+  names: string[];
+  instances: RuntimeInstance[];
+  runtime?: RuntimeStatus | null;
+  selectedModel: string;
+  busy: boolean;
+  selectModel(name: string): void;
+  tr: Translate;
+}
+
+export function OverviewModels({
+  names,
+  instances,
+  runtime,
+  selectedModel,
+  busy,
+  selectModel,
+  tr,
+}: OverviewModelsProps) {
   if (names.length <= 1) return null;
   return <>
     <SectionLabel title={tr('已加载模型', 'Loaded models')} subtitle={tr(`${names.length} 个可用于推理`, `${names.length} available for inference`)} />
@@ -21,7 +36,7 @@ export function OverviewModels({ names, instances, runtime, selectedModel, busy,
           : instance?.active_sessions != null ? tr(`${instance.active_sessions} 个会话`, `${instance.active_sessions} sessions`) : null;
         const details = [instance?.devices?.join(' + ') || instance?.backend,
           instance?.context_size ? `${formatNumber(instance.context_size)} ctx` : null, activity].filter(Boolean).join(' · ');
-        return <button aria-pressed={selected} className={`overview-model-card${selected ? ' selected' : ''}`} disabled={busy || selected} key={name} onClick={() => selectModel(name)} type="button">
+        return <button aria-pressed={selected} className={`overview-model-card${selected ? ' selected' : ''}`} disabled={busy || selected} key={name} onClick={() => { selectModel(name); }} type="button">
           <ModelMonogram name={name} state="ready" /><span className="overview-model-copy"><strong title={name}>{name}</strong><small>{details || stateLabel}</small></span>
           <span className="model-identity-trailing"><ModelVendorMark name={name} architecture={name === runtime?.model ? runtime.model_capabilities?.architecture_family || runtime.model_type : undefined} />
             <span className="runtime-status-pill ready"><i />{selected ? tr('当前', 'Current') : stateLabel}</span></span>
@@ -30,10 +45,12 @@ export function OverviewModels({ names, instances, runtime, selectedModel, busy,
     </div></TMPanel>
   </>;
 }
-export function OverviewEndpoints({ endpoints, copied, copyEndpoint, tr }: {
+interface OverviewEndpointsProps {
   endpoints: { id: string; name: string; label: string; url: string | null }[];
   copied: string | null; copyEndpoint(id: string, url: string): void; tr: Translate;
-}) {
+}
+
+export function OverviewEndpoints({ endpoints, copied, copyEndpoint, tr }: OverviewEndpointsProps) {
   return <TMPanel className="overview-endpoint-panel">
     <div className="overview-panel-title"><Icon name="link" size={15} /><h2>{tr('API 端点', 'API endpoints')}</h2></div>
     <div className="overview-api-list">{endpoints.map(({ id, name, label, url }) => <div className="overview-api-entry" key={id} data-protocol={id}>

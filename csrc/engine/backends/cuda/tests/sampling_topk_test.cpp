@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -42,6 +43,28 @@ void check_verification_rows(tyloi::Device device) {
                     throw std::runtime_error("packed verification changed a candidate probability");
         }
     }
+}
+
+void check_nonfinite_logits(tyloi::Device device) {
+    namespace mtp = tyloi::engine::mtp;
+    namespace ops = tyloi::ops;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    MfqSamplingParams params;
+    params.top_k = 2;
+    params.top_p = 1;
+    auto logits = ops::reshape(ops::tensor(std::vector<float>{nan, 2, 3, 1, nan, nan, 1, nan}, device), {2, 4});
+    const auto result = mtp::compact_rows(logits, std::vector<MfqSamplingParams>(2, params));
+    if (result.at(0).tokens != std::vector<std::int32_t>{1, 2})
+        throw std::runtime_error("NaN displaced a valid top-k candidate");
+    if (result.at(1).probability(2) != 1.0f)
+        throw std::runtime_error("NaN received probability mass in a sparse row");
+    ops::fill(logits, nan);
+    try {
+        mtp::compact_rows(logits, params, true);
+    } catch (const mtp::InvalidLogits&) {
+        return;
+    }
+    throw std::runtime_error("invalid MTP row produced a token distribution");
 }
 
 void setting(const char* key, const char* value) {
@@ -111,6 +134,7 @@ int main() try {
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
     tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
     auto scope = executor.enter();
+    check_nonfinite_logits(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
     check_compact_rankings(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
     check_verification_rows(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
     const auto cpu = tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32);

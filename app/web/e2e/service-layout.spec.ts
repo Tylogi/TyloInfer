@@ -62,6 +62,6 @@ for (const language of ['zh-CN', 'en'] as const) {
       await defaults.getByRole('button', { name: language === 'zh-CN' ? '保存全局上下文上限' : 'Save global context cap' }).click();
       await expect.poll(() => saves).toEqual([{ max_context_size: 65536 }]);
       await expect(defaults.getByRole('status').filter({ hasText: language === 'zh-CN' ? '已保存' : 'Saved' })).toBeVisible();
-    expect(state.requests.filter(request => /^DELETE /.test(request))).toEqual([]);
+    expect(state.requests.filter(request => request.startsWith("DELETE "))).toEqual([]);
   });
 }

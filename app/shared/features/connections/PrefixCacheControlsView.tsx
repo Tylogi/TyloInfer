@@ -1,14 +1,33 @@
-import type { JobResource, RuntimeStatus } from '@shared/types/api';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { RuntimeMemoryPolicy } from '@shared/types/runtime';
 import { ApiError } from '@shared/types/ApiError';
 import { useSharedDisplay } from '@shared/presentation';
 import { SettingRow } from '@shared/ui/display';
 import { errorMessage, formatNumber } from '@shared/formatters';
+import type { MemoryPolicyProps } from './MemoryBudgetControlsView';
 
-type CacheSettings = { prefix_directory: string | null; prefix_disk_limit_bytes: number | null; prefix_ram_limit_bytes: number | null };
+interface CacheSettings { prefix_directory: string | null; prefix_disk_limit_bytes: number | null; prefix_ram_limit_bytes: number | null }
 
-export function PrefixCacheControlsView({ budget, runtime, jobs, connectionRevision, services, connectionScope, addJob, notify, externalError, writeBlocked = false, allowDirectoryEdit = true, directoryControl }: { budget: number; runtime?: RuntimeStatus | null; jobs: JobResource[]; connectionRevision: number; services: { memoryPolicy(): Promise<RuntimeMemoryPolicy>; configureMemoryPolicy(request: Partial<RuntimeMemoryPolicy>): Promise<{ operation_id: string; status?: string } | null>; getJob(id: string): Promise<JobResource> }; connectionScope(): () => boolean; addJob(job: JobResource): void; notify(message: string): void; externalError?: ReactNode; writeBlocked?: boolean; allowDirectoryEdit?: boolean; directoryControl?: ReactNode; }) {
+type PrefixCacheControlsViewProps = MemoryPolicyProps & {
+  budget: number;
+  connectionRevision: number;
+  allowDirectoryEdit?: boolean;
+  directoryControl?: ReactNode;
+};
+
+export function PrefixCacheControlsView({
+  budget,
+  runtime,
+  jobs,
+  connectionRevision,
+  services,
+  connectionScope,
+  addJob,
+  notify,
+  externalError,
+  writeBlocked = false,
+  allowDirectoryEdit = true,
+  directoryControl,
+}: PrefixCacheControlsViewProps) {
   const separate = runtime?.source === 'native-instances' || runtime?.memory_architecture === 'discrete' || runtime?.unified_memory === false;
   const [effectiveBudget, setEffectiveBudget] = useState(budget);
   const { tr } = useSharedDisplay();
@@ -102,7 +121,7 @@ export function PrefixCacheControlsView({ budget, runtime, jobs, connectionRevis
           onChange={event => { setRamDraft(event.target.value); setError(''); }} /><span>GiB</span></div>
           : <span className="server-managed-value">{formatNumber(ramAutomatic / 2 ** 30, 1)} GiB</span>}
         <select aria-label={tr('RAM 前缀缓存配额模式', 'RAM prefix cache budget mode')} disabled={!applied || busy}
-          value={ramManual ? 'manual' : 'automatic'} onChange={event => setRamManual(event.target.value === 'manual')}>
+          value={ramManual ? 'manual' : 'automatic'} onChange={event => { setRamManual(event.target.value === 'manual'); }}>
           <option value="automatic">{tr('自动', 'Automatic')}</option><option value="manual">{tr('手动', 'Manual')}</option>
         </select>
       </div>} />}

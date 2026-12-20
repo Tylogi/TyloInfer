@@ -133,7 +133,7 @@ function expertsFor(
   source: string,
   item: AnalysisTensor,
   record: Record<string, unknown>,
-): Array<Record<string, unknown>> {
+): Record<string, unknown>[] {
   const match = EXPERT.exec(item.canonicalName);
   const shape = item.shape;
   if (item.category !== 'routed_experts' || item.layer == null || !match) return [];
@@ -150,7 +150,7 @@ function expertsFor(
     outputs = shape[1]!;
     width = shape[2]!;
   } else return [];
-  let parts: Array<[string, number, number]> = [[item.projection, 0, outputs]];
+  let parts: [string, number, number][] = [[item.projection, 0, outputs]];
   if (item.projection === 'gate_up') {
     if (outputs % 2) throw new Error('Fused Gate/Up has an odd output size');
     parts = [
@@ -165,7 +165,7 @@ function expertsFor(
       ? (record.expertBytes as number[])
       : null;
   const granularity = typeof record.granularity === 'string' ? record.granularity : 'tensor';
-  const result: Array<Record<string, unknown>> = [];
+  const result: Record<string, unknown>[] = [];
   for (let index = 0; index < ids.length; index++) {
     for (const [part, [projection, begin, end]] of parts.entries()) {
       const parameters = (end - begin) * width;
@@ -193,7 +193,7 @@ export function analyzeInspection(inspection: Record<string, unknown>) {
     throw new Error('Model configuration must be an object');
   const source = (inspection.tensors ?? {}) as Record<string, Record<string, unknown>>;
   const tensors: Record<string, AnalysisTensor> = Object.create(null);
-  const experts: Array<Record<string, unknown>> = [];
+  const experts: Record<string, unknown>[] = [];
   const warnings = Array.isArray(inspection.warnings) ? [...(inspection.warnings as string[])] : [];
   for (const [name, record] of Object.entries(source)) {
     const item = metadata(name, record);

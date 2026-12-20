@@ -32,7 +32,7 @@ it('routes download clicks through the download queue action', async () => {
   const download = vi.fn().mockResolvedValue({ id: 'download' });
   render(<MtpAccelerationControls {...props} onDownload={download} />);
   fireEvent.click(screen.getByRole('button', { name: 'Download DFlash2' }));
-  await waitFor(() => expect(download).toHaveBeenCalledOnce());
+  await waitFor(() => { expect(download).toHaveBeenCalledOnce(); });
 });
 
 it('keeps the loaded model head fixed and allows pausing acceleration', async () => {
@@ -41,7 +41,7 @@ it('keeps the loaded model head fixed and allows pausing acceleration', async ()
     active_sessions: 0, queued_requests: 0, devices: [], mtp_available: true, mtp_enabled: true }} />);
   expect(screen.getByRole('combobox')).toBeDisabled();
   fireEvent.click(screen.getByRole('switch', { name: 'Enable MTP acceleration' }));
-  await waitFor(() => expect(toggle).toHaveBeenCalledWith(false));
+  await waitFor(() => { expect(toggle).toHaveBeenCalledWith(false); });
 });
 
 it('does not offer a second native predictor for a model with an embedded head', () => {

@@ -55,7 +55,7 @@ test('optimization updates verify release assets and preserve disabled packages 
   assert.equal(await install(), 'succeeded');
   assert.equal((await packages.list(false)).data[0]?.enabled, false);
   item.version = '3';
-  item.files[0]!.sha256 = '0'.repeat(64);
+  item.files[0].sha256 = '0'.repeat(64);
   await packages.list(true);
   assert.equal(await install(), 'failed');
   assert.equal(await readFile(destination, 'utf8'), library);
@@ -64,10 +64,10 @@ test('optimization updates verify release assets and preserve disabled packages 
   assert.equal(current?.enabled, false);
   const extra = join(root, 'cuda', 'qwen4', 'notes.txt');
   await writeFile(extra, 'user file');
-  item.files[0]!.sha256 = createHash('sha256').update(library).digest('hex');
+  item.files[0].sha256 = createHash('sha256').update(library).digest('hex');
   await packages.list(true);
   assert.equal(await install(), 'failed');
   assert.equal(await readFile(extra, 'utf8'), 'user file');
-  item.files[0]!.url = 'https://example.org/untrusted';
+  item.files[0].url = 'https://example.org/untrusted';
   assert.equal((await packages.list(true)).catalog_error, 'Catalog unavailable');
 });

@@ -12,11 +12,11 @@ const marks: Record<ModelVendor, { name: string; path: string }> = {
 
 function architectureVendor(value: string): ModelVendor | null {
   const normalized = value.trim().toLowerCase();
-  if (/^qwen/.test(normalized)) return 'qwen';
-  if (/^deepseek/.test(normalized)) return 'deepseek';
+  if (normalized.startsWith("qwen")) return 'qwen';
+  if (normalized.startsWith("deepseek")) return 'deepseek';
   if (/^(?:chatglm|glm)/.test(normalized)) return 'zai';
-  if (/^minicpm/.test(normalized)) return 'minicpm';
-  if (/^gemma/.test(normalized)) return 'gemma';
+  if (normalized.startsWith("minicpm")) return 'minicpm';
+  if (normalized.startsWith("gemma")) return 'gemma';
   return null;
 }
 
@@ -32,11 +32,13 @@ export function modelVendor(name?: string | null, architecture?: string | readon
   return null;
 }
 
-export function ModelVendorMark({ name, architecture, size = 24 }: {
+interface ModelVendorMarkProps {
   name?: string | null;
   architecture?: string | readonly string[] | null;
   size?: number;
-}) {
+}
+
+export function ModelVendorMark({ name, architecture, size = 24 }: ModelVendorMarkProps) {
   const vendor = modelVendor(name, architecture);
   if (!vendor) return null;
   const mark = marks[vendor];

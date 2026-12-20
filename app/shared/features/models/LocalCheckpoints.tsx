@@ -20,7 +20,23 @@ function countLabel(count: number, noun: string) {
 }
 
 /** Render catalog artifacts and connect lifecycle actions to their human-readable names. */
-export function LocalCheckpoints({ catalog, capabilities: suppliedCapabilities = {}, companionMode = 'both' }: { catalog: ModelCatalog; capabilities?: { files?: boolean; settings?: boolean; deletion?: boolean; modelDeletion?: boolean; companions?: boolean }; companionMode?: 'path' | 'registered-id' | 'both' }) {
+interface LocalCheckpointsProps {
+  catalog: ModelCatalog;
+  capabilities?: {
+    files?: boolean;
+    settings?: boolean;
+    deletion?: boolean;
+    modelDeletion?: boolean;
+    companions?: boolean;
+  };
+  companionMode?: 'path' | 'registered-id' | 'both';
+}
+
+export function LocalCheckpoints({
+  catalog,
+  capabilities: suppliedCapabilities = {},
+  companionMode = 'both',
+}: LocalCheckpointsProps) {
   const { tr, readLoadContext } = useSharedDisplay();
   const jobs = useSharedJobStore(state => state.jobs);
   const { runtime, artifacts, busy, instances, modelFilter,
@@ -65,18 +81,18 @@ export function LocalCheckpoints({ catalog, capabilities: suppliedCapabilities =
         query={modelFilter} onQueryChange={setModelFilter} count={visibleArtifacts.length} total={artifacts.length}
         afterFilters={!separate && <small className="checkpoint-available-memory">{tr('剩余可用内存', 'Remaining available memory')} <span>{gib(available)}</span></small>}
         activeFilters={filterCount} onReset={() => { setModelFilter(''); setStatus('all'); setArchitecture('all'); setFormat('all'); setSort('recent'); }}>
-        <label>{tr('模型状态', 'Model status')}<select aria-label={tr('模型状态', 'Model status')} value={status} onChange={event => setStatus(event.target.value)}>
+        <label>{tr('模型状态', 'Model status')}<select aria-label={tr('模型状态', 'Model status')} value={status} onChange={event => { setStatus(event.target.value); }}>
           <option value="all">{tr('全部', 'All')}</option><option value="loaded">{tr('已加载', 'Loaded')}</option>
           <option value="loadable">{tr('可直接加载', 'Loadable')}</option><option value="incomplete">{tr('分片不全', 'Incomplete shards')}</option><option value="unavailable">{tr('不可直接加载', 'Not loadable')}</option>
           <option value="components">{tr('配套资产', 'Companion assets')}</option>
         </select></label>
-        <label>{tr('架构', 'Architecture')}<select aria-label={tr('筛选架构', 'Filter architecture')} value={architecture} onChange={event => setArchitecture(event.target.value)}>
+        <label>{tr('架构', 'Architecture')}<select aria-label={tr('筛选架构', 'Filter architecture')} value={architecture} onChange={event => { setArchitecture(event.target.value); }}>
           <option value="all">{tr('全部', 'All')}</option>{[...new Set(artifacts.map(item => item.architecture).filter(Boolean))].sort().map(value => <option key={value} value={value}>{value}</option>)}
         </select></label>
-        <label>{tr('格式', 'Format')}<select aria-label={tr('筛选格式', 'Filter format')} value={format} onChange={event => setFormat(event.target.value)}>
+        <label>{tr('格式', 'Format')}<select aria-label={tr('筛选格式', 'Filter format')} value={format} onChange={event => { setFormat(event.target.value); }}>
           <option value="all">{tr('全部', 'All')}</option><option value="tq">TQ</option><option value="hf">HuggingFace / MLX</option><option value="gguf">GGUF</option>
         </select></label>
-        <label>{tr('排序', 'Sort')}<select aria-label={tr('检查点排序', 'Checkpoint sort')} value={sort} onChange={event => setSort(event.target.value)}>
+        <label>{tr('排序', 'Sort')}<select aria-label={tr('检查点排序', 'Checkpoint sort')} value={sort} onChange={event => { setSort(event.target.value); }}>
           <option value="recent">{tr('最近修改', 'Recently modified')}</option><option value="name">{tr('模型名称', 'Model name')}</option><option value="size">{tr('文件大小', 'File size')}</option>
         </select></label>
       </ListToolbar>
@@ -152,14 +168,14 @@ export function LocalCheckpoints({ catalog, capabilities: suppliedCapabilities =
                     {!loaded && item.gguf_companion_required && <details className="model-companion-picker">
                       <summary>{tr('Engram 配套文件', 'Engram companion')}</summary>
                       {companionMode !== 'path' &&
-                        <select aria-label={tr(`Engram 配套资产：${item.name}`, `Engram companion: ${item.name}`)} disabled={busy || loading} value={isCompanionId ? companion : ''} onChange={event => setCompanions(previous => ({ ...previous, [item.id]: event.target.value }))}>
+                        <select aria-label={tr(`Engram 配套资产：${item.name}`, `Engram companion: ${item.name}`)} disabled={busy || loading} value={isCompanionId ? companion : ''} onChange={event => { setCompanions(previous => ({ ...previous, [item.id]: event.target.value })); }}>
                           <option value="">{tr('选择已登记 GGUF 配套资产', 'Select a registered GGUF companion')}</option>
                           {artifacts.filter(candidate => candidate.id !== item.id && candidate.format === 'gguf' && candidate.complete === true && /^[0-9a-f]{32}$/.test(candidate.id)).map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
                         </select>}
                       {companionMode !== 'registered-id' && <input aria-label={tr(`Engram 路径：${item.name}`, `Engram path: ${item.name}`)}
                         disabled={busy || loading} value={companionMode === 'both' && isCompanionId ? '' : companions[item.id] ?? ''}
                         placeholder={tr('服务端的 GGUF/TQ/MFQ 表文件或 Engram 文件夹', 'Server-side GGUF/TQ/MFQ table file or Engram folder')}
-                        onChange={event => setCompanions(previous => ({ ...previous, [item.id]: event.target.value }))} />}
+                        onChange={event => { setCompanions(previous => ({ ...previous, [item.id]: event.target.value })); }} />}
                     </details>}
                   </div>
                   {!component && <div className="local-checkpoint-resources">
@@ -180,7 +196,7 @@ export function LocalCheckpoints({ catalog, capabilities: suppliedCapabilities =
                   {!component && <>
                   {capabilities.settings !== false && <button className="model-settings-action" aria-label={tr(`配置模型：${item.name}`, `Configure model: ${item.name}`)}
                     title={tr('模型设置', 'Model settings')} disabled={busy || !item.loadable && !loaded}
-                    onClick={() => catalog.openModelSettings(item.name)} type="button"><Icon name="settings" size={14} /></button>}
+                    onClick={() => { catalog.openModelSettings(item.name); }} type="button"><Icon name="settings" size={14} /></button>}
                   {loading ? (
                     <button className="model-load-action" disabled type="button" aria-live="polite">
                       {preparing ? tr('准备中', 'Preparing') : tr('加载中', 'Loading')}

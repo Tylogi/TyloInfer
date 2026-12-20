@@ -13,7 +13,7 @@ import {
   startLocal, statusFor, stopOwnedServer, studioFetchJson, trustedExternalUrl, type CoreDependencies,
 } from './studio-core.mts';
 import { studioUpdateHandlers } from './updates.mts';
-import type { StudioConfig } from '../../web/shared/platform/studio.ts';
+import type { ConfigureStudioArgs, ConnectStudioArgs, SelectDirectoryArgs, ConfirmArgs, CredentialArgs, OpenExternalArgs, StudioConfig } from '../../web/shared/platform/studio.ts';
 
 const APP_IDENTIFIER = 'com.tylogi.tyloinfer';
 const STUDIO_PAGE = 'tyloinfer://studio/';
@@ -119,13 +119,13 @@ function createWindow() {
   });
   mainWindow = window;
   const contents = window.webContents;
-  const guardNavigation = (event: { url: string; preventDefault(): void }) => { if (!isStudioPage(event.url)) event.preventDefault(); };
+  const guardNavigation = (event: Electron.Event<Electron.WebContentsWillFrameNavigateEventParams>) => { if (!isStudioPage(event.url)) event.preventDefault(); };
   contents.on('will-frame-navigate', guardNavigation);
   contents.on('will-redirect', guardNavigation);
-  contents.on('will-attach-webview', event => event.preventDefault());
+  contents.on('will-attach-webview', event => { event.preventDefault(); });
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  window.once('ready-to-show', () => window.show());
-  const pushMaximized = () => contents.send('window-maximized-changed', window.isMaximized());
+  window.once('ready-to-show', () => { window.show(); });
+  const pushMaximized = () => { contents.send('window-maximized-changed', window.isMaximized()); };
   window.on('maximize', pushMaximized);
   window.on('unmaximize', pushMaximized);
   window.on('closed', () => { mainWindow = null; });
@@ -152,18 +152,18 @@ function registerStudioProtocol() {
 function registerIpcHandlers() {
   handle('studio_custom_titlebar', () => isWindows);
   handle('studio_status', () => statusFor(deps, loadConfig(configStore())));
-  handle('studio_configure', ({ config }: { config: StudioConfig }) => configure(deps, config));
+  handle('studio_configure', ({ config }: ConfigureStudioArgs) => configure(deps, config));
   handle('studio_start_local', () => state.lock.use(async () => {
     const config: StudioConfig = { ...loadConfig(configStore()), mode: 'local' };
     const status = await startLocal(deps, config);
     saveConfig(configStore(), config);
     return status;
   }));
-  handle('studio_connect_existing', async ({ serverId, pid }: { serverId: string; pid: number }) => {
+  handle('studio_connect_existing', async ({ serverId, pid }: ConnectStudioArgs) => {
     await connectExisting(deps, serverId, pid);
     return statusFor(deps, loadConfig(configStore()));
   });
-  handle('studio_select_model_directory', async ({ initialDirectory }: { initialDirectory: string }, window) => {
+  handle('studio_select_model_directory', async ({ initialDirectory }: SelectDirectoryArgs, window) => {
     const config = loadConfig(configStore());
     if (config.mode !== 'local') throw new Error('the native directory picker is available only for the local server');
     const choice = await dialog.showOpenDialog(window, {
@@ -189,7 +189,7 @@ function registerIpcHandlers() {
     const registered = await response.json() as { models: { name: string }[] };
     return { path: selected, names: registered.models.map(model => model.name) };
   });
-  handle('studio_confirm', async ({ message }: { message: string }, window) => {
+  handle('studio_confirm', async ({ message }: ConfirmArgs, window) => {
     const choice = await dialog.showMessageBox(window, {
       type: 'question', title: 'TyloInfer', message: String(message),
       buttons: ['Yes', 'No'], defaultId: 0, cancelId: 1, noLink: true,
@@ -197,8 +197,8 @@ function registerIpcHandlers() {
     return choice.response === 0;
   });
   handle('studio_credential_get', () => readCredentialToken());
-  handle('studio_credential_set', ({ token }: { token: string }) => writeCredentialToken(String(token || '').trim()));
-  handle('studio_open_external', ({ url }: { url: string }) => shell.openExternal(trustedExternalUrl(String(url))));
+  handle('studio_credential_set', ({ token }: CredentialArgs) => { writeCredentialToken(String(token || '').trim()); });
+  handle('studio_open_external', ({ url }: OpenExternalArgs) => shell.openExternal(trustedExternalUrl(String(url))));
 
   handle('window_minimize', () => mainWindow?.minimize());
   handle('window_toggle_maximize', () => {
@@ -246,7 +246,7 @@ app.whenReady().then(main).catch((error: unknown) => {
   app.exit(1);
 });
 
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => { app.quit(); });
 app.on('before-quit', () => {
   if (state.serverInput) releaseServer(state, state.serverInput.pid);
 });

@@ -93,7 +93,7 @@ export async function apply(ctx: any, config: HostConfig) {
     }, delay);
   }
   ctx.effect(() => () => { lifetime.abort(); clearTimeout(discoveryTimer); });
-  void ctx.loader.await().then(() => scheduleDiscovery()).catch((error: Error) => ctx.logger.error(error));
+  void ctx.loader.await().then(() => { scheduleDiscovery(); }).catch((error: Error) => ctx.logger.error(error));
   const status = async () => ({
     plugin: manifest.name, version: manifest.version, dsh_compatibility: manifest.engines.dsh, dsh_version: dshVersion,
     core: { connected: true, reason: null }, provider: PROVIDER, configured_models: (await inference.models.list()).length,

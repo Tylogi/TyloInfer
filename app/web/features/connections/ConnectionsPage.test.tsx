@@ -7,9 +7,10 @@ import { setApiBaseUrl, setBrowserServiceUrl } from '../../shared/api/client';
 import { configureStudio, type StudioStatus } from '../../studio';
 import type { RuntimeStatus } from '@shared/types/api';
 
-const { reloadService, connection } = vi.hoisted(() => ({ reloadService: vi.fn(), connection: {
-  desktop: false, runtime: { model: 'model' } as RuntimeStatus, studio: null as StudioStatus | null,
-} }));
+const { reloadService, connection } = vi.hoisted(() => {
+  const runtime: RuntimeStatus = { model: 'model' };
+  return { reloadService: vi.fn(), connection: { desktop: false, runtime, studio: null as StudioStatus | null } };
+});
 vi.mock('../../app/RuntimeProvider', () => ({ useRuntime: () => ({
   runtime: connection.runtime, models: [], instances: [], studio: connection.studio,
   selectedModel: '', setStudio: vi.fn(), setSelectedModel: vi.fn(), reloadService,
@@ -57,7 +58,7 @@ it('saves a managed port through the launcher without reloading Studio', async (
   expect(port).toBeEnabled();
   fireEvent.change(port, { target: { value: '8092' } });
   fireEvent.blur(port);
-  await waitFor(() => expect(configureStudio).toHaveBeenCalledWith({ ...connection.studio!.config, local_service_port: 8092 }));
+  await waitFor(() => { expect(configureStudio).toHaveBeenCalledWith({ ...connection.studio!.config, local_service_port: 8092 }); });
   expect(await screen.findByText(/Port saved/)).toBeInTheDocument();
   expect(reloadService).not.toHaveBeenCalled();
 });
@@ -68,7 +69,7 @@ it('keeps the live browser address and can undo a pending port change', async ()
   const save = vi.spyOn(runtimeApi, 'configureRuntimeListener').mockResolvedValue(await runtimeApi.runtimeListener());
   render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
   const port = screen.getByRole('spinbutton', { name: 'OpenAI port' });
-  await waitFor(() => expect(port).toHaveValue(8092));
+  await waitFor(() => { expect(port).toHaveValue(8092); });
   expect(screen.getByText('http://127.0.0.1:8090/v1')).toBeVisible();
   fireEvent.change(port, { target: { value: '8090' } });
   fireEvent.keyDown(port, { key: 'Enter' });

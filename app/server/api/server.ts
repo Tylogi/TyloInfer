@@ -102,7 +102,7 @@ export class Api {
     return { host: this.#host, port: this.#port };
   }
 
-  get configuredPort(): number {
+  get configuredPort() {
     return this.#options.database.getSetting("listener", this.address).port;
   }
 
@@ -118,7 +118,7 @@ export class Api {
     host: string,
     port: number,
     persist = false,
-  ): Promise<{ host: string; port: number }> {
+  ) {
     if (this.#closing)
       throw new ServerError(503, "server_closing", "The server is shutting down");
     if (this.#binding)
@@ -201,7 +201,7 @@ export class Api {
     return this.address;
   }
 
-  close(): Promise<void> {
+  close() {
     return this.#closing ??= this.shutdown();
   }
 
@@ -215,12 +215,12 @@ export class Api {
     await Promise.allSettled(this.#inflight);
   }
 
-  private track<T>(operation: Promise<T>): Promise<T> {
+  private track<T>(operation: Promise<T>) {
     this.#inflight.add(operation);
     return operation.finally(() => this.#inflight.delete(operation));
   }
 
-  private checkOrigin(request: FastifyRequest): string | undefined {
+  private checkOrigin(request: FastifyRequest) {
     const host = URL.parse(`http://${request.headers.host ?? ""}`)?.hostname ?? "";
     if (
       ["127.0.0.1", "::1", "localhost"].includes(this.#host) &&
@@ -245,7 +245,7 @@ export class Api {
     return origin;
   }
 
-  private async handshake(request: FastifyRequest): Promise<void> {
+  private async handshake(request: FastifyRequest) {
     if (!request.ws || request.http.url.search)
       throw new ServerError(404, "not_found", "Realtime route not found");
     const protocols = (request.headers["sec-websocket-protocol"] ?? "")
@@ -311,10 +311,9 @@ export class Api {
             "slow_client",
             "Realtime client is not consuming output",
           );
-        await new Promise<void>((resolve, reject) =>
-          socket.send(JSON.stringify(event), (error) =>
+        await new Promise<void>((resolve, reject) => { socket.send(JSON.stringify(event), (error) =>
             error ? reject(error) : resolve(),
-          ),
+          ); },
         );
       }
       socket.close(1000);
@@ -341,7 +340,7 @@ export class Api {
     }
   }
 
-  private async begin(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  private async begin(request: FastifyRequest, reply: FastifyReply) {
     try {
       request.http = new HttpRequest(request, reply);
     } catch {
@@ -470,9 +469,9 @@ export class Api {
     }));
     this.serverRoutes(app);
     this.modelRoutes(app);
-    app.register(async group => this.sessionRoutes(group));
-    app.register(async group => this.mediaRoutes(group));
-    app.register(async group => this.downloadRoutes(group));
+    app.register(async group => { this.sessionRoutes(group); });
+    app.register(async group => { this.mediaRoutes(group); });
+    app.register(async group => { this.downloadRoutes(group); });
   }
 
   private modelRoutes(app: FastifyInstance): void {
@@ -598,7 +597,7 @@ export class Api {
     });
     app.get<Id>("/api/models/:id/directory", admin, async ({ params: { id } }) => {
       const model = await models.get(id);
-      const files = await model.files() as Array<{ path: string }>;
+      const files = await model.files() as { path: string }[];
       if (!files[0]) throw new ServerError(404, "model_files_missing", "Model files are unavailable");
       return this.#directories.browse(dirname(files[0].path));
     });
@@ -962,7 +961,7 @@ export class Api {
     app.addHook("onRequest", this.auth.authorize("media"));
     app.register(async uploads => {
       uploads.removeAllContentTypeParsers();
-      uploads.addContentTypeParser("*", (_request, stream, done) => done(null, stream));
+      uploads.addContentTypeParser("*", (_request, stream, done) => { done(null, stream); });
       uploads.post("/api/media", async ({ raw, headers }, reply) => {
         const name = headers["x-file-name"];
         let filename = "upload";
@@ -1137,7 +1136,7 @@ export class Api {
     }
   }
 
-  private get voice(): Voice {
+  private get voice() {
     if (!this.#options.voice)
       throw new ServerError(
         503,
@@ -1158,7 +1157,7 @@ export class Api {
     return { id: profileId };
   }
 
-  private queryInt(http: HttpRequest, name: string, fallback: number): number {
+  private queryInt(http: HttpRequest, name: string, fallback: number) {
     return integer(
       http.url.searchParams.has(name)
         ? Number(http.url.searchParams.get(name))
@@ -1200,7 +1199,7 @@ export class Api {
   private async closeContexts(
     modelIds: string[],
     sessionId: string,
-  ): Promise<void> {
+  ) {
     const results = await Promise.allSettled(
       [...new Set(modelIds)].map(async (id) =>
         (await this.#options.models.get(id)).closeContext(sessionId),

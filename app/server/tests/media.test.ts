@@ -46,7 +46,7 @@ test('media validation counts mixed inputs and applies interleaved capability', 
     video_available: true,
     model_capabilities: { features: { image_input: true, video_input: true } },
   });
-  assert.throws(() => validateMediaCapabilities(summary, legacy), { code: 'mixed_video' });
+  assert.throws(() => { validateMediaCapabilities(summary, legacy); }, { code: 'mixed_video' });
   const interleaved = visionInputs({
     model_type: 'qwen4',
     vision_available: true,
@@ -55,7 +55,7 @@ test('media validation counts mixed inputs and applies interleaved capability', 
       features: { image_input: true, video_input: true, interleaved_vision: true },
     },
   });
-  assert.doesNotThrow(() => validateMediaCapabilities(summary, interleaved));
+  assert.doesNotThrow(() => { validateMediaCapabilities(summary, interleaved); });
 });
 
 test('history limits count repeated references and inline bytes together', () => {

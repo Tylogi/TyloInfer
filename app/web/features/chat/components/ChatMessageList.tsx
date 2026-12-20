@@ -6,14 +6,14 @@ import { Icon } from '@shared/ui/display';
 import { AudioClip } from '../../voice/AudioClip';
 import { renderMarkdown } from '../MessageMarkdown';
 import { StreamingMessage } from './StreamingMessage';
-import type { ChatPageState } from '../hooks/useChatPageState';
+import type { ChatPageProps } from '../hooks/useChatPageState';
 
 const SavedMessageList = lazy(() =>
   import('../SavedMessageList').then((module) => ({ default: module.SavedMessageList })),
 );
 
 
-export function ChatMessageList({ page }: { page: ChatPageState }) {
+export function ChatMessageList({ page }: ChatPageProps) {
   const { tr } = useSettings();
   const messages = useConversationSelector((state) => state.messages);
   const responses = useConversationSelector((state) => state.responses);

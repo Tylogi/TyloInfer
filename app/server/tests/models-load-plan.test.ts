@@ -223,7 +223,7 @@ test('legacy automatic context finds the later feasible region of the nonmonoton
   const large = { ...profile, max_context: 300000 };
   const memory = {
     ...hardware,
-    devices: [{ ...hardware.devices[0]!, availableBytes: 2 ** 30 + 100 + 80000 }],
+    devices: [{ ...hardware.devices[0], availableBytes: 2 ** 30 + 100 + 80000 }],
   };
   const planner = new LoadPlanner(inspection, large, memory, true);
   const plan = planner.plan({ automaticContext: true, reservePercent: 0 });
@@ -247,7 +247,7 @@ test('curved-budget interval pruning allows cold RAM to spill to SSD', () => {
   const memory = {
     ...hardware,
     host: { totalBytes: 0, availableBytes: 0 },
-    devices: [{ ...hardware.devices[0]!, availableBytes: 2 ** 30 + 100 + 80000 }],
+    devices: [{ ...hardware.devices[0], availableBytes: 2 ** 30 + 100 + 80000 }],
   };
   const planner = new LoadPlanner(inspection, large, memory, true, 1000000);
   const plan = planner.plan({ automaticContext: true, kvPlacement: 'auto_ssd', reservePercent: 0 });
@@ -273,7 +273,7 @@ test('safe CUDA budgets all contexts without duplicating weights or streamed tab
 });
 
 test('automatic context only selects TurboQuant for GQA, leaving QSA precision to the QSA cache', () => {
-  const component = { ...profile.components[0]!, group: 'GQA', layers: 1, kv_heads: 2,
+  const component = { ...profile.components[0], group: 'GQA', layers: 1, kv_heads: 2,
     head_dimension: 256, bytes_per_row: 2048 };
   const gqa = new LoadPlanner(inspection, { ...profile, components: [component] }, hardware, true);
   assert.equal(gqa.plan({ automaticContext: true }).settings.kvQuantizationBits, 8);
@@ -311,7 +311,7 @@ test('MoE counts GPU experts once and streams only checkpoint-backed overflow', 
   const memory = {
     ...hardware,
     host: { totalBytes: 32 * GiB, availableBytes: 32 * GiB },
-    devices: [{ ...hardware.devices[0]!, totalBytes: 24 * GiB, availableBytes: 24 * GiB }],
+    devices: [{ ...hardware.devices[0], totalBytes: 24 * GiB, availableBytes: 24 * GiB }],
   };
   const model = { ...inspection, tensors: {
     weight: { nbytes: 4 * GiB }, 'layer.mlp.experts.up': { nbytes: 40 * GiB },
@@ -348,7 +348,7 @@ test('discrete MoE plans reserve offloaded experts before fitting KV and prefix 
     'model.block.0.mlp.experts.up.weight': { nbytes: 48 * GiB },
   } };
   const memory = { ...hardware, host: { totalBytes: 48 * GiB, availableBytes: 48 * GiB } };
-  const cache = { ...profile, components: [{ ...profile.components[0]!, bytes_per_row: 512 * 1024 }] };
+  const cache = { ...profile, components: [{ ...profile.components[0], bytes_per_row: 512 * 1024 }] };
   const planner = new LoadPlanner(model, cache, memory, true);
   const settings = { kvPlacement: 'ram' as const, reservePercent: 0 };
   const plan = planner.plan(settings);

@@ -205,8 +205,8 @@ describe('jobStore 后台任务状态管理', () => {
 
   it('取消后的旧事件及异步结束不能覆盖新订阅', async () => {
     useJobStore.getState().setJobs([mockJob1]);
-    const callbacks: Array<(event: JobEventResource) => void> = [];
-    const rejectors: Array<(cause: Error) => void> = [];
+    const callbacks: ((event: JobEventResource) => void)[] = [];
+    const rejectors: ((cause: Error) => void)[] = [];
     const signals: AbortSignal[] = [];
     vi.spyOn(jobsApi, 'streamJobEvents').mockImplementation((_id, onEvent, signal) => {
       callbacks.push(onEvent);
@@ -294,7 +294,7 @@ describe('jobStore 后台任务状态管理', () => {
 
   it('终态回调重订阅时旧 cleanup 不会关掉新流', () => {
     useJobStore.getState().setJobs([mockJob1]);
-    const callbacks: Array<(event: JobEventResource) => void> = [];
+    const callbacks: ((event: JobEventResource) => void)[] = [];
     const signals: AbortSignal[] = [];
     vi.spyOn(jobsApi, 'streamJobEvents').mockImplementation((_id, onEvent, signal) => {
       callbacks.push(onEvent);
@@ -380,7 +380,7 @@ describe('jobStore 后台任务状态管理', () => {
 
   it('任务流断开后可重新订阅，并按任务标识确认恢复', async () => {
     useJobStore.getState().setJobs([mockJob1]);
-    const callbacks: Array<(event: JobEventResource) => void> = [];
+    const callbacks: ((event: JobEventResource) => void)[] = [];
     const streamSpy = vi.spyOn(jobsApi, 'streamJobEvents');
     streamSpy.mockImplementationOnce(() => Promise.reject(new Error('stream offline')));
     streamSpy.mockImplementationOnce((_id, onEvent) => {
@@ -391,7 +391,7 @@ describe('jobStore 后台任务状态管理', () => {
     const onEvent = vi.fn();
 
     useJobStore.getState().watchActiveJobs({ onError, onEvent });
-    await vi.waitFor(() => expect(onError).toHaveBeenCalledWith('job-1', expect.any(Error)));
+    await vi.waitFor(() => { expect(onError).toHaveBeenCalledWith('job-1', expect.any(Error)); });
     useJobStore.getState().watchActiveJobs({ onError, onEvent });
     expect(streamSpy).toHaveBeenCalledTimes(2);
     expect(onEvent).not.toHaveBeenCalled();
@@ -413,7 +413,7 @@ describe('jobStore 后台任务状态管理', () => {
     const streamSpy = vi.spyOn(jobsApi, 'streamJobEvents').mockResolvedValue(undefined);
     const onError = vi.fn();
     useJobStore.getState().watchActiveJobs({ onError });
-    await vi.waitFor(() => expect(onError).toHaveBeenCalledWith('job-1', expect.any(Error)));
+    await vi.waitFor(() => { expect(onError).toHaveBeenCalledWith('job-1', expect.any(Error)); });
     useJobStore.getState().watchActiveJobs({ onError });
     expect(streamSpy).toHaveBeenCalledTimes(2);
   });

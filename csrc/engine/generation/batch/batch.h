@@ -79,6 +79,7 @@ struct BatchRequest {
     std::vector<std::int64_t> history;
     std::size_t prefix = 0, checkpoint = 0;
     bool completed = false;
+    std::exception_ptr decode_failure;
 };
 
 template <class Request> struct BatchState {
@@ -343,6 +344,11 @@ template <class Ops> class ContinuousBatch : public Batch {
                 decoding_operation = false;
                 for (const auto& request : state.active) if (request->eligible) {
                     auto& work = *requests.at(request->id);
+                    if (request->decode_failure) {
+                        work.failure = request->decode_failure;
+                        work.decode = false;
+                        continue;
+                    }
                     const auto produced=request->produced;
                     work.result = operations.sample(request, decoded);
                     if (!work.custom) publish(work, false);

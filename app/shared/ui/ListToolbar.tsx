@@ -2,12 +2,25 @@ import { useSharedDisplay } from '../presentation';
 import { useEffect, useRef, type ReactNode } from 'react';
 import { CaretDownIcon, FunnelSimpleIcon, MagnifyingGlassIcon } from '@phosphor-icons/react';
 
-export function ListToolbar({ label, placeholder, query, onQueryChange, children, activeFilters = 0,
-  count, total, onReset, disabled = false, afterFilters }: {
+interface ListToolbarProps {
   label: string; placeholder: string; query: string; onQueryChange: (value: string) => void;
   children: ReactNode; activeFilters?: number; count: number; total: number;
   onReset: () => void; disabled?: boolean; afterFilters?: ReactNode;
-}) {
+}
+
+export function ListToolbar({
+  label,
+  placeholder,
+  query,
+  onQueryChange,
+  children,
+  activeFilters = 0,
+  count,
+  total,
+  onReset,
+  disabled = false,
+  afterFilters,
+}: ListToolbarProps) {
   const { tr,  } = useSharedDisplay();
   const menu = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
@@ -27,7 +40,7 @@ export function ListToolbar({ label, placeholder, query, onQueryChange, children
   return <div className="list-toolbar">
     <label className="list-search"><MagnifyingGlassIcon size={16} aria-hidden="true" />
       <input type="search" aria-label={label} placeholder={placeholder} value={query}
-        maxLength={200} onChange={event => onQueryChange(event.target.value)} />
+        maxLength={200} onChange={event => { onQueryChange(event.target.value); }} />
     </label>
     <details className="list-filters" ref={menu}>
       <summary><FunnelSimpleIcon size={15} aria-hidden="true" />{tr('筛选', 'Filter')}

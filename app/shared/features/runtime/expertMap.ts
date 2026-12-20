@@ -3,7 +3,7 @@ import type { ServingStatistics } from '../../types/contracts/serving';
 export type ExpertRow = NonNullable<ServingStatistics['activity'][number]['experts']>[number] & {
   model: string; instance: string; key: string;
 };
-export type ExpertCell = { key: string; row: ExpertRow; expert: number; heat: number; resident: number; strength: number };
+export interface ExpertCell { key: string; row: ExpertRow; expert: number; heat: number; resident: number; strength: number }
 
 export function expertRows(data?: ServingStatistics | null, model?: string): ExpertRow[] {
   return (data?.activity ?? []).filter(item => !model || item.model === model)
@@ -36,11 +36,11 @@ export function sameExperts(previous: ServingStatistics | null | undefined, next
   const after = (next?.activity ?? []).filter(item => !model || item.model === model);
   if (before.length !== after.length) return false;
   return before.every((instance, index) => {
-    const other = after[index]!;
+    const other = after[index];
     if (instance.instance_id !== other.instance_id || instance.model !== other.model) return false;
     const rows = (instance.experts ?? []).filter(row => row.layer >= 0), nextRows = (other.experts ?? []).filter(row => row.layer >= 0);
     return rows.length === nextRows.length && rows.every((row, index) => {
-      const next = nextRows[index]!;
+      const next = nextRows[index];
       return row.id === next.id && row.layer === next.layer && row.device === next.device && row.sampled === next.sampled &&
         row.heat.length === next.heat.length && row.resident.length === next.resident.length &&
         row.heat.every((value, i) => value === next.heat[i]) && row.resident.every((value, i) => value === next.resident[i]);

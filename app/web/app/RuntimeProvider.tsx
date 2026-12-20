@@ -1,3 +1,4 @@
+import type { ChildrenProps } from '@shared/presentation';
 import {
   createContext,
   useCallback,
@@ -6,7 +7,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type ReactNode,
 } from 'react';
 import { runtimeApi, type QsaKvStorageSettings, type KvQuantizationSettings, type KvMemorySettings } from '../shared/api/resources/runtime';
 import { jobsApi } from '../shared/api/resources/jobs';
@@ -54,7 +54,7 @@ interface RuntimeContextValue {
 
 const RuntimeContext = createContext<RuntimeContextValue | null>(null);
 
-export function RuntimeProvider({ children }: { children: ReactNode }) {
+export function RuntimeProvider({ children }: ChildrenProps) {
   const [runtime, setRuntime] = useState<RuntimeStatus | null>(null);
   const [models, setModels] = useState<RuntimeModel[]>([]);
   const [instances, setInstances] = useState<RuntimeInstance[]>([]);

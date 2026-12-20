@@ -1,6 +1,7 @@
 #include "engine/config.h"
 #include "engine/load.h"
 #include "engine/generation/step.h"
+#include "engine/generation/mtp/policy.h"
 #include "engine/requests/policy.h"
 #include "engine/scheduler/request.h"
 
@@ -90,6 +91,7 @@ protected:
             if (id == "wait-cleanup-error") throw std::runtime_error("test cleanup failed");
         }};
         if (id == "invalid") throw InferenceInputError(InferenceInputErrorCode::Invalid, "test invalid input");
+        if (id == "invalid-logits") throw mtp::InvalidLogits("invalid target");
         if (id == "backend-error") throw std::runtime_error("test backend failed");
         const bool first_delta_ready = id == "ready-first-delta";
         const auto prefill_execution = executions_;
@@ -192,6 +194,11 @@ void check_engine_lifecycle() {
     assert(first.reload(48) == 48 && first.info().max_context == 48 && first.status().healthy);
     assert(std::holds_alternative<Cancelled>(finish(b).back().data));
     assert(first.released() == 4 && first.live() == 0 && second.info().max_context == 64);
+
+    const auto bad_row = finish(second.submit(request("invalid-logits")));
+    assert(std::get<Failed>(bad_row.back().data).code == "backend_failure");
+    assert(second.status().healthy && second.live() == 0);
+    assert(std::holds_alternative<Completed>(finish(second.submit(request("after-invalid-logits"))).back().data));
 
     const auto failed = finish(first.submit(request("backend-error")));
     assert(std::get<Failed>(failed.back().data).code == "backend_failure" && !first.status().healthy);

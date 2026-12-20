@@ -10,14 +10,23 @@ import { useEffect, useRef } from 'react';
 
 type DirectoryDialogState = Pick<ModelCatalog, 'modelBrowser' | 'modelBrowserOpen' | 'modelBrowserError' | 'modelBrowserLoading' | 'modelFilesMode' | 'setModelBrowserOpen' | 'modelBrowserTriggerRef' | 'busy' | 'jumpToModelDirectory' | 'openModelDirectory' | 'modelDirectoryPath' | 'setModelDirectoryPath' | 'registerCurrentModelDirectory' | 'openCurrentDirectory'>;
 
-export function ModelDirectoryDialog({ catalog, title, navigation = 'path', showNativeOpen = true, registerModelFile, registering = false }: {
+interface ModelDirectoryDialogProps {
   catalog: DirectoryDialogState;
   title?: string;
   navigation?: 'path' | 'id';
   showNativeOpen?: boolean;
   registerModelFile?: (name: string) => Promise<void> | void;
   registering?: boolean;
-}) {
+}
+
+export function ModelDirectoryDialog({
+  catalog,
+  title,
+  navigation = 'path',
+  showNativeOpen = true,
+  registerModelFile,
+  registering = false,
+}: ModelDirectoryDialogProps) {
   const { tr, Dialog } = useSharedDisplay();
   const {
     modelBrowser,
@@ -78,7 +87,7 @@ export function ModelDirectoryDialog({ catalog, title, navigation = 'path', show
           aria-label={tr('当前目录', 'Current directory')}
           disabled={busy}
           readOnly={navigation === 'id'}
-          onChange={(event) => setModelDirectoryPath(event.target.value)}
+          onChange={(event) => { setModelDirectoryPath(event.target.value); }}
           placeholder={navigation === 'path' ? tr('输入服务器上的完整目录', 'Enter a full directory on the server') : tr('根目录', 'Roots')}
           spellCheck={false}
           value={modelDirectoryPath}
@@ -118,7 +127,7 @@ export function ModelDirectoryDialog({ catalog, title, navigation = 'path', show
           <Icon name="folder" size={13} />{tr('打开目录', 'Open folder')}
         </button>}
         <div className="model-browser-footer-actions">
-          <button onClick={() => setModelBrowserOpen(false)} type="button">
+          <button onClick={() => { setModelBrowserOpen(false); }} type="button">
             {tr('取消', 'Cancel')}
           </button>
           {!modelFilesMode && <button

@@ -35,16 +35,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-
-function captureDecoder() {
-  const createElement = document.createElement.bind(document);
-  const video = createElement('video');
-  vi.spyOn(document, 'createElement').mockImplementation((tag, options) =>
-    tag === 'video' ? video : createElement(tag, options),
-  );
-  return video;
+function loadedDecoder() {
+  const decoder = vi.mocked(HTMLMediaElement.prototype.load).mock.contexts[0];
+  if (!(decoder instanceof HTMLVideoElement)) throw new Error('Expected a video decoder');
+  return decoder;
 }
-
 
 function setVideoMetadata(video: HTMLVideoElement, width = 1920, height = 1080, duration = 1.25) {
   Object.defineProperties(video, {
@@ -78,7 +73,7 @@ describe('test_studio_loads_message_media_through_authenticated_blob_urls（行�
     const fetchMedia = vi.spyOn(mediaApi, 'fetchMedia').mockReturnValue(new Promise((resolve) => { resolveBlob = resolve; }));
     const view = render(<MediaPartView part={{ type: 'image', media }} />);
     view.unmount();
-    await act(async () => resolveBlob(new Blob(['late'])));
+    await act(async () => { resolveBlob(new Blob(['late'])); });
     expect(fetchMedia.mock.calls[0][1]?.aborted).toBe(true);
     expect(createObjectURL).not.toHaveBeenCalled();
   });
@@ -88,13 +83,12 @@ describe('test_studio_renders_video_first_frame_posters（行为；接线单独�
   it('首帧按最大宽度缩放并生成海报，卸载释放海报和离屏解码器', async () => {
     const view = render(<VideoWithFirstFrame src="blob:video" controls />);
     const visibleVideo = view.container.querySelector('video')!;
-    const load = vi.mocked(HTMLMediaElement.prototype.load);
-    const decoder = load.mock.contexts[0] as HTMLVideoElement;
+    const decoder = loadedDecoder();
     setVideoMetadata(decoder);
     const drawImage = vi.fn();
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
     const posterBlob = new Blob(['poster'], { type: 'image/jpeg' });
-    const toBlob = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => callback(posterBlob));
+    const toBlob = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => { callback(posterBlob); });
     await act(async () => { decoder.dispatchEvent(new Event('loadeddata')); });
     expect(drawImage).toHaveBeenCalledWith(decoder, 0, 0, 1280, 720);
     expect(toBlob).toHaveBeenCalledWith(expect.any(Function), 'image/jpeg', 0.85);
@@ -111,7 +105,7 @@ describe('test_studio_renders_video_first_frame_posters（行为；接线单独�
   it('消息视频实际展示带控制条的视频组件', async () => {
     vi.spyOn(mediaApi, 'fetchMedia').mockResolvedValue(new Blob(['video']));
     const view = render(<MediaPartView part={{ type: 'video', media }} />);
-    await waitFor(() => expect(view.container.querySelector('video')).toHaveAttribute('src', 'blob:protected'));
+    await waitFor(() => { expect(view.container.querySelector('video')).toHaveAttribute('src', 'blob:protected'); });
     expect(view.container.querySelector('video')).toHaveAttribute('controls');
     expect(view.container.querySelector('video')).toHaveClass('message-media', 'media-video');
   });
@@ -126,10 +120,10 @@ describe('test_studio_validates_video_metadata_before_uploading_media（行为�
   it('元数据就绪前不上传，就绪后携带真实尺寸和时长', async () => {
     const { result } = renderHook(() => useChatAttachments('session', 0, vi.fn()));
     const file = new File(['video'], 'clip.mp4', { type: 'video/mp4' });
-    act(() => result.current.selectAttachments([file] as unknown as FileList));
-    const decoder = captureDecoder();
+    act(() => { result.current.selectAttachments([file]); });
     const upload = vi.spyOn(mediaApi, 'uploadMedia').mockResolvedValue({ media, created_at: '' });
     const pending = result.current.uploadAttachments();
+    const decoder = loadedDecoder();
     expect(upload).not.toHaveBeenCalled();
     expect(HTMLMediaElement.prototype.load).toHaveBeenCalled();
     setVideoMetadata(decoder);
@@ -145,10 +139,10 @@ describe('test_studio_validates_video_metadata_before_uploading_media（行为�
     vi.useFakeTimers();
     const { result } = renderHook(() => useChatAttachments('session', 0, vi.fn()));
     const file = new File(['video'], 'bad.mp4', { type: 'video/mp4' });
-    act(() => result.current.selectAttachments([file] as unknown as FileList));
-    const decoder = captureDecoder();
+    act(() => { result.current.selectAttachments([file]); });
     const upload = vi.spyOn(mediaApi, 'uploadMedia');
     const rejected = expect(result.current.uploadAttachments()).rejects.toThrow('Unable to read video metadata');
+    const decoder = loadedDecoder();
     if (failure === 'timeout') {
       await vi.advanceTimersByTimeAsync(15_000);
     } else if (failure === 'error') {
@@ -166,8 +160,8 @@ describe('test_studio_validates_video_metadata_before_uploading_media（行为�
   });
 
   it('单独读取元数据也会释放 URL', async () => {
-    const decoder = captureDecoder();
     const pending = mediaMetadata(new File(['video'], 'clip.mp4'), 'video');
+    const decoder = loadedDecoder();
     setVideoMetadata(decoder, 640, 480, 2);
     decoder.dispatchEvent(new Event('loadedmetadata'));
     await expect(pending).resolves.toEqual({ width: 640, height: 480, duration_ms: 2000 });
@@ -217,6 +211,6 @@ describe('test_studio_fetches_protected_message_media_and_documents（行为）'
     fireEvent.click(screen.getByRole('button'));
     expect(await screen.findByText('Download failed — click to retry')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button'));
-    await waitFor(() => expect(fetchMedia).toHaveBeenCalledTimes(2));
+    await waitFor(() => { expect(fetchMedia).toHaveBeenCalledTimes(2); });
   });
 });

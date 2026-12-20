@@ -14,12 +14,39 @@ import { ggufShard } from '@shared/inference/models/gguf-shard';
 
 import type { ModelCatalog } from '@shared/types/catalog';
 
-export function ModelSettingsDialogView({ catalog, refreshRuntime, connectionScope, configureInstance, renderContext, renderLoadContext, apiEndpoint, disabled = false, loadReady = true, onLoad, onSave, externalError, dflash2 }: {
-  catalog: ModelCatalog; refreshRuntime: () => Promise<unknown>; connectionScope: () => () => boolean;
-  configureInstance: (...args: Parameters<SharedRuntimeApi['configureInstance']>) => Promise<Awaited<ReturnType<SharedRuntimeApi['configureInstance']>> | null>;
-  renderContext: (modelName: string) => ReactNode; renderLoadContext: () => ReactNode; apiEndpoint?: string; disabled?: boolean; externalError?: ReactNode; dflash2?: ReactNode;
-  loadReady?: boolean; onLoad?: () => Promise<unknown>; onSave?: () => Promise<unknown>;
-}) {
+interface ModelSettingsDialogViewProps {
+  catalog: ModelCatalog;
+  refreshRuntime: () => Promise<unknown>;
+  connectionScope: () => () => boolean;
+  configureInstance: (
+    ...args: Parameters<SharedRuntimeApi['configureInstance']>
+  ) => Promise<Awaited<ReturnType<SharedRuntimeApi['configureInstance']>> | null>;
+  renderContext: (modelName: string) => ReactNode;
+  renderLoadContext: () => ReactNode;
+  apiEndpoint?: string;
+  disabled?: boolean;
+  externalError?: ReactNode;
+  dflash2?: ReactNode;
+  loadReady?: boolean;
+  onLoad?: () => Promise<unknown>;
+  onSave?: () => Promise<unknown>;
+}
+
+export function ModelSettingsDialogView({
+  catalog,
+  refreshRuntime,
+  connectionScope,
+  configureInstance,
+  renderContext,
+  renderLoadContext,
+  apiEndpoint,
+  disabled = false,
+  loadReady = true,
+  onLoad,
+  onSave,
+  externalError,
+  dflash2,
+}: ModelSettingsDialogViewProps) {
   const { tr, Dialog, Switch } = useSharedDisplay();
   const [section, setSection] = useState('context');
   const [pinned, setPinned] = useState(false);
@@ -65,7 +92,7 @@ export function ModelSettingsDialogView({ catalog, refreshRuntime, connectionSco
       ].map(([value, label], index, sections) => <button type="button" role="tab" key={value}
         id={`model-settings-tab-${value}`} aria-controls={`model-settings-section-${value}`}
         aria-selected={section === value} tabIndex={section === value ? 0 : -1}
-        onClick={() => setSection(value)} onKeyDown={event => {
+        onClick={() => { setSection(value); }} onKeyDown={event => {
           if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
           event.preventDefault();
           const target = sections[event.key === 'Home' ? 0 : event.key === 'End' ? sections.length - 1 : (index + 1) % sections.length][0];

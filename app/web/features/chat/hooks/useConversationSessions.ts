@@ -33,9 +33,9 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
       (instance) => instance.model === selectedModel && ['ready', 'busy'].includes(instance.state),
     );
   useEffect(() => {
-    const refresh = () => setImportRevision((current) => current + 1);
+    const refresh = () => { setImportRevision((current) => current + 1); };
     window.addEventListener('mfq:sessions-imported', refresh);
-    return () => window.removeEventListener('mfq:sessions-imported', refresh);
+    return () => { window.removeEventListener('mfq:sessions-imported', refresh); };
   }, []);
 
   useEffect(() => {
@@ -81,7 +81,7 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
           activeId === useConversationStore.getState().activeId
         ) setError(errorMessage(cause));
       });
-    return () => controller.abort();
+    return () => { controller.abort(); };
   }, [activeId, connectionRevision]);
 
   const selectSession = useCallback(

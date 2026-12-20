@@ -76,7 +76,7 @@ it('locks cache cleanup while confirmation is pending and only clears its model'
   expect(button).toBeDisabled();
   expect(state.clearRuntimeCache).not.toHaveBeenCalled();
   await act(async () => { confirm(true); });
-  await waitFor(() => expect(state.success).toHaveBeenCalledTimes(1));
+  await waitFor(() => { expect(state.success).toHaveBeenCalledTimes(1); });
   expect(state.clearRuntimeCache).toHaveBeenCalledExactlyOnceWith('model-a');
   expect(state.refreshRuntime).toHaveBeenCalledExactlyOnceWith(false);
 });
@@ -114,7 +114,7 @@ it('does not report stale cleanup errors after leaving resources', async () => {
   state.clearRuntimeCache.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
   const view = render(<CachePage />);
   fireEvent.click(screen.getByRole('button', { name: 'Clear this model’s prefix cache' }));
-  await waitFor(() => expect(state.clearRuntimeCache).toHaveBeenCalledOnce());
+  await waitFor(() => { expect(state.clearRuntimeCache).toHaveBeenCalledOnce(); });
   view.unmount();
   await act(async () => { reject(new Error('Old service disconnected')); });
   expect(state.error).not.toHaveBeenCalled();

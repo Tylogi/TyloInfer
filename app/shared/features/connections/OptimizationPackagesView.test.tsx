@@ -5,7 +5,7 @@ import { OptimizationPackagesView } from './OptimizationPackagesView';
 
 vi.mock('../../presentation', () => ({ useSharedDisplay: () => ({
   Switch: ({label, checked, disabled, onCheckedChange}: import('../../presentation').SharedSwitchProps) =>
-    <button role="switch" aria-label={label} aria-checked={checked} disabled={disabled} onClick={() => onCheckedChange(!checked)} />,
+    <button role="switch" aria-label={label} aria-checked={checked} disabled={disabled} onClick={() => { onCheckedChange(!checked); }} />,
 }) }));
 const tr = (zh: string) => zh;
 function services(): OptimizationServices {
@@ -21,7 +21,7 @@ function services(): OptimizationServices {
 it('updates the server before reporting a saved package preference', async () => {
   const api = services();
   let finish: (() => void) | undefined;
-  vi.mocked(api.configureOptimization).mockImplementation(() => new Promise(resolve => { finish = () => resolve({ enabled: false }); }));
+  vi.mocked(api.configureOptimization).mockImplementation(() => new Promise(resolve => { finish = () => { resolve({ enabled: false }); }; }));
   render(<OptimizationPackagesView services={api} tr={tr} />);
   const toggle = await screen.findByRole('switch', { name: '启用 qwen4' });
   fireEvent.click(toggle);
@@ -39,7 +39,7 @@ it('waits for the install job and restores progress after the page is reopened',
   const progress = await screen.findByRole('progressbar');
   expect(progress).toHaveAttribute('value', '0.4');
   expect(screen.getByRole('button', { name: '检查可用版本' })).toBeDisabled();
-  await waitFor(() => expect(api.optimizationJob).toHaveBeenCalled(), { timeout: 2500 });
+  await waitFor(() => { expect(api.optimizationJob).toHaveBeenCalled(); }, { timeout: 2500 });
   await screen.findByText('安装完成。重新加载模型后启用。');
 });
 

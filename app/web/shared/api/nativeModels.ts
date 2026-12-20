@@ -12,7 +12,7 @@ export async function modelArtifacts(refresh = false, includeComponents = false)
   return (await modelObjects.list(refresh, includeComponents)).filter(m => m.source === 'local').map(artifactView);
 }
 export async function checkpointAnalysis(id: string, _signal?: AbortSignal): Promise<CheckpointAnalysis> {
-  return analysisView(await modelObjects.get(id), await inspect(id) as unknown as Record<string, unknown>) as CheckpointAnalysis;
+  return analysisView(await modelObjects.get(id), await inspect(id) as unknown as Record<string, unknown>);
 }
 export async function modelCacheProfile(id: string, _signal?: AbortSignal, _includeRecurrent = false): Promise<ModelCacheProfile | null> {
   const [inspection, h] = await Promise.all([inspect(id), hardware()]);
@@ -57,12 +57,12 @@ export async function modelLoadPlan(id: string, p: ModelLoadPlanQuery, _signal?:
   return { context_size: plan.contextSize, max_context: plan.maxContext ?? 32768, precision: plan.precision,
     precisions: plan.cacheMode === 'legacy' ? [8, 6, 4, 3.5, 3, 2.5, 2] : [8, 4], usable: plan.usable, reason: plan.reason as ModelLoadPlan['reason'] };
 }
-export type NativeModelLoadPolicy = {
+export interface NativeModelLoadPolicy {
   jev_weights?: 'stream' | 'vram'; pin?: boolean; idle_ttl_seconds?: number | null; device_ids?: string[];
   jev_priority?: 'primary' | 'jev'; continuous_batching?: number; kv_allocation?: 'safe' | 'streaming'; yarn_enabled?: boolean;
   context_management?: ModelLoadContextSettings; gguf_companions?: string[]; dflash2_artifact_id?: string | null; mtp_artifact_id?: string | null; replace_instance_id?: string;
   mtp_enabled?: boolean; load_native_mtp?: boolean;
-};
+}
 async function settingsForLoad(model: Awaited<ReturnType<typeof selectModel>>, contextSize: number | null, prefillChunkSize: number | 'auto', policy: NativeModelLoadPolicy) {
   const inspection = await inspect(model.id), details = record(inspection), config = record(inspection.config);
   const maximum = record(config.text_config ?? config).max_position_embeddings;

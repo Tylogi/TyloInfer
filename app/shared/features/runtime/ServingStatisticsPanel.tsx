@@ -7,13 +7,22 @@ import '@shared/features/runtime/serving.css';
 import { LiveThroughputPanel } from '@shared/features/runtime/LiveThroughputPanel';
 import { ExpertHeatmap } from '@shared/features/runtime/ExpertHeatmap';
 
-type StatisticsProps = { data?: ServingStatistics | null; scope: ServingStatistics['scope']; model?: string };
+interface StatisticsProps { data?: ServingStatistics | null; scope: ServingStatistics['scope']; model?: string }
 
-export function ServingStatisticsPanel({ data, error, unavailable, scope, onScopeChange, model }: StatisticsProps & {
+type ServingStatisticsPanelProps = StatisticsProps & {
   error?: string | null;
   unavailable?: string;
   onScopeChange: (scope: ServingStatistics['scope']) => void;
-}) {
+};
+
+export function ServingStatisticsPanel({
+  data,
+  error,
+  unavailable,
+  scope,
+  onScopeChange,
+  model,
+}: ServingStatisticsPanelProps) {
   const { tr } = useSharedDisplay();
   const totals = data?.totals;
   const activity = data?.activity.filter(item => !model || item.model === model);
@@ -24,8 +33,8 @@ export function ServingStatisticsPanel({ data, error, unavailable, scope, onScop
     <div className="serving-heading">
       <SectionLabel title={tr('服务统计', 'Serving statistics')} subtitle={model || tr('所有模型', 'All models')} />
       <div className="serving-scope" role="group" aria-label={tr('统计范围', 'Statistics scope')}>
-        <button type="button" aria-pressed={scope === 'session'} onClick={() => onScopeChange('session')}>{tr('本次运行', 'Session')}</button>
-        <button type="button" aria-pressed={scope === 'alltime'} onClick={() => onScopeChange('alltime')}>{tr('全部历史', 'All time')}</button>
+        <button type="button" aria-pressed={scope === 'session'} onClick={() => { onScopeChange('session'); }}>{tr('本次运行', 'Session')}</button>
+        <button type="button" aria-pressed={scope === 'alltime'} onClick={() => { onScopeChange('alltime'); }}>{tr('全部历史', 'All time')}</button>
       </div>
     </div>
     {unavailable && <p className="configuration-effect" role="status">{unavailable}</p>}
@@ -60,7 +69,9 @@ export function ServingStatisticsPanel({ data, error, unavailable, scope, onScop
   </>;
 }
 
-export function ServingTotalsPanel({ data, scope, runtime, model }: StatisticsProps & { runtime: RuntimeStatus | null }) {
+type ServingTotalsPanelProps = StatisticsProps & { runtime: RuntimeStatus | null };
+
+export function ServingTotalsPanel({ data, scope, runtime, model }: ServingTotalsPanelProps) {
   const { tr } = useSharedDisplay();
   const uptime = data ? Math.max(0, Date.now() / 1000 - data.started_at) : runtime?.uptime_seconds;
   const active = data?.activity.filter(item => !model || item.model === model)

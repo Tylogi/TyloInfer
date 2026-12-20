@@ -38,7 +38,7 @@ describe('test_assistant_markdown_recovers_fully_escaped_structural_line_breaks'
     const view = render(renderMarkdown(text, false, true));
     expect(await screen.findAllByRole('listitem')).toHaveLength(2);
     view.rerender(renderMarkdown(text, false, false));
-    await waitFor(() => expect(screen.queryByRole('list')).not.toBeInTheDocument());
+    await waitFor(() => { expect(screen.queryByRole('list')).not.toBeInTheDocument(); });
     expect(view.container).toHaveTextContent(text);
   });
 
@@ -48,7 +48,7 @@ describe('test_assistant_markdown_recovers_fully_escaped_structural_line_breaks'
     String.raw`plain\ntext`,
   ])('行为：修复开关不破坏 JSON、代码或普通文本 %s', async (text) => {
     const view = render(renderMarkdown(text, false, true));
-    await waitFor(() => expect(view.container.querySelector('div.rich-text')).not.toBeNull());
+    await waitFor(() => { expect(view.container.querySelector('div.rich-text')).not.toBeNull(); });
     expect(view.container.querySelector('li')).toBeNull();
     expect(view.container.textContent).toContain(text.startsWith('```') ? 'const text = "\\n";' : text);
   });
@@ -95,14 +95,14 @@ describe('test_model_hub_accepts_repository_links_and_downloads_into_the_model_c
     fireEvent.change(screen.getByPlaceholderText('Model name, owner/repo, or repository URL'), { target: { value: `https://${host}/team/model/tree/main` } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     const download = await screen.findByRole('button', { name: 'Download' });
-    await waitFor(() => expect(download).toBeEnabled());
+    await waitFor(() => { expect(download).toBeEnabled(); });
     expect(inspect).toHaveBeenCalledExactlyOnceWith(
       `https://${host}/team/model/tree/main`,
       'huggingface',
       expect.any(AbortSignal),
     );
     fireEvent.click(download);
-    await waitFor(() => expect(createJob).toHaveBeenCalledExactlyOnceWith(`download.${provider}`, {
+    await waitFor(() => { expect(createJob).toHaveBeenCalledExactlyOnceWith(`download.${provider}`, {
       repo_id: 'team/model',
       max_workers: 8,
       destination: `models/${provider}/team/model/model`,
@@ -113,7 +113,7 @@ describe('test_model_hub_accepts_repository_links_and_downloads_into_the_model_c
         'tokenizer*', 'processor*', 'preprocessor*',
       ],
       expected_bytes: 4096,
-    }));
+    }); });
     expect(addJob).toHaveBeenCalledWith(job);
   });
 });

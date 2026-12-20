@@ -12,6 +12,6 @@ export async function checkLocalPort(net: typeof import('node:net'), port: numbe
         reject(new ServerError(400, 'listener_change_failed', `Could not use the server port ${port}`));
       }
     });
-    server.listen({ host, port }, () => server.close(() => resolve()));
+    server.listen({ host, port }, () => server.close(() => { resolve(); }));
   });
 }

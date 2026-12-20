@@ -24,7 +24,7 @@ export class HttpRequest {
     });
   }
 
-  private stream(): void {
+  private stream() {
     if (!this.reply.raw.headersSent)
       this.reply.raw.writeHead(200, {
         "content-type": "text/event-stream; charset=utf-8",
@@ -33,21 +33,21 @@ export class HttpRequest {
       });
   }
 
-  async event(name: string, value: unknown, id?: string): Promise<void> {
+  async event(name: string, value: unknown, id?: string) {
     this.stream();
     await this.write(
       `${id === undefined ? "" : `id: ${id}\n`}event: ${name}\ndata: ${JSON.stringify(value)}\n\n`,
     );
   }
 
-  async data(value: unknown): Promise<void> {
+  async data(value: unknown) {
     this.stream();
     await this.write(
       `data: ${typeof value === "string" ? value : JSON.stringify(value)}\n\n`,
     );
   }
 
-  private async write(value: string): Promise<void> {
+  private async write(value: string) {
     this.signal.throwIfAborted();
     if (!this.reply.raw.write(value))
       await once(this.reply.raw, "drain", { signal: this.signal });

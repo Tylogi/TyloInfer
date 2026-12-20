@@ -1,3 +1,6 @@
+import type { Model } from '../../../../shared/inference/models/model';
+import type { Models, ModelProfile, RemoteNode } from '../../../../shared/inference/models/models';
+import type { FileEntry } from '../../../../shared/inference/models/model-files';
 import { request } from '../client';
 import type {
   LoadOptions,
@@ -24,39 +27,8 @@ export type {
   ModelAnalysis,
 } from '../../../../shared/inference/models/types';
 
-export interface ModelFile {
-  path: string;
-  bytes: number;
-  modified: number;
-  inode: number;
-}
-export interface ModelDeletion {
-  token: string;
-  files: ModelFile[];
-  bytes: number;
-}
-export interface ModelMetric {
-  id: number;
-  modelId: string;
-  createdAt: string;
-  usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number } | null;
-  metrics: Record<string, unknown> | null;
-}
-export interface RemoteNode {
-  id: string;
-  name: string;
-  url: string;
-  enabled: boolean;
-  keyEnvironment?: string;
-  models?: Record<string, string>;
-  health?: { healthy: boolean; error?: string; checkedAt: string };
-}
-export interface ModelProfile {
-  id: string;
-  name: string;
-  modelId: string;
-  options: LoadOptions;
-}
+export type { RemoteNode };
+
 const endpoint = (id: string) => `/api/models/${encodeURIComponent(id)}`;
 
 export const modelObjects = {
@@ -137,10 +109,10 @@ export const modelObjects = {
       body: JSON.stringify(options),
     });
   },
-  async files(id: string): Promise<ModelFile[]> {
-    return (await request<{ files: ModelFile[] }>(`${endpoint(id)}/files`)).files;
+  async files(id: string) {
+    return (await request<{ files: FileEntry[] }>(`${endpoint(id)}/files`)).files;
   },
-  deletion(id: string): Promise<ModelDeletion> {
+  deletion(id: string): ReturnType<Model['deletion']> {
     return request(`${endpoint(id)}/deletion`);
   },
   remove(id: string, token: string): Promise<{ deleted: string }> {
@@ -159,22 +131,22 @@ export const modelObjects = {
       body: JSON.stringify({ action, parameters }),
     });
   },
-  async logs(id: string): Promise<Array<{ time: string; message: string }>> {
+  async logs(id: string) {
     return (
-      await request<{ logs: Array<{ time: string; message: string }> }>(`${endpoint(id)}/logs`)
+      await request<{ logs: ReturnType<Model['logs']> }>(`${endpoint(id)}/logs`)
     ).logs;
   },
   resources(): Promise<ModelResources> {
     return request('/api/resources');
   },
-  async metrics(model?: string): Promise<ModelMetric[]> {
+  async metrics(model?: string) {
     return (
-      await request<{ metrics: ModelMetric[] }>(
+      await request<{ metrics: ReturnType<Models['metrics']> }>(
         `/api/metrics${model ? `?model=${encodeURIComponent(model)}` : ''}`,
       )
     ).metrics;
   },
-  async nodes(refresh = false): Promise<RemoteNode[]> {
+  async nodes(refresh = false) {
     return (await request<{ nodes: RemoteNode[] }>(`/api/nodes${refresh ? '?refresh=true' : ''}`))
       .nodes;
   },
@@ -188,8 +160,8 @@ export const modelObjects = {
   removeNode(id: string): Promise<unknown> {
     return request(`/api/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
-  async aliases(): Promise<Array<{ alias: string; modelId: string }>> {
-    return (await request<{ aliases: Array<{ alias: string; modelId: string }> }>('/api/aliases'))
+  async aliases() {
+    return (await request<{ aliases: ReturnType<Models['aliases']> }>('/api/aliases'))
       .aliases;
   },
   setAlias(alias: string, model: string): Promise<unknown> {
@@ -201,10 +173,10 @@ export const modelObjects = {
   removeAlias(alias: string): Promise<unknown> {
     return request(`/api/aliases/${encodeURIComponent(alias)}`, { method: 'DELETE' });
   },
-  async profiles(): Promise<ModelProfile[]> {
-    return (await request<{ profiles: ModelProfile[] }>('/api/profiles')).profiles;
+  async profiles() {
+    return (await request<{ profiles: ReturnType<Models['profiles']> }>('/api/profiles')).profiles;
   },
-  saveProfile(profile: Omit<ModelProfile, 'id'> & { id?: string }): Promise<{ id: string }> {
+  saveProfile(profile: ModelProfile): Promise<{ id: string }> {
     return request('/api/profiles', { method: 'POST', body: JSON.stringify(profile) });
   },
   removeProfile(id: string): Promise<unknown> {

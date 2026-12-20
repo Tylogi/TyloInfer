@@ -148,7 +148,7 @@ test('native configuration reload preserves the worker weight budget and still g
   const model = await runtime.models.register(path);
   await model.load({ contextSize: 128 });
   const capabilities = (await model.status()).runtime;
-  if (!capabilities.resident_weight_dynamic_budget) return t.skip('Worker has no dynamic weight budget');
+  if (!capabilities?.resident_weight_dynamic_budget) { t.skip('Worker has no dynamic weight budget'); return; }
   await model.unload();
   const weightBytes = 256 * 1024 * 1024;
   await runtime.models.policy.configure({ weightBytes });
@@ -156,6 +156,7 @@ test('native configuration reload preserves the worker weight budget and still g
   const previous = (await model.status()).runtime;
   await model.configure({ contextSize: 256 });
   const current = (await model.status()).runtime;
+  assert.ok(previous && current);
   assert.notEqual(previous.instance_id, current.instance_id);
   assert.equal(current.resident_weight_budget_bytes, weightBytes);
   const prefixHotBytes = 16 * 1024 * 1024;
@@ -166,7 +167,7 @@ test('native configuration reload preserves the worker weight budget and still g
     await runtime.models.policy.configure({ prefixRamBytes });
     await runtime.models.policy.configure({ prefixHotBytes });
     const after = (await model.status()).runtime;
-    assert.equal(after.prefix_cache_ram_max_bytes, prefixRamBytes);
+    assert.equal(after?.prefix_cache_ram_max_bytes, prefixRamBytes);
   }
   const events = [];
   for await (const event of model.generate([{ role: 'user', content: 'ab' }], { maxTokens: 2, topK: 1 }))
@@ -192,7 +193,7 @@ test(
       maxRequests: 2,
     });
     const model = await runtime.models.register(path);
-    const metadata = await runtime.models.inspect(model.record);
+    const metadata = await runtime.models.inspect(model['record']);
     const cli = JSON.parse(
       execFileSync(executable, ['--model', path, '--inspect-model-json'], { encoding: 'utf8' }),
     );
@@ -217,7 +218,7 @@ test(
     assert.equal(events.at(-1), 'usage');
     await sleep(550);
     const first = (await model.status()).runtime;
-    assert.ok(first.sequence >= 1);
+    assert.ok(first?.activity && typeof first.sequence === 'number' && first.sequence >= 1);
     assert.equal(first.instance_id, first.activity.instance_id);
     const transport = runtime.models.options.host!;
     const unload = t.mock.method(transport, 'request');
@@ -228,7 +229,7 @@ test(
     await assert.rejects(model.unload(), /temporary transport failure/);
     unload.mock.restore();
     assert.equal(model.describe().state, 'loaded');
-    assert.equal((await model.status()).runtime.instance_id, first.instance_id);
+    assert.equal((await model.status()).runtime?.instance_id, first.instance_id);
     await model.unload();
     assert.equal(runtime.models.resources().loadedModels, 0);
     const host = runtime.models.options.host!;
@@ -237,7 +238,7 @@ test(
     assert.equal((await runtime.hardware()).engines, 0);
     await model.load();
     await sleep(550);
-    assert.notEqual((await model.status()).runtime.instance_id, first.instance_id);
+    assert.notEqual((await model.status()).runtime?.instance_id, first.instance_id);
   },
 );
 
@@ -270,13 +271,13 @@ test(
     await checkpoint(path);
     await host.start(executable);
     const summary = await host.request('model.inspect', { path, companions: [] });
-    assert.ok(summary.tensor_count > 1);
+    assert.ok(typeof summary.tensor_count === 'number' && summary.tensor_count > 1);
     assert.equal(summary.tensors, undefined);
     const page = await host.request('model.inspect', { path, companions: [], offset: 1, limit: 2 });
-    assert.equal(Object.keys(page.tensors).length, 2);
+    assert.equal(Object.keys(page.tensors ?? {}).length, 2);
     const batch = await Promise.all(Array.from({ length: 8 }, (_, offset) =>
       host.request('model.inspect', { path, companions: [], offset, limit: 1 })));
-    for (const entry of batch) assert.equal(Object.keys(entry.tensors).length, 1);
+    for (const entry of batch) assert.equal(Object.keys(entry.tensors ?? {}).length, 1);
     assert.equal((await host.hardware()).engines, 0);
     const worker = (model: string, file = path, bytes = 60) =>
       new Engine({
@@ -366,8 +367,9 @@ test('live acceptance checks the Server and unloads only the model it started', 
     const { stdout } = await promisify(execFile)(process.execPath, args);
     const report = JSON.parse(stdout);
     assert.equal(report.status, 'pass');
-    const passed = report.checks.filter((item: { status: string }) => item.status === 'pass')
-      .map((item: { check: string }) => item.check);
+    const checks: { status: string; check: string }[] = report.checks;
+    const passed = checks.filter((item) => item.status === 'pass')
+      .map((item) => item.check);
     for (const name of ['chat_cold', 'chat_warm_sse', 'agent_anthropic_sse']) assert.ok(passed.includes(name));
     assert.equal(passed.includes('model_unload'), !preloaded);
     assert.equal(model.describe().state, preloaded ? 'loaded' : 'unloaded');
@@ -375,7 +377,7 @@ test('live acceptance checks the Server and unloads only the model it started', 
 });
 
 test('QSA reports the loaded packed KV precision and clears it when switching to block encoding', native, async t => {
-  if (process.platform === 'darwin') return t.skip('requires the CUDA block cache');
+  if (process.platform === 'darwin') { t.skip('requires the CUDA block cache'); return; }
   const directory = await mkdtemp(join(tmpdir(), 'tylo-packed-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, 'tiny');
@@ -416,7 +418,7 @@ test('QSA reports the loaded packed KV precision and clears it when switching to
 
 test('cancel during visual preparation frees the request while the host still owns the files', native, async t => {
   if (process.platform === 'darwin' || ['ffmpeg', 'ffprobe'].some(name => spawnSync(name, ['-version']).status !== 0))
-    return t.skip('requires CUDA, ffmpeg and ffprobe');
+    { t.skip('requires CUDA, ffmpeg and ffprobe'); return; }
   const directory = await mkdtemp(join(tmpdir(), 'tylo-cancel-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, 'tiny');
@@ -465,7 +467,7 @@ test('cancel during visual preparation frees the request while the host still ow
 
 async function verifyVideoSession(t: TestContext, family: 'qwen4' | 'qwen3_5') {
   if (process.platform === 'darwin' || ['ffmpeg', 'ffprobe'].some(name => spawnSync(name, ['-version']).status !== 0))
-    return t.skip('requires CUDA, ffmpeg and ffprobe');
+    { t.skip('requires CUDA, ffmpeg and ffprobe'); return; }
   const directory = await mkdtemp(join(tmpdir(), 'tylo-video-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, 'tiny');
@@ -597,7 +599,7 @@ for (const family of ['D1', 'D3'] as const) {
           return;
         }
         if (['ffmpeg', 'ffprobe'].some(name => spawnSync(name, ['-version']).status !== 0))
-          return child.skip('requires ffmpeg and ffprobe');
+          { child.skip('requires ffmpeg and ffprobe'); return; }
         const png = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=green:size=256x256',
           '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-']);
         const clip = join(directory, 'sample.mp4');

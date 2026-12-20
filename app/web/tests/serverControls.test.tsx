@@ -30,7 +30,7 @@ beforeEach(() => {
   vi.mocked(runtimeApi.configureMemoryPolicy).mockResolvedValue({ operation_id: 'plan' });
   vi.mocked(jobsApi.getJob).mockResolvedValue({ id: 'plan' } as Awaited<ReturnType<typeof jobsApi.getJob>>);
 });
-afterEach(() => setApiBaseUrl(''));
+afterEach(() => { setApiBaseUrl(''); });
 
 it('edits aliases without changing names and displays the selected alias', async () => {
   vi.mocked(runtimeApi.modelAliases).mockResolvedValue({ aliases: { first: 'fast' } });
@@ -51,28 +51,28 @@ it('always displays the actual managed directory and allows a manual location wi
   fireEvent.change(screen.getByRole('textbox', { name: 'Prefix cache directory' }), { target: { value: '/cache/prefix' } });
   expect(screen.getByText('/data/tyloinfer/prefix-cache', { exact: false })).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
-  await waitFor(() => expect(runtimeApi.configureMemoryPolicy).toHaveBeenCalledExactlyOnceWith({ prefix_directory: '/cache/prefix' }));
+  await waitFor(() => { expect(runtimeApi.configureMemoryPolicy).toHaveBeenCalledExactlyOnceWith({ prefix_directory: '/cache/prefix' }); });
 });
 
 it('defaults to automatic budgets and submits explicit aggregate limits', async () => {
   render(<MemoryBudgetControls residency="96 GiB" />);
   const model = screen.getByRole('combobox', { name: 'Total model residency mode' });
-  await waitFor(() => expect(model).toBeEnabled());
+  await waitFor(() => { expect(model).toBeEnabled(); });
   expect(model).toHaveValue('automatic');
   expect(screen.getByRole('combobox', { name: 'Prefix RAM allowance mode' })).toHaveValue('automatic');
   fireEvent.change(model, { target: { value: 'manual' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply budgets' }));
-  await waitFor(() => expect(runtimeApi.configureMemoryPolicy).toHaveBeenCalledExactlyOnceWith({ total_limit_bytes: null, model_limit_bytes: 64 * 2 ** 30, prefix_limit_bytes: null }));
+  await waitFor(() => { expect(runtimeApi.configureMemoryPolicy).toHaveBeenCalledExactlyOnceWith({ total_limit_bytes: null, model_limit_bytes: 64 * 2 ** 30, prefix_limit_bytes: null }); });
 });
 
 it('does not fetch an old cache-directory job from a different server', async () => {
-  let resolve!: (value: { operation_id: string }) => void;
-  vi.mocked(runtimeApi.configureMemoryPolicy).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+  const { promise, resolve } = Promise.withResolvers<Awaited<ReturnType<typeof runtimeApi.configureMemoryPolicy>>>();
+  vi.mocked(runtimeApi.configureMemoryPolicy).mockReturnValueOnce(promise);
   render(<PrefixCacheControls budget={100 * 2 ** 30} />);
   await screen.findByText('/data/tyloinfer/prefix-cache', { exact: false });
   fireEvent.change(screen.getByLabelText('SSD budget mode'), { target: { value: 'manual' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
-  await waitFor(() => expect(runtimeApi.configureMemoryPolicy).toHaveBeenCalledOnce());
+  await waitFor(() => { expect(runtimeApi.configureMemoryPolicy).toHaveBeenCalledOnce(); });
   setApiBaseUrl('https://second.invalid');
   await act(async () => { resolve({ operation_id: 'old-plan' }); });
   expect(jobsApi.getJob).not.toHaveBeenCalled();
@@ -87,7 +87,7 @@ it('does not add an old cache-directory job after navigating away', async () => 
   await screen.findByText('/data/tyloinfer/prefix-cache', { exact: false });
   fireEvent.change(screen.getByLabelText('SSD budget mode'), { target: { value: 'manual' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
-  await waitFor(() => expect(jobsApi.getJob).toHaveBeenCalledOnce());
+  await waitFor(() => { expect(jobsApi.getJob).toHaveBeenCalledOnce(); });
   view.unmount();
   await act(async () => { resolve({ id: 'old-plan' } as Awaited<ReturnType<typeof jobsApi.getJob>>); });
   expect(state.addJob).not.toHaveBeenCalled();
@@ -95,13 +95,13 @@ it('does not add an old cache-directory job after navigating away', async () => 
 });
 
 it('does not show a stale alias-save confirmation after leaving service settings', async () => {
-  let resolve!: (value: { aliases: Record<string, string> }) => void;
-  vi.mocked(runtimeApi.configureModelAliases).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+  const { promise, resolve } = Promise.withResolvers<Awaited<ReturnType<typeof runtimeApi.configureModelAliases>>>();
+  vi.mocked(runtimeApi.configureModelAliases).mockReturnValueOnce(promise);
   const view = render(<ModelAliasMapping models={['first']} selectedModel="first" />);
   await screen.findByText('fast');
   fireEvent.click(screen.getByRole('button', { name: 'Alias mapping' }));
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-  await waitFor(() => expect(runtimeApi.configureModelAliases).toHaveBeenCalledOnce());
+  await waitFor(() => { expect(runtimeApi.configureModelAliases).toHaveBeenCalledOnce(); });
   view.unmount();
   await act(async () => { resolve({ aliases: { first: 'saved' } }); });
   expect(toast.success).not.toHaveBeenCalled();

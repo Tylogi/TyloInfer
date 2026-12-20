@@ -35,7 +35,7 @@ export class Media {
     this.documents = new Documents(database, this);
   }
 
-  async put(source: Uint8Array | AsyncIterable<Uint8Array>, details: { name: string; mimeType: string }): Promise<MediaRecord> {
+  async put(source: Uint8Array | AsyncIterable<Uint8Array>, details: Pick<MediaRecord, 'name' | 'mimeType'>): Promise<MediaRecord> {
     if (typeof details.name !== 'string' || !details.name.trim() || details.name.length > 1024 || /[\x00-\x1f\x7f]/.test(details.name)) {
       throw new ServerError(400, 'invalid_media_name', 'A valid media name is required.');
     }

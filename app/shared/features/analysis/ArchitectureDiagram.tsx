@@ -1,12 +1,18 @@
+import type { AnalysisProps } from './analysisData';
 import { useSharedDisplay } from '../../presentation';
 import { useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
-import type { CheckpointAnalysis } from '@shared/types/api';
 import { Icon } from '@shared/ui/display';
-import type { Translate } from '@shared/features/analysis/analysisData';
+import type { Translate } from '@shared/presentation';
 import { architectureReference, architectureSchedule, architectureViews, type ArchitectureView } from '@shared/features/analysis/architectureData';
 
-function ArchitectureFlow({ view, tr, onSelect }: { view: ArchitectureView; tr: Translate; onSelect: (id: string) => void }) {
+interface ArchitectureFlowProps {
+  view: ArchitectureView;
+  tr: Translate;
+  onSelect: (id: string) => void;
+}
+
+function ArchitectureFlow({ view, tr, onSelect }: ArchitectureFlowProps) {
   const marker = useId().replaceAll(':', '');
   const nodes = new Map(view.nodes.map(node => [node.id, node]));
   return <svg className="architecture-flow" viewBox={`0 0 360 ${view.height}`} role="img" aria-label={`${view.title} · ${tr('架构细节', 'architecture detail')}`}>
@@ -21,7 +27,7 @@ function ArchitectureFlow({ view, tr, onSelect }: { view: ArchitectureView; tr: 
     })}
     {view.nodes.map(node => <g key={node.id} className={node.action ? 'architecture-action' : undefined}
       {...(node.action ? { role: 'button', tabIndex: 0, 'aria-label': `${tr('查看', 'Inspect')} ${node.title}`,
-        onClick: () => onSelect(node.action!), onKeyDown: (event: KeyboardEvent<SVGGElement>) => {
+        onClick: () => { onSelect(node.action!); }, onKeyDown: (event: KeyboardEvent<SVGGElement>) => {
           if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect(node.action!); }
         } } : {})}>
       <rect x={node.x} y={node.y} width={node.width} height={node.height} rx="8" className={node.accent ? 'architecture-accent' : undefined} />
@@ -31,7 +37,7 @@ function ArchitectureFlow({ view, tr, onSelect }: { view: ArchitectureView; tr: 
   </svg>;
 }
 
-export function ArchitectureDiagram({ analysis, tr }: { analysis: CheckpointAnalysis; tr: Translate }) {
+export function ArchitectureDiagram({ analysis, tr }: AnalysisProps) {
   const { Dialog } = useSharedDisplay();
   const views = useMemo(() => architectureViews(analysis, tr), [analysis, tr]);
   const [choice, setChoice] = useState('overview');
@@ -44,7 +50,7 @@ export function ArchitectureDiagram({ analysis, tr }: { analysis: CheckpointAnal
   function navigation(id: string) {
     return <div className="architecture-tabs" role="tablist" aria-label={tr('架构组件', 'Architecture components')}>
       {views.map(item => <button key={item.id} type="button" role="tab" id={`${id}-${item.id}`} aria-selected={view.id === item.id}
-        aria-controls={`${id}-diagram`} onClick={() => setChoice(item.id)}>{item.title}</button>)}</div>;
+        aria-controls={`${id}-diagram`} onClick={() => { setChoice(item.id); }}>{item.title}</button>)}</div>;
   }
   function content(id: string) {
     return <div role="tabpanel" id={`${id}-diagram`} aria-labelledby={`${id}-${view.id}`}>
@@ -54,7 +60,7 @@ export function ArchitectureDiagram({ analysis, tr }: { analysis: CheckpointAnal
   }
   return <section className="analysis-panel analysis-architecture">
     <div className="analysis-panel-heading"><h2>{tr('架构图', 'Architecture')}</h2><button ref={trigger} type="button" className="architecture-expand"
-      aria-label={tr('放大架构图', 'Expand architecture')} onClick={() => setExpanded(true)}><Icon name="search" size={14} />{tr('放大', 'Expand')}</button></div>
+      aria-label={tr('放大架构图', 'Expand architecture')} onClick={() => { setExpanded(true); }}><Icon name="search" size={14} />{tr('放大', 'Expand')}</button></div>
     {schedule && <div className="architecture-schedule">{schedule}</div>}
     {navigation(prefix)}
     {content(prefix)}

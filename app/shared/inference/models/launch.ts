@@ -17,7 +17,7 @@ export async function launchOptions(
 ): Promise<{ arguments?: string[]; environment?: Record<string, string> }> {
   if (!record.path) return {};
   const name = basename(executable).toLowerCase();
-  const backend = name.match(/metal|hip|cuda/)?.[0] ??
+  const backend = (/metal|hip|cuda/.exec(name))?.[0] ??
     basename(dirname(executable)).toLowerCase();
   const hip = backend === 'hip';
   const metal =

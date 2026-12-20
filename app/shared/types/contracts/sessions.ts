@@ -54,13 +54,13 @@ export interface Session {
 export interface SessionArchive {
   format: 'mfq-session-v1';
   session: Session;
-  messages: Array<{ role: MessageRole; parts: ContentPart[]; created_at: string }>;
-  media: Array<{
+  messages: { role: MessageRole; parts: ContentPart[]; created_at: string }[];
+  media: {
     sha256: string;
     mime_type: string;
     data_base64: string;
     document?: Record<string, unknown> | null;
-  }>;
+  }[];
 }
 
 export interface Message {
@@ -166,7 +166,7 @@ export interface GenerationPresetResource {
     system_prompt?: string | null;
     include_reasoning_history: boolean;
     input_role: 'user' | 'tool';
-    tools: Array<Record<string, unknown>>;
+    tools: Record<string, unknown>[];
     tool_choice: 'auto' | 'none' | 'required' | Record<string, unknown>;
     response_format: { type: 'text' | 'json_object' | 'json_schema'; [key: string]: unknown };
   };
@@ -185,14 +185,14 @@ export interface StreamRequest {
   sampling: SamplingParams;
   system_prompt?: string | null;
   include_reasoning_history: boolean;
-  tools?: Array<{
+  tools?: {
     type: 'function';
     function: {
       name: string;
       description?: string | null;
       parameters: Record<string, unknown>;
     };
-  }>;
+  }[];
   tool_choice?: 'auto' | 'none' | 'required';
   stream: true;
 }

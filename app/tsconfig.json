@@ -8,6 +8,7 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "lib": [
+      "ESNext.Array",
       "ES2024",
       "DOM",
       "DOM.Iterable"
@@ -25,30 +26,18 @@
       "vite/client",
       "@testing-library/jest-dom"
     ],
-    "rootDir": ".",
-    "outDir": "dist",
-    "rewriteRelativeImportExtensions": true,
-    "declaration": true,
-    "verbatimModuleSyntax": true,
-    "erasableSyntaxOnly": true,
-    "noUncheckedIndexedAccess": true
+    "rootDir": ".."
   },
   "include": [
-    "plugins/build.ts",
-    "plugins/client/*.ts",
-    "plugins/client/tests",
-    "*.config.ts",
-    "desktop/**/*.mts",
-    "desktop/**/*.cts",
-    "server/**/*.ts",
-    "plugins/host/*.ts",
-    "shared/inference/**/*.ts"
+    "**/*.ts",
+    "**/*.tsx",
+    "**/*.mts",
+    "**/*.cts"
   ],
   "exclude": [
-    "web/dist",
+    "**/dist",
     "**/node_modules",
-    "desktop/**/*.test.mts",
-    "server/tests",
-    "server/dist"
+    "plugins/lib",
+    "web/artifacts"
   ]
 }

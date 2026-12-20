@@ -4,7 +4,19 @@ import { SectionLabel, TMPanel, UsageBar, EmptyPanel, Icon } from '@shared/ui/di
 import { formatNumber } from '@shared/formatters';
 import { hasSeparateVram } from '@shared/features/runtime/memoryArchitecture';
 
-export function PrefixCacheOverview({ runtime, busy = false, onClear, onTrim }: { runtime?: RuntimeStatus | null; busy?: boolean; onClear?(): void; onTrim?(): void }) {
+interface PrefixCacheOverviewProps {
+  runtime?: RuntimeStatus | null;
+  busy?: boolean;
+  onClear?(): void;
+  onTrim?(): void;
+}
+
+export function PrefixCacheOverview({
+  runtime,
+  busy = false,
+  onClear,
+  onTrim,
+}: PrefixCacheOverviewProps) {
  const { tr,  } = useSharedDisplay();
  const separate = hasSeparateVram(runtime);
  const vramPrefix = separate && runtime?.prefix_cache_hot_tier !== 'ram';

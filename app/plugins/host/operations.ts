@@ -1,3 +1,4 @@
+import type { JobProgress } from '../../shared/types/contracts/jobs.ts';
 import { loadJobProgress } from '../../shared/views/loadProgress.ts';
 import { randomUUID } from 'node:crypto';
 import type { InferenceService } from '../../shared/inference/service.ts';
@@ -6,8 +7,12 @@ import { ServerError } from '../../shared/inference/errors.ts';
 const kinds: Record<string, string> = { 'models/load': 'model.load', 'models/unload': 'model.unload',
   'models/configure': 'model.configure', 'models/register': 'model.register', 'models/discover': 'model.discover',
   'policy/configure': 'runtime.memory.configure' };
-type Operation = { id: string; kind: string; status: string; progress: number; payload: Record<string, unknown>;
-  created_at: string; updated_at: string; error?: { message: string }; progress_data?: ReturnType<typeof loadJobProgress>['progress_data'] };
+
+export interface Operation extends JobProgress {
+  created_at: string;
+  updated_at: string;
+  error?: { message: string } | null;
+}
 
 /** Keeps bounded maintenance history without storing prompts or credentials. */
 export class Operations {

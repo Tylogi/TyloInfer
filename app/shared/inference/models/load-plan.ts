@@ -324,7 +324,7 @@ export class LoadPlanner {
       settings: planned,
     };
   }
-  private components(context: number, precision: number): Array<{ name: string; bytes: number }> {
+  private components(context: number, precision: number): { name: string; bytes: number }[] {
     const profile = this.profile;
     if (!profile) return [];
     const result = profile.fixed_components.map((item) => ({

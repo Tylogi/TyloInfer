@@ -3,13 +3,32 @@ import { Icon, EmptyPanel } from '@shared/ui/display';
 import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
 import { CompactSelect } from '@shared/ui/CompactSelect';
 import type { CheckpointAnalysis, ModelArtifact } from '@shared/types/api';
-export function AnalysisWorkspaceView({ models, selected, analysis, loading, listing, error, onSelect, onRefresh, tr }: {
-  models: ModelArtifact[]; selected: string; analysis?: CheckpointAnalysis | null; loading: boolean; listing: boolean; error?: string | null;
-  onSelect(id: string): void; onRefresh(): void; tr(zh: string, en: string): string;
-}) {
+interface AnalysisWorkspaceViewProps {
+  models: ModelArtifact[];
+  selected: string;
+  analysis?: CheckpointAnalysis | null;
+  loading: boolean;
+  listing: boolean;
+  error?: string | null;
+  onSelect(id: string): void;
+  onRefresh(): void;
+  tr(zh: string, en: string): string;
+}
+
+export function AnalysisWorkspaceView({
+  models,
+  selected,
+  analysis,
+  loading,
+  listing,
+  error,
+  onSelect,
+  onRefresh,
+  tr,
+}: AnalysisWorkspaceViewProps) {
   const selectedArtifact = models.find(item => item.id === selected);
   return <div className="analysis-page"><section className="analysis-checkpoint-bar">
-    <label><span>{tr('模型', 'Model')}</span><CompactSelect aria-label={tr('选择模型', 'Select model')} disabled={listing || !models.length} value={selected} onChange={event => onSelect(event.target.value)}>
+    <label><span>{tr('模型', 'Model')}</span><CompactSelect aria-label={tr('选择模型', 'Select model')} disabled={listing || !models.length} value={selected} onChange={event => { onSelect(event.target.value); }}>
       {!models.length && <option value="">{listing ? tr('正在读取…', 'Reading…') : tr('没有本地模型', 'No local models')}</option>}
       {models.map(item => <option key={item.id} value={item.id}>{item.name}{!item.complete ? ` · ${tr('分片不全', 'Incomplete shards')}` : ''}</option>)}
     </CompactSelect></label>

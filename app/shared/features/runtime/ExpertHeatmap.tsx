@@ -5,11 +5,13 @@ import type { ServingStatistics } from '../../types/contracts/serving';
 import { usePresentation } from '../../presentation';
 import { expertCells, expertRows, sameExperts, type ExpertCell } from './expertMap';
 
-type Props = { data?: ServingStatistics | null; model?: string };
+interface Props { data?: ServingStatistics | null; model?: string }
 
-const ExpertMosaic = memo(function ExpertMosaic({ cells, mode, onSelect }: {
+interface ExpertMosaicProps {
   cells: ExpertCell[]; mode: 'heat' | 'resident'; onSelect: (key: string | null) => void;
-}) {
+}
+
+const ExpertMosaic = memo(function ExpertMosaic({ cells, mode, onSelect }: ExpertMosaicProps) {
   const { tr } = usePresentation();
   const pitch = 12;
   const preferred = Math.max(8, Math.ceil(Math.sqrt(cells.length * 2.7)));
@@ -26,8 +28,8 @@ const ExpertMosaic = memo(function ExpertMosaic({ cells, mode, onSelect }: {
       const key = (event.target as Element).getAttribute('data-expert');
       onSelect(key);
     }}
-    onPointerLeave={() => onSelect(null)}
-    onBlur={() => onSelect(null)}
+    onPointerLeave={() => { onSelect(null); }}
+    onBlur={() => { onSelect(null); }}
     onKeyDown={event => {
       const delta = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }[event.key];
       if (delta == null) return;
@@ -69,8 +71,8 @@ export const ExpertHeatmap = memo(function ExpertHeatmap({ data, model }: Props)
       <h3><Icon name="memory" size={15} />{tr('专家热力图', 'Expert heatmap')}</h3>
       <div className="expert-heatmap-controls">
         <div className="expert-heatmap-modes" role="group" aria-label={tr('热力图显示', 'Heatmap view')}>
-          <button type="button" aria-pressed={mode === 'heat'} onClick={() => setMode('heat')}>{tr('热度', 'Heat')}</button>
-          <button type="button" aria-pressed={mode === 'resident'} onClick={() => setMode('resident')}>{tr('常驻', 'Residency')}</button>
+          <button type="button" aria-pressed={mode === 'heat'} onClick={() => { setMode('heat'); }}>{tr('热度', 'Heat')}</button>
+          <button type="button" aria-pressed={mode === 'resident'} onClick={() => { setMode('resident'); }}>{tr('常驻', 'Residency')}</button>
         </div>
         <select aria-label={tr('查看层', 'Inspect layer')} value={selectedLayer} onChange={event => { setLayer(event.target.value); setSelected(null); }}>
           <option value="">{tr('全部层', 'All layers')}</option>

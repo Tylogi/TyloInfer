@@ -29,7 +29,7 @@ test('Agent entry finishes loading while Electron readiness is still pending', {
       return name === 'electron' ? { url: electron, shortCircuit: true } : next(name, context);
     },
   });
-  t.after(() => hooks.deregister());
+  t.after(() => { hooks.deregister(); });
   await import('./main.mts');
   const { app } = await import(electron);
   assert.equal(app.waiting, true);

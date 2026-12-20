@@ -27,9 +27,8 @@ function recorder() {
       calls.prepare.push(reference);
       return reference ?? new Float32Array(RATE).fill(0.5);
     },
-    async mel(samples, fixed) {
+    async mel(samples) {
       calls.mel.push(samples.length);
-      void fixed;
       return fakeMel(samples);
     },
     async push(tokens, end, flush, steps) {
@@ -227,9 +226,11 @@ test('output events carry the session config and rendered audio', async () => {
   assert.deepEqual(calls.push.at(-1), [[7, 8], true, true, 4]);
   assert.equal(spoken.kind, 'audio');
   assert.equal(spoken.sample_rate, 24_000);
+  assert.ok(typeof spoken.audio === 'string');
   assert.equal(Buffer.from(spoken.audio, 'base64').length / 4, 24_000);
   assert.equal('audio_tokens' in spoken, false);
-  assert.equal(spoken.metrics.prefill_ms, 12);
+  assert.ok(spoken.metrics && typeof spoken.metrics === 'object' && 'token2wav_ms' in spoken.metrics);
+  assert.partialDeepStrictEqual(spoken.metrics, { prefill_ms: 12 });
   assert.equal(typeof spoken.metrics.token2wav_ms, 'number');
 
   renderer.push = async () => new Float32Array(0);

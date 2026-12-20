@@ -1,3 +1,4 @@
+import type { Translate } from '@shared/presentation';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowDownIcon, ArrowSquareOutIcon, ArrowUpIcon, CubeIcon, DownloadSimpleIcon, HeartIcon, MagnifyingGlassIcon, XIcon } from '@phosphor-icons/react';
 import DOMPurify from 'dompurify';
@@ -12,13 +13,19 @@ import { downloadSize as size } from '@shared/features/models/repositoryFileGrou
 import type { RepositoryMetadata } from '@shared/features/models/repositoryMetadata';
 import '@shared/features/models/community-model-browser.css';
 
-type Translate = (zh: string, en: string) => string;
 type Format = 'tq' | 'gguf' | 'mlx';
 type Sort = 'relevance' | 'downloads' | 'likes' | 'updated';
 const allFormats: Format[] = ['tq', 'gguf', 'mlx'];
 const count = (value: number | null | undefined) => value == null ? '—' : new Intl.NumberFormat(undefined, { notation: 'compact' }).format(value);
 
-function ModelCard({ model, tr, services, allowRemoteImages }: { model: HubModelInfo; tr: Translate; services: ModelBrowserServices; allowRemoteImages: boolean }) {
+interface ModelCardProps {
+  model: HubModelInfo;
+  tr: Translate;
+  services: ModelBrowserServices;
+  allowRemoteImages: boolean;
+}
+
+function ModelCard({ model, tr, services, allowRemoteImages }: ModelCardProps) {
   const { modelsApi, openExternal: openStudioExternal } = services;
   const [content, setContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -35,7 +42,7 @@ function ModelCard({ model, tr, services, allowRemoteImages }: { model: HubModel
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);
     });
-    return () => controller.abort();
+    return () => { controller.abort(); };
   }, [model.provider, model.repo_id, model.revision, attempt]);
   const html = useMemo(() => {
     if (!content) return '';
@@ -70,17 +77,18 @@ function ModelCard({ model, tr, services, allowRemoteImages }: { model: HubModel
   }, [content, model.provider, model.repo_id, model.revision, allowRemoteImages, tr]);
   const markup = useMemo(() => ({ __html: html }), [html]);
   if (loading) return <div className="community-placeholder" role="status">{tr('正在读取模型卡…', 'Loading model card…')}</div>;
-  if (failed) return <div className="community-placeholder" role="alert"><p>{tr('暂时无法读取模型卡，请重试或返回概览下载模型。', 'The model card is unavailable. Retry or return to Overview to download.')}</p><button type="button" onClick={() => setAttempt(value => value + 1)}>{tr('重试', 'Retry')}</button></div>;
+  if (failed) return <div className="community-placeholder" role="alert"><p>{tr('暂时无法读取模型卡，请重试或返回概览下载模型。', 'The model card is unavailable. Retry or return to Overview to download.')}</p><button type="button" onClick={() => { setAttempt(value => value + 1); }}>{tr('重试', 'Retry')}</button></div>;
   if (!html) return <div className="community-placeholder">{tr('此仓库未提供模型卡。', 'This repository has no model card.')}</div>;
-  return <div className="community-model-card" onClick={event => {
+  // eslint-disable-next-line react-dom/no-dangerously-set-innerhtml -- DOMPurify sanitizes the rendered Markdown above.
+  return <div className="community-model-card" dangerouslySetInnerHTML={markup} onClick={event => {
     const link = (event.target as HTMLElement).closest('a[href]');
     if (!link) return;
     event.preventDefault();
     void openStudioExternal(link.getAttribute('href')!).catch(() => {});
-  }} dangerouslySetInnerHTML={markup} />;
+  }} />;
 }
 
-export function CommunityModelBrowserView({ model, onSelect, variants, details, files, renderDownload, tr, backend, searchAvailable = true, readmeAvailable = true, services, autoSearch = true, allowRemoteImages = true, repositoryCache }: {
+interface CommunityModelBrowserViewProps {
   model: HubModelInfo | null;
   onSelect(model: HubModelInfo | null): void;
   variants: HubModelVariant[];
@@ -97,7 +105,24 @@ export function CommunityModelBrowserView({ model, onSelect, variants, details, 
   autoSearch?: boolean;
   allowRemoteImages?: boolean;
   repositoryCache?: RepositoryMetadata;
-}) {
+}
+
+export function CommunityModelBrowserView({
+  model,
+  onSelect,
+  variants,
+  details,
+  files,
+  renderDownload,
+  tr,
+  backend,
+  searchAvailable = true,
+  readmeAvailable = true,
+  services,
+  autoSearch = true,
+  allowRemoteImages = true,
+  repositoryCache,
+}: CommunityModelBrowserViewProps) {
   const { modelsApi, openExternal: openStudioExternal } = services;
   const [activated, setActivated] = useState(autoSearch);
   const [provider, setProvider] = useState<HubModelSummary['provider']>('huggingface');
@@ -224,8 +249,8 @@ export function CommunityModelBrowserView({ model, onSelect, variants, details, 
     <form className="community-search-toolbar" onSubmit={submit}>
       <label className="community-search-field"><MagnifyingGlassIcon size={18} />
         <input aria-label={tr('搜索模型', 'Search models')} placeholder={searchAvailable ? tr('模型名称、owner/repo 或仓库链接', 'Model name, owner/repo, or repository URL') : tr('owner/repo 或仓库链接', 'owner/repo or repository URL')}
-          value={query} onChange={event => setQuery(event.target.value)} />
-        {query && <button type="button" aria-label={tr('清空搜索', 'Clear search')} onClick={() => setQuery('')}><XIcon size={15} /></button>}
+          value={query} onChange={event => { setQuery(event.target.value); }} />
+        {query && <button type="button" aria-label={tr('清空搜索', 'Clear search')} onClick={() => { setQuery(''); }}><XIcon size={15} /></button>}
       </label>
       <select aria-label={tr('模型来源', 'Model source')} value={provider} onChange={event => {
         setProvider(event.target.value as typeof provider);
@@ -243,13 +268,13 @@ export function CommunityModelBrowserView({ model, onSelect, variants, details, 
               onChange={event => { formatChosen.current = true; setFormats(current => allFormats.filter(value => value === item ? event.target.checked : current.includes(value))); }} />{item.toUpperCase()}</label>)}
           </div>
           <div className="community-result-order"><span role="status">{searching ? tr('正在查找…', 'Searching…') : !query.trim() && sort === 'relevance' ? tr('热门推荐', 'Recommended') : `${results.length} ${tr('个结果', 'results')}`}</span>
-            <select aria-label={tr('模型排序', 'Sort models')} value={sort} onChange={event => setSort(event.target.value as Sort)}>
+            <select aria-label={tr('模型排序', 'Sort models')} value={sort} onChange={event => { setSort(event.target.value as Sort); }}>
               <option value="relevance">{tr('最佳匹配', 'Best match')}</option><option value="downloads">{tr('下载量', 'Downloads')}</option><option value="likes">{tr('收藏量', 'Likes')}</option><option value="updated">{tr('更新时间', 'Last updated')}</option>
             </select>
             <button className="community-sort-direction" type="button" disabled={provider === 'modelscope'}
               aria-label={direction === 'desc' ? tr('降序', 'Descending') : tr('升序', 'Ascending')}
               title={provider === 'modelscope' ? tr('ModelScope 仅提供降序搜索。', 'ModelScope only provides descending search.') : direction === 'desc' ? tr('切换为升序', 'Switch to ascending') : tr('切换为降序', 'Switch to descending')}
-              onClick={() => setDirection(current => current === 'desc' ? 'asc' : 'desc')}>{direction === 'desc' ? <ArrowDownIcon size={15} /> : <ArrowUpIcon size={15} />}</button>
+              onClick={() => { setDirection(current => current === 'desc' ? 'asc' : 'desc'); }}>{direction === 'desc' ? <ArrowDownIcon size={15} /> : <ArrowUpIcon size={15} />}</button>
           </div>
         </div>}
         <div className="community-result-list" aria-busy={searching}>
@@ -286,7 +311,7 @@ export function CommunityModelBrowserView({ model, onSelect, variants, details, 
               {details}
               <section className="community-download-options"><div className="community-section-heading"><h4>{tr('下载选项', 'Download options')}</h4><span>{variants.length}</span></div>
                 {variants.length ? <div role="radiogroup" aria-label={tr('精度版本', 'Model variant')}>{variants.map(item => <label className="community-variant-option" key={item.id}>
-                  <input type="radio" name="community-variant" checked={variant?.id === item.id} onChange={() => setVariantId(item.id)} />
+                  <input type="radio" name="community-variant" checked={variant?.id === item.id} onChange={() => { setVariantId(item.id); }} />
                   <div><strong title={item.label}>{item.precision || item.label}</strong><small title={item.label}>{item.label}{item.files.length > 1 ? ` · ${item.files.length} ${tr('个文件', 'files')}` : ''}</small></div>
                   <span className="community-variant-format">{item.format.toUpperCase()}</span><span className="community-variant-size">{size(item.byte_size)}</span>
                 </label>)}</div> : <p className="community-description">{tr('暂无可识别的精度版本，可在“文件”中选择下载。', 'No recognized variants. Browse Files to choose downloads.')}</p>}

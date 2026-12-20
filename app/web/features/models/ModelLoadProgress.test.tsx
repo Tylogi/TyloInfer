@@ -8,7 +8,7 @@ vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en }),
 }));
 
-beforeEach(() => useJobStore.setState({ jobs: [] }));
+beforeEach(() => { useJobStore.setState({ jobs: [] }); });
 
 function job(progress: number, status: JobResource['status'] = 'running'): JobResource {
   return { id: 'load', kind: 'model.load', payload: { model: 'test-model' }, progress, status,
@@ -20,15 +20,15 @@ it('shows an indeterminate bar until the worker reports measurable progress', ()
   render(<ModelLoadProgress model="test-model" />);
   expect(screen.getByRole('progressbar')).not.toHaveAttribute('aria-valuenow');
   expect(screen.getByText('Queued')).toBeInTheDocument();
-  act(() => useJobStore.setState({ jobs: [job(0.02)] }));
+  act(() => { useJobStore.setState({ jobs: [job(0.02)] }); });
   expect(screen.getByRole('progressbar')).not.toHaveAttribute('aria-valuenow');
   expect(screen.getByText('Preparing')).toBeInTheDocument();
-  act(() => useJobStore.setState({ jobs: [job(0.25)] }));
+  act(() => { useJobStore.setState({ jobs: [job(0.25)] }); });
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '25');
   expect(screen.getByText('25%')).toBeInTheDocument();
-  act(() => useJobStore.setState({ jobs: [job(0.75)] }));
+  act(() => { useJobStore.setState({ jobs: [job(0.75)] }); });
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '75');
-  act(() => useJobStore.setState({ jobs: [job(1, 'succeeded')] }));
+  act(() => { useJobStore.setState({ jobs: [job(1, 'succeeded')] }); });
   expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
 });
 
@@ -38,9 +38,9 @@ it('isolates models and hides terminal jobs', () => {
   expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
   rerender(<ModelLoadProgress model="test-model" />);
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50');
-  act(() => useJobStore.setState({ jobs: [job(0.5, 'cancelling')] }));
+  act(() => { useJobStore.setState({ jobs: [job(0.5, 'cancelling')] }); });
   expect(screen.getByText('Cancelling')).toBeInTheDocument();
-  act(() => useJobStore.setState({ jobs: [job(0.5, 'failed')] }));
+  act(() => { useJobStore.setState({ jobs: [job(0.5, 'failed')] }); });
   expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
 });
 
@@ -50,13 +50,13 @@ it('displays measured native layer progress and switches to initialization', () 
   useJobStore.setState({ jobs: [native] });
   render(<ModelLoadProgress model="test-model" artifactId="artifact-a" />);
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0');
-  act(() => useJobStore.setState({ jobs: [{ ...native, progress: 0.4,
-    progress_data: { phase: 'loading', completed_layers: 16, total_layers: 40 } }] }));
+  act(() => { useJobStore.setState({ jobs: [{ ...native, progress: 0.4,
+    progress_data: { phase: 'loading', completed_layers: 16, total_layers: 40 } }] }); });
   expect(screen.getByText('16 / 40 layers · 40%')).toBeInTheDocument();
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40');
   expect(screen.getByText('Loading weights')).toBeInTheDocument();
-  act(() => useJobStore.setState({ jobs: [{ ...native, progress: 1,
-    progress_data: { phase: 'initializing', completed_layers: 40, total_layers: 40 } }] }));
+  act(() => { useJobStore.setState({ jobs: [{ ...native, progress: 1,
+    progress_data: { phase: 'initializing', completed_layers: 40, total_layers: 40 } }] }); });
   expect(screen.getByText('Initializing')).toBeInTheDocument();
 });
 
@@ -64,7 +64,7 @@ it('does not render invalid or excessive percentages', () => {
   useJobStore.setState({ jobs: [job(Number.NaN)] });
   render(<ModelLoadProgress model="test-model" />);
   expect(screen.getByRole('progressbar')).not.toHaveAttribute('aria-valuenow');
-  act(() => useJobStore.setState({ jobs: [job(1.5)] }));
+  act(() => { useJobStore.setState({ jobs: [job(1.5)] }); });
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
 });
 
@@ -75,6 +75,6 @@ it('matches native artifact IDs and reports phases and deferred cancellation wit
   expect(screen.getByText('Loading weights')).toBeInTheDocument();
   expect(screen.getByRole('progressbar')).not.toHaveAttribute('aria-valuenow');
   expect(screen.queryByText(/%/)).not.toBeInTheDocument();
-  act(() => useJobStore.setState({ jobs: [{ ...native, status: 'cancelling' }] }));
+  act(() => { useJobStore.setState({ jobs: [{ ...native, status: 'cancelling' }] }); });
   expect(screen.getByText('Cancelling after native loading returns')).toBeInTheDocument();
 });

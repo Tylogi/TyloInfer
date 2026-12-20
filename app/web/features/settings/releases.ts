@@ -11,7 +11,7 @@ const preferenceKey = 'tyloinfer-release-check';
 const cacheSeconds = 6 * 60 * 60;
 
 export function compareVersions(left: string, right: string): number {
-  const parts = (value: string) => value.match(/\d+\.\d+\.\d+/)?.[0].split('.').map(Number) || [0, 0, 0];
+  const parts = (value: string) => (/\d+\.\d+\.\d+/.exec(value))?.[0].split('.').map(Number) || [0, 0, 0];
   const a = parts(left), b = parts(right);
   return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 }

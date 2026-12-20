@@ -63,7 +63,7 @@ export function StudioShell() {
           {tr('跳到主要内容', 'Skip to main content')}
         </a>
         <StudioSidebar />
-        <main className={`${'workspace'}${hasAlerts ? ' has-runtime-alerts' : ''}`}
+        <main className={`workspace${hasAlerts ? ' has-runtime-alerts' : ''}`}
           id="studio-main" tabIndex={-1}>
           {hasAlerts && <RuntimeAlerts connectionProblem={connectionProblem} />}
           {pageAvailable ? (

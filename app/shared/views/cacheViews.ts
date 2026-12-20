@@ -1,7 +1,9 @@
 import type { CacheEntry, CacheInventory, ModelDescription } from '../inference/models/types';
 import type { PrefixCacheGroup, PrefixCacheInventory, PrefixCacheFilters } from '../types/runtime';
 
-export function prefixInventory(pages: { model: ModelDescription; page: CacheInventory; entries: CacheEntry[] }[], directory = '', offset = 0, filters?: PrefixCacheFilters): PrefixCacheInventory {
+interface CachePage { model: ModelDescription; page: CacheInventory; entries: CacheEntry[] }
+
+export function prefixInventory(pages: CachePage[], directory = '', offset = 0, filters?: PrefixCacheFilters): PrefixCacheInventory {
   const groups = new Map<string, PrefixCacheGroup>();
   for (const { model, entries } of pages) for (const e of entries) {
     const g = groups.get(e.namespace) ?? { id: e.namespace, model_name: model.name, architecture: null, codec: null, context_size: null,

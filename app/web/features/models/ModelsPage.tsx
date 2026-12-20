@@ -56,7 +56,7 @@ export function ModelsPage() {
         </section>
       </>}
       {unloadModel && <ModelUnloadDialogView model={unloadModel.model} force={force} onForceChange={setForce}
-        disabled={busy} pending={busy} onClose={() => setUnloadId(null)} triggerRef={unloadTrigger} tr={tr}
+        disabled={busy} pending={busy} onClose={() => { setUnloadId(null); }} triggerRef={unloadTrigger} tr={tr}
         onSubmit={async event => { event.preventDefault(); if (await catalog.unloadInstance(unloadModel.id, force)) setUnloadId(null); }} />}
       <ModelSettingsDialog key={`${catalog.connectionRevision}:${catalog.settingsModel ?? ''}`} catalog={catalog} />
       <ModelDirectoryDialog catalog={catalog} />

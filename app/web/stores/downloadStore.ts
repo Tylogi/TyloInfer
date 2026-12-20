@@ -10,14 +10,14 @@ export interface DownloadState {
 
 export const useDownloadStore = create<DownloadState>()((set) => ({
   downloads: [],
-  setDownloads: downloads => set(state => ({ downloads: downloads.map(download => {
+  setDownloads: downloads => { set(state => ({ downloads: downloads.map(download => {
     const previous = state.downloads.find(value => value.id === download.id);
     return previous && previous.updatedAt > download.updatedAt ? previous : download;
-  }) })),
-  addDownload: download => set(state => {
+  }) })); },
+  addDownload: download => { set(state => {
     const previous = state.downloads.find(value => value.id === download.id);
     if (previous && previous.updatedAt > download.updatedAt) return state;
     return { downloads: [download, ...state.downloads.filter(value => value.id !== download.id)] };
-  }),
-  removeDownload: id => set(state => ({ downloads: state.downloads.filter(value => value.id !== id) })),
+  }); },
+  removeDownload: id => { set(state => ({ downloads: state.downloads.filter(value => value.id !== id) })); },
 }));

@@ -102,20 +102,20 @@ it('locks only the requested model from preparation through layer loading and al
   expect(first.queryByRole('progressbar')).toBeNull();
   expect(screen.getAllByRole('progressbar')).toHaveLength(1);
   const job: JobResource = { id: 'load', kind: 'model.load', status: 'queued', payload: { artifact_id: 'First' }, progress: 0, cancel_requested: false, created_at: '', updated_at: '' };
-  act(() => useJobStore.getState().setJobs([job]));
+  act(() => { useJobStore.getState().setJobs([job]); });
   view.rerender(<LocalCheckpoints catalog={{ ...catalog, pendingLoadId: null }} />);
   expect(first.getByRole('progressbar')).toHaveAccessibleName('First load progress');
-  act(() => useJobStore.getState().setJobs([{ ...job, status: 'running' }]));
+  act(() => { useJobStore.getState().setJobs([{ ...job, status: 'running' }]); });
   const preparing = first.getByRole('button', { name: 'Preparing' });
   expect(preparing).toBeDisabled();
   await userEvent.dblClick(preparing);
-  act(() => useJobStore.getState().setJobs([{ ...job, status: 'running', progress_data: { completed_layers: 0, total_layers: 4 } }]));
+  act(() => { useJobStore.getState().setJobs([{ ...job, status: 'running', progress_data: { completed_layers: 0, total_layers: 4 } }]); });
   expect(first.getByRole('button', { name: 'Loading' })).toBeDisabled();
   expect(first.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0');
   expect(loadArtifact).not.toHaveBeenCalled();
-  act(() => useJobStore.getState().setJobs([{ ...job, status: 'failed' }]));
+  act(() => { useJobStore.getState().setJobs([{ ...job, status: 'failed' }]); });
   expect(first.getByRole('button', { name: 'Load' })).toBeEnabled();
-  act(() => useJobStore.getState().setJobs([]));
+  act(() => { useJobStore.getState().setJobs([]); });
   expect(first.getByRole('progressbar')).toHaveAccessibleName(/Estimated share/);
 });
 

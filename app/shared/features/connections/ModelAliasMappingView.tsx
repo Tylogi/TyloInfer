@@ -2,7 +2,30 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSharedDisplay } from '@shared/presentation';
 import { errorMessage } from '@shared/formatters';
 
-export function ModelAliasMappingView({ models, selectedModel, services, connectionScope, notify, writeBlocked = false, externalError }: { models: string[]; selectedModel: string; services: { modelAliases(): Promise<{ aliases: Record<string, string> }>; configureModelAliases(aliases: Record<string, string>): Promise<{ aliases: Record<string, string> } | null> }; connectionScope(): () => boolean; notify(message: string): void; writeBlocked?: boolean; externalError?: ReactNode; }) {
+interface ModelAliasMappingViewProps {
+  models: string[];
+  selectedModel: string;
+  services: {
+    modelAliases(): Promise<{ aliases: Record<string, string> }>;
+    configureModelAliases(
+      aliases: Record<string, string>,
+    ): Promise<{ aliases: Record<string, string> } | null>;
+  };
+  connectionScope(): () => boolean;
+  notify(message: string): void;
+  writeBlocked?: boolean;
+  externalError?: ReactNode;
+}
+
+export function ModelAliasMappingView({
+  models,
+  selectedModel,
+  services,
+  connectionScope,
+  notify,
+  writeBlocked = false,
+  externalError,
+}: ModelAliasMappingViewProps) {
   const { tr, Dialog } = useSharedDisplay();
   const [open, setOpen] = useState(false);
   const [aliases, setAliases] = useState<Record<string, string>>({});
@@ -42,13 +65,13 @@ export function ModelAliasMappingView({ models, selectedModel, services, connect
   const names = [...new Set([...models, ...Object.keys(aliases)])];
   return <>
     <strong title={selectedModel}>{applied.current[selectedModel] || selectedModel || tr('尚未加载', 'Not loaded')}</strong>
-    <button ref={trigger} disabled={!ready || writeBlocked} onClick={() => setOpen(true)} type="button">{tr('别名映射', 'Alias mapping')}</button>
+    <button ref={trigger} disabled={!ready || writeBlocked} onClick={() => { setOpen(true); }} type="button">{tr('别名映射', 'Alias mapping')}</button>
     <Dialog open={open} onOpenChange={setOpen} title={tr('别名映射', 'Alias mapping')} closeLabel={tr('关闭', 'Close')}
       description={tr('为 OpenAI 兼容端点设置模型 ID，留空使用原模型名。', 'Set model IDs for OpenAI-compatible endpoints. Leave blank to use the original name.')}
       className="model-alias-dialog" returnFocusRef={trigger}>
       <div className="model-alias-list">{names.map((name) => <label key={name}>
         <span title={name}>{name}</span><input aria-label={`${name} ${tr('别名', 'alias')}`} placeholder={name}
-          disabled={saving || writeBlocked} maxLength={255} value={aliases[name] || ''} onChange={(event) => setAliases((current) => ({ ...current, [name]: event.target.value }))} />
+          disabled={saving || writeBlocked} maxLength={255} value={aliases[name] || ''} onChange={(event) => { setAliases((current) => ({ ...current, [name]: event.target.value })); }} />
       </label>)}</div>
       {externalError}
       {error && <p className="server-apply-state" role="alert">{error}</p>}

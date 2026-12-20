@@ -158,13 +158,15 @@ export async function decodeMedia(
 type MediaInput = Awaited<ReturnType<typeof decodeMedia>> & { cached_hash?: string };
 export type VideoCache = Map<string, { lastIndex: number; input: MediaInput }>;
 
+export type MediaCache = { sessionId: string; videos: VideoCache };
+
 export async function prepareMedia(
   host: NativeHost,
   processor: string,
   messages: Message[],
   signal?: AbortSignal,
   storage?: ModelsOptions['media'],
-  cache?: { sessionId: string; videos: VideoCache },
+  cache?: MediaCache,
 ) {
   signal?.throwIfAborted();
   const texts: string[] = [];
@@ -291,7 +293,7 @@ export async function prepareMedia(
   } catch (error) {
     if (preparing && signal?.aborted) {
       // The native worker can still have the tensor file open until it replies.
-      void preparing.then(cleanup, cleanup).catch(() => process.emitWarning('Failed to remove cancelled media files'));
+      void preparing.then(cleanup, cleanup).catch(() => { process.emitWarning('Failed to remove cancelled media files'); });
     } else await cleanup();
     throw error;
   }

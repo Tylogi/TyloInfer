@@ -1,12 +1,12 @@
-import type { JobResource } from '@shared/types/api';
+import type { JobProgress } from '@shared/types/api';
 import { isNativePhaseLoad, nativeLoadPhase } from '@shared/features/jobs/jobProgress';
 import '@shared/features/models/model-load-progress.css';
 
-type ModelLoadProgressViewProps = {
-  job: JobResource; model: string; tr: (zh: string, en: string) => string;
-};
+interface ModelLoadProgressViewProps {
+  job: JobProgress; model: string; tr: (zh: string, en: string) => string;
+}
 
-export function modelLoadMetrics(job: JobResource) {
+export function modelLoadMetrics(job: JobProgress) {
   const native = isNativePhaseLoad(job);
   const completed = job.progress_data?.completed_layers;
   const total = job.progress_data?.total_layers;

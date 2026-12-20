@@ -19,13 +19,35 @@ function draftTarget(architecture: string, backend?: string) {
   if (backend === 'cuda' && architecture === 'hy_v4_flash') return 'Hy4 Flash';
 }
 
-export function MtpAccelerationControls({ model, artifacts, instance, selection, disabled, downloadPending,
-  backend, serviceEnabled, onDownload, onChange, onToggle, tr }: {
-  model: ModelArtifact; artifacts: ModelArtifact[]; instance?: RuntimeInstance;
-  selection: ModelDraftSelection; disabled?: boolean; downloadPending?: boolean; backend?: string; serviceEnabled?: boolean;
-  onDownload: () => Promise<unknown>; onChange: (selection: ModelDraftSelection) => void;
-  onToggle?: (enabled: boolean) => Promise<unknown>; tr: (zh: string, en: string) => string;
-}) {
+interface MtpAccelerationControlsProps {
+  model: ModelArtifact;
+  artifacts: ModelArtifact[];
+  instance?: RuntimeInstance;
+  selection: ModelDraftSelection;
+  disabled?: boolean;
+  downloadPending?: boolean;
+  backend?: string;
+  serviceEnabled?: boolean;
+  onDownload: () => Promise<unknown>;
+  onChange: (selection: ModelDraftSelection) => void;
+  onToggle?: (enabled: boolean) => Promise<unknown>;
+  tr: (zh: string, en: string) => string;
+}
+
+export function MtpAccelerationControls({
+  model,
+  artifacts,
+  instance,
+  selection,
+  disabled,
+  downloadPending,
+  backend,
+  serviceEnabled,
+  onDownload,
+  onChange,
+  onToggle,
+  tr,
+}: MtpAccelerationControlsProps) {
   const { Switch } = useSharedDisplay();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -51,7 +73,7 @@ export function MtpAccelerationControls({ model, artifacts, instance, selection,
         : tr('与主模型一起加载。', 'Loads together with the model.')}
         trailing={<div className="mtp-head-selection">
           <select aria-label={tr('草稿头', 'Draft head')} value={value} disabled={busy || Boolean(instance)}
-            onChange={event => onChange(draftSelectionFromValue(event.target.value))}>
+            onChange={event => { onChange(draftSelectionFromValue(event.target.value)); }}>
             <option value="builtin">{tr('模型内置（默认）', 'Built-in (default)')}</option>
             <option value="none">{tr('无', 'None')}</option>
             {heads.map(head => <option key={head.id} value={`${head.asset_kind === 'mtp' ? 'mtp' : 'draft'}:${head.id}`}>{head.name}</option>)}

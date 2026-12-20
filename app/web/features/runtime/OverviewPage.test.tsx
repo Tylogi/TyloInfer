@@ -66,7 +66,7 @@ it('switches session and all-time and displays weighted completed statistics', a
   expect(within(summary).getByTitle('Session uptime')).toHaveTextContent('2m 5s');
   expect(within(summary).getByText('3 failed')).toBeInTheDocument();
   expect(within(summary).getByText('0 active')).toBeInTheDocument();
-  state.data = { ...state.data!, scope: 'alltime', totals: { ...state.data!.totals,
+  state.data = { ...state.data, scope: 'alltime', totals: { ...state.data.totals,
     completed_requests: 10, prompt_tokens: 800, completion_tokens: 200 } };
   fireEvent.click(screen.getByRole('button', { name: 'All time' }));
   expect(state.scope).toBe('alltime');

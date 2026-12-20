@@ -34,7 +34,7 @@ export function officialCatalog(catalog: OfficialModels, h?: Hardware): Official
       const sources = [repository, ...(repository.mirrored ? [{ ...repository, provider: 'modelscope' as const }] : [])].map(s => ({ provider: s.provider, repo_id: s.repository,
         revision: s.revision ?? (s.provider === 'modelscope' ? 'master' : 'main'), available: true, url: `${s.provider === 'huggingface' ? 'https://huggingface.co' : 'https://modelscope.cn/models'}/${s.repository}` }));
       return { id: `${g.key}:${repository.repository}`, name: g.name, family: g.manufacturer, architecture: '', description: g.description[1], description_zh: g.description[0], parameter_label: `${g.parameters}B`,
-        modalities: ['text'], capabilities: [], precision_options: [], supports_ssd_streaming: true, sources, selected_source: sources[0]!, revision: sources[0]!.revision,
+        modalities: ['text'], capabilities: [], precision_options: [], supports_ssd_streaming: true, sources, selected_source: sources[0], revision: sources[0].revision,
         downloads: 0, likes: 0, variants: [], configuration: { ...configuration, reasons: [] } };
     })) };
 }

@@ -5,7 +5,9 @@ import { formatNumber } from '@shared/formatters';
 import { Icon } from '@shared/ui/display';
 import { displayPrefillMetric, preferPositiveMetric } from '@shared/features/runtime/metrics';
 
-export function LogDetailsView({ value, children, onCopy }: { value: unknown; children?: ReactNode; onCopy?: () => void }) {
+interface LogDetailsViewProps { value: unknown; children?: ReactNode; onCopy?: () => void }
+
+export function LogDetailsView({ value, children, onCopy }: LogDetailsViewProps) {
   const { tr,  } = useSharedDisplay();
   return <div className="log-record-detail">
     {children}
@@ -15,7 +17,9 @@ export function LogDetailsView({ value, children, onCopy }: { value: unknown; ch
   </div>;
 }
 
-export function RequestMetricsView({ request }: { request: RuntimeRequestMetrics }) {
+interface RequestMetricsViewProps { request: RuntimeRequestMetrics }
+
+export function RequestMetricsView({ request }: RequestMetricsViewProps) {
   const { tr,  } = useSharedDisplay();
   const prefill = displayPrefillMetric(request);
   const metric = (value: number | undefined, suffix = '') => value == null ? '--' : `${formatNumber(value, 1)}${suffix}`;
@@ -31,8 +35,10 @@ export function RequestMetricsView({ request }: { request: RuntimeRequestMetrics
     <div key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>;
 }
 
-type DisplayEvent = { sequence: number; created_at: string; message?: string | null; type?: string; job_id?: string; data?: unknown };
-export function JobEventsView({ events, loading, error }: { events: DisplayEvent[]; loading: boolean; error: string }) {
+interface DisplayEvent { sequence: number; created_at: string; message?: string | null; type?: string; job_id?: string; data?: unknown }
+interface JobEventsViewProps { events: DisplayEvent[]; loading: boolean; error: string }
+
+export function JobEventsView({ events, loading, error }: JobEventsViewProps) {
   const { tr,  } = useSharedDisplay();
   return <>
     {error && <p className="logs-error" role="status">{error}</p>}

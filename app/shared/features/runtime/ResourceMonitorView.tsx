@@ -7,13 +7,21 @@ function rate(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return '--';
   return value >= 2 ** 30 ? `${formatNumber(value / 2 ** 30, 2)} GiB/s` : `${formatNumber(value / 2 ** 20, 2)} MiB/s`;
 }
-export function ResourceMonitorView({ resources, runtime, error = '', samplingNote, tr }: {
+interface ResourceMonitorViewProps {
   resources: RuntimeResources | null;
   runtime?: RuntimeStatus | null;
   error?: string;
   samplingNote?: string;
   tr(zh: string, en: string): string;
-}) {
+}
+
+export function ResourceMonitorView({
+  resources,
+  runtime,
+  error = '',
+  samplingNote,
+  tr,
+}: ResourceMonitorViewProps) {
   const unavailable = tr('未上报', 'Not reported');
   const utilization = (value: number | null | undefined) => value == null ? unavailable : `${formatNumber(value, 1)}%`;
   const deviceLabel = (kind: string, name?: string | null, cores?: number | null) => `${kind}${tr('：', ': ')}${name && name !== kind ? name : unavailable}${cores != null ? ` ${cores}C` : ''}`;

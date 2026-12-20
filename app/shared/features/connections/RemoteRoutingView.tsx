@@ -1,16 +1,17 @@
+import type { RemoteNodeInput } from '@shared/types/contracts/connections';
 import { useSharedDisplay } from '../../presentation';
 import { useEffect, useState, type FormEvent } from 'react';
 import type { RemoteNode } from '@shared/types/api';
 import { SectionLabel, TMPanel } from '@shared/ui/display';
 import { errorMessage, formatNumber } from '@shared/formatters';
 
-type RemoteNodeServices = {
+export interface RemoteNodeServices {
   remoteNodes(refresh?: boolean): Promise<RemoteNode[]>;
-  createRemoteNode(request: { name: string; url: string; api_key_env?: string | null; enabled: boolean }): Promise<unknown>;
+  createRemoteNode(request: RemoteNodeInput): Promise<unknown>;
   deleteRemoteNode(id: string): Promise<unknown>;
-};
+}
 
-export function RemoteRoutingView({ ready, connectionRevision, connectionScope, services, reportError, autoRefresh = true, writeBlocked = false }: {
+interface RemoteRoutingViewProps {
   ready: boolean;
   connectionRevision: number;
   connectionScope(): () => boolean;
@@ -18,7 +19,17 @@ export function RemoteRoutingView({ ready, connectionRevision, connectionScope, 
   reportError(message: string): void;
   autoRefresh?: boolean;
   writeBlocked?: boolean;
-}) {
+}
+
+export function RemoteRoutingView({
+  ready,
+  connectionRevision,
+  connectionScope,
+  services,
+  reportError,
+  autoRefresh = true,
+  writeBlocked = false,
+}: RemoteRoutingViewProps) {
   const { tr,  } = useSharedDisplay();
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
   const [nodeDraft, setNodeDraft] = useState({ name: '', url: '', api_key_env: '' });
@@ -97,16 +108,14 @@ export function RemoteRoutingView({ ready, connectionRevision, connectionScope, 
           <form className="node-form" onSubmit={registerRemoteNode}>
             <input
               aria-label={tr('节点名称', 'Node name')}
-              onChange={(event) =>
-                setNodeDraft((current) => ({ ...current, name: event.target.value }))
+              onChange={(event) => { setNodeDraft((current) => ({ ...current, name: event.target.value })); }
               }
               placeholder={tr('节点名称', 'Node name')}
               value={nodeDraft.name}
             />
             <input
               aria-label={tr('节点地址', 'Node URL')}
-              onChange={(event) =>
-                setNodeDraft((current) => ({ ...current, url: event.target.value }))
+              onChange={(event) => { setNodeDraft((current) => ({ ...current, url: event.target.value })); }
               }
               placeholder="https://worker.example"
               type="url"
@@ -114,8 +123,7 @@ export function RemoteRoutingView({ ready, connectionRevision, connectionScope, 
             />
             <input
               aria-label={tr('密钥环境变量', 'Credential environment variable')}
-              onChange={(event) =>
-                setNodeDraft((current) => ({ ...current, api_key_env: event.target.value }))
+              onChange={(event) => { setNodeDraft((current) => ({ ...current, api_key_env: event.target.value })); }
               }
               placeholder={tr('密钥环境变量（可选）', 'Credential environment variable (optional)')}
               value={nodeDraft.api_key_env}

@@ -3,13 +3,18 @@ import type { SessionSummary, StoredMessage, GenerationRecord, SessionArchive as
 import { request } from '../client';
 import { sessionView, messageView, inputMessage, responseView } from '../sessionViews';
 const endpoint = (id: string) => `/api/sessions/${encodeURIComponent(id)}`;
+interface SessionUpdate {
+  title?: string | null;
+  mode?: SessionMode;
+  metadata?: Record<string, unknown>;
+}
 export const sessionsApi = {
   async listSessions(offset = 0): Promise<Session[]> { return (await request<{ sessions: SessionSummary[] }>(`/api/sessions?limit=200&offset=${offset}`)).sessions.map(sessionView); },
   async createSession(model?: string, mode: SessionMode = 'text', title?: string, metadata: Record<string, unknown> = {}): Promise<Session> {
     return sessionView(await request<SessionSummary>('/api/sessions', { method: 'POST', body: JSON.stringify({ title, metadata: { ...metadata, model, mode } }) }));
   },
   async getSession(id: string, signal?: AbortSignal): Promise<Session> { return sessionView(await request<SessionSummary>(endpoint(id), { signal })); },
-  async updateSession(id: string, update: { title?: string | null; mode?: SessionMode; metadata?: Record<string, unknown> }): Promise<Session> {
+  async updateSession(id: string, update: SessionUpdate): Promise<Session> {
     const before = await sessionsApi.getSession(id);
     return sessionView(await request<SessionSummary>(endpoint(id), { method: 'PATCH', body: JSON.stringify({ ...(update.title != null ? { title: update.title } : {}), metadata: { ...before.metadata, ...update.metadata, ...(update.mode ? { mode: update.mode } : {}) } }) }));
   },

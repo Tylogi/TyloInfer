@@ -8,11 +8,11 @@ import { ServerError } from '../errors.ts';
 import type { OptimizationJob } from '../../types/contracts/optimizations.ts';
 import type { ModelsOptions } from './models.ts';
 
-type Asset = { name: string; url: string; sha256: string; size: number };
-type Manifest = {
+interface Asset { name: string; url: string; sha256: string; size: number }
+interface Manifest {
   schema: number; id: string; version: string; library: string; backend: string; abi: number;
   platform: string; architecture: string; cuda_runtime_major: number; files: Asset[];
-};
+}
 
 const catalog = 'https://github.com/Tylogi/TyloInfer/releases/latest/download/optimization-packages.json';
 const validId = (id: string) => /^[a-z0-9-]{1,64}$/.test(id);

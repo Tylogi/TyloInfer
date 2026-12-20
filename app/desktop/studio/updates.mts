@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import type { App } from 'electron';
 import type {
-  InstalledStudioVersion, StudioRelease, StudioReleaseAsset, StudioUpdateProgress, StudioUpdateStatus,
+  UpdateStatusArgs, UpdatePreferenceArgs, DownloadVersionArgs, InstalledVersionArgs, InstalledStudioVersion, StudioRelease, StudioReleaseAsset, StudioUpdateProgress, StudioUpdateStatus,
 } from '../../web/shared/platform/studio.ts';
 
 type GitHubRelease = {
@@ -37,7 +37,7 @@ const releaseTag = /^(?:v?(\d+\.\d+\.\d+)|studio-v(\d+\.\d+\.\d+)-multimodal-\d{
 const digestPattern = /^[a-f0-9]{64}$/i;
 const timestamp = () => Math.floor(Date.now() / 1000);
 
-async function readJson<T>(path: string): Promise<T | null> {
+async function readJson<T>(path: string) {
   try {
     return JSON.parse(await readFile(path, 'utf8')) as T;
   } catch (error) {
@@ -88,7 +88,7 @@ export function normalizeRelease(release: GitHubRelease, platform: string, stand
     const name = item.name.toLowerCase();
     const matches = (platform === 'darwin' && /(?:arm64|aarch64).*\.dmg$/.test(name)) ||
       (platform === 'win32' && name.endsWith(standalone ? '_x64-portable.zip' : '_x64-setup.exe'));
-    const digest = typeof item.digest === 'string' && item.digest.match(/^sha256:([a-f0-9]{64})$/i)?.[1];
+    const digest = typeof item.digest === 'string' && (/^sha256:([a-f0-9]{64})$/i.exec(item.digest))?.[1];
     if (!matches || !digest || !Number.isSafeInteger(item.size) || item.size <= 0) continue;
     try {
       validDownloadUrl(item.browser_download_url);
@@ -126,7 +126,7 @@ async function downloadRelease(asset: StudioReleaseAsset, destination: string, r
 
   const digest = createHash('sha256');
   let bytes = 0;
-  await pipeline(response.body as unknown as AsyncIterable<Uint8Array>, async function* (source: AsyncIterable<Uint8Array>) {
+  await pipeline(response.body as unknown as AsyncIterable<Uint8Array>, async function* (source) {
     for await (const chunk of source) {
       bytes += chunk.length;
       if (bytes > asset.byte_size) throw new Error('Release download size mismatch');
@@ -185,7 +185,10 @@ async function unpackWindowsPortable(archive: string, destination: string) {
   const results = await Promise.allSettled([
     new Promise<void>((done, fail) => {
       child.once('error', fail);
-      child.once('exit', code => code === 0 ? done() : fail(new Error('Could not extract TyloInfer.exe')));
+      child.once('exit', code => {
+        if (code === 0) done();
+        else fail(new Error('Could not extract TyloInfer.exe'));
+      });
     }),
     pipeline(child.stdout, async function* (source: AsyncIterable<Buffer>) {
       let bytes = 0;
@@ -374,7 +377,7 @@ export function studioUpdateHandlers(
     try {
       await mkdir(destination);
       report('downloading', 0);
-      await downloadRelease(asset, archive, bytes => report('downloading', bytes));
+      await downloadRelease(asset, archive, bytes => { report('downloading', bytes); });
       report('preparing', asset.byte_size);
       const path = artifact(destination, release);
       if (!path) throw new Error('Invalid installer filename');
@@ -462,13 +465,13 @@ export function studioUpdateHandlers(
   }
 
   return {
-    studio_update_status: ({ force }: { force?: boolean } = {}) => queue(() => status(force === true)),
+    studio_update_status: ({ force }: Partial<UpdateStatusArgs> = {}) => queue(() => status(force === true)),
     studio_update_progress: () => progress,
-    studio_update_set_automatic: ({ enabled }: { enabled: boolean }) => queue(() => preference('automatic_check', enabled)),
-    studio_update_set_download: ({ enabled }: { enabled: boolean }) => queue(() => preference('automatic_download', enabled)),
-    studio_update_download: ({ tag }: { tag: string }) => queue(() => download(tag)),
-    studio_update_install: ({ version }: { version: string }) => queue(() => install(version)),
-    studio_update_delete: ({ version }: { version: string }) => queue(async () => {
+    studio_update_set_automatic: ({ enabled }: UpdatePreferenceArgs) => queue(() => preference('automatic_check', enabled)),
+    studio_update_set_download: ({ enabled }: UpdatePreferenceArgs) => queue(() => preference('automatic_download', enabled)),
+    studio_update_download: ({ tag }: DownloadVersionArgs) => queue(() => download(tag)),
+    studio_update_install: ({ version }: InstalledVersionArgs) => queue(() => install(version)),
+    studio_update_delete: ({ version }: InstalledVersionArgs) => queue(async () => {
       if (version === (await identity).version) throw new Error('The running version cannot be removed');
       await rm(versionDir(version), { recursive: true, force: true });
       await rm(join(root, 'downloads', version), { recursive: true, force: true });

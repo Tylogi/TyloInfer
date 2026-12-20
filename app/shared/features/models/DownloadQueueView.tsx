@@ -17,11 +17,27 @@ export function downloadEtaSeconds(job: JobResource): number | null {
   return Number.isFinite(seconds) ? Math.ceil(seconds) : null;
 }
 
-export function DownloadQueueView({ jobs, busyId = null, allowRetry = true, canRetry, onAction, onRemove, onTrack, tr }: {
-  jobs: JobResource[]; busyId?: string | null; allowRetry?: boolean; canRetry?(job: JobResource): boolean;
+interface DownloadQueueViewProps {
+  jobs: JobResource[];
+  busyId?: string | null;
+  allowRetry?: boolean;
+  canRetry?(job: JobResource): boolean;
   onAction?(job: JobResource, retry: boolean, origin: DownloadOrigin): void;
-  onRemove?(job: JobResource): void; onTrack?(job: JobResource): void; tr(zh: string, en: string): string;
-}) {
+  onRemove?(job: JobResource): void;
+  onTrack?(job: JobResource): void;
+  tr(zh: string, en: string): string;
+}
+
+export function DownloadQueueView({
+  jobs,
+  busyId = null,
+  allowRetry = true,
+  canRetry,
+  onAction,
+  onRemove,
+  onTrack,
+  tr,
+}: DownloadQueueViewProps) {
   const statusLabels: Record<JobResource['status'], string> = {
     queued: tr('等待下载', 'Queued'), running: tr('下载中', 'Downloading'),
     cancelling: tr('正在取消', 'Cancelling'), succeeded: tr('下载完成', 'Completed'),
@@ -77,14 +93,14 @@ export function DownloadQueueView({ jobs, busyId = null, allowRetry = true, canR
                 <small className="download-transfer-stats" aria-label={tr('预计剩余时间', 'Estimated time remaining')}>{etaLabel}</small>}
               {job.error && <p className="download-item-error">{job.error.message}</p>}
             </div>
-            {onTrack && <button type="button" disabled={busyId !== null} onClick={() => onTrack(job)}>{tr('跟踪任务', 'Track job')}</button>}
+            {onTrack && <button type="button" disabled={busyId !== null} onClick={() => { onTrack(job); }}>{tr('跟踪任务', 'Track job')}</button>}
             {onAction && (isActiveDownload(job) || retry && allowRetry) && <button disabled={busyId !== null || job.status === 'cancelling' || retry && canRetry != null && !canRetry(job)} onClick={(event) => {
               const rect = event.currentTarget.getBoundingClientRect();
-              void onAction!(job, retry, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+              onAction(job, retry, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
             }} type="button">{retry ? tr('重试', 'Retry') : tr('取消', 'Cancel')}</button>}
             {onRemove && !isActiveDownload(job) && <button disabled={busyId !== null} aria-label={tr('删除下载记录', 'Delete download record')}
               title={tr('仅删除任务记录，保留下载文件', 'Remove task history; keep downloaded files')}
-              onClick={() => void onRemove!(job)} type="button"><Icon name="trash" size={16} /></button>}
+              onClick={() => onRemove(job)} type="button"><Icon name="trash" size={16} /></button>}
           </article>
         );
       })}

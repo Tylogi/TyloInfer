@@ -1,3 +1,5 @@
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm';
+import { SessionId } from '@deepseek-ai/dsh-session/types';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -5,10 +7,10 @@ import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { InferenceService } from '../../dist/dsh/shared/inference/service.js';
-import { EngineAdapter, PROVIDER } from '../../dist/dsh/lib/host/engine.js';
-import { createRpcHandler } from '../../dist/dsh/lib/host/rpc.js';
-import { PluginService } from '../../dist/dsh/lib/host/service.js';
+import { InferenceService } from '#plugin-shared/inference/service';
+import { EngineAdapter, PROVIDER } from '#plugin-host/engine';
+import { createRpcHandler } from '#plugin-host/rpc';
+import { PluginService } from '#plugin-host/service';
 
 test('plugin HTTP API shares models, listener changes, and authentication with the owner controls', async t => {
   const f = await fixture(t);
@@ -20,7 +22,7 @@ test('plugin HTTP API shares models, listener changes, and authentication with t
   const info = await call('service/get'); assert.equal(info.ok, true); if (!info.ok) return;
   const base = info.value.openai_base_url;
   await f.model.load({ contextSize: 512 });
-  const list = await (await fetch(base + '/models')).json() as any;
+  const list = await (await fetch(base + '/models')).json();
   assert.ok(list.data.some((model: any) => model.id === f.model.name));
   const enabled = await call('service/authentication', { enabled: true }); assert.equal(enabled.ok, true); if (!enabled.ok) return;
   assert.equal((await fetch(base + '/models')).status, 401);
@@ -130,7 +132,7 @@ test('Studio reads provide complete page data through the owner RPC', async t =>
     if (resource === 'serving') assert.equal(result.value.activity[0].model, f.model.describe().name);
   }
   const folder = await f.call('studio/read', { resource: 'directory', path: f.options.directory });
-  assert.equal(folder.ok, true); if (folder.ok) assert.ok(folder.value.files.some(file => file.name === 'fixture.tq'));
+  assert.partialDeepStrictEqual(folder, { ok: true, value: { files: [{ name: 'fixture.tq' }] } });
   assert.equal((await f.call('studio/read', { resource: 'catalog' }, undefined, { principal: { kind: 'guest' } })).ok, false);
   assert.equal((await f.call('studio/read', { resource: 'analysis', model: '../escape' })).ok, false);
   const changed = await f.call('policy/configure', { mtpEnabled: false }); assert.equal(changed.ok, true);
@@ -150,7 +152,7 @@ test('plugin manages models and generates through stdio with HTTP unavailable', 
   const info = await adapter.resolveModel(PROVIDER, f.model.id);
   assert.equal(info.context?.contextWindow, 4096);
   assert.equal(info.inputModalities, undefined);
-  const chunks = await collect(adapter.stream({ ...request(f.model.id, '你好'), maxTokens: 17, temperature: 0.25, system: 'Be concise', sessionId: 'conversation-1' }));
+  const chunks = await collect(adapter.stream({ ...request(f.model.id, '你好'), maxTokens: 17, temperature: 0.25, system: 'Be concise', sessionId: SessionId('conversation-1') }));
   assert.deepEqual(chunks.find(chunk => chunk.type === 'block-end').block, { type: 'text', text: '你好' });
   assert.deepEqual(chunks.at(-1), { type: 'finish', reason: { kind: 'stop' } });
   const [messages, options] = f.generate.calls[0].arguments;
@@ -198,7 +200,7 @@ test('DSH exposes only supported Thinking controls and passes per-model generati
   assert.equal(options.temperature, 0.6);
   assert.equal(options.maxTokens, 128);
   for (const effort of ['off', 'on', 'max']) {
-    await collect(adapter.stream({ ...request(f.model.id, 'hello'), reasoningEffort: effort, temperature: 0, maxTokens: 16 }));
+    await collect(adapter.stream({ ...request(f.model.id, 'hello'), reasoningEffort: ReasoningEffortId(effort), temperature: 0, maxTokens: 16 }));
     const options = f.generate.calls.at(-1).arguments[1];
     assert.deepEqual(options.template, effort === 'max' ? { enable_thinking: true, reasoning_effort: 'max' } : { enable_thinking: effort === 'on' });
     assert.equal(options.temperature, 0);
@@ -252,7 +254,7 @@ test('image input reads the DSH attachment and cancellation releases the model',
   assert.equal(f.cleaned(), 2);
   const abandoned = adapter.stream(request(f.model.id, 'wait'));
   await abandoned.next();
-  await abandoned.return();
+  await abandoned.return(undefined);
   assert.equal(f.model.describe().activeRequests, 0);
   assert.equal(f.cleaned(), 3);
 });
@@ -290,7 +292,7 @@ test('RPC preserves uncertain writes and runtime locks survive until cleanup', a
     if (!result.ok) assert.deepEqual(result.error.details, { mayHaveBeenApplied: true, retryable: false });
     assert.equal(method.mock.callCount(), 1);
   } finally { clearTimeout(keepAlive); release(); }
-  await method.mock.calls[0]!.result;
+  await method.mock.calls[0].result;
   await f.runtime.close();
   await f.runtime.close();
   const reopened = await InferenceService.open(f.options);

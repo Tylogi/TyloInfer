@@ -115,8 +115,8 @@ class HostSession {
       started.reject(error);
       this.fail(error);
     };
-    const abort = () => fail(signal!.reason);
-    const timer = setTimeout(() => fail(failure('Host handshake timed out')), 15_000);
+    const abort = () => { fail(signal!.reason); };
+    const timer = setTimeout(() => { fail(failure('Host handshake timed out')); }, 15_000);
     try {
       const roles = ['control', 'inference'] as const;
       await Promise.all(
@@ -144,9 +144,9 @@ class HostSession {
         stdio: ['pipe', 'ignore', 'inherit'],
         windowsHide: true,
       }));
-      this.exited = new Promise((resolve) => child.once('close', () => resolve()));
+      this.exited = new Promise((resolve) => child.once('close', () => { resolve(); }));
       child.once('error', fail);
-      child.once('close', () => fail(failure('Native host exited')));
+      child.once('close', () => { fail(failure('Native host exited')); });
       child.stdin.on('error', fail);
       child.stdin.write(
         JSON.stringify({ token, control: endpoint('control'), inference: endpoint('inference') }) +
@@ -175,7 +175,7 @@ class HostSession {
     let parts: Buffer[] = [],
       size = 0;
     socket.on('error', fail);
-    socket.on('close', () => fail(failure('Host disconnected')));
+    socket.on('close', () => { fail(failure('Host disconnected')); });
     socket.on('data', (chunk: Buffer) => {
       try {
         let start = 0;
@@ -316,33 +316,33 @@ class HostSession {
       if (!this.pending.delete(id)) return;
       if (op === 'engine.load') {
         void this.request('engine.abort_load', { target_id: id }, 10_000).then(
-          () => result.reject(error),
-          (reason) => result.reject(reason),
+          () => { result.reject(error); },
+          (reason) => { result.reject(reason); },
         );
         return;
       }
       if (op === 'engine.abort_load' || op === 'engine.unload') this.fail(error);
       result.reject(error);
     };
-    const timer = setTimeout(() => cancel(new ServerError(504, 'runtime_timeout', op + ' timed out')), timeout);
+    const timer = setTimeout(() => { cancel(new ServerError(504, 'runtime_timeout', op + ' timed out')); }, timeout);
     const track = op === 'engine.load' ? watchLoadProgress(timer) : undefined;
-    const abort = () => cancel(signal!.reason);
+    const abort = () => { cancel(signal!.reason); };
     this.pending.set(id, (frame) => {
-      if (frame instanceof Error) return result.reject(frame);
+      if (frame instanceof Error) { result.reject(frame); return; }
       if (frame.type === 'load_progress') {
-        if (!track?.(frame)) return cancel(failure('Invalid load progress'));
+        if (!track?.(frame)) { cancel(failure('Invalid load progress')); return; }
         return listener?.(frame);
       }
       if (frame.type === 'log') return listener?.(frame);
       if (frame.type === 'error') {
         const error = frame.error;
-        return result.reject(
+        result.reject(
           new ServerError(
             Number(error?.status_code ?? 502),
             String(error?.code ?? 'runtime_error'),
             String(error?.message ?? 'Host request failed'),
           ),
-        );
+        ); return;
       }
       const data = frame.data as Json;
       if (frame.type !== 'result' || !data || typeof data !== 'object')

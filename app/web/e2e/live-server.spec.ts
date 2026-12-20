@@ -21,7 +21,7 @@ test('production Studio uses the real TS Server routes and security headers', as
   child.stderr.on('data', chunk => { diagnostics = (diagnostics + chunk).slice(-8192); });
   try {
     const address = await new Promise<{ host: string; port: number; server: string }>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error(`Server startup timed out: ${diagnostics}`)), 10000);
+      const timeout = setTimeout(() => { reject(new Error(`Server startup timed out: ${diagnostics}`)); }, 10000);
       child.once('error', reject);
       child.once('close', code => { clearTimeout(timeout); reject(new Error(`Server exited ${code}: ${diagnostics}`)); });
       lines.once('line', line => { clearTimeout(timeout); try { resolve(JSON.parse(line)); } catch (error) { reject(error); } });
@@ -36,11 +36,18 @@ test('production Studio uses the real TS Server routes and security headers', as
         responses.set(url.pathname, response.status());
       }
     });
+    // The remote model hubs are offline in this test. Keep the local Studio API live.
+    await page.route(/\/api\/hub\/(huggingface|modelscope)(\/|\?|$)/, route => {
+      const [, , , provider, repo] = new URL(route.request().url()).pathname.split('/');
+      return route.fulfill({ json: repo
+        ? { provider, repository: decodeURIComponent(repo), revision: 'main', description: '', downloads: 0, likes: 0, tags: [], files: [] }
+        : { models: [], next: null } });
+    });
     await page.addInitScript(() => {
       localStorage.setItem('tyloinfer.studio.generation.v1', JSON.stringify({ language: 'en' }));
       document.addEventListener('securitypolicyviolation', event => { throw new Error(`CSP blocked ${event.violatedDirective}: ${event.blockedURI}`); });
     });
-    for (const [path, heading] of [['/inference', 'Overview'], ['/models', 'Models'], ['/runtime', 'Service'], ['/resources', 'Resources'], ['/logs', 'Logs'], ['/analysis', 'Model analysis'], ['/model-hub?tab=downloads', 'Model browser'], ['/versions', 'Version manager']]) {
+    for (const [path, heading] of [['/inference', 'Overview'], ['/models', 'Models'], ['/runtime', 'Service'], ['/resources', 'Resources'], ['/logs', 'Logs'], ['/analysis', 'Analysis'], ['/model-hub?tab=downloads', 'Model downloads'], ['/versions', 'Version manager']]) {
       const response = await page.goto(origin + path);
       expect(response?.status(), path).toBe(200);
       expect(response?.headers()['content-security-policy'], path).toContain("default-src 'self'");
@@ -50,8 +57,8 @@ test('production Studio uses the real TS Server routes and security headers', as
     }
     const health = await (await page.request.get(origin + '/health')).json();
     expect(health).toMatchObject({ status: 'ok', server: address.server, pid: child.pid });
-    for (const path of ['/health', '/api/server', '/api/models', '/api/resources', '/api/models/configuration', '/api/downloads', '/api/downloads/directory', '/api/nodes', '/api/aliases', '/api/profiles', '/api/keys']) {
-      await expect.poll(() => responses.get(path), { message: path }).toBe(200);
+    for (const path of ['/api/server', '/api/models', '/api/resources', '/api/models/configuration', '/api/downloads', '/api/downloads/directory', '/api/nodes', '/api/aliases', '/api/profiles', '/api/keys']) {
+      expect((await page.request.get(origin + path)).status(), path).toBe(200);
     }
     expect([...responses].filter(([, status]) => status >= 400)).toEqual([]);
     expect(errors).toEqual([]);

@@ -1,5 +1,5 @@
 
-import { JobResource, RuntimeInstance, RuntimeModel } from '@shared/types/api';
+import { JobProgress, RuntimeInstance, RuntimeModel } from '@shared/types/api';
 
 /** Return whether an adapted runtime state can accept inference requests. */
 export function isRuntimeReady(state: string | null | undefined): boolean {
@@ -20,7 +20,7 @@ export function runtimeModelNames(
 }
 
 /** Resolve a native loading job to its display name while retaining its artifact ID. */
-export function modelLoadJobName(job: JobResource, artifactNames: Record<string, string> = {}): string {
+export function modelLoadJobName(job: JobProgress, artifactNames: Record<string, string> = {}): string {
   if (typeof job.payload.artifact_id === 'string') return artifactNames[job.payload.artifact_id]
     ?? (typeof job.payload.model === 'string' ? job.payload.model : job.payload.artifact_id);
   return typeof job.payload.model === 'string' ? job.payload.model : '';
@@ -30,7 +30,7 @@ export function modelLoadJobName(job: JobResource, artifactNames: Record<string,
 export function runtimeSelectionNames(
   advertised: RuntimeModel[],
   instances: RuntimeInstance[],
-  jobs: JobResource[] = [],
+  jobs: JobProgress[] = [],
   artifactNames: Record<string, string> = {},
 ): string[] {
   return Array.from(new Set([

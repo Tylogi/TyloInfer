@@ -33,7 +33,7 @@ it('reads the local catalog and preloads repositories without source probes', as
   const { container } = render(<ModelBrowserView {...props} />);
   await screen.findByRole('heading', { name: 'Qwen3.5-9B' });
   expect(local).toHaveBeenCalledTimes(1); expect(remote).not.toHaveBeenCalled();
-  expect(info).toHaveBeenCalledTimes(2);
+  await waitFor(() => { expect(info).toHaveBeenCalledTimes(2); });
   for (const repo of ['example/model-0', 'example/model-1']) expect(info).toHaveBeenCalledWith('modelscope', repo, 'main', expect.any(AbortSignal));
   expect(probe).not.toHaveBeenCalled();
   const title = container.querySelector('.recommended-model-heading')!;
@@ -48,7 +48,7 @@ it('rereads local metadata on manual page refresh without resetting selection or
   fireEvent.click(screen.getByRole('button', { name: 'example · example/model-1' }));
   fireEvent.change(screen.getByRole('combobox', { name: 'Maximum concurrent downloads' }), { target: { value: '2' } });
   view.rerender(<ModelBrowserView {...props} actionRevision={1} />);
-  await waitFor(() => expect(local).toHaveBeenCalledTimes(2));
+  await waitFor(() => { expect(local).toHaveBeenCalledTimes(2); });
   expect(screen.getByRole('heading', { name: 'GLM-5.3-Flash' })).toBeInTheDocument();
   expect(screen.getByRole('combobox', { name: 'Maximum concurrent downloads' })).toHaveValue('2');
   expect(remote).not.toHaveBeenCalled();
@@ -58,11 +58,11 @@ it('waits for initial local state and issues only one snapshot read after a page
   const view = render(<ModelBrowserView {...props} initialLocalStateReady={false} actionRevision={0} />);
   await act(async () => {}); expect(local).not.toHaveBeenCalled();
   view.rerender(<ModelBrowserView {...props} initialLocalStateReady actionRevision={0} />);
-  await waitFor(() => expect(local).toHaveBeenCalledTimes(1));
+  await waitFor(() => { expect(local).toHaveBeenCalledTimes(1); });
   view.rerender(<ModelBrowserView {...props} initialLocalStateReady={false} actionRevision={1} />);
   await act(async () => {}); expect(local).toHaveBeenCalledTimes(1);
   view.rerender(<ModelBrowserView {...props} initialLocalStateReady actionRevision={1} />);
-  await waitFor(() => expect(local).toHaveBeenCalledTimes(2));
+  await waitFor(() => { expect(local).toHaveBeenCalledTimes(2); });
 });
 it('polls an already-refreshing local snapshot without falling through to network reads', async () => {
   vi.useFakeTimers();
@@ -81,11 +81,11 @@ it('rereads the local catalog on download state changes, not every progress samp
   render(<ModelBrowserView {...props} />);
   await screen.findByRole('heading', { name: 'Qwen3.5-9B' });
   const job = { id: 'background', kind: 'download.modelscope', status: 'running' as const, progress: 0, cancel_requested: false, payload: {}, created_at: '', updated_at: '' };
-  await act(async () => useJobStore.getState().setJobs([job]));
+  await act(async () => { useJobStore.getState().setJobs([job]); });
   expect(local).toHaveBeenCalledTimes(2);
-  await act(async () => useJobStore.getState().setJobs([{ ...job, progress: 0.5 }]));
+  await act(async () => { useJobStore.getState().setJobs([{ ...job, progress: 0.5 }]); });
   expect(local).toHaveBeenCalledTimes(2);
-  await act(async () => useJobStore.getState().setJobs([{ ...job, status: 'succeeded', progress: 1 }]));
+  await act(async () => { useJobStore.getState().setJobs([{ ...job, status: 'succeeded', progress: 1 }]); });
   expect(local).toHaveBeenCalledTimes(3); expect(remote).not.toHaveBeenCalled();
 });
 it('keeps an unsupported local snapshot as an error without a network fallback', async () => {
@@ -101,5 +101,5 @@ it('distinguishes an empty local cache from an online catalog and discloses expl
   await screen.findByText('No matching models.');
   expect(local).toHaveBeenCalledTimes(1); expect(remote).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-  await waitFor(() => expect(remote).toHaveBeenCalledWith(true, expect.any(AbortSignal)));
+  await waitFor(() => { expect(remote).toHaveBeenCalledWith(true, expect.any(AbortSignal)); });
 });

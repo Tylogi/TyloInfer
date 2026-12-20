@@ -1590,7 +1590,7 @@ private:
             std::vector<std::int64_t> greedy_tokens(active.size(), -1);
             std::vector<mtp::CompactDistribution> proposals(active.size());
             std::vector<std::size_t> unranked;
-            for (std::size_t i = 0; i < active.size(); ++i) {
+            for (std::size_t i = 0; i < active.size(); ++i) try {
                 const auto& row = active[i];
                 const auto& output = outputs[i];
                 const bool packed = !row.counts && output.sample_compact &&
@@ -1620,6 +1620,8 @@ private:
                 } else if (packed && compact(*row.request)) {
                     proposals[i] = std::move(mtp::compact_rows_from_packed(output.sample_compact, parameters[i]).front());
                 } else unranked.push_back(i);
+            } catch (const mtp::InvalidLogits&) {
+                unranked.push_back(i);
             }
             if (unranked.size() > 1 && std::ranges::all_of(unranked, [&](auto i) {
                     return adjusted[i].scalar_type() == adjusted[unranked.front()].scalar_type() &&
@@ -1635,8 +1637,12 @@ private:
                     const auto selected = ops::read_integers(ops::sample_greedy(ops::cat(pending_logits, 0)));
                     for (std::size_t i = 0; i < unranked.size(); ++i) greedy_tokens[unranked[i]] = selected[i];
                 } else if (std::ranges::all_of(unranked, [&](auto i) { return compact(*active[i].request); })) {
-                    auto selected = mtp::compact_rows(ops::cat(pending_logits, 0), pending_parameters);
-                    for (std::size_t i = 0; i < unranked.size(); ++i) proposals[unranked[i]] = std::move(selected[i]);
+                    try {
+                        auto selected = mtp::compact_rows(ops::cat(pending_logits, 0), pending_parameters);
+                        for (std::size_t i = 0; i < unranked.size(); ++i) proposals[unranked[i]] = std::move(selected[i]);
+                    } catch (const mtp::InvalidLogits&) {
+                        // Retry each row below so one bad draft cannot discard its peers.
+                    }
                 }
             }
             for (std::size_t i=0;i<active.size();++i) {
@@ -1648,7 +1654,18 @@ private:
                 if (request.sampler->greedy())
                     token = greedy_tokens[i] < 0 ? ops::item(ops::sample_greedy(values)) : greedy_tokens[i];
                 else if (compact(request)) {
-                    auto proposal = proposals[i].tokens.empty() ? mtp::compact_rows(values, sampling).at(0) : std::move(proposals[i]);
+                    auto& proposal = proposals[i];
+                    if (proposal.tokens.empty()) {
+                        try {
+                            proposal = std::move(mtp::compact_rows(values, sampling).front());
+                        } catch (const mtp::InvalidLogits& error) {
+                            // Without a first draft commit_predictor queues the anchor again.
+                            if (!blockwise && !depth) mtp_->trim_cache_to(predictor(row.request), request.predictor_base);
+                            row.depth = depth;
+                            std::fprintf(stderr, "batch_mtp_draft depth=%d error=%s\n", depth, error.what());
+                            continue;
+                        }
+                    }
                     const auto uniform = request.sampler->next_uniform();
                     token=mtp::sample_compact(proposal,uniform);
                     request.compact_proposals.push_back(std::move(proposal));
@@ -1961,10 +1978,20 @@ private:
             request.verified.initialized |= request.draft_initialized;
             request.unresolved = true;
         }
-        auto ranks = rank_verification(requests);
+        std::vector<VerificationRanks> ranks;
+        try {
+            ranks = rank_verification(requests);
+        } catch (const mtp::InvalidLogits&) {
+            // Empty ranks select per-request verification from the original logits.
+            ranks.resize(requests.size());
+        }
         const auto ranked=trace?TraceClock::now():TraceClock::time_point{};
-        for (std::size_t i = 0; i < requests.size(); ++i)
+        for (std::size_t i = 0; i < requests.size(); ++i) try {
             verify(requests[i], std::move(ranks[i]));
+        } catch (const mtp::InvalidLogits&) {
+            requests[i]->decode_failure = std::current_exception();
+            rollback(requests[i]);
+        }
         const auto verified=trace?TraceClock::now():TraceClock::time_point{};
         timer->stop();
         const auto elapsed = timer->elapsed_ms();

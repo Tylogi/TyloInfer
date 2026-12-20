@@ -29,7 +29,7 @@ it('编辑保留媒体和文档，截断后续历史并使用回退版本继续�
   const setResponses = vi.fn();
   const conversation = { active: session, activeIdRef: { current: session.id }, messages: [previous, edited, later], setMessages, setSessions, setResponses, setError: vi.fn() } as unknown as ReturnType<typeof useConversationSessions>;
   const { result } = renderHook(() => useMessageActions({ conversation, blocked: false, generate, setBusy: vi.fn() }));
-  await act(async () => expect(await result.current.saveEdit(edited, '  revised  ', vi.fn())).toBe(true));
+  await act(async () => { expect(await result.current.saveEdit(edited, '  revised  ', vi.fn())).toBe(true); });
   const parts = [{ type: 'text', text: 'revised' }, media, document];
   expect(sessionsApi.rewindSession).toHaveBeenCalledExactlyOnceWith(session.id, session.revision, edited.id, false);
   expect(setMessages).toHaveBeenCalledExactlyOnceWith([previous, { ...edited, parts }]);
@@ -125,7 +125,7 @@ it('回退成功时立即结束编辑，不等待生成流完成', async () => {
   act(() => {
     pending = result.current.saveEdit(message, 'revised', onCommitted);
   });
-  await waitFor(() => expect(onCommitted).toHaveBeenCalledOnce());
+  await waitFor(() => { expect(onCommitted).toHaveBeenCalledOnce(); });
   expect(generate).toHaveBeenCalledOnce();
   await act(async () => {
     finishGeneration();

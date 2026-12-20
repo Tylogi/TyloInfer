@@ -108,8 +108,8 @@ export function cacheBreakdown(profile: ModelCacheProfile, context: number): Cac
     } else add(parent, item);
   });
   const fixed = profile.fixed_components ?? [];
-  fixed.forEach((component, index) => add(group(component.group, component.layers), { id: `fixed:${index}`, name: component.name,
-    layers: component.layers, usage: component.bytes, budget: component.bytes, children: [] }));
+  fixed.forEach((component, index) => { add(group(component.group, component.layers), { id: `fixed:${index}`, name: component.name,
+    layers: component.layers, usage: component.bytes, budget: component.bytes, children: [] }); });
   const remainder = Math.max(0, profile.fixed_bytes - fixed.reduce((sum, item) => sum + item.bytes, 0));
   if (remainder) add(group('KV'), { id: 'fixed', name: 'fixed_cache', usage: remainder, budget: remainder, children: [] });
   return [...groups.values()];

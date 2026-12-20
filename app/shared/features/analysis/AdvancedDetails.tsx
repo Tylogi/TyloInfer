@@ -1,8 +1,8 @@
+import type { AnalysisProps } from './analysisData';
 import { CaretDownIcon } from '@phosphor-icons/react';
-import type { CheckpointAnalysis } from '@shared/types/api';
-import { activationLabel, routerWeightLabel, type Translate } from '@shared/features/analysis/analysisData';
+import { activationLabel, routerWeightLabel } from '@shared/features/analysis/analysisData';
 
-export function AdvancedDetails({ analysis, tr }: { analysis: CheckpointAnalysis; tr: Translate }) {
+export function AdvancedDetails({ analysis, tr }: AnalysisProps) {
   const info = analysis.advanced;
   const residual = analysis.architecture === 'qwen4_exp' ? 'GR' : 'mHC';
   const kinds = analysis.attention_distribution;

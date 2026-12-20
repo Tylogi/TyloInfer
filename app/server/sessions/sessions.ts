@@ -3,7 +3,7 @@ import { Database } from '../../shared/inference/db/database.ts';
 import { ServerError } from '../../shared/inference/errors.ts';
 import { Media, MAX_MEDIA_BYTES } from '../../shared/inference/media/media.ts';
 import type { Message } from '../../shared/inference/types.ts';
-import { Session } from './session.ts';
+import { type SessionDetails, Session } from './session.ts';
 import { Presets } from './presets.ts';
 import type { SessionArchive, SessionSummary } from './types.ts';
 import { json, messages, object, text } from './validation.ts';
@@ -12,6 +12,7 @@ export interface SessionRow {
   id: string; title: string; metadata: string; revision: number; archived: number; created_at: string; updated_at: string;
 }
 
+interface SessionListOptions { limit?: number; offset?: number; archived?: boolean }
 export class Sessions {
   readonly presets: Presets;
   readonly database: Database;
@@ -51,7 +52,7 @@ export class Sessions {
     this.presets = new Presets(database);
   }
 
-  create(input: { title?: string; metadata?: Record<string, unknown> } = {}): Session {
+  create(input: SessionDetails = {}): Session {
     object(input, 'Session');
     const title = input.title ?? 'New session';
     text(title, 'Session title', 1000);
@@ -72,7 +73,7 @@ export class Sessions {
     return session;
   }
 
-  list(options: { limit?: number; offset?: number; archived?: boolean } = {}): SessionSummary[] {
+  list(options: SessionListOptions = {}): SessionSummary[] {
     const limit = options.limit ?? 50;
     const offset = options.offset ?? 0;
     if (!Number.isInteger(limit) || limit < 1 || limit > 200 || !Number.isSafeInteger(offset) || offset < 0) throw new ServerError(400, 'invalid_pagination', 'Invalid session pagination.');
@@ -95,7 +96,7 @@ export class Sessions {
     json(archive.session.metadata, 64 * 1024);
     messages(archive.messages);
     if (!Array.isArray(archive.media) || archive.media.length > 1024) throw new ServerError(400, 'invalid_archive', 'Archive media must contain at most 1024 entries.');
-    const contents: Array<{ bytes: Buffer; id: string; name: string; mimeType: string }> = [];
+    const contents: { bytes: Buffer; id: string; name: string; mimeType: string }[] = [];
     const ids = new Set<string>();
     let size = 0;
     for (const item of archive.media) {
@@ -128,13 +129,13 @@ export class Sessions {
     }
   }
 
-  forget(id: string): void { this.instances.delete(id); }
+  forget(id: string) { this.instances.delete(id); }
 
-  collectMessages(): void {
+  collectMessages() {
     this.database.connection.exec('DELETE FROM messages WHERE NOT EXISTS(SELECT 1 FROM session_messages WHERE session_messages.message_id=messages.id)');
   }
 
-  close(): void {
+  close() {
     for (const session of this.instances.values()) session.interrupt();
   }
 }

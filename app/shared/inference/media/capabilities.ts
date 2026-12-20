@@ -25,7 +25,7 @@ export function visionInputs(
 
 export function mediaInputError(
   summary: MediaInputSummary,
-  inputs?: { image_input?: boolean; video_input?: boolean; interleaved_vision?: boolean },
+  inputs?: Partial<ModelCapabilities['features']>,
 ): ServerError | undefined {
   if (summary.videos && (summary.audio || summary.documents))
     return new ServerError(400, 'mixed_video', 'Video can only be combined with text or images');

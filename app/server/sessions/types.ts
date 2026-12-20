@@ -50,7 +50,7 @@ export interface SessionArchive {
   version: 1;
   session: Pick<SessionSummary, 'title' | 'metadata'>;
   messages: Message[];
-  media: Array<{ id: string; name: string; mimeType: string; data: string }>;
+  media: { id: string; name: string; mimeType: string; data: string }[];
 }
 
 export interface Preset {

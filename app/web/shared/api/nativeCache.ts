@@ -1,5 +1,5 @@
 import { prefixInventory } from '@shared/views/cacheViews';
-import type { PrefixCacheInventory, PrefixCacheFilters, PrefixCacheGroup, PrefixCacheText } from '@shared/types/runtime';
+import type { PrefixCacheInventory, PrefixCacheFilters, PrefixCacheText } from '@shared/types/runtime';
 import { modelObjects, type CacheQuery } from './resources/modelObjects';
 import { nativeModels } from './nativeState';
 import { getApiBaseUrl, getApiToken } from './client';

@@ -4,11 +4,14 @@ import type { RuntimeStatus } from '@shared/types/api';
 import { DEFAULT_SETTINGS } from '../../settings/configuration';
 import { useChatInference } from './useChatInference';
 
-const context = vi.hoisted(() => ({
-  runtime: {} as RuntimeStatus,
-  instances: [{ model: 'model', state: 'ready', mtp_supported: true, mtp_available: true }],
-  selectedModel: 'model', models: [], capabilities: null, realtime: null,
-}));
+const context = vi.hoisted(() => {
+  const runtime: RuntimeStatus = {};
+  return {
+    runtime,
+    instances: [{ model: 'model', state: 'ready', mtp_supported: true, mtp_available: true }],
+    selectedModel: 'model', models: [], capabilities: null, realtime: null,
+  };
+});
 const settings = { ...DEFAULT_SETTINGS };
 vi.mock('../../../app/RuntimeProvider', () => ({ useRuntime: () => context }));
 vi.mock('../../settings/SettingsProvider', () => ({ useSettings: () => ({ settings, updateSettings: vi.fn() }) }));

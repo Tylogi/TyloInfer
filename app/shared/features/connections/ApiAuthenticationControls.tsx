@@ -3,12 +3,12 @@ import { SettingRow } from '@shared/ui/display';
 import { errorMessage } from '@shared/formatters';
 import type { Translate } from '@shared/presentation';
 
-type Props = {
+interface Props {
   policy?: { enabled: boolean; environment?: boolean } | null;
   disabled?: boolean;
   configure(enabled: boolean, apiKey?: string): Promise<{ enabled: boolean; token?: string } | null>;
   tr: Translate;
-};
+}
 
 export function ApiAuthenticationControls({ policy, disabled, configure, tr }: Props) {
   const [selection, setSelection] = useState<boolean>();
@@ -65,8 +65,8 @@ export function ApiAuthenticationControls({ policy, disabled, configure, tr }: P
         <input aria-label="API Key" className="server-wide-input" type={visible ? 'text' : 'password'} autoComplete="new-password" spellCheck={false}
           disabled={blocked} value={key} placeholder={policy?.enabled ? tr('已设置', 'Configured') : tr('留空自动生成', 'Generate automatically')}
           onChange={event => { setKey(event.target.value); setMessage(''); setError(''); }}
-          onFocus={event => event.target.select()} />
-        <button type="button" disabled={!key} onClick={() => setVisible(!visible)}>
+          onFocus={event => { event.target.select(); }} />
+        <button type="button" disabled={!key} onClick={() => { setVisible(!visible); }}>
           {visible ? tr('隐藏密钥', 'Hide key') : tr('显示密钥', 'Show key')}
         </button>
       </div>} />}

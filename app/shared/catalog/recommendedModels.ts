@@ -41,7 +41,7 @@ export function repositoryLabel(model: Recommendation): string {
   if (/-GSQ-RCO-GGUF$/i.test(repo)) return 'GSQ-RCO';
   if (/-Gyro-GGUF$/i.test(repo)) return 'Gyro';
   if (/^sensenova\//i.test(repo)) return 'SenseNova';
-  return repo.split('/')[0]!.toLowerCase() === 'unsloth' ? 'Unsloth' : repo.split('/')[0]!;
+  return repo.split('/')[0].toLowerCase() === 'unsloth' ? 'Unsloth' : repo.split('/')[0];
 }
 
 export function recommendedCatalog(official: HubSummary[]): Recommendation[] {

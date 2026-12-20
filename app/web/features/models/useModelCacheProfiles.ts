@@ -30,7 +30,7 @@ export function useModelCacheProfiles(models: string[], enabled = true) {
     }).catch((cause) => {
       if (!controller.signal.aborted) setCacheErrors(Object.fromEntries((JSON.parse(names) as string[]).map((name) => [name, errorMessage(cause)])));
     });
-    return () => controller.abort();
+    return () => { controller.abort(); };
   }, [ready, names, enabled, connectionRevision]);
   return { cacheProfiles, cacheErrors };
 }

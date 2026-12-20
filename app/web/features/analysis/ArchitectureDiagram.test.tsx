@@ -20,5 +20,5 @@ it('opens component subgraphs from overview nodes and supports expanded inspecti
   expect(within(dialog).getByText('Top-k blocks')).toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Close architecture' }));
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-  await waitFor(() => expect(trigger).toHaveFocus());
+  await waitFor(() => { expect(trigger).toHaveFocus(); });
 });

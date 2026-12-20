@@ -22,6 +22,8 @@ export function resolveStudioRead(payload: any): RpcCall | null {
     maintenance: ['analysis', 'cache_profile'].includes(payload.resource), validResult: object };
 }
 
+interface StudioReadParams { model?: string; scope?: 'session' | 'alltime'; path?: string }
+
 export function studioReads(inference: InferenceService) {
   const startedAt = new Date().toISOString();
   const directories = new Directories(() => inference.models.options.roots);
@@ -56,37 +58,34 @@ export function studioReads(inference: InferenceService) {
       return statusWithCapabilities(status, await cached.value);
     }));
   };
-  return async (p: { resource: string; model?: string; scope?: 'session' | 'alltime'; path?: string }) => {
-    switch (p.resource) {
-      case 'hardware': return hardware();
-      case 'policy': return inference.models.policy.snapshot();
-      case 'memory_policy': return memoryPolicyView(inference.models.policy.snapshot(), await hardware(), await statuses());
-      case 'status': {
-        const [models, h] = await Promise.all([statuses(), hardware()]);
-        const selected = p.model ? models.find(m => m.id === p.model) : models.find(m => m.state === 'loaded') ?? models[0];
-        return { ...statusView(selected, h), source: 'native-instances', active_requests: models.reduce((n, m) => n + m.activeRequests, 0), mtp_service_enabled: inference.models.policy.mtpEnabled };
-      }
-      case 'instances': return { data: (await statuses()).map(instanceView) };
-      case 'resources': return resourceView(await hardware(), await monitor.sample());
-      case 'serving': return servingView(inference.models.metricTotals(p.scope === 'alltime' ? undefined : startedAt) ?? {}, (await statuses()).filter(m => !p.model || m.id === p.model), p.scope ?? 'session', startedAt);
-      case 'catalog': return {
-        directory: inference.models.options.roots.at(-1) ?? '',
-        data: (await inference.models.list({ includeComponents: true })).filter(m => m.source === 'local').map(artifactView),
-      };
-      case 'analysis': {
-        const model = await inference.models.get(p.model!);
-        return analysisView(model.describe(), await inspection(p.model!, true));
-      }
-      case 'cache_profile': {
-        const details = await inspection(p.model!);
-        return { profile: cacheProfile(record(details.config), Object.keys(record(details.tensors)), (await hardware()).memoryArchitecture !== 'unified') };
-      }
-      case 'directory': {
-        const file = p.model ? record((await (await inference.models.get(p.model)).files())[0]).path : undefined;
-        const path = typeof file === 'string' ? dirname(file) : p.path;
-        return directoryView(await directories.browse(path));
-      }
-      default: throw new Error('Unknown studio resource');
-    }
-  };
+  return {
+    hardware,
+    policy: () => inference.models.policy.snapshot(),
+    memory_policy: async () => memoryPolicyView(inference.models.policy.snapshot(), await hardware(), await statuses()),
+    status: async p => {
+      const [models, h] = await Promise.all([statuses(), hardware()]);
+      const selected = p.model ? models.find(m => m.id === p.model) : models.find(m => m.state === 'loaded') ?? models[0];
+      return { ...statusView(selected, h), source: 'native-instances' as const, active_requests: models.reduce((n, m) => n + m.activeRequests, 0), mtp_service_enabled: inference.models.policy.mtpEnabled };
+    },
+    instances: async () => ({ data: (await statuses()).map(instanceView) }),
+    resources: async () => resourceView(await hardware(), await monitor.sample()),
+    serving: async p => servingView(inference.models.metricTotals(p.scope === 'alltime' ? undefined : startedAt) ?? {}, (await statuses()).filter(m => !p.model || m.id === p.model), p.scope ?? 'session', startedAt),
+    catalog: async () => ({
+      directory: inference.models.options.roots.at(-1) ?? '',
+      data: (await inference.models.list({ includeComponents: true })).filter(m => m.source === 'local').map(artifactView),
+    }),
+    analysis: async p => {
+      const model = await inference.models.get(p.model!);
+      return analysisView(model.describe(), await inspection(p.model!, true));
+    },
+    cache_profile: async p => {
+      const details = await inspection(p.model!);
+      return { profile: cacheProfile(record(details.config), Object.keys(record(details.tensors)), (await hardware()).memoryArchitecture !== 'unified') };
+    },
+    directory: async p => {
+      const file = p.model ? record((await (await inference.models.get(p.model)).files())[0]).path : undefined;
+      const path = typeof file === 'string' ? dirname(file) : p.path;
+      return directoryView(await directories.browse(path));
+    },
+  } satisfies Record<string, (p: StudioReadParams) => unknown>;
 }

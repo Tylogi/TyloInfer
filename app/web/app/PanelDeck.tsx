@@ -43,11 +43,11 @@ export function PanelDeck({ page, children, labels }: PanelDeckProps) {
               aria-expanded={!isCollapsed}
               aria-label={isCollapsed ? labels.expand : labels.collapse}
               className="panel-collapse"
-              onClick={() => setCollapsed((current) => {
+              onClick={() => { setCollapsed((current) => {
                 const updated = { ...current, [storageKey]: !isCollapsed };
                 localStorage.setItem(PANEL_COLLAPSED_KEY, JSON.stringify(updated));
                 return updated;
-              })}
+              }); }}
               type="button"
             >
               <span aria-hidden="true">⌄</span>

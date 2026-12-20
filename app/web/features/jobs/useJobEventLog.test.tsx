@@ -8,7 +8,7 @@ import { useJobEventLog } from './useJobEventLog';
 afterEach(() => vi.restoreAllMocks());
 
 it('合并历史与实时日志，并按序号去重排序', async () => {
-  const callbacks: Array<(event: JobEventResource) => void> = [];
+  const callbacks: ((event: JobEventResource) => void)[] = [];
   vi.spyOn(jobsApi, 'jobEvents').mockResolvedValue([
     { sequence: 2, level: 'info', message: 'history', fields: {}, created_at: '' },
   ] as RuntimeLogEntry[]);
@@ -16,7 +16,7 @@ it('合并历史与实时日志，并按序号去重排序', async () => {
     callbacks.push(callback);
   });
   const { result } = renderHook(() => useJobEventLog('job-1'));
-  await waitFor(() => expect(result.current.jobLogs).toHaveLength(1));
+  await waitFor(() => { expect(result.current.jobLogs).toHaveLength(1); });
   act(() => {
     callbacks[0]({ job_id: 'job-1', sequence: 1, type: 'log', level: 'info',
       message: 'live', data: {}, created_at: '' });

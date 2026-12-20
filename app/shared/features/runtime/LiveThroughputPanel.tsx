@@ -6,9 +6,15 @@ import { usePresentation } from '../../presentation';
 import { liveThroughput } from './liveThroughput';
 import { appendThroughputSample, emptyThroughputHistory } from './throughputHistory';
 
-type Sample = { at: number; value: number | null };
+interface Sample { at: number; value: number | null }
 
-export function LiveThroughputPanel({ data, model, error }: { data?: ServingStatistics | null; model?: string; error?: string | null }) {
+interface LiveThroughputPanelProps {
+  data?: ServingStatistics | null;
+  model?: string;
+  error?: string | null;
+}
+
+export function LiveThroughputPanel({ data, model, error }: LiveThroughputPanelProps) {
   const { tr } = usePresentation();
   const gradient = useId().replaceAll(':', '');
   const key = `${data?.started_at ?? ''}:${model ?? ''}`;
@@ -73,7 +79,7 @@ export function LiveThroughputPanel({ data, model, error }: { data?: ServingStat
           <defs><linearGradient id={gradient} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="currentColor" stopOpacity=".24" /><stop offset="1" stopColor="currentColor" stopOpacity="0" /></linearGradient></defs>
           {[12, 44, 76, 108].map(row => <path key={row} d={`M0,${row}H640`} className="throughput-gridline" />)}
           {segments.map((segment, index) => <g key={index}>
-            <path d={`${line(segment)} L${x(segment.at(-1)!.at)},108 L${x(segment[0]!.at)},108 Z`} fill={`url(#${gradient})`} />
+            <path d={`${line(segment)} L${x(segment.at(-1)!.at)},108 L${x(segment[0].at)},108 Z`} fill={`url(#${gradient})`} />
             <path d={line(segment)} className="throughput-line" vectorEffect="non-scaling-stroke" />
           </g>)}
           {active && lastPoint?.value != null && <circle className="throughput-beacon" cx={x(lastPoint.at)} cy={y(lastPoint.value)} r="3.5" />}

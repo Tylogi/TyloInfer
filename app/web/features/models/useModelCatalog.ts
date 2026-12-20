@@ -17,7 +17,7 @@ import { useJobStore } from '../../stores/jobStore';
 import { readModelDirectory, saveModelDirectory } from './modelDirectoryPreference';
 import { readLoadContext, saveLoadContext, type LoadContextDefaults } from './loadContextDefaults';
 
-type LoadPreferences = { context: LoadContextDefaults; pinned: boolean; deviceIds: string[]; idleTtl: number | null; draft?: ModelDraftSelection };
+interface LoadPreferences { context: LoadContextDefaults; pinned: boolean; deviceIds: string[]; idleTtl: number | null; draft?: ModelDraftSelection }
 const defaultPreferences = (name: string): LoadPreferences => ({ context: readLoadContext(name), pinned: false, deviceIds: [], idleTtl: null });
 
 export function useModelCatalog() {
@@ -61,10 +61,10 @@ export function useModelCatalog() {
   function changePreferences(change: Partial<LoadPreferences>) {
     if (settingsModel) setLoadPreferences(current => ({ ...current, [settingsModel]: { ...current[settingsModel] ?? defaultPreferences(settingsModel), ...change } }));
   }
-  const setLoadPinned = (pinned: boolean) => changePreferences({ pinned });
-  const setLoadDeviceIds = (deviceIds: string[]) => changePreferences({ deviceIds });
-  const setLoadIdleTtl = (idleTtl: number | null) => changePreferences({ idleTtl });
-  const setLoadDraftSelection = (draft: ModelDraftSelection) => changePreferences({ draft });
+  const setLoadPinned = (pinned: boolean) => { changePreferences({ pinned }); };
+  const setLoadDeviceIds = (deviceIds: string[]) => { changePreferences({ deviceIds }); };
+  const setLoadIdleTtl = (idleTtl: number | null) => { changePreferences({ idleTtl }); };
+  const setLoadDraftSelection = (draft: ModelDraftSelection) => { changePreferences({ draft }); };
   function setLoadContext(value: LoadContextDefaults) {
     changePreferences({ context: value });
     if (settingsModel) saveLoadContext(value, settingsModel);

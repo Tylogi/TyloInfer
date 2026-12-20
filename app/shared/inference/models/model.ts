@@ -1,3 +1,4 @@
+import type { Abortable } from 'node:events';
 import { stat, statfs } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { Engine, type Realtime } from '../engine.ts';
@@ -10,7 +11,7 @@ import type { GenerationEvent, GenerationOptions, Message, MessagePart, Usage } 
 import type { ModelRecord, Models, RemoteNode, RealtimeAdapter } from './models.ts';
 import { launchOptions } from './launch.ts';
 import { analyzeInspection } from './analysis.ts';
-import { prepareMedia, type VideoCache } from '../media/prepare.ts';
+import { type MediaCache, prepareMedia, type VideoCache } from '../media/prepare.ts';
 import { modelOutput, outputDialect } from '../model-output.ts';
 import { ModelCache } from './cache.ts';
 import { LoadPlanner } from './load-plan.ts';
@@ -41,6 +42,8 @@ export function mergeLoadSettings(saved: LoadOptions, options: LoadOptions): Loa
   return settings;
 }
 
+type UnloadOptions = { force?: boolean };
+type DecisionInput = Record<string, unknown> & { media?: MessagePart[] };
 export class Model {
   readonly id: string;
   private models: Models;
@@ -467,7 +470,7 @@ export class Model {
           this.progress = phase ? { completed, total, phase } : { completed, total };
           for (const listener of this.progressListeners) listener(this.progress);
         },
-        onLog: (entry) => this.models.recordLog(this.id, entry),
+        onLog: (entry) => { this.models.recordLog(this.id, entry); },
       });
       await this.engine.start();
       const engine = this.engine;
@@ -523,7 +526,7 @@ export class Model {
     }
   }
 
-  async unload(options: { force?: boolean } = {}): Promise<void> {
+  async unload(options: UnloadOptions = {}): Promise<void> {
     if (this.record.source === 'remote') {
       if (this.active.size && !options.force)
         throw new ServerError(409, 'model_busy', 'Model has active requests');
@@ -756,7 +759,7 @@ export class Model {
 
   private async prepareInput(
     messages: Message[], inputs: ReturnType<typeof visionInputs>, signal: AbortSignal,
-    cache?: { sessionId: string; videos: VideoCache },
+    cache?: MediaCache,
   ): Promise<PreparedInput> {
     signal.throwIfAborted();
     if (!messages.some(({ content }) => Array.isArray(content) && content.some(part => part.type !== 'text')))
@@ -816,9 +819,9 @@ export class Model {
     clearTimeout(this.idleTimer);
     const controller = new AbortController();
     if (signal) {
-      const abort = () => controller.abort(signal.reason);
+      const abort = () => { controller.abort(signal.reason); };
       signal.addEventListener('abort', abort, { once: true });
-      this.signalCleanup.set(controller, () => signal.removeEventListener('abort', abort));
+      this.signalCleanup.set(controller, () => { signal.removeEventListener('abort', abort); });
     }
     this.active.add(controller);
     return controller;
@@ -971,8 +974,8 @@ export class Model {
   }
 
   async decide(
-    { media, ...input }: Record<string, unknown> & { media?: MessagePart[] },
-    options: { signal?: AbortSignal } = {},
+    { media, ...input }: DecisionInput,
+    options: Abortable = {},
   ): Promise<Record<string, unknown>> {
     this.usable();
     const controller = this.admit(options.signal);
@@ -1067,7 +1070,7 @@ export class Model {
         controller.signal.throwIfAborted();
       }
       const connection = new ModelRealtime(await engine.realtime(), controller, adapter);
-      void connection.finished.finally(() => this.release(controller));
+      void connection.finished.finally(() => { this.release(controller); });
       return connection;
     } catch (error) {
       try {
@@ -1207,12 +1210,12 @@ export class Model {
     try { return await this.diskCache().purge(namespace, releaseBytes); }
     finally { this.deleting = false; }
   }
-  async files(): Promise<unknown[]> {
+  async files() {
     if (!this.record.path)
       throw new ServerError(409, 'remote_model', 'Remote model has no local files');
     return await this.models.files(this.record.path);
   }
-  async deletion(): Promise<unknown> {
+  async deletion() {
     this.usable();
     return await this.models.deletion(this.record);
   }
@@ -1287,7 +1290,7 @@ export class ModelRealtime {
   }
 
   close(): Promise<void> {
-    if (!this.closed) this.closed = this.finish();
+    this.closed ??= this.finish();
     return this.closed;
   }
 

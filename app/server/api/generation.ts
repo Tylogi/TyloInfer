@@ -1,11 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type {
-  GenerationEvent,
-  GenerationOptions,
-  Message,
-  ToolCall,
-  Usage,
-} from "../../shared/inference/types.ts";
+import type { GenerationEvent, Message, ToolCall, Usage } from "../../shared/inference/types.ts";
 import type { Models } from "../../shared/inference/models/models.ts";
 import type { BeginGeneration } from "../sessions/types.ts";
 import type { Sessions } from "../sessions/sessions.ts";
@@ -60,7 +54,7 @@ export class GenerationResult {
     if (event.event === "complete") this.completed = true;
   }
 
-  check(): void {
+  check() {
     if (!this.completed)
       throw new ServerError(
         502,
@@ -100,7 +94,7 @@ export class GenerationController {
     return { ...result, model: model.name };
   }
 
-  async generate(http: HttpRequest, modelId: string): Promise<void> {
+  async generate(http: HttpRequest, modelId: string) {
     const input = object(http.request.body, ["messages", "options", "stream"]);
     const history = messages(input.messages);
     const options = generationOptions(input.options);
@@ -120,7 +114,7 @@ export class GenerationController {
     else http.reply.send(result.json());
   }
 
-  async session(http: HttpRequest, sessionId: string): Promise<void> {
+  async session(http: HttpRequest, sessionId: string) {
     const input = object(http.request.body, [
       "requestId",
       "expectedRevision",
@@ -453,7 +447,7 @@ export class GenerationController {
               "invalid_content",
               "Text blocks require text",
             );
-          (message.content as Array<{ type: string; text: string }>).push({
+          (message.content as { type: string; text: string }[]).push({
             type: "text",
             text: block.text,
           });
@@ -471,10 +465,10 @@ export class GenerationController {
               "Image sources must contain supported base64 image data",
             );
           (
-            message.content as Array<{
+            message.content as {
               type: string;
               image_url: { url: string };
-            }>
+            }[]
           ).push({
             type: "image_url",
             image_url: {

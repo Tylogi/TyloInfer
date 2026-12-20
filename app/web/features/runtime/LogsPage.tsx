@@ -23,12 +23,12 @@ function jobModelName(job: JobResource): string | undefined {
 }
 
 export function LogsPage() {
-  const { instances, connectionRevision } = useRuntime();
-  return <LogConsole key={connectionRevision} instances={instances || []} />;
+  const { connectionRevision } = useRuntime();
+  return <LogConsole key={connectionRevision} />;
 }
 
-function LogConsole({ instances }: { instances: ReturnType<typeof useRuntime>['instances'] }) {
-  const { refreshRuntime, refreshError } = useRuntime();
+function LogConsole() {
+  const { instances, refreshRuntime, refreshError } = useRuntime();
   const connectionScope = useConnectionScope();
   const { tr } = useSettings();
   const [tab, setTab] = useState<LogTab>('events');
@@ -46,7 +46,7 @@ function LogConsole({ instances }: { instances: ReturnType<typeof useRuntime>['i
   const refreshPending = useRef(false);
   const history = useLogHistory(paused);
   const error = [history.error, manualError || (manualRefreshFailed ? refreshError : '')].filter(Boolean).join(' · ');
-  const sourceNames = new Map(instances.map((item) => [item.id, item.model]));
+  const sourceNames = new Map((instances || []).map((item) => [item.id, item.model]));
   history.requests.forEach((item) => { if (item.instance_id && item.model) sourceNames.set(item.instance_id, item.model); });
   history.logs.forEach((item) => {
     if (item.instance_id && typeof item.fields.model === 'string' && item.fields.model && !sourceNames.has(item.instance_id))
@@ -138,7 +138,7 @@ function LogConsole({ instances }: { instances: ReturnType<typeof useRuntime>['i
       const url = URL.createObjectURL(new Blob([JSON.stringify(visible, null, 2)], { type: 'application/json' }));
       const anchor = document.createElement('a');
       anchor.href = url; anchor.download = `tyloinfer-${tab}-${new Date().toISOString().slice(0, 10)}.json`;
-      anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+      anchor.click(); setTimeout(() => { URL.revokeObjectURL(url); }, 1000);
     } catch (cause) { toast.error(errorMessage(cause)); }
   }
   const filterOptions = tab === 'events'
@@ -157,7 +157,7 @@ function LogConsole({ instances }: { instances: ReturnType<typeof useRuntime>['i
           {([['events', tr('服务事件', 'Service events'), history.logs.length], ['requests', tr('请求记录', 'Requests'), history.requests.length],
             ['jobs', tr('任务记录', 'Jobs'), history.jobs.length]] as const).map(([id, label, count]) =>
             <button key={id} id={`logs-tab-${id}`} role="tab" type="button" aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}
-              aria-controls="logs-records" onClick={() => selectTab(id)} onKeyDown={(event) => {
+              aria-controls="logs-records" onClick={() => { selectTab(id); }} onKeyDown={(event) => {
                 const tabs: LogTab[] = ['events', 'requests', 'jobs'];
                 const next = event.key === 'ArrowRight' ? tabs[(tabs.indexOf(id) + 1) % 3]
                   : event.key === 'ArrowLeft' ? tabs[(tabs.indexOf(id) + 2) % 3]
@@ -169,15 +169,15 @@ function LogConsole({ instances }: { instances: ReturnType<typeof useRuntime>['i
           {!history.ready ? tr('未连接', 'Disconnected') : error ? tr('刷新失败', 'Refresh failed') : paused ? tr('已暂停', 'Paused') : tr('实时更新', 'Live updates')}</span>
       </div>
       <div className="logs-filters">
-        <label className="logs-search"><span>{tr('搜索', 'Search')}</span><input type="search" value={query} onChange={(event) => setQuery(event.target.value)}
+        <label className="logs-search"><span>{tr('搜索', 'Search')}</span><input type="search" value={query} onChange={(event) => { setQuery(event.target.value); }}
           placeholder={tr('搜索消息、模型或 ID', 'Search messages, models, or IDs')} /></label>
-        <label><span>{tr('来源', 'Source')}</span><select value={source} onChange={(event) => setSource(event.target.value)}>
+        <label><span>{tr('来源', 'Source')}</span><select value={source} onChange={(event) => { setSource(event.target.value); }}>
           <option value="">{tr('全部模型与服务', 'All models and service')}</option>
           {[...sourceNames].map(([id, name]) => <option value={id} key={id}>{name} · {id.slice(0, 8)}</option>)}</select></label>
         <label><span>{tab === 'events' ? tr('级别', 'Level') : tab === 'jobs' ? tr('状态', 'Status') : tr('停止原因', 'Finish reason')}</span>
-          <select value={filter} onChange={(event) => setFilter(event.target.value)}><option value="">{tr('全部', 'All')}</option>
+          <select value={filter} onChange={(event) => { setFilter(event.target.value); }}><option value="">{tr('全部', 'All')}</option>
             {filterOptions.map(([id, label]) => <option value={id} key={id}>{label}</option>)}</select></label>
-        <label><span>{tr('时间', 'Time')}</span><select value={range} onChange={(event) => setRange(event.target.value)}>
+        <label><span>{tr('时间', 'Time')}</span><select value={range} onChange={(event) => { setRange(event.target.value); }}>
           <option value="1">{tr('最近 1 小时', 'Last hour')}</option><option value="24">{tr('最近 24 小时', 'Last 24 hours')}</option>
           <option value="168">{tr('最近 7 天', 'Last 7 days')}</option><option value="">{tr('全部时间', 'All time')}</option></select></label>
       </div>
@@ -194,14 +194,14 @@ function LogConsole({ instances }: { instances: ReturnType<typeof useRuntime>['i
           {history.loading ? tr('正在读取记录…', 'Loading records…') : !history.ready ? tr('服务未连接', 'Service disconnected') : tr('没有匹配的记录', 'No matching records')}</strong>
           <span>{tr('可以调整筛选条件，或等待新的服务活动。', 'Adjust the filters or wait for new service activity.')}</span></div>}
         {tab === 'events' && events.map((entry) => <div className={`log-record log-event-record ${entry.level}`} key={entry.sequence}>
-          <button type="button" className="log-record-toggle" aria-expanded={selected === String(entry.sequence)} onClick={() => toggle(String(entry.sequence))}>
+          <button type="button" className="log-record-toggle" aria-expanded={selected === String(entry.sequence)} onClick={() => { toggle(String(entry.sequence)); }}>
             <time>{time(entry.created_at)}</time><span className={`log-level ${entry.level}`}>{entry.level.toUpperCase()}</span>
             <span className="log-record-copy"><strong>{entry.message}</strong><small>{sourceNames.get(entry.instance_id || '') || tr('服务', 'Service')}
               {typeof entry.fields.source === 'string' && ` · ${entry.fields.source}`}</small></span><span className="log-record-chevron">›</span></button>
           {selected === String(entry.sequence) && <LogDetails value={entry} />}
         </div>)}
         {tab === 'requests' && requests.map((record) => <div className="log-record log-request-record" key={record.key}>
-          <button type="button" className="log-record-toggle" aria-expanded={selected === record.key} onClick={() => toggle(record.key)}>
+          <button type="button" className="log-record-toggle" aria-expanded={selected === record.key} onClick={() => { toggle(record.key); }}>
             <time>{time(record.request.completed_at ?? record.captured_at)}</time><span className="log-record-copy"><strong>{record.model || record.request.endpoint || tr('推理请求', 'Inference request')}</strong>
               <small>{record.request.id}</small></span>
             <span className="log-request-metric"><b>{metric(record.request.decode_tps, ' tok/s')}</b><small>{metric(record.request.prompt_tokens)} → {metric(record.request.completion_tokens)}</small></span>
@@ -209,7 +209,7 @@ function LogConsole({ instances }: { instances: ReturnType<typeof useRuntime>['i
           {selected === record.key && <RequestDetails record={record} />}
         </div>)}
         {tab === 'jobs' && jobs.map((job) => <div className="log-record log-job-record" key={job.id}>
-          <button type="button" className="log-record-toggle" aria-expanded={selected === job.id} onClick={() => toggle(job.id)}>
+          <button type="button" className="log-record-toggle" aria-expanded={selected === job.id} onClick={() => { toggle(job.id); }}>
             <time>{time(job.updated_at)}</time><span className={`log-job-state ${job.status}`}>{statusLabel(job.status)}</span>
             <span className="log-record-copy"><strong>{jobLabel(job.kind)}</strong><small>{String(jobModelName(job)
               || (typeof job.payload.instance_id === 'string' && sourceNames.get(job.payload.instance_id))

@@ -93,7 +93,7 @@ export function ChatToolbar() {
         <Switch
           label={tr('语音播放', 'Voice playback')}
           checked={settings.playbackEnabled}
-          onCheckedChange={(playbackEnabled) => updateSettings({ playbackEnabled })}
+          onCheckedChange={(playbackEnabled) => { updateSettings({ playbackEnabled }); }}
         />
       )}
       {active?.mode === 'text' && visionSupported && (
@@ -101,7 +101,7 @@ export function ChatToolbar() {
           aria-label={tr('视觉输入', 'Vision input')}
           aria-pressed={visionAvailable && effectiveSettings.enableVision}
           disabled={!visionAvailable}
-          onClick={() => updateGlobalInference({ enableVision: !effectiveSettings.enableVision })}
+          onClick={() => { updateGlobalInference({ enableVision: !effectiveSettings.enableVision }); }}
           title={
             visionAvailable
               ? tr('视觉输入', 'Vision input')
@@ -118,7 +118,7 @@ export function ChatToolbar() {
           aria-label="MTP"
           aria-pressed={mtpAvailable && effectiveSettings.enableMtp}
           disabled={!mtpAvailable}
-          onClick={() => updateGlobalInference({ enableMtp: !effectiveSettings.enableMtp })}
+          onClick={() => { updateGlobalInference({ enableMtp: !effectiveSettings.enableMtp }); }}
           title={
             !mtpServiceEnabled
               ? tr('服务已关闭 MTP', 'MTP is disabled by the service')
@@ -139,8 +139,7 @@ export function ChatToolbar() {
         <button
           aria-pressed={thinkingSupported && effectiveSettings.enableThinking}
           disabled={!thinkingSupported}
-          onClick={() =>
-            updateGlobalInference({ enableThinking: !effectiveSettings.enableThinking })
+          onClick={() => { updateGlobalInference({ enableThinking: !effectiveSettings.enableThinking }); }
           }
           type="button"
         >
@@ -154,7 +153,7 @@ export function ChatToolbar() {
         reasoningValues.length > 0 && (
           <select
             aria-label={tr('思考档位', 'Reasoning effort')}
-            onChange={(event) => updateGlobalInference({ reasoningEffort: event.target.value })}
+            onChange={(event) => { updateGlobalInference({ reasoningEffort: event.target.value }); }}
             value={effectiveSettings.reasoningEffort}
           >
             <option value="">{tr('标准', 'Standard')}</option>

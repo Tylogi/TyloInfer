@@ -1,26 +1,26 @@
-import { createModelApi, type LoadOptions, type ModelDescription } from './model-api.ts';
-import type { RpcConnection, StorageLike } from './types.ts';
+import { createModelApi, RpcError, type LoadOptions, type ModelDescription } from './model-api.ts';
+import type { RpcConnection } from './types.ts';
 export interface ManagerState {
   models: ModelDescription[];
   loading: boolean;
-  error: any;
+  error: Error | null;
   pending: string | null;
-  writeError: any;
+  writeError: Error | null;
   uncertainty: { reviewed: boolean } | null;
 }
 export class ModelManager {
-  private readonly api: ReturnType<typeof createModelApi>;
+  private readonly api;
   private readonly listeners = new Set<() => void>();
   private readonly lifetime = new AbortController();
-  private readonly storage?: StorageLike;
+  private readonly storage?: Partial<Storage>;
   private readonly storageKey = 'tyloinfer.models.review';
   private state: ManagerState;
   private controller?: AbortController;
   private timer?: ReturnType<typeof setTimeout>;
   private watchers = 0;
-  constructor(connection: RpcConnection, storage?: StorageLike) {
+  constructor(connection: RpcConnection, storage?: Partial<Storage>) {
     this.api = createModelApi(connection); this.storage = storage;
-    let uncertain = false; try { uncertain = storage?.getItem(this.storageKey) === 'true'; } catch { /* Storage is optional. */ }
+    let uncertain = false; try { uncertain = storage?.getItem?.(this.storageKey) === 'true'; } catch { /* Storage is optional. */ }
     this.state = { models: [], loading: false, error: null, pending: null, writeError: null, uncertainty: uncertain ? { reviewed: false } : null };
   }
   getSnapshot = () => this.state;
@@ -37,20 +37,27 @@ export class ModelManager {
     const uncertain = this.state.uncertainty;
     this.publish({ loading: true, error: null });
     try { const models = await this.api.list(controller.signal); if (!controller.signal.aborted) this.publish({ models, uncertainty: uncertain && this.state.uncertainty === uncertain ? { reviewed: true } : this.state.uncertainty }); }
-    catch (error) { if (!controller.signal.aborted) this.publish({ error }); }
+    catch (error) { if (!controller.signal.aborted) this.publish({ error: error instanceof Error ? error : new Error(String(error)) }); }
     finally { if (!controller.signal.aborted) this.publish({ loading: false }); }
   };
-  private async write(id: string, perform: () => Promise<ModelDescription>): Promise<ModelDescription | null> {
+  private async write(id: string, perform: () => Promise<ModelDescription>) {
     if (this.lifetime.signal.aborted || this.state.pending || this.state.uncertainty || !this.state.models.some(model => model.id === id)) return null;
     this.controller?.abort(); this.publish({ pending: id, loading: false, writeError: null });
     try { const result = await perform(); this.publish({ models: this.state.models.map(model => model.id === id ? result : model) }); return result; }
-    catch (error: any) { this.publish({ writeError: error, uncertainty: error.code === 'tyloinfer/outcome-unknown' ? { reviewed: false } : null }); return null; }
+    catch (error) { this.publish({ writeError: error instanceof Error ? error : new Error(String(error)), uncertainty: error instanceof RpcError && error.code === 'tyloinfer/outcome-unknown' ? { reviewed: false } : null }); return null; }
     finally { this.publish({ pending: null }); }
   }
   load = (id: string, options: LoadOptions = {}) => this.write(id, () => this.api.load(id, options, this.lifetime.signal));
   unload = (id: string, force = false) => this.write(id, () => this.api.unload(id, force, this.lifetime.signal));
   configure = (id: string, options: LoadOptions) => this.write(id, () => this.api.configure(id, options, this.lifetime.signal));
   acknowledge = () => { if (this.state.uncertainty?.reviewed) this.publish({ uncertainty: null, writeError: null }); };
+  readonly actions = {
+    refresh: this.refresh,
+    load: this.load,
+    unload: this.unload,
+    configure: this.configure,
+    acknowledge: this.acknowledge,
+  };
   watch = () => {
     this.watchers++;
     if (this.watchers === 1) {
@@ -61,4 +68,4 @@ export class ModelManager {
   };
   dispose = () => { this.lifetime.abort(); this.controller?.abort(); clearTimeout(this.timer); this.listeners.clear(); };
 }
-export const createModelManager = (connection: RpcConnection, storage?: StorageLike) => new ModelManager(connection, storage);
+export const createModelManager = (connection: RpcConnection, storage?: Partial<Storage>) => new ModelManager(connection, storage);

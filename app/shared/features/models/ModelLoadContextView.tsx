@@ -8,12 +8,31 @@ import type { QsaCacheMode } from '@shared/types/models';
 import '@shared/features/models/model-load-context.css';
 
 /** Shared load controls; allocation and workspace planning stay in the runtime. */
-export function ModelLoadContextView({ value, onChange, disabled = false, models = [], runtime, policy, renderEstimate, onReadyChange }: {
-  value: LoadContextDefaults; onChange: (value: LoadContextDefaults) => void; disabled?: boolean;
-  models?: ModelArtifact[]; runtime?: RuntimeStatus | null; policy?: RuntimeContextPolicy | null;
-  renderEstimate?: (value: LoadContextDefaults, valid: boolean, onSparseChange: (sparse: boolean | null) => void) => ReactNode;
+interface ModelLoadContextViewProps {
+  value: LoadContextDefaults;
+  onChange: (value: LoadContextDefaults) => void;
+  disabled?: boolean;
+  models?: ModelArtifact[];
+  runtime?: RuntimeStatus | null;
+  policy?: RuntimeContextPolicy | null;
+  renderEstimate?: (
+    value: LoadContextDefaults,
+    valid: boolean,
+    onSparseChange: (sparse: boolean | null) => void,
+  ) => ReactNode;
   onReadyChange?: (ready: boolean) => void;
-}) {
+}
+
+export function ModelLoadContextView({
+  value,
+  onChange,
+  disabled = false,
+  models = [],
+  runtime,
+  policy,
+  renderEstimate,
+  onReadyChange,
+}: ModelLoadContextViewProps) {
   const { tr, Switch } = useSharedDisplay();
   const [contextDraft, setContextDraft] = useState<string | null>(null);
   const [detectedSparse, setDetectedSparse] = useState<boolean | null>(null);
@@ -24,7 +43,7 @@ export function ModelLoadContextView({ value, onChange, disabled = false, models
   const context = contextDraft ?? (value.context_size == null ? '' : String(value.context_size));
   const valid = context === '' || Number.isSafeInteger(Number(context)) && Number(context) >= 512 && Number(context) <= 2147483647;
   useEffect(() => { onReadyChange?.(valid); }, [valid, onReadyChange]);
-  const patch = (change: Partial<LoadContextDefaults>) => onChange({ ...value, ...change });
+  const patch = (change: Partial<LoadContextDefaults>) => { onChange({ ...value, ...change }); };
   const capacity = model?.context_capacity;
   const configuredLimit = policy?.max_context_size;
   const modelDefault = model?.default_context_size ?? (sparse ? 262144 : 32768);
@@ -74,13 +93,13 @@ export function ModelLoadContextView({ value, onChange, disabled = false, models
       {manual && native && sparse && <SettingRow title={tr('允许使用 SSD', 'Allow SSD spill')}
         detail={tr('内存不足时，将冷 KV 保存到 SSD。', 'Store cold KV on SSD when memory is full.')}
         trailing={<Switch label={tr('允许使用 SSD', 'Allow SSD spill')} disabled={disabled}
-          checked={value.automatic || value.ssd_kv} onCheckedChange={ssd_kv => patch({ automatic: false, ssd_kv,
-            ram_preallocated: true, qsa_mode: value.automatic ? 'affine8' : value.qsa_mode ?? 'affine8' })} />} />}
+          checked={value.automatic || value.ssd_kv} onCheckedChange={ssd_kv => { patch({ automatic: false, ssd_kv,
+            ram_preallocated: true, qsa_mode: value.automatic ? 'affine8' : value.qsa_mode ?? 'affine8' }); }} />} />}
       {model?.yarn_context_capacity && <SettingRow title={tr('扩展上下文', 'Extended context')}
         detail={'YaRN · ' + model.yarn_context_capacity.toLocaleString() + ' tokens'}
         trailing={<Switch label={tr('扩展上下文', 'Extended context')} disabled={disabled}
           checked={value.yarn_enabled ?? policy?.model_yarn_enabled?.[model.name] === true}
-          onCheckedChange={yarn_enabled => patch({ yarn_enabled })} />} />}
+          onCheckedChange={yarn_enabled => { patch({ yarn_enabled }); }} />} />}
     </div>
     {!valid && <p role="alert">{tr('上下文长度至少为 512，或留空使用自动设置。', 'Enter at least 512 tokens, or leave empty for automatic sizing.')}</p>}
     {renderEstimate?.({ ...value, context_size: value.context_size ?? automaticContext ?? null }, valid, setDetectedSparse)}

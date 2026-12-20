@@ -7,7 +7,9 @@ const vendors: Partial<Record<HubSystemProfile['backend'], { name: string; icon:
   rocm: { name: 'AMD', icon: 'amd' },
 };
 
-export function BackendBadge({ backend }: { backend: HubSystemProfile['backend'] }) {
+interface BackendBadgeProps { backend: HubSystemProfile['backend'] }
+
+export function BackendBadge({ backend }: BackendBadgeProps) {
   if (backend === 'unknown') return null;
   const vendor = vendors[backend];
   return (

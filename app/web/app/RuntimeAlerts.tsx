@@ -4,7 +4,9 @@ import { useSettings } from '../features/settings/SettingsProvider';
 import { Icon } from '@shared/ui/display';
 
 
-export function RuntimeAlerts({ connectionProblem }: { connectionProblem: string | null }) {
+interface RuntimeAlertsProps { connectionProblem: string | null }
+
+export function RuntimeAlerts({ connectionProblem }: RuntimeAlertsProps) {
   const { tr } = useSettings();
   const { ready, refreshError, jobStreamErrors, loading: selectedModelLoading,
     reloadService, refreshRuntime, retryJobStreams } = useRuntime();

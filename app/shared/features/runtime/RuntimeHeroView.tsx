@@ -4,11 +4,27 @@ import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
 import { ModelLoadProgress } from '@shared/features/models/ModelLoadProgress';
 import type { RuntimeStatus } from '@shared/types/api';
 
-export function RuntimeHeroView({ runtime, modelHero, modelHeroStatus, endpoint, onModels, onConversation, artifactNames, tr }: {
-  artifactNames?: Record<string, string>; onConversation?(): void;
-  runtime?: RuntimeStatus | null; modelHero: { name: string; state: 'idle' | 'loading' | 'ready' | 'failed' };
-  modelHeroStatus: string; endpoint?: string | null; onModels(localCheckpoints?: boolean): void; tr(zh: string, en: string): string;
-}) {
+interface RuntimeHeroViewProps {
+  artifactNames?: Record<string, string>;
+  onConversation?(): void;
+  runtime?: RuntimeStatus | null;
+  modelHero: { name: string; state: 'idle' | 'loading' | 'ready' | 'failed' };
+  modelHeroStatus: string;
+  endpoint?: string | null;
+  onModels(localCheckpoints?: boolean): void;
+  tr(zh: string, en: string): string;
+}
+
+export function RuntimeHeroView({
+  runtime,
+  modelHero,
+  modelHeroStatus,
+  endpoint,
+  onModels,
+  onConversation,
+  artifactNames,
+  tr,
+}: RuntimeHeroViewProps) {
   return (
     <TMPanel className="runtime-hero">
       <ModelMonogram name={modelHero.name} state={modelHero.state} />
@@ -32,7 +48,7 @@ export function RuntimeHeroView({ runtime, modelHero, modelHeroStatus, endpoint,
       <div className="runtime-hero-actions">
         <ModelVendorMark name={modelHero.name} size={34}
           architecture={modelHero.name === runtime?.model ? runtime.model_capabilities?.architecture_family || runtime.model_type : undefined} />
-        <button className={modelHero.state === 'ready' ? undefined : 'primary'} onClick={() => onModels(modelHero.state === 'idle')} type="button">
+        <button className={modelHero.state === 'ready' ? undefined : 'primary'} onClick={() => { onModels(modelHero.state === 'idle'); }} type="button">
           <Icon name="folder" size={15} />
           {modelHero.state === 'idle' ? tr('加载', 'Load') : tr('模型', 'Models')}
         </button>

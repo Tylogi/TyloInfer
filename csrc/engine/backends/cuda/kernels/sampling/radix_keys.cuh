@@ -15,9 +15,9 @@ __global__ void sample_radix_keys_first(const Scalar* logits,uint64_t* output,in
     for(int item=0;item<Items;++item) {
         const int index=(blockIdx.x*SAMPLE_BD+threadIdx.x)*Items+item;
         if constexpr(CompactRows) {
-            // Match stable float top-k, including signed-zero equivalence and
-            // radix ordering of NaNs. The final packet gathers original bits.
+            // Match MTP's dense distribution before selecting the top-k cutoff.
             float value=index<vocab?float(logits[index]):0.f;
+            if(isnan(value))value=-CUDART_INF_F;
             if(value==0.f)value=0.f;
             const uint32_t raw=__float_as_uint(value);
             const uint32_t ordered=raw^((raw&0x80000000u)?0xffffffffu:0x80000000u);
@@ -159,7 +159,8 @@ __global__ void sample_radix_compact_finish(const uint64_t* input,const Scalar* 
     }else Sort(temporary).SortDescending(key);
     if(threadIdx.x<top_k) {
         const uint32_t id=0xffffffffu-uint32_t(key[0]);
-        const uint32_t raw=__float_as_uint(float(logits[int64_t(row)*vocab+id]));
+        const float value=float(logits[int64_t(row)*vocab+id]);
+        const uint32_t raw=__float_as_uint(isnan(value)?-CUDART_INF_F:value);
         output[int64_t(row)*top_k+threadIdx.x]=(uint64_t(raw)<<32)|id;
     }
 }

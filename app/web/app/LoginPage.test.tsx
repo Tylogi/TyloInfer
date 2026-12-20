@@ -75,7 +75,7 @@ it.each(['/', '/runtime', '/chat', '/settings'])('shows sign-in instead of prote
   expect(screen.queryByText(/content$/)).not.toBeInTheDocument();
   expect(screen.queryByText('Service unavailable')).not.toBeInTheDocument();
   expect(screen.queryByText('invalid API credential')).not.toBeInTheDocument();
-  await waitFor(() => expect(document.title).toBe('Sign in · TyloInfer'));
+  await waitFor(() => { expect(document.title).toBe('Sign in · TyloInfer'); });
 });
 
 it('skips sign-in when authentication is disabled', async () => {
@@ -160,7 +160,7 @@ it('does not apply a credential if the connection changes during verification', 
   submit();
   setApiBaseUrl('https://another.invalid');
   await act(async () => { finish(response({ data: [] })); });
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled());
+  await waitFor(() => { expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled(); });
   expect(getApiToken()).toBe('');
   expect(saveStudioCredential).not.toHaveBeenCalled();
 });

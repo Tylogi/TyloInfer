@@ -1,5 +1,6 @@
 #include "engine/generation/batch/batch.h"
 #include "engine/models/batch.h"
+#include "engine/generation/mtp/policy.h"
 #include "engine/backends/cuda/executor/graph/shared.h"
 
 #include <algorithm>
@@ -53,7 +54,7 @@ using namespace tyloi::engine;
 using Row = std::shared_ptr<BatchRequest>;
 
 struct BatchLog {
-    enum class Failure { none, prefill_row, prefill_group, decode_growth, raw_growth, numerical };
+    enum class Failure { none, prefill_row, prefill_group, decode_growth, raw_growth, invalid_logits, numerical };
     Failure failure = Failure::none;
     bool fail_retire = false, fail_recover = false;
     std::int64_t admission_limit = 0;
@@ -119,6 +120,9 @@ struct NumericalOps {
             if (log.failure == BatchLog::Failure::raw_growth && ids.size() > 1)
                 throw MfqResourceExhausted("injected raw capacity");
         });
+        if (log.failure == BatchLog::Failure::invalid_logits)
+            for (const auto& row : state.active) if (row->eligible && row->id == "pressure")
+                row->decode_failure = std::make_exception_ptr(mtp::InvalidLogits("invalid target"));
         if (log.failure == BatchLog::Failure::numerical && ids.size() > 1)
             throw MfqResourceExhausted("injected execution failure");
         return 0;
@@ -163,6 +167,8 @@ public:
             if (step.value)
                 if (const auto* delta = std::get_if<OutputDelta>(&*step.value))
                     tokens.insert(tokens.end(), delta->token_ids.begin(), delta->token_ids.end());
+        } catch (const mtp::InvalidLogits&) {
+            failed = done = true;
         } catch (const InferenceInputError& error) {
             assert(error.code == InferenceInputErrorCode::ContextLength);
             failed = done = true;
@@ -226,7 +232,7 @@ void check_packed_failure(BatchLog::Failure failure) {
         {"restored", true}, {"pressure", false}, {"restored", true}}));
 }
 
-void check_growth_failure(BatchLog::Failure failure) {
+void check_isolated_decode_failure(BatchLog::Failure failure) {
     BatchLog log{.failure = failure};
     BatchHarness batch(2, 4, log);
     Lane a(batch, "survivor"), b(batch, "pressure");
@@ -335,8 +341,9 @@ int main() {
     check_staggered_decode();
     check_packed_failure(BatchLog::Failure::prefill_row);
     check_packed_failure(BatchLog::Failure::prefill_group);
-    check_growth_failure(BatchLog::Failure::decode_growth);
-    check_growth_failure(BatchLog::Failure::raw_growth);
+    check_isolated_decode_failure(BatchLog::Failure::decode_growth);
+    check_isolated_decode_failure(BatchLog::Failure::raw_growth);
+    check_isolated_decode_failure(BatchLog::Failure::invalid_logits);
     check_decode_failure_boundary(false);
     check_decode_failure_boundary(true);
     check_decode_failure_boundary(true, true);

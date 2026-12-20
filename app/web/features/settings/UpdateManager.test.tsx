@@ -1,6 +1,6 @@
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { StudioUpdateStatus } from '../../shared/platform/studio';
+import type { UpdateStatusArgs, StudioUpdateStatus } from '../../shared/platform/studio';
 import { UpdateManager, useStudioUpdates } from './UpdateManager';
 
 const tr = (_zh: string, en: string) => en;
@@ -15,7 +15,7 @@ beforeEach(() => { localStorage.clear(); });
 afterEach(() => { delete window.tyloinferStudio; });
 function bridge(snapshot = status) {
   const native = {
-    studioUpdateStatus: vi.fn(async (_options: { force: boolean }) => snapshot),
+    studioUpdateStatus: vi.fn(async (_options: UpdateStatusArgs) => snapshot),
     studioUpdateProgress: vi.fn(async () => null),
     studioUpdateDownload: vi.fn(async () => undefined),
     studioUpdateInstall: vi.fn(async () => undefined),
@@ -68,8 +68,8 @@ it('auto-downloads a newer Release once but never silently installs or restarts'
   const native = bridge({ ...status, automatic_download: true });
   const onError = vi.fn();
   renderHook(() => useStudioUpdates(onError));
-  await waitFor(() => expect(native.studioUpdateDownload).toHaveBeenCalledOnce());
-  await waitFor(() => expect(native.studioUpdateStatus).toHaveBeenCalledTimes(2));
+  await waitFor(() => { expect(native.studioUpdateDownload).toHaveBeenCalledOnce(); });
+  await waitFor(() => { expect(native.studioUpdateStatus).toHaveBeenCalledTimes(2); });
   expect(native.studioUpdateInstall).not.toHaveBeenCalled();
 });
 
@@ -77,7 +77,7 @@ it('development builds never auto-download even when the preference was saved', 
   const native = bridge({ ...status, current_version: '0.3.2+dev.12345678.modified', current_release: false, automatic_download: true });
   const onError = vi.fn();
   const { result } = renderHook(() => useStudioUpdates(onError));
-  await waitFor(() => expect(result.current.status).not.toBeNull());
+  await waitFor(() => { expect(result.current.status).not.toBeNull(); });
   expect(native.studioUpdateDownload).not.toHaveBeenCalled();
 });
 
@@ -86,7 +86,7 @@ it('does not download an already-cached update', async () => {
     { version: '0.3.3', tag: 'v0.3.3', current: false, ready: true, byte_size: 128, installed_at_epoch_seconds: 0 }] });
   const onError = vi.fn();
   const { result } = renderHook(() => useStudioUpdates(onError));
-  await waitFor(() => expect(result.current.status).not.toBeNull());
+  await waitFor(() => { expect(result.current.status).not.toBeNull(); });
   expect(native.studioUpdateDownload).not.toHaveBeenCalled();
 });
 
@@ -94,16 +94,16 @@ it('rechecks immediately when the connection comes back online', async () => {
   const native = bridge();
   const onError = vi.fn();
   const { result } = renderHook(() => useStudioUpdates(onError));
-  await waitFor(() => expect(result.current.status).not.toBeNull());
+  await waitFor(() => { expect(result.current.status).not.toBeNull(); });
   act(() => window.dispatchEvent(new Event('online')));
-  await waitFor(() => expect(native.studioUpdateStatus).toHaveBeenLastCalledWith({ force: true }));
+  await waitFor(() => { expect(native.studioUpdateStatus).toHaveBeenLastCalledWith({ force: true }); });
 });
 
 it('declining installation never switches a version', async () => {
   const native = bridge();
   const onError = vi.fn();
   const { result } = renderHook(() => useStudioUpdates(onError));
-  await waitFor(() => expect(result.current.status).not.toBeNull());
+  await waitFor(() => { expect(result.current.status).not.toBeNull(); });
   await act(() => result.current.install('0.3.3', tr));
   expect(native.studioUpdateInstall).not.toHaveBeenCalled();
 });
@@ -112,7 +112,7 @@ it('disabled automatic checks do not retry on online events', async () => {
   const native = bridge({ ...status, automatic_check: false });
   const onError = vi.fn();
   const { result } = renderHook(() => useStudioUpdates(onError));
-  await waitFor(() => expect(result.current.status).not.toBeNull());
+  await waitFor(() => { expect(result.current.status).not.toBeNull(); });
   act(() => window.dispatchEvent(new Event('online')));
   expect(native.studioUpdateStatus).toHaveBeenCalledOnce();
 });

@@ -8,7 +8,7 @@ export const validPayload = (value: any): boolean => {
   try { const encoded = JSON.stringify(value, (_key, item) => { if (typeof item === 'number' && !Number.isFinite(item) || ['function', 'symbol', 'bigint'].includes(typeof item)) throw new Error(); return item; }); return Buffer.byteLength(encoded) <= 65536; } catch { return false; }
 };
 const numericOptions = ['maxConcurrentRequests', 'contextSize', 'prefillChunkSize', 'kvQuantizationBits', 'kvGpuBudgetBytes', 'kvRamBudgetBytes', 'prefixCacheRamBytes', 'prefixCacheDiskBytes', 'qsaKvBudgetBytes', 'qsaKvRamBudgetBytes', 'idleTimeoutSeconds', 'residentMemoryBytes', 'maxContextSize', 'reservePercent'];
-export function loadOptions(value: any): boolean {
+export function loadOptions(value: any) {
   return fields(value, [...numericOptions, 'moeGpuCacheGb', 'yarn', 'prefixCache', 'pinned', 'deviceIds', 'kvPlacement', 'draftModelId', 'mtpModelId', 'draftEnabled', 'loadNativeMtp', 'streamLayerWeights', 'jevModelId', 'jevPriority', 'kvAllocation', 'kvRamPreallocated', 'qsaMode', 'automaticContext', 'kvVramPreallocated', 'companionPaths']) && Object.entries(value).every(([key, entry]) => {
     if (entry === undefined) return true;
     if (key === 'kvQuantizationBits') return [0, 2, 2.5, 3, 3.5, 4, 6, 8].includes(Number(entry)) && typeof entry === 'number';

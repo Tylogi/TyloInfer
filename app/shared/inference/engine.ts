@@ -7,6 +7,7 @@ import { watchLoadProgress, type LoadProgress } from './load-progress.ts';
 type JsonObject = Record<string, unknown>;
 type Frame = Partial<LoadProgress> & { bytes?: number; type: string; id?: string; data?: unknown; error?: JsonObject };
 
+export type EngineLogEntry = { time: string; message: string };
 export interface EngineOptions {
   command: string;
   managed?: {
@@ -26,7 +27,7 @@ export interface EngineOptions {
   maxFrameBytes?: number;
   maxPendingEvents?: number;
   onProgress?: (completed: number, total: number, phase?: LoadProgress['phase']) => void;
-  onLog?: (entry: { time: string; message: string }) => void;
+  onLog?: (entry: EngineLogEntry) => void;
 }
 
 class Reply {
@@ -35,7 +36,7 @@ class Reply {
   terminal = false;
   registration?: ReturnType<typeof Promise.withResolvers<void>>;
   release?: ReturnType<typeof Promise.withResolvers<void>>;
-  private queue: Array<Frame | Error> = [];
+  private queue: (Frame | Error)[] = [];
   private bytes = 0;
   private wake: (() => void) | undefined;
   private finish!: () => void;
@@ -81,7 +82,7 @@ class Reply {
 
 export class Engine {
   readonly options: EngineOptions;
-  readonly logs: Array<{ time: string; message: string }> = [];
+  readonly logs: EngineLogEntry[] = [];
   private instance?: { id: string; pid: number };
   private exitedResolve?: () => void;
   private process: ChildProcessWithoutNullStreams | undefined;
@@ -97,7 +98,7 @@ export class Engine {
   private readyResolve: (() => void) | undefined;
   private readyReject: ((error: Error) => void) | undefined;
   private trackLoad?: ReturnType<typeof watchLoadProgress>;
-  private buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+  private buffer: Buffer = Buffer.alloc(0);
 
   constructor(options: EngineOptions) {
     this.options = options;
@@ -141,7 +142,7 @@ export class Engine {
           environment: this.options.environment ?? {},
         },
         this.options.startupTimeoutMs ?? 300_000,
-        (frame) => this.receiveManaged(frame),
+        (frame) => { this.receiveManaged(frame); },
         this.loadController.signal,
       );
       if (this.fatal) throw this.fatal;
@@ -206,23 +207,22 @@ export class Engine {
     });
     this.process = process;
     this.exited = new Promise((resolve) => {
-      process.once('close', () => resolve());
+      process.once('close', () => { resolve(); });
     });
-    process.on('error', (error) => this.fail(new ServerError(503, 'runtime_start_failed', error.message)));
+    process.on('error', (error) => { this.fail(new ServerError(503, 'runtime_start_failed', error.message)); });
     process.on('close', (code, signal) => {
       this.fail(new ServerError(503, 'runtime_exited', `Runtime exited (${signal ?? code})`));
     });
-    process.stdin.on('error', (error) =>
-      this.fail(new ServerError(502, 'runtime_connection', error.message)),
+    process.stdin.on('error', (error) => { this.fail(new ServerError(502, 'runtime_connection', error.message)); },
     );
-    process.stdout.on('data', (chunk: Buffer) => this.read(chunk));
+    process.stdout.on('data', (chunk: Buffer) => { this.read(chunk); });
     process.stdout.on('end', () => {
       if (!this.closing) this.fail(new ServerError(502, 'runtime_eof', 'Runtime closed stdout'));
     });
     process.stderr.setEncoding('utf8');
-    process.stderr.on('data', (text: string) => this.log(text));
+    process.stderr.on('data', (text: string) => { this.log(text); });
     const timer = setTimeout(
-      () => this.fail(new ServerError(504, 'runtime_start_timeout', 'Runtime did not become ready')),
+      () => { this.fail(new ServerError(504, 'runtime_start_timeout', 'Runtime did not become ready')); },
       this.options.startupTimeoutMs ?? 300_000,
     );
     this.trackLoad = watchLoadProgress(timer);
@@ -385,7 +385,7 @@ export class Engine {
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
     const timer = setTimeout(
-      () => this.fail(new ServerError(504, 'runtime_timeout', `Runtime ${op} timed out`)),
+      () => { this.fail(new ServerError(504, 'runtime_timeout', `Runtime ${op} timed out`)); },
       timeoutMs,
     );
     try {
@@ -456,7 +456,7 @@ export class Engine {
       return;
     }
     const timer = setTimeout(
-      () => this.fail(new ServerError(504, 'runtime_cancel_timeout', 'Runtime did not confirm cancellation')),
+      () => { this.fail(new ServerError(504, 'runtime_cancel_timeout', 'Runtime did not confirm cancellation')); },
       this.options.cancelTimeoutMs ?? 5_000,
     );
     try {
@@ -479,7 +479,7 @@ export class Engine {
   async realtime(): Promise<Realtime> {
     const reply = await this.open('realtime.open', { mode: 'audio' });
     const timer = setTimeout(
-      () => this.fail(new ServerError(504, 'runtime_timeout', 'Realtime channel did not open')),
+      () => { this.fail(new ServerError(504, 'runtime_timeout', 'Realtime channel did not open')); },
       this.options.controlTimeoutMs ?? 30_000,
     );
     try {

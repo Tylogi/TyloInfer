@@ -46,10 +46,10 @@ export class Auth {
     );
   }
 
-  get enabled(): boolean {
+  get enabled() {
     return this.#rootHash !== undefined;
   }
-  get environment(): boolean {
+  get environment() {
     return this.#environment;
   }
 
@@ -172,7 +172,7 @@ export class Auth {
     return { id, token };
   }
 
-  revoke(id: string): void {
+  revoke(id: string) {
     if (
       !this.#database.connection
         .prepare("DELETE FROM access_keys WHERE id=?")

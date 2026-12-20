@@ -2,11 +2,11 @@
 
 export type ToastType = 'error' | 'success' | 'info' | 'warning';
 
-export interface ToastItemData {
+export interface ToastOptions { title?: string; duration?: number; id?: string }
+
+export interface ToastItemData extends ToastOptions {
   id: string;
   revision: number;
   type: ToastType;
   message: string;
-  title?: string;
-  duration?: number;
 }

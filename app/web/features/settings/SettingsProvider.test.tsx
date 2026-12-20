@@ -12,8 +12,8 @@ function SettingsConsumer() {
       <output aria-label="prompt">{settings.systemPrompt}</output>
       <output aria-label="context">{contextSize}</output>
       <output aria-label="translation">{tr('设置', 'Settings')}</output>
-      <button onClick={() => updateSettings({ theme: 'dark', language: 'en' })}>appearance</button>
-      <button onClick={() => setContextSize(8192)}>context</button>
+      <button onClick={() => { updateSettings({ theme: 'dark', language: 'en' }); }}>appearance</button>
+      <button onClick={() => { setContextSize(8192); }}>context</button>
     </>
   );
 }

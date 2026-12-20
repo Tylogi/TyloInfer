@@ -5,10 +5,18 @@ import { useSharedDisplay } from '../../presentation';
 import type { OptimizationServices, OptimizationCatalog, OptimizationJob } from '../../types/contracts/optimizations';
 const terminal = new Set(['succeeded', 'failed', 'cancelled', 'interrupted']);
 
-export function OptimizationPackagesView({ services, tr, disabled = false, mode = 'manage', onDownload }: {
+interface OptimizationPackagesViewProps {
   services: OptimizationServices; tr: (zh: string, en: string) => string; disabled?: boolean;
   mode?: 'manage' | 'download'; onDownload?: () => void;
-}) {
+}
+
+export function OptimizationPackagesView({
+  services,
+  tr,
+  disabled = false,
+  mode = 'manage',
+  onDownload,
+}: OptimizationPackagesViewProps) {
   const { Switch } = useSharedDisplay();
   const [catalog, setCatalog] = useState<OptimizationCatalog | null>(null);
   const [busy, setBusy] = useState(false);
@@ -28,7 +36,7 @@ export function OptimizationPackagesView({ services, tr, disabled = false, mode 
     void services.optimizations(downloading, controller.signal).then(value => {
       if (!controller.signal.aborted) { setCatalog(value); if (value.active_install) setJob(value.active_install); }
     }).catch(cause => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : tr('未能读取优化包列表，请重试。', 'Could not load optimization packages. Please retry.')); });
-    return () => controller.abort();
+    return () => { controller.abort(); };
   }, [services, downloading]);
 
   useEffect(() => {
@@ -47,7 +55,7 @@ export function OptimizationPackagesView({ services, tr, disabled = false, mode 
         if (!signal.aborted) { setError(cause instanceof Error ? cause.message : String(cause)); setJob({ ...job }); }
       }
     }, 1000);
-    return () => clearTimeout(timer);
+    return () => { clearTimeout(timer); };
   }, [job, services, tr]);
 
   async function run(action: (signal: AbortSignal) => Promise<void>) {
@@ -64,7 +72,7 @@ export function OptimizationPackagesView({ services, tr, disabled = false, mode 
       <div className="optimization-heading"><div><h2>{downloading ? tr('下载优化包', 'Download optimization packages') : tr('已安装的优化包', 'Installed optimization packages')}</h2>
         <p>{downloading ? tr('自动匹配当前平台，安装后重新加载模型即可使用。', 'Matched to your platform. Reload the model after installation to use the package.')
           : tr('管理启用状态，下次加载模型时生效。', 'Manage enabled packages. Changes apply the next time a model loads.')}</p></div>
-        {downloading ? <button type="button" disabled={blocked} onClick={() => void run(async signal => setCatalog(await services.optimizations(true, signal)))}>
+        {downloading ? <button type="button" disabled={blocked} onClick={() => void run(async signal => { setCatalog(await services.optimizations(true, signal)); })}>
           <Icon name="refresh" size={14} />{tr('检查可用版本', 'Check available versions')}</button>
           : onDownload && <button type="button" onClick={onDownload}><Icon name="download" size={14} />{tr('下载与更新', 'Download and update')}</button>}</div>
       {catalog?.globally_disabled && <p className="configuration-effect">{tr('启动参数已禁用所有优化包。', 'All optimization packages are disabled by the startup configuration.')}</p>}
@@ -78,7 +86,7 @@ export function OptimizationPackagesView({ services, tr, disabled = false, mode 
             {downloading && item.available_version && item.available_version !== item.installed_version && <button type="button"
               disabled={blocked || item.loaded}
               title={item.loaded ? tr('更新前需要卸载模型。', 'Unload models before updating.') : undefined}
-              onClick={() => void run(async signal => setJob(await services.installOptimization(item.id, item.available_version!, signal)))}>
+              onClick={() => void run(async signal => { setJob(await services.installOptimization(item.id, item.available_version!, signal)); })}>
               {item.installed ? tr('更新', 'Update') : tr('下载并安装', 'Download and install')}
               {!!item.download_bytes && <span className="optimization-download-size">{Math.ceil(item.download_bytes / 2 ** 20)} MiB</span>}</button>}
             {downloading && item.installed && item.available_version === item.installed_version && <span className="optimization-current">{tr('已是最新版本', 'Up to date')}</span>}

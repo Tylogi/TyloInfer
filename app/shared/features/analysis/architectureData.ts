@@ -1,5 +1,6 @@
+import type { Translate } from '@shared/presentation';
 import type { CheckpointAnalysis } from '@shared/types/api';
-import { activationLabel, parameterLabel, routerWeightLabel, type Translate } from '@shared/features/analysis/analysisData';
+import { activationLabel, parameterLabel, routerWeightLabel } from '@shared/features/analysis/analysisData';
 
 export interface ArchitectureNode {
   id: string; x: number; y: number; width: number; height: number;
@@ -125,10 +126,10 @@ export function architectureViews(analysis: CheckpointAnalysis, tr: Translate): 
   });
   if (kinds.some(([kind]) => kind !== 'GDN' && !(kind === 'QSA' && qwenGr))) {
     const latent = analysis.tensors.some(item => item.category === 'attention' && /lora|latent|compressor/.test(item.name));
-    const sparse = kinds.some(([kind]) => kind === 'QSA') || analysis.tensors.some(item => /indexer/.test(item.name));
+    const sparse = kinds.some(([kind]) => kind === 'QSA') || analysis.tensors.some(item => item.name.includes('indexer'));
     const query = analysis.tensors.find(item => item.category === 'attention' && item.projection === 'query');
     const gated = analysis.tensors.some(item => item.category === 'attention' && item.projection === 'gate') ||
-      (/qwen/.test(analysis.architecture) && query && analysis.attention_heads && analysis.head_dim &&
+      (analysis.architecture.includes('qwen') && query && analysis.attention_heads && analysis.head_dim &&
         query.shape.at(-2) === 2 * analysis.attention_heads * analysis.head_dim);
     views.push({
       id: 'attention', title: fullAttention ?? tr('注意力', 'Attention'), height: gated ? 536 : 490,

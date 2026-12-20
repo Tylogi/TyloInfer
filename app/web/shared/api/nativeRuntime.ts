@@ -1,3 +1,4 @@
+import type { InstancePolicy } from '@shared/types/runtime-api';
 import { visionInputs } from '@shared/inference/media/capabilities';
 import { servingView, resourceView } from '@shared/views/telemetry';
 import type { RuntimeCapabilities, RuntimeInstance, RuntimeStatus, RuntimeResources, ServingStatistics } from '@shared/types/api';
@@ -5,7 +6,7 @@ import { request } from './client';
 import { hardware, nativeModels, nativeStatus, selectModel, invalidateNativeState } from './nativeState';
 import { modelObjects } from './resources/modelObjects';
 import { instanceView, statusView } from './runtimeViews';
-import { record, numeric } from './nativeViews';
+import { record } from './nativeViews';
 import { serverPolicy } from './nativePolicy';
 
 export async function runtimeInstances(): Promise<RuntimeInstance[]> {
@@ -27,7 +28,7 @@ export async function runtimeCapabilities(id?: string | null): Promise<RuntimeCa
     vision_available: image_input, mtp_available: !!c.mtp_available, duplex_available: !!c.duplex_available,
     model_capabilities: { architecture_family: '', source: '', ...capability, features: { text: true,
       audio_input: !!c.duplex_available, audio_output: !!c.duplex_available, full_duplex: !!c.duplex_available, mtp: !!c.mtp_available,
-      ...record(capability.features), image_input, video_input, interleaved_vision } } as RuntimeCapabilities['model_capabilities'] };
+      ...record(capability.features), image_input, video_input, interleaved_vision } } };
 }
 export async function runtimeResources(signal?: AbortSignal): Promise<RuntimeResources> {
   const [h, sample] = await Promise.all([hardware(), request<{ sampledAt: number; intervalMs: number; cpuPercent: number | null; gpuPercent: Record<string, number> }>('/api/resources/monitor', { signal })]);
@@ -57,7 +58,7 @@ export async function configureModelAliases(aliases: Record<string, string>) {
   for (const a of before) if (!(a.alias in aliases)) await modelObjects.removeAlias(a.alias);
   return modelAliases();
 }
-export async function configureInstance(id: string, p: { pinned?: boolean; idle_ttl_seconds?: number | null; dflash2_enabled?: boolean; mtp_enabled?: boolean }) {
+export async function configureInstance(id: string, p: InstancePolicy) {
   const m = await selectModel(id);
   const settings = { ...m.settings, ...(p.pinned !== undefined ? { pinned: p.pinned } : {}),
     ...(p.idle_ttl_seconds !== undefined ? { idleTimeoutSeconds: p.idle_ttl_seconds ?? undefined } : {}) };

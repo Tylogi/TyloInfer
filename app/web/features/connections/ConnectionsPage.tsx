@@ -281,10 +281,9 @@ export function ConnectionsPage() {
                       disabled={busy}
                       onBlur={() => void apply(draft)}
                       onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void apply(draft); } }}
-                      onChange={(event) =>
-                        setDraft(
+                      onChange={(event) => { setDraft(
                           (current) => current && { ...current, remote_url: event.target.value },
-                        )
+                        ); }
                       }
                       placeholder="https://host:port"
                       type="url"
@@ -332,11 +331,10 @@ export function ConnectionsPage() {
                     min={1}
                     onBlur={() => void apply(draft)}
                     onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void apply(draft); } }}
-                    onChange={(event) =>
-                      setDraft(
+                    onChange={(event) => { setDraft(
                         (current) =>
                           current && { ...current, local_service_port: Number(event.target.value) },
-                      )
+                      ); }
                     }
                     type="number"
                     value={draft?.local_service_port ?? 8090}

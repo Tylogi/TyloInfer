@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { SettingRow } from '@shared/ui/display';
 import { ApiAuthenticationControls } from './ApiAuthenticationControls';
 
-type ApiListenerControlsProps = {
+interface ApiListenerControlsProps {
   value?: {
     port: number;
     configuredPort?: number;
@@ -13,7 +13,7 @@ type ApiListenerControlsProps = {
   configureListener(port: number): Promise<unknown>;
   configureAuthentication(enabled: boolean, apiKey?: string): Promise<{ enabled: boolean; token?: string } | null>;
   tr(zh: string, en: string): string;
-};
+}
 
 export function ApiListenerControls({
   value, disabled, configureListener, configureAuthentication, tr,

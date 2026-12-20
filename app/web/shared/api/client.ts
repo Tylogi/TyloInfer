@@ -127,10 +127,10 @@ export async function requestResponse(path: string, init?: RequestInit): Promise
   if (!response.ok) {
     const error = await errorFromResponse(response);
     if ((error.code === 'server_instance_changed' || error.code === 'server_changed') && endpoint === apiBaseUrl && instance === apiServerInstance && !init?.signal?.aborted) {
-      instanceChangeListeners.forEach((listener) => listener());
+      instanceChangeListeners.forEach((listener) => { listener(); });
     }
     if (error.status === 401 && endpoint === apiBaseUrl && token === apiToken && !init?.signal?.aborted) {
-      authenticationListeners.forEach((listener) => listener());
+      authenticationListeners.forEach((listener) => { listener(); });
     }
     throw error;
   }

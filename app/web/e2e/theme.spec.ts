@@ -22,8 +22,8 @@ for (const mode of ['light', 'dark', 'system-light', 'system-dark'] as const) {
     const expectedBar = dark ? 'rgb(153, 157, 158)' : 'rgb(95, 98, 100)';
     const state = await mockStudioServer(page);
     await page.emulateMedia({ colorScheme: dark ? 'dark' : 'light' });
-    await page.addInitScript(value => localStorage.setItem('tyloinfer.studio.generation.v1',
-      JSON.stringify({ language: 'en', theme: value })), theme);
+    await page.addInitScript(value => { localStorage.setItem('tyloinfer.studio.generation.v1',
+      JSON.stringify({ language: 'en', theme: value })); }, theme);
     await page.route(/\/api\/v1\/models(?:\?.*)?$/, route => route.fulfill({ json: { data: analysisArtifacts } }));
     await page.route('**/api/v1/models/*/analysis', route => route.fulfill({ json: analysisFixture() }));
     await page.route('**/api/v1/runtime/instances', route => route.fulfill({ json: { data: [0, 1, 2, 3].map(index => ({

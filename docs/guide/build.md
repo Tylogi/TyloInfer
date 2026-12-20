@@ -120,28 +120,98 @@ from the same build together. Both executables load their CUDA code from this DL
 
 ## Testing
 
-The native tests are CTest cases. They are configured by default
-(`BUILD_TESTING=ON`), which adds more than 140 test executables to a full build;
-build only what you need:
+### App
 
-```shell
-cmake --build build --target mfq-file-range-reader-test --parallel
-ctest --test-dir build -R file-range-reader --output-on-failure
-ctest --test-dir build --output-on-failure        # everything that was built
+Run these commands from the repository root after installing dependencies.
+The single [TypeScript configuration](../../app/tsconfig.json) covers the app,
+including plugin views, tests and build scripts. The Node build emits just the
+server, desktop and plugin host entry points and their imports.
+
+```sh
+pnpm --dir app typecheck
+pnpm --dir app check:types
+pnpm --dir app lint
+pnpm --dir app test:lint
+pnpm --dir app format:check
+pnpm --dir app test
 ```
 
-| Location | Runs on |
+`typecheck` runs the TypeScript compiler. [ESLint](../../app/eslint.config.mjs)
+checks TypeScript, React Hooks, accessibility and imports between app layers.
+Run `pnpm --dir app exec eslint path/to/file.ts` to inspect one file.
+`check:types` runs just the [type rules](../../app/lint/types.mjs) included
+in `lint`. Run `test:lint` to exercise the rules against a small test project.
+
+Preview automatic fixes on a file first. Some fixes can change TypeScript
+assignability, for example when converting a type alias to an interface.
+Review the diff and run both checks after applying fixes.
+
+```sh
+pnpm --dir app lint --fix-dry-run --format json path/to/file.ts
+pnpm --dir app lint --fix path/to/file.ts
+pnpm --dir app lint
+pnpm --dir app typecheck
+```
+
+The CLI defers the two project-wide reviews (`local/prefer-inference` and
+`local/review-type-shapes`) during `--fix` and `--fix-dry-run`. Neither rule
+edits files. Running them after fixes avoids rescanning the project for each
+edit. Both `lint` and `check:types` include these reviews in read-only mode.
+
+Inline object types in parameters are errors, including destructured props,
+arrays and unions. Object defaults and return types are allowed. Prefer contextual
+inference, then reuse an existing type. Name a distinct input contract when needed.
+ESLint also rejects trivially inferred annotations, unnecessary generic constraints
+and duplicate union or intersection members.
+
+Warnings flag potential issues for review, including single-use parameter types,
+duplicate object shapes, redundant utility types and unsafe assertions. The
+[inference check](../../app/lint/inference.ts) removes annotations in memory in
+one batch and compares inferred types. Edits can affect one another, so review
+each suggestion separately. The check never rewrites files.
+
+`format:check` reports differences from the [Prettier configuration](../../app/.prettierrc.json).
+Run `pnpm --dir app format` to rewrite all matching files.
+
+The app test command builds the plugin and runs server, Studio, plugin and desktop tests.
+For browser smoke tests, install Playwright Chromium and run the following commands.
+
+```sh
+pnpm --dir app build:studio
+pnpm --dir app test:e2e:studio live-server desktop-window asset-recovery
+```
+
+The full browser suite still contains fixtures for the retired `/api/v1` routes.
+GPU inference, Token2Wav quality and installer behavior require model weights or release hardware.
+
+### Native code
+
+CTest is enabled by default. Run the configured tests with `make test engine`
+or select a single executable with `make test engine R=tyloinfer-file-range-reader-test`.
+For a Linux build without GPU backends, use a separate build directory.
+
+```sh
+cmake -S csrc -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DTYLOINFER_BUILD_CUDA_ENGINE=OFF -DTYLOINFER_BUILD_HIP_RUNTIME=OFF
+make test engine BUILD_DIR=build/host
+```
+
+| Location | Requirements |
 | --- | --- |
-| `csrc/tests/` | any host; no GPU, model weights, or accelerator backend |
-| `csrc/backends/cuda/tests/` | only when the CUDA runtime is enabled, and needs an NVIDIA GPU |
-| `csrc/backends/metal/tests/` | only on Apple silicon |
+| `csrc/tests/` | Host tests, plus engine integration cases when CUDA or Metal is enabled |
+| `csrc/engine/backends/cuda/tests/` | CUDA build and an NVIDIA GPU for runtime cases |
+| `csrc/backends/metal/tests/` | Apple silicon |
+| `csrc/backends/hip/tests/` | HIP build |
 
-`ctest --test-dir build -N` lists the cases without running them. Other suites are listed in the
-[project overview](../README.md#run-the-tests).
+`ctest --test-dir build -N` lists the tests for the selected build.
+CMake generates `compile_commands.json` for Ninja. Native tools use the
+[clang-tidy](../../csrc/.clang-tidy) and [clang-format](../../csrc/.clang-format)
+configuration in `csrc/`.
 
-### TypeScript Server checks
-
-Run `pnpm --dir app check:server` and `pnpm --dir app test:server` from the repository root. The tests use a native protocol fixture for lifecycle and HTTP checks and exercise the native prompt parsers and numerical fixtures. GPU inference, Token2Wav quality, and installer behavior require model weights and release hardware.
+```sh
+clang-tidy -p build csrc/tests/kv_precision_test.cpp
+clang-format --dry-run csrc/tests/kv_precision_test.cpp
+```
 
 ## Troubleshooting
 

@@ -24,7 +24,7 @@ it('limits background reads, prioritizes selection, and shares pending requests'
 });
 
 it('cancels queued work and excludes aborted responses from the cache', async () => {
-  const finish: Array<(info: HubModelInfo) => void> = [];
+  const finish: ((info: HubModelInfo) => void)[] = [];
   const load = vi.fn((_provider, _repo, _revision, _signal) => new Promise<HubModelInfo>(resolve => finish.push(resolve)));
   const cache = new RepositoryMetadata(load);
   cache.preload(['a', 'b', 'c'].map(source));
@@ -33,7 +33,7 @@ it('cancels queued work and excludes aborted responses from the cache', async ()
   cache.cancelPending();
   await cancelled;
   expect(load.mock.calls.every(call => call[3].aborted)).toBe(true);
-  finish.forEach(resolve => resolve(info('a')));
+  finish.forEach(resolve => { resolve(info('a')); });
   await Promise.resolve();
   expect(cache.peek(source('a'))).toBeUndefined();
   expect(load).toHaveBeenCalledTimes(2);
