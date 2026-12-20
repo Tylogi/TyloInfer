@@ -21,7 +21,7 @@ test('plugin HTTP API shares models, listener changes, and authentication with t
   const base = info.value.openai_base_url;
   await f.model.load({ contextSize: 512 });
   const list = await (await fetch(base + '/models')).json() as any;
-  assert.ok(list.data.some((model: any) => model.id === f.model.id));
+  assert.ok(list.data.some((model: any) => model.id === f.model.name));
   const enabled = await call('service/authentication', { enabled: true }); assert.equal(enabled.ok, true); if (!enabled.ok) return;
   assert.equal((await fetch(base + '/models')).status, 401);
   assert.equal((await fetch(base + '/models', { headers: { Authorization: 'Bearer ' + enabled.value.token } })).status, 200);

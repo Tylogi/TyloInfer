@@ -27,6 +27,14 @@ import { integer, messages, object, string } from "./validation.ts";
 import { Directories } from "../directories.ts";
 import { ResourceMonitor } from "../monitor.ts";
 
+function openAIModel(name: string) {
+  return { id: name, object: "model", created: 0, owned_by: "tyloinfer" };
+}
+
+function anthropicModel(name: string) {
+  return { id: name, type: "model", display_name: name, created_at: "1970-01-01T00:00:00Z" };
+}
+
 type Id = { Params: { id: string } };
 type RequestId = { Params: { id: string; requestId: string } };
 
@@ -486,46 +494,31 @@ export class Api {
     for (const path of ["/v1/systemone", "/v1/decisions"])
       app.post(path, decisions, ({ http }) => this.track(this.#generation.decide(http)));
     app.get("/v1/models", read, async ({ http, headers }) => {
-      let items = await models.list();
+      let names = (await models.list()).map(model => model.name);
       if (headers["anthropic-version"] || headers["x-api-key"]) {
         const limit = integer(this.queryInt(http, "limit", 20), "limit", 1, 1000);
         for (const key of ["after_id", "before_id"]) {
           const id = http.url.searchParams.get(key);
           if (!id) continue;
-          const index = items.findIndex((item) => item.id === id);
-          if (index < 0)
-            throw new ServerError(400, "model_cursor", "Unknown model cursor");
-          items =
-            key === "after_id" ? items.slice(index + 1) : items.slice(0, index);
+          const index = names.indexOf(id);
+          if (index < 0 || index !== names.lastIndexOf(id))
+            throw new ServerError(400, "model_cursor", "Unknown or ambiguous model cursor");
+          names = key === "after_id" ? names.slice(index + 1) : names.slice(0, index);
         }
-        const data = items
-          .slice(0, limit)
-          .map((model) => ({
-            id: model.id,
-            type: "model",
-            display_name: model.name,
-            created_at: "1970-01-01T00:00:00Z",
-          }));
+        const data = names.slice(0, limit).map(anthropicModel);
         return {
           data,
-          has_more: items.length > limit,
+          has_more: names.length > limit,
           first_id: data[0]?.id ?? null,
           last_id: data.at(-1)?.id ?? null,
         };
       }
-      return {
-        object: "list",
-        data: items.map(model => ({
-          id: model.id, object: "model", created: 0, owned_by: "tyloinfer",
-        })),
-      };
+      return { object: "list", data: names.map(openAIModel) };
     });
     app.get<Id>("/v1/models/:id", read, async ({ params, headers }) => {
-      const model = (await models.get(params.id)).describe();
-      if (model.gguf?.component) throw new ServerError(404, "model_not_found", "Unknown model");
+      const { name } = await models.get(params.id, "public");
       return headers["anthropic-version"] || headers["x-api-key"]
-        ? { id: model.id, type: "model", display_name: model.name, created_at: "1970-01-01T00:00:00Z" }
-        : { id: model.id, object: "model", created: 0, owned_by: "tyloinfer" };
+        ? anthropicModel(name) : openAIModel(name);
     });
 
     app.get("/api/models", read, async ({ http }) => {

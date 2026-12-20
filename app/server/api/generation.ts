@@ -89,9 +89,15 @@ export class GenerationController {
   }
 
   async decide(http: HttpRequest, modelId?: string) {
-    const input = modelId === undefined ? systemOne(http.request.body) : decision(http.request.body);
-    const model = await this.#models.get(modelId ?? string(input.model, "model", 512));
-    return model.decide(input, { signal: http.signal });
+    if (modelId !== undefined) {
+      const input = decision(http.request.body);
+      const model = await this.#models.get(modelId);
+      return model.decide(input, { signal: http.signal });
+    }
+    const input = systemOne(http.request.body);
+    const model = await this.#models.get(string(input.model, "model", 512), "public");
+    const result = await model.decide(input, { signal: http.signal });
+    return { ...result, model: model.name };
   }
 
   async generate(http: HttpRequest, modelId: string): Promise<void> {
@@ -263,7 +269,7 @@ export class GenerationController {
       );
     if (input.stream !== undefined && typeof input.stream !== "boolean")
       throw new ServerError(400, "invalid_stream", "stream must be boolean");
-    const modelId = string(input.model, "model");
+    const modelName = string(input.model, "model");
     const history = messages(input.messages);
     const mapping: Record<string, string> = {
       max_tokens: "maxTokens",
@@ -312,10 +318,11 @@ export class GenerationController {
         "include_usage must be boolean",
       );
     const result = new GenerationResult();
+    const model = await this.#models.get(modelName, "public");
     const base = {
       id: `chatcmpl-${randomUUID()}`,
       created: Math.floor(Date.now() / 1000),
-      model: modelId,
+      model: model.name,
     };
     const writeDelta = async (event: GenerationEvent) => {
       if (input.stream && event.event === "delta")
@@ -330,10 +337,9 @@ export class GenerationController {
       const sessionId = string(header, "X-TyloInfer-Session-Id", 128);
       const { revision } = this.#sessions.get(sessionId).snapshot();
       await this.runSession(http, sessionId, {
-        requestId: base.id, expectedRevision: revision, model: modelId, messages: history, options,
+        requestId: base.id, expectedRevision: revision, model: model.id, messages: history, options,
       }, result, writeDelta);
     } else {
-      const model = await this.#models.get(modelId);
       for await (const event of model.generate(history, { ...options, signal: http.signal })) {
         result.accept(event);
         await writeDelta(event);
@@ -385,7 +391,7 @@ export class GenerationController {
       "thinking",
       "metadata",
     ]);
-    const modelId = string(input.model, "model");
+    const modelName = string(input.model, "model");
     const maxTokens = integer(input.max_tokens, "max_tokens", 1);
     if (input.stream !== undefined && typeof input.stream !== "boolean")
       throw new ServerError(400, "invalid_stream", "stream must be boolean");
@@ -562,7 +568,7 @@ export class GenerationController {
           "Unknown tool choice",
         );
     }
-    const model = await this.#models.get(modelId);
+    const model = await this.#models.get(modelName, "public");
     const options = generationOptions(rawOptions);
     const result = new GenerationResult();
     const id = `msg_${randomUUID()}`;
@@ -586,7 +592,7 @@ export class GenerationController {
           id,
           type: "message",
           role: "assistant",
-          model: modelId,
+          model: model.name,
           content: [],
           stop_reason: null,
           stop_sequence: null,
@@ -661,7 +667,7 @@ export class GenerationController {
         id,
         type: "message",
         role: "assistant",
-        model: modelId,
+        model: model.name,
         content,
         stop_reason: reason,
         stop_sequence: null,

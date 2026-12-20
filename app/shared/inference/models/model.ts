@@ -74,6 +74,9 @@ export class Model {
   invalidate(): void {
     this.state = 'deleted';
   }
+  get name(): string {
+    return this.record.name;
+  }
   get transitioning(): boolean {
     return !!this.loading || !!this.unloading || !!this.configuring || this.deleting;
   }
@@ -92,7 +95,7 @@ export class Model {
       ? this.record.projector.summary : this.record.summary;
     return {
       id: this.id,
-      name: this.record.name,
+      name: this.name,
       source: this.record.source,
       format: this.record.format,
       ...(this.record.gguf && { gguf: this.record.gguf }),

@@ -181,7 +181,7 @@ test("System One uses the selected model, generate scope and shared decision med
   const f = await fixture("root-test");
   t.after(() => f.close());
   const model = await f.models.get("fixture");
-  const input = { model: model.describe().name, state: "red", questions: { red: { type: "noul" } } };
+  const input = { model: model.name, state: "red", questions: { red: { type: "noul" } } };
   const path = "/v1/systemone";
   const read = f.api.auth.create("reader", ["models:read"]);
   const key = f.api.auth.create("judge", ["generate"]);
@@ -195,14 +195,14 @@ test("System One uses the selected model, generate scope and shared decision med
   ]) assert.equal((await f.call(path, "POST", { ...input, ...invalid })).status, 400);
 
   const answers = { red: { noul: 0.99 } };
-  const decide = t.mock.method(model, "decide", async () => ({ answers }));
+  const decide = t.mock.method(model, "decide", async () => ({ model: model.id, answers }));
   const image = "data:image/png;base64,AQ==";
   const video = "data:video/mp4;base64,Ag==";
   const response = await f.call(path, "POST", {
     ...input, state: undefined, images: [image], videos: [video],
   }, key.token);
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { answers });
+  assert.deepEqual(await response.json(), { model: input.model, answers });
   const [body, options] = decide.mock.calls[0]!.arguments;
   assert.deepEqual(body, {
     ...input, state: "", media: [
@@ -215,27 +215,92 @@ test("System One uses the selected model, generate scope and shared decision med
   assert.deepEqual(decide.mock.calls[1]!.arguments[0], input);
 });
 
+test("public model IDs and pagination use names while native IDs stay stable", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get("fixture");
+  const path = join(f.directory, "second.gguf");
+  await writeFile(path, "GGUFweights");
+  const second = await f.models.register(path, "Qwen4-35B-A3B-Q8_0");
+  const names = [model.name, second.name];
+  const native = await (await f.call("/api/models")).json();
+  assert.deepEqual([native.models[0].id, native.models[1].id], [model.id, second.id]);
+  assert.match(model.id, /^[a-f0-9]{24}$/);
+  const list = await (await f.call("/v1/models")).json();
+  assert.deepEqual(list.data, names.map(id => ({ id, object: "model", created: 0, owned_by: "tyloinfer" })));
+  await f.models.setAlias("chat", model.id);
+  for (const key of ["fixture", "chat"]) {
+    const detail = await (await f.call("/v1/models/" + key)).json();
+    assert.deepEqual(detail, list.data[0]);
+  }
+  const anthropic = async (suffix: string) => (await fetch(f.url + "/v1/models" + suffix, {
+    headers: { "anthropic-version": "2023-06-01" },
+  })).json();
+  const first = await anthropic("?limit=1");
+  assert.equal(first.first_id, "fixture");
+  assert.equal(first.last_id, "fixture");
+  assert.equal(first.has_more, true);
+  assert.deepEqual(await anthropic("/fixture"), first.data[0]);
+  const next = await anthropic("?after_id=" + first.last_id);
+  assert.equal(next.data[0].id, names[1]);
+  assert.equal(next.data[0].display_name, names[1]);
+  assert.deepEqual((await anthropic("?before_id=" + next.first_id)).data, first.data);
+
+  await f.models.register(path, model.name);
+  assert.equal((await f.call("/v1/models/fixture")).status, 409);
+  assert.equal((await f.call("/v1/models/chat")).status, 200);
+  const ambiguous = await anthropic("?after_id=fixture");
+  assert.equal(ambiguous.error.type, "invalid_request_error");
+});
+
+test("public endpoints reject native model IDs before inference", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const { id } = await f.models.get("fixture");
+  assert.equal((await f.call("/api/models/" + id)).status, 200);
+  await assert.rejects(f.models.setAlias(id, id), { code: "alias_conflict" });
+  assert.equal((await f.call("/v1/models/" + id)).status, 404);
+  // Older installations could store the model's own ID as an alias.
+  f.database.connection.prepare("INSERT INTO model_aliases(alias, model_id) VALUES (?, ?)").run(id, id);
+  assert.equal((await f.call("/v1/models/" + id)).status, 404);
+  for (const cursor of ["before_id", "after_id"]) {
+    const response = await fetch(f.url + "/v1/models?" + cursor + "=" + id, {
+      headers: { "anthropic-version": "2023-06-01" },
+    });
+    assert.equal(response.status, 400);
+  }
+  const chat = { model: id, max_tokens: 8, messages: [{ role: "user", content: "hello" }] };
+  for (const path of ["/v1/chat/completions", "/v1/messages"])
+    assert.equal((await f.call(path, "POST", chat)).status, 404, path);
+  const decision = { model: id, state: "red", questions: { red: { type: "noul" } } };
+  for (const path of ["/v1/systemone", "/v1/decisions"])
+    assert.equal((await f.call(path, "POST", decision)).status, 404, path);
+  assert.equal((await f.models.get(id)).describe().state, "unloaded");
+});
+
 test("HTTP uses model objects, native generation and standard chat protocols", async () => {
   const f = await fixture();
   try {
     const { models } = await (await f.call("/api/models")).json();
-    const model = models[0].id;
+    const { id, name: model } = models[0];
     assert.equal(
-      (await f.call(`/api/models/${model}/load`, "POST", {})).status,
+      (await f.call(`/api/models/${id}/load`, "POST", {})).status,
       200,
     );
     const generated = await (
-      await f.call(`/api/models/${model}/generate`, "POST", {
+      await f.call(`/api/models/${id}/generate`, "POST", {
         messages: [{ role: "user", content: "hello" }],
       })
     ).json();
     assert.equal(generated.message.content, "hello");
+    await f.models.setAlias("chat", id);
     const openai = await (
       await f.call("/v1/chat/completions", "POST", {
-        model,
+        model: "chat",
         messages: [{ role: "user", content: "hello" }],
       })
     ).json();
+    assert.equal(openai.model, "fixture");
     assert.equal(openai.choices[0].message.content, "hello");
     assert.equal(openai.usage.total_tokens, 5);
     const stream = await (
@@ -247,6 +312,8 @@ test("HTTP uses model objects, native generation and standard chat protocols", a
       })
     ).text();
     assert.match(stream, /"chat.completion.chunk"/);
+    for (const line of stream.split("\n").filter(line => line.startsWith("data: {")))
+      assert.equal(JSON.parse(line.slice(6)).model, "fixture");
     assert.match(stream, /data: \[DONE\]/);
     assert.match(stream, /"total_tokens":5/);
     const anthropic = await (
@@ -256,17 +323,19 @@ test("HTTP uses model objects, native generation and standard chat protocols", a
         messages: [{ role: "user", content: "hello" }],
       })
     ).json();
+    assert.equal(anthropic.model, "fixture");
     assert.equal(anthropic.content[0].text, "hello");
     assert.equal(anthropic.usage.output_tokens, 3);
     const anthropicStream = await (
       await f.call("/v1/messages", "POST", {
-        model,
+        model: "chat",
         max_tokens: 32,
         stream: true,
         messages: [{ role: "user", content: "hello" }],
       })
     ).text();
     assert.match(anthropicStream, /event: message_start/);
+    assert.match(anthropicStream, /"model":"fixture"/);
     assert.match(anthropicStream, /event: content_block_delta/);
     assert.match(anthropicStream, /event: message_stop/);
   } finally {
@@ -793,7 +862,7 @@ test("output budget overrides client defaults and rejects invalid limits", async
     for (const [budget, expected] of [["default", 200], ["1024", 200], ["0", 400], ["2147483648", 400], ["12x", 400]] as const) {
       const response = await fetch(f.url + "/v1/chat/completions", {
         method: "POST", headers: { "content-type": "application/json", "x-tyloinfer-output-budget": budget },
-        body: JSON.stringify({ model: model!.id, messages: [{ role: "user", content: "hello" }], max_tokens: 12, max_completion_tokens: 34 }),
+        body: JSON.stringify({ model: model!.name, messages: [{ role: "user", content: "hello" }], max_tokens: 12, max_completion_tokens: 34 }),
       });
       assert.equal(response.status, expected, await response.text());
     }
@@ -810,7 +879,7 @@ test("OpenAI and native sessions preserve media across text follow-ups", async t
   const chat = (content: unknown, stream = false) => fetch(f.url + "/v1/chat/completions", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-TyloInfer-Session-Id": session.id },
-    body: JSON.stringify({ model: record.id, messages: [{ role: "user", content }], stream }),
+    body: JSON.stringify({ model: record.name, messages: [{ role: "user", content }], stream }),
   });
   const histories: unknown[] = [];
   t.mock.method(model, "generate", async function* (messages, options, acceptInput) {
@@ -830,6 +899,7 @@ test("OpenAI and native sessions preserve media across text follow-ups", async t
   }
   const first = await chat([video, { type: "text", text: "What color?" }]);
   assert.equal((await first.json()).choices[0].message.content, "red");
+  assert.equal(session.requests()[0]?.model, record.id);
   assert.equal((await chat([video])).status, 200);
   const revision = session.snapshot().revision;
   const duplicate = await f.call(`/api/sessions/${session.id}/generate`, "POST", {

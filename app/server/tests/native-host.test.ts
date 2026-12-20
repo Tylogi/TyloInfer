@@ -531,7 +531,7 @@ async function verifyVideoSession(t: TestContext, family: 'qwen4' | 'qwen3_5') {
       const response = await fetch('http://127.0.0.1:' + port + '/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-TyloInfer-Session-Id': session.id },
-        body: JSON.stringify({ model: model.id, messages: [{ role: 'user', content }], max_tokens: 4, top_k: 1 }),
+        body: JSON.stringify({ model: model.name, messages: [{ role: 'user', content }], max_tokens: 4, top_k: 1 }),
       });
       const result = await response.json();
       assert.equal(response.status, 200, JSON.stringify(result));
@@ -577,7 +577,7 @@ for (const family of ['D1', 'D3'] as const) {
       const { port } = await api.listen('127.0.0.1', 0);
       const call = (path: string, extra: Record<string, unknown> = {}) => fetch('http://127.0.0.1:' + port + path, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: model.id, state: 'A green circle.',
+        body: JSON.stringify({ model: model.name, state: 'A green circle.',
           questions: { green: { type: 'noul', instructions: 'Does the input mention green?' } }, ...extra }),
       });
       const check = async (response: Response) => {

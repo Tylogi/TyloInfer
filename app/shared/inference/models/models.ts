@@ -173,30 +173,27 @@ export class Models {
     if (this.closed) throw new ServerError(503, 'models_closed', 'Models are shutting down');
   }
 
-  async get(idOrAlias: string): Promise<Model> {
+  async get(selector: string, scope: 'internal' | 'public' = 'internal'): Promise<Model> {
     this.assertOpen();
     if (!this.initialized) await this.refresh();
-    return this.object(this.lookup(idOrAlias));
-  }
-
-  private lookup(idOrAlias: string): ModelRecord {
-    let record = this.record(idOrAlias);
+    let record = scope === 'internal' ? this.record(selector) : undefined;
     if (!record) {
       const alias = this.database.connection
         .prepare('SELECT model_id FROM model_aliases WHERE alias=?')
-        .get(idOrAlias) as { model_id: string } | undefined;
+        .get(selector) as { model_id: string } | undefined;
       if (alias) record = this.record(alias.model_id);
     }
     if (!record) {
-      const matches = this.records().filter((item) => item.name === idOrAlias);
+      const matches = this.records().filter(item => item.name === selector);
       if (matches.length > 1)
-        throw new ServerError(409, 'ambiguous_model', 'Use a model ID or an unambiguous alias');
+        throw new ServerError(409, 'ambiguous_model', 'Use a unique model name or alias');
       record = matches[0];
     }
-    if (!record) throw new ServerError(404, 'model_not_found', `Unknown model: ${idOrAlias}`);
+    if (!record || (scope === 'public' && (record.id === selector || record.gguf?.component || secondaryShard(record))))
+      throw new ServerError(404, 'model_not_found', `Unknown model: ${selector}`);
     if (secondaryShard(record))
       throw new ServerError(422, 'model_component', 'Load the main checkpoint for this TQ shard');
-    return record;
+    return this.object(record);
   }
 
   private object(record: ModelRecord): Model {
@@ -477,10 +474,10 @@ export class Models {
       );
     const model = await this.get(id);
     const conflict = this.records().find(
-      (item) => (item.id === alias || item.name === alias) && item.id !== model.id,
+      (item) => item.id === alias || (item.name === alias && item.id !== model.id),
     );
     if (conflict)
-      throw new ServerError(409, 'alias_conflict', 'Alias conflicts with another model identity');
+      throw new ServerError(409, 'alias_conflict', 'Alias conflicts with a model identity');
     const current = this.database.connection
       .prepare('SELECT model_id FROM model_aliases WHERE alias=?')
       .get(alias) as { model_id: string } | undefined;
