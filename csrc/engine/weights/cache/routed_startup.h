@@ -120,7 +120,20 @@ public:
             HostRoom host_room, PinnedRoom pinned_room, const Warm& materialize,
             std::size_t workspace, Reclaim reclaim_mirrors) {
         run(device, RoutedStartupTier::device, std::min(device_room, physical_room()), physical_room, materialize);
-        auto available_host = host_room().available;
+        auto initial = host_room();
+        // Make room for distinct RAM sources before growing pinned arenas.
+        // Only redundant backing may be sacrificed for the optional margin.
+        if (initial.room_with_margin && initial.reclaimable_backing.value_or(0) > workspace) {
+            std::size_t demand = 0;
+            for (const auto& source : sources_) for (const auto& image : source.images)
+                if (!image.in_device && !image.in_host) demand += image.host_bytes;
+            if (demand > *initial.room_with_margin) {
+                reclaim_mirrors(std::min(demand - *initial.room_with_margin,
+                    *initial.reclaimable_backing - workspace));
+                initial = host_room();
+            }
+        }
+        auto available_host = initial.available;
         const auto pinned = available_host ? pinned_room() : 0;
         // Batch file reads by bank within each pass. Reserve the scarce pinned
         // space in priority order before loading the rest into pageable RAM.

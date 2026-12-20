@@ -128,6 +128,18 @@ std::size_t tyloi::reclaim_host_duplicates(std::size_t bytes) noexcept {
     return reclaim_pressure(bytes, 0, &HostCache::reclaim_duplicates);
 }
 
+void tyloi::restore_host_cache_margin() noexcept {
+    try {
+        const auto sample = sample_host_memory();
+        const auto target = optional_host_cache_reserve(sample, 0, 0);
+        // Refill the reserve only below its low watermark. Trimming on
+        // every checkpoint churns pinned transfer buffers and expert mirrors.
+        if (sample.headroom() < target - target / 8) reclaim_host_duplicates(target);
+    } catch (const std::runtime_error&) {
+        // An unavailable memory sample must not prevent checkpoint creation.
+    }
+}
+
 tyloi::HostMemorySample tyloi::sample_host_memory() {
 #if defined(_WIN32)
     PROCESS_MEMORY_COUNTERS process{};

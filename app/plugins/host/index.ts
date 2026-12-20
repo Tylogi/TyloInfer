@@ -5,6 +5,7 @@ import { InferenceService } from '../../shared/inference/service.ts';
 import { EngineAdapter, PROVIDER, type GenerationDefaults } from './engine.ts';
 import { createRpcHandler } from './rpc.ts';
 import { PluginService } from './service.ts';
+import { installLoopNotice } from './loop-notice.ts';
 
 // Cordis declares FiberState.ACTIVE as a compile-time enum, not a JS export.
 const ACTIVE_STATE = 2;
@@ -47,11 +48,12 @@ export async function apply(ctx: any, config: HostConfig) {
   try { await service.start(); }
   catch (error) { await inference.close(); throw error; }
   ctx.effect(() => () => service.close().finally(() => inference.close()));
+  const takeNotice = installLoopNotice(ctx);
   const adapter = new EngineAdapter(inference.models, async (ref, signal) => {
     const attachments = ctx.get('attachments');
     if (!attachments) throw new Error('Image input requires the attachment service');
     return attachments.readImage(ref, signal);
-  }, id => config.generation.get()[id] ?? {});
+  }, id => config.generation.get()[id] ?? {}, id => ctx.get('agents')?.get(id)?.whenIdle(), takeNotice);
   ctx.llm.registerAdapter([PROVIDER], adapter);
   ctx.llm.registerConfigurableProviders([{
     provider: PROVIDER, displayName: adapter.providerInfo(PROVIDER).name, settingsNs: name, settingsPath: ['generation'],

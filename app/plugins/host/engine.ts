@@ -1,3 +1,4 @@
+import { aborted } from 'node:util';
 import { LlmAdapter, LlmError, offloadedImageText, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import type { ImageBlock, TextBlock, ReasoningBlock, ToolCallBlock, GenerateOptions, LlmResolvedModelInfo, StreamChunk, ToolCallId } from '@deepseek-ai/dsh-llm';
 import type { Models } from '../../shared/inference/models/models.ts';
@@ -6,6 +7,7 @@ import type { GenerationOptions, Message, MessagePart, ToolCall } from '../../sh
 export const PROVIDER = 'tyloinfer-engine';
 export type GenerationDefaults = Pick<GenerationOptions, 'maxTokens' | 'temperature' | 'topP' | 'topK' |
   'presencePenalty' | 'frequencyPenalty' | 'repetitionPenalty' | 'seed'> & { reasoningEffort?: string };
+const repeatNotices = new Set(['repeat-tool-reminder', 'tyloinfer-tool-notice']);
 type ImageRef = ImageBlock['attachment'];
 type ReadImage = (ref: ImageRef, signal?: AbortSignal) => Promise<{ ref: ImageRef; data: Uint8Array }>;
 
@@ -20,12 +22,20 @@ export class EngineAdapter extends LlmAdapter {
   private readonly models;
   private readonly readImage;
   private readonly defaults;
+  private readonly whenIdle;
+  private readonly takeNotice;
 
-  constructor(models: Models, readImage?: ReadImage, defaults: (id: string) => GenerationDefaults = () => ({})) {
+  constructor(
+    models: Models, readImage?: ReadImage, defaults: (id: string) => GenerationDefaults = () => ({}),
+    whenIdle?: (sessionId: string) => Promise<void> | undefined,
+    takeNotice?: (sessionId: string, callId: string | undefined) => string | undefined,
+  ) {
     super();
     this.models = models;
     this.readImage = readImage;
     this.defaults = defaults;
+    this.whenIdle = whenIdle;
+    this.takeNotice = takeNotice;
   }
 
   override providerInfo(provider: string) { return { id: provider, name: 'TyloInfer' }; }
@@ -66,10 +76,20 @@ export class EngineAdapter extends LlmAdapter {
     };
   }
 
-  private async messages(options: GenerateOptions) {
+  private async messages(options: GenerateOptions<string>) {
     const result: Message[] = options.system ? [{ role: 'system', content: options.system }] : [];
-    for (const message of options.messages) {
+    // DSH records tool reminders in history. Only the generation immediately
+    // after the matching tool result should see one.
+    const boundary = options.messages.findLastIndex(message => message.role === 'tool' ||
+      message.role === 'assistant' || (message.role === 'user' && (!message.source || message.source.kind === 'user')));
+    const last = options.messages[boundary];
+    let reminded = false;
+    for (const [index, message] of options.messages.entries()) {
       options.signal?.throwIfAborted();
+      if (message.role === 'user' && message.source && repeatNotices.has(message.source.kind)) {
+        if (index <= boundary || last?.role !== 'tool' || reminded) continue;
+        reminded = true;
+      }
       const content: MessagePart[] = [];
       const tools: ToolCall[] = [];
       let reasoning = '';
@@ -96,12 +116,24 @@ export class EngineAdapter extends LlmAdapter {
         ...(message.role === 'tool' ? { tool_call_id: message.toolCallId } : {}),
       });
     }
+    if (options.purpose === undefined && options.sessionId && this.takeNotice) {
+      const notice = this.takeNotice(options.sessionId, last?.role === 'tool' ? last.toolCallId : undefined);
+      if (notice && !reminded) result.push({ role: 'user', content: notice });
+    }
     return result;
   }
 
-  override async *stream(options: GenerateOptions): AsyncGenerator<StreamChunk> {
+  override async *stream(options: GenerateOptions<string>): AsyncGenerator<StreamChunk> {
     if (options.stop !== undefined) throw new LlmError('Stop sequences are not supported by the engine', 'UNSUPPORTED_OPTION');
     options.signal?.throwIfAborted();
+    // Titles are independent of the live turn, including its tool continuations.
+    if (options.purpose === 'session-title' && options.sessionId) {
+      const idle = this.whenIdle?.(options.sessionId);
+      if (idle) {
+        await (options.signal ? Promise.race([idle, aborted(options.signal, idle)]) : idle);
+        options.signal?.throwIfAborted();
+      }
+    }
     const model = await this.models.get(options.model);
     const messages = await this.messages(options);
     const defaults = this.defaults(options.model);
@@ -110,7 +142,10 @@ export class EngineAdapter extends LlmAdapter {
     let textIndex: number | undefined;
     let finish = 'stop';
     for await (const event of model.generate(messages, {
-      signal: options.signal, sessionId: options.sessionId,
+      signal: options.signal,
+      sessionId: options.purpose === undefined ? options.sessionId : undefined,
+      // A one-off title must not evict the conversation's checkpoints.
+      ...(options.purpose === 'session-title' ? { prefixCache: false } : {}),
       maxTokens: options.maxTokens ?? defaults.maxTokens, temperature: options.temperature ?? defaults.temperature,
       topP: defaults.topP, topK: defaults.topK, seed: defaults.seed,
       presencePenalty: defaults.presencePenalty, frequencyPenalty: defaults.frequencyPenalty,

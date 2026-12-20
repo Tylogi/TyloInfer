@@ -147,6 +147,29 @@ void test_pinned_startup_priority() {
         }, 0, [](auto) { throw std::logic_error("fully covered startup reclaimed a host mirror"); });
     require(pinned_roles == 3 && room == 0, "startup lost a pinned role or a pageable expert");
 
+    for (const auto spare : {0u, 128u, 384u}) {
+        std::array<RoutedStartupSource, 1> pending{{
+            {1, "pending", {{384, 384, false, false}}},
+        }};
+        RoutedStartup startup(pending, {});
+        std::size_t freed = 0;
+        bool loaded = false;
+        startup.warm(Device(kCUDA, 0), 0, [] { return std::size_t{0}; },
+            [&] { return RoutedStartupHostSpace{384 + freed, 0, 512 - freed, spare + freed}; },
+            [&] {
+                require(freed == std::min(256u, 384u - spare), "pinned growth ran before mirror release");
+                return std::size_t{0};
+            },
+            [&](auto tier, auto, auto, auto) {
+                require(tier == RoutedStartupTier::host && !loaded, "startup lost a distinct RAM source");
+                pending[0].images[0].in_host = loaded = true;
+            }, 256, [&](auto bytes) {
+                require(!loaded && !freed && bytes <= 256, "startup released prefill backing");
+                freed = bytes;
+            });
+        require(loaded, "optional margin displaced a distinct RAM source");
+    }
+
     for (const auto [protected_mirrors, partial] : {std::pair{256, false}, std::pair{384, false}, std::pair{256, true}}) {
         for (std::size_t bank = 0; bank < sources.size(); ++bank) {
             auto& images = sources[bank].images;

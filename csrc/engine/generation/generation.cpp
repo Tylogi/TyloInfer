@@ -423,6 +423,7 @@ struct Native {
             {
                 PrefillActivity activity;
                 elapsed += plain.prefill(chunk);
+                if (output.result.cancelled) co_return;
             }
             offset += chunk.count;
             co_yield PrefillProgress{{static_cast<std::size_t>(offset - reused), elapsed, 0.0, elapsed},
@@ -476,6 +477,8 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
     bool continued = false;
     if (caching) {
         const auto started = trace_timing ? SessionClock::now() : SessionClock::time_point{};
+        const auto system = std::min(cache_plan.system_prefix_tokens, prefix_boundary);
+        if (system && media.empty()) session_cache.touch_prefix(std::span(prompt).first(system), input_key);
         restored = take_live_session(state, session_cache, cache_plan.session_id, prompt,
             plan.stable_prefix_tokens, input_key, use_mtp ? mtp : nullptr, media);
         continued = restored.tokens != 0;
