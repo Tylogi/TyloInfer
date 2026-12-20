@@ -303,7 +303,9 @@ class HostSession {
         );
         return;
       }
-      if (op === 'engine.abort_load' || op === 'engine.unload') this.fail(error);
+      // Teardown is supervised per worker. A late acknowledgement must not
+      // close the host or drop the reservations of unrelated instances.
+      // The worker exit event still reaches its instance listener.
       result.reject(error);
     };
     const timer = setTimeout(() => cancel(new ServerError(504, 'runtime_timeout', op + ' timed out')), timeout);
