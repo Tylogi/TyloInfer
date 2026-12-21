@@ -15,6 +15,16 @@
 
 namespace tyloi::cuda {
 
+struct BatchGraphOutput {
+    Tensor logits, raw;
+
+    BatchGraphOutput(const DenseTensor& readout, const DenseTensor& hidden, bool retain_raw)
+        : logits(readout) {
+        // History replay for the first row can overwrite shared graph scratch for the whole batch.
+        if (retain_raw) raw = hidden.clone();
+    }
+};
+
 class BatchTokenLayout {
 public:
     explicit BatchTokenLayout(std::vector<std::int64_t> widths = {})

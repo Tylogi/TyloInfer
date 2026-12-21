@@ -1356,7 +1356,8 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Plan> Qwen4BatchDecodeGraph::plan(
     Plan plan;
     plan.verification = verification;
     const auto* predictor = model.predictor();
-    plan.target_taps = (verification || retain_raw) && predictor && !predictor->target_layers().empty();
+    plan.retain_raw = verification || retain_raw;
+    plan.target_taps = plan.retain_raw && predictor && !predictor->target_layers().empty();
     auto stream_scope=graph.stream.enter();
     attention->admit();
     bool preferred_staging = false;
@@ -1430,7 +1431,8 @@ bool Qwen4BatchDecodeGraph::refresh(Plan& plan, const std::vector<State*>& reque
         plan.signature.size() != requests.size() * 2 + 2 ||
         plan.signature[plan.signature.size() - 2] != (plan.verification ? 2 : greedy ? 1 : 0)) return false;
     const auto* predictor = graph.model.predictor();
-    const bool taps = (plan.verification || retain_raw) && predictor && !predictor->target_layers().empty();
+    if (plan.retain_raw != (plan.verification || retain_raw)) return false;
+    const bool taps = plan.retain_raw && predictor && !predictor->target_layers().empty();
     if (plan.target_taps != taps) return false;
     std::vector<std::int64_t> positions;
     positions.reserve(requests.size());
@@ -1822,7 +1824,7 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
     stream_scope.reset();
     // Keep the owning tensors in a named object across coroutine suspension.
     // GCC can mismanage aggregate temporaries passed directly to co_yield.
-    Output output{graph.greedy_host.defined() ? graph.greedy_host : graph.logits, graph.raw};
+    Output output{graph.greedy_host.defined() ? graph.greedy_host : graph.logits, graph.raw, plan.retain_raw};
     co_yield std::move(output);
 }
 

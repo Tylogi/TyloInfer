@@ -853,6 +853,9 @@ public:
             } else {
                 selected = sample_cuda_rows(state, output, tokens.size());
             }
+        } else if (captured && retain_predictor && tokens.size() > 1 && device_.is_cuda()) {
+            // Per-row sampling can commit a predictor replay before the next row reads its logits.
+            output = ops::clone(output);
         }
 #endif
         measure(7);

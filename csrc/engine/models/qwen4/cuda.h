@@ -22,10 +22,10 @@ class Qwen4BatchDecodeGraph {
         ::tyloi::cuda::RoutedGraphRequirements experts;
         std::unique_ptr<tyloi::ops::Qsa::Graph> attention;
         ::tyloi::cuda::BatchTokenLayout tokens;
-        bool rebuild = false, verification = false, target_taps = false;
+        bool rebuild = false, verification = false, retain_raw = false, target_taps = false;
         std::uint64_t replay_generation = 0;
     };
-    struct Output { Tensor logits, raw; };
+    using Output = ::tyloi::cuda::BatchGraphOutput;
     explicit Qwen4BatchDecodeGraph(Model&);
     ~Qwen4BatchDecodeGraph();
     tyloi::StepSequence<Plan> plan(std::vector<State*>, bool greedy,
