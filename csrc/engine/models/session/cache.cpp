@@ -21,18 +21,21 @@ std::shared_ptr<tyloi::cache::PagedPrefixCache> make_paged_prefix_cache(
     const tyloi::ModelSource &source, int64_t max_position_embeddings,
     bool supports_paged_text_session_state, const tyloi::engine::PrefixCacheConfig &config,
     tyloi::Device device, bool separate, std::string_view kv_fingerprint) {
-    const auto format = source.metadata().find("source.format");
-    // ponytail: HF source fingerprints exclude config sidecars for now.
-    if (!config.enabled ||
-        (format != source.metadata().end() && format->second == "hf-safetensors") ||
-        !supports_paged_text_session_state) {
-        return {};
-    }
+    if (!config.enabled || !supports_paged_text_session_state) return {};
+    const auto* checkpoint = source.checkpoint_metadata();
     tyloi::cache::PrefixBlockStoreConfig cache;
     cache.cache_dir = config.directory;
-    if (!source.source_paths().empty()) cache.model_path = source.source_paths().front();
-    cache.compatibility_key = prefix_cache_compatibility_key(source, max_position_embeddings, device, kv_fingerprint);
+    if (checkpoint) cache.model_path = checkpoint->root;
+    else if (!source.source_paths().empty()) cache.model_path = source.source_paths().front();
     cache.block_size_tokens = static_cast<size_t>(config.block_tokens);
+    // Older identities record only the primary path and assume the default page size.
+    const bool default_pages = config.block_tokens == engine::PrefixCacheConfig{}.block_tokens;
+    const bool legacy = !checkpoint && default_pages && source.source_paths().size() == 1;
+    std::string legacy_key;
+    cache.compatibility_key = prefix_cache_compatibility_key(
+        source, max_position_embeddings, device, kv_fingerprint, legacy ? &legacy_key : nullptr);
+    if (legacy) cache.legacy_namespace = tyloi::cache::sha256(legacy_key);
+    if (!default_pages) cache.compatibility_key += "block_tokens=" + std::to_string(config.block_tokens) + '\n';
     // A longer block may lack the local/rolling state of a shorter exact
     // checkpoint. Retain those boundaries under the existing byte-budget LRU.
     cache.retain_tail_versions = 0;

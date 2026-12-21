@@ -54,6 +54,7 @@ struct CudaLoadConfig {
     LayerPlacementConfig layer_placement;
 };
 
+std::string session_layout_key(const CudaLoadConfig& config, bool transposed);
 void configure_placement(CudaLoadConfig& config, Collectives& collectives, int primary = 0);
 void configure_load(CudaLoadConfig& config, const tyloi::engine::LoadOptions& options);
 tyloi::models::LoadOptions model_options(const CudaLoadConfig& config, std::int64_t context,

@@ -3,12 +3,23 @@ import { formatNumber, formatDuration } from '@shared/formatters';
 import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
 import { ModelLoadProgress } from '@shared/features/models/ModelLoadProgress';
 import type { RuntimeStatus } from '@shared/types/api';
+import type { resolveRuntimeHero } from './runtimeHeroState';
 
-export function RuntimeHeroView({ runtime, modelHero, modelHeroStatus, endpoint, onModels, onConversation, artifactNames, tr }: {
+export function RuntimeHeroView({ runtime, modelHero, endpoint, onModels, onConversation, artifactNames, tr }: {
   artifactNames?: Record<string, string>; onConversation?(): void;
-  runtime?: RuntimeStatus | null; modelHero: { name: string; state: 'idle' | 'loading' | 'ready' | 'failed' };
-  modelHeroStatus: string; endpoint?: string | null; onModels(localCheckpoints?: boolean): void; tr(zh: string, en: string): string;
+  runtime?: RuntimeStatus | null; modelHero: ReturnType<typeof resolveRuntimeHero>;
+  endpoint?: string | null; onModels(localCheckpoints?: boolean): void; tr(zh: string, en: string): string;
 }) {
+  const modelHeroStatus =
+    modelHero.state === 'unloading' ? tr('卸载中', 'Unloading') :
+    modelHero.state === 'loading'
+      ? tr('加载中', 'Loading')
+      : modelHero.state === 'ready'
+        ? tr('运行中', 'Running')
+        : modelHero.state === 'failed'
+          ? 'interrupted' in modelHero && modelHero.interrupted
+            ? tr('加载中断', 'Interrupted') : tr('加载失败', 'Failed')
+          : tr('空闲', 'Idle');
   return (
     <TMPanel className="runtime-hero">
       <ModelMonogram name={modelHero.name} state={modelHero.state} />

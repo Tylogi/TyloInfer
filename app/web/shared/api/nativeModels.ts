@@ -1,21 +1,24 @@
 import type { CheckpointAnalysis, ModelArtifact, ModelCacheProfile, ModelDeletionPlan } from '@shared/types/api';
 import type { ModelLoadPlan, ModelLoadPlanQuery, ModelLoadContextSettings } from '@shared/types/models';
-import { cacheProfile } from '../../../shared/inference/models/cache-profile';
+import { cacheProfile, nativeKvPrecisions } from '../../../shared/inference/models/cache-profile';
 import { modelObjects, type LoadOptions } from './resources/modelObjects';
-import { analysisView, artifactView, loadOptions, record } from './nativeViews';
+import { analysisView, artifactView, loadOptions, nativeCacheOptions, record } from './nativeViews';
 import { cached, hardware, selectModel, invalidateNativeState } from './nativeState';
 import { startOperation } from './operations';
+import { apiConnectionRevision, assertApiConnection } from './client';
 
-export const inspect = (id: string) => cached(`analysis:${id}`, () => modelObjects.analysis(id), 60000);
+export const inspect = (id: string, signal?: AbortSignal) =>
+  cached(`analysis:${id}`, token => modelObjects.analysis(id, token), 60000, signal);
 export async function modelArtifacts(refresh = false, includeComponents = false): Promise<ModelArtifact[]> {
   if (refresh) invalidateNativeState();
   return (await modelObjects.list(refresh, includeComponents)).filter(m => m.source === 'local').map(artifactView);
 }
-export async function checkpointAnalysis(id: string, _signal?: AbortSignal): Promise<CheckpointAnalysis> {
-  return analysisView(await modelObjects.get(id), await inspect(id) as unknown as Record<string, unknown>) as CheckpointAnalysis;
+export async function checkpointAnalysis(id: string, signal?: AbortSignal): Promise<CheckpointAnalysis> {
+  const [model, analysis] = await Promise.all([modelObjects.get(id, signal), inspect(id, signal)]);
+  return analysisView(model, analysis as unknown as Record<string, unknown>) as CheckpointAnalysis;
 }
-export async function modelCacheProfile(id: string, _signal?: AbortSignal, _includeRecurrent = false): Promise<ModelCacheProfile | null> {
-  const [inspection, h] = await Promise.all([inspect(id), hardware()]);
+export async function modelCacheProfile(id: string, signal?: AbortSignal, _includeRecurrent = false): Promise<ModelCacheProfile | null> {
+  const [inspection, h] = await Promise.all([inspect(id, signal), hardware()]);
   return cacheProfile(inspection.config, Object.keys(inspection.tensors), h.memoryArchitecture !== 'unified');
 }
 export async function modelDeletionPlan(id: string): Promise<ModelDeletionPlan> {
@@ -31,15 +34,10 @@ export async function registerModelDirectory(directoryId: string) {
   const registered = await modelObjects.discover(directoryId);
   return registered.map(artifactView);
 }
-export async function nativeLoadOptions(id: string, options: LoadOptions): Promise<LoadOptions> {
-  const inspection = await inspect(id), result = { ...options };
-  if (record(record(inspection).qsa_cache_layout).tokens_per_block === 4 && result.kvPlacement !== 'vram' && result.kvAllocation !== 'dynamic') {
-    if (result.qsaMode && result.qsaMode !== 'legacy') delete result.kvQuantizationBits;
-    if (result.kvQuantizationBits === 8 || result.kvQuantizationBits === 4) {
-      result.qsaMode = result.kvQuantizationBits === 8 ? 'affine8' : 'tq4';
-      delete result.kvQuantizationBits;
-    }
-  }
+export async function nativeLoadOptions(id: string, options: LoadOptions, metadata?: unknown): Promise<LoadOptions> {
+  const inspection = record(metadata ?? await inspect(id)), config = record(inspection.config);
+  const result = nativeCacheOptions(options, record(inspection.qsa_cache_layout).tokens_per_block === 4,
+    record(config.text_config ?? config).model_type ?? inspection.architecture, inspection.structured_decisions === true);
   if (result.companionPaths?.length) {
     const models = await modelObjects.list(false, true);
     result.companionPaths = (await Promise.all(result.companionPaths.map(async path =>
@@ -47,15 +45,18 @@ export async function nativeLoadOptions(id: string, options: LoadOptions): Promi
   }
   return result;
 }
-export async function modelLoadPlan(id: string, p: ModelLoadPlanQuery, _signal?: AbortSignal): Promise<ModelLoadPlan> {
+export async function modelLoadPlan(id: string, p: ModelLoadPlanQuery, signal?: AbortSignal): Promise<ModelLoadPlan> {
   const options: LoadOptions = { automaticContext: p.context_size === undefined, reservePercent: p.reserve,
     kvVramPreallocated: p.preallocate, kvPlacement: p.ssd_kv ? 'auto_ssd' : 'auto', kvRamPreallocated: p.ram_preallocated,
     ...(p.context_size !== undefined ? { contextSize: p.context_size } : {}), kvQuantizationBits: p.precision ?? 8,
     ...(p.streamed_jev !== undefined ? { streamLayerWeights: p.streamed_jev } : {}),
     ...(p.device ? { deviceIds: [p.device] } : {}) };
-  const plan = await modelObjects.loadPlan(id, await nativeLoadOptions(id, options));
+  const inspection = record(await inspect(id, signal)), config = record(inspection.config);
+  const plan = await modelObjects.loadPlan(id, await nativeLoadOptions(id, options, inspection), signal);
+  const precisions = nativeKvPrecisions(record(config.text_config ?? config).model_type ?? inspection.architecture,
+    inspection.structured_decisions === true);
   return { context_size: plan.contextSize, max_context: plan.maxContext ?? 32768, precision: plan.precision,
-    precisions: plan.cacheMode === 'legacy' ? [8, 6, 4, 3.5, 3, 2.5, 2] : [8, 4], usable: plan.usable, reason: plan.reason as ModelLoadPlan['reason'] };
+    precisions: plan.cacheMode === 'legacy' ? precisions : [8, 4], usable: plan.usable, reason: plan.reason as ModelLoadPlan['reason'] };
 }
 export type NativeModelLoadPolicy = {
   jev_weights?: 'stream' | 'vram'; pin?: boolean; idle_ttl_seconds?: number | null; device_ids?: string[];
@@ -74,24 +75,34 @@ async function settingsForLoad(model: Awaited<ReturnType<typeof selectModel>>, c
   if (contextSize === null) options.contextSize = model.settings.contextSize
     ?? Math.min(defaultContext, typeof maximum === 'number' ? maximum : defaultContext);
   if (details.sparse_attention && !policy.context_management) options.kvPlacement = 'auto_ssd';
-  return nativeLoadOptions(model.id, options);
+  return nativeLoadOptions(model.id, options, inspection);
 }
 export async function saveModelSettings(name: string, contextSize: number | null, policy: NativeModelLoadPolicy) {
+  const revision = apiConnectionRevision();
   const model = await selectModel(name);
-  const result = await modelObjects.configure(model.id, await settingsForLoad(model, contextSize, 'auto', policy));
+  const settings = await settingsForLoad(model, contextSize, 'auto', policy);
+  assertApiConnection(revision);
+  const result = await modelObjects.configure(model.id, settings);
   invalidateNativeState();
   return result;
 }
 export async function loadModel(name: string, contextSize: number | null = null, prefillChunkSize: number | 'auto' = 'auto', policy: NativeModelLoadPolicy = {}): Promise<{ operation_id: string; status: 'accepted' }> {
+  const revision = apiConnectionRevision();
   const model = await selectModel(name), payload = { ...policy, model: model.name, context_size: contextSize, prefill_chunk_size: prefillChunkSize };
+  assertApiConnection(revision);
   const job = startOperation('model.load', payload, async () => {
+    const settings = await settingsForLoad(model, contextSize, prefillChunkSize, policy);
+    assertApiConnection(revision);
     if (policy.replace_instance_id) await modelObjects.unload(policy.replace_instance_id);
-    return modelObjects.load(model.id, await settingsForLoad(model, contextSize, prefillChunkSize, policy));
+    assertApiConnection(revision);
+    return modelObjects.load(model.id, settings);
   }, async () => (await modelObjects.get(model.id)).loadProgress);
   return { operation_id: job.id, status: 'accepted' };
 }
 export async function unloadModel(id: string, force = false): Promise<{ operation_id: string; status: 'accepted' }> {
+  const revision = apiConnectionRevision();
   const model = await selectModel(id);
+  assertApiConnection(revision);
   const job = startOperation('model.unload', { instance_id: id }, () => modelObjects.unload(model.id, force));
   return { operation_id: job.id, status: 'accepted' };
 }

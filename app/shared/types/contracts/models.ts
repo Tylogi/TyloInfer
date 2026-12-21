@@ -282,13 +282,15 @@ export interface ModelParameterBreakdown {
 export interface ModelCacheProfile {
   max_context: number;
   fixed_bytes: number;
-  fixed_components?: Array<{ group: string; name: string; layers?: number | null; bytes: number }>;
+  fixed_components?: Array<{ group: string; name: string; layers?: number | null; bytes: number; int8_bytes?: number; max_rows?: number }>;
+  packed_kv_group?: number;
   components: Array<{
     group?: string | null;
     name?: string | null;
     subgroup?: string | null;
     layers?: number | null;
     bytes_per_row: number;
+    int8_bytes_per_row?: number;
     tokens_per_row: number;
     allocation: 'exact' | 'power_of_two';
     minimum_rows: number;

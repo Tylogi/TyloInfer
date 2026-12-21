@@ -1,6 +1,9 @@
-import { aborted } from 'node:util';
+import { ServerError } from '../../shared/inference/errors.ts';
+import { ToolCallBatch } from '../../shared/inference/model-output.ts';
+import { waitWithSignal } from '../../shared/inference/wait.ts';
 import { LlmAdapter, LlmError, offloadedImageText, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import type { ImageBlock, TextBlock, ReasoningBlock, ToolCallBlock, GenerateOptions, LlmResolvedModelInfo, StreamChunk, ToolCallId } from '@deepseek-ai/dsh-llm';
+import type { Model } from '../../shared/inference/models/model.ts';
 import type { Models } from '../../shared/inference/models/models.ts';
 import type { GenerationOptions, Message, MessagePart, ToolCall } from '../../shared/inference/types.ts';
 
@@ -47,8 +50,9 @@ export class EngineAdapter extends LlmAdapter {
 
   override async resolveModel(provider: string, id: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
     signal?.throwIfAborted();
-    const model = await this.models.get(id);
-    const status = await model.status();
+    const model = await waitWithSignal(this.models.get(id, signal), signal);
+    signal?.throwIfAborted();
+    const status = await waitWithSignal(model.status(signal), signal);
     signal?.throwIfAborted();
     const native = status.runtime;
     const capabilities = native?.chat_template_capabilities;
@@ -101,7 +105,7 @@ export class EngineAdapter extends LlmAdapter {
           case 'image': {
             if (block.offloaded) { content.push({ type: 'text', text: offloadedImageText(block.attachment) }); break; }
             if (!this.readImage) throw new LlmError('Image input requires the attachment service', 'UNSUPPORTED_CONTENT');
-            const image = await this.readImage(block.attachment, options.signal);
+            const image = await waitWithSignal(this.readImage(block.attachment, options.signal), options.signal);
             content.push({ type: 'image_url', image_url: { url: `data:${image.ref.mediaType};base64,${Buffer.from(image.data).toString('base64')}` } });
             break;
           }
@@ -124,25 +128,41 @@ export class EngineAdapter extends LlmAdapter {
   }
 
   override async *stream(options: GenerateOptions<string>): AsyncGenerator<StreamChunk> {
-    if (options.stop !== undefined) throw new LlmError('Stop sequences are not supported by the engine', 'UNSUPPORTED_OPTION');
-    options.signal?.throwIfAborted();
-    // Titles are independent of the live turn, including its tool continuations.
-    if (options.purpose === 'session-title' && options.sessionId) {
-      const idle = this.whenIdle?.(options.sessionId);
-      if (idle) {
-        await (options.signal ? Promise.race([idle, aborted(options.signal, idle)]) : idle);
-        options.signal?.throwIfAborted();
+    try {
+      if (options.stop !== undefined) throw new LlmError('Stop sequences are not supported by the engine', 'UNSUPPORTED_OPTION');
+      options.signal?.throwIfAborted();
+      // Titles are independent of the live turn, including its tool continuations.
+      if (options.purpose === 'session-title' && options.sessionId) {
+        const idle = this.whenIdle?.(options.sessionId);
+        if (idle) {
+          await waitWithSignal(idle, options.signal);
+          options.signal?.throwIfAborted();
+        }
       }
+      const model = await waitWithSignal(this.models.get(options.model, options.signal), options.signal);
+      using scope = options.signal ? model.generationScope(options.signal) : model.generationScope();
+      const { signal, generate } = scope;
+      // A single native event can produce several independently consumed chunks.
+      for await (const chunk of this.chunks(generate, { ...options, signal })) {
+        signal.throwIfAborted();
+        yield chunk;
+      }
+    } catch (error) {
+      options.signal?.throwIfAborted();
+      if (error instanceof ServerError && error.status === 499)
+        throw new DOMException('Generation canceled', 'AbortError');
+      throw error;
     }
-    const model = await this.models.get(options.model);
+  }
+
+  private async *chunks(generate: ReturnType<Model['generationScope']>['generate'], options: GenerateOptions<string>): AsyncGenerator<StreamChunk> {
     const messages = await this.messages(options);
     const defaults = this.defaults(options.model);
-    const blocks: (TextBlock | ReasoningBlock | ToolCallBlock)[] = [];
-    const calls = new Map<number, number>();
+    const blocks: (TextBlock | ReasoningBlock)[] = [];
+    const tools = new ToolCallBatch();
     let textIndex: number | undefined;
     let finish = 'stop';
-    for await (const event of model.generate(messages, {
-      signal: options.signal,
+    for await (const event of generate(messages, {
       sessionId: options.purpose === undefined ? options.sessionId : undefined,
       // A one-off title must not evict the conversation's checkpoints.
       ...(options.purpose === 'session-title' ? { prefixCache: false } : {}),
@@ -161,26 +181,10 @@ export class EngineAdapter extends LlmAdapter {
           yield { type: 'block-start', index: textIndex, blockType: type };
         }
         const block = blocks[textIndex]!;
-        if (block.type !== 'tool-call') block.text += text;
+        block.text += text;
         yield { type: type === 'text' ? 'text-delta' : 'reasoning-delta', index: textIndex, text };
       }
-      for (const call of event.delta?.tool_calls ?? []) {
-        let index = calls.get(call.index);
-        if (index === undefined) {
-          if (!call.id) throw new LlmError('Native tool call is missing its ID', 'INVALID_RESPONSE');
-          index = blocks.length;
-          calls.set(call.index, index);
-          blocks.push({ type: 'tool-call', id: call.id as ToolCallId, name: '', arguments: '' });
-          textIndex = undefined;
-          yield { type: 'block-start', index, blockType: 'tool-call' };
-        }
-        const block = blocks[index]!;
-        if (block.type !== 'tool-call') throw new Error('Invalid tool block');
-        if (call.id && call.id !== block.id) throw new LlmError('Native tool call ID changed', 'INVALID_RESPONSE');
-        block.name += call.function?.name ?? '';
-        block.arguments += call.function?.arguments ?? '';
-        yield { type: 'tool-call-delta', index, id: block.id, name: block.name || undefined, argumentsDelta: call.function?.arguments ?? '' };
-      }
+      tools.append(event.delta);
       if (event.event === 'complete') finish = event.finish_reason ?? 'stop';
       if (event.usage) {
         const details = event.usage.prompt_tokens_details as { cached_tokens?: number } | undefined;
@@ -193,10 +197,15 @@ export class EngineAdapter extends LlmAdapter {
     }
     options.signal?.throwIfAborted();
     if (finish === 'cancelled') throw new DOMException('Generation canceled', 'AbortError');
-    for (const [index, block] of blocks.entries()) {
-      if (block.type === 'tool-call' && !block.name) throw new LlmError('Native tool call is missing its name', 'INVALID_RESPONSE');
+    const calls = tools.finish(finish);
+    for (const [index, block] of blocks.entries()) yield { type: 'block-end', index, block };
+    for (const [offset, { call }] of calls.entries()) {
+      const index = blocks.length + offset;
+      const block: ToolCallBlock = { type: 'tool-call', id: call.id as ToolCallId, ...call.function };
+      yield { type: 'block-start', index, blockType: 'tool-call' };
+      yield { type: 'tool-call-delta', index, id: block.id, name: block.name, argumentsDelta: block.arguments };
       yield { type: 'block-end', index, block };
     }
-    yield { type: 'finish', reason: { kind: finish === 'length' ? 'max-tokens' : calls.size ? 'tool-calls' : 'stop' } };
+    yield { type: 'finish', reason: { kind: finish === 'length' ? 'max-tokens' : calls.length ? 'tool-calls' : 'stop' } };
   }
 }

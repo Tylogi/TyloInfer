@@ -6,6 +6,8 @@
 #include "engine/models/qwen4_exp/session_codec.h"
 #include "engine/models/qwen4/session_codec.h"
 #include "engine/models/source/model.h"
+#include "engine/io/path.h"
+#include "engine/weights/source/json.h"
 #include "engine/weights/encoding/readers/window.h"
 
 #include <algorithm>
@@ -28,10 +30,11 @@ namespace tyloi::models {
 
 std::string prefix_cache_compatibility_key(
     const tyloi::ModelSource &source, int64_t max_position_embeddings,
-    tyloi::Device device, std::string_view kv_fingerprint) {
+    tyloi::Device device, std::string_view kv_fingerprint, std::string* legacy_key) {
     if (!device.is_cuda() && !device.is_metal())
         throw std::invalid_argument("prefix cache requires a supported device");
     std::ostringstream key;
+    std::string locations;
     const auto backend = device.is_cuda() ? "cuda" : "metal";
     const bool qwen4 = source.architecture() == "qwen4_moe" || source.architecture() == "qwen4_moe_text";
     key << "mfq-" << backend << "-prefix\n"
@@ -41,7 +44,10 @@ std::string prefix_cache_compatibility_key(
         << "architecture=" << source.architecture() << '\n';
     if(!kv_fingerprint.empty())key<<"kv="<<kv_fingerprint<<'\n';
     for (std::size_t index = 0; index < source.source_paths().size(); ++index) {
-        const auto &path = source.source_paths()[index];
+        const auto path = tyloi::native_path(source.source_paths()[index]);
+        const auto location = std::filesystem::canonical(path).generic_u8string();
+        locations.append(location.begin(), location.end());
+        locations.push_back('\0');
         std::error_code error;
         const auto size = std::filesystem::file_size(path, error);
         if (error) {
@@ -55,12 +61,36 @@ std::string prefix_cache_compatibility_key(
         const auto modified_ns =
             std::chrono::duration_cast<std::chrono::nanoseconds>(modified.time_since_epoch())
                 .count();
-        key << "source=" << index << ':' << path.filename().string() << ':' << size << ':'
+        const auto name = path.filename().u8string();
+        key << "source=" << index << ':' << std::string(name.begin(), name.end()) << ':' << size << ':'
             << modified_ns << '\n';
+    }
+    if (const auto* checkpoint = source.checkpoint_metadata()) {
+        std::ostringstream assets;
+        const auto root = checkpoint->root.generic_u8string();
+        assets << std::string(root.begin(), root.end()) << '\0' << checkpoint->source_prefix << '\0'
+               << cache::block_hash_hex(cache::sha256(checkpoint->effective_config));
+        for (const auto& [name, file] : checkpoint->sidecars) {
+            const auto path = tyloi::native_path(file);
+            const auto location = std::filesystem::canonical(path).generic_u8string();
+            const auto size = std::filesystem::file_size(path);
+            assets << '\0' << name << '\0' << std::string(location.begin(), location.end()) << '\0' << size << ':';
+            // Hash small configuration files even if an edit preserves file size and mtime.
+            if (size <= (16u << 20) && (path.extension() == ".json" || path.extension() == ".jinja")) {
+                const auto data = tyloi::source::read_file(path, 16u << 20);
+                assets << cache::block_hash_hex(cache::sha256(data.data(), data.size()));
+            } else {
+                assets << std::filesystem::last_write_time(path).time_since_epoch().count();
+            }
+        }
+        key << "assets=" << cache::block_hash_hex(cache::sha256(assets.str())) << '\n';
     }
     for (const auto &tensor : source.tensors()) {
         key << "tensor=" << tensor.name << ':' << tensor.dtype << ':' << tensor.nbytes << '\n';
     }
+    if (legacy_key) *legacy_key = key.str();
+    if (!locations.empty())
+        key << "sources=" << cache::block_hash_hex(cache::sha256(locations)) << '\n';
     return key.str();
 }
 
@@ -138,7 +168,8 @@ bool SessionOps::paged_mtp(const Snapshot& state) {
 }
 
 bool SessionOps::partial_blocks(const Snapshot& state) {
-    return paged_mtp(state) || state.kind() == TextSessionStateKind::HybridAttention;
+    return paged_mtp(state) || state.kind() == TextSessionStateKind::HybridAttention ||
+        state.kind() == TextSessionStateKind::FullAttention;
 }
 
 bool SessionOps::paged_media(const Snapshot& state) {

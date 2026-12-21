@@ -225,7 +225,7 @@ export async function prepareMedia(
           continue;
         }
       }
-      const data = inline ?? await storage!.read(id!);
+      const data = inline ?? await waitWithSignal(storage!.read(id!, signal), signal);
       if (id && data.length !== storage!.get(id).size)
         throw new ServerError(409, 'media_changed', 'Media size differs from its stored metadata');
       const input = await decodeMedia(
@@ -260,21 +260,25 @@ export async function prepareMedia(
       placeholders.some((token) => typeof token !== 'string')
     )
       throw new ServerError(502, 'runtime_protocol', 'Invalid prepared media');
+    let rememberVideos: (() => void) | undefined;
     if (cache && hashes !== undefined) {
       if (!Array.isArray(hashes) || hashes.length !== videos.length ||
           hashes.some(hash => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)))
         throw new ServerError(502, 'runtime_protocol', 'Invalid video digests');
-      for (const [i, { key, index }] of videos.entries()) {
-        const input = { ...decoded[index]!, cached_hash: hashes[i] };
-        cache.videos.delete(key);
-        cache.videos.set(key, { lastIndex: index, input });
-        if (cache.videos.size > 64) cache.videos.delete(cache.videos.keys().next().value!);
-      }
+      rememberVideos = () => {
+        for (const [i, { key, index }] of videos.entries()) {
+          const input = { ...decoded[index]!, cached_hash: hashes[i] };
+          cache.videos.delete(key);
+          cache.videos.set(key, { lastIndex: index, input });
+          if (cache.videos.size > 64) cache.videos.delete(cache.videos.keys().next().value!);
+        }
+      };
     }
     let index = 0;
     return {
       cleanup,
       usedReferences,
+      rememberVideos,
       media: media as Record<string, unknown>,
       messages: messages.map((message) =>
         Array.isArray(message.content)

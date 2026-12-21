@@ -51,6 +51,11 @@ nlohmann::json inspect(const ModelSource& source, const std::string& config_path
 #if TYLOINFER_CLI_CUDA
     if (decision) result["vision_resident"] = cuda::options::vision_resident();
     const auto& config = result.at("config");
+    if (models::lfm3::d1::matches_model_config(config)) {
+        result["structured_decisions"] = true;
+        result["decision_vocabulary_readout"] = true;
+        result["vision_resident"] = true;
+    }
     const auto& text = config.contains("text_config") ? config.at("text_config") : config;
     const auto kind = text.value("model_type", std::string{});
     if (kind == "qwen4" || kind == "qwen4_text" || kind == "qwen4_moe" ||

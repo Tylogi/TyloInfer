@@ -5,6 +5,7 @@ import { readdir, realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { Optimizations } from './optimizations.ts';
+import { RequestLifetime, waitWithSignal } from '../wait.ts';
 import { Database } from '../db/database.ts';
 import { errorMessage, ServerError } from '../errors.ts';
 import { Model, mergeLoadSettings, type LoadOptions, type ModelDescription } from './model.ts';
@@ -36,8 +37,8 @@ export interface ModelsOptions {
   realtime?(status: NativeRuntimeStatus): Promise<RealtimeAdapter>;
   media?: {
     get(id: string): { mimeType: string; size: number };
-    read(id: string): Promise<Buffer>;
-    extractDocument(id: string): Promise<{ text: string }>;
+    read(id: string, signal?: AbortSignal): Promise<Buffer>;
+    extractDocument(id: string, options?: { signal?: AbortSignal; verifyCached?: boolean }): Promise<{ text: string }>;
   };
   executable?: string;
   host?: NativeHost;
@@ -103,7 +104,16 @@ function inspectionFailed(error: unknown) {
   return error instanceof RangeError || error instanceof ServerError && error.code === 'model_inspection_failed';
 }
 
+const metricSums = [
+  'requests', 'promptTokens', 'completionTokens', 'decodeTokens', 'prefillTokens',
+  'cachedTokens', 'timedPrefillTokens', 'timedDecodeTokens', 'prefillMs', 'decodeMs', 'ttftSum', 'ttftCount',
+] as const;
+type MetricWindow = Record<typeof metricSums[number], number> & {
+  startedAt: string | null; lastId: number;
+};
+
 export class Models {
+  private readonly metricWindows: Partial<Record<'all' | 'since', MetricWindow & { since?: string }>> = {};
   readonly policy: ModelPolicy;
   readonly database: Database;
   readonly optimizations: Optimizations;
@@ -114,12 +124,13 @@ export class Models {
   private get reservations() {
     return this.options.host?.reservations ?? this.localReservations;
   }
-  private refreshPromise: Promise<void> | undefined;
+  private refreshJob?: { pending: Promise<void>; scope: RequestLifetime; readers: number };
   private readonly lifetime = new AbortController();
   private readonly catalogWrites = new Set<Promise<unknown>>();
   private initialized = false;
   private closed = false;
   private remoteActive = new Map<string, number>();
+  private readonly nodeRefreshes = new Map<string, { scope: RequestLifetime; pending: Promise<void> }>();
   private remoteHealth = new Map<string, { healthy: boolean; error?: string; checkedAt: string }>();
 
   constructor(database: Database, options: ModelsOptions) {
@@ -160,9 +171,11 @@ export class Models {
     this.policy = new ModelPolicy(this);
   }
 
-  async list(options: { refresh?: boolean; includeComponents?: boolean } = {}): Promise<ModelDescription[]> {
+  async list(options: { refresh?: boolean; includeComponents?: boolean } = {}, signal?: AbortSignal): Promise<ModelDescription[]> {
     this.assertOpen();
-    if (!this.initialized || options.refresh) await this.refresh();
+    signal?.throwIfAborted();
+    if (!this.initialized || options.refresh) await this.refresh(signal);
+    signal?.throwIfAborted();
     return this.records()
       .filter(record => !secondaryShard(record) && (options.includeComponents || !record.gguf?.component))
       .map((record) => this.object(record).describe())
@@ -173,9 +186,11 @@ export class Models {
     if (this.closed) throw new ServerError(503, 'models_closed', 'Models are shutting down');
   }
 
-  async get(idOrAlias: string): Promise<Model> {
+  async get(idOrAlias: string, signal?: AbortSignal): Promise<Model> {
     this.assertOpen();
-    if (!this.initialized) await this.refresh();
+    signal?.throwIfAborted();
+    if (!this.initialized) await this.refresh(signal);
+    signal?.throwIfAborted();
     return this.object(this.lookup(idOrAlias));
   }
 
@@ -213,10 +228,14 @@ export class Models {
     return rows.map(row => JSON.parse(row.record as string) as ModelRecord);
   }
 
-  private saveRecord(record: ModelRecord): void {
+  private writeRecord(record: ModelRecord): void {
     this.database.connection.prepare(
       'INSERT INTO models(id,record) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record',
     ).run(record.id, JSON.stringify(record));
+  }
+
+  private saveRecord(record: ModelRecord): void {
+    this.writeRecord(record);
     this.instances.get(record.id)?.updateRecord(record);
   }
 
@@ -244,14 +263,28 @@ export class Models {
 
   async refresh(signal?: AbortSignal): Promise<void> {
     this.assertOpen();
-    if (!this.refreshPromise) {
+    signal?.throwIfAborted();
+    if (this.refreshJob?.scope.signal.aborted) {
+      // Let the abandoned scan finish its current write before retrying.
+      await waitWithSignal(this.refreshJob.pending.catch(() => {}), signal);
+      this.assertOpen();
       signal?.throwIfAborted();
-      const scanning = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
-      this.refreshPromise = this.catalogWrite(() => this.scan(scanning)).finally(() => {
-        this.refreshPromise = undefined;
-      });
     }
-    return this.refreshPromise;
+    if (!this.refreshJob) {
+      const scope = new RequestLifetime(this.lifetime.signal);
+      const pending = this.catalogWrite(() => this.scan(scope.signal)).finally(() => {
+        scope[Symbol.dispose]();
+        this.refreshJob = undefined;
+      });
+      this.refreshJob = { pending, scope, readers: 0 };
+    }
+    const job = this.refreshJob;
+    job.readers++;
+    try {
+      await waitWithSignal(job.pending, signal);
+    } finally {
+      if (!--job.readers && signal?.aborted && job === this.refreshJob) job.scope.abort(signal.reason);
+    }
   }
 
   private saveRoots(roots: string[]): void {
@@ -387,7 +420,10 @@ export class Models {
       }
     }
     const modelName = name?.trim() || previous?.name || defaultName;
-    if (previous?.signature === signature && previous.summary) {
+    // Older inspectors classified D1 as a generative LFM3 despite unchanged files.
+    const staleDecision = previous?.summary?.architecture === 'lfm3' &&
+      !previous.summary.structuredDecisions && !previous.summary.decisionInspected && !!this.options.executable;
+    if (previous?.signature === signature && previous.summary && !staleDecision) {
       checkSelection(previous);
       if (previous.name !== modelName) {
         previous.name = modelName;
@@ -523,6 +559,20 @@ export class Models {
     return { ...settings, maxRequests: Math.min(32, settings.maxRequests) };
   }
 
+  // Only instantiated workers can own live cache budgets. Take the snapshot
+  // synchronously so reconfiguration cannot start between validation and use.
+  localPolicyTargets(): Model[] {
+    const targets: Model[] = [];
+    for (const model of this.instances.values()) {
+      const state = model.describe();
+      if (state.source !== 'local') continue;
+      if (model.transitioning || state.activeRequests || state.state === 'loading' || state.state === 'unloading')
+        throw new ServerError(409, 'models_busy', 'Wait for active model work before changing memory settings');
+      if (state.state === 'loaded') targets.push(model);
+    }
+    return targets;
+  }
+
   configure(input: Partial<ModelsConfiguration>): ModelsConfiguration {
     const allowed = new Set([
       'defaults',
@@ -575,8 +625,8 @@ export class Models {
     return next;
   }
 
-  effectiveSettings(id: string): LoadOptions {
-    return mergeLoadSettings({ ...this.policy.defaults(), ...this.configuration().defaults }, this.settings(id));
+  effectiveSettings(id: string, saved: LoadOptions = this.settings(id), policyDefaults = this.policy.defaults()): LoadOptions {
+    return mergeLoadSettings({ ...policyDefaults, ...this.configuration().defaults }, saved);
   }
 
   plannedReservation(id: string, requested?: number): number | null {
@@ -651,9 +701,10 @@ export class Models {
   ): Promise<Record<string, unknown>> {
     if (!record.path)
       throw new ServerError(409, 'remote_model', 'File analysis is available for local models');
-    const signal = cancel && cancel !== this.lifetime.signal
-      ? AbortSignal.any([cancel, this.lifetime.signal]) : this.lifetime.signal;
-    signal?.throwIfAborted();
+    using inspection = cancel && cancel !== this.lifetime.signal
+      ? new RequestLifetime(cancel, this.lifetime.signal) : undefined;
+    const signal = inspection?.signal ?? this.lifetime.signal;
+    signal.throwIfAborted();
     const { executable, host, runtimeArguments: args = [], runtimeEnvironment } = this.options;
     if (!executable)
       throw new ServerError(503, 'engine_unconfigured', 'Configure a native engine executable for model analysis');
@@ -810,9 +861,12 @@ export class Models {
   ): Promise<
     Array<RemoteNode & { health?: { healthy: boolean; error?: string; checkedAt: string } }>
   > {
+    this.assertOpen();
+    if (refresh) {
+      await Promise.all(this.storedNodes().filter(node => node.enabled).map(node => this.refreshNode(node)));
+      this.assertOpen();
+    }
     const nodes = this.storedNodes();
-    if (refresh)
-      await Promise.all(nodes.filter((node) => node.enabled).map((node) => this.refreshNode(node)));
     return nodes.map((node) => ({ ...node, health: this.remoteHealth.get(node.id) }));
   }
 
@@ -882,23 +936,30 @@ export class Models {
         'INSERT INTO model_nodes(id,record) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record',
       )
       .run(node.id, JSON.stringify(node));
-    this.remoteHealth.delete(node.id);
+    this.invalidateNode(node.id);
     return node;
   }
 
+  private invalidateNode(id: string): void {
+    const refresh = this.nodeRefreshes.get(id);
+    this.nodeRefreshes.delete(id);
+    refresh?.scope.abort();
+    this.remoteHealth.delete(id);
+  }
+
   removeNode(id: string): void {
-    if ((this.remoteActive.get(id) ?? 0) > 0)
-      throw new ServerError(409, 'node_busy', 'Remote node has active requests');
     const modelIds = this.records()
       .filter((record) => record.nodeId === id)
       .map((record) => record.id);
+    if (this.remoteActive.has(id) || modelIds.some(key => this.instances.get(key)?.describe().activeRequests))
+      throw new ServerError(409, 'node_busy', 'Remote node has active requests');
     this.database.transaction(() => {
       for (const modelId of modelIds)
         this.database.connection.prepare('DELETE FROM models WHERE id=?').run(modelId);
       this.database.connection.prepare('DELETE FROM model_nodes WHERE id=?').run(id);
     });
     for (const modelId of modelIds) this.forget(modelId);
-    this.remoteHealth.delete(id);
+    this.invalidateNode(id);
   }
 
   node(id: string): RemoteNode {
@@ -926,24 +987,43 @@ export class Models {
     return headers;
   }
 
-  private async refreshNode(node: RemoteNode): Promise<void> {
+  private refreshNode(node: RemoteNode): Promise<void> {
+    const running = this.nodeRefreshes.get(node.id);
+    if (running) return running.pending;
+    const scope = new RequestLifetime(this.lifetime.signal);
+    const pending = this.catalogWrite(() => this.readNode(node, scope.signal)).finally(() => {
+      scope[Symbol.dispose]();
+      if (this.nodeRefreshes.get(node.id)?.scope === scope) this.nodeRefreshes.delete(node.id);
+    });
+    this.nodeRefreshes.set(node.id, { scope, pending });
+    return pending;
+  }
+
+  private async readNode(node: RemoteNode, signal: AbortSignal): Promise<void> {
     try {
       const response = await fetch(`${node.url}/api/models`, {
         headers: this.headers(node),
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
         redirect: 'error',
       });
-      if (!response.ok) throw new Error(`Remote models returned HTTP ${response.status}`);
+      if (signal.aborted || !response.ok) {
+        await response.body?.cancel().catch(() => {});
+        if (signal.aborted) return;
+        throw new Error(`Remote models returned HTTP ${response.status}`);
+      }
       const value: unknown = await response.json();
+      if (signal.aborted) return;
       const items =
         value && typeof value === 'object' && !Array.isArray(value)
           ? (value as Record<string, unknown>).models
           : undefined;
       if (!Array.isArray(items)) throw new Error('Remote model list is invalid');
       if (items.length > 10000) throw new Error('Remote model list is too large');
-      const current = new Set<string>();
+      const current = new Map<string, ModelRecord>();
       for (const item of items) {
-        if (!item || typeof item.id !== 'string' || typeof item.name !== 'string')
+        // Peers also list their own imports. Only discover checkpoints they serve directly.
+        if (item?.source === 'remote') continue;
+        if (!item || typeof item.id !== 'string' || !item.id || typeof item.name !== 'string' || !item.name)
           throw new Error('Remote model identity is invalid');
         const record: ModelRecord = {
           id: createHash('sha256')
@@ -957,18 +1037,20 @@ export class Models {
           bytes: 0,
         };
         if (current.has(record.id)) throw new Error('Remote model identities are duplicated');
-        current.add(record.id);
-        this.saveRecord(record);
+        current.set(record.id, record);
       }
-      for (const record of this.records().filter(
-        (item) => item.nodeId === node.id && !current.has(item.id),
-      )) {
-        if (this.instances.get(record.id)?.describe().activeRequests) continue;
-        this.database.connection.prepare('DELETE FROM models WHERE id=?').run(record.id);
-        this.forget(record.id);
-      }
+      const removed = this.records().filter(item => item.nodeId === node.id && !current.has(item.id) &&
+        !this.instances.get(item.id)?.describe().activeRequests);
+      this.database.transaction(() => {
+        for (const record of current.values()) this.writeRecord(record);
+        const remove = this.database.connection.prepare('DELETE FROM models WHERE id=?');
+        for (const record of removed) remove.run(record.id);
+      });
+      for (const record of current.values()) this.instances.get(record.id)?.updateRecord(record);
+      for (const record of removed) this.forget(record.id);
       this.remoteHealth.set(node.id, { healthy: true, checkedAt: new Date().toISOString() });
     } catch (error) {
+      if (signal.aborted) return;
       this.remoteHealth.set(node.id, {
         healthy: false,
         error: errorMessage(error),
@@ -978,9 +1060,13 @@ export class Models {
   }
 
   candidates(id: string): Array<{ node: RemoteNode; modelId: string }> {
-    if (!this.configuration().preferRemote) return [];
-    return this.storedNodes()
-      .filter((node) => node.enabled && node.models?.[id] && this.remoteHealth.get(node.id)?.healthy !== false)
+    const { preferRemote, localFallback } = this.configuration();
+    if (!preferRemote) return [];
+    const mapped = this.storedNodes().filter(node => node.enabled && node.models?.[id]);
+    const available = mapped.filter(node => this.remoteHealth.get(node.id)?.healthy !== false);
+    if (mapped.length && !available.length && !localFallback)
+      throw new ServerError(503, 'no_healthy_node', 'No configured node is available for this model');
+    return available
       .sort((a, b) => (this.remoteActive.get(a.id) ?? 0) - (this.remoteActive.get(b.id) ?? 0))
       .map((node) => ({ node, modelId: node.models![id]! }));
   }
@@ -989,7 +1075,9 @@ export class Models {
     this.remoteActive.set(id, (this.remoteActive.get(id) ?? 0) + 1);
   }
   releaseNode(id: string): void {
-    this.remoteActive.set(id, Math.max(0, (this.remoteActive.get(id) ?? 1) - 1));
+    const count = this.remoteActive.get(id) ?? 0;
+    if (count <= 1) this.remoteActive.delete(id);
+    else this.remoteActive.set(id, count - 1);
   }
 
   profiles(): Array<{ id: string; name: string; modelId: string; options: LoadOptions }> {
@@ -1051,19 +1139,56 @@ export class Models {
   }
 
   metricTotals(since?: string) {
-    if (since !== undefined && !Number.isFinite(Date.parse(since))) throw new ServerError(400, 'invalid_since', 'Use an ISO timestamp');
-    return this.database.connection.prepare(`SELECT COUNT(*) AS requests,
-      MIN(created_at) AS startedAt,
-      COALESCE(SUM(json_extract(usage, '$.prompt_tokens')), 0) AS promptTokens,
-      COALESCE(SUM(json_extract(usage, '$.completion_tokens')), 0) AS completionTokens,
-      COALESCE(SUM(MAX(0, COALESCE(json_extract(usage, '$.completion_tokens'), 0) - COALESCE(json_extract(metrics, '$.first_step_tokens'), 0))), 0) AS decodeTokens,
-      COALESCE(SUM(COALESCE(json_extract(metrics, '$.prefill_tokens'), json_extract(usage, '$.prompt_tokens'))), 0) AS prefillTokens,
-      COALESCE(SUM(json_extract(usage, '$.prompt_tokens_details.cached_tokens')), 0) AS cachedTokens,
-      COALESCE(SUM(json_extract(metrics, '$.prefill_ms')), 0) AS prefillMs,
-      COALESCE(SUM(json_extract(metrics, '$.decode_ms')), 0) AS decodeMs,
-      AVG(json_extract(metrics, '$.ttft_ms')) AS ttftMs
-      FROM model_metrics WHERE (? IS NULL OR created_at >= ?)`)
-      .get(since ?? null, since ?? null);
+    if (since !== undefined) {
+      const ms = Date.parse(since);
+      if (!Number.isFinite(ms)) throw new ServerError(400, 'invalid_since', 'Use an ISO timestamp');
+      since = new Date(ms).toISOString();
+    }
+    // The history is append-only. Keep one all-time window and one bounded
+    // window so dashboard refreshes only parse newly recorded generations.
+    const key = since === undefined ? 'all' : 'since';
+    const cached = this.metricWindows[key];
+    const previous = cached?.since === since ? cached : undefined;
+    // Usage-only responses still count towards totals, but cannot contribute
+    // tokens to a rate whose elapsed time came from other requests.
+    const row = this.database.connection.prepare(`WITH samples AS (
+      SELECT created_at,
+        COALESCE(json_extract(usage, '$.prompt_tokens'), 0) AS prompt,
+        COALESCE(json_extract(usage, '$.completion_tokens'), 0) AS completion,
+        COALESCE(json_extract(usage, '$.prompt_tokens_details.cached_tokens'), json_extract(metrics, '$.cached_tokens'), 0) AS hits,
+        json_extract(metrics, '$.prefill_tokens') AS processed,
+        COALESCE(json_extract(metrics, '$.first_step_tokens'), 0) AS first_step,
+        json_extract(metrics, '$.prefill_ms') AS pp,
+        json_extract(metrics, '$.decode_ms') AS tg,
+        json_extract(metrics, '$.ttft_ms') AS ttft
+      FROM model_metrics WHERE id > ? AND (? IS NULL OR created_at >= ?)
+    ), counts AS (
+      SELECT *, MIN(prompt, MAX(0, hits)) AS cached,
+        COALESCE(processed, MAX(0, prompt - MAX(0, hits))) AS prefill,
+        MAX(0, completion - first_step) AS decoded
+      FROM samples
+    ) SELECT COUNT(*) AS requests, MIN(created_at) AS startedAt,
+      COALESCE(SUM(prompt), 0) AS promptTokens,
+      COALESCE(SUM(completion), 0) AS completionTokens,
+      COALESCE(SUM(decoded), 0) AS decodeTokens,
+      COALESCE(SUM(prefill), 0) AS prefillTokens,
+      COALESCE(SUM(cached), 0) AS cachedTokens,
+      COALESCE(SUM(prefill) FILTER (WHERE pp > 0), 0) AS timedPrefillTokens,
+      COALESCE(SUM(decoded) FILTER (WHERE tg > 0), 0) AS timedDecodeTokens,
+      COALESCE(SUM(pp) FILTER (WHERE pp > 0), 0) AS prefillMs,
+      COALESCE(SUM(tg) FILTER (WHERE tg > 0), 0) AS decodeMs,
+      COALESCE(SUM(ttft), 0) AS ttftSum, COUNT(ttft) AS ttftCount,
+      (SELECT COALESCE(MAX(id),0) FROM model_metrics) AS lastId
+      FROM counts`)
+      .get(previous?.lastId ?? 0, since ?? null, since ?? null) as MetricWindow;
+    if (previous) {
+      for (const field of metricSums) row[field] += previous[field];
+      if (previous.startedAt && (!row.startedAt || previous.startedAt < row.startedAt))
+        row.startedAt = previous.startedAt;
+    }
+    if (!this.database.connection.isTransaction) this.metricWindows[key] = { ...row, since };
+    const { lastId, ttftCount, ttftSum, ...totals } = row;
+    return { ...totals, ttftMs: ttftCount ? ttftSum / ttftCount : null };
   }
 
   metrics(modelId?: string, limit = 100): unknown[] {

@@ -45,7 +45,7 @@ it('支持 Headers 实例和 AbortSignal，保留业务头并添加鉴权', asyn
   expect(localStorage.length).toBe(0);
 });
 
-it.each(['endpoint', 'credential', 'aborted'])('ignores stale 401 responses after the %s changes', async (change) => {
+it.each(['endpoint', 'credential', 'instance', 'reconnected', 'aborted'])('ignores stale 401 responses after the %s changes', async (change) => {
   const listener = vi.fn();
   const stop = onAuthenticationRequired(listener);
   let finish!: (response: Response) => void;
@@ -54,7 +54,11 @@ it.each(['endpoint', 'credential', 'aborted'])('ignores stale 401 responses afte
   const pending = request('/api/v1/runtime/status', { signal: controller.signal });
   if (change === 'endpoint') setApiBaseUrl('https://new.invalid');
   else if (change === 'credential') setApiToken('new-fixture-key');
-  else controller.abort();
+  else if (change === 'instance') setApiServerInstance('replacement');
+  else if (change === 'reconnected') {
+    setApiServerInstance('replacement');
+    setApiServerInstance('');
+  } else controller.abort();
   finish(new Response('{}', { status: 401 }));
   await expect(pending).rejects.toMatchObject({ status: 401 });
   expect(listener).not.toHaveBeenCalled();

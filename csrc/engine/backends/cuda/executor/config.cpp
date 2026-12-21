@@ -12,6 +12,7 @@
 #include "engine/weights/moe/profile.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -95,6 +96,27 @@ void print_parallel_config(
 } // namespace
 
 namespace tyloi::cuda {
+
+std::string session_layout_key(const CudaLoadConfig& config, bool transposed) {
+    // Pages contain destination device IDs and recurrent tensor orientation.
+    // Keep existing keys for the original single-device layout.
+    std::string key;
+    const auto& placement = config.layer_placement;
+    if (placement.primary_device() != 0) key += ";primary=" + std::to_string(placement.primary_device());
+    if (placement.enabled()) {
+        key += ";layers=";
+        for (const int device : placement.layer_devices) key += std::to_string(device) + ",";
+    }
+    if (config.tensor_parallel.enabled()) {
+        key += ";tensor=";
+        for (const int device : config.tensor_parallel.devices) key += std::to_string(device) + ",";
+        key += ":";
+        for (const auto ratio : config.tensor_parallel.split)
+            key += std::to_string(std::bit_cast<std::uint64_t>(ratio)) + ",";
+    }
+    if (!transposed) key += ";gdn-layout=direct";
+    return key;
+}
 
 void configure_load(CudaLoadConfig& config, const tyloi::engine::LoadOptions& options) {
     config.tensor_parallel = options.tensor_parallel;

@@ -2230,7 +2230,7 @@ private:
             checkpoint(request);
     }
     void checkpoint(const std::shared_ptr<Request>& request) {
-        if (!request->caching || !request->state ||
+        if (!request->caching || !request->state || !sessions_.snapshot_enabled() ||
             request->state->position() == static_cast<std::int64_t>(request->checkpoint)) return;
         if (request->speculative) flush_predictor_history(request);
         const auto saved = save_session(*request->state->target(), sessions_,

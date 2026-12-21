@@ -204,6 +204,8 @@ test('native processors prepare the same video with their own frame and token la
         assert.equal(prompt.split(token.repeat(128)).length, 4);
       }
       if (processor === 'qwen_grid') {
+        assert.equal(cache.videos.size, 0);
+        input.rememberVideos?.();
         const cached = await prepare();
         t.after(cached.cleanup);
         assert.deepEqual(cached.messages, input.messages);
@@ -223,6 +225,8 @@ test('native processors prepare the same video with their own frame and token la
         t.after(changed.cleanup);
         assert.equal(changed.usedReferences, false);
         assert.deepEqual((changed.media!.pixel_values as { shape: number[] }).shape, shape);
+        assert.equal(cache.videos.size, 1);
+        changed.rememberVideos?.();
         assert.equal(cache.videos.size, 2);
         await assert.rejects(prepare([...messages, { role: 'user', content: [
           { type: 'text', text: '<|video_pad|>' },

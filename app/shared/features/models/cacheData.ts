@@ -1,3 +1,4 @@
+import { fixedKvBytes, rawKvRowBytes } from '../../inference/models/kv-budget';
 import type { ModelCacheProfile } from '@shared/types/api';
 import type {KvQuantizationSettings} from '@shared/types/runtime';
 
@@ -5,14 +6,15 @@ type Component = ModelCacheProfile['components'][number];
 
 export function quantizedCacheProfile(profile: ModelCacheProfile, settings: KvQuantizationSettings): ModelCacheProfile | null {
   if (!settings.enabled) return profile;
-  const raw = profile.components.filter(item => item.name === 'raw_kv' && (item.group === 'QSA' || item.group === 'GQA'));
-  if (!raw.length || raw.some(item => !item.head_dimension || !item.kv_heads || !item.layers)) return null;
-  return { ...profile, components: profile.components.map(item => {
-    if (!raw.includes(item)) return item;
-    const width = 2 ** Math.ceil(Math.log2(item.head_dimension!));
-    const words = Math.ceil(width * Math.floor(settings.bits) / 32) + Math.ceil(width * Math.ceil(settings.bits) / 32) + 2;
-    return { ...item, bytes_per_row: item.layers! * item.kv_heads! * words * 4 };
-  }) };
+  const raw = profile.components.filter(item => item.name === 'latent_kv' ||
+    (item.name === 'raw_kv' && (item.group === 'QSA' || item.group === 'GQA')));
+  if (!raw.length || raw.some(item => !item.head_dimension || !item.layers ||
+    (item.name !== 'latent_kv' && !item.kv_heads))) return null;
+  const fixed = profile.fixed_components?.map(item => ({ ...item, bytes: fixedKvBytes(item, settings.bits) }));
+  const delta = fixed?.reduce((sum, item, i) => sum + item.bytes - profile.fixed_components![i]!.bytes, 0) ?? 0;
+  return { ...profile, fixed_bytes: profile.fixed_bytes + delta, fixed_components: fixed,
+    components: profile.components.map(item => raw.includes(item)
+      ? { ...item, bytes_per_row: rawKvRowBytes(item, settings.bits) } : item) };
 }
 
 export interface CacheBreakdown {

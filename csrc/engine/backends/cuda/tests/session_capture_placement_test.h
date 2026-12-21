@@ -122,6 +122,8 @@ inline void placement() {
     require(!hot.prefer_host_capture(), "online hot budget restoration retained host capture");
     engine::SessionCache explicit_session(sessions, prefix);
     require(!explicit_session.prefer_host_capture(), "ordinary session snapshots changed placement");
+    require(explicit_session.snapshot_enabled() && !explicit_session.persistent_prefix_enabled(),
+        "Named sessions must still support private snapshots without a shared prefix cache");
     engine::SessionCache host(sessions, prefix, {}, true, 0, false, true);
     require(host.prefer_host_capture() && host.host_snapshots(), "explicit RAM snapshots lost host placement");
 }
@@ -189,6 +191,11 @@ inline void host_capture() {
     const auto owned = context->memory_stats().allocated;
     try {
         require(target.supports_host_text_session_state(), "Qwen4 did not advertise real host capture");
+        engine::PrefixCacheConfig no_storage;
+        no_storage.hot_bytes = no_storage.ram_bytes = no_storage.disk_bytes = 0;
+        engine::SessionCache disabled({}, no_storage, {}, true, 0, true);
+        require(engine::save_session(target, disabled, "named", history) == 0,
+            "A named request saved a snapshot with all storage disabled");
         require(engine::save_session(target, sink, {}, history) == history.size() && sink.saved,
             "RAM archive capture failed at the live device allocation limit");
         require(context->memory_stats().allocated == owned && graph->released == 0 && graph->graph.valid(),
@@ -283,7 +290,12 @@ inline void host_capture() {
         require(!restore().tokens, "same-size replacement reused A's KV");
         media[0].key = "A";
         media[1].key = "C";
-        const auto restored = restore();
+        const auto restored = cache.restore_best(target, test.executor, test.weights, test.budget, draft,
+            "video", prompt, 3, {}, [&] {
+                engine::SessionCommand clear{};
+                clear.kind = engine::SessionCommand::Kind::clear;
+                require(cache.control(clear).count == 1, "graph exit did not evict the matched entry");
+            }, media);
         require(restored.tokens == 3 && target.decode_position_delta == -1,
             "visual restore retained a future position offset");
         same(capture_session_tensor(target.positions, true), axes);

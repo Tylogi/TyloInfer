@@ -186,6 +186,8 @@ std::vector<float> decode_audio_features(
 } // namespace tyloi::protocol
 
 namespace tyloi::protocol {
+std::shared_ptr<engine::Output> submit_request(const engine::Engine& engine, engine::EngineRequest request);
+
 class CompletionStream {
 public:
     CompletionStream(const engine::Engine& engine, RequestWork work, std::string id);
@@ -197,6 +199,9 @@ public:
     CompletionResult result;
     RequestMetrics metrics;
     std::size_t prompt_tokens = 0;
+    bool streaming() const noexcept { return streaming_; }
+    const bool include_usage = false;
+    const MfqSamplingParams sampling{};
 private:
     std::function<void()> cancel_;
     bool streaming_ = false;

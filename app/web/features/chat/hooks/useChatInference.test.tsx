@@ -38,3 +38,29 @@ it('still honors a disabled per-chat preference when the service permits MTP', (
   expect(view.result.current.mtpAvailable).toBe(true);
   expect(view.result.current.sampling.enable_mtp).toBe(false);
 });
+
+it('never forwards an unavailable or hidden effort after switching models', () => {
+  settings.inheritModelDefaults = false;
+  settings.enableThinking = true;
+  settings.reasoningEffort = 'max';
+  context.runtime = { model: 'model', chat_template_capabilities: {
+    thinking: { supported: false }, reasoning_effort: { supported: true, values: ['high', 'max'] },
+  } };
+  const view = renderHook(() => useChatInference('text'));
+  expect(view.result.current.sampling.reasoning_effort).toBe('max');
+  context.runtime = { ...context.runtime, model: 'previous' };
+  view.rerender();
+  expect(view.result.current.sampling.reasoning_effort).toBeNull();
+  context.runtime = { model: 'model', chat_template_capabilities: {
+    thinking: { supported: true }, reasoning_effort: { values: ['medium', 'high'] },
+  } };
+  view.rerender();
+  expect(view.result.current.sampling.reasoning_effort).toBeNull();
+  expect(settings.reasoningEffort).toBe('max');
+  settings.reasoningEffort = 'medium';
+  view.rerender();
+  expect(view.result.current.sampling.reasoning_effort).toBe('medium');
+  settings.enableThinking = false;
+  view.rerender();
+  expect(view.result.current.sampling.reasoning_effort).toBeNull();
+});

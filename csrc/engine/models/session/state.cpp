@@ -151,32 +151,33 @@ std::vector<SessionBlockPayload> encode_paged_session(const TextSessionState &st
         state.tokens.size() != static_cast<size_t>(state.cache_pos)) {
         throw std::runtime_error("CUDA session state is not block-sliceable");
     }
-    const size_t full_blocks = state.tokens.size() / block_size;
-    if (first_block > full_blocks) {
+    const size_t block_count = 1 + (state.tokens.size() - 1) / block_size;
+    if (first_block > block_count) {
         throw std::runtime_error("invalid CUDA cache first block");
     }
     const size_t end_block =
-        maximum_blocks > full_blocks - first_block ? full_blocks : first_block + maximum_blocks;
+        maximum_blocks > block_count - first_block ? block_count : first_block + maximum_blocks;
     std::vector<SessionBlockPayload> result;
     result.reserve(end_block - first_block);
     for (size_t block_index = first_block; block_index < end_block; ++block_index) {
         const int64_t start = static_cast<int64_t>(block_index * block_size);
+        const auto count = std::min(block_size, state.tokens.size() - block_index * block_size);
         SessionBlockWriter writer;
         writer.raw(magic.data(), magic.size());
         writer.scalar<uint32_t>(static_cast<uint32_t>(start));
-        writer.scalar<uint32_t>(static_cast<uint32_t>(block_size));
+        writer.scalar<uint32_t>(static_cast<uint32_t>(count));
         writer.scalar<uint32_t>(static_cast<uint32_t>(layers->size()));
         for (const auto &layer : *layers) {
             const auto& k = layer.k;
             const auto& v = layer.v;
-            if (layer.ring || layer.capacity <= 0 || !k || !v || k.is_encoded() || v.is_encoded() ||
+            if (layer.ring || layer.capacity < state.cache_pos || !k || !v || k.is_encoded() || v.is_encoded() ||
                 k.device() != v.device() || !session_kv_geometry_matches(k,v) ||
-                k.size(2) < start + static_cast<int64_t>(block_size)) {
+                k.size(2) < start + static_cast<int64_t>(count)) {
                 throw std::runtime_error("CUDA session layer cannot be block-sliced");
             }
             writer.scalar<int64_t>(layer.capacity);
-            writer.tensor(tyloi::ops::slice(k, 2, start, start + static_cast<int64_t>(block_size)), layer.target_device());
-            writer.tensor(tyloi::ops::slice(v, 2, start, start + static_cast<int64_t>(block_size)), layer.target_device());
+            writer.tensor(tyloi::ops::slice(k, 2, start, start + static_cast<int64_t>(count)), layer.target_device());
+            writer.tensor(tyloi::ops::slice(v, 2, start, start + static_cast<int64_t>(count)), layer.target_device());
         }
         result.push_back(std::move(writer).finish());
     }
@@ -211,6 +212,8 @@ DecodedSessionBlock decode_paged_block(const std::vector<uint8_t> &payload) {
     for (uint32_t index = 0; index < layer_count; ++index) {
         DecodedSessionBlockLayer layer;
         layer.capacity = reader.scalar<int64_t>("capacity");
+        if (layer.capacity < static_cast<int64_t>(block.start) + block.count)
+            throw CudaSessionStateError("CUDA paged cache block exceeds KV capacity");
         auto key = reader.tensor();
         const auto key_device = reader.tensor_device();
         auto value = reader.tensor();
@@ -229,7 +232,7 @@ DecodedSessionBlock decode_paged_block(const std::vector<uint8_t> &payload) {
 
 TextSessionState decode_paged_session(const std::vector<SessionBlockPayload> &payloads,
                                            const std::vector<int64_t> &tokens, size_t block_size) {
-    if (payloads.empty() || tokens.size() != payloads.size() * block_size) {
+    if (!block_size || tokens.empty() || payloads.size() != 1 + (tokens.size() - 1) / block_size) {
         throw CudaSessionStateError("CUDA paged cache chain length mismatch");
     }
     std::vector<DecodedSessionBlock> blocks;
@@ -241,7 +244,8 @@ TextSessionState decode_paged_session(const std::vector<SessionBlockPayload> &pa
             throw CudaSessionStateError("CUDA paged cache block payload is null");
         }
         auto block = decode_paged_block(*payload);
-        if (block.start != expected_start || block.count != block_size ||
+        const auto expected_count = std::min(block_size, tokens.size() - expected_start);
+        if (block.start != expected_start || block.count != expected_count ||
             (layer_count != 0 && block.layers.size() != layer_count)) {
             throw CudaSessionStateError("incompatible CUDA paged cache chain");
         }
@@ -267,7 +271,8 @@ TextSessionState decode_paged_session(const std::vector<SessionBlockPayload> &pa
         int64_t offset = 0;
         for (const auto &block : blocks) {
             const auto &layer = block.layers[layer_index];
-            if (layer.capacity != final.capacity || layer.device != final.device ||
+            // Earlier pages may have been captured before the KV allocation grew.
+            if (layer.device != final.device ||
                 layer.k.scalar_type() != final.k.scalar_type() ||
                 layer.k.size(0) != final.k.size(0) || layer.k.size(1) != final.k.size(1) ||
                 layer.k.size(3) != final.k.size(3) || layer.v.size(3)!=final.v.size(3)) {

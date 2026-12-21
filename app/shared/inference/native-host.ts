@@ -5,6 +5,7 @@ import { createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { ServerError } from './errors.ts';
 import { readFrames } from './frames.ts';
+import { waitWithSignal } from './wait.ts';
 import type { Hardware } from './hardware.ts';
 import { watchLoadProgress, type LoadProgress } from './load-progress.ts';
 
@@ -49,27 +50,32 @@ export class NativeHost {
     return this.session.reservations;
   }
 
-  async decodeTokens(path: string, tokens: number[]): Promise<string> {
-    const { text } = await this.request('model.decode_tokens', { path, tokens });
+  async decodeTokens(path: string, tokens: number[], signal?: AbortSignal): Promise<string> {
+    const { text } = await this.request('model.decode_tokens', { path, tokens }, undefined, undefined, signal);
     if (typeof text !== 'string') throw new ServerError(502, 'runtime_protocol', 'Invalid cache text');
     return text;
   }
 
   async request(op: string, params: Json = {}, timeout?: number, listener?: Listener, signal?: AbortSignal) {
     if (this.closing) throw failure('Host closed');
-    if (['hardware.status', 'model.inspect', 'model.decode_tokens', 'model.plan_media', 'model.prepare', 'engine.load'].includes(op)) {
+    signal?.throwIfAborted();
+    if (modelReads.has(op) || ['hardware.status', 'model.prepare', 'engine.load'].includes(op)) {
       if (this.session.failed && !this.restarting) {
         this.restarting = this.restart().finally(() => {
           this.restarting = undefined;
         });
       }
-      if (this.restarting) await this.restarting;
+      if (this.restarting) await waitWithSignal(this.restarting, signal);
     }
     return this.session.request(op, params, timeout, listener, signal);
   }
 
   send(op: string, params: Json, id: string) {
     return this.session.sendToInstance(op, params, id);
+  }
+
+  forgetReply(id: string) {
+    this.session.forgetReply(id);
   }
 
   async hardware() {
@@ -89,6 +95,7 @@ export class NativeHost {
   }
 }
 
+const modelReads = new Set(['model.inspect', 'model.decode_tokens', 'model.plan_media']);
 class HostSession {
   readonly reservations = new Map<string, number | null>();
   private workers = new Map<string, number>();
@@ -240,6 +247,10 @@ class HostSession {
     this.pending.clear();
   }
 
+  forgetReply(id: string) {
+    this.awaitingFirstReply.delete(id);
+  }
+
   async sendToInstance(op: string, params: Json, id: string) {
     const instance = params.instance_id;
     if (typeof instance !== 'string' || !this.instances.has(instance))
@@ -263,10 +274,9 @@ class HostSession {
       'engine.load',
       'engine.abort_load',
       'engine.unload',
-      'model.inspect',
-      'model.decode_tokens', 'model.plan_media', 'model.prepare',
+      'model.cancel', 'model.prepare',
       'hardware.status',
-    ].includes(op)
+    ].includes(op) || modelReads.has(op)
       ? 'control'
       : 'inference';
     const socket = this.sockets.get(role);
@@ -302,6 +312,10 @@ class HostSession {
           (reason) => result.reject(reason),
         );
         return;
+      }
+      if (modelReads.has(op)) {
+        // The control pipe preserves the order of the read and its cancellation.
+        void this.send('model.cancel', { target_id: id }, randomUUID()).catch(() => {});
       }
       // Teardown is supervised per worker. A late acknowledgement must not
       // close the host or drop the reservations of unrelated instances.

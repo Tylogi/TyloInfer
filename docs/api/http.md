@@ -413,11 +413,13 @@ model is not loaded. `GET /api/models/{id}/logs` returns buffered engine logs.
 {"messages": [Message], "options": GenerationOptions, "stream": true}
 ```
 
-`options` accepts `systemPrompt`, `includeReasoningHistory`, `maxTokens` (≥1), `temperature` (≥0, finite),
-`topP` (0..1), `topK` (≥0), `presencePenalty`, `frequencyPenalty`, `repetitionPenalty` (finite), `seed` (≥0),
-`tools` (function tools only: `{type:"function",function:{name≤256,description,parameters,strict}}`),
-`toolChoice`, `responseFormat`, `reasoningFormat`, `template`, `enableVision`, `enableMtp`,
-`mtpMaxDraftTokens` (≥0), `prefixCache`. Sampling violations return `400 invalid_sampling`.
+`options` accepts `systemPrompt`, `includeReasoningHistory`, `maxTokens` (1 to 2147483647), `temperature` (0 to 10),
+`topP` (greater than 0 and at most 1), `topK` (0 to 1024), `presencePenalty` and `frequencyPenalty` (-2 to 2),
+`repetitionPenalty` (greater than 0 and at most 10), `seed` (non-negative integer),
+`tools` (function tools only, `{type:"function",function:{name≤256,description,parameters,strict}}`),
+`toolChoice`, `parallelToolCalls` (boolean), `responseFormat`, `reasoningFormat`, `template`, `enableVision`, `enableMtp`,
+`mtpMaxDraftTokens` (1 to 7), `prefixCache`. When sampling with `temperature > 0` and `topP < 1`, use
+`topK > 0`. Invalid sampling parameters return `400 invalid_sampling`.
 
 With `stream: true` the response is SSE. Native generation events are forwarded as event frames; `event` is
 `delta`, `usage`, or `complete`. A `delta` carries `delta.content`, `delta.reasoning_content`, and/or
@@ -680,7 +682,8 @@ Anthropic shape: `{"data": [{"id", "type": "model", "display_name", "created_at"
 
 Accepted fields: `model`, `messages`, `stream`, `stream_options`, `max_tokens`, `max_completion_tokens`,
 `temperature`, `top_p`, `top_k`, `presence_penalty`, `frequency_penalty`, `repetition_penalty`, `seed`,
-`tools`, `tool_choice`, `response_format`, `reasoning_format`, `chat_template_kwargs`, `n`. Unknown fields
+`tools`, `tool_choice`, `parallel_tool_calls`, `response_format`, `reasoning_format`, `chat_template_kwargs`, `n`,
+`enable_mtp`, `mtp_max_draft_tokens`, `enable_vision`. Unknown fields
 return `400 unknown_field`.
 
 | Field | Constraint |
@@ -689,12 +692,21 @@ return `400 unknown_field`.
 | `messages` | Validated as in 1.2 |
 | `n` | Only `1`; otherwise `400 unsupported_candidates` |
 | `max_tokens`, `max_completion_tokens` | Integer ≥1; both together return `400 conflicting_tokens` |
-| `temperature` | ≥0, finite |
-| `top_p` | 0..1 |
-| `top_k`, `seed` | Integer ≥0 |
-| `presence_penalty`, `frequency_penalty`, `repetition_penalty` | Finite |
+| `temperature` | 0 to 10 |
+| `top_p` | Greater than 0 and at most 1 |
+| `top_k` | Integer 0 to 1024. Use a positive value when sampling with `top_p < 1`. |
+| `seed` | Non-negative integer |
+| `presence_penalty`, `frequency_penalty` | -2 to 2 |
+| `repetition_penalty` | Greater than 0 and at most 10 |
+| `enable_mtp`, `enable_vision` | Boolean. Model and service settings can disable drafting. |
+| `mtp_max_draft_tokens` | Integer 1 to 7 |
 | `tools`, `tool_choice`, `response_format`, `reasoning_format`, `chat_template_kwargs` | Mapped to the native options (`chat_template_kwargs` → `template`) |
+| `parallel_tool_calls` | Set to `false` to allow at most one tool call in a response. Omit to use the model template default. |
 | `stream_options.include_usage` | Boolean; otherwise `400 invalid_stream_options` |
+
+When the engine provides timings, `mfq_metrics` includes prefill and decode rates, first-token latency,
+and available MTP counters. Streaming responses include these metrics in the usage chunk when
+`stream_options.include_usage` is true.
 
 The `X-TyloInfer-Output-Budget` header overrides the output limit: `default` (no limit) or an integer
 1..2147483647; an invalid value returns `400 invalid_output_budget`. It replaces `max_tokens`/
@@ -780,6 +792,7 @@ An Anthropic `2023-06-01` subset, strictly validated. Accepted fields: `model`, 
 | `thinking` | `{type: "adaptive"\|"disabled"}`; otherwise `400 unsupported_thinking` |
 | `tools` | Array of `{name, description, input_schema}`, mapped to native function tools |
 | `tool_choice` | `{type:"tool", name}` or `{type: "auto"\|"none"\|"any"}` (`any` maps to `required`); otherwise `400 invalid_tool_choice` |
+| `tool_choice.disable_parallel_tool_use` | Set to `true` to allow at most one tool call per response. |
 
 Message content is a string or an array of blocks:
 

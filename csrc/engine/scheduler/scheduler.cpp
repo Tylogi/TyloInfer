@@ -1,4 +1,5 @@
 #include "scheduler.h"
+#include "admission.h"
 #include "components/error.h"
 #include "request.h"
 #include "engine/models/common/mtp.h"
@@ -193,11 +194,28 @@ void Scheduler::shutdown() {
 void Scheduler::enqueue(Command command) const {
     std::lock_guard lock(mutex_);
     if (stopping_) throw std::runtime_error("scheduler is stopping");
-    if (mailbox_.size() >= limits_.commands) throw MfqResourceExhausted("scheduler command queue is full");
     if (const auto* submit = std::get_if<Submit>(&command)) {
+        if (submit->input_bytes > limits_.input_bytes || submit->pixel_bytes > limits_.pixel_bytes)
+            throw AdmissionError(AdmissionError::Reason::too_large, "request exceeds scheduler input capacity");
         if (request_count_ >= limits_.requests || submit->input_bytes > limits_.input_bytes - input_bytes_ ||
                 submit->pixel_bytes > limits_.pixel_bytes - pixel_bytes_)
-            throw MfqResourceExhausted("scheduler request or input budget is exhausted");
+            throw AdmissionError(AdmissionError::Reason::busy, "scheduler request or input budget is exhausted");
+    }
+    if (mailbox_.size() >= limits_.commands) {
+        // Keep one stop slot per admitted request plus one for shutdown.
+        const auto* stop = std::get_if<Cancel>(&command);
+        if (stop && stop->asynchronous) {
+            for (auto it = mailbox_.rbegin(); it != mailbox_.rend(); ++it) {
+                if (const auto* submit = std::get_if<Submit>(&*it); submit && submit->input.id == stop->id)
+                    break;
+                const auto* queued = std::get_if<Cancel>(&*it);
+                if (queued && (queued->all || (!queued->session && queued->id == stop->id)))
+                    return;
+            }
+        }
+        const auto extra = mailbox_.size() - limits_.commands;
+        if (!stop || extra > request_count_ || (extra == request_count_ && !stop->all))
+            throw AdmissionError(AdmissionError::Reason::busy, "scheduler command queue is full");
     }
     mailbox_.push_back(std::move(command));
     if (const auto* submit = std::get_if<Submit>(&mailbox_.back())) {
@@ -296,13 +314,17 @@ std::shared_ptr<Output> Scheduler::submit(EngineRequest input) const {
     return outbox;
 }
 void Scheduler::cancel_async(const std::string& id) const {
-    enqueue(Cancel{id, false, false, {}});
+    Cancel command{id, false, false, {}};
+    command.asynchronous = true;
+    enqueue(std::move(command));
 }
 bool Scheduler::cancel_request(const std::string& id) const {
     Cancel command{id, false, false, {}};
     auto result = command.reply.get_future(); enqueue(std::move(command)); return result.get();
 }
 bool Scheduler::cancel_session(const std::string& id) const {
+    // An empty ID denotes unrelated, anonymous requests.
+    if (id.empty()) return false;
     Cancel command{id, true, false, {}};
     auto result = command.reply.get_future(); enqueue(std::move(command)); return result.get();
 }
@@ -600,8 +622,8 @@ void Scheduler::loop() noexcept {
                             if (value.request.kind == SessionCommand::Kind::clear ||
                                 value.request.kind == SessionCommand::Kind::memory_budget ||
                                 value.request.kind == SessionCommand::Kind::refresh ||
-                                ((value.request.kind == SessionCommand::Kind::fork ||
-                                  value.request.kind == SessionCommand::Kind::close) &&
+                                (value.request.kind == SessionCommand::Kind::close && session == value.request.source) ||
+                                (value.request.kind == SessionCommand::Kind::fork &&
                                  (session == value.request.source || session == value.request.target)))
                                 throw std::runtime_error("session operation conflicts with active generation");
                         }

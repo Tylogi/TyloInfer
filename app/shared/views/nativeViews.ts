@@ -1,5 +1,6 @@
 ﻿import type { ModelDescription, LoadOptions } from '../inference/models/types';
 
+import { nativeKvPrecisions } from '../inference/models/cache-profile.ts';
 import { storedTensors } from '../inference/models/analysis.ts';
 import type { ModelArtifact } from '../types/contracts/models.ts';
 
@@ -37,6 +38,28 @@ export function loadOptions(body: ObjectValue): LoadOptions {
   if (context.qsa_mode) assign('qsaMode', context.qsa_mode === 'adaptive' ? 'auto' : context.qsa_mode === 'automatic' ? 'affine8' : context.qsa_mode);
   assign('qsaKvBudgetBytes', qsa.budget_bytes);
   assign('qsaKvRamBudgetBytes', qsa.ram_budget_bytes);
+  return result;
+}
+
+export function nativeCacheOptions(options: LoadOptions, qsa: boolean, architecture: unknown, decision = false): LoadOptions {
+  const result = { ...options };
+  if (!qsa || result.kvPlacement === 'vram' || result.kvAllocation === 'dynamic') {
+    delete result.qsaMode;
+    const precisions = nativeKvPrecisions(architecture, decision);
+    if (!precisions.length) {
+      result.kvQuantizationBits = 0;
+      result.kvPlacement = 'auto';
+      result.kvRamPreallocated = true;
+    } else if (result.kvQuantizationBits && !precisions.includes(result.kvQuantizationBits)) {
+      result.kvQuantizationBits = precisions[0];
+    }
+    return result;
+  }
+  if (result.qsaMode && result.qsaMode !== 'legacy') delete result.kvQuantizationBits;
+  if (result.kvQuantizationBits === 8 || result.kvQuantizationBits === 4) {
+    result.qsaMode = result.kvQuantizationBits === 8 ? 'affine8' : 'tq4';
+    delete result.kvQuantizationBits;
+  }
   return result;
 }
 

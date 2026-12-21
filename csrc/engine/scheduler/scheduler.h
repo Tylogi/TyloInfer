@@ -52,6 +52,7 @@ private:
         bool session = false, all = false;
         std::promise<bool> reply;
         bool observed = false;
+        bool asynchronous = false;
         bool matches(const Request& request) const {
             return all || (session ? request.submitted.input.cache_plan.session_id : request.submitted.id) == id;
         }

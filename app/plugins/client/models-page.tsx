@@ -9,7 +9,7 @@ import { ModelUnloadDialogView } from '@shared/features/models/ModelUnloadDialog
 import { ModelLoadProgress } from '@shared/features/models/ModelLoadProgress';
 import { MtpAccelerationControls, flashNextDraft } from '@shared/features/models/MtpAccelerationControls';
 import { draftLoadOptions } from '@shared/features/models/draftSelection';
-import { loadOptions } from '@shared/views/nativeViews';
+import { loadOptions, nativeCacheOptions } from '@shared/views/nativeViews';
 import { instanceView } from '@shared/views/runtimeViews';
 import { loadContext } from './model-presentation.ts';
 import { CoreError } from './page-kit.tsx';
@@ -69,13 +69,9 @@ export function ModelsContent({ state, actions, api, write, refresh, tr, directo
       context_management: managed, pin: pinned, idle_ttl_seconds: pinned ? null : ttl, device_ids: devices,
       gguf_companions: companions.length ? companions : undefined }), ...(draftChanged ? draftLoadOptions(draftSelection) : {}) };
     if (context.context_size == null) result.contextSize = Math.min(artifact?.default_context_size ?? 32768, artifact?.context_capacity || Infinity);
-    if (artifact?.qsa_cache_supported === true && result.kvPlacement !== 'vram' && result.kvAllocation !== 'dynamic') {
-      if (!result.qsaMode || result.qsaMode === 'legacy') result.qsaMode = result.kvQuantizationBits === 4 ? 'tq4' : 'affine8';
-      delete result.kvQuantizationBits;
-    }
     if (result.companionPaths?.length) result.companionPaths = (await Promise.all(result.companionPaths.map(async path =>
       state.models.some(model => model.id === path) ? (await api.files(path)).files.map(file => file.path) : [path]))).flat();
-    return result;
+    return nativeCacheOptions(result, artifact?.qsa_cache_supported === true, artifact?.architecture, artifact?.structured_decisions);
   }
   async function submit(load) {
     if (!selected || blocked || !ready) return;

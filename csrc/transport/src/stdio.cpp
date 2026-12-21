@@ -16,6 +16,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <unordered_set>
 #include <utility>
@@ -39,7 +40,7 @@ int stdio_protocol_fd = -1;
 
 // The worker owns both descriptors for its whole lifetime, including model load.
 struct WorkerChannels {
-    std::mutex control, requests;
+    std::mutex control, requests, dispatch_gate;
     std::map<std::string, std::shared_ptr<std::atomic<bool>>> cancelled;
     std::function<void(const json&)> dispatch;
     tyloi::ipc::Writer output{stdio_protocol_fd, [] { std::_Exit(1); }};
@@ -57,10 +58,8 @@ struct WorkerChannels {
         while (reader.next(line)) {
             const auto frame = json::parse(line);
             if (frame.at("op") == "shutdown") std::_Exit(0);
-            std::function<void(const json&)> handle;
-            { std::lock_guard lock(requests); handle = dispatch; }
-            if (!handle) break;
-            handle(frame);
+            std::lock_guard lock(dispatch_gate);
+            if (dispatch) dispatch(frame);
         }
         std::_Exit(1);
     }
@@ -169,6 +168,27 @@ public:
             std::string id;
         };
         std::vector<Task> tasks;
+        const auto start_task = [&](const std::string& id, auto run) {
+            auto done = std::make_shared<std::atomic<bool>>(false);
+            auto submitted = std::make_shared<std::atomic<bool>>(false);
+            // Allocate the record before launching the thread. A failed vector
+            // growth must not destroy a joinable thread during stack unwinding.
+            tasks.push_back({{}, done, submitted, id});
+            try {
+                tasks.back().thread = std::thread([run = std::move(run), done, submitted]() mutable {
+                    run(submitted);
+                    submitted->store(true, std::memory_order_release);
+                    submitted->notify_all();
+                    done->store(true, std::memory_order_release);
+                });
+            } catch (const std::system_error&) {
+                tasks.pop_back();
+                throw ApiError(503, "runtime_busy", "Cannot start a request thread");
+            } catch (...) {
+                tasks.pop_back();
+                throw;
+            }
+        };
 
         const auto send = [](json frame) { return write_stdio_protocol(frame); };
         const auto send_result = [&](const std::string & id, json data) {
@@ -348,7 +368,7 @@ public:
         };
 
         if (worker) {
-            std::lock_guard lock(worker->requests);
+            std::lock_guard lock(worker->dispatch_gate);
             worker->dispatch = [&](const json& frame) {
                 const auto id = frame.at("id").get<std::string>();
                 const auto op = frame.at("op").get<std::string>();
@@ -481,8 +501,12 @@ public:
                 if (op == "session.cancel") {
                     const std::string session_id = params.value(
                         "session_id", std::string());
-                    const bool cancelled =
-                        engine.cancel_session(session_id);
+                    if (!valid_mfq_session_id(session_id)) {
+                        throw ApiError(
+                            400, "invalid_request_error",
+                            "session_id must be a safe identifier");
+                    }
+                    const bool cancelled = engine.cancel_session(session_id);
                     send_result(id, {
                         {"status", "ok"},
                         {"cancelled", cancelled},
@@ -955,16 +979,14 @@ public:
                         : parse_runtime_decision(work, std::move(params), decision_inputs, parse_decision_request);
                     if (!decision.model.empty() && decision.model != config_.model_name)
                         throw ApiError(404, "model_not_found", "the requested decision model is not served", "model");
-                    auto done = std::make_shared<std::atomic<bool>>(false);
-                    auto submitted = std::make_shared<std::atomic<bool>>(false);
                     work.id = id;
                     work.decision = std::move(decision.input);
-                    tasks.push_back({std::thread([&, id, decision = std::move(decision), work = std::move(work),
-                                                  done, submitted, registration]() mutable {
+                    start_task(id, [&, id, decision = std::move(decision), work = std::move(work),
+                                    registration](const auto& submitted) mutable {
                         try {
                             if (registration && *registration->cancelled)
                                 throw ApiError(499, "cancelled", "Cancelled before submission");
-                            auto output = decisions.submit(std::move(work));
+                            auto output = submit_request(decisions, std::move(work));
                             if (registration && *registration->cancelled) decisions.cancel(id);
                             submitted->store(true, std::memory_order_release);
                             submitted->notify_all();
@@ -975,10 +997,7 @@ public:
                         } catch (const std::exception& error) {
                             send_error(id, 500, "server_error", error.what());
                         }
-                        submitted->store(true, std::memory_order_release);
-                        submitted->notify_all();
-                        done->store(true, std::memory_order_release);
-                    }), done, submitted, id});
+                    });
                     continue;
                 }
                 if (op == "score") {
@@ -999,101 +1018,89 @@ public:
                 if (body.contains("mfq_multimodal"))
                     input.media = parse_media(body["mfq_multimodal"], input.sampling.enable_vision, capabilities);
                 RequestWork work = std::move(input);
-                auto done = std::make_shared<std::atomic<bool>>(false);
-                auto submitted = std::make_shared<std::atomic<bool>>(false);
-                tasks.push_back({
-                    std::thread([
-                        &, id, work = std::move(work), done, submitted, registration
-                    ]() mutable {
-                        try {
-                            // Admission can wait for a GPU quantum. Keep the
-                            // protocol reader available for concurrent arrivals.
-                            if (registration && *registration->cancelled)
-                                throw ApiError(499, "cancelled", "Cancelled before submission");
-                            auto completion = std::make_shared<CompletionStream>(engine, work, id);
-                            if (registration && *registration->cancelled) completion->cancel();
-                            submitted->store(true,std::memory_order_release);
-                            submitted->notify_all();
-                            const std::string response_id =
-                                request_id("run-");
-                            const int64_t created = unix_time_seconds();
-                            ActiveRequest active_request(request_metrics_store);
-                            auto next_progress = std::chrono::steady_clock::time_point{};
-                            while (auto diffs = completion->next()) {
-                                const auto now = std::chrono::steady_clock::now();
-                                if (now >= next_progress) {
-                                    active_request.progress(response_id, completion->progress());
-                                    next_progress = now + std::chrono::milliseconds(250);
-                                }
-                                if (!work.stream) continue;
-                                for (const auto& diff : *diffs) {
-                                    json delta = chat_diff_json(diff);
-                                    if (delta.empty()) continue;
-                                    auto event = runtime_generation_event("delta", response_id, created, config_.model_name);
-                                    event["delta"] = std::move(delta);
-                                    if (!send_event(id, std::move(event))) { completion->cancel(); break; }
-                                }
-                            }
-                            auto result = std::move(completion->result);
-                            auto metrics = completion->metrics;
-                            const RequestMetricValues metric_values =
-                                request_metric_values(result, metrics);
-                            log_request_metrics(
-                                response_id, true, work.stream,
-                                completion->prompt_tokens, work.sampling,
-                                result, metric_values);
-                            active_request.complete(
-                                response_id, true, work.stream,
-                                completion->prompt_tokens, result, metric_values);
-                            auto performance = request_metric_values_json(
-                                metric_values, work.sampling);
-                            add_request_runtime_metrics(performance, metrics);
-                            if (work.stream) {
-                                auto complete = runtime_generation_event(
-                                    "complete", response_id, created,
-                                    config_.model_name);
-                                complete["finish_reason"] = result.finish_reason;
-                                complete["metrics"] = std::move(performance);
-                                send_event(id, std::move(complete));
-                                if (work.include_usage) {
-                                    auto usage = runtime_generation_event(
-                                        "usage", response_id, created,
-                                        config_.model_name);
-                                    usage["usage"] = usage_json(
-                                        completion->prompt_tokens,
-                                        result.completion_tokens, metrics.cached_tokens);
-                                    send_event(id, std::move(usage));
-                                }
-                            } else {
-                                send_event(id, runtime_generation_result(
-                                    response_id, created, config_.model_name,
-                                    result,
-                                    usage_json(
-                                        completion->prompt_tokens,
-                                        result.completion_tokens, metrics.cached_tokens),
-                                    std::move(performance)));
-                            }
-                            send_done(id);
-                        } catch (const ApiError & error) {
-                            send_error(
-                                id, error.status, error.type, error.what());
-                        } catch (const tyloi::engine::InferenceInputError & error) {
-                            send_error(
-                                id, 400, input_error_type(error.code),
-                                error.what());
-                        } catch (const std::invalid_argument& error) {
-                            send_error(id,400,"invalid_request_error",error.what());
-                        } catch (const std::exception & error) {
-                            send_error(
-                                id, 500, "server_error", error.what());
-                        }
+                start_task(id, [&, id, work = std::move(work), registration](const auto& submitted) mutable {
+                    try {
+                        // Admission can wait for a GPU quantum. Keep the
+                        // protocol reader available for concurrent arrivals.
+                        if (registration && *registration->cancelled)
+                            throw ApiError(499, "cancelled", "Cancelled before submission");
+                        auto completion = std::make_shared<CompletionStream>(engine, std::move(work), id);
+                        if (registration && *registration->cancelled) completion->cancel();
                         submitted->store(true,std::memory_order_release);
                         submitted->notify_all();
-                        done->store(true, std::memory_order_release);
-                    }),
-                    done,
-                    submitted,
-                    id,
+                        const std::string response_id =
+                            request_id("run-");
+                        const int64_t created = unix_time_seconds();
+                        ActiveRequest active_request(request_metrics_store);
+                        auto next_progress = std::chrono::steady_clock::time_point{};
+                        while (auto diffs = completion->next()) {
+                            const auto now = std::chrono::steady_clock::now();
+                            if (now >= next_progress) {
+                                active_request.progress(response_id, completion->progress());
+                                next_progress = now + std::chrono::milliseconds(250);
+                            }
+                            if (!completion->streaming()) continue;
+                            for (const auto& diff : *diffs) {
+                                json delta = chat_diff_json(diff);
+                                if (delta.empty()) continue;
+                                auto event = runtime_generation_event("delta", response_id, created, config_.model_name);
+                                event["delta"] = std::move(delta);
+                                if (!send_event(id, std::move(event))) { completion->cancel(); break; }
+                            }
+                        }
+                        auto result = std::move(completion->result);
+                        auto metrics = completion->metrics;
+                        const RequestMetricValues metric_values =
+                            request_metric_values(result, metrics);
+                        log_request_metrics(
+                            response_id, true, completion->streaming(),
+                            completion->prompt_tokens, completion->sampling,
+                            result, metric_values);
+                        active_request.complete(
+                            response_id, true, completion->streaming(),
+                            completion->prompt_tokens, result, metric_values);
+                        auto performance = request_metric_values_json(
+                            metric_values, completion->sampling);
+                        add_request_runtime_metrics(performance, metrics);
+                        if (completion->streaming()) {
+                            auto complete = runtime_generation_event(
+                                "complete", response_id, created,
+                                config_.model_name);
+                            complete["finish_reason"] = result.finish_reason;
+                            complete["metrics"] = std::move(performance);
+                            send_event(id, std::move(complete));
+                            if (completion->include_usage) {
+                                auto usage = runtime_generation_event(
+                                    "usage", response_id, created,
+                                    config_.model_name);
+                                usage["usage"] = usage_json(
+                                    completion->prompt_tokens,
+                                    result.completion_tokens, metrics.cached_tokens);
+                                send_event(id, std::move(usage));
+                            }
+                        } else {
+                            send_event(id, runtime_generation_result(
+                                response_id, created, config_.model_name,
+                                result,
+                                usage_json(
+                                    completion->prompt_tokens,
+                                    result.completion_tokens, metrics.cached_tokens),
+                                std::move(performance)));
+                        }
+                        send_done(id);
+                    } catch (const ApiError & error) {
+                        send_error(
+                            id, error.status, error.type, error.what());
+                    } catch (const tyloi::engine::InferenceInputError & error) {
+                        send_error(
+                            id, 400, input_error_type(error.code),
+                            error.what());
+                    } catch (const std::invalid_argument& error) {
+                        send_error(id,400,"invalid_request_error",error.what());
+                    } catch (const std::exception & error) {
+                        send_error(
+                            id, 500, "server_error", error.what());
+                    }
                 });
             } catch (const ApiError & error) {
                 send_error(id, error.status, error.type, error.what());
@@ -1111,7 +1118,13 @@ public:
             }
         }
 
-        if (worker) std::_Exit(0);
+        if (worker) {
+            if (running) std::_Exit(1);
+            // Retire callbacks before their captures go out of scope. Returning
+            // normally lets the session cache persist its deferred SSD pages.
+            std::lock_guard lock(worker->dispatch_gate);
+            worker->dispatch = {};
+        }
         for(const auto& task:tasks)task.submitted->wait(false,std::memory_order_acquire);
         if (jev_) jev_->cancel_all();
         engine.cancel_all();

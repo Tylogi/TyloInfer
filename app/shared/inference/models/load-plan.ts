@@ -2,7 +2,7 @@ import { freemem, totalmem } from 'node:os';
 import { ServerError } from '../errors.ts';
 import { checkpointFile } from './model-files.ts';
 import type { Hardware } from '../hardware.ts';
-import { KvBudget, type KvTierBudget } from './kv-budget.ts';
+import { fixedKvBytes, KvBudget, rawKvRowBytes, validateKvSettings, type KvTierBudget } from './kv-budget.ts';
 import type { CacheProfile, LoadOptions, LoadPlan } from './types.ts';
 
 export class LoadPlanner {
@@ -14,6 +14,7 @@ export class LoadPlanner {
   private streamExperts: boolean;
   private expertHostLimit: number;
   private streamLayers: boolean;
+  private rawInt8: boolean;
   constructor(
     inspection: Record<string, unknown>,
     profile: CacheProfile | null,
@@ -25,6 +26,8 @@ export class LoadPlanner {
     this.inspection = inspection;
     this.profile = profile;
     this.cuda = cuda;
+    this.rawInt8 = cuda && !environment.TYLOINFER_KV_TURBOQUANT_BITS &&
+      ['q8', 'int8'].includes(environment.TYLOINFER_KV_DTYPE ?? '');
     this.ssdAvailable = ssdAvailableBytes;
     // Routed CUDA weights can be read from the checkpoint independently of KV spill.
     this.streamExperts = cuda && Array.isArray(inspection.paths) &&
@@ -43,6 +46,8 @@ export class LoadPlanner {
     };
   }
   plan(settings: LoadOptions): LoadPlan {
+    if (this.hardware.stale)
+      throw new ServerError(503, 'hardware_stale', 'Device memory sample expired');
     const profile = this.profile,
       config = this.object(this.inspection.config),
       text = this.object(config.text_config ?? config),
@@ -58,10 +63,14 @@ export class LoadPlanner {
     // QSA has its own cache encodings and does not report TurboQuant support.
     const mode = budget.mode(settings, this.cuda);
     const rawKv = profile?.components.filter(item => item.name === 'raw_kv');
-    if (mode === 'legacy' && settings.automaticContext && settings.kvQuantizationBits === undefined &&
-        (!settings.qsaMode || settings.qsaMode === 'legacy') && rawKv?.length &&
-        rawKv.every(item => item.group === 'GQA' && item.head_dimension && item.kv_heads && item.layers))
+    const packed = rawKv?.length && rawKv.every(item =>
+      item.group === 'GQA' && item.head_dimension && item.kv_heads && item.layers);
+    if (mode === 'legacy' && settings.kvQuantizationBits === undefined &&
+        (!settings.qsaMode || settings.qsaMode === 'legacy') &&
+        ((settings.automaticContext && profile?.packed_kv_group) || ((settings.automaticContext || this.rawInt8) && packed)))
       settings = { ...settings, kvQuantizationBits: 8 };
+    validateKvSettings(text.model_type ?? config.model_type, settings, this.cuda,
+      this.inspection.structured_decisions === true);
     if (!this.cuda && mode !== 'legacy')
       throw new ServerError(
         422,
@@ -117,11 +126,22 @@ export class LoadPlanner {
     const streamed = this.streamLayers ? weightMemory : undefined;
     const workingWeights = weights === null ? null :
       streamed?.stream_vram_bytes ?? weightMemory?.resident_vram_bytes ?? weights - coldExperts;
-    const workspace = this.cuda ? 1024 ** 3 : 0;
-    const fixed = mode === 'legacy' ? 0 : (profile?.fixed_bytes ?? 0) * slots;
+    const workspace = (tokens: number) => {
+      if (!this.cuda) return 0;
+      const transient = profile?.transient_attention;
+      if (!transient) return 1024 ** 3;
+      const attention = transient.projection + Math.min(transient.tile, tokens) * transient.score;
+      const bytes = tokens * (Math.max(attention, transient.ffn) + transient.output);
+      if (!Number.isSafeInteger(bytes)) throw new ServerError(422, 'kv_memory_unsupported', 'Invalid workspace geometry');
+      return Math.max(1024 ** 3, bytes);
+    };
+    const deviceState = (context: number) => mode !== 'legacy' ? (profile?.fixed_bytes ?? 0) * slots
+      : profile?.packed_kv_group ? slots * profile.fixed_components.reduce(
+        (sum, item) => sum + fixedKvBytes(item, precision, context), 0) : 0;
     // File-backed layer images are reclaimable; reserve the bounded staging set.
     const layerStaging = streamed ? Math.min(streamed.stream_ram_bytes, streamed.stream_vram_bytes) : 0;
-    const reservedRam = layerStaging + (this.streamExperts ? 0 : coldExperts) + (settings.prefixCacheRamBytes ?? 0);
+    const prefixRam = settings.prefixCache === false ? 0 : settings.prefixCacheRamBytes ?? 0;
+    const reservedRam = layerStaging + (this.streamExperts ? 0 : coldExperts) + prefixRam;
     const ssd = settings.kvPlacement === 'auto_ssd';
     if (settings.kvRamPreallocated === false && !ssd)
       throw new ServerError(422, 'kv_ssd_required', 'Disabling RAM preallocation requires SSD KV');
@@ -152,7 +172,7 @@ export class LoadPlanner {
           gpuBudgetBytes: tier.gpuBudgetBytes * slots, ramRequiredBytes: tier.ramRequiredBytes * slots,
           ramWorkingSetBytes: tier.ramWorkingSetBytes * slots };
       }
-      const gpuResident = (workingWeights ?? 0) + workspace + fixed + tier.gpuBudgetBytes;
+      const gpuResident = (workingWeights ?? 0) + workspace(context) + deviceState(context) + tier.gpuBudgetBytes;
       const hostRoom = Math.max(
         0,
         (unified ? (available ?? 0) - gpuResident : hostAvailable) - reservedRam,
@@ -219,8 +239,9 @@ export class LoadPlanner {
         const fixedIndexer = profile.fixed_components
           .filter((item) => item.name.startsWith('indexer'))
           .reduce((sum, item) => sum + item.bytes, 0);
-        const rowBytes =
-          budget.checkpoint(1, settings).rawBytes - profile.fixed_bytes + fixedIndexer;
+        const fixedRaw = profile.packed_kv_group ? 0 : profile.fixed_components.reduce(
+          (sum, item) => sum + fixedKvBytes(item, precision) - item.bytes, profile.fixed_bytes - fixedIndexer);
+        const rowBytes = budget.checkpoint(1, settings).rawBytes - fixedRaw;
         const minimumRow = Math.floor(
           rowBytes / Math.max(1, ...rawComponents.map((item) => item.tokens_per_row)),
         );
@@ -270,6 +291,7 @@ export class LoadPlanner {
               : 'memory_limit'
             : estimate?.reason;
     const tier = values?.tier;
+    const fixed = context ? deviceState(context) : 0;
     const planned = { ...settings };
     if (tier && this.cuda) {
       // Encoded QSA admits live sessions in the native runtime. A one-session
@@ -292,7 +314,7 @@ export class LoadPlanner {
       expertSsdBytes: values ? coldExperts - values.expertRamBytes : null,
       kvBytes: tier
         ? mode === 'legacy'
-          ? tier.indexerBytes + tier.rawBytes
+          ? fixed + tier.indexerBytes + tier.rawBytes
           : fixed + tier.gpuBudgetBytes + tier.ramRequiredBytes + values!.ssdCapacity
         : null,
       gpuBudgetBytes: tier?.gpuBudgetBytes ?? null,
@@ -329,7 +351,7 @@ export class LoadPlanner {
     if (!profile) return [];
     const result = profile.fixed_components.map((item) => ({
       name: [item.group, item.name].filter(Boolean).join(' '),
-      bytes: item.bytes,
+      bytes: fixedKvBytes(item, precision, context),
     }));
     for (const item of profile.components) {
       let rows = this.cuda
@@ -342,39 +364,7 @@ export class LoadPlanner {
         rows = Math.max(rows, item.minimum_rows);
         if (item.allocation === 'power_of_two' && rows) rows = 2 ** Math.ceil(Math.log2(rows));
       }
-      let width = item.bytes_per_row;
-      if (
-        precision !== 16 &&
-        item.name === 'raw_kv' &&
-        item.head_dimension &&
-        item.layers &&
-        item.kv_heads
-      ) {
-        const rotated = 2 ** Math.ceil(Math.log2(item.head_dimension));
-        const words = (bits: number) => 1 + Math.ceil((rotated * bits) / 32);
-        width =
-          item.layers *
-          item.kv_heads *
-          (words(Math.floor(precision)) + words(Math.ceil(precision))) *
-          4;
-      } else if (
-        !this.cuda &&
-        precision !== 16 &&
-        item.name === 'latent_kv' &&
-        item.head_dimension &&
-        item.layers
-      ) {
-        const rotary = item.bytes_per_row / (2 * item.layers) - item.head_dimension;
-        if (rotary > 0) {
-          const words = (dimension: number, bits: number) =>
-            1 + Math.ceil((2 ** Math.ceil(Math.log2(dimension)) * bits) / 32);
-          width =
-            item.layers *
-            (words(item.head_dimension, Math.ceil(precision)) +
-              words(rotary, Math.floor(precision))) *
-            4;
-        }
-      }
+      const width = rawKvRowBytes(item, precision);
       result.push({
         name: [item.group, item.name].filter(Boolean).join(' '),
         bytes: Math.ceil(rows * width),

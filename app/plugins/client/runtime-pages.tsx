@@ -42,9 +42,8 @@ export function OverviewContent({ values, inventory, models, api, tr, go, refres
   async function copyEndpoint(id, url) { try { await navigator.clipboard.writeText(url); setCopyError(null); setCopied(id); clearTimeout(timer.current); timer.current = setTimeout(() => setCopied(null), 1600); } catch (error) { setCopyError(error); } }
   const jobs = (values.jobs?.value?.data || []).map(job => ({ ...job, payload: { ...job.payload, model: inventory?.models.find(item => item.id === job.payload?.model)?.name || job.payload?.model } }));
   const modelHero = resolveRuntimeHero(runtime, instances, jobs);
-  const heroState = modelHero.state;
   return <>
-    <RuntimeHeroView runtime={runtime} modelHero={modelHero} endpoint={endpoints[0].url} modelHeroStatus={tr({ idle: '空闲', loading: '加载中', ready: '运行中', failed: modelHero.interrupted ? '加载中断' : '加载失败' }[heroState], { idle: 'Idle', loading: 'Loading', ready: 'Running', failed: modelHero.interrupted ? 'Interrupted' : 'Failed' }[heroState])} onModels={() => go('models')} tr={tr} />
+    <RuntimeHeroView runtime={runtime} modelHero={modelHero} endpoint={endpoints[0].url} onModels={() => go('models')} tr={tr} />
     <OverviewModels names={runtimeModelNames([], instances)} instances={instances} runtime={runtime} selectedModel={currentModel} busy={loading} selectModel={selectName} tr={tr} />
     {values.status?.error && <CoreError error={values.status.error} />}
     <ServingStatisticsPanel data={statistics?.value || null} error={statistics?.error?.message || null} scope={scope} onScopeChange={setScope} model={currentModel} />

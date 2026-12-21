@@ -26,6 +26,8 @@ export interface Message {
 
 export interface GenerationOptions {
   signal?: AbortSignal;
+  /** Internal node-to-node request identity. Never sent to the model. */
+  forwardingId?: string;
   systemPrompt?: string;
   includeReasoningHistory?: boolean;
   maxTokens?: number;
@@ -38,6 +40,7 @@ export interface GenerationOptions {
   seed?: number;
   tools?: Record<string, unknown>[];
   toolChoice?: string | Record<string, unknown>;
+  parallelToolCalls?: boolean;
   responseFormat?: Record<string, unknown>;
   reasoningFormat?: string;
   template?: Record<string, unknown>;

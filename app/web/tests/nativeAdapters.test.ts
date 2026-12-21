@@ -1,6 +1,9 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { setApiBaseUrl, setApiToken, setApiServerInstance } from '../shared/api/client';
-import { invalidateNativeState } from '../shared/api/nativeState';
+import { invalidateNativeState, nativeStatus } from '../shared/api/nativeState';
+import { inspect } from '../shared/api/nativeModels';
+import { getOperation, operationList, startOperation } from '../shared/api/operations';
+import { resolveRuntimeHero } from '../../shared/features/runtime/runtimeHeroState';
 import { modelsApi } from '../shared/api/resources/models';
 import { runtimeApi } from '../shared/api/resources/runtime';
 import { jobsApi, selectDownloadFiles } from '../shared/api/resources/jobs';
@@ -37,6 +40,113 @@ beforeEach(() => {
   }));
 });
 
+it('cancels only the submitted request without looking up a replacement turn', async () => {
+  handler = () => ({ requestId: 'old/turn', state: 'cancelled', outputMessageIds: [] });
+  const result = await sessionsApi.cancelResponse('session-a', 'old/turn');
+  expect(result.status).toBe('cancelled');
+  expect(calls.map(({ method, path }) => [method, path])).toEqual([
+    ['POST', '/api/sessions/session-a/requests/old%2Fturn/cancel'],
+  ]);
+});
+
+it('does not label failed, unloading or absent workers as ready', async () => {
+  let state: ModelDescription['state'] = 'unloaded';
+  handler = path => {
+    if (path === '/api/models') return { models: [{ ...model, state }] };
+    if (path === '/api/hardware') return { host: {}, devices: [] };
+    if (path === '/api/server/policy') return { mtpEnabled: true };
+    if (path.endsWith('/status')) return { ...model, state };
+    throw new Error('Unexpected request ' + path);
+  };
+  for (const current of ['unloaded', 'loading', 'failed', 'unloading', 'deleted'] as const) {
+    state = current;
+    invalidateNativeState();
+    const status = await runtimeApi.runtimeStatus();
+    const expected = ['unloaded', 'deleted'].includes(current) ? 'idle' : current;
+    expect(status.runtime_state).toBe(expected);
+    expect(resolveRuntimeHero(status, [], []).state).toBe(expected);
+    if (expected === 'idle') expect(status.instance_id).toBeUndefined();
+  }
+});
+
+it('drops stale tensor listings on checkpoint switch or server restart', async () => {
+  let reads = 0;
+  handler = () => ({ serial: ++reads });
+  setApiServerInstance('first');
+  expect(await inspect('a')).toEqual({ serial: 1 });
+  setApiServerInstance('first');
+  expect(await inspect('a')).toEqual({ serial: 1 });
+  setApiServerInstance('second');
+  expect(await inspect('a')).toEqual({ serial: 2 });
+  await inspect('b');
+  expect(await inspect('a')).toEqual({ serial: 4 });
+});
+
+it('refreshes capabilities when a model reloads without an intervening offline poll', async () => {
+  let worker = 'first';
+  const now = vi.spyOn(Date, 'now');
+  const start = Date.now();
+  try {
+    now.mockReturnValue(start);
+    handler = path => path.endsWith('/capabilities')
+      ? { vision_available: worker === 'first' }
+      : { ...model, state: 'loaded', runtime: { instance_id: worker } };
+    expect((await nativeStatus(model.id)).runtime?.vision_available).toBe(true);
+    now.mockReturnValue(start + 500);
+    expect((await nativeStatus(model.id)).runtime?.vision_available).toBe(true);
+    worker = 'second';
+    now.mockReturnValue(start + 1000);
+    expect((await nativeStatus(model.id)).runtime?.vision_available).toBe(false);
+    expect(calls.filter(call => call.path.endsWith('/capabilities'))).toHaveLength(2);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it('reuses the message snapshot for the response list and preserves tool result identity', async () => {
+  handler = path => path.endsWith('/messages') ? { messages: [
+    { id: 'first', role: 'assistant', content: '', tool_calls: [
+      { id: 'left', type: 'function', function: { name: 'one', arguments: '{}' } },
+      { id: 'right', type: 'function', function: { name: 'two', arguments: '{}' } },
+    ] },
+    { id: 'second', role: 'tool', tool_call_id: 'right', content: 'ok' },
+  ] } : { requests: [{ requestId: 'r', state: 'completed', outputMessageIds: ['first'] }] };
+  const messages = sessionsApi.listMessages('session-a');
+  const responses = await sessionsApi.listResponses('session-a', undefined, messages);
+  expect(calls.map(c => c.path).sort()).toEqual(['/api/sessions/session-a/messages', '/api/sessions/session-a/requests']);
+  expect(responses[0].output_message_id).toBe('first');
+  expect((await messages)[1].parts).toEqual([{ type: 'tool_result', call_id: 'right', result: 'ok', is_error: false }]);
+});
+
+it('restores inline attachments and exact tool arguments without requesting empty media IDs', async () => {
+  const content = [
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,YQ==', detail: 'high' } },
+    { type: 'video_url', video_url: { url: 'data:video/mp4;base64,YWI=' } },
+    { type: 'input_audio', input_audio: { format: 'wav', data: 'YWJj' } },
+  ];
+  const args = '{"id":9007199254740993}';
+  handler = (path, method, body) => {
+    if (path.endsWith('/messages') && method === 'GET') return { messages: [
+      { id: 'm', role: 'user', content },
+      { id: 't', role: 'assistant', content: '', tool_calls: [
+        { id: 'read', type: 'function', function: { name: 'lookup', arguments: args } },
+      ] },
+      { id: 'r', role: 'tool', tool_call_id: 'read', content: 'done' },
+    ] };
+    if (path.endsWith('/messages')) return {
+      session: { id: 's', metadata: {} }, messages: [{ id: 'new', ...body.messages[0] }],
+    };
+    throw new Error('Unexpected metadata request');
+  };
+  const messages = await sessionsApi.listMessages('s');
+  expect(messages[0].parts.map(p => p.type)).toEqual(['image', 'video', 'audio']);
+  expect(messages[0].parts.map(p => 'media' in p && p.media.byte_size)).toEqual([1, 2, 3]);
+  for (const m of messages) await sessionsApi.appendMessage('s', 1, m.role, m.parts);
+  expect(calls[1].body.messages[0].content).toEqual(content);
+  expect(calls[2].body.messages[0].tool_calls[0].function.arguments).toBe(args);
+  expect(calls[3].body.messages[0].tool_call_id).toBe('read');
+});
+
 it('renders the registered summaries without scanning the directory or requesting analysis', async () => {
   const summary = summarizeInspection({ ...inspection, tensors: {
     'model.block.0.mlp.experts.down.weight': { nbytes: 64, dtype: 'Q8_0' },
@@ -48,6 +158,24 @@ it('renders the registered summaries without scanning the directory or requestin
   expect(artifacts.filter(m => m.loadable).map(m => m.id)).toEqual(['a', 'b', 'c']);
   expect(artifacts[0]).toMatchObject({ architecture: 'qwen4_exp', sparse_attention: true, qsa_cache_supported: true,
     estimated_resident_weight_bytes: 64, ssd_ple_bytes: 32, dtypes: ['Q8_0'] });
+});
+
+it('does not request a persistent KV format for a D1 decision worker', async () => {
+  const base = handler;
+  handler = (path, method, body) => {
+    if (path.endsWith('/analysis')) return { config: { text_config: { model_type: 'lfm3' } },
+      structured_decisions: true, default_context_size: 32768 };
+    if (path.endsWith('/load-plan')) return { contextSize: 32768, maxContext: 128000, cacheMode: 'legacy', usable: true };
+    if (path.endsWith('/load')) return { ...model, state: 'loaded' };
+    return base(path, method, body);
+  };
+  const preview = await modelsApi.modelLoadPlan('model-a', { precision: 8, preallocate: true });
+  expect(preview.precisions).toEqual([]);
+  const accepted = await modelsApi.loadModel('Sample');
+  await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'));
+  const writes = calls.filter(c => c.path.endsWith('/load') || c.path.endsWith('/load-plan'));
+  expect(writes).toHaveLength(2);
+  for (const { body } of writes) expect(body).toMatchObject({ kvQuantizationBits: 0, kvPlacement: 'auto' });
 });
 
 it('uses the same encoded QSA precision for the load preview and actual loading', async () => {
@@ -146,8 +274,9 @@ it('preserves a configured context default and uses INT8 when no precision is se
 it('keeps ordinary KV quantization on the ordinary native option', async () => {
   vi.spyOn(modelObjects, 'analysis').mockResolvedValue({ ...inspection, qsa_cache_layout: undefined } as any);
   vi.spyOn(modelObjects, 'loadPlan').mockResolvedValue({ precision: 8, cacheMode: 'legacy', usable: true } as any);
-  await modelsApi.modelLoadPlan('model-a', { precision: 8 });
-  expect(modelObjects.loadPlan).toHaveBeenCalledWith('model-a', expect.objectContaining({ kvQuantizationBits: 8 }));
+  const { signal } = new AbortController();
+  await modelsApi.modelLoadPlan('model-a', { precision: 8 }, signal);
+  expect(modelObjects.loadPlan).toHaveBeenCalledWith('model-a', expect.objectContaining({ kvQuantizationBits: 8 }), signal);
   expect(vi.mocked(modelObjects.loadPlan).mock.calls[0][1]).not.toHaveProperty('qsaMode');
 });
 
@@ -231,4 +360,65 @@ it('converts saved sampling presets both ways without losing MTP or zero tempera
   expect(calls[0].body.options).toMatchObject({ enableMtp: true, temperature: 0, maxTokens: 256 });
   expect(calls[0].body.options).not.toHaveProperty('max_tokens');
   expect(preset.settings.sampling).toMatchObject({ enable_mtp: true, temperature: 0, max_tokens: 256 });
+});
+
+it('does not load a replacement on a different instance if the service restarts during unload', async () => {
+  setApiServerInstance('first');
+  const original = handler;
+  handler = (path, method, body) => {
+    if (path.endsWith('/unload')) {
+      setApiServerInstance('second');
+      return model;
+    }
+    if (path.endsWith('/load')) return model;
+    return original(path, method, body);
+  };
+  const { operation_id } = await modelsApi.loadModel('Sample', null, 'auto', { replace_instance_id: 'old' });
+  await vi.waitFor(() => expect(calls.some(c => c.path.endsWith('/unload'))).toBe(true));
+  await vi.waitFor(() => expect(operationList().some(j => j.id === operation_id && j.status === 'running')).toBe(false));
+  expect(calls.filter(c => c.path.endsWith('/load'))).toHaveLength(0);
+  expect(await getOperation(operation_id)).toBeUndefined();
+});
+
+it('discards delayed job progress when reconnecting to the same address', async () => {
+  setApiServerInstance('first');
+  const job = startOperation('model.load', {}, async () => ({}), async () => {
+    setApiServerInstance('second');
+    setApiServerInstance('first');
+    return undefined;
+  });
+  expect(await getOperation(job.id)).toBeUndefined();
+  expect(operationList()).toHaveLength(0);
+});
+
+it('keeps shared analysis alive until the last caller leaves and allows an immediate retry', async () => {
+  const observers: AbortSignal[] = [];
+  const spy = vi.spyOn(modelObjects, 'analysis').mockImplementation((_id, signal) =>
+    new Promise((_resolve, reject) => {
+      observers.push(signal!);
+      signal!.addEventListener('abort', () => reject(signal!.reason), { once: true });
+    }));
+  const first = new AbortController();
+  const last = new AbortController();
+  const readers = [inspect(model.id, first.signal), inspect(model.id, last.signal)];
+  expect(observers).toHaveLength(1);
+  first.abort();
+  await expect(readers[0]).rejects.toMatchObject({ name: 'AbortError' });
+  expect(observers[0].aborted).toBe(false);
+  last.abort();
+  await expect(readers[1]).rejects.toMatchObject({ name: 'AbortError' });
+  expect(observers[0].aborted).toBe(true);
+  spy.mockRestore();
+  expect(await inspect(model.id)).toEqual(inspection);
+});
+
+it('keeps the current model if replacement inspection fails', async () => {
+  const original = handler;
+  handler = (path, method, body) => {
+    if (path.endsWith('/analysis')) throw new Error('Invalid checkpoint');
+    return original(path, method, body);
+  };
+  const { operation_id } = await modelsApi.loadModel('Sample', null, 'auto', { replace_instance_id: 'old' });
+  await vi.waitFor(async () => expect((await getOperation(operation_id))?.status).toBe('failed'));
+  expect(calls.filter(c => c.path.endsWith('/unload'))).toHaveLength(0);
 });

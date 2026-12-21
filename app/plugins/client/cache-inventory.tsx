@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { defaultCacheFilters, PrefixCacheInventoryView } from '@shared/features/runtime/PrefixCacheInventoryView';
-import { prefixInventory } from '@shared/views/cacheViews';
+import { prefixInventory, readPrefixPages } from '@shared/views/cacheViews';
 import { ConfirmationDialog } from './shared-primitives';
 
 export function CacheBrowser({ api, model, models, write, tr, refreshKey }) {
   const localModels = (models ?? (model ? [model] : [])).filter(item => item.source === 'local');
   const identity = localModels.map(item => `${item.id}:${item.state}`).join(',');
   const owners = useRef(new Map());
+  const textRequest = useRef<AbortController | null>(null);
   const [filters, setFilters] = useState(defaultCacheFilters), [selected, setSelected] = useState(null), [offset, setOffset] = useState(0);
   const [snapshot, setSnapshot] = useState({ inventory: null, detail: null, error: '', reading: false });
   const [text, setText] = useState(null), [textBlock, setTextBlock] = useState(null), [confirmation, setConfirmation] = useState(null), [revision, setRevision] = useState(0);
@@ -14,13 +15,13 @@ export function CacheBrowser({ api, model, models, write, tr, refreshKey }) {
   useEffect(() => {
     const controller = new AbortController();
     async function list(namespace, filter) {
-      const query = { namespace, limit: 500, query: filter.query, searchIn: filter.search_in, text: filter.text_filter, chain: filter.chain_filter, sort: filter.sort };
-      const pages = await Promise.all(localModels.map(async model => {
-        const page = await api.cacheEntries(model.id, query, controller.signal), entries = [...page.entries];
-        while (entries.length < page.matched) { controller.signal.throwIfAborted(); const next = await api.cacheEntries(model.id, { ...query, offset: entries.length }, controller.signal); if (!next.entries.length) break; entries.push(...next.entries); }
-        if (!controller.signal.aborted) for (const entry of entries) owners.current.set(entry.namespace, model.id);
-        return { model, page, entries };
-      }));
+      const pages = await readPrefixPages(localModels, namespace, filter, api.cacheEntries, controller.signal);
+      if (!namespace && !controller.signal.aborted) {
+        owners.current.clear();
+        for (const { model, entries } of pages) {
+          for (const entry of entries) owners.current.set(entry.namespace, model.id);
+        }
+      }
       const policy = api.read ? await api.read('policy', {}, controller.signal) : {};
       return prefixInventory(pages, policy.effectiveCacheDirectory ?? '', namespace ? offset : 0, filter);
     }
@@ -28,7 +29,7 @@ export function CacheBrowser({ api, model, models, write, tr, refreshKey }) {
     Promise.all([list(undefined, defaultCacheFilters), selected ? list(selected, filters) : null]).then(([inventory, detail]) => {
       if (!controller.signal.aborted) setSnapshot({ inventory, detail, reading: false, error: '' });
     }).catch(error => { if (!controller.signal.aborted) setSnapshot(previous => ({ ...previous, reading: false, error: error.message })); });
-    return () => controller.abort();
+    return () => { controller.abort(); textRequest.current?.abort(); };
   }, [api, identity, selected, offset, key, refreshKey, revision]);
   async function confirm() {
     const target = confirmation; if (!target) return;
@@ -39,9 +40,22 @@ export function CacheBrowser({ api, model, models, write, tr, refreshKey }) {
       return;
     }
     setSnapshot(previous => ({ ...previous, reading: true, error: '' }));
-    try { const owner = owners.current.get(selected); if (!owner) throw new Error('Cached prefix not found'); const result = await api.cacheText(owner, selected, target.block, target.offset); setText({ available: true, text: result.text, total_tokens: result.tokens, offset: target.offset, next_offset: target.offset + result.text.length < result.characters ? target.offset + result.text.length : null }); setTextBlock(target.block); }
-    catch (error) { setSnapshot(previous => ({ ...previous, error: error.message })); }
-    finally { setSnapshot(previous => ({ ...previous, reading: false })); }
+    textRequest.current?.abort();
+    const controller = new AbortController();
+    textRequest.current = controller;
+    try {
+      const owner = owners.current.get(selected);
+      if (!owner) throw new Error('Cached prefix not found');
+      const result = await api.cacheText(owner, selected, target.block, target.offset, controller.signal);
+      if (controller.signal.aborted) return;
+      setText({ available: true, text: result.text, total_tokens: result.tokens, offset: target.offset,
+        next_offset: target.offset + result.text.length < result.characters ? target.offset + result.text.length : null });
+      setTextBlock(target.block);
+    } catch (error) {
+      if (!controller.signal.aborted) setSnapshot(previous => ({ ...previous, error: error.message }));
+    } finally {
+      if (!controller.signal.aborted) setSnapshot(previous => ({ ...previous, reading: false }));
+    }
   }
   return <><PrefixCacheInventoryView inventory={snapshot.inventory} detail={snapshot.detail} selected={selected} text={text} textBlock={textBlock}
     error={snapshot.error} busy={write.busy || write.unknown} reading={snapshot.reading} filters={filters} refresh={() => setRevision(v => v + 1)}

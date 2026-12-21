@@ -26,9 +26,8 @@ void drain(Executor& executor, weights::Cache& weights) {
 
 } // namespace
 
-Tensor restore(models::State& state, const TextSessionState& snapshot, Executor& executor,
+Tensor restore(models::State& state, TextSessionState held, Executor& executor,
         weights::Cache& weights, engine::Budget& budget, models::Mtp* mtp) {
-    const TextSessionState held = snapshot;
     std::unique_ptr<models::Restore> target, predictor;
     const auto dense_checkpoint = weights.dense_bytes_borrowed();
     std::vector<std::pair<Device, std::size_t>> growth;

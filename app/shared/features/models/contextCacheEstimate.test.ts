@@ -2,6 +2,21 @@ import { expect, it } from 'vitest';
 import type { ModelCacheProfile } from '@shared/types/api';
 import { contextCacheEstimate, streamingCacheEstimate, quantizedCacheProfile } from '@shared/features/models/cacheData';
 
+it('uses the same INT8 payload and sliding capacity as the relative attention planner', () => {
+  const source: ModelCacheProfile = {
+    max_context: 512, fixed_bytes: 65536, fixed_components: [
+      { group: 'GQA', name: 'sliding_window', bytes: 65536, int8_bytes: 40960 },
+    ], components: [
+      { group: 'GQA', name: 'raw_kv', layers: 1, bytes_per_row: 512, int8_bytes_per_row: 320,
+        head_dimension: 64, kv_heads: 2, tokens_per_row: 1, allocation: 'exact', minimum_rows: 0 },
+    ],
+  };
+  const profile = quantizedCacheProfile(source, { enabled: true, bits: 8, algorithm: 'turboquant' })!;
+  expect([profile.fixed_bytes, profile.fixed_components?.[0]?.bytes, profile.components[0]?.bytes_per_row])
+    .toEqual([40960, 40960, 320]);
+  expect(source.fixed_bytes).toBe(65536);
+});
+
 const profile: ModelCacheProfile = { max_context: 262144, fixed_bytes: 1024 + 29978, fixed_components: [
   { group: 'GDN', name: 'recurrent_state', bytes: 1024 },
   { group: 'QSA', name: 'indexer_tail', bytes: 29978 },

@@ -16,7 +16,7 @@ export interface SharedRuntimeApi {
         mtp_enabled: boolean;
     }>;
     prefixCacheEntries(namespace?: string, offset?: number, signal?: AbortSignal, filters?: PrefixCacheFilters): Promise<PrefixCacheInventory>;
-    prefixCacheText(namespace: string, block: string, offset?: number): Promise<PrefixCacheText>;
+    prefixCacheText(namespace: string, block: string, offset?: number, signal?: AbortSignal): Promise<PrefixCacheText>;
     purgePrefixCache(namespace?: string): Promise<{
         released_bytes: number;
         removed_blocks: number;

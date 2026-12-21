@@ -72,6 +72,17 @@ test('QSA index allocation differs between Metal and CUDA', () => {
   assert.equal(cuda.components[0]?.max_read_rows_per_token, 128);
 });
 
+test('loop attention budgets accept the native layer list and the legacy recurrent pattern', () => {
+  const loop = { ...config, model_type: 'sensenova_loop' };
+  const layers = { ...loop, layer_types: ['linear_attention', 'linear_attention', 'linear_attention', 'full_attention'] };
+  const expected = cacheProfile(config, [], true);
+  assert.ok(expected);
+  assert.deepEqual(cacheProfile(layers, [], true), expected);
+  assert.deepEqual(cacheProfile({ ...loop, recurrent_layer_pattern: [true, true, true, false] }, [], true), expected);
+  assert.equal(cacheProfile(loop, [], true), null);
+  assert.equal(cacheProfile({ ...loop, layer_types: ['full_attention'] }, [], true), null);
+});
+
 test('compressed attention and invalid geometries', () => {
   const deepseek = {
     ...config,

@@ -33,23 +33,36 @@ export class HttpRequest {
       });
   }
 
-  async event(name: string, value: unknown, id?: string): Promise<void> {
-    this.stream();
-    await this.write(
-      `${id === undefined ? "" : `id: ${id}\n`}event: ${name}\ndata: ${JSON.stringify(value)}\n\n`,
-    );
+  private encodeEvent(name: string, value: unknown, id?: string): string {
+    return `${id === undefined ? "" : `id: ${id}\n`}event: ${name}\ndata: ${JSON.stringify(value)}\n\n`;
   }
 
-  async data(value: unknown): Promise<void> {
-    this.stream();
+  async event(name: string, value: unknown, id?: string, signal = this.signal): Promise<void> {
+    await this.write(this.encodeEvent(name, value, id), signal);
+  }
+
+  endEvent(name: string, value: unknown): void {
+    const response = this.reply.raw;
+    // The consumer may never drain. Queue the terminal frame with the end marker.
+    if (!response.destroyed && !response.writableEnded) response.end(this.encodeEvent(name, value));
+  }
+
+  async data(value: unknown, signal = this.signal): Promise<void> {
     await this.write(
       `data: ${typeof value === "string" ? value : JSON.stringify(value)}\n\n`,
+      signal,
     );
   }
 
-  private async write(value: string): Promise<void> {
-    this.signal.throwIfAborted();
-    if (!this.reply.raw.write(value))
-      await once(this.reply.raw, "drain", { signal: this.signal });
+  private async write(value: string, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    this.stream();
+    if (this.reply.raw.write(value)) return;
+    try {
+      await once(this.reply.raw, "drain", { signal });
+    } catch (error) {
+      signal.throwIfAborted();
+      throw error;
+    }
   }
 }

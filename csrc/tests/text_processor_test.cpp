@@ -26,7 +26,7 @@ struct TokenizerFixture {
         ("mfq-text-prefix-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".gguf");
     int vocabulary = 0;
 
-    TokenizerFixture() {
+    explicit TokenizerFixture(const char* chat_template = nullptr) {
         std::vector<std::string> names{"<unk>", "<s>", "</s>"};
         std::vector<std::int32_t> types{TYLOINFER_TEXT_TOKEN_TYPE_UNKNOWN,
             TYLOINFER_TEXT_TOKEN_TYPE_CONTROL, TYLOINFER_TEXT_TOKEN_TYPE_CONTROL};
@@ -54,7 +54,7 @@ struct TokenizerFixture {
         gguf_set_val_u32(metadata, "tokenizer.ggml.bos_token_id", 1);
         gguf_set_val_u32(metadata, "tokenizer.ggml.eos_token_id", 2);
         gguf_set_val_bool(metadata, "tokenizer.ggml.add_space_prefix", false);
-        gguf_set_val_str(metadata, "tokenizer.chat_template",
+        gguf_set_val_str(metadata, "tokenizer.chat_template", chat_template ? chat_template :
             "{% for message in messages %}{{ message['role'] + ': ' + message['content'] + '\\n' }}{% endfor %}"
             "{% if add_generation_prompt %}{{ 'assistant: ' }}{% endif %}");
         const bool written = gguf_write_to_file(metadata, path.string().c_str(), true);
@@ -167,6 +167,44 @@ int main() try {
     test_embedded_hf_tokenizer();
     test_decision_temperature();
     using namespace tyloi::engine;
+    const auto render_effort = [](TextProcessor& processor, bool enabled, const char* explicit_effort = nullptr) {
+        InferenceInput request;
+        request.chat = true;
+        request.sampling.max_tokens = 1;
+        auto& inputs = request.chat_input.emplace().template_inputs;
+        inputs.messages = {common_chat_msg{"user", "question"}};
+        inputs.enable_thinking = enabled;
+        if (explicit_effort) inputs.chat_template_kwargs["reasoning_effort"] = explicit_effort;
+        std::string prompt;
+        processor.prepare(std::move(request), 1024, &prompt);
+        return prompt;
+    };
+    {
+        TokenizerFixture effort_only(
+            "{% if reasoning_effort is not defined %}{% set reasoning_effort = 'high' %}{% endif %}"
+            "{% if reasoning_effort in ['no_think','low','high','max'] %}{{ reasoning_effort }}{% endif %}"
+            "{% for message in messages %}{{ message['content'] }}{% endfor %}");
+        TextProcessor processor(effort_only.path.string(), effort_only.vocabulary, "fixture");
+        require(render_effort(processor, false).starts_with("no_think"), "disabled thinking was lost in effort-only template");
+        require(render_effort(processor, true).starts_with("high"), "default effort was overridden");
+        require(render_effort(processor, false, R"("low")").starts_with("low"), "explicit effort was overridden");
+        const auto caps = processor.chat_template_capabilities();
+        require(caps.thinking && caps.reasoning_effort_values == std::vector<std::string>{"low", "high", "max"}, "effort-only controls are missing");
+    }
+    {
+        TokenizerFixture effort_scale(
+            "{% set effort_map = {'none':0.0,'minimal':0.1,'low':0.2,'medium':0.6,'high':0.9,'xhigh':0.99} %}"
+            "{{ effort_map[reasoning_effort|default('high')] }}"
+            "{% for message in messages %}{{ message['content'] }}{% endfor %}");
+        TextProcessor processor(effort_scale.path.string(), effort_scale.vocabulary, "fixture");
+        const auto caps = processor.chat_template_capabilities();
+        require(!caps.thinking && caps.reasoning_effort_values ==
+            std::vector<std::string>{"none", "minimal", "low", "medium", "high", "xhigh"},
+            "effort scale should not require an independent thinking switch");
+        require(render_effort(processor, false) == render_effort(processor, true, R"("none")"), "disabled thinking used the default effort");
+        require(render_effort(processor, false) != render_effort(processor, true), "an effort-only template ignored the off switch");
+        require(render_effort(processor, false, R"("low")") == render_effort(processor, true, R"("low")"), "explicit map effort was overridden");
+    }
     TokenizerFixture fixture;
     TextProcessor recurrent(fixture.path.string(), fixture.vocabulary, "qwen4_exp");
     {

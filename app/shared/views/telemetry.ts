@@ -9,7 +9,8 @@ export function servingView(totals: Record<string, unknown>, statuses: ModelStat
   return { scope, started_at: Date.parse(startedAt) / 1000, totals: {
     completed_requests: numeric(totals.requests), prompt_tokens: prompt, prefill_tokens: prefill,
     completion_tokens: numeric(totals.completionTokens), cached_tokens: cached,
-    prefill_tps: pp ? prefill * 1000 / pp : null, decode_tps: tg ? numeric(totals.decodeTokens) * 1000 / tg : null,
+    prefill_tps: pp ? numeric(totals.timedPrefillTokens ?? totals.prefillTokens) * 1000 / pp : null,
+    decode_tps: tg ? numeric(totals.timedDecodeTokens ?? totals.decodeTokens) * 1000 / tg : null,
     ttft_ms: typeof totals.ttftMs === 'number' ? totals.ttftMs : null, cache_hit_rate: prompt ? 100 * cached / prompt : null,
   }, activity: statuses.filter(m => m.state === 'loaded').map(m => {
     const s = m.runtime ?? {}, a = record(s.activity);

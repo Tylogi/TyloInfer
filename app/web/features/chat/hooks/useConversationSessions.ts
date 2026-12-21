@@ -66,9 +66,10 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
     const epoch = store.epoch;
     store.beginHistory(activeId);
     const controller = new AbortController();
+    const history = sessionsApi.listMessages(activeId, controller.signal);
     void Promise.all([
-      sessionsApi.listMessages(activeId, controller.signal),
-      sessionsApi.listResponses(activeId, controller.signal),
+      history,
+      sessionsApi.listResponses(activeId, controller.signal, history),
     ])
       .then(([nextMessages, nextResponses]) => {
         if (controller.signal.aborted) return;

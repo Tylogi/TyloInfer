@@ -2,7 +2,8 @@ import { mkdir, realpath, stat } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import type { Engine } from '../engine.ts';
 import type { Models } from './models.ts';
-import type { LoadOptions, NativeRuntimeStatus } from './types.ts';
+import type { Model } from './model.ts';
+import type { LoadOptions } from './types.ts';
 import { ServerError } from '../errors.ts';
 
 export interface RuntimePolicy {
@@ -31,7 +32,9 @@ export class ModelPolicy {
   }
 
   get mtpEnabled() { return this.current.mtpEnabled; }
-  get busy() { return this.updating; }
+  assertIdle() {
+    if (this.updating) throw new ServerError(409, 'configuration_busy', 'A settings update is already running');
+  }
   snapshot() {
     return { ...this.current, residentBytes: this.models.configuration().memoryBudgetBytes,
       effectiveCacheDirectory: this.models.options.cacheDirectory ?? null };
@@ -53,7 +56,8 @@ export class ModelPolicy {
   }
 
   async configure(input: Partial<RuntimePolicy>) {
-    if (this.updating) throw new ServerError(409, 'configuration_busy', 'A settings update is already running');
+    this.models.assertOpen();
+    this.assertIdle();
     for (const [key, value] of Object.entries(input)) {
       if (!(key in this.current)) throw new ServerError(400, 'unknown_configuration', `Unknown policy: ${key}`);
       if (key === 'mtpEnabled') {
@@ -67,13 +71,10 @@ export class ModelPolicy {
     this.updating = true;
     try {
       const before = this.snapshot(), next = { ...this.current, ...input };
-      const list = (await this.models.list()).filter(m => m.source === 'local');
       const changed = Object.keys(input).filter(key => input[key as keyof RuntimePolicy] !== before[key as keyof RuntimePolicy]);
       if (!changed.length) return before;
       const onlyInference = changed.every(key => key === 'mtpEnabled');
-      if (!onlyInference && list.some(m => m.activeRequests || m.state === 'loading' || m.state === 'unloading'))
-        throw new ServerError(409, 'models_busy', 'Wait for active model work before changing memory settings');
-      const loaded = list.filter(m => m.state === 'loaded');
+      const loaded = onlyInference ? [] : this.models.localPolicyTargets();
       if (loaded.length && changed.some(key => key === 'cacheDirectory' || key === 'residentBytes' || key === 'weightBytes'))
         throw new ServerError(409, 'models_busy', 'Unload models before changing resident budgets or the cache directory');
       if (changed.includes('cacheDirectory') && next.cacheDirectory) {
@@ -82,28 +83,43 @@ export class ModelPolicy {
         if (!(await stat(next.cacheDirectory)).isDirectory()) throw new ServerError(400, 'invalid_directory', 'Select a directory');
       }
       const count = this.models.configuration().maxModels;
-      const applied: { id: string; parameters: Record<string, unknown> }[] = [];
+      const applied: { model: Model; parameters: Record<string, unknown> }[] = [];
       try {
         const cacheChanged = changed.some(key => key.startsWith('prefix'));
-        if (cacheChanged) for (const item of loaded) {
-          const model = await this.models.get(item.id);
-          const status = ((await model.status()).runtime ?? {}) as NativeRuntimeStatus;
-          const previous = { target_bytes: Number(status.prefix_cache_max_bytes ?? 0), ram_target_bytes: Number(status.prefix_cache_ram_max_bytes ?? 0), disk_target_bytes: Number(status.prefix_cache_disk_max_bytes ?? 0) };
-          const parameters = { ...previous };
-          for (const [field, parameter] of [['prefixHotBytes', 'target_bytes'], ['prefixRamBytes', 'ram_target_bytes'], ['prefixDiskBytes', 'disk_target_bytes']] as const)
-            if (changed.includes(field)) {
-              if (next[field] === null) throw new ServerError(409, 'models_busy', 'Unload models to restore automatic cache budgets');
-              parameters[parameter] = Math.floor(next[field]! / count);
-            }
-          applied.push({ id: item.id, parameters: previous });
+        if (cacheChanged) for (const model of loaded) {
+          // A live policy update must respect the same overrides as a cold load.
+          const overrides = this.models.effectiveSettings(model.id, undefined, {});
+          if (overrides.prefixCache === false) continue;
+          const changes: Record<string, number> = {};
+          for (const [field, parameter, override] of [
+            ['prefixHotBytes', 'target_bytes', undefined],
+            ['prefixRamBytes', 'ram_target_bytes', overrides.prefixCacheRamBytes],
+            ['prefixDiskBytes', 'disk_target_bytes', overrides.prefixCacheDiskBytes],
+          ] as const) {
+            if (!changed.includes(field) || override !== undefined) continue;
+            const value = next[field];
+            if (value === null) throw new ServerError(409, 'models_busy', 'Unload models to restore automatic cache budgets');
+            changes[parameter] = Math.floor(value / count);
+          }
+          if (!Object.keys(changes).length) continue;
+          const status = (await model.status()).runtime;
+          if (!status) throw new ServerError(409, 'models_busy', 'Model changed while updating cache budgets');
+          const previous = {
+            target_bytes: Number(status.prefix_cache_max_bytes ?? 0),
+            ram_target_bytes: Number(status.prefix_cache_ram_max_bytes ?? 0),
+            disk_target_bytes: Number(status.prefix_cache_disk_max_bytes ?? 0),
+          };
+          const parameters = { ...previous, ...changes };
+          applied.push({ model, parameters: previous });
           await model.cache('budget', parameters);
         }
+        this.models.assertOpen();
         this.models.database.transaction(() => {
           if (changed.includes('residentBytes')) this.models.configure({ memoryBudgetBytes: next.residentBytes });
           this.models.database.setSetting('runtimePolicy', next);
         });
       } catch (error) {
-        for (const previous of applied.reverse()) await (await this.models.get(previous.id)).cache('budget', previous.parameters).catch(() => {});
+        for (const previous of applied.reverse()) await previous.model.cache('budget', previous.parameters).catch(() => {});
         throw error;
       }
       this.current = next;

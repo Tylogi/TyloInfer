@@ -47,6 +47,29 @@ it('changes sparse precision and SSD spill without exposing allocation budgets',
   expect(screen.queryByText('RAM 预分配')).not.toBeInTheDocument();
 });
 
+it('offers SSD spill without QSA precision for other sparse caches', () => {
+  render(<Form models={[{ ...model, sparse_attention: true, qsa_cache_supported: false, manual_kv_settings: true }]}
+    runtime={{ source: 'native-instances', backend: 'cuda' }} />);
+  expect(screen.queryByRole('option', { name: 'TQ4' })).toBeNull();
+  fireEvent.click(screen.getByRole('switch'));
+  expect(readLoadContext().qsa_mode).toBeUndefined();
+  expect(readLoadContext().ssd_kv).toBe(false);
+});
+
+it('only offers single precisions for packed latent KV', () => {
+  render(<Form models={[{ ...model, architecture: 'hy_v4_flash', sparse_attention: true,
+    qsa_cache_supported: false, manual_kv_settings: true }]} runtime={{ source: 'native-instances', backend: 'cuda' }} />);
+  expect(screen.getAllByRole('option').map(item => item.getAttribute('value')))
+    .toEqual(['automatic', '8', '6', '4', '3', '2']);
+});
+
+it('does not offer unsupported lower precisions for relative attention', () => {
+  render(<Form models={[{ ...model, architecture: 'inkling2_loop', sparse_attention: false, manual_kv_settings: true }]}
+    runtime={{ source: 'native-instances', backend: 'cuda' }} />);
+  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(screen.getByRole('spinbutton')).toBeEnabled();
+});
+
 it('only offers supported controls for non-sparse models', () => {
   render(<Form models={[{ ...model, sparse_attention: false, manual_kv_settings: true }]}
     runtime={{ source: 'native-instances', backend: 'cuda' }} />);

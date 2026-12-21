@@ -97,6 +97,7 @@ const OPTIONS = [
   "seed",
   "tools",
   "toolChoice",
+  "parallelToolCalls",
   "responseFormat",
   "reasoningFormat",
   "template",
@@ -108,30 +109,29 @@ const OPTIONS = [
 
 export function generationOptions(value: unknown): GenerationOptions {
   const input = value === undefined ? {} : object(value, OPTIONS);
-  for (const field of ["maxTokens", "topK", "seed", "mtpMaxDraftTokens"])
-    if (input[field] !== undefined)
-      integer(input[field], field, field === "maxTokens" ? 1 : 0);
-  for (const field of [
-    "temperature",
-    "topP",
-    "presencePenalty",
-    "frequencyPenalty",
-    "repetitionPenalty",
-  ]) {
+  for (const [field, min, max] of [
+    ["maxTokens", 1, 2147483647],
+    ["topK", 0, 1024],
+    ["seed", 0, Number.MAX_SAFE_INTEGER],
+    ["mtpMaxDraftTokens", 1, 7],
+  ] as const) {
     const n = input[field];
-    if (n !== undefined && (typeof n !== "number" || !Number.isFinite(n)))
-      throw new ServerError(400, "invalid_sampling", `${field} must be finite`);
+    if (n !== undefined && (typeof n !== "number" || !Number.isSafeInteger(n) || n < min || n > max))
+      throw new ServerError(400, "invalid_sampling", `${field} must be an integer from ${min} to ${max}`);
   }
-  if (
-    (input.temperature !== undefined && Number(input.temperature) < 0) ||
-    (input.topP !== undefined &&
-      (Number(input.topP) < 0 || Number(input.topP) > 1))
-  )
-    throw new ServerError(
-      400,
-      "invalid_sampling",
-      "temperature must be non-negative; topP must be from 0 to 1",
-    );
+  for (const [field, min, max, exclusive] of [
+    ["temperature", 0, 10, false],
+    ["topP", 0, 1, true],
+    ["presencePenalty", -2, 2, false],
+    ["frequencyPenalty", -2, 2, false],
+    ["repetitionPenalty", 0, 10, true],
+  ] as const) {
+    const n = input[field];
+    if (n !== undefined && (typeof n !== "number" || !Number.isFinite(n) || (exclusive ? n <= min : n < min) || n > max))
+      throw new ServerError(400, "invalid_sampling", `${field} must be in ${exclusive ? "(" : "["}${min}, ${max}]`);
+  }
+  if (Number(input.temperature) > 0 && input.topK === 0 && Number(input.topP) < 1)
+    throw new ServerError(400, "invalid_sampling", "Sampling with topP below 1 requires topK above 0");
   if (
     input.systemPrompt !== undefined &&
     typeof input.systemPrompt !== "string"
@@ -142,6 +142,7 @@ export function generationOptions(value: unknown): GenerationOptions {
     "enableMtp",
     "prefixCache",
     "includeReasoningHistory",
+    "parallelToolCalls",
   ])
     if (input[field] !== undefined && typeof input[field] !== "boolean")
       throw new ServerError(400, "invalid_field", `${field} must be boolean`);

@@ -491,10 +491,14 @@ std::shared_ptr<PrefixDirectoryCoordinator> directory_coordinator(
         const std::filesystem::path& path) {
     const auto key = canonical_directory(path);
     std::lock_guard lock(prefix_directories_mutex);
-    auto& weak = prefix_directories[key];
-    if (auto result = weak.lock()) return result;
+    if (const auto found = prefix_directories.find(key); found != prefix_directories.end())
+        if (auto owner = found->second.lock()) return owner;
+    for (auto it = prefix_directories.begin(); it != prefix_directories.end();) {
+        if (it->second.expired()) it = prefix_directories.erase(it);
+        else ++it;
+    }
     auto result = std::make_shared<PrefixDirectoryCoordinator>();
-    weak = result;
+    prefix_directories[key] = result;
     return result;
 }
 
@@ -727,8 +731,11 @@ PrefixIdentity read_identity(const std::filesystem::path& directory,
     const auto physical_directory = tyloi::native_path(directory);
     std::ifstream input(physical_directory / std::string(space) / "identity.txt", std::ios::binary);
     if (!input) return result;
-    const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-    if (text.size() > 32768) return result;
+    std::string text(32768, '\0');
+    input.read(text.data(), static_cast<std::streamsize>(text.size()));
+    const auto count = input.gcount();
+    if (input.bad() || input.peek() != std::char_traits<char>::eof()) return result;
+    text.resize(static_cast<std::size_t>(count));
     std::istringstream lines(text);
     std::string line;
     if (!std::getline(lines, line) || line != "mfq-cache-identity") return result;
@@ -820,6 +827,47 @@ std::optional<ScannedPrefixBlock> inspect_block(const std::filesystem::path& pat
     info.text_bytes = text.bytes;
     result.text_tokens = std::move(text.tokens);
     return result;
+}
+
+bool compatible_legacy_prefix(const PrefixBlockStoreConfig& config, const std::filesystem::path& current) {
+    if (!config.legacy_namespace || config.model_path.empty()) return false;
+    std::error_code error;
+    if (std::filesystem::exists(current / "identity.txt", error) || error) return false;
+    const auto space = block_hash_hex(*config.legacy_namespace);
+    const auto old = read_identity(config.cache_dir, space);
+    if (!old.model_path || old.model_path->empty() ||
+        canonical_directory(tyloi::path_from_utf8(*old.model_path)) != canonical_directory(config.model_path))
+        return false;
+    // Older identities lack the page size. Check an actual page before allowing
+    // recovery to treat a different page layout as a corrupt cache.
+    const auto directory = tyloi::native_path(config.cache_dir) / space;
+    if (!std::filesystem::is_directory(std::filesystem::symlink_status(directory, error))) return false;
+    for (std::filesystem::recursive_directory_iterator it(directory, error), end;
+         it != end && !error; it.increment(error)) {
+        const auto& path = it->path();
+        if (path.extension() != ".mfqkv" && path.extension() != ".tqkv") continue;
+        if (!std::filesystem::is_regular_file(it->symlink_status(error))) continue;
+        std::ifstream input(path, std::ios::binary);
+        RawPrefixHeader header;
+        if (input && read_raw_header(input, header) && header.compatibility == *config.legacy_namespace)
+            return header.block_size == config.block_size_tokens;
+    }
+    return false;
+}
+
+bool prefix_temporary(std::string_view name) {
+    auto digits = [](std::string_view value) {
+        return !value.empty() && value.find_first_not_of("0123456789") == std::string_view::npos;
+    };
+    constexpr std::string_view page = ".mfqkv.tmp.", identity = ".identity.tmp.", text = ".mfqkv.tokens.tmp.";
+    if (name.substr(0, page.size()) == page) {
+        const auto suffix = name.substr(page.size());
+        const auto split = suffix.find('.');
+        return split != std::string_view::npos && digits(suffix.substr(0, split)) && digits(suffix.substr(split + 1));
+    }
+    if (name.substr(0, identity.size()) == identity) return digits(name.substr(identity.size()));
+    return name.size() > 64 + text.size() && hex_digest(name.substr(0, 64)) &&
+        name.substr(64, text.size()) == text && digits(name.substr(64 + text.size()));
 }
 
 std::vector<ScannedPrefixBlock> scan_directory(const std::filesystem::path& directory) {
@@ -914,6 +962,7 @@ private:
         std::uint64_t epoch = 0;
         bool replace_existing = false;
         std::vector<std::int64_t> tokens;
+        std::uint64_t retry_limit = 0;
     };
 
     using ParsedHeader = RawPrefixHeader;
@@ -954,22 +1003,16 @@ public:
         }
         directory_ = directory_coordinator(config_.cache_dir);
         const auto scan_lease = acquire_directory_read(directory_);
-        namespace_dir_ = tyloi::native_path(config_.cache_dir) /
-            block_hash_hex(compatibility_hash_);
-        std::error_code error;
-        std::filesystem::create_directories(namespace_dir_, error);
-        if (error) {
-            throw std::runtime_error(
-                "cannot create paged prefix cache directory: " +
-                error.message());
+        namespace_dir_ = tyloi::native_path(config_.cache_dir) / block_hash_hex(compatibility_hash_);
+        if (compatible_legacy_prefix(config_, namespace_dir_)) {
+            compatibility_hash_ = *config_.legacy_namespace;
+            namespace_dir_ = tyloi::native_path(config_.cache_dir) / block_hash_hex(compatibility_hash_);
         }
-        std::filesystem::permissions(
-            namespace_dir_,
-            std::filesystem::perms::owner_all,
-            std::filesystem::perm_options::replace,
-            error);
-        scan();
-        if (config_.max_disk_bytes > 0) write_identity();
+        if (config_.max_disk_bytes) {
+            open_disk_directory();
+            scan();
+            write_identity();
+        }
         registration_ = std::make_shared<PrefixDirectoryRegistration>();
         registration_->publish = [this](const std::optional<std::string>& space) {
             publish_reclaim(space);
@@ -1071,8 +1114,8 @@ public:
         std::shared_ptr<const void> directory_lease;
         bool write_inline = false;
         std::uint64_t write_epoch = 0;
-        const auto payload_bytes = static_cast<std::uint64_t>(
-            payload->size());
+        const auto payload_bytes = static_cast<std::uint64_t>(payload->size());
+        const auto allocation = static_cast<std::uint64_t>(payload->capacity());
         {
             std::unique_lock<std::mutex> lock(mutex_, std::defer_lock);
             directory_lease = await_directory_read(lock, [this, &hash, replace_existing] {
@@ -1085,7 +1128,7 @@ public:
                 return hash;
             }
             schedule_tail_cleanup_locked(hash, parent, token_ids, token_count, extra_key);
-            if (config_.spill_hot_on_eviction && payload_bytes <= config_.max_hot_bytes && config_.max_hot_bytes) {
+            if (config_.spill_hot_on_eviction && payload->capacity() <= config_.max_hot_bytes && config_.max_hot_bytes) {
                 if (!replace_existing && hot_.count(hash)) {
                     hot_.at(hash).last_used = ++clock_;
                     ++metrics_.deduplicated_writes;
@@ -1098,7 +1141,7 @@ public:
                 remember_tail_locked(hash, parent, token_count);
                 prune_tail_cleanup_locked();
                 trim_for_ram_pressure_locked();
-                const bool drain = pending_write_bytes_ > config_.max_pending_bytes ||
+                const bool drain = pending_capacity_ > config_.max_pending_bytes ||
                     writes_.size() >= config_.max_pending_writes;
                 lock.unlock();
                 if (drain) {
@@ -1138,9 +1181,8 @@ public:
             write_epoch = cache_epoch_;
             const bool pending_bytes_full =
                 config_.max_pending_bytes == 0 ||
-                payload_bytes > config_.max_pending_bytes ||
-                pending_write_bytes_ >
-                    config_.max_pending_bytes - payload_bytes;
+                allocation > config_.max_pending_bytes ||
+                pending_capacity_ > config_.max_pending_bytes - allocation;
             if (writes_.size() >= config_.max_pending_writes ||
                 pending_bytes_full) {
                 write_inline = true;
@@ -1158,6 +1200,7 @@ public:
                 pending_[hash] = writes_.back().payload;
             }
             pending_write_bytes_ += payload_bytes;
+            pending_capacity_ += allocation;
             remember_tail_locked(hash, parent, token_count);
             if (write_inline) ++active_writes_;
             sync_metrics_locked();
@@ -1532,7 +1575,8 @@ public:
         config_.max_hot_bytes = max_bytes;
         metrics_.hot_pressure_bytes = 0;
         const auto before = hot_bytes_;
-        const auto released = trim_hot_locked(max_bytes);
+        // A failed explicit resize may keep the previous pages for a retry.
+        const auto released = trim_hot_locked(max_bytes, before);
         sync_metrics_locked();
         lock.unlock();
         if (!config_.spill_hot_on_eviction) return released;
@@ -1553,8 +1597,13 @@ public:
         const auto directory_lease = acquire_directory_read(directory_);
         std::lock_guard<std::mutex> lock(mutex_);
         if (config_.max_disk_bytes == max_bytes) return 0;
+        // Starting RAM-only must not apply a zero budget to a previous SSD cache.
+        // Discover those pages once, when this store first opts into disk use.
+        const bool first_open = !disk_open_ && max_bytes;
+        if (first_open) open_disk_directory();
         disk_identity_pending_ |= config_.max_disk_bytes == 0 && max_bytes > 0;
         config_.max_disk_bytes = max_bytes;
+        if (first_open) scan();
         disk_budget_pending_ = true;
         update_directory_queue_locked();
         work_available_.notify_one();
@@ -1574,7 +1623,7 @@ public:
             entry = disk_.erase(entry);
             const auto hot = hot_.find(hash);
             if (hot != hot_.end()) {
-                hot_bytes_ -= hot->second.payload->size();
+                hot_bytes_ -= hot->second.payload->capacity();
                 hot_.erase(hot);
             }
             deferred_.erase(hash);
@@ -1601,7 +1650,7 @@ public:
         disk_budget_pending_ = disk_identity_pending_ = false;
         update_directory_queue_locked();
         pending_.clear();
-        pending_write_bytes_ = 0;
+        pending_write_bytes_ = pending_capacity_ = 0;
         sync_metrics_locked();
         std::size_t removed = 0;
         for (const auto& path : files) {
@@ -1651,7 +1700,6 @@ public:
         for (const auto& [hash, request] : deferred_) result.dirty_bytes += request.payload->size();
         result.pending_max_bytes = config_.max_pending_bytes;
         result.resident_bytes = hot_bytes_;
-        for (const auto& [hash, entry] : hot_) result.resident_bytes += entry.payload->capacity() - entry.payload->size();
         for (const auto& [hash, payload] : pending_) {
             const auto hot = hot_.find(hash);
             if (hot == hot_.end() || hot->second.payload != payload) result.resident_bytes += payload->capacity();
@@ -1890,7 +1938,8 @@ private:
         const auto end = config_.compatibility_key.find("\ntensor=");
         output << "mfq-cache-identity\nnamespace=" << block_hash_hex(compatibility_hash_) << '\n'
             << config_.compatibility_key.substr(0, std::min<std::size_t>(end, 30000)) << '\n';
-        const auto model = config_.model_path.string();
+        const auto utf8 = config_.model_path.u8string();
+        const std::string model(utf8.begin(), utf8.end());
         if (model.find_first_of("\r\n") == std::string::npos) output << "model_path=" << model << '\n';
         output.close();
         std::error_code error;
@@ -1925,6 +1974,7 @@ private:
             pending_write_bytes_ = bytes > pending_write_bytes_
                 ? 0
                 : pending_write_bytes_ - bytes;
+            pending_capacity_ -= pending->second->capacity();
             pending_.erase(pending);
         }
         if (success && request.epoch == cache_epoch_) {
@@ -1957,14 +2007,14 @@ private:
             }
         } else if (!success) {
             ++metrics_.failed_writes;
-            // A failed spill must not discard the only checkpoint copy. Keep
-            // dirty pages above the optional RAM limit until an explicit retry.
-            if (config_.spill_hot_on_eviction && request.epoch == cache_epoch_ && !clearing_) {
+            // Ordinary LRU victims and SSD-only writes are disposable. Restoring
+            // each failed write here would grow RAM without bound on a full disk.
+            const auto bytes = request.payload->capacity();
+            if (request.retry_limit && request.epoch == cache_epoch_ && !clearing_ &&
+                hot_bytes_ <= request.retry_limit && bytes <= request.retry_limit - hot_bytes_ &&
+                hot_.emplace(request.hash, HotEntry{request.payload, ++clock_}).second) {
                 deferred_.try_emplace(request.hash, request);
-                if (hot_.find(request.hash) == hot_.end()) {
-                    hot_.emplace(request.hash, HotEntry{request.payload, ++clock_});
-                    hot_bytes_ += request.payload->size();
-                }
+                hot_bytes_ += bytes;
                 metrics_.hot_pressure_bytes = std::max(metrics_.hot_pressure_bytes, hot_bytes_);
             }
         } else {
@@ -2055,6 +2105,21 @@ private:
         }
     }
 
+    void open_disk_directory() {
+        std::error_code error;
+        std::filesystem::create_directories(namespace_dir_, error);
+        if (error) {
+            throw std::runtime_error(
+                "cannot create paged prefix cache directory: " +
+                error.message());
+        }
+        std::filesystem::permissions(
+            namespace_dir_,
+            std::filesystem::perms::owner_all,
+            std::filesystem::perm_options::replace,
+            error);
+    }
+
     void scan() {
         struct ScannedEntry {
             BlockHash hash{};
@@ -2074,14 +2139,15 @@ private:
                 error.clear();
                 continue;
             }
-            const auto filename = iterator->path().filename().string();
-            if (filename.find(".tmp.") != std::string::npos) {
-                std::filesystem::remove(iterator->path(), error);
-                error.clear();
-                continue;
-            }
             if (iterator->path().extension() != ".mfqkv" &&
                 iterator->path().extension() != ".tqkv") {
+                const auto name = iterator->path().filename().u8string();
+                if (!prefix_temporary(std::string(name.begin(), name.end()))) continue;
+                // Another cache instance may still be publishing the page or its sidecar.
+                const auto modified = iterator->last_write_time(error);
+                if (!error && modified < std::filesystem::file_time_type::clock::now() - std::chrono::hours(24))
+                    std::filesystem::remove(iterator->path(), error);
+                error.clear();
                 continue;
             }
             const auto reject = [&] {
@@ -2159,6 +2225,7 @@ private:
         }
         enforce_disk_budget_locked();
         sync_metrics_locked();
+        disk_open_ = true;
     }
 
     void put_hot_locked(
@@ -2166,24 +2233,26 @@ private:
         std::shared_ptr<const std::vector<std::uint8_t>> payload) {
         auto previous = hot_.find(hash);
         if (previous != hot_.end()) {
-            hot_bytes_ -= previous->second.payload->size();
+            hot_bytes_ -= previous->second.payload->capacity();
             hot_.erase(previous);
         }
-        const auto needed = hot_bytes_ + payload->size();
+        // Vector growth can leave substantial unused space in an encoded page.
+        // Charge the allocation until eviction, but write only its contents to disk.
+        const auto needed = hot_bytes_ + payload->capacity();
         if (needed > config_.max_hot_bytes)
             metrics_.hot_pressure_bytes = std::max(metrics_.hot_pressure_bytes, needed);
         if (config_.max_hot_bytes == 0 ||
-            payload->size() > config_.max_hot_bytes) {
+            payload->capacity() > config_.max_hot_bytes) {
             sync_metrics_locked();
             return;
         }
         hot_[hash] = HotEntry{std::move(payload), ++clock_};
-        hot_bytes_ += hot_[hash].payload->size();
+        hot_bytes_ += hot_[hash].payload->capacity();
         trim_hot_locked(config_.max_hot_bytes);
         sync_metrics_locked();
     }
 
-    std::uint64_t trim_hot_locked(std::uint64_t target_bytes) {
+    std::uint64_t trim_hot_locked(std::uint64_t target_bytes, std::uint64_t retry_limit = 0) {
         const auto before = hot_bytes_;
         while (hot_bytes_ > target_bytes && !hot_.empty()) {
             auto victim = hot_.end();
@@ -2202,7 +2271,7 @@ private:
                 }
             }
             if (victim == hot_.end()) break;
-            hot_bytes_ -= victim->second.payload->size();
+            hot_bytes_ -= victim->second.payload->capacity();
             const auto hash = victim->first;
             const auto dirty = deferred_.find(hash);
             if (dirty != deferred_.end()) {
@@ -2212,8 +2281,10 @@ private:
                     reclaiming = directory_->reclaiming && !directory_->discard_queue;
                 }
                 if (config_.max_disk_bytes > 0 && !reclaiming) {
+                    dirty->second.retry_limit = retry_limit;
                     pending_[hash] = dirty->second.payload;
                     pending_write_bytes_ += dirty->second.payload->size();
+                    pending_capacity_ += dirty->second.payload->capacity();
                     enqueue_write_locked(std::move(dirty->second));
                     work_available_.notify_one();
                 }
@@ -2249,7 +2320,7 @@ private:
         }
         auto hot = hot_.find(hash);
         if (hot != hot_.end()) {
-            hot_bytes_ -= hot->second.payload->size();
+            hot_bytes_ -= hot->second.payload->capacity();
             hot_.erase(hot);
             removed = true;
         }
@@ -2387,7 +2458,7 @@ private:
                 }
                 auto hot = hot_.find(*victim);
                 if (hot != hot_.end()) {
-                    hot_bytes_ -= hot->second.payload->size();
+                    hot_bytes_ -= hot->second.payload->capacity();
                     hot_.erase(hot);
                 }
                 deferred_.erase(*victim);
@@ -2449,6 +2520,10 @@ private:
         pins_.clear();
         tail_lengths_.clear();
         tail_metadata_.clear();
+        if (!config_.max_disk_bytes) {
+            sync_metrics_locked();
+            return;
+        }
         for (const auto& block : surviving) {
             const auto& header = block.header;
             if (header.compatibility != compatibility_hash_ || header.block_size != config_.block_size_tokens)
@@ -2485,13 +2560,16 @@ private:
     std::unordered_map<BlockHash, std::vector<BlockHash>, HashHasher> tail_cleanup_;
     std::uint64_t disk_bytes_ = 0;
     std::uint64_t hot_bytes_ = 0;
+    // SSD space uses encoded lengths. The queue also retains unused vector storage.
     std::uint64_t pending_write_bytes_ = 0;
+    std::uint64_t pending_capacity_ = 0;
     std::uint64_t clock_ = 0;
     std::uint64_t cache_epoch_ = 0;
     std::size_t active_writes_ = 0;
     bool stopping_ = false;
     bool disk_budget_pending_ = false;
     bool disk_identity_pending_ = false;
+    bool disk_open_ = false;
     bool clearing_ = false;
     PrefixBlockStoreMetrics metrics_;
     std::atomic<std::uint64_t> temp_counter_{0};

@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
 import { open, readdir, lstat, unlink, realpath } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, toNamespacedPath } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import { ServerError } from '../errors.ts';
@@ -27,11 +27,11 @@ interface Block {
 export class ModelCache {
   readonly directory: string;
   readonly modelPath: string;
-  readonly decode: ((tokens: number[]) => Promise<string>) | undefined;
+  readonly decode: ((tokens: number[], signal?: AbortSignal) => Promise<string>) | undefined;
   constructor(
     directory: string,
     modelPath: string,
-    decode?: (tokens: number[]) => Promise<string>,
+    decode?: (tokens: number[], signal?: AbortSignal) => Promise<string>,
   ) {
     this.directory = directory;
     this.modelPath = modelPath;
@@ -71,7 +71,8 @@ export class ModelCache {
         return (
           lines[0] === 'mfq-cache-identity' &&
           lines[1] === `namespace=${namespace}` &&
-          lines.includes(`model_path=${this.modelPath}`)
+          (lines.includes(`model_path=${this.modelPath}`) ||
+            lines.includes(`model_path=${toNamespacedPath(this.modelPath)}`))
         );
       } finally {
         await file.close();
@@ -81,7 +82,8 @@ export class ModelCache {
     }
   }
 
-  private async scan(namespace?: string): Promise<Block[]> {
+  private async scan(namespace?: string, signal?: AbortSignal): Promise<Block[]> {
+    signal?.throwIfAborted();
     if (namespace !== undefined && !hash.test(namespace))
       throw new ServerError(400, 'invalid_cache_id', 'Invalid cache namespace');
     let namespaces;
@@ -93,6 +95,7 @@ export class ModelCache {
     }
     const blocks: Block[] = [];
     for (const item of namespaces) {
+      signal?.throwIfAborted();
       if (
         !item.isDirectory() ||
         item.isSymbolicLink() ||
@@ -103,11 +106,13 @@ export class ModelCache {
       for (const bucket of await readdir(join(this.directory, item.name), {
         withFileTypes: true,
       })) {
+        signal?.throwIfAborted();
         if (!bucket.isDirectory() || bucket.isSymbolicLink() || !/^[a-f0-9]{2}$/.test(bucket.name))
           continue;
         for (const file of await readdir(join(this.directory, item.name, bucket.name), {
           withFileTypes: true,
         })) {
+          signal?.throwIfAborted();
           if (
             !file.isFile() ||
             file.isSymbolicLink() ||
@@ -158,6 +163,7 @@ export class ModelCache {
         }
       }
     }
+    signal?.throwIfAborted();
     return blocks;
   }
 
@@ -173,12 +179,18 @@ export class ModelCache {
   private chain(
     block: Block,
     all: Map<string, Block>,
+    lengths?: Map<string, number>,
   ): { blocks: Block[]; complete: boolean; tokens: number } {
     const blocks: Block[] = [],
       seen = new Set<string>();
     let current = block.id,
       tokens = 0;
     while (current !== zero) {
+      const cached = lengths?.get(current);
+      if (cached !== undefined && tokens + cached <= 1048576) {
+        tokens += cached;
+        break;
+      }
       const item = all.get(current);
       if (!item || seen.has(current) || tokens + item.tokens > 1048576)
         return { blocks, complete: false, tokens };
@@ -186,6 +198,13 @@ export class ModelCache {
       blocks.push(item);
       tokens += item.tokens;
       current = item.parent;
+    }
+    if (lengths) {
+      let length = tokens;
+      for (const item of blocks) {
+        lengths.set(item.id, length);
+        length -= item.tokens;
+      }
     }
     return { blocks: blocks.reverse(), complete: true, tokens };
   }
@@ -226,7 +245,7 @@ export class ModelCache {
     }
   }
 
-  async entries(query: CacheQuery = {}): Promise<CacheInventory> {
+  async entries(query: CacheQuery = {}, signal?: AbortSignal): Promise<CacheInventory> {
     const offset = query.offset ?? 0,
       limit = query.limit ?? 100;
     if (
@@ -244,16 +263,22 @@ export class ModelCache {
       (query.sort && !['recent', 'oldest', 'size', 'length'].includes(query.sort))
     )
       throw new ServerError(400, 'cache_filter', 'Invalid cache filter');
-    const blocks = await this.scan(query.namespace),
-      namespaces = [...new Set(blocks.map((block) => block.namespace))];
+    const blocks = await this.scan(query.namespace, signal);
+    const groups = new Map<string, Map<string, Block>>();
+    for (const block of blocks) {
+      let group = groups.get(block.namespace);
+      if (!group) groups.set(block.namespace, group = new Map());
+      group.set(block.id, block);
+    }
+    const namespaces = [...groups.keys()];
     const details: CacheEntry[] = [];
     let textSearchUnavailable = false;
-    for (const namespace of namespaces) {
-      const group = new Map(
-        blocks.filter((block) => block.namespace === namespace).map((block) => [block.id, block]),
-      );
+    for (const [namespace, group] of groups) {
+      // Avoid rewalking every ancestor for every entry in a long prefix.
+      const lengths = new Map<string, number>();
       for (const block of group.values()) {
-        const chain = this.chain(block, group),
+        signal?.throwIfAborted();
+        const chain = this.chain(block, group, lengths),
           textAvailable = !!block.text;
         if (query.text && query.text !== 'all' && textAvailable !== (query.text === 'saved'))
           continue;
@@ -267,9 +292,14 @@ export class ModelCache {
             continue;
           }
           try {
-            if (!(await this.decode(await this.tokens(block))).toLocaleLowerCase().includes(needle))
+            const tokens = await this.tokens(block);
+            signal?.throwIfAborted();
+            const text = await this.decode(tokens, signal);
+            signal?.throwIfAborted();
+            if (!text.toLocaleLowerCase().includes(needle))
               continue;
           } catch {
+            signal?.throwIfAborted();
             textSearchUnavailable = true;
             continue;
           }
@@ -314,6 +344,7 @@ export class ModelCache {
     id: string,
     offset = 0,
     limit = 16384,
+    signal?: AbortSignal,
   ): Promise<{ text: string; tokens: number; characters: number; offset: number; limit: number }> {
     if (
       !hash.test(id) ||
@@ -330,7 +361,7 @@ export class ModelCache {
         'tokenizer_unavailable',
         'Cache text requires the model tokenizer',
       );
-    const blocks = new Map((await this.scan(namespace)).map((block) => [block.id, block])),
+    const blocks = new Map((await this.scan(namespace, signal)).map((block) => [block.id, block])),
       block = blocks.get(id);
     if (!block)
       throw new ServerError(404, 'cache_not_found', 'Cache block does not belong to this model');
@@ -341,8 +372,17 @@ export class ModelCache {
         'cache_chain_incomplete',
         'Cache prefix has missing or cyclic blocks',
       );
-    const tokens = (await Promise.all(chain.blocks.map((item) => this.tokens(item)))).flat(),
-      text = await this.decode(tokens);
+    // Keep the open file count bounded even for thousands of blocks.
+    const tokens: number[] = [];
+    const width = 16;
+    for (let i = 0; i < chain.blocks.length; i += width) {
+      signal?.throwIfAborted();
+      const parts = await Promise.all(chain.blocks.slice(i, i + width).map(item => this.tokens(item)));
+      for (const part of parts) for (const token of part) tokens.push(token);
+    }
+    signal?.throwIfAborted();
+    const text = await this.decode(tokens, signal);
+    signal?.throwIfAborted();
     return {
       text: text.slice(offset, offset + limit),
       tokens: tokens.length,
@@ -359,9 +399,27 @@ export class ModelCache {
     let releasedBytes = 0,
       removed = 0,
       failed = 0;
-    const blocks = (await this.scan(namespace)).sort((a, b) => a.stat.mtimeMs - b.stat.mtimeMs);
-    for (const block of blocks) {
-      if (releasedBytes >= releaseBytes) break;
+    const blocks = await this.scan(namespace);
+    const children = new Map<string, number>();
+    const deferred = new Map<string, Block[]>();
+    if (Number.isFinite(releaseBytes)) {
+      // Like the native cache, evict the least recently used leaf. A parent
+      // that is still shared must survive even when it has an older timestamp.
+      blocks.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
+      for (const block of blocks) {
+        const parent = block.namespace + block.parent;
+        children.set(parent, (children.get(parent) ?? 0) + 1);
+      }
+    }
+    while (blocks.length && releasedBytes < releaseBytes) {
+      const block = blocks.pop()!;
+      const key = block.namespace + block.id;
+      if (children.has(key)) {
+        const waiting = deferred.get(key) ?? [];
+        waiting.push(block);
+        deferred.set(key, waiting);
+        continue;
+      }
       try {
         const now = await lstat(block.path);
         if (!same(now, block.stat)) {
@@ -369,6 +427,17 @@ export class ModelCache {
           continue;
         }
         await unlink(block.path);
+        const parent = block.namespace + block.parent;
+        const count = children.get(parent);
+        if (count === 1) {
+          children.delete(parent);
+          // Already skipped parents are older than every unvisited block.
+          const waiting = deferred.get(parent);
+          if (waiting) {
+            blocks.push(...waiting.reverse());
+            deferred.delete(parent);
+          }
+        } else if (count) children.set(parent, count - 1);
         releasedBytes += now.size;
         removed++;
         if (block.text) {

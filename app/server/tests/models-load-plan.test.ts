@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { cacheProfile } from '../../shared/inference/models/cache-profile.ts';
 import { KvBudget } from '../../shared/inference/models/kv-budget.ts';
 import { LoadPlanner } from '../../shared/inference/models/load-plan.ts';
 import type { CacheProfile } from '../../shared/inference/models/types.ts';
@@ -40,6 +41,12 @@ const hardware: Hardware = {
     },
   ],
 };
+
+test('an expired device sample cannot determine the next model size', () => {
+  const planner = new LoadPlanner(inspection, profile, { ...hardware, stale: true }, true, null);
+  assert.throws(() => planner.plan({ automaticContext: true }), { status: 503, code: 'hardware_stale' });
+});
+
 const qsaInspection = {
   config: {
     model_type: 'qwen4',
@@ -101,6 +108,9 @@ test('automatic CUDA context fits the RAM tier and the global GPU share independ
   assert.equal(plan.gpuBudgetBytes, 0);
   assert.equal(plan.ramRequiredBytes, 1000);
   assert.equal(plan.settings.kvRamBudgetBytes, 1000);
+  const reserved = { ...plan.settings, prefixCacheRamBytes: 500 };
+  assert.equal(planner.plan({ ...reserved, prefixCache: false }).contextSize, 1000);
+  assert.equal(planner.plan({ ...reserved, prefixCache: true }).contextSize, 500);
   assert.equal(plan.residentBytes, 2 ** 30 + 100);
   assert.equal(
     planner.plan({ ...plan.settings, contextSize: 1001 }).reason,
@@ -304,6 +314,40 @@ test('automatic context only selects TurboQuant for GQA, leaving QSA precision t
   assert.equal(moe.plan({ automaticContext: true, kvAllocation: 'safe' }).precision, 8);
   const noLayout = new LoadPlanner({ ...qsaInspection, qsa_cache_layout: undefined }, profile, hardware, true);
   assert.equal(noLayout.plan({ automaticContext: true }).settings.qsaMode, undefined);
+});
+
+test('packed latent KV keeps device state out of host spill and aligns partial GPU blocks', () => {
+  const config = { model_type: 'hy_v4_flash', max_position_embeddings: 4096, num_hidden_layers: 3,
+    sliding_window: 512, kv_lora_rank: 80, rotary_dim: 32,
+    layer_types: ['sliding_attention', 'index_pool_attention', 'full_attention'],
+    index_pool: { key_head_dim: 64, group_size: 4, token_budget: 128 } };
+  const profile = cacheProfile(config, [], true)!;
+  const planner = new LoadPlanner({ ...inspection, config, sparse_attention: true }, profile, hardware, true);
+  const context = 257;
+  const index = Math.ceil(context / 4) * (64 + 2) * 2;
+  const fixed = context * 112 * 2 + 4 * 64 * 8;
+  const stream = (bits: number) => (128 * bits / 8 + 32 * bits / 8 + 8);
+  const input = { automaticContext: true, maxContextSize: context, kvPlacement: 'ram' as const };
+  const plan = planner.plan(input);
+  assert.equal(plan.usable, true);
+  assert.equal(plan.precision, 8);
+  assert.equal(plan.settings.kvQuantizationBits, 8);
+  assert.equal(plan.settings.kvGpuBudgetBytes, index);
+  assert.equal(plan.ramRequiredBytes, 2 * context * stream(8));
+  assert.equal(plan.kvBytes, fixed + index + plan.ramRequiredBytes!);
+  assert.equal(plan.residentBytes, 2 ** 30 + 100 + fixed + index);
+  assert.equal(plan.components.reduce((sum, item) => sum + item.bytes, 0), plan.kvBytes);
+  const multi = planner.plan({ ...input, kvAllocation: 'safe', maxConcurrentRequests: 3 });
+  assert.equal(multi.ramRequiredBytes, plan.ramRequiredBytes! * 3);
+  assert.equal(multi.kvBytes, plan.kvBytes! * 3);
+  const partial = planner.plan({ ...input, kvPlacement: 'auto', kvQuantizationBits: 4,
+    kvGpuBudgetBytes: index + 5 * stream(4) });
+  assert.equal(partial.ramRequiredBytes, (2 * context - 4) * stream(4));
+  assert.throws(() => planner.plan({ ...input, kvQuantizationBits: 3.5 }),
+    { code: 'kv_quantization_unavailable' });
+  const larger = planner.plan({ ...input, maxContextSize: 4096, kvQuantizationBits: 6 });
+  assert.equal(larger.components.find(item => item.name === 'MLA sliding_window')?.bytes, 512 * 112 * 2);
+  assert.equal(larger.ramRequiredBytes, 2 * 4096 * stream(6));
 });
 
 test('MoE counts GPU experts once and streams only checkpoint-backed overflow', () => {

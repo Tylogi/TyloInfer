@@ -44,7 +44,7 @@ interface GenerationServices {
     signal: AbortSignal,
     onAccepted?: () => void,
   ) => Promise<void>;
-  cancel: (sessionId: string, signal: AbortSignal) => Promise<unknown>;
+  cancel: (sessionId: string, requestId: string, signal: AbortSignal) => Promise<unknown>;
   synchronize: (sessionId: string, signal: AbortSignal) => Promise<ConversationSnapshot>;
 }
 
@@ -72,12 +72,13 @@ interface GenerationRun {
 
 const services: GenerationServices = {
   stream: streamResponse,
-  cancel: (sessionId, signal) => sessionsApi.cancelResponse(sessionId, signal),
+  cancel: (sessionId, requestId, signal) => sessionsApi.cancelResponse(sessionId, requestId, signal),
   synchronize: async (sessionId, signal) => {
+    const history = sessionsApi.listMessages(sessionId, signal);
     const [session, messages, responses] = await Promise.all([
       sessionsApi.getSession(sessionId, signal),
-      sessionsApi.listMessages(sessionId, signal),
-      sessionsApi.listResponses(sessionId, signal),
+      history,
+      sessionsApi.listResponses(sessionId, signal, history),
     ]);
     return { session, messages, responses };
   },
@@ -229,9 +230,10 @@ export class GenerationController {
         5000,
       );
       try {
-        await this.dependencies.cancel(run.sessionId, controller.signal);
+        await this.dependencies.cancel(run.sessionId, run.id, controller.signal);
       } catch (error) {
-        if (!(error instanceof ApiError && error.status === 409)) run.error = describeError(error);
+        if (!(error instanceof ApiError && (error.status === 409 || error.code === 'generation_not_found')))
+          run.error = describeError(error);
       } finally {
         clearTimeout(timer);
         run.cancellation = null;

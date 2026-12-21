@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, toNamespacedPath } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ServerError } from "../errors.ts";
 
@@ -9,7 +9,7 @@ export class DirectoryLock {
 
   constructor(directory: string) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
-    this.#connection = new DatabaseSync(join(directory, "owner.sqlite"));
+    this.#connection = new DatabaseSync(toNamespacedPath(join(directory, "owner.sqlite")));
     try {
       // SQLite releases this OS lock on process exit, including crashes.
       this.#connection.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");

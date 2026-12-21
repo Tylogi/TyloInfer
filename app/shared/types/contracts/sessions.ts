@@ -31,11 +31,11 @@ export type ContentPart =
   | {
       type: 'audio' | 'generated_audio';
       media: MediaRef;
-      sample_rate_hz: number;
-      channels: number;
+      sample_rate_hz?: number;
+      channels?: number;
       duration_ms?: number | null;
     }
-  | { type: 'tool_call'; call_id: string; name: string; arguments: Record<string, unknown> }
+  | { type: 'tool_call'; call_id: string; name: string; arguments: Record<string, unknown>; arguments_json?: string }
   | { type: 'tool_result'; call_id: string; result: unknown; is_error: boolean };
 
 export interface Session {

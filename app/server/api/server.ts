@@ -8,7 +8,7 @@ import { resolve, sep, extname, dirname } from "node:path";
 import { finished } from "node:stream/promises";
 import type { Socket } from "node:net";
 import type { Database } from "../../shared/inference/db/database.ts";
-import { ServerError } from "../../shared/inference/errors.ts";
+import { ServerError, storageFailure } from "../../shared/inference/errors.ts";
 import type { Models } from "../../shared/inference/models/models.ts";
 import type { LoadOptions } from "../../shared/inference/models/model.ts";
 import type { Downloads } from "../../shared/inference/models/downloads/index.ts";
@@ -21,7 +21,7 @@ import type { Hardware } from "../../shared/inference/hardware.ts";
 import type { CacheQuery } from "../../shared/inference/models/types.ts";
 import { Auth } from "./auth.ts";
 import { HttpRequest } from "./http.ts";
-import { GenerationController } from "./generation.ts";
+import { GenerationController, restoreToolInputs } from "./generation.ts";
 import { integer, messages, object, string } from "./validation.ts";
 import { Directories } from "../directories.ts";
 import { ResourceMonitor } from "../monitor.ts";
@@ -247,7 +247,7 @@ export class Api {
     let queued = 0;
     const disconnect = new AbortController();
     const ready = this.#options.models
-      .get(id)
+      .get(id, disconnect.signal)
       .then((model) => model.realtime(disconnect.signal))
       .then((value) => {
         channel = value;
@@ -257,13 +257,16 @@ export class Api {
       disconnect.abort();
     });
     socket.on("message", (data, binary) => {
+      if (disconnect.signal.aborted) return;
       if (binary || ++queued > 64) {
+        disconnect.abort();
         socket.close(1009, "Use bounded JSON audio frames");
         return;
       }
       received = received
         .then(async () => {
           try {
+            if (disconnect.signal.aborted) return;
             const value = object(JSON.parse(data.toString()));
             const connection = await ready;
             if (!disconnect.signal.aborted) await connection.send(value);
@@ -272,6 +275,7 @@ export class Api {
           }
         })
         .catch(() => {
+          disconnect.abort();
           socket.close(1008, "Invalid realtime input");
         });
     });
@@ -368,7 +372,7 @@ export class Api {
           error = new ServerError(400, "invalid_json", "Request body must contain valid JSON");
       }
     }
-    const known = error instanceof ServerError ? error : undefined;
+    const known = error instanceof ServerError ? error : storageFailure(error);
     const code = known?.code ?? "internal_error";
     const message = known?.message ?? "The request could not be completed";
     const status = known?.status ?? 500;
@@ -408,8 +412,7 @@ export class Api {
         `${error instanceof Error ? error.stack : String(error)}\n`,
       );
     if (reply.raw.headersSent) {
-      await request.http.event("error", payload).catch(() => {});
-      reply.raw.end();
+      request.http.endEvent("error", payload);
     } else reply.code(status).send(payload);
   }
 
@@ -420,7 +423,15 @@ export class Api {
     app.addContentTypeParser<string>(/^[^/;]+\/json(?:;|$)/i, { parseAs: "string" }, (request, body, done) => {
       // Studio also sends a JSON content type on bodyless actions such as cancel and delete.
       if (body.length === 0) done(null, undefined);
-      else parseJson(request, body, done);
+      else if (request.routeOptions.url === "/v1/messages") {
+        parseJson(request, body, (error, value) => {
+          if (!error) {
+            try { restoreToolInputs(value, body); }
+            catch { return done(new ServerError(400, "invalid_tool_arguments", "Invalid tool call history")); }
+          }
+          done(error, value);
+        });
+      } else parseJson(request, body, done);
     });
     app.addHook("onRequest", this.begin.bind(this));
     app.setErrorHandler(this.fail.bind(this));
@@ -429,7 +440,7 @@ export class Api {
         "access-control-allow-methods":
           "GET, POST, PUT, PATCH, DELETE, OPTIONS",
         "access-control-allow-headers":
-          "authorization, content-type, x-file-name, x-tyloinfer-server, x-tyloinfer-session-id, last-event-id, x-api-key, anthropic-version",
+          "authorization, content-type, x-file-name, x-tyloinfer-server, x-tyloinfer-session-id, x-tyloinfer-output-budget, last-event-id, x-api-key, anthropic-version",
       });
     });
     app.setNotFoundHandler(async ({ http, method }) => {
@@ -469,7 +480,7 @@ export class Api {
     for (const path of ["/v1/systemone", "/v1/decisions"])
       app.post(path, decisions, ({ http }) => this.track(this.#generation.decide(http)));
     app.get("/v1/models", read, async ({ http, headers }) => {
-      let items = await models.list();
+      let items = await models.list({}, http.signal);
       if (headers["anthropic-version"] || headers["x-api-key"]) {
         const limit = integer(this.queryInt(http, "limit", 20), "limit", 1, 1000);
         for (const key of ["after_id", "before_id"]) {
@@ -516,7 +527,7 @@ export class Api {
         models: await models.list({
           refresh: http.url.searchParams.get("refresh") === "true",
           includeComponents: http.url.searchParams.get("components") === "true",
-        }),
+        }, http.signal),
       };
     });
     app.post("/api/models", write, async ({ body: input }, reply) => {
@@ -548,9 +559,9 @@ export class Api {
       const model = await models.get(id);
       return model.describe();
     });
-    app.get<Id>("/api/models/:id/status", read, async ({ params: { id } }) => {
-      const model = await models.get(id);
-      return model.status();
+    app.get<Id>("/api/models/:id/status", read, async ({ params: { id }, http }) => {
+      const model = await models.get(id, http.signal);
+      return this.track(model.status(http.signal));
     });
     app.post<Id>("/api/models/:id/load", write, async ({ params: { id }, body: input }) => {
       const model = await models.get(id);
@@ -574,13 +585,13 @@ export class Api {
       const model = await models.get(id);
       return model.configure(object(input) as LoadOptions);
     });
-    app.get<Id>("/api/models/:id/analysis", read, async ({ params: { id } }) => {
-      const model = await models.get(id);
-      return model.analysis();
+    app.get<Id>("/api/models/:id/analysis", read, async ({ params: { id }, http }) => {
+      const model = await models.get(id, http.signal);
+      return this.track(model.analysis(http.signal));
     });
-    app.post<Id>("/api/models/:id/load-plan", write, async ({ params: { id }, body: input }) => {
-      const model = await models.get(id);
-      return model.loadPlan(object(input) as LoadOptions);
+    app.post<Id>("/api/models/:id/load-plan", write, async ({ params: { id }, body: input, http }) => {
+      const model = await models.get(id, http.signal);
+      return this.track(model.loadPlan(object(input) as LoadOptions, undefined, http.signal));
     });
     app.get<Id>("/api/models/:id/files", read, async ({ params: { id } }) => {
       const model = await models.get(id);
@@ -592,9 +603,9 @@ export class Api {
       if (!files[0]) throw new ServerError(404, "model_files_missing", "Model files are unavailable");
       return this.#directories.browse(dirname(files[0].path));
     });
-    app.get<Id>("/api/models/:id/capabilities", read, async ({ params: { id } }) => {
-      const model = await models.get(id);
-      return model.capabilities();
+    app.get<Id>("/api/models/:id/capabilities", read, async ({ params: { id }, http }) => {
+      const model = await models.get(id, http.signal);
+      return this.track(model.capabilities(http.signal));
     });
     app.get<Id>("/api/models/:id/logs", read, async ({ params: { id } }) => {
       const model = await models.get(id);
@@ -622,7 +633,7 @@ export class Api {
       );
     });
     app.get<Id>("/api/models/:id/cache/entries", read, async ({ params: { id }, http }) => {
-      const model = await models.get(id);
+      const model = await models.get(id, http.signal);
       const query: Record<string, unknown> = Object.fromEntries(
         http.url.searchParams,
       );
@@ -639,7 +650,7 @@ export class Api {
       for (const key of ["offset", "limit"])
         if (query[key] !== undefined)
           query[key] = this.queryInt(http, key, 0);
-      return model.cacheEntries(query as CacheQuery);
+      return this.track(model.cacheEntries(query as CacheQuery, http.signal));
     });
     app.delete<Id>("/api/models/:id/cache/entries", write, async ({ params: { id }, http }) => {
       const model = await models.get(id);
@@ -648,13 +659,13 @@ export class Api {
       );
     });
     app.get<Id>("/api/models/:id/cache/text", read, async ({ params: { id }, http }) => {
-      const model = await models.get(id);
-      return model.cacheText(
+      const model = await models.get(id, http.signal);
+      return this.track(model.cacheText(
         string(http.url.searchParams.get("namespace"), "namespace"),
         string(http.url.searchParams.get("id"), "id"),
         this.queryInt(http, "offset", 0),
-        this.queryInt(http, "limit", 1024),
-      );
+        this.queryInt(http, "limit", 1024), http.signal,
+      ));
     });
 
     app.get("/api/aliases", read, async () => ({ aliases: models.aliases() }));
@@ -696,7 +707,7 @@ export class Api {
     });
     app.get("/api/server/policy", read, async () => models.policy.snapshot());
     app.put("/api/server/policy", admin, ({ body }) =>
-      models.policy.configure(object(body)));
+      this.track(models.policy.configure(object(body))));
     app.get("/api/directories", admin, async ({ http }) =>
       this.#directories.browse(http.url.searchParams.get("path") ?? undefined));
     app.post("/api/directories/open", admin, async ({ body: input }) => {
@@ -845,8 +856,8 @@ export class Api {
       reply.code(201);
       return sessions.create(body).snapshot();
     });
-    app.post("/api/sessions/import", { bodyLimit: 768 * 1024 * 1024 }, async ({ body }, reply) => {
-      const session = await sessions.import(body as SessionArchive);
+    app.post("/api/sessions/import", { bodyLimit: 768 * 1024 * 1024 }, async ({ body, http }, reply) => {
+      const session = await this.track(sessions.import(body as SessionArchive, http.signal));
       reply.code(201);
       return session.snapshot();
     });
@@ -859,7 +870,7 @@ export class Api {
       sessions.get(id).update(object(input, ["title", "metadata"])));
     app.delete<Id>("/api/sessions/:id", async ({ params: { id } }) => {
       const session = sessions.get(id);
-      const modelIds = session.requests().map((item) => item.model);
+      const modelIds = session.contextModels();
       session.delete();
       await this.closeContexts(modelIds, id);
       return { deleted: id };
@@ -901,7 +912,7 @@ export class Api {
         "messageId",
         "expectedRevision",
       ]);
-      const modelIds = session.requests().map((item) => item.model);
+      const modelIds = session.contextModels();
       const snapshot = session.rewind(
         body.messageId === null
           ? null
@@ -913,8 +924,8 @@ export class Api {
     });
     app.post<Id>("/api/sessions/:id/archive", async ({ params: { id } }) =>
       sessions.get(id).archive());
-    app.get<Id>("/api/sessions/:id/export", async ({ params: { id } }) =>
-      sessions.get(id).export());
+    app.get<Id>("/api/sessions/:id/export", async ({ params: { id }, http }) =>
+      this.track(sessions.get(id).export(http.signal)));
     app.get<RequestId>("/api/sessions/:id/requests/:requestId", async ({ params }) =>
       sessions.get(params.id).request(params.requestId));
     app.post<RequestId>("/api/sessions/:id/requests/:requestId/cancel", async ({ params }) =>
@@ -953,7 +964,7 @@ export class Api {
     app.register(async uploads => {
       uploads.removeAllContentTypeParsers();
       uploads.addContentTypeParser("*", (_request, stream, done) => done(null, stream));
-      uploads.post("/api/media", async ({ raw, headers }, reply) => {
+      uploads.post("/api/media", async ({ raw, headers, http }, reply) => {
         const name = headers["x-file-name"];
         let filename = "upload";
         try {
@@ -966,16 +977,16 @@ export class Api {
           );
         }
         reply.code(201);
-        return media.put(raw, {
+        return this.track(media.put(raw, {
           name: filename,
           mimeType: (headers["content-type"] ?? "application/octet-stream").split(";")[0]!,
-        });
+        }, http.signal));
       });
     });
     app.get<Id>("/api/media/:id/metadata", async ({ params }) => media.get(params.id));
-    app.get<Id>("/api/media/:id", async ({ params }, reply) => {
+    app.get<Id>("/api/media/:id", async ({ params, http }, reply) => {
       const info = media.get(params.id);
-      const handle = await media.open(params.id);
+      const handle = await this.track(media.open(params.id, http.signal));
       reply.headers({
         "content-type": info.mimeType,
         "content-length": info.size,
@@ -984,10 +995,10 @@ export class Api {
       });
       return handle.createReadStream();
     });
-    app.post("/api/documents", async ({ body: input }, reply) => {
+    app.post("/api/documents", async ({ body: input, http }, reply) => {
       const body = object(input, ["mediaId"]);
       reply.code(201);
-      return media.extractDocument(string(body.mediaId, "mediaId"));
+      return this.track(media.extractDocument(string(body.mediaId, "mediaId"), { signal: http.signal }));
     });
     app.get<Id>("/api/documents/:id", async ({ params: { id } }) =>
       media.documents.get(id));
@@ -1192,7 +1203,7 @@ export class Api {
     sessionId: string,
   ): Promise<void> {
     const results = await Promise.allSettled(
-      [...new Set(modelIds)].map(async (id) =>
+      modelIds.map(async (id) =>
         (await this.#options.models.get(id)).closeContext(sessionId),
       ),
     );

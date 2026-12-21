@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InferenceService } from '../../dist/dsh/shared/inference/service.js';
+import { ServerError } from '../../dist/dsh/shared/inference/errors.js';
 import { EngineAdapter, PROVIDER } from '../../dist/dsh/lib/host/engine.js';
 import { createRpcHandler } from '../../dist/dsh/lib/host/rpc.js';
 import { PluginService } from '../../dist/dsh/lib/host/service.js';
@@ -128,6 +129,29 @@ test('Studio reads provide complete page data through the owner RPC', async t =>
   const policy = await f.call('studio/read', { resource: 'policy' }); if (policy.ok) assert.equal(policy.value.mtpEnabled, false);
   assert.equal((await f.call('policy/configure', { arbitrary: 1 })).ok, false);
   assert.equal((await f.call('policy/configure', { mtpEnabled: true }, undefined, { principal: { kind: 'guest' } })).ok, false);
+});
+
+test('Studio refreshes capabilities when the same model gets a new worker between polls', async t => {
+  const f = await fixture(t);
+  await f.model.load({ contextSize: 256 });
+  let instance = 'one', probes = 0;
+  t.mock.method(f.model, 'status', async () => ({ ...f.model.describe(), runtime: { instance_id: instance } }));
+  t.mock.method(f.model, 'capabilities', async () => {
+    ++probes;
+    return { mtp_available: instance === 'one', vision_available: instance === 'two' };
+  });
+  const read = async () => {
+    const result = await f.call('studio/read', { resource: 'status', model: f.model.id });
+    assert.ok(result.ok);
+    return [result.value.mtp_available, result.value.vision_available];
+  };
+  assert.deepEqual(await read(), [true, false]);
+  assert.deepEqual(await read(), [true, false]);
+  assert.equal(probes, 1);
+  await f.model.configure({ contextSize: 512 });
+  instance = 'two';
+  assert.deepEqual(await read(), [false, true]);
+  assert.equal(probes, 2);
 });
 
 test('plugin manages models and generates through stdio with HTTP unavailable', async t => {
@@ -359,6 +383,108 @@ test('engine adapter preserves reasoning, tool fragments, token usage and tool h
   const truncated = await collect(adapter.stream(request(f.model.id, 'fixture:truncated-tool')));
   assert.deepEqual(truncated.at(-1).reason, { kind: 'max-tokens' });
   await assert.rejects(collect(adapter.stream(request(f.model.id, 'fixture:canceled'))), { name: 'AbortError' });
+  f.generate.mockImplementationOnce(async function* () {
+    throw new ServerError(499, 'generation_cancelled', 'Remote generation was cancelled');
+  });
+  await assert.rejects(collect(adapter.stream(request(f.model.id, 'remote'))), { name: 'AbortError' });
+});
+
+test('tool calls reach the agent only after the whole batch validates', async t => {
+  const f = await fixture(t);
+  const adapter = new EngineAdapter(f.runtime.models);
+  for (const kind of ['truncated-tool', 'invalid-tool-args', 'missing-tool', 'missing-tool-id', 'duplicate-id', 'invalid-tool-type', 'failed-finish']) {
+    const chunks = [];
+    const consume = async () => {
+      for await (const chunk of adapter.stream(request(f.model.id, 'fixture:' + kind))) chunks.push(chunk);
+    };
+    if (kind === 'truncated-tool') {
+      await consume();
+      assert.equal(chunks.at(-1).reason.kind, 'max-tokens');
+    } else await assert.rejects(consume());
+    assert.ok(!chunks.some(c => c.blockType === 'tool-call' || c.type === 'tool-call-delta' || c.block?.type === 'tool-call'), kind);
+    assert.equal(f.model.describe().activeRequests, 0);
+  }
+  const retry = await collect(adapter.stream(request(f.model.id, 'fixture:parallel-tools')));
+  const calls = retry.filter(c => c.type === 'block-end').map(c => c.block);
+  assert.deepEqual(calls.map(c => [c.id, JSON.parse(c.arguments).part]), [['read-1', 1], ['read-2', 2]]);
+  assert.equal(retry.at(-1).reason.kind, 'tool-calls');
+});
+
+for (const action of ['cancel', 'forced unload']) {
+  test(`${action} between chunks stops buffered text and tool calls`, async t => {
+    const f = await fixture(t);
+    const adapter = new EngineAdapter(f.runtime.models);
+    for (const [input, blockType] of [['wait', 'text'], ['fixture:tools', 'tool-call']] as const) {
+      const controller = new AbortController();
+      const stream = adapter.stream({ ...request(f.model.id, input), signal: controller.signal });
+      try {
+        let found = false;
+        while (!found) {
+          const item = await stream.next();
+          assert.ok(!item.done);
+          found = item.value.type === 'block-start' && item.value.blockType === blockType;
+        }
+        if (action === 'cancel') controller.abort();
+        else await f.model.unload({ force: true });
+        await assert.rejects(stream.next(), { name: 'AbortError' });
+        assert.equal(f.model.describe().activeRequests, 0);
+      } finally {
+        await stream.return();
+      }
+    }
+  });
+}
+
+test('cancelling after a tool block closes suppresses the buffered finish', async t => {
+  const f = await fixture(t);
+  const adapter = new EngineAdapter(f.runtime.models);
+  const controller = new AbortController();
+  const stream = adapter.stream({ ...request(f.model.id, 'fixture:tools'), signal: controller.signal });
+  try {
+    for (;;) {
+      const item = await stream.next();
+      assert.ok(!item.done);
+      if (item.value.type === 'block-end' && item.value.block.type === 'tool-call') break;
+    }
+    controller.abort();
+    await assert.rejects(stream.next(), { name: 'AbortError' });
+    assert.equal(f.model.describe().activeRequests, 0);
+  } finally {
+    await stream.return();
+  }
+});
+
+test('cancelling a pending model lookup or attachment read does not wait for the provider', async t => {
+  const f = await fixture(t);
+  for (const step of ['status', 'image']) {
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const stall = async () => {
+      started.resolve();
+      await resume.promise;
+    };
+    const adapter = new EngineAdapter(f.runtime.models, async ref => {
+      await stall();
+      return { ref, data: Buffer.alloc(0) };
+    });
+    const controller = new AbortController();
+    if (step === 'status') t.mock.method(f.model, 'status', stall);
+    const pending = step === 'status'
+      ? adapter.resolveModel(PROVIDER, f.model.id, controller.signal)
+      : adapter.stream({ provider: PROVIDER, model: f.model.id, signal: controller.signal,
+          messages: [{ role: 'user', content: [{ type: 'image', attachment: { mediaType: 'image/png' } as any }] }] }).next();
+    await started.promise;
+    controller.abort();
+    try {
+      await assert.rejects(Promise.race([
+        pending, new Promise(resolve => setTimeout(resolve, 500).unref()),
+      ]), { name: 'AbortError' });
+    } finally {
+      resume.resolve();
+      await pending.catch(() => {});
+    }
+    assert.equal(f.generate.calls.length, 0);
+  }
 });
 
 test('image input reads the DSH attachment and cancellation releases the model', async t => {
@@ -382,6 +508,27 @@ test('image input reads the DSH attachment and cancellation releases the model',
   await abandoned.return();
   assert.equal(f.model.describe().activeRequests, 0);
   assert.equal(f.cleaned(), 3);
+});
+
+test('cancelling a plugin load preview stops the pending inspection', { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  const entered = Promise.withResolvers<void>();
+  const drained = Promise.withResolvers<void>();
+  t.mock.method(f.runtime.models, 'inspect', async (_record, _analysis, _settings, signal?: AbortSignal) => {
+    assert.ok(signal);
+    entered.resolve();
+    if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    drained.resolve();
+    signal.throwIfAborted();
+    return {};
+  });
+  const ctrl = new AbortController();
+  const preview = f.call('models/load-plan', { id: f.model.id, options: {} }, ctrl.signal);
+  await entered.promise;
+  ctrl.abort();
+  assert.equal((await preview).ok, false);
+  await drained.promise;
+  assert.equal(f.model.describe().state, 'unloaded');
 });
 
 test('RPC rejects untrusted, invalid and canceled requests without writes', async t => {

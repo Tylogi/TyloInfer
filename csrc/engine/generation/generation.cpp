@@ -87,7 +87,7 @@ std::size_t save_session(models::State& state, state::Sessions& sessions,
     if (position <= 0 || static_cast<std::size_t>(position) > history.size()) return 0;
     if (!media.empty() && media.front().begin >= static_cast<std::size_t>(position)) return 0;
     if (mtp && (!last_hidden || !last_hidden.defined() || position <= 1)) return 0;
-    if (sessions.host_snapshots() && !sessions.persistent_prefix_enabled()) return 0;
+    if (!sessions.snapshot_enabled()) return 0;
     const auto started = timing_phase ? SessionClock::now() : SessionClock::time_point{};
     try {
         std::vector<std::int64_t> tokens(history.begin(), history.begin() + position);

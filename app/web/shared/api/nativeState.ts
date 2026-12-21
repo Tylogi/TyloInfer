@@ -1,28 +1,52 @@
-import { getApiBaseUrl, getApiToken, request } from './client';
+import { apiConnectionRevision, request } from './client';
 import { modelObjects, type ModelDescription, type ModelStatus } from './resources/modelObjects';
 import type { Hardware } from '../../../shared/inference/hardware';
-import { statusWithCapabilities } from '@shared/views/runtimeViews';
+import { waitWithSignal } from '@shared/inference/wait';
+import { RuntimeCapabilityCache } from '@shared/views/runtimeViews';
 
-let scope = '';
-const samples = new Map<string, { until: number; value: Promise<unknown> }>();
-export function cached<T>(key: string, read: () => Promise<T>, ttl = 250): Promise<T> {
-  const current = `${getApiBaseUrl()}\0${getApiToken()}`;
-  if (current !== scope) { samples.clear(); scope = current; }
-  const previous = samples.get(key);
-  if (previous && previous.until > Date.now()) return previous.value as Promise<T>;
-  const value = read();
-  samples.set(key, { until: Date.now() + ttl, value });
-  void value.catch(() => { if (samples.get(key)?.value === value) samples.delete(key); });
-  return value;
+const capabilities = new RuntimeCapabilityCache();
+let scope = -1;
+type Sample = { until: number; value: Promise<unknown>; controller: AbortController; readers: number; settled: boolean };
+const samples = new Map<string, Sample>();
+export async function cached<T>(key: string, read: (signal: AbortSignal) => Promise<T>, ttl = 250, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
+  const current = apiConnectionRevision();
+  if (current !== scope) { invalidateNativeState(); scope = current; }
+  const now = Date.now();
+  // Analysis includes full tensor tables. Retain only the selected checkpoint.
+  for (const [id, sample] of samples)
+    if (sample.until <= now || (key.startsWith('analysis:') && id.startsWith('analysis:') && id !== key))
+      samples.delete(id);
+  let sample = samples.get(key);
+  if (!sample) {
+    const controller = new AbortController();
+    const value = read(controller.signal);
+    const created = { until: now + ttl, value, controller, readers: 0, settled: false };
+    sample = created;
+    samples.set(key, created);
+    void value.then(() => { created.settled = true; }, () => {
+      created.settled = true;
+      if (samples.get(key) === created) samples.delete(key);
+    });
+  }
+  sample.readers++;
+  try {
+    return await waitWithSignal(sample.value as Promise<T>, signal);
+  } finally {
+    // Closing one panel must not cancel the same inspection for a pending load.
+    if (!--sample.readers && !sample.settled && signal?.aborted) {
+      if (samples.get(key) === sample) samples.delete(key);
+      sample.controller.abort(signal.reason);
+    }
+  }
 }
 export const nativeModels = () => cached('models', () => modelObjects.list());
 export const hardware = () => cached('hardware', () => request<Hardware>('/api/hardware'), 1000);
 export const nativeStatus = (id: string): Promise<ModelStatus> => cached(`status:${id}`, async () => {
   const status = await modelObjects.status(id);
-  if (status.state !== 'loaded') { samples.delete(`capabilities:${id}`); return status; }
-  return statusWithCapabilities(status, await cached(`capabilities:${id}`, () => modelObjects.capabilities(id), 60000));
+  return capabilities.merge(status, () => modelObjects.capabilities(id));
 });
-export function invalidateNativeState() { samples.clear(); }
+export function invalidateNativeState() { samples.clear(); capabilities.clear(); }
 export async function selectModel(id?: string | null): Promise<ModelDescription> {
   const list = await nativeModels();
   const model = id ? list.find(m => m.id === id || m.name === id) : list.find(m => m.state === 'loaded');

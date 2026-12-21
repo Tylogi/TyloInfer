@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, toNamespacedPath } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ServerError } from "../errors.ts";
 
@@ -12,7 +12,16 @@ export class Database {
   constructor(path: string) {
     if (path !== ":memory:")
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    this.connection = new DatabaseSync(path);
+    this.connection = new DatabaseSync(path === ":memory:" ? path : toNamespacedPath(path));
+    try {
+      this.initialize();
+    } catch (error) {
+      this.connection.close();
+      throw error;
+    }
+  }
+
+  private initialize(): void {
     const application = this.connection
       .prepare("PRAGMA application_id")
       .get() as { application_id: number };
@@ -25,7 +34,6 @@ export class Database {
       application.application_id !== APPLICATION_ID &&
       (tables.length || application.application_id !== 0)
     ) {
-      this.connection.close();
       throw new ServerError(
         409,
         "foreign_database",
@@ -51,11 +59,13 @@ export class Database {
       this.connection.exec(savepoint ? `RELEASE ${savepoint}` : "COMMIT");
       return result;
     } catch (error) {
-      this.connection.exec(
-        savepoint
-          ? `ROLLBACK TO ${savepoint}; RELEASE ${savepoint}`
-          : "ROLLBACK",
-      );
+      // SQLite can already have rolled back the entire transaction on a write failure.
+      if (this.connection.isTransaction)
+        this.connection.exec(
+          savepoint
+            ? `ROLLBACK TO ${savepoint}; RELEASE ${savepoint}`
+            : "ROLLBACK",
+        );
       throw error;
     }
   }

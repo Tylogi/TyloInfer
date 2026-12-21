@@ -68,8 +68,8 @@ export const modelObjects = {
       await request<{ models: ModelDescription[] }>(`/api/models${query.size ? '?' + query : ''}`)
     ).models;
   },
-  get(id: string): Promise<ModelDescription> {
-    return request(endpoint(id));
+  get(id: string, signal?: AbortSignal): Promise<ModelDescription> {
+    return request(endpoint(id), { signal });
   },
   register(path: string): Promise<ModelDescription> {
     return request('/api/models', { method: 'POST', body: JSON.stringify({ path }) });
@@ -88,16 +88,16 @@ export const modelObjects = {
   configureModels(value: Partial<ModelsConfiguration>): Promise<ModelsConfiguration> {
     return request('/api/models/configuration', { method: 'PUT', body: JSON.stringify(value) });
   },
-  loadPlan(id: string, options: LoadOptions = {}): Promise<LoadPlan> {
-    return request(`${endpoint(id)}/load-plan`, { method: 'POST', body: JSON.stringify(options) });
+  loadPlan(id: string, options: LoadOptions = {}, signal?: AbortSignal): Promise<LoadPlan> {
+    return request(`${endpoint(id)}/load-plan`, { method: 'POST', body: JSON.stringify(options), signal });
   },
-  cacheEntries(id: string, query: CacheQuery = {}): Promise<CacheInventory> {
+  cacheEntries(id: string, query: CacheQuery = {}, signal?: AbortSignal): Promise<CacheInventory> {
     const params = new URLSearchParams(
       Object.entries(query)
         .filter(([, value]) => value !== undefined)
         .map(([key, value]) => [key, String(value)]),
     );
-    return request(`${endpoint(id)}/cache/entries?${params}`);
+    return request(`${endpoint(id)}/cache/entries?${params}`, { signal });
   },
   cacheText(
     id: string,
@@ -105,9 +105,11 @@ export const modelObjects = {
     digest: string,
     offset = 0,
     limit = 16384,
+    signal?: AbortSignal,
   ): Promise<{ text: string; tokens: number; characters: number; offset: number; limit: number }> {
     return request(
       `${endpoint(id)}/cache/text?${new URLSearchParams({ namespace, id: digest, offset: String(offset), limit: String(limit) })}`,
+      { signal },
     );
   },
   purgeCache(

@@ -1,3 +1,4 @@
+#include "engine/backends/cuda/native/env.h"
 #include "execution_fixture.h"
 
 #include "engine/generation/decode.h"
@@ -31,8 +32,17 @@ void require(bool ok, const char* message) {
 void exact(const Tensor& a, const Tensor& b, const char* message) {
     const auto x = a.dense().cpu().contiguous();
     const auto y = b.dense().cpu().contiguous();
-    require(x.sizes() == y.sizes() && x.scalar_type() == y.scalar_type()
-        && std::memcmp(x.data_ptr(), y.data_ptr(), x.nbytes()) == 0, message);
+    require(x.sizes() == y.sizes() && x.scalar_type() == y.scalar_type(), message);
+    const auto* left = static_cast<const unsigned char*>(x.data_ptr());
+    const auto* right = static_cast<const unsigned char*>(y.data_ptr());
+    const auto bytes = x.nbytes();
+    if (std::memcmp(left, right, bytes) == 0) return;
+    const auto first = std::mismatch(left, left + bytes, right).first - left;
+    std::size_t count = 0;
+    for (std::size_t i = first; i < bytes; ++i) count += left[i] != right[i];
+    std::cerr << "Differing bytes: " << count << '/' << bytes << ", first at " << first
+              << " (" << int(left[first]) << " vs " << int(right[first]) << ")\n";
+    throw std::runtime_error(message);
 }
 
 template<class T>
@@ -172,6 +182,13 @@ int main(int argc, char** argv) try {
                 "Invalid predictor test KV precision");
         } else paths.emplace_back(std::filesystem::u8path(argv[i]));
     }
+    if (paths.empty()) {
+        if (const auto path = tyloi::cuda::env_value("TYLOINFER_TEST_QWEN35_MTP_MODEL")) {
+            paths.push_back(std::filesystem::u8path(*path));
+            if (const auto head = tyloi::cuda::env_value("TYLOINFER_TEST_QWEN35_MTP_HEAD"))
+                paths.push_back(std::filesystem::u8path(*head));
+        }
+    }
     if (paths.empty() || paths.size() > 2) {
         std::cout << "Supply a Qwen GGUF with native MTP or a separate MTP GGUF companion [--kv-bits=8]\n";
         return 77;
@@ -238,7 +255,13 @@ int main(int argc, char** argv) try {
                     verify_on_target(execution, *model, *queued, ids, draft->ids, expected, options);
                 }
                 require(ops::read_integers(draft->ids) == expected, "Device draft differs from scalar draft");
-                check_cache(*predictor, *reference, *queued, final_row(hidden));
+                try {
+                    check_cache(*predictor, *reference, *queued, final_row(hidden));
+                } catch (...) {
+                    std::cerr << "Predictor case " << cases << ", " << (dtype == kFloat16 ? "F16" : "F32")
+                              << ", rows=" << rows << ", depth=" << depth << '\n';
+                    throw;
+                }
                 const auto follow = [&](MtpState& state) {
                     const auto step = predictor->step(state, final_row(h), final_row(input), {}, options);
                     return model->logits(step.sample_hidden);

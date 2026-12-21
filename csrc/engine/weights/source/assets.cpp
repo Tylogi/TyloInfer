@@ -1,5 +1,6 @@
 #include "engine/weights/source/assets.h"
 
+#include "engine/io/path.h"
 #include "engine/weights/source/json.h"
 
 #include <algorithm>
@@ -16,7 +17,7 @@ constexpr std::string_view kAssetPrefix = "__mfq_asset__/";
 
 void Assets::add(std::string name, const std::filesystem::path& path) {
     std::error_code asset_error;
-    const auto resolved = std::filesystem::canonical(path, asset_error);
+    const auto resolved = canonical_native_path(path, asset_error);
     if (asset_error || !std::filesystem::is_regular_file(resolved, asset_error) ||
         asset_error || std::filesystem::file_size(resolved, asset_error) == 0 ||
         asset_error) {
@@ -45,7 +46,7 @@ void Assets::add_directory(const std::filesystem::path& directory) {
     std::error_code directory_error;
     if (!std::filesystem::is_directory(directory, directory_error) ||
         directory_error) return;
-    const auto resolved = std::filesystem::canonical(directory, directory_error);
+    const auto resolved = canonical_native_path(directory, directory_error);
     if (directory_error) {
         throw std::runtime_error(
             "cannot resolve native HF runtime asset directory: " +

@@ -8,6 +8,30 @@ export function statusWithCapabilities(status: ModelStatus, capabilities: Record
   return { ...status, runtime: { ...Object.fromEntries(keys.filter(key => key in capabilities).map(key => [key, capabilities[key]])), ...status.runtime } };
 }
 
+// A model can unload and restart between polls without ever being observed offline.
+export class RuntimeCapabilityCache {
+  private entries = new Map<string, { instance: string; until: number; value: Promise<Record<string, unknown>> }>();
+
+  clear() { this.entries.clear(); }
+
+  async merge(status: ModelStatus, read: () => Promise<Record<string, unknown>>): Promise<ModelStatus> {
+    const now = Date.now();
+    for (const [id, entry] of this.entries) if (entry.until <= now) this.entries.delete(id);
+    const instance = status.runtime?.instance_id;
+    if (status.state !== 'loaded' || typeof instance !== 'string' || !instance) {
+      this.entries.delete(status.id);
+      return status.state === 'loaded' ? statusWithCapabilities(status, await read()) : status;
+    }
+    let cached = this.entries.get(status.id);
+    if (cached?.instance !== instance) {
+      cached = { instance, until: now + 60_000, value: read() };
+      this.entries.set(status.id, cached);
+      cached.value.catch(() => { if (this.entries.get(status.id) === cached) this.entries.delete(status.id); });
+    }
+    return statusWithCapabilities(status, await cached.value);
+  }
+}
+
 export function memoryView(s: Record<string, unknown>): RuntimeMemoryResources {
   const result: Record<string, unknown> = { ...record(s.memory) };
   const fields: Record<string, string> = {
@@ -32,6 +56,16 @@ export function memoryView(s: Record<string, unknown>): RuntimeMemoryResources {
       .flatMap(key => typeof s[`gpu_${device_id}_${key}`] === 'number' ? [[key, s[`gpu_${device_id}_${key}`]]] : [])) }));
   return result as unknown as RuntimeMemoryResources;
 }
+export function hasRuntime(m: ModelStatus) {
+  return m.state !== 'unloaded' && m.state !== 'deleted';
+}
+
+export function selectRuntime(models: ModelStatus[], id?: string | null) {
+  if (id) return models.find(m => hasRuntime(m) && (m.id === id || m.name === id));
+  return models.find(m => m.state === 'loaded') ?? models.find(m => m.state === 'loading') ??
+    models.find(m => m.state === 'unloading') ?? models.find(m => m.state === 'failed');
+}
+
 export function instanceView(m: ModelStatus): RuntimeInstance {
   const s = m.runtime ?? {}, memory = memoryView(s);
   return { id: m.id, model: m.name, state: m.state === 'loaded' ? m.activeRequests ? 'busy' : 'ready' : m.state as RuntimeInstance['state'],
@@ -47,8 +81,10 @@ export function instanceView(m: ModelStatus): RuntimeInstance {
     error: m.error ? { code: 'model_failed', message: m.error, retryable: false, details: {} } : null };
 }
 export function statusView(m: ModelStatus | undefined, hw: Hardware): RuntimeStatus {
+  if (m && !hasRuntime(m)) m = undefined;
   const s = m?.runtime ?? {};
-  return { ...s, instance_id: m?.id, model: m?.name, runtime_state: m?.state === 'loading' ? 'loading' : 'ready', reloading: m?.state === 'loading',
+  const state = m?.state === 'loaded' ? (m.activeRequests ? 'busy' : 'ready') : m?.state ?? 'idle';
+  return { ...s, instance_id: m?.id, model: m?.name, runtime_state: state, reloading: state === 'loading',
     backend: text(s.backend, 'unknown'), memory_architecture: hw.memoryArchitecture, unified_memory: hw.memoryArchitecture === 'unified',
     host_memory_total_bytes: hw.host.totalBytes, host_memory_available_bytes: hw.host.availableBytes,
     device_memory_total_bytes: hw.devices.reduce((n, d) => n + (d.totalBytes ?? 0), 0),

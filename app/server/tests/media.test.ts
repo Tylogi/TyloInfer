@@ -90,6 +90,28 @@ test('uploads are content addressed, streamed, and bounded', async (t) => {
   assert.deepEqual(await readdir(media.directory), [record.id]);
 });
 
+test('failed media registration removes the new file and keeps earlier attachments usable', async t => {
+  const { database, media } = await fixture(t);
+  const details = { name: 'sample.txt', mimeType: 'text/plain' };
+  const old = await media.put(Buffer.from('saved'), details);
+  database.connection.exec(`CREATE TEMP TRIGGER unavailable BEFORE INSERT ON media
+    BEGIN SELECT RAISE(ROLLBACK,'registration failed'); END`);
+  await assert.rejects(media.put(Buffer.from('lost'), details), /registration failed/);
+  assert.deepEqual(await readdir(media.directory), [old.id]);
+  assert.equal((await media.read(old.id)).toString(), 'saved');
+  database.connection.exec(`
+    DROP TRIGGER unavailable;
+    CREATE TABLE media_receipts(id TEXT REFERENCES media(id) DEFERRABLE INITIALLY DEFERRED);
+    CREATE TRIGGER reject_commit AFTER INSERT ON media BEGIN INSERT INTO media_receipts VALUES('missing'); END;
+  `);
+  await assert.rejects(media.put(Buffer.from('lost'), details), /FOREIGN KEY/);
+  assert.deepEqual(await readdir(media.directory), [old.id]);
+  database.connection.exec('DROP TRIGGER reject_commit');
+  const attempts = await Promise.all(Array.from({ length: 4 }, () => media.put(Buffer.from('lost'), details)));
+  assert.equal(new Set(attempts.map(m => m.id)).size, 1);
+  assert.equal((await readdir(media.directory)).length, 2);
+});
+
 test('media rejects paths, symlinks, and changed contents', async (t) => {
   const { directory, media } = await fixture(t);
   assert.throws(() => media.get('../server.sqlite'), { code: 'invalid_media_id' });

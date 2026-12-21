@@ -1,20 +1,21 @@
 import { visionInputs } from '@shared/inference/media/capabilities';
 import { servingView, resourceView } from '@shared/views/telemetry';
 import type { RuntimeCapabilities, RuntimeInstance, RuntimeStatus, RuntimeResources, ServingStatistics } from '@shared/types/api';
-import { request } from './client';
+import { request, apiConnectionRevision, assertApiConnection } from './client';
 import { hardware, nativeModels, nativeStatus, selectModel, invalidateNativeState } from './nativeState';
 import { modelObjects } from './resources/modelObjects';
-import { instanceView, statusView } from './runtimeViews';
+import { hasRuntime, instanceView, selectRuntime, statusView } from './runtimeViews';
 import { record, numeric } from './nativeViews';
 import { serverPolicy } from './nativePolicy';
 
 export async function runtimeInstances(): Promise<RuntimeInstance[]> {
-  const list = (await nativeModels()).filter(m => !['unloaded', 'deleted'].includes(m.state));
-  return Promise.all(list.map(async m => instanceView(await nativeStatus(m.id))));
+  const list = (await nativeModels()).filter(hasRuntime);
+  const statuses = await Promise.all(list.map(m => nativeStatus(m.id)));
+  return statuses.filter(hasRuntime).map(instanceView);
 }
 export async function runtimeStatus(id?: string | null): Promise<RuntimeStatus> {
   const [list, hw, policy] = await Promise.all([nativeModels(), hardware(), serverPolicy()]);
-  const m = list.find(m => id ? m.id === id || m.name === id : m.state === 'loaded');
+  const m = selectRuntime(list, id);
   return { ...statusView(m ? await nativeStatus(m.id) : undefined, hw), mtp_service_enabled: policy.mtpEnabled,
     active_requests: list.reduce((n, m) => n + m.activeRequests, 0) };
 }
@@ -51,9 +52,18 @@ export async function modelAliases() {
   return { aliases: Object.fromEntries(aliases.map(a => [a.alias, models.find(m => m.id === a.modelId)?.name ?? a.modelId])) };
 }
 export async function configureModelAliases(aliases: Record<string, string>) {
+  const revision = apiConnectionRevision();
   const before = await modelObjects.aliases();
-  for (const [name, id] of Object.entries(aliases)) await modelObjects.setAlias(name, (await selectModel(id)).id);
-  for (const a of before) if (!(a.alias in aliases)) await modelObjects.removeAlias(a.alias);
+  const targets = await Promise.all(Object.entries(aliases).map(async ([name, id]) =>
+    [name, (await selectModel(id)).id] as const));
+  for (const [name, id] of targets) {
+    assertApiConnection(revision);
+    await modelObjects.setAlias(name, id);
+  }
+  for (const a of before) if (!Object.hasOwn(aliases, a.alias)) {
+    assertApiConnection(revision);
+    await modelObjects.removeAlias(a.alias);
+  }
   return modelAliases();
 }
 export async function configureInstance(id: string, p: { pinned?: boolean; idle_ttl_seconds?: number | null; dflash2_enabled?: boolean; mtp_enabled?: boolean }) {

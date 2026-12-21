@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rm, mkdir, realpath } from "node:fs/promises";
+import { mkdtemp, writeFile, rm, mkdir, realpath, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -11,16 +11,18 @@ import { Media } from "../../shared/inference/media/media.ts";
 import { Downloads } from "../../shared/inference/models/downloads/index.ts";
 import { Hub } from "../../shared/inference/models/hub.ts";
 import { Api } from "../api/server.ts";
+import { HttpRequest } from "../api/http.ts";
+import { servingView } from "../../shared/views/telemetry.ts";
 import { request as httpRequest } from "node:http";
 import { createConnection } from "node:net";
 import { once } from "node:events";
 import { WebSocket } from "ws";
 
-async function fixture(token?: string) {
-  const directory = await mkdtemp(join(tmpdir(), "tylo-api-"));
+async function fixture(token?: string, existing?: string) {
+  const directory = existing ?? await mkdtemp(join(tmpdir(), "tylo-api-"));
   const database = new Database(join(directory, "server.sqlite"));
   const media = new Media(database, join(directory, "media"));
-  await writeFile(join(directory, "fixture.gguf"), "GGUFweights");
+  if (!existing) await writeFile(join(directory, "fixture.gguf"), "GGUFweights");
   const models = new Models(database, {
     roots: [directory],
     executable: process.execPath,
@@ -34,8 +36,10 @@ async function fixture(token?: string) {
   const sessions = new Sessions(database, media);
   const downloads = new Downloads(database, join(directory, "downloads"));
   const web = join(directory, "web");
-  await mkdir(web);
-  await writeFile(join(web, "index.html"), "<html>Studio</html>");
+  if (!existing) {
+    await mkdir(web);
+    await writeFile(join(web, "index.html"), "<html>Studio</html>");
+  }
   const hub = new Hub();
   const api = new Api({
     database,
@@ -67,12 +71,14 @@ async function fixture(token?: string) {
     api,
     url,
     call,
-    async close() {
-      await api.close();
-      await models.close();
-      await downloads.close();
-      database.close();
-      await rm(directory, { recursive: true, force: true });
+    async close(keepFiles = false) {
+      if (database.connection.isOpen) {
+        await api.close();
+        await models.close();
+        await downloads.close();
+        database.close();
+      }
+      if (!keepFiles) await rm(directory, { recursive: true, force: true });
     },
   };
 }
@@ -118,6 +124,76 @@ test("download storage reports capacity and validates the eviction switch", asyn
   const changed = await f.call('/api/downloads/storage', 'PUT', { evictPrefixCache: true });
   assert.equal(changed.status, 200);
   assert.equal((await changed.json()).directory.evictPrefixCache, true);
+});
+
+test("metric windows handle offsets and count only new generations across polls", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const add = f.database.connection.prepare(
+    "INSERT INTO model_metrics(model_id,created_at,usage,metrics) VALUES(?,?,?,?)",
+  );
+  const insert = (date: string, latency?: number) => add.run("model", date,
+    JSON.stringify({ prompt_tokens: 5, completion_tokens: 4, prompt_tokens_details: { cached_tokens: 2 } }),
+    JSON.stringify({ prefill_ms: 7, first_step_tokens: 1, decode_ms: 9, ttft_ms: latency }));
+  const since = "2026-01-01T10:00:00+02:00";
+  const get = (when?: string) => f.models.metricTotals(when);
+  assert.equal(get()?.requests, 0);
+  insert("2026-01-01T07:59:59.000Z", 10);
+  insert("2026-01-01T08:00:00.000Z", 20);
+  assert.equal(get(since)?.requests, 1);
+  assert.equal(get()?.ttftMs, 15);
+  insert("2026-01-01T08:00:01.000Z");
+  insert("2026-01-01T08:00:02.000Z", 60);
+  const session = get(since);
+  assert.deepEqual({ ...session }, {
+    requests: 3, startedAt: "2026-01-01T08:00:00.000Z", promptTokens: 15,
+    completionTokens: 12, decodeTokens: 9, prefillTokens: 9, cachedTokens: 6,
+    timedPrefillTokens: 9, timedDecodeTokens: 9,
+    prefillMs: 21, decodeMs: 27, ttftMs: 40,
+  });
+  assert.equal(get()?.ttftMs, 30);
+  assert.equal(get("2026-01-02T00:00:00Z")?.requests, 0);
+  assert.deepEqual(get(since), session);
+  assert.equal(get()?.requests, 4);
+});
+
+test("cached and untimed tokens do not inflate generation rates", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const usage = { prompt_tokens: 1100, completion_tokens: 51 };
+  const timing = { prefill_ms: 100, decode_ms: 1000, first_step_tokens: 1 };
+  for (const [index, metrics] of [timing, { first_step_tokens: 1 }, { ...timing, cached_tokens: 1000 }].entries()) {
+    f.models.recordMetrics("sample", index === 2 ? usage :
+      { ...usage, prompt_tokens_details: { cached_tokens: 1000 } }, metrics);
+    const totals = await (await f.call("/api/metrics/summary")).json();
+    const view = servingView(totals, [], "session", totals.sessionStartedAt).totals;
+    assert.equal(view.prefill_tokens, 100 * (index + 1));
+    assert.equal(view.cached_tokens, 1000 * (index + 1));
+    assert.equal(view.completion_tokens, 51 * (index + 1));
+    assert.equal(view.prefill_tps, 1000);
+    assert.equal(view.decode_tps, 50);
+  }
+});
+
+test("an unavailable metrics table cannot turn a completed tool call into a failed request", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = (await f.models.list())[0]!.id;
+  const session = f.sessions.create({});
+  const run = (requestId: string) => f.call(`/api/sessions/${session.id}/generate`, "POST", {
+    requestId, model, expectedRevision: session.snapshot().revision,
+    messages: [{ role: "user", content: "fixture:parallel-tools" }],
+  });
+  f.database.connection.exec(`CREATE TEMP TRIGGER busy BEFORE INSERT ON model_metrics
+    BEGIN SELECT RAISE(ABORT,'metrics write unavailable'); END`);
+  const reply = await run("busy");
+  assert.equal(reply.status, 200);
+  assert.equal((await reply.json()).result.message.tool_calls.length, 2);
+  assert.equal(session.request("busy").state, "completed");
+  assert.equal(f.models.metricTotals().requests, 0);
+  f.database.connection.exec("DROP TRIGGER busy");
+  assert.equal((await (await run("available")).json()).request.state, "completed");
+  assert.equal(f.models.metricTotals().requests, 1);
 });
 
 test("metric totals include more than the recent 100 requests", async t => {
@@ -274,6 +350,36 @@ test("HTTP uses model objects, native generation and standard chat protocols", a
   }
 });
 
+test("rewind and delete release the session on the original worker after an alias moves", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const first = await f.models.get('fixture');
+  const path = join(f.directory, 'second.gguf');
+  await writeFile(path, 'GGUFweights');
+  const second = await f.models.register(path);
+  const oldClose = t.mock.method(first, 'closeContext');
+  const newClose = t.mock.method(second, 'closeContext');
+  for (const action of ['rewind', 'delete']) {
+    const session = f.sessions.create({});
+    const url = '/api/sessions/' + session.id;
+    await f.models.setAlias('chat', first.id);
+    const result = await f.call(url + '/generate', 'POST', {
+      requestId: 'turn', expectedRevision: 0, model: 'chat',
+      messages: [{ role: 'user', content: 'hello' }],
+    });
+    assert.equal(result.status, 200, await result.text());
+    assert.equal(session.request('turn').model, 'chat');
+    f.models.removeAlias('chat');
+    await f.models.setAlias('chat', second.id);
+    const response = action === 'delete' ? await f.call(url, 'DELETE')
+      : await f.call(url + '/rewind', 'POST', { messageId: null, expectedRevision: session.snapshot().revision });
+    assert.equal(response.status, 200, await response.text());
+    assert.equal(oldClose.mock.calls.at(-1)?.arguments[0], session.id);
+    assert.equal(newClose.mock.callCount(), 0);
+    f.models.removeAlias('chat');
+  }
+});
+
 test("unknown session models leave the request ID, history and revision available for retry", async t => {
   const f = await fixture();
   t.after(() => f.close());
@@ -306,6 +412,527 @@ test("unsupported media on first use does not break the next text turn", async t
   assert.equal(session.messages().length, 2);
 });
 
+test("routed sessions preserve the usage sent after completion by a peer server", async t => {
+  const upstream = await fixture();
+  t.after(() => upstream.close());
+  const f = await fixture();
+  t.after(() => f.close());
+  f.models.saveNode({ name: "peer", url: upstream.url, enabled: true });
+  await f.models.listNodes(true);
+  const remote = (await f.models.list()).find(m => m.source === "remote");
+  assert.ok(remote);
+  const session = f.sessions.create({});
+  const response = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
+    requestId: "first", expectedRevision: 0, model: remote.id,
+    messages: [{ role: "user", content: "fixture:tools" }],
+  });
+  const body = await response.json();
+  assert.equal(response.status, 200, body.error?.message);
+  assert.equal(session.request("first").state, "completed");
+  assert.equal(body.result.message.tool_calls[0].function.name, "weather");
+  assert.equal(body.result.usage.prompt_tokens_details.cached_tokens, 1);
+  assert.equal(body.request.metrics.usage.completion_tokens, 3);
+  const cancelled = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
+    requestId: "cancelled", expectedRevision: session.snapshot().revision, model: remote.id,
+    messages: [{ role: "user", content: "fixture:canceled" }],
+  });
+  assert.equal(cancelled.status, 499);
+  assert.equal(session.request("cancelled").state, "cancelled");
+  assert.equal(session.messages().length, 3);
+  assert.equal(f.models.resources().loadedModels, 0);
+});
+
+test("reciprocal nodes never import each other's remote aliases", async t => {
+  const left = await fixture();
+  t.after(() => left.close());
+  const right = await fixture();
+  t.after(() => right.close());
+  left.models.saveNode({ name: "peer", url: right.url, enabled: true });
+  right.models.saveNode({ name: "peer", url: left.url, enabled: true });
+  for (let pass = 0; pass < 3; ++pass) {
+    await Promise.all([left, right].map(f => f.models.listNodes(true)));
+    for (const f of [left, right]) {
+      const models = await f.models.list();
+      assert.equal(models.filter(m => m.source === "remote").length, 1);
+      assert.equal(models.filter(m => m.source === "local").length, 1);
+    }
+  }
+});
+
+test("a circular model mapping terminates and releases both nodes before the next turn", { timeout: 8000 }, async t => {
+  const left = await fixture();
+  t.after(() => left.close());
+  const right = await fixture();
+  t.after(() => right.close());
+  const a = (await left.models.list())[0]!.id;
+  const b = (await right.models.list())[0]!.id;
+  left.models.saveNode({ name: "peer", url: right.url, enabled: true, models: { [a]: b } });
+  right.models.saveNode({ name: "peer", url: left.url, enabled: true, models: { [b]: a } });
+  const send = globalThis.fetch;
+  let hops = 0;
+  t.mock.method(globalThis, "fetch", (url: string, options: RequestInit) => {
+    // Bound the fixture even if recursion protection regresses.
+    if (++hops > 3) return Promise.resolve(new Response(null, { status: 503 }));
+    return send(url, options);
+  });
+  const source = await left.models.get(a);
+  const target = await right.models.get(b);
+  const generate = () => Array.fromAsync(source.generate([{ role: "user", content: "test" }]));
+  const events = await generate();
+  assert.equal(events.filter(event => event.event === "complete").length, 1);
+  assert.equal(hops, 2);
+  assert.equal(source.describe().activeRequests, 0);
+  assert.equal(target.describe().activeRequests, 0);
+  await target.unload();
+  left.models.configure({ localFallback: false });
+  right.models.configure({ localFallback: false });
+  hops = 0;
+  await assert.rejects(generate(), { status: 508 });
+  assert.equal(hops, 2);
+  assert.equal(source.describe().activeRequests, 0);
+  assert.equal(target.describe().activeRequests, 0);
+  right.models.configure({ preferRemote: false });
+  hops = 0;
+  assert.equal((await generate()).filter(event => event.event === "complete").length, 1);
+  assert.equal(hops, 1);
+});
+
+test("routed sessions reject duplicate or late output after completion", async t => {
+  const upstream = await fixture();
+  t.after(() => upstream.close());
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await upstream.models.get((await upstream.models.list())[0]!.id);
+  f.models.saveNode({ name: "peer", url: upstream.url, enabled: true });
+  await f.models.listNodes(true);
+  const remote = (await f.models.list()).find(m => m.source === "remote");
+  assert.ok(remote);
+  const done = { event: "complete", finish_reason: "stop" } as const;
+  const usage = { event: "usage", usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 } } as const;
+  const delta = { event: "delta", delta: { content: "late" } } as const;
+  const generate = t.mock.method(model, "generate");
+  for (const extra of [done, usage, delta]) {
+    generate.mock.mockImplementationOnce(async function* () {
+      yield done;
+      yield usage;
+      yield extra;
+    });
+    const session = f.sessions.create({});
+    const response = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
+      requestId: "invalid", expectedRevision: 0, model: remote.id,
+      messages: [{ role: "user", content: "hello" }],
+    });
+    assert.equal(response.status, 502);
+    assert.equal((await response.json()).error.code, "remote_protocol");
+    assert.equal(session.messages().length, 1);
+    assert.equal(session.request("invalid").state, "failed");
+  }
+});
+
+test("invalid sampling is rejected before loading or accepting a session turn", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get((await f.models.list())[0]!.id);
+  const session = f.sessions.create({});
+  const messages = [{ role: "user", content: "test" }];
+  for (const options of [
+    { mtpMaxDraftTokens: 0 }, { mtpMaxDraftTokens: 8 }, { topP: 0 }, { topK: 1025 },
+    { temperature: 11 }, { repetitionPenalty: 0 }, { presencePenalty: -3 }, { frequencyPenalty: 2.1 },
+    { temperature: 1, topP: 0.9, topK: 0 }, { maxTokens: 2147483648 },
+  ]) {
+    const res = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
+      model: model.id, expectedRevision: 0, requestId: "invalid", messages, options,
+    });
+    assert.equal(res.status, 400, JSON.stringify(options));
+    assert.equal((await res.json()).error.code, "invalid_sampling");
+  }
+  assert.equal(session.messages().length, 0);
+  assert.equal(model.describe().state, "unloaded");
+});
+
+test("chat completions forward the documented draft controls", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get((await f.models.list())[0]!.id);
+  const generate = t.mock.method(model, "generate");
+  for (const enabled of [true, false]) {
+    const response = await f.call("/v1/chat/completions", "POST", {
+      model: model.id, messages: [{ role: "user", content: "test" }],
+      enable_mtp: enabled, mtp_max_draft_tokens: 3,
+    });
+    assert.equal(response.status, 200);
+    await response.json();
+    const sent = generate.mock.calls.at(-1)!.arguments[1];
+    assert.equal(sent?.enableMtp, enabled);
+    assert.equal(sent?.mtpMaxDraftTokens, 3);
+  }
+});
+
+test("worker exit interrupts both sessions and concurrent retries share a fresh worker", { timeout: 8000 }, async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get((await f.models.list())[0]!.id);
+  const a = f.sessions.create({}), b = f.sessions.create({});
+  const generate = (session: typeof a, requestId: string, content: string, stream = false) =>
+    f.call(`/api/sessions/${session.id}/generate`, "POST", {
+      requestId, model: model.id, stream, expectedRevision: session.snapshot().revision,
+      messages: [{ role: "user", content }],
+    });
+  const response = await generate(a, "first", "fixture:park-tools", true);
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let wire = "";
+  while (!wire.includes("read-2")) {
+    const chunk = await reader.read();
+    assert.ok(!chunk.done);
+    wire += chunk.value;
+  }
+  const crash = await generate(b, "first", "fixture:exit-worker");
+  assert.ok([502, 503].includes(crash.status));
+  await crash.body?.cancel();
+  while (!(await reader.read()).done) { /* Drain the interrupted stream. */ }
+  for (const session of [a, b]) {
+    assert.equal(session.request("first").state, "failed");
+    assert.equal(session.messages().length, 1);
+  }
+  assert.equal(model.describe().activeRequests, 0);
+  await Promise.all([a, b].map(async session => {
+    const result = await generate(session, "retry", "fixture:parallel-tools");
+    assert.equal(result.status, 200);
+    assert.equal((await result.json()).result.message.tool_calls.length, 2);
+    assert.equal(session.request("retry").state, "completed");
+    assert.equal(session.messages().length, 3);
+  }));
+  assert.equal(model.describe().state, "loaded");
+  assert.equal(model.describe().activeRequests, 0);
+});
+
+test("SQLite capacity exhaustion keeps the input and permits a retry after space is freed", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get((await f.models.list())[0]!.id);
+  await model.load();
+  const session = f.sessions.create({});
+  const db = f.database.connection;
+  const count = Number(db.prepare("PRAGMA page_count").get()!.page_count);
+  const page = Number(db.prepare("PRAGMA page_size").get()!.page_size);
+  const send = (requestId: string, content: string) => f.call(`/api/sessions/${session.id}/generate`, "POST", {
+    requestId, model: model.id, expectedRevision: session.snapshot().revision, messages: [{ role: "user", content }],
+  });
+  // The input fits, but the echoed response needs another sixteen pages.
+  db.exec(`PRAGMA max_page_count=${count + 22}`);
+  const full = await send("full", "x".repeat(16 * page));
+  assert.equal(full.status, 507);
+  assert.equal((await full.json()).error.code, "storage_full");
+  assert.equal(db.isTransaction, false);
+  assert.equal(model.describe().activeRequests, 0);
+  assert.equal(session.request("full").state, "failed");
+  assert.deepEqual(session.messages().map(m => m.role), ["user"]);
+  db.exec(`PRAGMA max_page_count=${count + 256}`);
+  const retry = await send("retry", "fixture:parallel-tools");
+  assert.equal(retry.status, 200);
+  assert.equal((await retry.json()).request.state, "completed");
+});
+
+test("a session write failure rolls back the entire assistant turn and lets the next request recover",
+  { timeout: 5000 }, async t => {
+    const f = await fixture();
+    t.after(() => f.close());
+    const model = await f.models.get((await f.models.list())[0]!.id);
+    const session = f.sessions.create({});
+    const send = (requestId: string, expectedRevision: number) => f.call(`/api/sessions/${session.id}/generate`, "POST", {
+      requestId, expectedRevision, model: model.id,
+      messages: [{ role: "user", content: "fixture:parallel-tools" }],
+    });
+    f.database.connection.exec(`CREATE TEMP TRIGGER unavailable BEFORE UPDATE OF state ON session_requests
+      BEGIN SELECT RAISE(ROLLBACK,'storage unavailable'); END`);
+    const failed = await send("write", 0);
+    assert.equal(failed.status, 503);
+    assert.equal((await failed.json()).error.code, "session_storage_unavailable");
+    assert.equal(model.describe().activeRequests, 0);
+    f.database.connection.exec("DROP TRIGGER unavailable");
+    const retry = await send("retry", 1);
+    assert.equal(retry.status, 200);
+    assert.equal((await retry.json()).result.message.tool_calls.length, 2);
+    assert.equal(session.request("write").state, "interrupted");
+    assert.deepEqual(session.messages().map(message => message.role), ["user", "user", "assistant"]);
+  });
+
+test("reopening the service during parallel tools keeps partial calls out of both histories",
+  { timeout: 8000 }, async t => {
+    let f = await fixture();
+    t.after(() => f.close());
+    const model = (await f.models.list())[0]!.id;
+    const ids = [f.sessions.create({}).id, f.sessions.create({}).id];
+    const readers = await Promise.all(ids.map(async id => {
+      const response = await f.call(`/api/sessions/${id}/generate`, "POST", {
+        requestId: "first", model, stream: true, expectedRevision: f.sessions.get(id).snapshot().revision,
+        messages: [{ role: "user", content: "fixture:park-tools" }],
+      });
+      assert.equal(response.status, 200);
+      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+      let wire = "";
+      while (!wire.includes("read-2")) {
+        const chunk = await reader.read();
+        assert.ok(!chunk.done);
+        wire += chunk.value;
+      }
+      return reader;
+    }));
+    await f.close(true);
+    await Promise.allSettled(readers.map(reader => reader.cancel()));
+    f = await fixture(undefined, f.directory);
+    await Promise.all(ids.map(async id => {
+      const session = f.sessions.get(id);
+      assert.equal(session.request("first").state, "interrupted");
+      assert.deepEqual(session.messages().map(m => m.role), ["user"]);
+      const retry = {
+        requestId: "resume", expectedRevision: session.snapshot().revision, model,
+        messages: [{ role: "user", content: "fixture:parallel-tools" }],
+      };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const reply = await f.call(`/api/sessions/${id}/generate`, "POST", retry);
+        assert.equal(reply.status, 200);
+        assert.equal((await reply.json()).request.state, "completed");
+        const history = session.messages();
+        assert.equal(history.length, 3);
+        assert.deepEqual(history[2]!.tool_calls?.map(call => call.id), ["read-1", "read-2"]);
+      }
+    }));
+  });
+
+test("tool concurrency settings reach the worker and serial requests never expose parallel calls", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = (await f.models.list())[0]!.id;
+  const messages = [{ role: "user", content: "fixture:parallel-policy" }];
+  for (const parallel of [false, true]) {
+    const chat = await f.call("/v1/chat/completions", "POST", { model, messages, parallel_tool_calls: parallel });
+    assert.equal(chat.status, 200);
+    assert.equal((await chat.json()).choices[0].message.content, String(parallel));
+    const reply = await f.call("/v1/messages", "POST", {
+      model, messages, max_tokens: 64, tool_choice: { type: "auto", disable_parallel_tool_use: !parallel },
+    });
+    assert.equal(reply.status, 200);
+    assert.equal((await reply.json()).content[0].text, String(parallel));
+  }
+  const invalid = await f.call("/v1/chat/completions", "POST", { model, messages, parallel_tool_calls: "false" });
+  assert.equal(invalid.status, 400);
+  const tools = [{ role: "user", content: "fixture:parallel-tools" }];
+  const serial = await f.call("/v1/chat/completions", "POST", { model, messages: tools, parallel_tool_calls: false });
+  assert.equal(serial.status, 502);
+  assert.equal((await serial.json()).error.code, "generation_protocol");
+  const parallel = await f.call("/v1/chat/completions", "POST", { model, messages: tools, parallel_tool_calls: true });
+  assert.equal((await parallel.json()).choices[0].message.tool_calls.length, 2);
+});
+
+test("interrupting parallel tools preserves sibling calls and permits tool results on retry", { timeout: 8000 }, async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get((await f.models.list())[0]!.id);
+  const a = f.sessions.create({}), b = f.sessions.create({});
+  const generate = (session: typeof a, id: string, content: string, stream = false) =>
+    f.call(`/api/sessions/${session.id}/generate`, "POST", {
+      requestId: id, model: model.id, stream, expectedRevision: session.snapshot().revision,
+      messages: [{ role: "user", content }],
+    });
+  const response = await generate(a, "hold", "fixture:park-tools", true);
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let wire = "";
+  while (!wire.includes("read-2")) {
+    const chunk = await reader.read();
+    assert.ok(!chunk.done);
+    wire += chunk.value;
+  }
+  const other = generate(b, "ok", "fixture:parallel-tools");
+  const stop = await f.call(`/api/sessions/${a.id}/requests/hold/cancel`, "POST");
+  assert.equal(stop.status, 200);
+  while (!(await reader.read()).done) { /* Drain the cancellation response. */ }
+  assert.equal(a.request("hold").state, "cancelled");
+  assert.equal(a.messages().length, 1);
+  const retry = await generate(a, "retry", "fixture:parallel-tools");
+  for (const [session, completion] of [[a, retry], [b, await other]] as const) {
+    assert.equal(completion.status, 200);
+    const { result } = await completion.json();
+    const calls = result.message.tool_calls;
+    assert.deepEqual(calls.map((call: any) => [call.id, JSON.parse(call.function.arguments)]),
+      [["read-1", { part: 1 }], ["read-2", { part: 2 }]]);
+    const next = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
+      requestId: "results", model: model.id, expectedRevision: session.snapshot().revision,
+      messages: calls.map((call: any) => ({ role: "tool", tool_call_id: call.id, content: "ok" })),
+    });
+    assert.equal(next.status, 200);
+    assert.equal((await next.json()).request.state, "completed");
+  }
+  assert.equal(model.describe().activeRequests, 0);
+});
+
+test("tool fragments with conflicting IDs cannot be committed to session history", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = (await f.models.list())[0]!.id;
+  for (const content of ["fixture:changed-id", "fixture:duplicate-id"]) {
+    const session = f.sessions.create({});
+    const response = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
+      requestId: "bad", model, expectedRevision: 0, messages: [{ role: "user", content }],
+    });
+    assert.equal(response.status, 502);
+    assert.equal((await response.json()).error.code, "generation_protocol");
+    assert.equal(session.request("bad").state, "failed");
+    assert.equal(session.messages().length, 1);
+  }
+});
+
+test("tool argument IDs retain all digits across both messages response modes", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = (await f.models.list())[0]!.id;
+  const input = { model, max_tokens: 64, messages: [{ role: "user", content: "fixture:exact-id" }] };
+  for (const stream of [true, false]) {
+    const reply = await f.call("/v1/messages", "POST", { ...input, stream });
+    assert.equal(reply.status, 200);
+    const wire = await reply.text();
+    assert.match(wire, /\[9007199254740993,-10000000000000001\]/);
+  }
+});
+
+test("messages tool history preserves integer IDs returned by the preceding turn", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get((await f.models.list())[0]!.id);
+  const generate = t.mock.method(model, "generate");
+  const id = "9007199254740993";
+  const body = JSON.stringify({ model: model.id, max_tokens: 64, temperature: 0.5, messages: [
+    { role: "user", content: "look up" },
+    { role: "assistant", content: [
+      { type: "tool_use", id: "a", name: "lookup", input: { ids: ["placeholder"] } },
+      { type: "tool_use", id: "b", name: "lookup", input: { ids: [1, 2] } },
+    ] },
+    { role: "user", content: [
+      { type: "tool_result", tool_use_id: "a", content: "ok" },
+      { type: "tool_result", tool_use_id: "b", content: "ok" },
+    ] },
+  ] }).replace('"placeholder"', id);
+  const response = await fetch(f.url + "/v1/messages", {
+    method: "POST", headers: { "content-type": "application/json" }, body,
+  });
+  assert.equal(response.status, 200);
+  await response.json();
+  const [history, options] = generate.mock.calls.at(-1)!.arguments;
+  assert.equal(options?.temperature, 0.5);
+  assert.deepEqual(history[1]!.tool_calls?.map(call => call.function.arguments),
+    ['{"ids":[' + id + ']}', '{"ids":[1,2]}']);
+});
+
+test("a malformed parallel tool batch fails before any call is saved or presented for execution", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = (await f.models.list())[0]!.id;
+  const session = f.sessions.create({});
+  const path = `/api/sessions/${session.id}/generate`;
+  for (const kind of ["invalid-tool-args", "missing-tool-id", "missing-tool", "invalid-tool-type", "failed-finish"]) {
+    const messages = [{ role: "user", content: "fixture:" + kind }];
+    const reply = await f.call(path, "POST", { requestId: kind, expectedRevision: session.snapshot().revision, model, messages });
+    assert.equal(reply.status, 502);
+    assert.equal(session.request(kind).state, "failed");
+    assert.equal(session.messages().filter(m => m.role === "assistant").length, 0);
+    const result = await f.call("/v1/messages", "POST", { model, messages, max_tokens: 32 });
+    assert.equal(result.status, 502);
+  }
+  const retry = await f.call(path, "POST", { requestId: "ok", model, expectedRevision: session.snapshot().revision,
+    messages: [{ role: "user", content: "fixture:parallel-tools" }] });
+  assert.equal(retry.status, 200);
+  assert.equal(session.messages().at(-1)?.tool_calls?.length, 2);
+});
+
+test("token-limited tools do not become executable calls or poison the next session turn", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = (await f.models.list())[0]!.id;
+  const messages = [{ role: "user", content: "fixture:truncated-tool" }];
+  const input = { model, messages, max_tokens: 16 };
+  const chat = await (await f.call("/v1/chat/completions", "POST", input)).json();
+  assert.equal(chat.choices[0].finish_reason, "length");
+  assert.equal(chat.choices[0].message.tool_calls, undefined);
+  const response = await f.call("/v1/messages", "POST", input);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.stop_reason, "max_tokens");
+  assert.deepEqual(result.content.map((item: any) => item.type), ["thinking"]);
+  const stream = await (await f.call("/v1/messages", "POST", { ...input, stream: true })).text();
+  assert.match(stream, /"stop_reason":"max_tokens"/);
+  assert.match(stream, /event: message_stop/);
+  assert.doesNotMatch(stream, /tool_use|event: error/);
+
+  const session = f.sessions.create({});
+  const path = `/api/sessions/${session.id}/generate`;
+  const limited = await f.call(path, "POST", { requestId: "limit", expectedRevision: 0, model, messages });
+  const body = await limited.json();
+  assert.equal(body.result.finishReason, "length");
+  assert.equal(body.result.message.tool_calls, undefined);
+  assert.equal(body.messages.at(-1).role, "assistant");
+  assert.equal(body.messages.at(-1).tool_calls, undefined);
+  const next = await f.call(path, "POST", {
+    requestId: "next", expectedRevision: session.snapshot().revision, model,
+    messages: [{ role: "user", content: "fixture:tools" }],
+  });
+  assert.equal((await next.json()).result.finishReason, "tool_calls");
+});
+
+test("chat streams release only validated tool batches and keep normal deltas live", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = (await f.models.list())[0]!.id;
+  const stream = (kind: string) => f.call("/v1/chat/completions", "POST", {
+    model, stream: true, messages: [{ role: "user", content: "fixture:" + kind }],
+  });
+  for (const kind of ["invalid-tool-args", "missing-tool-id", "failed-finish", "changed-id", "duplicate-id"]) {
+    const response = await stream(kind);
+    assert.equal(response.status, 502);
+    assert.doesNotMatch(await response.text(), /"tool_calls":|\[DONE\]/);
+  }
+  const partial = await (await stream("truncated-tool")).text();
+  assert.match(partial, /"reasoning_content":"Thinking"/);
+  assert.match(partial, /"finish_reason":"length"/);
+  assert.doesNotMatch(partial, /"tool_calls":/);
+  const batch = await (await stream("parallel-tools")).text();
+  const frames = batch.split("\n").filter(line => line.startsWith("data: {"))
+    .map(line => JSON.parse(line.slice(6)).choices[0]);
+  assert.deepEqual(frames[0].delta.tool_calls.map((call: any) => [
+    call.index, call.id, JSON.parse(call.function.arguments),
+  ]), [[0, "read-1", { part: 1 }], [1, "read-2", { part: 2 }]]);
+  assert.equal(frames[1].finish_reason, "tool_calls");
+  assert.match(batch, /\[DONE\]/);
+});
+
+test("a cancelled finish reason ends a session without committing partial output", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const session = f.sessions.create({});
+  const model = (await f.models.list())[0]!;
+  const response = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
+    requestId: "interrupted", expectedRevision: 0, model: model.id,
+    messages: [{ role: "user", content: "fixture:canceled" }],
+  });
+  assert.equal(session.request("interrupted").state, "cancelled");
+  assert.equal(response.status, 499);
+  assert.equal(session.messages().length, 1);
+});
+
+test("compatibility APIs never report an interrupted answer as a normal stop", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = (await f.models.list())[0]!.id;
+  const input = { model, max_tokens: 32, messages: [{ role: "user", content: "fixture:canceled" }] };
+  for (const path of ["/v1/messages", "/v1/chat/completions"]) {
+    const plain = await f.call(path, "POST", input);
+    assert.equal(plain.status, 499);
+    await plain.body?.cancel();
+    const stream = await (await f.call(path, "POST", { ...input, stream: true })).text();
+    assert.match(stream, /event: error/);
+    assert.doesNotMatch(stream, /message_stop|\[DONE\]/);
+  }
+});
+
 test("a media request can be cancelled during decoding without attaching the rejected input", { timeout: 5000 }, async t => {
   const f = await fixture();
   t.after(() => f.close());
@@ -330,6 +957,52 @@ test("a media request can be cancelled during decoding without attaching the rej
   assert.equal(session.snapshot().revision, 0);
   assert.equal(session.messages().length, 0);
 });
+
+for (const action of ["cancel", "forced unload", "queue overflow"]) {
+  test(`${action} releases a session blocked by a slow session consumer`, { timeout: 5000 }, async t => {
+    const f = await fixture();
+    t.after(() => f.close());
+    const model = await f.models.get((await f.models.list())[0]!.id);
+    const session = f.sessions.create({});
+    const blocked = Promise.withResolvers<void>();
+    const event = HttpRequest.prototype.event;
+    t.mock.method(HttpRequest.prototype, "event", function (this: HttpRequest, ...args: Parameters<typeof event>) {
+      if (args[0] === "delta") {
+        t.mock.method(this.reply.raw, "write", () => {
+          blocked.resolve();
+          return false;
+        });
+      }
+      return event.apply(this, args);
+    });
+    const path = `/api/sessions/${session.id}`;
+    const response = f.call(path + "/generate", "POST", {
+      requestId: "stalled", expectedRevision: 0, model: model.id, stream: true,
+      messages: [{ role: "user", content: action === "queue overflow" ? "fixture:flood" : "wait" }],
+    }).then(r => r.text()).catch(() => "");
+    await blocked.promise;
+    if (action !== "queue overflow") {
+      const stop = action === "cancel"
+        ? await f.call(path + "/requests/stalled/cancel", "POST")
+        : await f.call(`/api/models/${model.id}/unload`, "POST", { force: true });
+      assert.equal(stop.status, 200);
+    }
+    const stream = await Promise.race([
+      response,
+      new Promise<string>(resolve => setTimeout(() => resolve("stalled"), 1000).unref()),
+    ]);
+    if (action === "queue overflow") {
+      assert.match(stream, /runtime_backpressure/);
+      assert.equal(session.request("stalled").state, "failed");
+    } else {
+      assert.match(stream, /generation_cancelled|"code":"cancelled"/);
+      assert.equal(session.request("stalled").state, "cancelled");
+    }
+    assert.equal(model.describe().activeRequests, 0);
+    assert.equal(session.messages().length, 1);
+    assert.equal((await f.call(path, "DELETE")).status, 200);
+  });
+}
 
 test("server close waits for session generation cleanup before releasing the database", async t => {
   const f = await fixture();
@@ -396,6 +1069,68 @@ test("session generation commits messages and replays without a model lookup", a
     await f.close();
   }
 });
+
+for (const action of ["forced unload", "cancel", "disconnect"]) {
+  for (const phase of ["load", "delta", "usage"]) {
+    test(`${action} during ${phase} ends the turn once and permits a retry`, { timeout: 8000 }, async t => {
+      const f = await fixture();
+      t.after(() => f.close());
+      const model = await f.models.get((await f.models.list())[0]!.id);
+      const session = f.sessions.create({});
+      const path = `/api/sessions/${session.id}/generate`;
+      const reached = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const disconnected = Promise.withResolvers<void>();
+      const released = Promise.withResolvers<void>();
+      const release = session.release.bind(session);
+      t.mock.method(session, "release", id => {
+        release(id);
+        released.resolve();
+      });
+      const park = () => { reached.resolve(); return resume.promise; };
+      if (phase === "load") t.mock.method(model, "load").mock.mockImplementationOnce(park);
+      const event = HttpRequest.prototype.event;
+      t.mock.method(HttpRequest.prototype, "event", async function (this: HttpRequest, ...args: Parameters<typeof event>) {
+        if (args[0] === "accepted") this.signal.addEventListener("abort", () => disconnected.resolve(), { once: true });
+        await event.apply(this, args);
+        if (args[0] === phase) await park();
+      });
+      const generate = t.mock.method(model, "generate");
+      const input = {
+        requestId: "turn", expectedRevision: 0, model: model.id,
+        messages: [{ role: "user", content: phase === "delta" ? "wait" : "question" }],
+      };
+      const response = f.call(path, "POST", { ...input, stream: true });
+      await reached.promise;
+      try {
+        if (action === "disconnect") {
+          await (await response).body!.cancel();
+          await disconnected.promise;
+        } else {
+          const stop = action === "cancel"
+            ? await f.call(`/api/sessions/${session.id}/requests/turn/cancel`, "POST")
+            : await f.call(`/api/models/${model.id}/unload`, "POST", { force: true });
+          assert.equal(stop.status, 200);
+        }
+      } finally {
+        resume.resolve();
+      }
+      await released.promise;
+      if (action !== "disconnect") assert.doesNotMatch(await (await response).text(), /internal_error|event: complete/);
+      assert.equal(session.request("turn").state, "cancelled");
+      assert.equal(model.describe().activeRequests, 0);
+      assert.equal(session.messages().length, 1);
+      const retry = await (await f.call(path, "POST", input)).json();
+      assert.equal(retry.request.state, "cancelled");
+      assert.equal(generate.mock.callCount(), 1);
+      const next = await f.call(path, "POST", { ...input, requestId: "next", expectedRevision: 1,
+        messages: [{ role: "user", content: "next" }] });
+      assert.equal(next.status, 200);
+      assert.equal(session.request("next").state, "completed");
+      assert.equal(session.messages().length, 3);
+    });
+  }
+}
 
 test("cancel reaches the running engine and never persists a partial assistant message", async () => {
   const f = await fixture();
@@ -487,6 +1222,7 @@ test("API hooks preserve preflight, JSON errors and raw uploads", async t => {
     method: "OPTIONS", headers: { origin: f.url },
   });
   assert.equal(options.status, 204);
+  assert.match(options.headers.get("access-control-allow-headers") ?? "", /x-tyloinfer-output-budget/);
   assert.equal(options.headers.get("access-control-allow-origin"), f.url);
   const invalid = await fetch(f.url + "/v1/systemone", { method: "POST", headers, body: "{" });
   assert.equal(invalid.status, 400);
@@ -660,6 +1396,117 @@ test("resaving an address is safe and a busy port leaves the listener intact", a
   assert.equal((await busy.json()).error.code, "listener_port_in_use");
   assert.deepEqual(f.database.getSetting("listener", null), previous);
   assert.equal((await f.call("/health")).status, 200);
+});
+
+test("shutdown drains unfinished attachments and leaves no partial media on restart", { timeout: 5000 }, async t => {
+  let f = await fixture();
+  t.after(() => f.close());
+  const req = httpRequest(f.url + "/api/media", {
+    method: "POST", headers: { "content-type": "text/plain", "content-length": 512000 },
+  });
+  req.on("error", () => {});
+  t.after(() => req.destroy());
+  req.write("x".repeat(65536));
+  const path = join(f.directory, "media");
+  for (let i = 0; i < 100 && !(await readdir(path)).length; ++i)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal((await readdir(path)).length, 1);
+  await f.close(true);
+  assert.deepEqual(await readdir(path), []);
+  f = await fixture(undefined, f.directory);
+  const file = await fetch(f.url + "/api/media", {
+    method: "POST", headers: { "content-type": "text/plain" }, body: "complete",
+  });
+  assert.equal(file.status, 201);
+  const extracted = await f.call("/api/documents", "POST", { mediaId: (await file.json()).id });
+  assert.equal(extracted.status, 201);
+  assert.equal((await extracted.json()).text, "complete");
+  assert.equal((await readdir(path)).length, 1);
+});
+
+test("a disconnected analysis or planner stops inspection without cancelling other readers", { timeout: 5000 }, async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const [model] = await f.models.list();
+  const inspect = f.models.inspect.bind(f.models);
+  const entered = Promise.withResolvers<void>();
+  const drained = Promise.withResolvers<void>();
+  const requests = new Set<AbortSignal>();
+  const probe = t.mock.method(f.models, "inspect", async (_record, _analysis, _settings, signal?: AbortSignal) => {
+    assert.ok(signal);
+    requests.add(signal);
+    if (requests.size === 2) entered.resolve();
+    if (!signal.aborted) await once(signal, "abort");
+    requests.delete(signal);
+    if (!requests.size) drained.resolve();
+    signal.throwIfAborted();
+    return {};
+  });
+  const controller = new AbortController();
+  const base = f.url + "/api/models/" + model!.id;
+  const pending = Promise.allSettled([
+    fetch(base + "/analysis", { signal: controller.signal }),
+    fetch(base + "/load-plan", { method: "POST", headers: { "content-type": "application/json" },
+      body: "{}", signal: controller.signal }),
+  ]);
+  await entered.promise;
+  controller.abort();
+  await Promise.all([pending, drained.promise]);
+  assert.equal(requests.size, 0);
+  probe.mock.mockImplementation(inspect);
+  assert.equal((await f.call("/api/models/" + model!.id + "/analysis")).status, 200);
+});
+
+test("disconnecting cache viewers stops both the inventory scan and text decode", { timeout: 5000 }, async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const [entry] = await f.models.list();
+  const model = await f.models.get(entry!.id);
+  const base = f.url + "/api/models/" + model.id + "/cache/";
+  const started = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<void>();
+  let readers = 0;
+  const waitForAbort = async (signal?: AbortSignal): Promise<never> => {
+    assert.ok(signal);
+    if (++readers === 2) started.resolve();
+    if (!signal.aborted) await once(signal, "abort");
+    if (--readers === 0) stopped.resolve();
+    throw signal.reason;
+  };
+  t.mock.method(model, "cacheEntries", (_query, signal) => waitForAbort(signal));
+  t.mock.method(model, "cacheText", (_namespace, _id, _offset, _limit, signal) => waitForAbort(signal));
+  const controller = new AbortController();
+  const pending = Promise.allSettled([
+    fetch(base + "entries?query=example&searchIn=text", { signal: controller.signal }),
+    fetch(base + "text?namespace=example&id=example", { signal: controller.signal }),
+  ]);
+  await started.promise;
+  controller.abort();
+  await Promise.all([pending, stopped.promise]);
+  assert.equal(readers, 0);
+  assert.equal((await f.call("/api/models")).status, 200);
+});
+
+test("shutdown cancels and drains session export before closing storage", { timeout: 5000 }, async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const file = await f.sessions.media.put(Buffer.from("shared"), { name: "data.txt", mimeType: "text/plain" });
+  const session = f.sessions.create();
+  session.append([{ role: "user", content: [{ type: "document", mediaId: file.id }] }], 0);
+  const entered = Promise.withResolvers<void>();
+  let drained = false;
+  t.mock.method(f.sessions.media, "read", async (_id: string, signal: AbortSignal) => {
+    entered.resolve();
+    if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+    await new Promise(resolve => setImmediate(resolve));
+    drained = f.database.connection.isOpen;
+    signal.throwIfAborted();
+  });
+  const response = f.call(`/api/sessions/${session.id}/export`).catch(() => undefined);
+  await entered.promise;
+  await f.close();
+  await response;
+  assert.ok(drained);
 });
 
 test("shutdown closes partial requests on both current and retiring listeners", { timeout: 5000 }, async t => {
@@ -840,6 +1687,32 @@ test("closing a realtime socket releases its request before cold load finishes",
   const active = model.describe().activeRequests;
   release.resolve();
   assert.equal(active, 0);
+});
+
+test("invalid realtime input stops the rest of the queued frames", { timeout: 5000 }, async t => {
+  const f = await fixture("root-test");
+  t.after(() => f.close());
+  const model = await f.models.get("fixture");
+  const base = f.url.replace(/^http/, "ws");
+  const auth = ["tyloinfer", `auth.${Buffer.from("root-test").toString("base64url")}`];
+  const disconnected = Promise.withResolvers<void>();
+  const sent: unknown[] = [];
+  t.mock.method(model, "realtime", async (signal: AbortSignal) => {
+    signal.addEventListener("abort", () => disconnected.resolve(), { once: true });
+    return {
+      async *events() { yield { type: "ready" }; await disconnected.promise; },
+      async send(data: unknown) { sent.push(data); },
+      async close() {},
+    };
+  });
+  const socket = new WebSocket(`${base}/api/models/${model.id}/realtime`, auth);
+  await once(socket, "message");
+  const closed = once(socket, "close");
+  socket.send("{");
+  socket.send(JSON.stringify({ type: "session.init" }));
+  assert.equal((await closed)[0], 1008);
+  await disconnected.promise;
+  assert.deepEqual(sent, []);
 });
 
 test("realtime WebSocket checks origin, query and scope before upgrade", async t => {

@@ -149,13 +149,12 @@ export function ChatToolbar() {
         </button>
       )}
       {active?.mode === 'text' &&
-        thinkingSupported &&
-        effectiveSettings.enableThinking &&
+        (!thinkingSupported || effectiveSettings.enableThinking) &&
         reasoningValues.length > 0 && (
           <select
             aria-label={tr('思考档位', 'Reasoning effort')}
             onChange={(event) => updateGlobalInference({ reasoningEffort: event.target.value })}
-            value={effectiveSettings.reasoningEffort}
+            value={inference.sampling.reasoning_effort ?? ''}
           >
             <option value="">{tr('标准', 'Standard')}</option>
             {reasoningValues.map((value) => (

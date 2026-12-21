@@ -16,25 +16,28 @@ export const sessionsApi = {
   async listMessages(id: string, signal?: AbortSignal): Promise<Message[]> {
     const list = (await request<{ messages: StoredMessage[] }>(`${endpoint(id)}/messages`, { signal })).messages;
     const messages = list.map((m, i) => messageView(m, list[i - 1]?.id ?? null));
-    const ids = [...new Set(messages.flatMap(m => m.parts.flatMap(p => 'media' in p ? [p.media.id] : [])))];
+    const ids = [...new Set(messages.flatMap(m => m.parts.flatMap(p => 'media' in p && !p.media.inline ? [p.media.id] : [])))];
     const assets = new Map(await Promise.all(ids.map(async id => {
       const value = await request<{ mimeType: string; size: number }>(`/api/media/${encodeURIComponent(id)}/metadata`, { signal });
       return [id, value] as const;
     })));
-    for (const message of messages) for (const part of message.parts) if ('media' in part) {
+    for (const message of messages) for (const part of message.parts) if ('media' in part && !part.media.inline) {
       const value = assets.get(part.media.id)!;
       part.media.mime_type = value.mimeType; part.media.byte_size = value.size;
     }
     return messages;
   },
-  async listResponses(id: string, signal?: AbortSignal): Promise<ResponseResource[]> {
-    const [list, messages] = await Promise.all([request<{ requests: GenerationRecord[] }>(`${endpoint(id)}/requests`, { signal }), sessionsApi.listMessages(id, signal)]);
-    return list.requests.map(r => responseView(id, r, messages));
+  async listResponses(id: string, signal?: AbortSignal, history?: Promise<Message[]>): Promise<ResponseResource[]> {
+    const [list, messages] = await Promise.all([
+      request<{ requests: GenerationRecord[] }>(`${endpoint(id)}/requests`, { signal }),
+      history ?? sessionsApi.listMessages(id, signal),
+    ]);
+    const byId = new Map(messages.map(message => [message.id, message]));
+    return list.requests.map(r => responseView(id, r, byId));
   },
-  async cancelResponse(id: string, signal?: AbortSignal): Promise<ResponseResource> {
-    const active = (await sessionsApi.listResponses(id, signal)).find(r => r.status === 'running');
-    if (!active) throw new Error('No generation is running.');
-    return responseView(id, await request<GenerationRecord>(`${endpoint(id)}/requests/${encodeURIComponent(active.request_id)}/cancel`, { method: 'POST', signal }));
+  async cancelResponse(id: string, requestId: string, signal?: AbortSignal): Promise<ResponseResource> {
+    const path = `${endpoint(id)}/requests/${encodeURIComponent(requestId)}/cancel`;
+    return responseView(id, await request<GenerationRecord>(path, { method: 'POST', signal }));
   },
   async appendMessage(id: string, expectedRevision: number, role: MessageRole, parts: ContentPart[]): Promise<{ session: Session; message: Message }> {
     const r = await request<{ session: SessionSummary; messages: StoredMessage[] }>(`${endpoint(id)}/messages`, { method: 'POST', body: JSON.stringify({ expectedRevision, messages: [inputMessage(role, parts)] }) });

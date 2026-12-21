@@ -20,7 +20,7 @@ export function createRpcHandler(inference: InferenceService, version: string, t
   const studio = studioReads(inference);
   const operations = new Operations(inference);
 
-  async function dispatch(endpoint: string, payload: any,
+  async function dispatch(endpoint: string, payload: any, signal: AbortSignal | undefined,
     watch?: { signal: AbortSignal; progress: ReturnType<typeof watchLoadProgress> }) {
     if (endpoint === 'operations/list') return { jobs: await operations.list() };
     if (endpoint === 'operations/remove') return operations.remove(payload.id);
@@ -35,7 +35,7 @@ export function createRpcHandler(inference: InferenceService, version: string, t
       const params = payload.params ?? {};
       switch (payload.resource) {
         case 'engine': return identity;
-        case 'models': return { models: await models.list(params) };
+        case 'models': return { models: await models.list(params, signal) };
         case 'resources': return models.resources();
         case 'aliases': return { aliases: models.aliases() };
         case 'configuration': return models.configuration();
@@ -81,24 +81,24 @@ export function createRpcHandler(inference: InferenceService, version: string, t
       case 'hub/probe-sources': return { files: await hub.probe(payload.provider, payload.repository, payload.revision, payload.paths) };
     }
     if (endpoint.startsWith('models/')) {
-      const model = await models.get(payload.id);
+      const model = await models.get(payload.id, signal);
       if (watch) model.observeLoadProgress(watch.progress, watch.signal);
       switch (endpoint) {
         case 'models/get': return model.describe();
-        case 'models/status': return model.status();
+        case 'models/status': return model.status(signal);
         case 'models/load': await model.load(payload.options); return model.describe();
         case 'models/unload': await model.unload({ force: payload.force }); return model.describe();
         case 'models/configure': return model.configure(payload.options);
-        case 'models/load-plan': return model.loadPlan(payload.options);
-        case 'models/analysis': return model.analysis();
-        case 'models/capabilities': return model.capabilities();
+        case 'models/load-plan': return model.loadPlan(payload.options, undefined, signal);
+        case 'models/analysis': return model.analysis(signal);
+        case 'models/capabilities': return model.capabilities(signal);
         case 'models/files': return { files: await model.files() };
         case 'models/logs': return { logs: model.logs() };
         case 'models/deletion': return model.deletion();
         case 'models/delete': await model.delete(payload.token); return { deleted: payload.id };
         case 'models/cache': return model.cache(payload.action, payload.parameters ?? {});
-        case 'models/cache-entries': return model.cacheEntries(payload.filters ?? {});
-        case 'models/cache-text': return model.cacheText(payload.namespace, payload.entry, payload.offset, payload.limit);
+        case 'models/cache-entries': return model.cacheEntries(payload.filters ?? {}, signal);
+        case 'models/cache-text': return model.cacheText(payload.namespace, payload.entry, payload.offset, payload.limit, signal);
         case 'models/cache-purge': return model.purgeCache(payload.namespace);
       }
     }
@@ -131,7 +131,7 @@ export function createRpcHandler(inference: InferenceService, version: string, t
       signal.throwIfAborted();
       inference.models.assertOpen();
       submitted = call.kind === 'write';
-      const value = await waitWithSignal(operations.run(endpoint, payload, () => dispatch(endpoint, payload, watch)), signal);
+      const value = await waitWithSignal(operations.run(endpoint, payload, () => dispatch(endpoint, payload, submitted ? undefined : signal, watch)), signal);
       if (!call.validResult(value)) throw new Error('Invalid local inference result');
       const limit = 'resource' in call && call.resource === 'model_analysis' ? 32 * 1024 * 1024 : 4 * 1024 * 1024;
       if (Buffer.byteLength(JSON.stringify(value)) > limit) throw new Error('Local inference result exceeded its limit');

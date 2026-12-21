@@ -1,8 +1,9 @@
 import type { NativeHost, HostFrame } from './native-host.ts';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { ServerError } from './errors.ts';
+import { guardObserver, ServerError } from './errors.ts';
 import { readFrames } from './frames.ts';
+import { waitWithSignal } from './wait.ts';
 import { watchLoadProgress, type LoadProgress } from './load-progress.ts';
 
 type JsonObject = Record<string, unknown>;
@@ -36,10 +37,13 @@ class Reply {
   terminal = false;
   registration?: ReturnType<typeof Promise.withResolvers<void>>;
   release?: ReturnType<typeof Promise.withResolvers<void>>;
+  released = false;
   private queue: Array<Frame | Error> = [];
   private bytes = 0;
   private wake: (() => void) | undefined;
   private finish!: () => void;
+
+  onOverflow?: (error: ServerError) => void;
 
   constructor() {
     this.finished = new Promise((resolve) => {
@@ -48,6 +52,7 @@ class Reply {
   }
 
   push(value: Frame, limit: number): boolean {
+    if (this.queue[0] instanceof Error) return true;
     if (this.queue.length >= limit || this.bytes + (value.bytes ?? 0) > 64 * 1024 * 1024) return false;
     this.bytes += value.bytes ?? 0;
     this.queue.push(value);
@@ -57,10 +62,18 @@ class Reply {
   }
 
   fail(error: Error): void {
+    // Worker exit and late frames must not replace a pending cancellation.
+    if (this.queue[0] instanceof Error) return;
     this.bytes = 0;
     this.queue = [error];
     this.wake?.();
     this.wake = undefined;
+  }
+
+  markReleased(): void {
+    this.released = true;
+    this.registration?.resolve();
+    this.release?.resolve();
   }
 
   end(): void {
@@ -91,8 +104,10 @@ export class Engine {
   private startPromise: Promise<void> | undefined;
   private readonly loadController = new AbortController();
   private closePromise: Promise<void> | undefined;
+  private unloadController?: AbortController;
   private exited: Promise<void> = Promise.resolve();
   private fatal: Error | undefined;
+  private readonly failureListeners = new Set<(error: Error) => void>();
   private closing = false;
   private writeTail: Promise<void> = Promise.resolve();
   private readyResolve: (() => void) | undefined;
@@ -100,7 +115,11 @@ export class Engine {
   private trackLoad?: ReturnType<typeof watchLoadProgress>;
 
   constructor(options: EngineOptions) {
-    this.options = options;
+    this.options = {
+      ...options,
+      onLog: options.onLog && guardObserver('Runtime log storage', options.onLog),
+      onProgress: options.onProgress && guardObserver('Load progress', options.onProgress),
+    };
   }
 
   get pid(): number | undefined {
@@ -154,6 +173,8 @@ export class Engine {
 
   private receiveManaged(frame: HostFrame | Error) {
     if (frame instanceof Error) {
+      if (frame instanceof ServerError && frame.code === 'runtime_exited')
+        this.unloadController?.abort(frame);
       this.instance = undefined;
       this.exitedResolve?.();
       this.fail(frame);
@@ -170,8 +191,7 @@ export class Engine {
     const reply = this.pending.get(frame.id);
     if (!reply) return;
     if (frame.rejected) {
-      reply.registration?.resolve();
-      reply.release?.resolve();
+      reply.markReleased();
     }
     const event = (frame.data as JsonObject | undefined)?.event;
     if (frame.type === 'event' && event === 'request.registered') {
@@ -179,7 +199,7 @@ export class Engine {
       return;
     }
     if (frame.type === 'event' && event === 'request.released') {
-      reply.release?.resolve();
+      reply.markReleased();
       return;
     }
     this.deliver(reply, frame);
@@ -269,9 +289,16 @@ export class Engine {
     if (reply.terminal) return;
     if (frame.type === 'error' || frame.type === 'done') reply.end();
     if (!reply.push(frame, this.options.maxPendingEvents ?? 256)) {
-      reply.fail(new ServerError(502, 'runtime_backpressure', 'Runtime output exceeded the consumer queue'));
-      void this.cancel(reply);
+      const error = new ServerError(502, 'runtime_backpressure', 'Runtime output exceeded the consumer queue');
+      reply.fail(error);
+      reply.onOverflow?.(error);
     }
+  }
+
+  watchFailure(listener: (error: Error) => void): () => void {
+    if (this.fatal) listener(this.fatal);
+    else this.failureListeners.add(listener);
+    return () => this.failureListeners.delete(listener);
   }
 
   private fail(error: Error): void {
@@ -280,21 +307,22 @@ export class Engine {
     this.readyReject?.(error);
     for (const reply of this.pending.values()) {
       reply.fail(error);
-      reply.registration?.resolve();
-      reply.release?.resolve();
+      reply.markReleased();
       reply.end();
     }
+    for (const listener of this.failureListeners) listener(error);
+    this.failureListeners.clear();
     if (!this.closing && this.instance) void this.close().catch(() => {});
     if (!this.closing) this.process?.kill('SIGKILL');
   }
 
-  private async write(op: string, params: JsonObject, id?: string): Promise<void> {
+  private async write(op: string, params: JsonObject, id?: string, signal?: AbortSignal): Promise<void> {
     if (this.fatal) throw this.fatal;
     if (this.options.managed) {
       if (!this.instance) throw new ServerError(503, 'runtime_closed', 'Engine is closed');
       const target = { ...params, instance_id: this.instance.id };
       if (!id) {
-        await this.options.managed.host.request(op, target, this.options.cancelTimeoutMs ?? 5000);
+        await this.options.managed.host.request(op, target, this.options.cancelTimeoutMs ?? 5000, undefined, signal);
       } else await this.options.managed.host.send(op, target, id);
       return;
     }
@@ -305,6 +333,7 @@ export class Engine {
     const next = previous.then(
       () =>
         new Promise<void>((resolve, reject) => {
+          signal?.throwIfAborted();
           if (this.fatal) {
             reject(this.fatal);
             return;
@@ -328,17 +357,28 @@ export class Engine {
     await next;
   }
 
-  private async open(op: string, params: JsonObject): Promise<Reply> {
-    await this.start();
+  private async open(op: string, params: JsonObject, signal?: AbortSignal,
+    onOverflow?: (error: ServerError) => void): Promise<Reply> {
+    signal?.throwIfAborted();
+    if (!this.instance) {
+      await waitWithSignal(this.start(), signal);
+      signal?.throwIfAborted();
+    }
     if (this.closing) throw new ServerError(503, 'runtime_closed', 'Runtime is closing');
     const reply = new Reply();
+    reply.onOverflow = error => {
+      // A blocked consumer may never resume to run its finally block.
+      onOverflow?.(error);
+      if (op === 'realtime.open') return;
+      void this.cancel(reply).finally(() => this.pending.delete(reply.id)).catch(() => {});
+    };
     if (this.options.managed && (op === 'generate' || op === 'decide')) {
       reply.registration = Promise.withResolvers<void>();
       reply.release = Promise.withResolvers<void>();
     }
     this.pending.set(reply.id, reply);
     try {
-      await this.write(op, params, reply.id);
+      await this.write(op, params, reply.id, signal);
     } catch (error) {
       this.pending.delete(reply.id);
       reply.end();
@@ -364,18 +404,20 @@ export class Engine {
     timeoutMs = this.options.controlTimeoutMs ?? 30_000,
     signal?: AbortSignal,
   ): Promise<JsonObject> {
-    signal?.throwIfAborted();
-    const reply = await this.open(op, params);
+    const reply = await this.open(op, params, signal);
+    // Read-only probes own no worker slot and can expire independently.
+    const probe = op === 'health' || op === 'status' || op === 'engine.status';
     const abort = () => {
-      if (reply.release) reply.fail(new ServerError(499, 'cancelled', 'Request was cancelled'));
-      void this.cancel(reply);
+      if (probe || reply.release) reply.fail(new ServerError(499, 'cancelled', 'Request was cancelled'));
+      if (!probe) void this.cancel(reply);
     };
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
-    const timer = setTimeout(
-      () => this.fail(new ServerError(504, 'runtime_timeout', `Runtime ${op} timed out`)),
-      timeoutMs,
-    );
+    const timer = setTimeout(() => {
+      const error = new ServerError(504, 'runtime_timeout', `Runtime ${op} timed out`);
+      if (probe) reply.fail(error);
+      else this.fail(error);
+    }, timeoutMs);
     try {
       const frame = await reply.next();
       if (frame.type === 'result') reply.end();
@@ -393,17 +435,21 @@ export class Engine {
       signal?.removeEventListener('abort', abort);
       clearTimeout(timer);
       if (reply.release) await this.cancel(reply);
+      if (probe) this.options.managed?.host.forgetReply(reply.id);
       this.pending.delete(reply.id);
       if (this.fatal) await this.exited;
     }
   }
 
-  async *stream(op: string, params: JsonObject, signal?: AbortSignal): AsyncGenerator<JsonObject> {
-    signal?.throwIfAborted();
-    const reply = await this.open(op, params);
+  async *stream(op: string, params: JsonObject, signal?: AbortSignal,
+    onOverflow?: (error: ServerError) => void): AsyncGenerator<JsonObject> {
+    const reply = await this.open(op, params, signal, onOverflow);
+    let closing: Promise<void> | undefined;
+    const close = () => closing ??= this.cancel(reply).finally(() => this.pending.delete(reply.id));
     const abort = () => {
       reply.fail(new ServerError(499, 'cancelled', 'Generation was cancelled'));
-      if (reply.release) void this.cancel(reply);
+      // A paused consumer may never resume the generator to run its finally block.
+      void close().catch(() => {});
     };
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
@@ -423,8 +469,7 @@ export class Engine {
       }
     } finally {
       signal?.removeEventListener('abort', abort);
-      await this.cancel(reply);
-      this.pending.delete(reply.id);
+      await close();
     }
   }
 
@@ -447,53 +492,74 @@ export class Engine {
       () => this.fail(new ServerError(504, 'runtime_cancel_timeout', 'Runtime did not confirm cancellation')),
       this.options.cancelTimeoutMs ?? 5_000,
     );
+    let acknowledgement: AbortController | undefined;
     try {
-      try {
-        if (!reply.terminal) {
-          await reply.registration?.promise;
-          if (!reply.terminal) await this.write('request.cancel', { target_id: reply.id });
+      if (!reply.terminal) await reply.registration?.promise;
+      if (!reply.terminal && !reply.released) {
+        const target = { target_id: reply.id };
+        if (reply.release) {
+          // The host acknowledges queueing the cancel. Only release frees the slot.
+          acknowledgement = new AbortController();
+          void this.write('request.cancel', target, undefined, acknowledgement.signal).catch(() => {});
+        } else {
+          try {
+            await this.write('request.cancel', target);
+          } catch {
+            await this.close();
+            return;
+          }
         }
-      } catch {
-        await this.close();
-        return;
       }
       await (reply.release?.promise ?? reply.finished);
       if (this.fatal) await this.exited;
     } finally {
       clearTimeout(timer);
+      acknowledgement?.abort();
     }
   }
 
-  async realtime(): Promise<Realtime> {
-    const reply = await this.open('realtime.open', { mode: 'audio' });
+  async realtime(onOverflow?: (error: ServerError) => void, signal?: AbortSignal): Promise<Realtime> {
+    const reply = await this.open('realtime.open', { mode: 'audio' }, signal, onOverflow);
+    const channel = new Realtime(
+      this,
+      reply,
+      async data => {
+        await this.request('realtime.send', { target_id: reply.id, data: JSON.stringify(data) });
+      },
+      async () => {
+        try {
+          // A channel may be open on the worker before we receive its acknowledgement.
+          if (!reply.terminal) {
+            await this.request('realtime.close', { target_id: reply.id },
+              signal?.aborted ? this.options.cancelTimeoutMs ?? 5_000 : undefined);
+            if (!reply.terminal) this.deliver(reply, { type: 'done' });
+          }
+        } catch (error) {
+          if (!reply.terminal) throw error;
+        } finally {
+          this.options.managed?.host.forgetReply(reply.id);
+          this.pending.delete(reply.id);
+        }
+      },
+    );
+    reply.onOverflow = error => {
+      onOverflow?.(error);
+      void channel.close().catch(() => {});
+    };
     const timer = setTimeout(
       () => this.fail(new ServerError(504, 'runtime_timeout', 'Realtime channel did not open')),
       this.options.controlTimeoutMs ?? 30_000,
     );
     try {
-      const frame = await reply.next();
+      const frame = await waitWithSignal(reply.next(), signal);
+      signal?.throwIfAborted();
       if (frame.type === 'error') throw this.error(frame);
       if (frame.type !== 'result')
         throw new ServerError(502, 'runtime_protocol', 'Expected realtime channel acknowledgement');
-      return new Realtime(
-        this,
-        reply,
-        async (data) => {
-          await this.request('realtime.send', { target_id: reply.id, data: JSON.stringify(data) });
-        },
-        async () => {
-          try {
-            await this.request('realtime.close', { target_id: reply.id });
-          } finally {
-            await this.cancel(reply);
-            this.pending.delete(reply.id);
-          }
-        },
-      );
+      return channel;
     } catch (error) {
-      this.pending.delete(reply.id);
-      // A terminal rejection leaves no open channel to recover.
-      if (!reply.terminal) await this.close();
+      clearTimeout(timer);
+      await channel.close().catch(() => {});
       throw error;
     } finally {
       clearTimeout(timer);
@@ -522,11 +588,19 @@ export class Engine {
         await this.startPromise.catch(() => {});
       }
       if (this.instance) {
-        await this.options.managed.host.request(
-          'engine.unload',
-          { instance_id: this.instance.id, force: true },
-          10_000,
-        );
+        const controller = this.unloadController = new AbortController();
+        try {
+          await this.options.managed.host.request(
+            'engine.unload',
+            { instance_id: this.instance.id, force: true },
+            10_000, undefined, controller.signal,
+          );
+        } catch (error) {
+          // A confirmed worker exit completes unload even if its reply was lost.
+          if (!controller.signal.aborted) throw error;
+        } finally {
+          this.unloadController = undefined;
+        }
         await this.exited;
       }
       return;
@@ -554,7 +628,7 @@ export class Realtime {
   private reply: Reply;
   private sender: (data: JsonObject) => Promise<void>;
   private closer: () => Promise<void>;
-  private closed = false;
+  private closing?: Promise<void>;
 
   constructor(
     engine: Engine,
@@ -569,13 +643,13 @@ export class Realtime {
   }
 
   async send(data: JsonObject): Promise<void> {
-    if (this.closed) throw new ServerError(409, 'realtime_closed', 'Realtime channel is closed');
+    if (this.closing) throw new ServerError(409, 'realtime_closed', 'Realtime channel is closed');
     await this.sender(data);
   }
 
   async *events(): AsyncGenerator<JsonObject> {
     try {
-      while (!this.closed) {
+      while (!this.closing) {
         const frame = await this.reply.next();
         if (frame.type === 'done') return;
         if (frame.type === 'error')
@@ -595,14 +669,10 @@ export class Realtime {
     }
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    try {
-      await this.closer();
-    } catch (error) {
+  close(): Promise<void> {
+    return this.closing ??= this.closer().catch(async error => {
       await this.engine.close();
       throw error;
-    }
+    });
   }
 }

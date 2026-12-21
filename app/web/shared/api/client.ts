@@ -6,6 +6,14 @@ export { ApiError } from '@shared/types/ApiError';
 let apiBaseUrl = '';
 let apiToken = '';
 let apiServerInstance = '';
+let connectionRevision = 0;
+export function apiConnectionRevision(): number { return connectionRevision; }
+
+export function assertApiConnection(revision: number, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  if (revision !== connectionRevision) throw new DOMException('Connection changed', 'AbortError');
+}
+
 const authenticationListeners = new Set<() => void>();
 const instanceChangeListeners = new Set<() => void>();
 const BROWSER_SERVICE_KEY = 'tyloinfer.studio.service-url';
@@ -22,6 +30,7 @@ export function onServerInstanceChanged(listener: () => void): () => void {
 }
 
 export function setApiServerInstance(value: string): void {
+  if (apiServerInstance !== value) connectionRevision++;
   apiServerInstance = value;
 }
 
@@ -61,12 +70,16 @@ export function getApiToken(): string {
 
 
 export function setApiBaseUrl(value: string): void {
-  apiBaseUrl = value.trim().replace(/\/+$/, '');
+  const base = value.trim().replace(/\/+$/, '');
+  if (apiBaseUrl !== base) connectionRevision++;
+  apiBaseUrl = base;
 }
 
 
 export function setApiToken(value: string): void {
-  apiToken = value.trim();
+  const token = value.trim();
+  if (apiToken !== token) connectionRevision++;
+  apiToken = token;
 }
 
 
@@ -111,13 +124,15 @@ export async function errorFromResponse(response: Response): Promise<ApiError> {
 
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  return (await requestResponse(path, init)).json() as Promise<T>;
+  const revision = connectionRevision;
+  const result = await (await requestResponse(path, init)).json() as T;
+  // A completed read must not advance a multi-step operation on a new server.
+  assertApiConnection(revision);
+  return result;
 }
 
 export async function requestResponse(path: string, init?: RequestInit): Promise<Response> {
-  const endpoint = apiBaseUrl;
-  const token = apiToken;
-  const instance = apiServerInstance;
+  const revision = connectionRevision;
   const headers = authorizedHeaders(init?.headers);
   if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   const response = await fetch(apiUrl(path), {
@@ -126,11 +141,11 @@ export async function requestResponse(path: string, init?: RequestInit): Promise
   });
   if (!response.ok) {
     const error = await errorFromResponse(response);
-    if ((error.code === 'server_instance_changed' || error.code === 'server_changed') && endpoint === apiBaseUrl && instance === apiServerInstance && !init?.signal?.aborted) {
-      instanceChangeListeners.forEach((listener) => listener());
-    }
-    if (error.status === 401 && endpoint === apiBaseUrl && token === apiToken && !init?.signal?.aborted) {
-      authenticationListeners.forEach((listener) => listener());
+    if (revision === connectionRevision && !init?.signal?.aborted) {
+      if (error.code === 'server_instance_changed' || error.code === 'server_changed')
+        instanceChangeListeners.forEach((listener) => listener());
+      else if (error.status === 401)
+        authenticationListeners.forEach((listener) => listener());
     }
     throw error;
   }

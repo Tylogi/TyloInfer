@@ -225,6 +225,19 @@ describe('ChatToolbar', () => {
     expect(updateSettings).not.toHaveBeenCalled();
   });
 
+  it('keeps an independent effort scale available and hides unsupported previous choices', () => {
+    runtime.runtime = { chat_template_capabilities: {
+      thinking: { supported: false }, reasoning_effort: { supported: true, values: ['none', 'high'] },
+    } };
+    settings = { ...settings, enableThinking: false, reasoningEffort: 'max' };
+    const view = render(<ToolbarHarness />);
+    const select = screen.getByRole('combobox', { name: 'Reasoning effort' });
+    expect(select).toHaveValue('');
+    settings = { ...settings, reasoningEffort: 'high' };
+    view.rerender(<ToolbarHarness />);
+    expect(select).toHaveValue('high');
+  });
+
   it.each([
     { supported: false, enabled: true, values: ['low'], visible: false },
     { supported: true, enabled: false, values: ['low'], visible: false },

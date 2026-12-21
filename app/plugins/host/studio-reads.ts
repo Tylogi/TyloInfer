@@ -4,7 +4,7 @@ import { Directories } from '../../shared/inference/directories.ts';
 import { ResourceMonitor } from '../../shared/inference/monitor.ts';
 import { cacheProfile } from '../../shared/inference/models/cache-profile.ts';
 import { analysisView, artifactView, record } from '../../shared/views/nativeViews.ts';
-import { instanceView, statusView, statusWithCapabilities } from '../../shared/views/runtimeViews.ts';
+import { hasRuntime, instanceView, selectRuntime, statusView, RuntimeCapabilityCache } from '../../shared/views/runtimeViews.ts';
 import { servingView, resourceView } from '../../shared/views/telemetry.ts';
 import { directoryView } from '../../shared/views/directories.ts';
 import { memoryPolicyView } from '../../shared/views/policyViews.ts';
@@ -26,35 +26,39 @@ export function studioReads(inference: InferenceService) {
   const startedAt = new Date().toISOString();
   const directories = new Directories(() => inference.models.options.roots);
   const monitor = new ResourceMonitor();
-  const inspections = new Map<string, { until: number; value: Promise<Record<string, unknown>> }>();
-  const inspection = async (id: string, refresh = false) => {
-    let cached = inspections.get(id);
-    if (!cached || refresh || cached.until < Date.now()) {
-      cached = { until: Date.now() + 60000, value: inference.models.get(id).then(model => model.analysis()) };
-      inspections.set(id, cached);
-      cached.value.catch(() => { if (inspections.get(id) === cached) inspections.delete(id); });
-    }
-    return cached.value;
+  // Share a scan between the analysis and profile panels. Do not retain every
+  // checkpoint's tensor table and expert list for the lifetime of the plugin.
+  let recent: { id: string; value: Promise<Record<string, unknown>> } | undefined;
+  let expires: ReturnType<typeof setTimeout> | undefined;
+  const inspection = (id: string, refresh = false) => {
+    if (!refresh && recent?.id === id) return recent.value;
+    clearTimeout(expires);
+    const value = inference.models.get(id).then(model => model.analysis());
+    recent = { id, value };
+    const release = () => { if (recent?.value === value) recent = undefined; };
+    expires = setTimeout(release, 60_000);
+    expires.unref();
+    value.catch(release);
+    return value;
   };
   let hw: { until: number; value: ReturnType<InferenceService['hardware']> } | undefined;
   const hardware = () => {
-    if (!hw || hw.until < Date.now()) hw = { until: Date.now() + 1000, value: inference.hardware() };
+    if (inference.models.options.host) return inference.hardware();
+    if (!hw || hw.until < Date.now()) {
+      const value = inference.hardware();
+      hw = { until: Date.now() + 1000, value };
+      value.catch(() => { if (hw?.value === value) hw = undefined; });
+    }
     return hw.value;
   };
-  const capabilities = new Map<string, { until: number; value: Promise<Record<string, unknown>> }>();
+  const capabilities = new RuntimeCapabilityCache();
   const statuses = async () => {
     const list = await inference.models.list();
-    for (const id of capabilities.keys()) if (!list.some(m => m.id === id && m.state === 'loaded')) capabilities.delete(id);
-    return Promise.all(list.filter(m => m.state !== 'unloaded' && m.state !== 'deleted').map(async m => {
-      const model = await inference.models.get(m.id), status = await model.status();
-      if (m.state !== 'loaded') return status;
-      let cached = capabilities.get(m.id);
-      if (!cached || cached.until < Date.now()) {
-        cached = { until: Date.now() + 60000, value: model.capabilities() }; capabilities.set(m.id, cached);
-        cached.value.catch(() => { if (capabilities.get(m.id) === cached) capabilities.delete(m.id); });
-      }
-      return statusWithCapabilities(status, await cached.value);
+    const states = await Promise.all(list.filter(hasRuntime).map(async m => {
+      const model = await inference.models.get(m.id);
+      return capabilities.merge(await model.status(), () => model.capabilities());
     }));
+    return states.filter(hasRuntime);
   };
   return async (p: { resource: string; model?: string; scope?: 'session' | 'alltime'; path?: string }) => {
     switch (p.resource) {
@@ -63,7 +67,7 @@ export function studioReads(inference: InferenceService) {
       case 'memory_policy': return memoryPolicyView(inference.models.policy.snapshot(), await hardware(), await statuses());
       case 'status': {
         const [models, h] = await Promise.all([statuses(), hardware()]);
-        const selected = p.model ? models.find(m => m.id === p.model) : models.find(m => m.state === 'loaded') ?? models[0];
+        const selected = selectRuntime(models, p.model);
         return { ...statusView(selected, h), source: 'native-instances', active_requests: models.reduce((n, m) => n + m.activeRequests, 0), mtp_service_enabled: inference.models.policy.mtpEnabled };
       }
       case 'instances': return { data: (await statuses()).map(instanceView) };

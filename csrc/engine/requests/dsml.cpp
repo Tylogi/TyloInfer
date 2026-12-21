@@ -396,8 +396,8 @@ SelectedTools select_tools(const json& options, const std::string& label) {
             throw std::runtime_error("tool_choice='required' requires at least one tool");
         selected.instructions.push_back(REQUIRED_TOOL_INSTRUCTION);
     }
-    // parallel_tool_calls is always true on the worker path, so the serial
-    // instruction never fires here.
+    if (!selected.tools.empty() && !options.value("parallelToolCalls", true))
+        selected.instructions.emplace_back("Call at most one tool in this response.");
     return selected;
 }
 

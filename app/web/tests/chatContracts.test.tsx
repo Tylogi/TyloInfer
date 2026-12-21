@@ -146,7 +146,7 @@ it('取消请求完成之前保持流连接，完成之后才中止读取', asyn
   });
   const running = controller.start(session.id, { request_id: 'request-a' } as StreamRequest);
   const stopping = controller.stop();
-  expect(cancel).toHaveBeenCalledWith(session.id, expect.any(AbortSignal));
+  expect(cancel).toHaveBeenCalledWith(session.id, 'request-a', expect.any(AbortSignal));
   expect(controller.getPhase()).toBe('stopping');
   expect(streamSignal.aborted).toBe(false);
   cancellation.resolve();

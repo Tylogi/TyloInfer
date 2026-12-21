@@ -22,6 +22,7 @@ public:
 
     const std::vector<std::filesystem::path>& source_paths()
         const noexcept override;
+    const CheckpointMetadata* checkpoint_metadata() const noexcept override;
     void drop_file_cache() const noexcept override;
 
     std::string_view architecture() const noexcept override;

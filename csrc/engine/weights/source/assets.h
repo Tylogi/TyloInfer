@@ -20,6 +20,7 @@ public:
     std::vector<std::byte> read(std::string_view name,
         std::size_t maximum = std::numeric_limits<std::size_t>::max()) const;
     std::vector<std::string> names() const;
+    const auto& files() const noexcept { return paths_; }
 
 private:
     std::unordered_map<std::string, std::filesystem::path> paths_;

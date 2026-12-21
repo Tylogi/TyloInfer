@@ -1,4 +1,5 @@
 #include "engine/models/source/gguf_source.h"
+#include "engine/io/path.h"
 #include "engine/models/source/model_config.h"
 #include "components/ggml/include/ggml.h"
 #include "components/ggml/include/gguf.h"
@@ -1101,7 +1102,7 @@ int main(int argc, char** argv) {
     try {
         if (companion_only) {
             qwen35_nextn_companion_source(directory);
-            std::filesystem::remove_all(directory);
+            std::filesystem::remove_all(tyloi::native_path(directory));
             return 0;
         }
         auto* tensors = ggml_init({1 << 20, nullptr, false});
@@ -1150,6 +1151,18 @@ int main(int argc, char** argv) {
         const tyloi::models::GgufSource split(second_path);
         require(split.source_paths().size() == 2 && split.tensors().size() == 3 &&
             split.find_tensor("model.block.0.attention.norm.weight"), "GGUF shard discovery failed");
+        {
+            const auto folder = directory / std::string(92, 'a') / std::string(92, 'b') / std::string(76, 'c');
+            std::filesystem::create_directories(tyloi::native_path(folder));
+            const auto first = folder / u8"\u03b4-\U0001F9F0-00001-of-00002.gguf";
+            const auto last = folder / u8"\u03b4-\U0001F9F0-00002-of-00002.gguf";
+            std::filesystem::copy_file(split_path, tyloi::native_path(first));
+            std::filesystem::copy_file(second_path, tyloi::native_path(last));
+            const auto model = tyloi::open_model_source(last);
+            require(model->source_paths().size() == 2 && model->tensors().size() == 3 &&
+                    model->find_tensor("model.block.0.attention.norm.weight"),
+                    "nested Unicode GGUF shard discovery failed");
+        }
         gguf_set_val_u16(second, "split.no", 0);
         require(gguf_write_to_file(second, second_path.string().c_str(), false), "GGUF invalid shard write failed");
         bool mismatched = false;
@@ -1216,10 +1229,10 @@ int main(int argc, char** argv) {
         compact_formats(directory);
         deepseek_source(directory);
         hy4_engram_source(directory);
-        std::filesystem::remove_all(directory);
+        std::filesystem::remove_all(tyloi::native_path(directory));
         return 0;
     } catch (const std::exception& error) {
-        std::filesystem::remove_all(directory);
+        std::filesystem::remove_all(tyloi::native_path(directory));
         std::cerr << error.what() << '\n'; return 1;
     }
 }

@@ -3,7 +3,7 @@ import { ReactNode } from 'react';
 import { formatNumber } from '@shared/formatters';
 import tyloInferMark from '@shared/assets/tylogi-ai-lab-mark.svg';
 
-export type ModelMonogramState = "idle" | "loading" | "ready" | "failed";
+export type ModelMonogramState = "idle" | "loading" | "unloading" | "ready" | "failed";
 
 export type IconName =
   | "activity"

@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest';
 import { PrefixCacheInventoryPanel } from './PrefixCacheInventoryPanel';
 import { ApiError } from '../../shared/api/client';
+import { readPrefixPages } from '@shared/views/cacheViews';
+import type { CacheInventory, ModelDescription } from '../../../shared/inference/models/types';
 import { toast } from '../../stores/toastStore';
 
 const api = vi.hoisted(() => ({ entries: vi.fn(), text: vi.fn(), purge: vi.fn(), confirm: vi.fn(), refresh: vi.fn() }));
@@ -33,7 +35,7 @@ it('shows the actual directory and previews saved original tokens as text', asyn
   await screen.findByRole('button', { name: 'View text' });
   fireEvent.click(screen.getByRole('button', { name: 'View text' }));
   await screen.findByText('Original prompt and generated reply');
-  expect(api.text).toHaveBeenCalledWith('a', 'b', 0);
+  expect(api.text).toHaveBeenCalledWith('a', 'b', 0, expect.any(AbortSignal));
 });
 
 it.each([
@@ -219,4 +221,39 @@ it('keeps the new server usable while discarding an old clear confirmation', asy
   await waitFor(() => expect(api.purge).toHaveBeenCalledExactlyOnceWith('new'));
   await act(async () => { confirm(true); });
   expect(api.purge).toHaveBeenCalledExactlyOnceWith('new');
+});
+
+it('aborts a pending prefix decode when the panel unmounts', async () => {
+  api.text.mockImplementationOnce((_namespace, _block, _offset, signal) =>
+    new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason))));
+  const view = render(<PrefixCacheInventoryPanel />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Inspect' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'View text' }));
+  await waitFor(() => expect(api.text).toHaveBeenCalledTimes(1));
+  const signal = api.text.mock.calls[0][3];
+  view.unmount();
+  expect(signal.aborted).toBe(true);
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+it('limits simultaneous cache scans, preserves pagination order and cancels sibling scans on error', async () => {
+  const models = Array.from({ length: 12 }, (_, i) => ({ id: String(i) } as ModelDescription));
+  let peak = 0, active = 0;
+  const pages = await readPrefixPages(models, undefined, undefined, async (id, query) => {
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    return { matched: 2, entries: [{ id: id + '-' + (query.offset ?? 0) }] } as CacheInventory;
+  });
+  expect(peak).toBeLessThanOrEqual(4);
+  expect(pages.map(p => p.entries[1].id)).toEqual(models.map(m => m.id + '-1'));
+  let cancelled = 0;
+  await expect(readPrefixPages(models, undefined, undefined, async (id, _, signal) => {
+    if (id === '0') throw new Error('scan failed');
+    return new Promise<CacheInventory>((_, reject) => signal.addEventListener('abort', () => {
+      cancelled++;
+      reject(signal.reason);
+    }));
+  })).rejects.toThrow('scan failed');
+  expect(cancelled).toBe(3);
 });

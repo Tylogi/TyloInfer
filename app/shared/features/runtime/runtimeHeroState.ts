@@ -33,6 +33,9 @@ export function resolveRuntimeHero(runtime: RuntimeStatus | null | undefined, in
       state: 'loading' as const,
     };
   }
+  if (runtimeState === 'unloading' || currentInstance?.state === 'unloading') {
+    return { name: currentInstance?.model || runtimeModelName, state: 'unloading' as const };
+  }
   if (runtimeState === 'failed' || currentInstance?.state === 'failed') {
     return {
       name: currentInstance?.model || runtimeModelName,

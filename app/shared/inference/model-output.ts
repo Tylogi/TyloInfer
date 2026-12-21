@@ -13,7 +13,8 @@ export function outputDialect(architecture = ''): Dialect | undefined {
     .replace(/^_+|_+$/g, '');
   if (/^deepseek_?v4_?1/.test(id)) return 'dsml41';
   if (/^deepseek_?v4/.test(id)) return 'dsml';
-  if (/^qwen(?:3_?[568]|4_(?:exp|moe))/.test(id)) return 'qwen';
+  if (id === 'qwen4' || id === 'qwen4_text' || /^qwen(?:3_?[568]|4_(?:exp|moe))/.test(id))
+    return 'qwen';
   if (/^glm_?5(?:_next|_?3)/.test(id)) return 'glm';
 }
 
@@ -160,7 +161,18 @@ function parseCalls(body: string, dialect: Dialect, tools: Map<string, ObjectVal
         // A literal closing tag is allowed inside a string parameter.
         while (rest.trimStart() && !rest.trimStart().startsWith(startKey))
           raw += endValue + until(endValue);
-        raw = raw.trim();
+        // A truncated call can be followed by another opener before any closing tag.
+        const nested = qwen
+          ? /<tool_call>\s*<function=/
+          : /<tool_call>\s*[A-Za-z_][A-Za-z0-9_.-]*\s*<arg_key>/;
+        if (nested.test(raw)) invalid('Nested tool call in an unfinished argument');
+        // Qwen wraps the value in one newline on either side. Spaces and
+        // additional newlines may be source code or an exact edit target.
+        if (qwen && raw.length >= 2 && raw.startsWith('\n') && raw.endsWith('\n'))
+          raw = raw.slice(1, -1);
+      } else if (raw.includes('<' + prefix + 'invoke ') || raw.includes('<' + prefix + 'parameter ') ||
+                 raw.includes(endInvoke)) {
+        invalid('Nested DSML markup in an unfinished argument');
       }
       args.set(key, argument(raw, schema, key, flag));
       rest = rest.trimStart();
@@ -188,9 +200,9 @@ function toolStream(dialect: Dialect, tools: Map<string, ObjectValue>) {
   let buffer = '',
     close = '',
     search = 0;
-  let malformed: ServerError | undefined;
+  let malformed: { error: ServerError; after: number } | undefined;
   const calls: ToolCall[] = [];
-  function feed(chunk: string, complete: boolean) {
+  function feed(chunk: string, complete: boolean, truncated: boolean) {
     buffer += chunk;
     let visible = '';
     while (buffer) {
@@ -200,13 +212,16 @@ function toolStream(dialect: Dialect, tools: Map<string, ObjectValue>) {
           search = Math.max(search, buffer.length - close.length + 1);
           break;
         }
+        const body = buffer.slice(0, end);
+        // A new opening tag after a failed close belongs to a separate call.
+        if (malformed && body.includes(prefix, malformed.after)) throw malformed.error;
         try {
-          for (const call of parseCalls(buffer.slice(0, end), dialect, tools)) calls.push(call);
+          for (const call of parseCalls(body, dialect, tools)) calls.push(call);
         } catch (error) {
           // XML values may contain a literal </tool_call>. Wait for the outer tag.
           if (!xml || !(error instanceof ServerError)) throw error;
-          malformed = error;
           search = end + close.length;
+          malformed ??= { error, after: search };
           continue;
         }
         buffer = buffer.slice(end + close.length);
@@ -233,14 +248,64 @@ function toolStream(dialect: Dialect, tools: Map<string, ObjectValue>) {
       buffer = buffer.slice(tag.length);
     }
     if (complete) {
-      if (malformed) throw malformed;
+      // A short comparison such as x<t can share both marker prefixes.
+      if (!close && (buffer === '<' || buffer === '<t')) return visible + buffer;
+      if (truncated) return visible;
+      if (malformed) throw malformed.error;
       if (close || (buffer && (xml || buffer.length >= 4))) invalid('Incomplete tool call');
       visible += buffer;
       buffer = '';
     }
     return visible;
   }
-  return { feed, calls };
+  return { feed, calls, get insideCall() { return close !== ''; } };
+}
+
+// Preserve numeric IDs when the messages API serializes a tool input as an object.
+export function toolValue(_key: string, value: unknown, context?: { source?: string }): unknown {
+  if (typeof value === 'number' && context?.source && JSON.stringify(value) !== context.source)
+    return (JSON as JSON & { rawJSON(source: string): unknown }).rawJSON(context.source);
+  return value;
+}
+
+// Deltas can arrive interleaved. A partial batch must never be submitted to a tool runner.
+export class ToolCallBatch {
+  private readonly calls = new Map<number, ToolCall>();
+
+  append(delta: GenerationEvent['delta']): void {
+    for (const fragment of delta?.tool_calls ?? []) {
+      let call = this.calls.get(fragment.index);
+      if (!call) {
+        if (this.calls.size >= 256)
+          throw new ServerError(502, 'generation_protocol', 'Too many tool calls');
+        call = { id: '', type: 'function', function: { name: '', arguments: '' } };
+        this.calls.set(fragment.index, call);
+      }
+      if (fragment.id) call.id = fragment.id;
+      if (fragment.function?.name) call.function.name += fragment.function.name;
+      if (fragment.function?.arguments) call.function.arguments += fragment.function.arguments;
+    }
+  }
+
+  finish(reason: string): { call: ToolCall; input: ObjectValue }[] {
+    if (reason === 'length' || reason === 'cancelled') return [];
+    if (!this.calls.size && reason === 'tool_calls')
+      throw new ServerError(502, 'generation_protocol', 'Missing tool calls');
+    return [...this.calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => {
+      const { name, arguments: raw } = call.function;
+      if (!call.id.trim() || call.id.length > 256 || !name.trim() || name.length > 256)
+        throw new ServerError(502, 'generation_protocol', 'Missing or invalid tool name or ID');
+      let input: unknown;
+      try {
+        input = JSON.parse(raw, toolValue);
+      } catch {
+        throw new ServerError(502, 'invalid_tool_arguments', 'The model returned invalid tool arguments');
+      }
+      if (!object(input) || !raw.trimStart().startsWith('{'))
+        throw new ServerError(502, 'invalid_tool_arguments', 'Tool arguments must be a JSON object');
+      return { call, input };
+    });
+  }
 }
 
 export function modelOutput(dialect: Dialect, options: GenerationOptions) {
@@ -248,39 +313,50 @@ export function modelOutput(dialect: Dialect, options: GenerationOptions) {
   const parser = tools.size ? toolStream(dialect, tools) : undefined;
   let tagged = options.template?.enable_thinking !== false;
   let thinking = true,
+    afterReasoning = false,
     pending = '',
     nativeCalls = false;
   async function transform(event: GenerationEvent): Promise<GenerationEvent[]> {
     options.signal?.throwIfAborted();
     if (event.event === 'usage') return [event];
     const complete = event.event === 'complete';
+    if (complete && event.finish_reason === 'cancelled') return [event];
+    const truncated = complete && event.finish_reason === 'length';
     const { content = '', reasoning_content = '', ...delta } = event.delta ?? {};
     let text = content,
       reasoning = reasoning_content;
     if (reasoning) tagged = false;
     if (tagged) {
       const source = pending + content;
-      const keep = Math.max(partial(source, '<think>'), partial(source, '</think>'));
+      const keep = complete && source.length <= 2 ? 0
+        : Math.max(partial(source, '<think>'), partial(source, '</think>'));
       pending = source.slice(source.length - keep);
       text = '';
-      for (const part of source
-        .slice(0, source.length - keep)
-        .split(/(<think>|<\/think>[\r\n]*)/)) {
-        if (part === '<think>') thinking = true;
-        else if (part.startsWith('</think>')) thinking = false;
-        else if (thinking) reasoning += part;
-        else text += part;
+      for (let part of source.slice(0, source.length - keep).split(/(<think>|<\/think>)/)) {
+        if (afterReasoning) part = part.replace(/^[\r\n]+/, '');
+        if (!part) continue;
+        afterReasoning = false;
+        // Reasoning delimiters inside a tool argument are part of its value.
+        if (!parser?.insideCall && part === '<think>') thinking = true;
+        else if (!parser?.insideCall && part === '</think>') {
+          thinking = false;
+          afterReasoning = true;
+        } else if (thinking) reasoning += part;
+        else text += parser ? parser.feed(part, false, false) : part;
       }
+      if (parser && complete) text += parser.feed('', true, truncated);
+    } else if (parser) {
+      text = parser.feed(text, complete, truncated);
     }
     if (delta.tool_calls?.length) nativeCalls = true;
-    if (parser) text = parser.feed(text, complete);
     const out = {
       ...delta,
       ...(text ? { content: text } : {}),
       ...(reasoning ? { reasoning_content: reasoning } : {}),
     };
     if (!complete) return Object.keys(out).length ? [{ ...event, delta: out }] : [];
-    if (parser?.calls.length && !nativeCalls) {
+    // A complete first call does not make an interrupted parallel batch executable.
+    if (!truncated && parser?.calls.length && !nativeCalls) {
       out.tool_calls = parser.calls.map((call, index) => ({ ...call, index }));
       event = { ...event, finish_reason: 'tool_calls' };
     }

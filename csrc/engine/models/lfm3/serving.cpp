@@ -490,10 +490,16 @@ private:
 };
 } // namespace
 
+bool matches_model_config(const nlohmann::json& config) {
+    return config.is_object() && config.value("architectures", json::array()) == json::array({"D1Model"}) &&
+        config.value("model_type", std::string{}) == "lfm3_vl" && config.contains("text_config") &&
+        config.at("text_config").is_object() && config.at("text_config").value("model_type", std::string{}) == "lfm3";
+}
+
 bool has_model_config(const fs::path& path) {
     const auto config = assets(path) / "config.json";
     if (!fs::is_regular_file(config)) return false;
-    if (read_json(config, 1u << 20).value("architectures", json::array()) != json::array({"D1Model"})) return false;
+    if (!matches_model_config(read_json(config, 1u << 20))) return false;
     if (fs::is_directory(path)) return true;
     if (!is_gguf_file(path)) return false;
     const gguf::Shard header(path);

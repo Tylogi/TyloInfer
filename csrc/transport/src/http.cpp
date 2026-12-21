@@ -869,7 +869,7 @@ int run_mfq_http_transport(
                 throw ApiError(404, "model_not_found", "the requested decision model is not served", "model");
             const auto id = work.id = request_id("decide-");
             work.decision = std::move(decision.input);
-            auto output = engine.submit(std::move(work));
+            auto output = submit_request(engine, std::move(work));
             res.set_header("X-Request-ID", id);
             auto reads = collect_decisions(*output, req.is_connection_closed, [&] { engine.cancel(id); });
             set_json(res, decision_result_json(decision, reads, config.model_name));
@@ -902,9 +902,9 @@ int run_mfq_http_transport(
             const int64_t created = unix_time_seconds();
             std::shared_ptr<ActiveRequest> active_request;
             active_request = std::make_shared<ActiveRequest>(request_metrics_store);
-            auto completion = std::make_shared<CompletionStream>(engine, work, id);
+            auto completion = std::make_shared<CompletionStream>(engine, std::move(work), id);
 
-            if (!work.stream) {
+            if (!completion->streaming()) {
                 auto next_progress = std::chrono::steady_clock::time_point{};
                 while (completion->next()) {
                     const auto now = std::chrono::steady_clock::now();
@@ -918,12 +918,12 @@ int run_mfq_http_transport(
                 const RequestMetricValues metric_values =
                     request_metric_values(result, metrics);
                 log_request_metrics(
-                    id, true, false, completion->prompt_tokens, work.sampling,
+                    id, true, false, completion->prompt_tokens, completion->sampling,
                     result, metric_values);
                 active_request->complete(
                     id, true, false, completion->prompt_tokens, result, metric_values);
                 auto performance =
-                    request_metric_values_json(metric_values, work.sampling);
+                    request_metric_values_json(metric_values, completion->sampling);
                 add_request_runtime_metrics(performance, metrics);
                 set_json(res, runtime_generation_result(
                     id, created, config.model_name, result,
@@ -936,7 +936,7 @@ int run_mfq_http_transport(
             res.set_header("X-Accel-Buffering", "no");
             res.set_chunked_content_provider(
                 "text/event-stream; charset=utf-8",
-                [work = std::move(work), id, created, &engine,
+                [id, created, &engine,
                  &config, active_request, completion]
                 (size_t offset, httplib::DataSink & sink) mutable -> bool {
                     if (offset != 0) {
@@ -964,7 +964,7 @@ int run_mfq_http_transport(
                         const RequestMetricValues metric_values =
                             request_metric_values(result, metrics);
                         log_request_metrics(
-                            id, true, true, completion->prompt_tokens, work.sampling,
+                            id, true, true, completion->prompt_tokens, completion->sampling,
                             result, metric_values);
                         active_request->complete(
                             id, true, true, completion->prompt_tokens, result,
@@ -974,11 +974,11 @@ int run_mfq_http_transport(
                             "complete", id, created, config.model_name);
                         complete["finish_reason"] = result.finish_reason;
                         auto performance = request_metric_values_json(
-                            metric_values, work.sampling);
+                            metric_values, completion->sampling);
                         add_request_runtime_metrics(performance, metrics);
                         complete["metrics"] = std::move(performance);
                         if (!write_sse(sink, complete)) return false;
-                        if (work.include_usage) {
+                        if (completion->include_usage) {
                             auto usage = runtime_generation_event(
                                 "usage", id, created, config.model_name);
                             usage["usage"] = usage_json(

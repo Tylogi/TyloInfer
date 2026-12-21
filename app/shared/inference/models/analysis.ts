@@ -89,6 +89,7 @@ export function summarizeInspection(inspection: Fields, format?: string) {
     sparseAttention: inspection.sparse_attention === true,
     qsaCacheSupported: fields(inspection.qsa_cache_layout).tokens_per_block === 4,
     structuredDecisions: inspection.structured_decisions === true,
+    ...(architecture === 'lfm3' ? { decisionInspected: true } : {}),
     decisionMemory: inspection.structured_decisions ? decisionWeightMemory(config, inspection) : undefined,
     assetKind: components?.component ?? (typeof inspection.asset_kind === 'string' ? inspection.asset_kind : undefined),
     hasNativeMtp: components?.hasNativeMtp,

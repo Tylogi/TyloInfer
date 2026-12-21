@@ -58,14 +58,28 @@ struct TextProcessor::Impl {
         capabilities.thinking =
             source.find("enable_thinking") != std::string::npos;
         if (source.find("reasoning_effort") != std::string::npos) {
-            for (const char* value : {"high", "max"}) {
-                if (source.find(std::string("'") + value + "'") !=
-                        std::string::npos ||
-                    source.find(std::string("\"") + value + "\"") !=
-                        std::string::npos) {
-                    capabilities.reasoning_effort_values.emplace_back(value);
+            const auto accepts = [&](const char* value) {
+                return source.find(std::string("'") + value + "'") != std::string::npos ||
+                       source.find(std::string("\"") + value + "\"") != std::string::npos;
+            };
+            // Some templates expose the off switch only as an effort value.
+            if (!capabilities.thinking && accepts("no_think")) {
+                disabled_effort = R"("no_think")";
+                capabilities.thinking = true;
+            }
+            // An effort scale can be independent of a thinking on/off switch.
+            // Only match "none" inside the scale, never in an unrelated tool choice.
+            const auto scale = source.find("effort_map");
+            if (scale != std::string::npos) {
+                const auto definition = source.substr(scale, source.find("%}", scale) - scale);
+                if (definition.find("\"none\"") != std::string::npos ||
+                        definition.find("'none'") != std::string::npos) {
+                    capabilities.reasoning_effort_values.emplace_back("none");
+                    if (!capabilities.thinking) disabled_effort = R"("none")";
                 }
             }
+            for (const char* value : {"minimal", "low", "medium", "high", "xhigh", "max"})
+                if (accepts(value)) capabilities.reasoning_effort_values.emplace_back(value);
         }
     }
 
@@ -73,6 +87,7 @@ struct TextProcessor::Impl {
     common_chat_templates_ptr templates;
     std::string model_type;
     ChatTemplateCapabilities capabilities;
+    std::string disabled_effort;
     std::optional<models::DecisionSpec> decision;
     std::map<std::string, std::pair<std::string, bool>> prefix_policies;
     std::mutex prefix_policy_mutex;
@@ -231,6 +246,8 @@ InferenceRequest TextProcessor::prepare(
                     "messages");
             }
             auto inputs = std::move(chat.template_inputs);
+            if (!impl_->disabled_effort.empty() && !inputs.enable_thinking)
+                inputs.chat_template_kwargs.try_emplace("reasoning_effort", impl_->disabled_effort);
             if (chat.parallel_tool_calls) {
                 inputs.parallel_tool_calls = *chat.parallel_tool_calls;
             } else {

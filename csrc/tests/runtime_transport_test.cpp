@@ -1,4 +1,5 @@
 #include "engine/scheduler/scheduler.h"
+#include "engine/scheduler/admission.h"
 #include "engine/generation/step.h"
 #include "components/error.h"
 #include "components/protocol/protocol.h"
@@ -260,6 +261,18 @@ void test_benchmark_input_contract() {
         assert(prompt.find("weather") == std::string::npos);
         assert(prompt.find("test input") != std::string::npos);
     }
+    auto tool_request = chat;
+    tool_request["tool_choice"] = "auto";
+    assert(!parse_input(runtime_generate_body(tool_request), true, {}).chat_input->parallel_tool_calls.has_value());
+    for (bool parallel : {false, true}) {
+        tool_request["parallel_tool_calls"] = parallel;
+        auto parsed = parse_input(runtime_generate_body(tool_request), true, {});
+        assert(parsed.chat_input && parsed.chat_input->parallel_tool_calls == parallel);
+        for (const auto* architecture : {"deepseek_v4", "deepseek_v41"}) {
+            auto rendered = runtime_generate_body(tool_request, architecture).at("mfq_preformatted_prompt").get<std::string>();
+            assert((rendered.find("at most one tool") != std::string::npos) == !parallel);
+        }
+    }
     chat["input"]["messages"].push_back({{"role","assistant"},{"reasoning_content","private"},{"content","answer"}});
     chat["input"]["messages"].push_back({{"role","user"},{"content","followup"}});
     auto prompt = runtime_generate_body(chat,"deepseek_v4").at("mfq_preformatted_prompt").get<std::string>();
@@ -453,6 +466,46 @@ int main() {
     {
         FakeEngine engine;
         Scheduler::Limits limits;
+        limits.requests = 1;
+        TestScheduler scheduler(engine, limits);
+        auto input = request(0, 1);
+        input.token_ids = {59};
+        auto handle = scheduler.submit(input);
+        while (!engine.blocked) std::this_thread::yield();
+        bool busy = false;
+        try { scheduler.submit(request(1)); }
+        catch (const AdmissionError& error) { busy = error.reason == AdmissionError::Reason::busy; }
+        engine.resume = true;
+        drain(handle);
+        assert(busy);
+        drain(scheduler.submit(request(1, 1)));
+    }
+    {
+        FakeEngine engine;
+        Scheduler::Limits limits;
+        limits.requests = 1;
+        limits.commands = 1;
+        TestScheduler scheduler(engine, limits);
+        auto input = request(0, 20);
+        input.token_ids = {59};
+        auto handle = scheduler.submit(input);
+        while (!engine.blocked) std::this_thread::yield();
+        // A stale cancellation must not consume the last active request's stop slot.
+        scheduler.cancel_async("expired");
+        bool rejected = false;
+        try {
+            for (int n = 0; n < 16; ++n) scheduler.cancel_async("0");
+        } catch (const MfqResourceExhausted&) {
+            rejected = true;
+        }
+        engine.resume = true;
+        assert(!rejected);
+        drain(handle, true);
+        drain(scheduler.submit(request(1, 1)));
+    }
+    {
+        FakeEngine engine;
+        Scheduler::Limits limits;
         limits.input_bytes = 64 * 1024;
         limits.pixel_bytes = 128 * 1024;
         TestScheduler scheduler(engine, limits);
@@ -462,11 +515,11 @@ int main() {
         drain(scheduler.submit(input));
         pixels.push_back(0);
         try { scheduler.submit(input); assert(false); }
-        catch (const MfqResourceExhausted&) {}
+        catch (const AdmissionError& error) { assert(error.reason == AdmissionError::Reason::too_large); }
         pixels.pop_back();
         input.input.prompt.resize(limits.input_bytes);
         try { scheduler.submit(input); assert(false); }
-        catch (const MfqResourceExhausted&) {}
+        catch (const AdmissionError& error) { assert(error.reason == AdmissionError::Reason::too_large); }
         input.input.prompt.clear();
         drain(scheduler.submit(input));
     }
@@ -526,9 +579,18 @@ int main() {
         conflict = false;
         try { scheduler.session({SessionCommand::Kind::close, "session"}); } catch (const std::runtime_error&) { conflict = true; }
         assert(conflict);
+        for (const auto& fork : {SessionCommand{SessionCommand::Kind::fork, "session", "other"},
+                                 SessionCommand{SessionCommand::Kind::fork, "other", "session"}}) {
+            conflict = false;
+            try { scheduler.session(fork); } catch (const std::runtime_error&) { conflict = true; }
+            assert(conflict);
+        }
         assert(scheduler.cancel_session("session"));
         drain(handle, true);
+        auto anonymous = scheduler.submit(request(5, 100));
         assert(scheduler.session({SessionCommand::Kind::close, "session"}).count == 7);
+        assert(!scheduler.cancel_session(""));
+        drain(anonymous);
         auto deadline = request(6, 100); deadline.deadline = Clock::now() + 15ms;
         auto expiring = scheduler.submit(deadline);
         std::this_thread::sleep_for(30ms);

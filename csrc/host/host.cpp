@@ -14,6 +14,7 @@
 #include <cstring>
 #include <iostream>
 #include <optional>
+#include <vector>
 #ifdef _WIN32
 #include <fcntl.h>
 #else
@@ -83,6 +84,7 @@ struct Instance {
     uint64_t bytes, estimate;
     std::vector<std::string> devices;
     bool ready = false, stopping = false;
+    Clock::time_point unload_deadline = Clock::time_point::max();
     struct Request {
         bool registered = false, cancelled = false;
         Clock::time_point since = Clock::now();
@@ -98,6 +100,11 @@ struct Instance {
         if (request.registered)
             control->send(
                 {{"op", "request.cancel"}, {"id", "@cancel"}, {"params", {{"target_id", id}}}});
+    }
+    void shutdown() {
+        // Queue orderly shutdown behind the last inference command. The unload
+        // watchdog can still terminate a stalled worker independently.
+        inference->send({{"op", "shutdown"}});
     }
     json snapshot;
     Clock::time_point captured, loaded;
@@ -128,6 +135,34 @@ class Host {
     json machine;
     Clock::time_point sampled;
     uint64_t sample_sequence = 0;
+    std::condition_variable sample_wakeup;
+    Clock::time_point memory_changed{};
+    bool refresh_requested = false;
+    std::vector<std::string> sample_waiters;
+    Clock::time_point sample_deadline{};
+
+    void memory_change() {
+        memory_changed = Clock::now();
+        refresh_requested = true;
+        sample_wakeup.notify_one();
+    }
+    bool stale_sample() const {
+        return sampled < memory_changed || Clock::now() - sampled > 1s;
+    }
+    void hardware_reply(const std::string& id) {
+        auto result = machine;
+        result["sample_age_ms"] =
+            std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - sampled).count();
+        result["sequence"] = sample_sequence;
+        result["stale"] = stale_sample();
+        result["engines"] = instances.size();
+        reply(id, std::move(result));
+    }
+    void flush_samples() {
+        for (const auto& id : sample_waiters)
+            hardware_reply(id);
+        sample_waiters.clear();
+    }
 
     void reply(const std::string& id, json data) {
         control.send({{"type", "result"}, {"id", id}, {"data", std::move(data)}});
@@ -193,6 +228,7 @@ class Host {
                     if (!w->ready && !w->stopping) {
                         w->ready = true;
                         w->loaded = Clock::now();
+                        memory_change();
                         reply(w->load, {{"instance_id", w->id}, {"pid", w->child->pid}});
                     }
                 } else if (id != "@cancel") {
@@ -211,7 +247,7 @@ class Host {
                             frame["data"]["instance_id"] = w->id;
                             w->active.erase(id);
                             if (w->stopping && w->active.empty())
-                                w->control->send({{"op", "shutdown"}});
+                                w->shutdown();
                         }
                     }
                     control.send(frame);
@@ -247,33 +283,41 @@ class Host {
             }
             std::lock_guard lock(mutex);
             instances.erase(w->id);
+            memory_change();
             publish_reservations();
             error(w->load, "runtime_start_failed", e.what(), 503);
             if (!w->unload.empty())
                 reply(w->unload, {{"status", "ok"}});
             return;
         }
-        std::thread commands([&] { read_worker(w, true); });
-        std::thread output([&] { read_worker(w, false); });
-        std::thread logs([&] {
-            char buffer[8192];
-            for (;;) {
-                int count = ipc::receive(w->child->logs, buffer, sizeof buffer);
-                if (count <= 0)
-                    return;
+        std::thread commands, output, logs;
+        try {
+            commands = std::thread([&] { read_worker(w, true); });
+            output = std::thread([&] { read_worker(w, false); });
+            logs = std::thread([&] {
+                char buffer[8192];
+                for (;;) {
+                    int count = ipc::receive(w->child->logs, buffer, sizeof buffer);
+                    if (count <= 0)
+                        return;
 
-                control.send({{"type", "log"},
-                              {"id", w->load},
-                              {"instance_id", w->id},
-                              {"data", std::string(buffer, count)}});
-            }
-        });
+                    control.send({{"type", "log"},
+                                  {"id", w->load},
+                                  {"instance_id", w->id},
+                                  {"data", std::string(buffer, count)}});
+                }
+            });
+        } catch (const std::exception&) {
+            // Closing the pipes releases any readers already started.
+            w->child->kill();
+        }
         const int code = w->child->wait();
-        commands.join();
-        output.join();
-        logs.join();
+        for (auto* reader : {&commands, &output, &logs})
+            if (reader->joinable())
+                reader->join();
         std::lock_guard lock(mutex);
         instances.erase(w->id);
+        memory_change();
         publish_reservations();
         if (!w->ready)
             error(w->load, "runtime_start_failed", "Engine failed to start or confirm model identity", 503);
@@ -303,7 +347,7 @@ class Host {
         const auto estimate = params.value("estimate", uint64_t{});
         const auto devices = params.value("devices", std::vector<std::string>{});
         if (estimate) {
-            if (Clock::now() - sampled > 1s)
+            if (stale_sample())
                 return error(id, "hardware_stale", "Device memory sample expired", 503);
             auto fits = [&](const json& available, const std::string& device) {
                 if (!available.is_number_unsigned())
@@ -334,9 +378,15 @@ class Host {
                 }
         }
         auto w = std::make_shared<Instance>(params, id);
-        instances.emplace(w->id, w);
+        if (!instances.emplace(w->id, w).second)
+            return error(id, "duplicate_request", "Duplicate load request ID");
+        try {
+            std::thread(&Host::supervise, this, w, params).detach();
+        } catch (const std::exception&) {
+            instances.erase(w->id);
+            return error(id, "runtime_busy", "Cannot start engine supervisor", 503);
+        }
         publish_reservations();
-        std::thread(&Host::supervise, this, w, params).detach();
     }
     void model_request(const std::string& id, json&& params, const std::string& op, std::size_t bytes) {
         // Keep control and cancellation responsive while the two workers process media and headers.
@@ -348,6 +398,22 @@ class Host {
             queued_bytes += bytes;
         }
         inspection_ready.notify_one();
+    }
+    void cancel_model_request(const std::string& id, const std::string& target) {
+        bool removed = false;
+        {
+            std::lock_guard lock(inspection_mutex);
+            auto pending = std::find_if(inspections.begin(), inspections.end(),
+                [&](const ModelRequest& request) { return request.id == target; });
+            if (pending != inspections.end()) {
+                queued_bytes -= pending->bytes;
+                inspections.erase(pending);
+                removed = true;
+            }
+        }
+        // A worker that already owns the request finishes it normally.
+        if (removed) error(target, "cancelled", "Model request cancelled", 499);
+        reply(id, {{"removed", removed}});
     }
     void prepare_models() {
         for (;;) {
@@ -414,18 +480,21 @@ class Host {
             return error(id, "runtime_protocol", "Control command on inference channel", 400);
         if (commands && (op == "model.plan_media" || op == "model.prepare" || op == "model.inspect" || op == "model.decode_tokens"))
             return model_request(id, std::move(params), op, bytes);
+        if (commands && op == "model.cancel")
+            return cancel_model_request(id, params.at("target_id").get<std::string>());
         std::lock_guard lock(mutex);
         if (stopping)
             return;
         if (commands && op == "hardware.status") {
-            auto result = machine;
-            const auto age =
-                std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - sampled).count();
-            result["sample_age_ms"] = age;
-            result["sequence"] = sample_sequence;
-            result["stale"] = age > 1000;
-            result["engines"] = instances.size();
-            return reply(id, std::move(result));
+            if (sampled >= memory_changed)
+                return hardware_reply(id);
+            // Wait for a post-transition sample without blocking control traffic.
+            if (sample_waiters.size() >= 256)
+                return error(id, "runtime_busy", "Hardware query queue full", 503);
+            if (sample_waiters.empty())
+                sample_deadline = Clock::now() + 1s;
+            sample_waiters.push_back(id);
+            return;
         }
         if (commands && op == "engine.load")
             return load(id, params);
@@ -453,15 +522,11 @@ class Host {
             w->stopping = true;
             w->unload = id;
             if (w->active.empty())
-                w->control->send({{"op", "shutdown"}});
+                w->shutdown();
             else
                 for (const auto& [target, request] : w->active)
                     w->cancel(target);
-            std::thread([weak = std::weak_ptr(w)] {
-                std::this_thread::sleep_for(5s);
-                if (auto w = weak.lock())
-                    w->child->kill();
-            }).detach();
+            w->unload_deadline = Clock::now() + 5s;
             return;
         }
         params.erase("instance_id");
@@ -549,29 +614,50 @@ public:
         std::thread([this] {
             for (;;) {
                 std::this_thread::sleep_for(250ms);
-                bool refresh;
-                {
-                    std::lock_guard lock(mutex);
-                    for (auto& [key, w] : instances) {
-                        if (!w->ready || w->stopping)
-                            continue;
-                        for (const auto& [id, r] : w->active) {
-                            if ((!r.registered || r.cancelled) && Clock::now() - r.since > 10s) {
-                                w->child->kill();
-                                break;
-                            }
-                        }
-                        w->control->send({{"op", "status"}, {"id", "@snapshot"}});
+                std::lock_guard lock(mutex);
+                const auto now = Clock::now();
+                if (!sample_waiters.empty() && now >= sample_deadline)
+                    flush_samples();
+                for (auto& [key, w] : instances) {
+                    if (w->stopping && now >= w->unload_deadline) {
+                        w->child->kill();
+                        w->unload_deadline = Clock::time_point::max();
                     }
-                    refresh = Clock::now() - sampled >= 500ms;
+                    if (!w->ready || w->stopping)
+                        continue;
+                    for (const auto& [id, r] : w->active) {
+                        if ((!r.registered || r.cancelled) && now - r.since > 10s) {
+                            w->child->kill();
+                            break;
+                        }
+                    }
+                    w->control->send({{"op", "status"}, {"id", "@snapshot"}});
                 }
-                if (refresh) {
-                    auto next = hardware();
-                    std::lock_guard lock(mutex);
-                    machine = std::move(next);
-                    sampled = Clock::now();
-                    ++sample_sequence;
+            }
+        }).detach();
+        // A stalled driver query must not delay request or unload timeouts.
+        std::thread([this] {
+            std::unique_lock lock(mutex);
+            for (;;) {
+                sample_wakeup.wait_for(lock, 500ms, [this] { return refresh_requested; });
+                refresh_requested = false;
+                const auto started = Clock::now();
+                lock.unlock();
+                json next;
+                try {
+                    next = hardware();
+                } catch (const std::exception&) {
+                    lock.lock();
+                    continue;
                 }
+                lock.lock();
+                // A worker can finish loading or exiting during a driver query.
+                if (started < memory_changed)
+                    continue;
+                machine = std::move(next);
+                sampled = started;
+                ++sample_sequence;
+                flush_samples();
             }
         }).detach();
         read_client(true);
