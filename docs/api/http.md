@@ -683,7 +683,7 @@ If multiple models have the same name, requesting that name returns HTTP 409. As
 
 Accepted fields: `model`, `messages`, `stream`, `stream_options`, `max_tokens`, `max_completion_tokens`,
 `temperature`, `top_p`, `top_k`, `presence_penalty`, `frequency_penalty`, `repetition_penalty`, `seed`,
-`tools`, `tool_choice`, `response_format`, `reasoning_format`, `chat_template_kwargs`, `n`. Unknown fields
+`tools`, `tool_choice`, `response_format`, `reasoning_effort`, `reasoning_format`, `chat_template_kwargs`, `n`. Unknown fields
 return `400 unknown_field`.
 
 | Field | Constraint |
@@ -696,8 +696,14 @@ return `400 unknown_field`.
 | `top_p` | 0..1 |
 | `top_k`, `seed` | Integer ≥0 |
 | `presence_penalty`, `frequency_penalty`, `repetition_penalty` | Finite |
+| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Supported levels depend on the model. |
 | `tools`, `tool_choice`, `response_format`, `reasoning_format`, `chat_template_kwargs` | Mapped to the native options (`chat_template_kwargs` → `template`) |
 | `stream_options.include_usage` | Boolean; otherwise `400 invalid_stream_options` |
+
+Set `"reasoning_effort": "xhigh"` at the top level to enable thinking and pass `xhigh` to the model template.
+`none` disables thinking. Omitting the field or sending `null` preserves the existing template settings.
+Conflicting values in `chat_template_kwargs.enable_thinking` or `chat_template_kwargs.reasoning_effort`
+return `400 conflicting_reasoning_effort`.
 
 The `X-TyloInfer-Output-Budget` header overrides the output limit: `default` (no limit) or an integer
 1..2147483647; an invalid value returns `400 invalid_output_budget`. It replaces `max_tokens`/

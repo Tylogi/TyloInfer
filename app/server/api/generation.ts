@@ -233,6 +233,7 @@ export class GenerationController {
       "tools",
       "tool_choice",
       "response_format",
+      "reasoning_effort",
       "reasoning_format",
       "chat_template_kwargs",
       "n",
@@ -298,6 +299,20 @@ export class GenerationController {
       if (input[field] !== undefined)
         raw[mapping[field] ?? field] = input[field];
     const options = generationOptions(raw);
+    const effort = input.reasoning_effort;
+    if (effort != null) {
+      if (typeof effort !== "string" || !["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(effort))
+        throw new ServerError(400, "invalid_reasoning_effort", "Expected none, minimal, low, medium, high, xhigh or max");
+      const enabled = effort !== "none";
+      const { reasoning_effort: nested, ...template } = options.template ?? {};
+      const templateEffort = nested === "off" ? "none" : nested;
+      if ((template.enable_thinking !== undefined && template.enable_thinking !== enabled) ||
+          (templateEffort != null && templateEffort !== effort))
+        throw new ServerError(400, "conflicting_reasoning_effort", "reasoning_effort conflicts with chat_template_kwargs");
+      template.enable_thinking = enabled;
+      if (enabled) template.reasoning_effort = effort;
+      options.template = template;
+    }
     const streamOptions =
       input.stream_options === undefined
         ? {}

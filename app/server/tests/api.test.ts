@@ -884,6 +884,45 @@ test("malformed request targets do not crash the listener and repository README 
   }
 });
 
+test("OpenAI reasoning_effort reaches the model template and rejects conflicting settings", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get("fixture");
+  const generate = t.mock.method(model, "generate");
+  const chat = (fields: Record<string, unknown>) => f.call("/v1/chat/completions", "POST", {
+    model: model.name, messages: [{ role: "user", content: "hello" }], ...fields,
+  });
+  for (const reasoning_effort of ["minimal", "low", "medium", "high", "xhigh", "max"]) {
+    const response = await chat({
+      reasoning_effort, stream: reasoning_effort === "xhigh",
+      chat_template_kwargs: { preserve_thinking: false },
+    });
+    assert.equal(response.status, 200, await response.text());
+    assert.deepEqual(generate.mock.calls.at(-1)?.arguments[1]?.template, {
+      enable_thinking: true, reasoning_effort, preserve_thinking: false,
+    });
+  }
+  assert.equal((await chat({ reasoning_effort: "none" })).status, 200);
+  assert.deepEqual(generate.mock.calls.at(-1)?.arguments[1]?.template, { enable_thinking: false });
+  const template = { reasoning_effort: "high" };
+  assert.equal((await chat({ reasoning_effort: null, chat_template_kwargs: template })).status, 200);
+  assert.deepEqual(generate.mock.calls.at(-1)?.arguments[1]?.template, template);
+  const session = f.sessions.create({});
+  const response = await fetch(f.url + "/v1/chat/completions", {
+    method: "POST", headers: { "Content-Type": "application/json", "X-TyloInfer-Session-Id": session.id },
+    body: JSON.stringify({ model: model.name, messages: [{ role: "user", content: "hello" }],
+      stream: true, reasoning_effort: "high", chat_template_kwargs: template }),
+  });
+  assert.match(await response.text(), /data: \[DONE\]/);
+  assert.deepEqual(generate.mock.calls.at(-1)?.arguments[1]?.template, { ...template, enable_thinking: true });
+  generate.mock.resetCalls();
+  for (const reasoning_effort of ["", "unknown", 1, true, ["high"]])
+    assert.equal((await chat({ reasoning_effort })).status, 400);
+  for (const chat_template_kwargs of [{ enable_thinking: false }, { reasoning_effort: "low" }, "invalid"])
+    assert.equal((await chat({ reasoning_effort: "high", chat_template_kwargs })).status, 400);
+  assert.equal(generate.mock.callCount(), 0);
+});
+
 test("output budget overrides client defaults and rejects invalid limits", async () => {
   const f = await fixture();
   try {
