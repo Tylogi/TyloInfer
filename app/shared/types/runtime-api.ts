@@ -8,6 +8,8 @@ export type InstancePolicy = {
     mtp_enabled?: boolean;
 };
 
+export type ListenerChange = number | { host: string };
+
 export interface SharedRuntimeApi {
   servingStatistics(scope: 'session' | 'alltime', signal?: AbortSignal): Promise<ServingStatistics>;
   authenticationPolicy(): Promise<RuntimeAuthenticationPolicy>;
@@ -69,9 +71,9 @@ export interface SharedRuntimeApi {
   }>;
   runtimeListener(): Promise<RuntimeListener>;
   configureRuntimeListener(
-    port: number,
+    change: ListenerChange,
     protocol?: 'openai' | 'anthropic',
-  ): Promise<RuntimeListener>;
+  ): Promise<{ host: string; port: number }>;
   runtimeCapabilities(instanceId?: string | null): Promise<RuntimeCapabilities>;
   runtimeStatus(instanceId?: string | null): Promise<RuntimeStatus>;
   runtimeModels(): Promise<RuntimeModel[]>;

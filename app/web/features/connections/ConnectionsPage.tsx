@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon, ScreenHeader, SectionLabel, SettingRow, TMPanel } from '@shared/ui/display';
+import type { RuntimeListener } from '@shared/types/api';
 import { errorMessage } from '@shared/formatters';
 import {
   configureStudio,
@@ -18,6 +19,7 @@ import { PrefixCacheSettingsPanel } from './PrefixCacheSettingsPanel';
 import { ModelAliasMapping } from './ModelAliasMapping';
 import { InferencePolicyPanel } from './InferencePolicyPanel';
 import { OptimizationPackages } from './OptimizationPackages';
+import { ApiHostControl } from '@shared/features/connections/ApiListenerControls';
 import { ApiAuthenticationPanel } from './ApiAuthenticationPanel';
 import { toast } from '../../stores/toastStore';
 import { ServerConnectionPage } from '../../app/ServerConnectionPage';
@@ -38,6 +40,7 @@ export function ConnectionsPage() {
   const { tr } = useSettings();
   const {
     runtime,
+    connectionRevision,
     models,
     instances,
     selectedModel,
@@ -48,7 +51,8 @@ export function ConnectionsPage() {
   const capabilities = serverCapabilities();
   const managedLocal = isStudio() && studio?.connection === 'managed' && studio.config.mode === 'local';
   const [draft, setDraft] = useState<StudioConfig>(() => studio?.config ?? browserConfig());
-  const [listeningPort, setListeningPort] = useState<number | null>(null);
+  const [listener, setListener] = useState<RuntimeListener>();
+  const listeningPort = listener?.port;
   const [configurable, setConfigurable] = useState(managedLocal);
   const [token, setToken] = useState('');
   const [credentialWritable, setCredentialWritable] = useState(false);
@@ -66,9 +70,10 @@ export function ConnectionsPage() {
   useEffect(() => {
     if (studio) { setDraft(studio.config); applied.current = studio.config; }
     let active = true;
+    setListener(undefined);
     void runtimeApi.runtimeListener().then(listener => {
       if (!active) return;
-      setListeningPort(listener.port);
+      setListener(listener);
       setConfigurable(studio ? managedLocal : listener.configurable);
       if (!studio && applied.current.mode === 'local') {
         applied.current = { ...applied.current, local_service_port: listener.configuredPort };
@@ -76,7 +81,7 @@ export function ConnectionsPage() {
       }
     }).catch(() => { if (active) setConfigurable(managedLocal); });
     return () => { active = false; };
-  }, [managedLocal]);
+  }, [managedLocal, connectionRevision]);
   useEffect(() => {
     let disposed = false;
     void studioCredential()
@@ -97,9 +102,9 @@ export function ConnectionsPage() {
 
 
   /** Apply connection settings through the launcher or native listener API. */
-  async function apply(draft: StudioConfig) {
+  async function apply(draft: StudioConfig, host?: string) {
     if (applying.current) return;
-    if (JSON.stringify(draft) === JSON.stringify(applied.current) && !credentialWritable && !applyState?.error) return;
+    if (!host && JSON.stringify(draft) === JSON.stringify(applied.current) && !credentialWritable && !applyState?.error) return;
     const endpoint = getApiBaseUrl();
     let credential = getApiToken();
     const current = () => getApiBaseUrl() === endpoint && getApiToken() === credential;
@@ -107,6 +112,15 @@ export function ConnectionsPage() {
     setBusy(true);
     setApplyState({ error: false, text: tr('正在应用…', 'Applying…') });
     try {
+      if (host) {
+        const saved = await runtimeApi.configureRuntimeListener({ host });
+        if (!mounted.current || !current()) return;
+        setListener(current => current && { ...current, configuredHost: saved.host });
+        setApplyState({ error: false, text: saved.host === listener?.host
+          ? tr('已保留当前监听地址。', 'The current address is retained.')
+          : tr('监听地址已保存，手动重启服务后生效。', 'Address saved. Restart the service manually to use it.') });
+        return;
+      }
       if (draft.mode === 'local' && (!Number.isInteger(draft.local_service_port) || draft.local_service_port < 1 || draft.local_service_port > 65535)) {
         throw new Error(tr('端口必须为 1–65535 的整数', 'Port must be an integer between 1 and 65535'));
       }
@@ -163,7 +177,6 @@ export function ConnectionsPage() {
         setBrowserServiceUrl(address);
         if (credentialWritable) { setApiToken(token); credential = token.trim(); }
       }
-      if (mounted.current && draft.mode === 'local') setListeningPort(draft.local_service_port);
       const reconnected = await reloadService();
       applied.current = draft;
       if (mounted.current && reconnected) {
@@ -245,8 +258,8 @@ export function ConnectionsPage() {
             <SettingRow
               title={tr('服务连接', 'Service connection')}
               detail={tr(
-                '本地模式仅监听 127.0.0.1；远程模式连接另一台 TyloInfer Server。',
-                'Local mode stays on 127.0.0.1; remote mode connects to another TyloInfer Server.',
+                '选择本机服务或连接另一台 TyloInfer Server。',
+                'Use the local server or connect to another TyloInfer Server.',
               )}
               trailing={
                 <select
@@ -260,7 +273,7 @@ export function ConnectionsPage() {
                   value={draft?.mode ?? 'local'}
                 >
                   <option value="local">
-                    {tr('仅本机 · 127.0.0.1', 'Local only · 127.0.0.1')}
+                    {tr('本机服务', 'Local server')}
                   </option>
                   <option value="remote">{tr('远程 TyloInfer Server', 'Remote TyloInfer Server')}</option>
                 </select>
@@ -346,6 +359,8 @@ export function ConnectionsPage() {
                 trailing={null}
                 detail={tr('与 OpenAI 共用服务端口 /v1/messages；不能单独配置。', 'Uses the same server port at /v1/messages; a separate port cannot be configured.')}
               />
+              {configurable && listener && <ApiHostControl listener={listener} disabled={busy}
+                changeHost={host => void apply(draft, host)} tr={tr} />}
               </>
             )}
             <ApiAuthenticationPanel />

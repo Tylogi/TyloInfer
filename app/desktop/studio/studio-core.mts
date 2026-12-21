@@ -1,4 +1,3 @@
-import { checkLocalPort } from '../../shared/inference/port.ts';
 import type { Abortable } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { engineEnvironment, packagedRuntime, usableProgram, type FileSystemAccess, type RuntimeLookup } from '../../shared/desktop.ts';
@@ -23,7 +22,6 @@ interface StudioState {
 interface StatusDependencies { state: StudioState; fetchImpl: ServerFetch; expectedVersion: string }
 
 export interface CoreDependencies extends StatusDependencies, Omit<RuntimeLookup, keyof ResourcePaths> {
-  net: typeof import('node:net');
   spawn(program: string, args: string[], options: import('node:child_process').SpawnOptions): ChildProcess;
   paths: ResourcePaths & { dataDir: string; serverDir?: string };
   env: NodeJS.ProcessEnv;
@@ -296,8 +294,6 @@ export async function startLocal(
   }
 
   const dataDir = paths.serverDir ?? paths.dataDir;
-  await checkLocalPort(deps.net, config.local_service_port);
-  signal?.throwIfAborted();
   const { program, entry } = resolveServerProgram({
     fs, platform, ...paths, development: deps.development,
   });
@@ -309,7 +305,7 @@ export async function startLocal(
   const args = [entry,
     '--exit-on-stdin-close', '--id', instanceId,
     '--data-dir', dataDir,
-    '--host', '127.0.0.1', '--port', String(config.local_service_port),
+    '--port', String(config.local_service_port),
   ];
   if (deps.origin) args.push('--origin', deps.origin);
   const runtime = packagedRuntime({ fs, platform, ...paths, development: deps.development });
@@ -413,7 +409,6 @@ export async function configure(deps: CoreDependencies, rawConfig: StudioConfig)
       const status = await statusFor(deps, previous);
       if (status.connection !== 'managed')
         throw new Error('This server is managed outside Studio. Change its port through its own service settings.');
-      if (localServiceUrl(config) !== status.service_url) await checkLocalPort(deps.net, config.local_service_port);
       saveConfig(store, config);
       return { ...status, config };
     }

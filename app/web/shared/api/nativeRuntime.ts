@@ -1,4 +1,4 @@
-import type { InstancePolicy } from '@shared/types/runtime-api';
+import type { InstancePolicy, ListenerChange } from '@shared/types/runtime-api';
 import { visionInputs } from '@shared/inference/media/capabilities';
 import { servingView, resourceView } from '@shared/views/telemetry';
 import type { RuntimeCapabilities, RuntimeInstance, RuntimeStatus, RuntimeResources, ServingStatistics } from '@shared/types/api';
@@ -40,13 +40,12 @@ export async function servingStatistics(scope: 'session' | 'alltime', _signal?: 
   return servingView(totals, statuses, scope, String(totals.sessionStartedAt));
 }
 export async function runtimeListener() {
-  const s = await request<{ listener: { host: string; port: number }; configuredPort?: number }>('/api/server');
-  return { ...s.listener, configuredPort: s.configuredPort ?? s.listener.port, configurable: true, anthropic_port: s.listener.port, shared_protocol_port: true };
+  const s = await request<{ listener: { host: string; port: number }; configuredPort?: number; configuredHost?: string; hostOverride?: string }>('/api/server');
+  return { ...s.listener, configuredHost: s.configuredHost ?? s.listener.host, hostOverride: s.hostOverride, configuredPort: s.configuredPort ?? s.listener.port, configurable: true, anthropic_port: s.listener.port, shared_protocol_port: true };
 }
-export async function configureRuntimeListener(port: number, _protocol: 'openai' | 'anthropic' = 'openai') {
-  const listener = await runtimeListener();
-  const saved = await request<{ port: number }>('/api/server/listener', { method: 'PUT', body: JSON.stringify({ port }) });
-  return { ...listener, configuredPort: saved.port };
+export async function configureRuntimeListener(change: ListenerChange, _protocol: 'openai' | 'anthropic' = 'openai') {
+  const body = typeof change === 'number' ? { port: change } : change;
+  return request<{ host: string; port: number }>('/api/server/listener', { method: 'PUT', body: JSON.stringify(body) });
 }
 export async function modelAliases() {
   const [aliases, models] = await Promise.all([modelObjects.aliases(), nativeModels()]);

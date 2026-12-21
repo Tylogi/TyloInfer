@@ -1,3 +1,4 @@
+import type { ListenerChange } from '../../shared/types/runtime-api.ts';
 import { rpcCall } from './model-api.ts';
 import type { coreReads } from '../host/page-reads.ts';
 import type { studioReads } from '../host/studio-reads.ts';
@@ -104,7 +105,7 @@ export function createPageApi(connection: RpcConnection) {
       if (!files.length) throw new Error('No matching draft files in the repository');
       return call('downloads/create', { ...source, directory: draft.repo_id.replace('/', '--'), files }, signal, true);
     },
-    configureListener: (port: number, signal?: AbortSignal) => call('service/listen', { port }, signal, true),
+    configureListener: (change: ListenerChange, signal?: AbortSignal) => call('service/listen', typeof change === 'number' ? { port: change } : change, signal, true),
     configureAuthentication: (enabled: boolean, apiKey?: string, signal?: AbortSignal) => call('service/authentication', { enabled, apiKey }, signal, true),
     configurePolicy: (policy: RpcPayload, signal?: AbortSignal) => call('policy/configure', policy, signal, true),
     optimizations: (refresh: boolean, signal?: AbortSignal) => call('optimizations/list', { refresh }, signal),

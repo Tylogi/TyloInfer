@@ -77,6 +77,7 @@ export async function main(args = process.argv.slice(2)) {
     const sessions = new Sessions(database, media);
     api = new Api({
       id: values.id,
+      hostOverride: values.host,
       database,
       models,
       media,

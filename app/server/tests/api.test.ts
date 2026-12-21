@@ -752,7 +752,7 @@ test("authentication configuration and key rotation persist only hashes", async 
   }
 });
 
-test("resaving an address is safe and a busy port leaves the listener intact", async t => {
+test("saving a busy port defers the conflict until the actual bind", async t => {
   const f = await fixture();
   t.after(() => f.close());
   const other = await fixture();
@@ -762,19 +762,43 @@ test("resaving an address is safe and a busy port leaves the listener intact", a
   const unchanged = await f.call(path, "PUT", previous);
   assert.equal(unchanged.status, 200);
   assert.deepEqual(await unchanged.json(), previous);
-  const busy = await f.call(path, "PUT", other.api.address);
-  assert.equal(busy.status, 409);
-  assert.equal((await busy.json()).error.code, "listener_port_in_use");
-  assert.deepEqual(f.database.getSetting("listener", null), previous);
   const next = other.api.address;
-  await other.api.close();
   assert.equal((await f.call(path, "PUT", { port: next.port })).status, 200);
+  await assert.rejects(f.api.listen(next.host, next.port), { code: "listener_port_in_use" });
   assert.deepEqual(f.database.getSetting("listener", null), next);
   const status = await (await f.call("/api/server")).json();
   assert.deepEqual(status.listener, previous);
   assert.equal(status.configuredPort, next.port);
   assert.deepEqual(f.api.address, previous);
   assert.equal((await f.call("/health")).status, 200);
+});
+
+test("the saved host and port are independent and network access requires authentication", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const live = f.api.address;
+  const path = "/api/server/listener";
+  const auth = "/api/server/authentication";
+  const network = { host: "0.0.0.0" };
+  const denied = await f.call(path, "PUT", network);
+  assert.equal((await denied.json()).error.code, "authentication_required");
+  const token = "test-only-listener-key";
+  assert.equal((await f.call(auth, "PUT", { enabled: true, apiKey: token })).status, 200);
+  for (const invalid of [{}, { host: "http://localhost" }, { host: "999.0.0.1" }, { port: 0 }, { port: 65536 }])
+    assert.equal((await f.call(path, "PUT", invalid, token)).status, 400);
+  const saved = await f.call(path, "PUT", network, token);
+  assert.deepEqual(await saved.json(), { ...network, port: live.port });
+  assert.equal((await f.call(auth, "PUT", { enabled: false }, token)).status, 409);
+  const port = live.port === 8091 ? 8092 : 8091;
+  assert.equal((await f.call(path, "PUT", { port }, token)).status, 200);
+  const status = await (await f.call("/api/server", "GET", undefined, token)).json();
+  assert.deepEqual(status.listener, live);
+  assert.equal(status.configuredHost, network.host);
+  assert.equal(status.configuredPort, port);
+  const undo = await f.call(path, "PUT", { host: live.host }, token);
+  assert.deepEqual(await undo.json(), { host: live.host, port });
+  assert.equal((await f.call(auth, "PUT", { enabled: false }, token)).status, 200);
+  assert.deepEqual(f.api.address, live);
 });
 
 test("shutdown closes partial requests on both current and retiring listeners", { timeout: 5000 }, async t => {

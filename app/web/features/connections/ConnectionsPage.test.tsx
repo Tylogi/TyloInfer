@@ -17,7 +17,6 @@ vi.mock('../../app/RuntimeProvider', () => ({ useRuntime: () => ({
 }) }));
 vi.mock('../settings/SettingsProvider', () => ({ useSettings: () => ({ tr: (_zh: string, en: string) => en }) }));
 vi.mock('./MemorySettingsPanel', () => ({ MemorySettingsPanel: () => <div className="section-label">Memory plan</div> }));
-vi.mock('./ApiAuthenticationPanel', () => ({ ApiAuthenticationPanel: () => <span>Authentication controls</span> }));
 vi.mock('./ContextManagementPanel', () => ({ ContextManagementPanel: () => <div className="section-label">Context management</div> }));
 vi.mock('./PrefixCacheSettingsPanel', () => ({ PrefixCacheSettingsPanel: () => <div className="section-label">Persistent prefix cache</div> }));
 vi.mock('./InferenceDefaultsPanel', () => ({ InferenceDefaultsPanel: () => null }));
@@ -26,7 +25,8 @@ vi.mock('./RemoteRoutingPanel', () => ({ RemoteRoutingPanel: () => null }));
 vi.mock('../../studio', () => ({ isStudio: () => connection.desktop, studioCredential: async () => '', configureStudio: vi.fn() }));
 
 beforeEach(() => {
-  vi.spyOn(runtimeApi, 'runtimeListener').mockResolvedValue({ host: '127.0.0.1', port: 8090, configuredPort: 8090, configurable: true, anthropic_port: 8090, shared_protocol_port: true });
+  vi.spyOn(runtimeApi, 'runtimeListener').mockResolvedValue({ host: '127.0.0.1', configuredHost: '127.0.0.1', hostOverride: undefined, port: 8090, configuredPort: 8090, configurable: true, anthropic_port: 8090, shared_protocol_port: true });
+  vi.spyOn(runtimeApi, 'authenticationPolicy').mockResolvedValue({ enabled: true, has_key: true });
   connection.desktop = false;
   connection.runtime = { model: 'model' };
   connection.studio = null;
@@ -64,7 +64,7 @@ it('saves a managed port through the launcher without reloading Studio', async (
 });
 
 it('keeps the live browser address and can undo a pending port change', async () => {
-  vi.mocked(runtimeApi.runtimeListener).mockResolvedValue({ host: '127.0.0.1', port: 8090, configuredPort: 8092,
+  vi.mocked(runtimeApi.runtimeListener).mockResolvedValue({ host: '127.0.0.1', configuredHost: '127.0.0.1', hostOverride: undefined, port: 8090, configuredPort: 8092,
     configurable: true, anthropic_port: 8090, shared_protocol_port: true });
   const save = vi.spyOn(runtimeApi, 'configureRuntimeListener').mockResolvedValue(await runtimeApi.runtimeListener());
   render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
@@ -92,4 +92,41 @@ it('rejects an invalid OpenAI port without restarting the managed service', asyn
   fireEvent.blur(port);
   expect(await screen.findByRole('alert')).toHaveTextContent('Port must be an integer between 1 and 65535');
   expect(configureStudio).not.toHaveBeenCalled();
+});
+
+it('saves a managed host without reconfiguring Studio and allows undo before restart', async () => {
+  connection.desktop = true;
+  connection.studio = { config: { mode: 'local', local_service_port: 8090, remote_url: 'http://127.0.0.1:8090' },
+    service_url: 'http://127.0.0.1:8090', reachable: true, connection: 'managed', managed_pid: 123 };
+  const changeAuth = vi.spyOn(runtimeApi, 'configureAuthenticationPolicy');
+  const save = vi.spyOn(runtimeApi, 'configureRuntimeListener')
+    .mockResolvedValueOnce({ host: '0.0.0.0', port: 8090 })
+    .mockResolvedValueOnce({ host: '127.0.0.1', port: 8090 });
+  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  const toggle = await screen.findByRole('switch', { name: 'Allow access from other devices' });
+  fireEvent.click(toggle);
+  expect(await screen.findByText(/Address saved/)).toHaveTextContent('Restart the service manually');
+  expect(save).toHaveBeenCalledWith({ host: '0.0.0.0' });
+  expect(toggle).toBeChecked();
+  expect(screen.getByLabelText('Authentication')).toHaveValue('api-key');
+  expect(changeAuth).not.toHaveBeenCalled();
+  expect(screen.getByText('http://127.0.0.1:8090/v1')).toBeVisible();
+  fireEvent.click(toggle);
+  expect(await screen.findByText(/current address is retained/)).toBeVisible();
+  expect(save).toHaveBeenLastCalledWith({ host: '127.0.0.1' });
+  expect(toggle).not.toBeChecked();
+  expect(configureStudio).not.toHaveBeenCalled();
+  expect(reloadService).not.toHaveBeenCalled();
+});
+
+it('shows a saved network listener on reload and keeps it on failed undo', async () => {
+  vi.mocked(runtimeApi.runtimeListener).mockResolvedValue({ ...await runtimeApi.runtimeListener(), configuredHost: '0.0.0.0' });
+  vi.spyOn(runtimeApi, 'configureRuntimeListener').mockRejectedValue(new Error('save failed'));
+  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  const toggle = await screen.findByRole('switch', { name: 'Allow access from other devices' });
+  expect(toggle).toBeChecked();
+  expect(screen.getByText(/Listening on 127.0.0.1. Saved 0.0.0.0/)).toBeVisible();
+  fireEvent.click(toggle);
+  expect(await screen.findByRole('alert')).toHaveTextContent('save failed');
+  expect(toggle).toBeChecked();
 });

@@ -40,8 +40,9 @@ node app/dist/server/main.js --runtime ./build/tyloi-host.exe --models ./Models 
 客户端填写 OpenAI Base URL：`http://127.0.0.1:8090/v1`。
 使用 `GET /v1/models` 返回的 `id` 作为模型名，分片序号不属于模型名。
 
-默认只接受本机连接。需要局域网访问时，设置 `TYLOINFER_TOKEN`，再加
-`--host 0.0.0.0`；客户端使用服务器实际 IP 和对应 API key。
+默认只接受本机连接。在「服务 → 常用」中先启用 API Key 鉴权，再打开端口旁的「允许其他设备访问」。手动重启服务后，服务会监听所有 IPv4 网卡（`0.0.0.0`）。关闭开关并重启后恢复为 `127.0.0.1`。保存地址或端口时不会试绑，端口占用等问题会在启动时报告。
+
+命令行也可以设置 `TYLOINFER_TOKEN` 并加上 `--host 0.0.0.0`。显式传入的 `--host` 和 `--port` 优先于页面设置。客户端使用服务器实际 IP 和对应 API Key。
 
 ```powershell
 $env:TYLOINFER_TOKEN = 'replace-with-your-secret'

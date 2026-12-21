@@ -1,16 +1,41 @@
+import { useSharedDisplay, type Translate } from '@shared/presentation';
+import type { ListenerChange } from '@shared/types/runtime-api';
 import { useEffect, useState } from 'react';
 import { SettingRow } from '@shared/ui/display';
 import { ApiAuthenticationControls } from './ApiAuthenticationControls';
 
+interface HostProps {
+  listener: { host: string; configuredHost?: string; hostOverride?: string };
+  disabled: boolean;
+  changeHost(host: string): void;
+  tr: Translate;
+}
+
+export function ApiHostControl({ listener, disabled, changeHost, tr }: HostProps) {
+  const { Switch } = useSharedDisplay();
+  const host = listener.configuredHost ?? listener.host;
+  const label = tr('允许其他设备访问', 'Allow access from other devices');
+  const external = !['127.0.0.1', 'localhost', '::1'].includes(host);
+  const detail = host !== listener.host
+    ? tr(`已保存 ${host}，手动重启服务后生效。`, `Saved ${host}. Restart the service manually to use it.`)
+    : tr('开启后监听所有 IPv4 网卡 (0.0.0.0)，需要 API Key 鉴权。', 'Listening on all IPv4 interfaces (0.0.0.0) requires API key authentication.');
+  const override = listener.hostOverride ? tr('重启时请移除 --host 参数。', ' Remove --host on restart to use this setting.') : '';
+  return <SettingRow title={label} detail={tr(`当前监听 ${listener.host}。`, `Listening on ${listener.host}. `) + detail + override}
+    trailing={<Switch label={label} checked={external} disabled={disabled}
+      onCheckedChange={checked => { changeHost(checked ? '0.0.0.0' : '127.0.0.1'); }} />} />;
+}
+
 interface ApiListenerControlsProps {
   value?: {
+    host: string;
+    configuredHost: string;
     port: number;
     configuredPort?: number;
     openai_base_url: string;
     authentication: { enabled: boolean; environment?: boolean };
   };
   disabled: boolean;
-  configureListener(port: number): Promise<unknown>;
+  configureListener(change: ListenerChange): Promise<unknown>;
   configureAuthentication(enabled: boolean, apiKey?: string): Promise<{ enabled: boolean; token?: string } | null>;
   tr(zh: string, en: string): string;
 }
@@ -24,11 +49,13 @@ export function ApiListenerControls({
   useEffect(() => { setPort(String(saved ?? '')); }, [saved]);
   const blocked = disabled || busy || !value;
   const valid = Number.isInteger(Number(port)) && Number(port) >= 1 && Number(port) <= 65535;
-  async function apply() {
-    if (blocked || !valid || Number(port) === saved) return;
+  async function apply(host?: string) {
+    if (blocked || (!host && (!valid || Number(port) === saved))) return;
     setBusy(true); setError(''); setMessage('');
     try {
-      if (await configureListener(Number(port))) setMessage(tr('端口已保存。', 'Port saved.'));
+      if (await configureListener(host ? { host } : Number(port)))
+        setMessage(host === value.host ? tr('已保留当前监听地址。', 'The current address is retained.')
+          : tr('设置已保存，手动重启服务后生效。', 'Settings saved. Restart the service manually to use them.'));
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
@@ -40,6 +67,7 @@ export function ApiListenerControls({
       </form>} />
     <SettingRow title={tr('Anthropic 端口', 'Anthropic port')}
       detail={tr('与 OpenAI 共用端口。手动重启服务后新端口生效。', 'Shares the OpenAI port. Restart the service manually to use a new port.')} trailing={null} />
+    {value && <ApiHostControl listener={value} disabled={blocked} changeHost={host => void apply(host)} tr={tr} />}
     {message && <p className="server-apply-state" role="status">{message}</p>}{error && <p className="server-apply-state" role="alert">{error}</p>}
     <ApiAuthenticationControls policy={value?.authentication} disabled={blocked} configure={configureAuthentication} tr={tr} />
   </>;

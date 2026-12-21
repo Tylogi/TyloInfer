@@ -165,6 +165,8 @@ export interface RuntimeStatus {
 }
 
 export interface RuntimeListener {
+  configuredHost?: string;
+  hostOverride?: string;
   configuredPort?: number;
   host: string;
   port: number;

@@ -1,4 +1,3 @@
-import { checkLocalPort } from '../../shared/inference/port.ts';
 import { packagedRuntime, engineEnvironment, type RuntimeLookup } from '../../shared/desktop.ts';
 import assert from 'node:assert/strict';
 import { ChildProcess } from 'node:child_process';
@@ -88,17 +87,6 @@ test('config survives a save-load round trip and rejects corrupt files', () => {
   fs.writeFileSync(path.join(dataDir, 'studio.json'), '{ nope');
   assert.throws(() => loadConfig({ fs, dataDir }));
   fs.rmSync(dataDir, { recursive: true, force: true });
-});
-
-test('startup rejects an occupied server port', async t => {
-  const occupied = net.createServer();
-  await new Promise<void>(resolve => occupied.listen(0, '127.0.0.1', resolve));
-  t.after(() => occupied.close());
-  const address = occupied.address();
-  assert.ok(address && typeof address !== 'string');
-  const port = address.port;
-  await assert.rejects(checkLocalPort(net, port), new RegExp(`server port ${port} is already in use`));
-  await checkLocalPort(net, 0);
 });
 
 test('startup failure shows only this launch and bounds the log tail', () => {
@@ -242,7 +230,7 @@ test('Studio starts and stops its bundled Server', async t => {
     return fakeChild;
   });
   const deps: CoreDependencies = {
-    fs, net, state: createStudioState(), startupPollMs: 5,
+    fs, state: createStudioState(), startupPollMs: 5,
     env: { PATH: '/usr/bin' }, randomUUID: () => '22f0c4a2-9a5e-4c73-b3a8-8f0a1f6e1c11',
     paths: { dataDir, execPath: path.join(directory, 'TyloInfer'), resourceDir },
     platform: 'linux', expectedVersion: VERSION, origin: 'tyloinfer://studio',
@@ -261,6 +249,7 @@ test('Studio starts and stops its bundled Server', async t => {
   assert.equal(spawn.mock.callCount(), 1);
   const [program, args, options] = spawn.mock.calls[0].arguments;
   assert.equal(args.includes('--origin'), true);
+  assert.equal(args.includes('--host'), false);
   assert.equal(program, bundled.program);
   assert.equal(args[0], bundled.entry);
   assert.equal(options.env?.TYLOINFER_MODEL_ADAPTER, undefined);
@@ -305,7 +294,7 @@ test('startLocal reports a fast server death with only this-launch logs', async 
   fs.writeFileSync(path.join(dataDir, LOG_FILE), 'old launch text\n');
   const fakeChild = Object.assign(new ChildProcess(), { pid: 7, stdin: new PassThrough() });
   const deps: CoreDependencies = {
-    fs, net, state: createStudioState(), startupPollMs: 5, env: { PATH: '/usr/bin' },
+    fs, state: createStudioState(), startupPollMs: 5, env: { PATH: '/usr/bin' },
     randomUUID: () => '22f0c4a2-9a5e-4c73-b3a8-8f0a1f6e1c11',
     paths: { dataDir, execPath: `${directory}/TyloInfer`, resourceDir },
     platform: 'linux', expectedVersion: VERSION,
@@ -326,7 +315,7 @@ test('startLocal refuses to double-start or hijack a foreign server', async () =
   const dataDir = path.join(directory, 'data');
   fs.mkdirSync(dataDir, { recursive: true });
   const deps: CoreDependencies = {
-    fs, net, state: createStudioState(), startupPollMs: 5, env: { PATH: '/usr/bin' },
+    fs, state: createStudioState(), startupPollMs: 5, env: { PATH: '/usr/bin' },
     randomUUID: () => '22f0c4a2-9a5e-4c73-b3a8-8f0a1f6e1c11',
     paths: { dataDir, execPath: `${directory}/TyloInfer`, resourceDir: directory },
     platform: 'linux', expectedVersion: VERSION,
@@ -396,7 +385,7 @@ test('external links are limited to the trusted host list', () => {
 
 function localDeps(dataDir: string) {
   return {
-    fs, net, expectedVersion: VERSION, platform: process.platform, env: {},
+    fs, expectedVersion: VERSION, platform: process.platform, env: {},
     paths: { dataDir, execPath: process.execPath, resourceDir: dataDir },
     spawn: () => assert.fail('unexpected spawn'),
     randomUUID: () => assert.fail('unexpected new instance'),
@@ -430,13 +419,19 @@ test('configure saves the next port and keeps using the owned server until resta
       return jsonResponse(server);
     },
   };
-  const status = await configure(deps, { ...defaultConfig(), local_service_port: 18990 });
+  const occupied = net.createServer();
+  await new Promise<void>(resolve => occupied.listen(0, '127.0.0.1', resolve));
+  t.after(() => occupied.close());
+  const address = occupied.address();
+  assert.ok(address && typeof address !== 'string');
+  const port = address.port;
+  const status = await configure(deps, { ...defaultConfig(), local_service_port: port });
   assert.equal(status.service_url, 'http://127.0.0.1:8090');
   assert.equal(status.connection, 'managed');
   const saved = loadConfig({ fs, dataDir });
-  assert.equal(saved.local_service_port, 18990);
+  assert.equal(saved.local_service_port, port);
   assert.equal((await statusFor(deps, saved)).service_url, status.service_url);
   releaseServer(state, server.pid);
   const restarted = await statusFor({ ...deps, fetchImpl: async () => jsonResponse(server) }, saved);
-  assert.equal(restarted.service_url, 'http://127.0.0.1:18990');
+  assert.equal(restarted.service_url, `http://127.0.0.1:${port}`);
 });

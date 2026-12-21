@@ -3,7 +3,6 @@ import { configureDesktopData } from '../../shared/desktop.ts';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, protocol, safeStorage, shell } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import netModule from 'node:net';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -48,7 +47,7 @@ let sessionCredential = '';
 
 const { settingsDir, serverDir } = dataPaths();
 const deps = {
-  fs, net: netModule, spawn, state,
+  fs, spawn, state,
   env: process.env,
   randomUUID: () => crypto.randomUUID(),
   expectedVersion: '',

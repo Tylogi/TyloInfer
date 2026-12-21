@@ -122,7 +122,7 @@ it('uses the shared service controls and sends MTP policy changes to the runtime
 it('exposes API listener and authentication controls and reports accepted changes', async () => {
   const configureListener = vi.fn().mockResolvedValue({ port: 18091 });
   const configureAuthentication = vi.fn().mockResolvedValue({ enabled: true, token: 'test-only-generated-token' });
-  render(wrap(<ServiceContent {...fixture.page} values={{ ...values, service: { value: { port: 18090, configuredPort: 18090, configurable: true, anthropic_base_url: 'http://127.0.0.1:18090/v1', openai_base_url: 'http://127.0.0.1:18090/v1', authentication: { enabled: false, has_key: false, environment: false } } } }}
+  render(wrap(<ServiceContent {...fixture.page} values={{ ...values, service: { value: { host: '127.0.0.1', configuredHost: '127.0.0.1', port: 18090, configuredPort: 18090, configurable: true, anthropic_base_url: 'http://127.0.0.1:18090/v1', openai_base_url: 'http://127.0.0.1:18090/v1', authentication: { enabled: false, has_key: false, environment: false } } } }}
     models={[model]} api={{ ...fixture.api, read: vi.fn().mockResolvedValue({ aliases: [] }), configureListener, configureAuthentication }}
     selectedModel={model.id} />));
   fireEvent.change(screen.getByRole('spinbutton', { name: 'OpenAI port' }), { target: { value: '18091' } });
@@ -137,6 +137,9 @@ it('exposes API listener and authentication controls and reports accepted change
   fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'test-replacement' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply authentication' }));
   await waitFor(() => { expect(configureAuthentication).toHaveBeenCalledWith(true, 'test-replacement'); });
+  fireEvent.click(screen.getByRole('switch', { name: 'Allow access from other devices' }));
+  await waitFor(() => { expect(configureListener).toHaveBeenLastCalledWith({ host: '0.0.0.0' }); });
+  expect(configureAuthentication).toHaveBeenCalledTimes(2);
 });
 
 it('retains loading options when toggling the draft on a loaded model', async () => {

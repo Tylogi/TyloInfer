@@ -6,8 +6,7 @@ import { createReadStream } from "node:fs";
 import { stat, realpath } from "node:fs/promises";
 import { resolve, sep, extname, dirname } from "node:path";
 import { finished } from "node:stream/promises";
-import net, { type Socket } from "node:net";
-import { checkLocalPort } from "../../shared/inference/port.ts";
+import { isIP, type Socket } from "node:net";
 import type { Database } from "../../shared/inference/db/database.ts";
 import { ServerError } from "../../shared/inference/errors.ts";
 import type { Models } from "../../shared/inference/models/models.ts";
@@ -26,6 +25,8 @@ import { GenerationController } from "./generation.ts";
 import { integer, messages, object, string } from "./validation.ts";
 import { Directories } from "../directories.ts";
 import { ResourceMonitor } from "../monitor.ts";
+
+const loopbackHosts = ["127.0.0.1", "::1", "localhost"];
 
 function openAIModel(name: string) {
   return { id: name, object: "model", created: 0, owned_by: "tyloinfer" };
@@ -46,6 +47,7 @@ declare module "fastify" {
 
 export interface ApiOptions {
   id?: string;
+  hostOverride?: string;
   database: Database;
   models: Models;
   sessions: Sessions;
@@ -102,16 +104,30 @@ export class Api {
     return { host: this.#host, port: this.#port };
   }
 
-  get configuredPort() {
-    return this.#options.database.getSetting("listener", this.address).port;
+  get configuredAddress() {
+    return this.#options.database.getSetting("listener", this.address);
   }
 
-  async saveListener(port: number, host = this.#host) {
-    integer(port, "port", 1, 65535);
+  saveListener(input: unknown) {
+    const body = object(input, ["host", "port"]);
+    const saved = this.configuredAddress;
+    if (body.port === undefined && body.host === undefined)
+      throw new ServerError(400, "invalid_field", "Provide a host or port");
+    const port = body.port === undefined ? saved.port : integer(body.port, "port", 1, 65535);
+    const host = body.host === undefined ? saved.host : string(body.host, "host", 255);
+    if (!isIP(host) && (!/[a-z]/i.test(host) || !host.replace(/\.$/, "").split(".").every(
+      label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label),
+    ))) throw new ServerError(400, "invalid_host", "Expected an IP address or hostname");
     this.validateHost(host);
-    if (port !== this.#port || host !== this.#host) await checkLocalPort(net, port, host);
     this.#options.database.setSetting("listener", { host, port });
     return { host, port };
+  }
+
+  configureAuthentication(enabled: boolean, apiKey?: unknown) {
+    if (!enabled && (this.#binding || !loopbackHosts.includes(this.#host) ||
+        !loopbackHosts.includes(this.configuredAddress.host)))
+      throw new ServerError(409, "authentication_required", "Authentication must remain enabled outside loopback");
+    return this.auth.configure(enabled, apiKey);
   }
 
   async listen(
@@ -136,7 +152,7 @@ export class Api {
   }
 
   private validateHost(host: string) {
-    if (!["127.0.0.1", "::1", "localhost"].includes(host) && !this.auth.enabled)
+    if (!loopbackHosts.includes(host) && !this.auth.enabled)
       throw new ServerError(
         400,
         "authentication_required",
@@ -185,7 +201,7 @@ export class Api {
     } catch (error) {
       await server.close();
       if ((error as NodeJS.ErrnoException).code === "EADDRINUSE")
-        throw new ServerError(409, "listener_port_in_use", "The requested port is already in use");
+        throw new ServerError(409, "listener_port_in_use", `The server port ${String(port)} is already in use. Close the other service or choose a different port.`);
       throw error;
     }
     const previous = this.#server;
@@ -223,7 +239,7 @@ export class Api {
   private checkOrigin(request: FastifyRequest) {
     const host = URL.parse(`http://${request.headers.host ?? ""}`)?.hostname ?? "";
     if (
-      ["127.0.0.1", "::1", "localhost"].includes(this.#host) &&
+      loopbackHosts.includes(this.#host) &&
       !["127.0.0.1", "localhost", "[::1]"].includes(host)
     )
       throw new ServerError(
@@ -695,11 +711,14 @@ export class Api {
     const downloadAccess = { onRequest: this.auth.authorize("downloads") };
 
     app.get("/api/server", read, async () => {
+      const configured = this.configuredAddress;
       return {
         id: this.id,
         version: manifest.version,
         listener: this.address,
-        configuredPort: this.configuredPort,
+        configuredPort: configured.port,
+        configuredHost: configured.host,
+        hostOverride: this.#options.hostOverride,
         authentication: this.auth.enabled,
         authenticationEnvironment: this.auth.environment,
       };
@@ -721,24 +740,9 @@ export class Api {
           "invalid_authentication",
           "enabled must be boolean",
         );
-      if (
-        !body.enabled &&
-        (this.#binding || !["127.0.0.1", "::1", "localhost"].includes(this.#host))
-      )
-        throw new ServerError(
-          409,
-          "authentication_required",
-          "Authentication must remain enabled outside loopback",
-        );
-      return this.auth.configure(body.enabled, body.apiKey);
+      return this.configureAuthentication(body.enabled, body.apiKey);
     });
-    app.put("/api/server/listener", admin, async ({ body: input }) => {
-      const body = object(input, ["host", "port"]);
-      return this.saveListener(
-        integer(body.port, "port", 1, 65535),
-        body.host === undefined ? this.#host : string(body.host, "host", 255),
-      );
-    });
+    app.put("/api/server/listener", admin, ({ body }) => this.saveListener(body));
     app.get("/api/keys", admin, async () => ({ keys: this.auth.list() }));
     app.post("/api/keys", admin, async ({ body: input }, reply) => {
       const body = object(input, ["name", "scopes", "expiresAt"]);

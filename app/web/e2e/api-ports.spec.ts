@@ -33,16 +33,19 @@ for (const language of ['zh-CN', 'en'] as const) {
     expect(state.requests.filter(request => /^(POST|PUT|DELETE) /.test(request))).toEqual([]);
   });
 
-  test(`port changes wait for manual restart and leave the page connected (${language})`, async ({ page }) => {
+  test(`host and port changes wait for manual restart and leave the page connected (${language})`, async ({ page }) => {
     await mockStudioServer(page, { language });
     const writes: unknown[] = [];
+    const listener = { host: '127.0.0.1', port: 8090 };
+    const saved = { ...listener };
+    await page.route('**/api/server', route => route.fulfill({ json: {
+      authentication: true, listener, configuredHost: saved.host, configuredPort: saved.port,
+    } }));
     await page.route('**/api/server/listener', route => {
       const body = route.request().postDataJSON();
       writes.push(body);
-      if (body.port === 8093) {
-        return route.fulfill({ status: 409, json: { error: { code: 'listener_port_in_use', message: 'the requested port is already in use' } } });
-      }
-      return route.fulfill({ json: { host: '127.0.0.1', port: body.port } });
+      Object.assign(saved, body);
+      return route.fulfill({ json: saved });
     });
     await page.goto('/runtime');
     const panel = page.locator('.server-api-panel');
@@ -56,15 +59,21 @@ for (const language of ['zh-CN', 'en'] as const) {
     await expect(panel).toHaveAttribute('data-session', 'original');
     await expect(panel.getByText('http://127.0.0.1:8090/v1')).toBeVisible();
     await expect(port).toHaveValue('8092');
-    await port.fill('8093');
-    await port.blur();
-    await expect(panel.getByRole('alert')).toContainText(language === 'en' ? 'Port is already in use' : '端口已被其它服务占用');
+    const toggle = panel.getByRole('switch', { name: language === 'en' ? 'Allow access from other devices' : '允许其他设备访问' });
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+    await expect(panel.getByRole('status')).toContainText(language === 'en' ? 'Restart the service manually' : '手动重启服务后生效');
+    await expect(panel).toHaveAttribute('data-session', 'original');
+    await expect(panel.getByText('http://127.0.0.1:8090/v1')).toBeVisible();
+    await page.reload();
+    await expect(toggle).toBeChecked();
     await expect(port).toHaveValue('8092');
+    await expect(panel.getByText(/127\.0\.0\.1.*0\.0\.0\.0/)).toBeVisible();
     await port.fill('65536');
     await port.blur();
     await expect(panel.getByRole('alert')).toHaveText(language === 'en'
       ? 'Port must be an integer between 1 and 65535' : '端口必须为 1–65535 的整数');
-    expect(writes).toEqual([{ port: 8092 }, { port: 8093 }]);
+    expect(writes).toEqual([{ port: 8092 }, { host: '0.0.0.0' }]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 }

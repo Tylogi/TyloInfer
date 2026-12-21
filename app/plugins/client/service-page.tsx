@@ -86,7 +86,7 @@ export function ServiceContent({ values, models, api, write, tr, openSettings, g
         {openSettings && <SettingRow title={tr('Agent 连接', 'Agent connection')} detail="" trailing={<button onClick={openSettings}>{tr('提供商设置', 'Provider settings')}</button>} />}
         {values.service?.error && <CoreError error={values.service.error} />}
         <ApiListenerControls value={values.service?.value} disabled={blocked} tr={tr}
-          configureListener={port => write.run(() => api.configureListener(port))}
+          configureListener={change => write.run(() => api.configureListener(change))}
           configureAuthentication={(...args) => write.run(() => api.configureAuthentication(...args))} />
       </div></TMPanel>
       <InferencePolicyView enabled={values.policy?.value?.mtpEnabled} ready={!!values.policy?.value} busy={blocked} tr={tr}
