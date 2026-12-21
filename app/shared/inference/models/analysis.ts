@@ -56,6 +56,28 @@ export function storedTensors(inspection: Fields): [string, Fields][] {
   }).map(([name, tensor]) => [name, fields(tensor)]);
 }
 
+export function supportsYarnArchitecture(kind: unknown): boolean {
+  return typeof kind === 'string' && /^(?:qwen3_5(?:_moe)?|qwen4(?:_exp|_moe)?)(?:_text)?$/.test(kind);
+}
+
+// Match configure_yarn in the native loader, including nested multimodal RoPE.
+export function yarnLimits(config: Fields, architecture?: unknown) {
+  const text = fields(config.text_config ?? config.language_config ?? config);
+  const kind = text.model_type ?? architecture ?? config.model_type;
+  const params = fields(text.rope_parameters ?? text.rope_scaling);
+  const rope = fields(params.full_attention ?? params);
+  const type = rope.rope_type ?? rope.type ?? 'default';
+  const context = type === 'yarn' ? rope.original_max_position_embeddings ?? text.max_position_embeddings
+    : text.max_position_embeddings;
+  const native = typeof context === 'number' && Number.isSafeInteger(context) && context > 0 ? context : null;
+  const factor = rope.factor ?? 4;
+  const maximum = native && typeof factor === 'number' ? Math.floor(native * factor) : 0;
+  const supported = supportsYarnArchitecture(kind) &&
+    (type === 'default' || type === 'yarn') && native !== null && maximum > native && maximum <= 2147483647;
+  return { supported, native, maximum: supported ? maximum : native,
+    factor: supported && typeof factor === 'number' ? factor : 1 };
+}
+
 // Registration only needs storage totals, never per-expert rows or a graph.
 export function summarizeInspection(inspection: Fields, format?: string) {
   const config = fields(inspection.config);
@@ -84,6 +106,7 @@ export function summarizeInspection(inspection: Fields, format?: string) {
   return {
     architecture: typeof architecture === 'string' ? architecture : '',
     contextCapacity: typeof text.max_position_embeddings === 'number' ? text.max_position_embeddings : null,
+    yarn: yarnLimits(config, architecture),
     defaultContextSize: typeof inspection.default_context_size === 'number' ? inspection.default_context_size
       : inspection.sparse_attention ? 262144 : 32768,
     sparseAttention: inspection.sparse_attention === true,

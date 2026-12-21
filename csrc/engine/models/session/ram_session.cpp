@@ -8,7 +8,7 @@
 #include <climits>
 #include <limits>
 
-namespace tyloi::models::qwen4_exp {
+namespace tyloi::models {
 namespace qsa = tyloinfer::qsa;
 namespace {
 void require(bool condition,const char* message) {
@@ -139,4 +139,4 @@ void read_ram_page(SessionBlockReader& r,state::qsa::Session& s,size_t start,siz
         s.tail_index=read_tail(r,{1,rem,s.index_width});
     } else s.tail_keys=s.tail_values=s.tail_index={};
 }
-} // namespace tyloi::models::qwen4_exp
+} // namespace tyloi::models

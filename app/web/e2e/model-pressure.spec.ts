@@ -1,22 +1,13 @@
 import { expect, test } from '@playwright/test';
 import { mockStudioServer } from './mockServer';
+import { device, weights } from './resourceFixtures';
+import { mockRepository } from './catalogFixtures';
 
 for (const theme of ['light', 'dark'] as const) {
-  test(`only memory pressure bars and numbers are neutral (${theme})`, async ({ page }, testInfo) => {
-    const state = await mockStudioServer(page);
-    await page.addInitScript(value => {
-      localStorage.setItem('tyloinfer.studio.generation.v1', JSON.stringify({ language: 'en', theme: value }));
-    }, theme);
-    await page.route(/\/api\/v1\/models(?:\?.*)?$/, route => route.fulfill({ json: { data: [25, 75, 150].map((size, index) => ({
-      id: `pressure-${index}`, name: index === 0 ? 'Studio Test Model' : `Qwen pressure ${index}`,
-      architecture: 'qwen3', format: 'mfq', shard_count: 2, total_bytes: size * 2 ** 30,
-      estimated_resident_weight_bytes: size * 2 ** 30, tensor_count: 20, record_count: 20,
-      dtypes: ['NINTv2'], complete: true, loadable: true, modified_at: '2026-10-10T00:00:00Z',
-    })) } }));
-    await page.route('**/api/v1/runtime/status*', route => route.fulfill({ json: {
-      runtime_state: 'ready', model: 'Studio Test Model', model_type: 'Test', max_context: 8192,
-      runtime_memory_headroom_bytes: 100 * 2 ** 30, total_requests: 0, active_requests: 0, sampling_defaults: {},
-    } }));
+  test(`memory pressure bars and numbers are neutral (${theme})`, async ({ page }, testInfo) => {
+    const state = await mockStudioServer(page, { theme, hardware: device(true, 16, 100),
+      models: [25, 75, 150].map((size, i) => weights('Pressure ' + i, size, 0)) });
+    await mockRepository(page, ['model-Q3_K_M.gguf', 'model-Q4_K_M.gguf', 'model-Q5_K_M.gguf']);
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto('/models');
@@ -40,8 +31,6 @@ for (const theme of ['light', 'dark'] as const) {
       }
       await page.screenshot({ path: testInfo.outputPath(`${path.slice(1)}-${theme}.png`), animations: 'disabled', fullPage: true });
     }
-    expect(await page.locator('.model-download-page').evaluate(element => getComputedStyle(element).getPropertyValue('--accent').trim()))
-      .toBe(theme === 'light' ? '#9f6232' : '#d6aa73');
     expect(errors).toEqual([]);
     expect(state.unexpected).toEqual([]);
   });

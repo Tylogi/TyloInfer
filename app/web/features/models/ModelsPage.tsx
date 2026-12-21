@@ -36,6 +36,9 @@ export function ModelsPage() {
         subtitle={tr('管理本地模型与运行实例。', 'Manage local models and runtime instances.')}
         trailing={
           <>
+            <button type="button" disabled={busy} onClick={() => void catalog.refreshCatalog()}>
+              {tr('刷新模型', 'Refresh models')}
+            </button>
             <button onClick={() => openStudioPage('lab', 'models')} type="button">
               <Icon name="download" size={14} />{tr('模型下载', 'Model downloads')}
             </button>

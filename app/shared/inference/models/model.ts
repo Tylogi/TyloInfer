@@ -49,6 +49,7 @@ export class Model {
   readonly id: string;
   private models: Models;
   private record: ModelRecord;
+  private replacement?: ModelRecord;
   private engine: Engine | undefined;
   private progress: ModelDescription['loadProgress'];
   private readonly progressListeners = new Set<(progress: LoadProgress) => void>();
@@ -73,8 +74,32 @@ export class Model {
     this.id = record.id;
   }
 
+  private checkpointChanged(record: ModelRecord): boolean {
+    return record.signature !== this.record.signature ||
+      record.projector?.signature !== this.record.projector?.signature;
+  }
+
+  private assertCurrentCheckpoint(expected = this.record): void {
+    if (this.replacement || this.checkpointChanged(expected))
+      throw new ServerError(409, 'model_changed', 'Checkpoint changed. Reload the model before continuing.');
+  }
+
   updateRecord(record: ModelRecord): void {
-    this.record = { ...record, architecture: record.architecture ?? this.record.architecture };
+    const changed = this.checkpointChanged(record);
+    // Paths identify catalog entries, not the weights owned by a running worker.
+    if (changed && (this.engine?.alive || (this.loadController && record.signature !== this.record.signature))) {
+      this.replacement = record;
+      return;
+    }
+    this.replacement = undefined;
+    this.record = changed ? record : { ...record, architecture: record.architecture ?? this.record.architecture };
+  }
+
+  private adoptReplacement() {
+    if (!this.replacement) return;
+    this.record = this.replacement;
+    this.replacement = undefined;
+    this.videoCache.clear();
   }
   invalidate(): void {
     this.state = 'deleted';
@@ -109,7 +134,8 @@ export class Model {
       settings,
       ...(summary && { summary }),
       ...(this.record.inspectionError && { inspectionError: this.record.inspectionError }),
-      ...(this.error ? { error: this.error } : {}),
+      ...(this.replacement ? { error: 'Checkpoint changed on disk. Reload the model to use the new files.' }
+        : this.error ? { error: this.error } : {}),
     };
   }
 
@@ -275,8 +301,13 @@ export class Model {
     this.validateSettings(options);
     if (this.loading) {
       await this.loading;
-      if (Object.keys(options).length) await this.load(options);
+      if (this.replacement || Object.keys(options).length) await this.load(options);
       return;
+    }
+    if (this.replacement) {
+      if (this.active.size) throw new ServerError(409, 'model_changed', 'Checkpoint changed. Unload and reload the model.');
+      await this.unload();
+      return this.load(options);
     }
     const settings = mergeLoadSettings(this.models.settings(this.id), options);
     if (this.state === 'loaded' && this.engine?.alive) {
@@ -356,6 +387,7 @@ export class Model {
       // Planning can reject before the worker and its reservation exist.
       if (this.state === 'loading') this.state = previous;
       this.loadController = undefined;
+      if (!this.engine?.alive) this.adoptReplacement();
     }
   }
 
@@ -393,6 +425,7 @@ export class Model {
       if (jev.yarn) jevArgs.push('--jev-yarn-context-extension');
     }
     signal.throwIfAborted();
+    this.assertCurrentCheckpoint();
     const command = this.models.options.executable;
     const relative = validateKvSettings(this.record.summary?.architecture ?? this.record.architecture,
       settings, /cuda|hip/i.test(command) || process.platform !== 'darwin', this.record.summary?.structuredDecisions);
@@ -528,6 +561,7 @@ export class Model {
       if (typeof architecture === 'string') this.record = { ...this.record, architecture };
       await this.models.policy.applyWeightBudget(engine, signal);
       signal.throwIfAborted();
+      this.assertCurrentCheckpoint();
       if (!engine.alive) throw new ServerError(503, 'runtime_closed', 'Native engine exited during model load');
       // A failed settings write must not prevent reloading the last committed configuration.
       if (!isDeepStrictEqual(savedSettings, this.models.settings(this.id)))
@@ -591,6 +625,7 @@ export class Model {
     }
     this.engine = undefined;
     this.models.release(this.id);
+    this.adoptReplacement();
     if (!this.deleting) this.state = 'unloaded';
   }
 
@@ -916,6 +951,7 @@ export class Model {
   }
 
   private admit(signal?: AbortSignal): RequestLifetime {
+    this.assertCurrentCheckpoint();
     this.models.policy.assertIdle();
     const request = new RequestLifetime(this.requestLifetime.signal, signal);
     request.signal.throwIfAborted();
@@ -1276,8 +1312,11 @@ export class Model {
     return this.models.logs(this.id);
   }
   async analysis(signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const inspection = await this.models.inspect(this.record, true, undefined, signal);
+    this.assertCurrentCheckpoint();
+    const record = this.record;
+    const inspection = await this.models.inspect(record, true, undefined, signal);
     signal?.throwIfAborted();
+    this.assertCurrentCheckpoint(record);
     return analyzeInspection(inspection);
   }
 
@@ -1292,13 +1331,15 @@ export class Model {
 
   // Configure replaces the saved settings. Planning must not merge the old row a second time.
   private async planSettings(settings: LoadOptions, streamLayerWeights?: boolean, signal?: AbortSignal) {
+    this.assertCurrentCheckpoint();
+    const record = this.record;
     if (settings.kvAllocation === 'safe') settings.maxConcurrentRequests ??= this.models.configuration().maxRequests;
     const reservation = this.models.plannedReservation(this.id, settings.residentMemoryBytes);
     if (reservation !== null) settings.residentMemoryBytes = reservation;
-    const inspection = await this.models.inspect(this.record, false, settings, signal);
+    const inspection = await this.models.inspect(record, false, settings, signal);
     const probes = this.models.options;
     signal?.throwIfAborted();
-    const profile = probes.profile ? await waitWithSignal(probes.profile(this.record, inspection), signal) : null;
+    const profile = probes.profile ? await waitWithSignal(probes.profile(record, inspection), signal) : null;
     signal?.throwIfAborted();
     const hardware = probes.hardware ? await waitWithSignal(probes.hardware(), signal) : undefined;
     const cuda =
@@ -1322,6 +1363,7 @@ export class Model {
         }
       }
     }
+    this.assertCurrentCheckpoint(record);
     const environment = { ...process.env, ...this.nativeKvDefaults(settings), ...this.models.options.runtimeEnvironment };
     const stream = streamLayerWeights ?? settings.streamLayerWeights;
     if (stream !== undefined)

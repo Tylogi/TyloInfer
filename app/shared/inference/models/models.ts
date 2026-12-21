@@ -19,7 +19,7 @@ import type {
 } from './types.ts';
 import type { Hardware } from '../hardware.ts';
 import { checkpoint, checkpointEntry, checkpointFile, missing, tqManifest, tqSources, modelFiles, removeModelFiles, storageUnavailable, validateConfig, type FileEntry } from './model-files.ts';
-import { summarizeInspection, type ModelSummary } from './analysis.ts';
+import { summarizeInspection, supportsYarnArchitecture, type ModelSummary } from './analysis.ts';
 import { modelComponents } from './components.ts';
 import { companionCandidates } from './gguf-companions.ts';
 
@@ -94,7 +94,7 @@ function skipUnavailable(error: unknown) {
   if (storageUnavailable(error)) return;
   const code = (error as NodeJS.ErrnoException).code;
   if (code && [
-    'model_shard_missing', 'model_component',
+    'model_shard_missing', 'model_component', 'catalog_entry_removed',
     'model_directory_depth', 'model_file_type', 'model_symlink', 'invalid_model',
   ].includes(code)) return;
   throw error;
@@ -392,13 +392,17 @@ export class Models {
 
   register(path: string, name?: string): Promise<Model> {
     return this.catalogWrite(async () => {
-      const model = await this.registerFile(path, name);
+      const model = await this.registerFile(path, name, this.lifetime.signal, true);
       await this.linkCompanions();
       return model;
     });
   }
 
-  private async registerFile(path: string, name?: string, signal = this.lifetime.signal): Promise<Model> {
+  private needsYarnInspection(summary: ModelSummary): boolean {
+    return !!this.options.executable && !Object.hasOwn(summary, 'yarn') && supportsYarnArchitecture(summary.architecture);
+  }
+
+  private async registerFile(path: string, name?: string, signal = this.lifetime.signal, retryOnConflict = false): Promise<Model> {
     signal.throwIfAborted();
     const { path: canonical, name: defaultName, format, manifest, selectedPart } = await checkpoint(path);
     const id = localModelId(canonical);
@@ -407,6 +411,32 @@ export class Models {
         throw new ServerError(409, 'model_shard_missing', 'Selected shard does not belong to this TQ checkpoint');
     };
     const previous = this.record(id);
+    // Inspection can overlap a refresh, a manual registration or removal.
+    // Compare and publish synchronously on the catalog owner, without holding
+    // a transaction across filesystem or worker calls.
+    const before = JSON.stringify(previous);
+    const publish = (record: ModelRecord, save = true) => {
+      const current = this.record(id);
+      if (JSON.stringify(current) !== before) {
+        if (!current) throw new ServerError(409, 'catalog_entry_removed', 'Model was removed during inspection');
+        // An older scan can finish first. Re-read the actual files once for
+        // an explicit import rather than guessing which signature is newer.
+        if (retryOnConflict && current.signature !== record.signature)
+          return this.registerFile(path, current.name === (previous?.name ?? defaultName) ? name : undefined, signal);
+        checkSelection(current);
+        // A scan may have registered this same revision while the explicit
+        // import was reading it. Preserve a concurrent manual rename.
+        if (name?.trim() && current.signature === record.signature &&
+            current.name === (previous?.name ?? defaultName) && current.name !== name.trim()) {
+          current.name = name.trim();
+          this.saveRecord(current);
+        }
+        return this.object(current);
+      }
+      checkSelection(record);
+      if (save) this.saveRecord(record);
+      return this.object(record);
+    };
     const digest = (files: FileEntry[]) => createHash('sha256').update(JSON.stringify(files)).digest('hex');
     let signature = digest(manifest);
     let unavailablePart: unknown;
@@ -423,13 +453,9 @@ export class Models {
     // Older inspectors classified D1 as a generative LFM3 despite unchanged files.
     const staleDecision = previous?.summary?.architecture === 'lfm3' &&
       !previous.summary.structuredDecisions && !previous.summary.decisionInspected && !!this.options.executable;
-    if (previous?.signature === signature && previous.summary && !staleDecision) {
-      checkSelection(previous);
-      if (previous.name !== modelName) {
-        previous.name = modelName;
-        this.saveRecord(previous);
-      }
-      return this.object(previous);
+    if (previous?.signature === signature && previous.summary && !staleDecision && !this.needsYarnInspection(previous.summary)) {
+      if (previous.name !== modelName) return publish({ ...previous, name: modelName });
+      return publish(previous, false);
     }
     if (format === 'safetensors') await validateConfig(canonical);
     const record: ModelRecord = {
@@ -456,9 +482,7 @@ export class Models {
         record.inspectionError = 'Model metadata could not be read';
       }
     } else record.inspectionError = 'No model inspector configured';
-    checkSelection(record);
-    this.saveRecord(record);
-    return this.object(record);
+    return publish(record);
   }
 
   private async linkCompanions(signal = this.lifetime.signal) {
@@ -484,7 +508,7 @@ export class Models {
   private async projectorSummary(model: ModelRecord, projector: ModelRecord & { path: string }, signal: AbortSignal) {
     const signature = projector.signature;
     if (!signature || await realpath(projector.path).catch(() => null) !== projector.path) return;
-    if (model.projector?.signature === signature) return model.projector;
+    if (model.projector?.signature === signature && !this.needsYarnInspection(model.projector.summary)) return model.projector;
     try {
       const inspection = await this.inspect(model, false, { companionPaths: [projector.path] }, signal);
       const config = inspection.config as Record<string, unknown> | undefined;

@@ -12,13 +12,12 @@ for (const language of ['zh-CN', 'en'] as const) {
     await page.route('https://api.github.com/repos/Tylogi/TyloInfer/releases?**', route => offline ? route.abort() : route.fulfill({ json: [release,
       { ...release, tag_name: 'v0.3.2', name: 'TyloInfer 0.3.2', body: 'Previous Release notes' },
       { ...release, tag_name: 'v0.4.0rc1', prerelease: true }, { ...release, tag_name: 'nightly' }] }));
-    await page.goto('/applications');
+    await page.goto('/inference');
     if (testInfo.project.name === 'mobile') await page.getByRole('button', { name: en ? 'Open sidebar' : '打开侧栏', exact: true }).click();
-    const card = page.getByRole('button', { name: en ? 'Open version manager' : '打开版本管理' });
-    await expect(card).toContainText(`v${packageInfo.version}`);
-    await expect(card).not.toContainText('Studio Test Model');
-    await expect(card.locator('img, svg')).toHaveCount(0);
-    await card.click();
+    await page.locator('.studio-settings-trigger').click();
+    const settings = page.getByRole('dialog');
+    await expect(settings).toContainText(packageInfo.version);
+    await settings.getByRole('button', { name: en ? 'Versions' : '版本管理' }).click();
     await expect(page).toHaveURL(/\/versions$/);
     await expect(page.getByRole('heading', { name: en ? 'Version manager' : '版本管理', exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: en ? 'Release' : '正式版', exact: true })).toBeVisible();

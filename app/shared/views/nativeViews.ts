@@ -140,6 +140,7 @@ export function artifactView(model: ModelDescription): ModelArtifact {
     record_count: summary?.tensorCount ?? 0, dtypes: summary?.dtypes ?? [],
     complete, loadable: complete && model.source === 'local' && assetKind === 'model', modified_at: '',
     context_capacity: summary?.contextCapacity, ssd_ple_bytes: summary?.pleBytes,
+    yarn_context_capacity: summary?.yarn?.supported ? summary.yarn.maximum : null,
     sparse_attention: summary?.sparseAttention, qsa_cache_supported: summary?.qsaCacheSupported,
     default_context_size: summary?.defaultContextSize, manual_kv_settings: true,
     structured_decisions: summary?.structuredDecisions, jev_weight_policy: summary?.structuredDecisions,

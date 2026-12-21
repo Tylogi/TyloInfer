@@ -24,7 +24,9 @@ export function ModelLoadContextView({ value, onChange, disabled = false, models
   const qsa = native && (model?.qsa_cache_supported ?? sparse);
   const manual = !native || model?.manual_kv_settings === true;
   const context = contextDraft ?? (value.context_size == null ? '' : String(value.context_size));
-  const valid = context === '' || Number.isSafeInteger(Number(context)) && Number(context) >= 512 && Number(context) <= 2147483647;
+  const yarn = value.yarn_enabled ?? policy?.model_yarn_enabled?.[model?.name ?? ''] === true;
+  const maximum = (model?.yarn_context_capacity && (yarn ? model.yarn_context_capacity : model.context_capacity)) || 2147483647;
+  const valid = context === '' || Number.isSafeInteger(Number(context)) && Number(context) >= 512 && Number(context) <= maximum;
   useEffect(() => { onReadyChange?.(valid); }, [valid, onReadyChange]);
   const patch = (change: Partial<LoadContextDefaults>) => onChange({ ...value, ...change });
   const capacity = model?.context_capacity;
@@ -47,11 +49,11 @@ export function ModelLoadContextView({ value, onChange, disabled = false, models
     <div className="setting-list model-load-primary">
       <SettingRow title={tr('上下文长度', 'Context length')}
         detail={tr('不手动填写则使用默认值；输入数值可覆盖默认值。', 'Leave empty to use the default; enter a value to override it.')}
-        trailing={<input type="number" min={512} max={2147483647} step={1} placeholder={automaticContext ? tr(`默认 ${automaticContext}`, `Default ${automaticContext}`) : tr('默认 · 自动', 'Default · Auto')} value={context}
+        trailing={<input type="number" min={512} max={maximum} step={1} placeholder={automaticContext ? tr(`默认 ${automaticContext}`, `Default ${automaticContext}`) : tr('默认 · 自动', 'Default · Auto')} value={context}
           aria-label={tr('上下文长度', 'Context length')} aria-invalid={!valid} disabled={disabled}
           onChange={event => {
             const text = event.target.value; setContextDraft(text);
-            if (text === '' || Number.isSafeInteger(Number(text)) && Number(text) >= 512 && Number(text) <= 2147483647)
+            if (text === '' || Number.isSafeInteger(Number(text)) && Number(text) >= 512 && Number(text) <= maximum)
               patch({ context_size: text === '' ? null : Number(text) });
           }} onBlur={() => { if (!valid) setContextDraft(null); }} />} />
       {manual && !model?.structured_decisions && !(native && usesRelativeKv(model?.architecture)) && <SettingRow title={tr('KV 精度', 'KV precision')}
@@ -81,10 +83,16 @@ export function ModelLoadContextView({ value, onChange, disabled = false, models
       {model?.yarn_context_capacity && <SettingRow title={tr('扩展上下文', 'Extended context')}
         detail={'YaRN · ' + model.yarn_context_capacity.toLocaleString() + ' tokens'}
         trailing={<Switch label={tr('扩展上下文', 'Extended context')} disabled={disabled}
-          checked={value.yarn_enabled ?? policy?.model_yarn_enabled?.[model.name] === true}
-          onCheckedChange={yarn_enabled => patch({ yarn_enabled })} />} />}
+          checked={yarn}
+          onCheckedChange={yarn_enabled => {
+            const limit = yarn_enabled ? model.yarn_context_capacity : capacity;
+            setContextDraft(null);
+            patch({ yarn_enabled, ...(limit && value.context_size && value.context_size > limit ? { context_size: limit } : {}) });
+          }} />} />}
     </div>
-    {!valid && <p role="alert">{tr('上下文长度至少为 512，或留空使用自动设置。', 'Enter at least 512 tokens, or leave empty for automatic sizing.')}</p>}
+    {!valid && <p role="alert">{Number(context) > maximum
+      ? tr(`上下文长度不能超过 ${maximum}。`, `Context length cannot exceed ${maximum}.`)
+      : tr('上下文长度至少为 512，或留空使用自动设置。', 'Enter at least 512 tokens, or leave empty for automatic sizing.')}</p>}
     {renderEstimate?.({ ...value, context_size: value.context_size ?? automaticContext ?? null }, valid, setDetectedSparse)}
   </section>;
 }

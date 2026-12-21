@@ -71,6 +71,7 @@ private:
     void enqueue(Command command) const;
     void loop() noexcept;
     void publish(Request& request, EngineEvent event);
+    void deliver(Request& request, EngineEvent event, std::size_t bytes);
     void flush(Request& request);
     void cancel(Request& request);
     void poll_cancellation(Request& request);

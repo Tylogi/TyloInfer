@@ -38,7 +38,7 @@
   .screen-header { min-height: 0; align-items: flex-start; }
   .screen-header h1 { font-size: 24px; }
   .screen-header { flex-wrap: wrap; gap: 16px; }
-  .screen-header-trailing { flex-wrap: wrap; }
+  .screen-header-trailing { max-width: 100%; flex-wrap: wrap; }
   .section-label { align-items: flex-start; flex-wrap: wrap; gap: 5px 12px; }
   .screen-header p { max-width: 70vw; }
   .chat-screen-header { align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px; }

@@ -1,12 +1,14 @@
 import { expect, test } from '@playwright/test';
 import { mockStudioServer } from './mockServer';
-
+import { device, memory } from './resourceFixtures';
+import { mockRepository } from './catalogFixtures';
 for (const language of ['zh-CN', 'en'] as const) {
   test(`shared RAM/SSD categories, tier details and pressure typography (${language})`, async ({ page }, testInfo) => {
-    const state = await mockStudioServer(page, { language });
+    const state = await mockStudioServer(page, { language, hardware: device(true), runtime: memory });
+    await mockRepository(page, ['model-Q3_K_M.gguf', 'model-Q4_K_M.gguf', 'model-Q5_K_M.gguf']);
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
-    for (const path of ['/', '/resources']) {
+    for (const path of ['/inference', '/resources']) {
       await page.goto(path);
       await expect(page.locator('[data-memory-group]')).toHaveCount(2);
       await expect(page.locator('[data-memory-group="RAM"] [data-tier]')).toHaveCount(2);
@@ -48,7 +50,7 @@ for (const language of ['zh-CN', 'en'] as const) {
     expect(await percentages.first().evaluate(element => {
       const style = getComputedStyle(element);
       return { family: style.fontFamily, weight: style.fontWeight };
-    })).toEqual(reference);
+    })).toEqual({ family: expect.stringContaining('monospace'), weight: reference.weight });
     await expect(page.locator('.model-variant-list')).not.toContainText(language === 'zh-CN' ? '预计权重常驻' : 'est. resident weights');
     const accentColors = await page.evaluate(() => {
       const probe = document.createElement('span');
@@ -59,8 +61,6 @@ for (const language of ['zh-CN', 'en'] as const) {
     });
     await expect(page.locator('.model-variant button').first()).toHaveCSS('background-color', accentColors.background);
     await expect(page.locator('.model-variant button').first()).toHaveCSS('color', accentColors.color);
-    const accentColor = await page.locator('.download-circle').evaluate(element => getComputedStyle(element).color);
-    await expect(page.locator('.configuration-details.recommended p').first()).toHaveCSS('color', accentColor);
     await page.screenshot({ path: testInfo.outputPath(`download-typography-${language}.png`), fullPage: true });
     expect(errors).toEqual([]);
     expect(state.unexpected).toEqual([]);

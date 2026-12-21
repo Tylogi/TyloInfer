@@ -27,6 +27,13 @@ test('production Studio uses the real TS Server routes and security headers', as
       lines.once('line', line => { clearTimeout(timeout); try { resolve(JSON.parse(line)); } catch (error) { reject(error); } });
     });
     const origin = `http://${address.host}:${address.port}`;
+    // Keep external repository traffic deterministic while exercising the local server.
+    await page.route(origin + '/api/hub/**', route => {
+      const [, , , provider, repo] = new URL(route.request().url()).pathname.split('/');
+      if (provider === 'official') return route.fallback();
+      if (!repo) return route.fulfill({ json: { models: [], next: null } });
+      return route.fulfill({ json: { provider, repository: decodeURIComponent(repo), revision: 'main', files: [], tags: [] } });
+    });
     const errors: string[] = [];
     const responses = new Map<string, number>();
     page.on('pageerror', error => errors.push(error.message));
@@ -40,18 +47,20 @@ test('production Studio uses the real TS Server routes and security headers', as
       localStorage.setItem('tyloinfer.studio.generation.v1', JSON.stringify({ language: 'en' }));
       document.addEventListener('securitypolicyviolation', event => { throw new Error(`CSP blocked ${event.violatedDirective}: ${event.blockedURI}`); });
     });
-    for (const [path, heading] of [['/inference', 'Overview'], ['/models', 'Models'], ['/runtime', 'Service'], ['/resources', 'Resources'], ['/logs', 'Logs'], ['/analysis', 'Model analysis'], ['/model-hub?tab=downloads', 'Model browser'], ['/versions', 'Version manager']]) {
+    for (const [path, heading] of [['/inference', 'Overview'], ['/models', 'Models'], ['/runtime', 'Service'], ['/resources', 'Resources'], ['/logs', 'Logs'], ['/analysis', 'Analysis'], ['/model-hub?tab=downloads', 'Model browser'], ['/versions', 'Version manager'], ['/chat', 'Chat']]) {
       const response = await page.goto(origin + path);
       expect(response?.status(), path).toBe(200);
       expect(response?.headers()['content-security-policy'], path).toContain("default-src 'self'");
-      await expect(page.getByRole('heading', { name: heading, exact: true }).first()).toBeVisible();
+      if (path === '/chat') await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeVisible();
+      else await expect(page.getByRole('heading', { name: heading, exact: true }).first()).toBeVisible();
       await expect.poll(() => responses.get('/api/models')).toBe(200);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), path).toBe(true);
     }
     const health = await (await page.request.get(origin + '/health')).json();
     expect(health).toMatchObject({ status: 'ok', server: address.server, pid: child.pid });
     for (const path of ['/health', '/api/server', '/api/models', '/api/resources', '/api/models/configuration', '/api/downloads', '/api/downloads/directory', '/api/nodes', '/api/aliases', '/api/profiles', '/api/keys']) {
-      await expect.poll(() => responses.get(path), { message: path }).toBe(200);
+      const response = await page.request.get(origin + path);
+      expect(response.status(), path).toBe(200);
     }
     expect([...responses].filter(([, status]) => status >= 400)).toEqual([]);
     expect(errors).toEqual([]);

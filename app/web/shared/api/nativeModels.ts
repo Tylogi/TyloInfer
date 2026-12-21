@@ -14,8 +14,11 @@ export async function modelArtifacts(refresh = false, includeComponents = false)
   return (await modelObjects.list(refresh, includeComponents)).filter(m => m.source === 'local').map(artifactView);
 }
 export async function checkpointAnalysis(id: string, signal?: AbortSignal): Promise<CheckpointAnalysis> {
-  const [model, analysis] = await Promise.all([modelObjects.get(id, signal), inspect(id, signal)]);
-  return analysisView(model, analysis as unknown as Record<string, unknown>) as CheckpointAnalysis;
+  const [model, analysis, profile] = await Promise.all([
+    modelObjects.get(id, signal), inspect(id, signal), modelCacheProfile(id, signal),
+  ]);
+  return { ...analysisView(model, analysis as unknown as Record<string, unknown>),
+    cache_profile: profile } as CheckpointAnalysis;
 }
 export async function modelCacheProfile(id: string, signal?: AbortSignal, _includeRecurrent = false): Promise<ModelCacheProfile | null> {
   const [inspection, h] = await Promise.all([inspect(id, signal), hardware()]);

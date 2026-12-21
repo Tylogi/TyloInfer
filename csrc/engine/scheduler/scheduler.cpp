@@ -404,9 +404,23 @@ void Scheduler::publish(Request& request, EngineEvent event) {
         request.pending.push_back(std::move(event));
         return;
     }
-    box.bytes_ += bytes;
-    box.terminal_ = end;
+    deliver(request, std::move(event), bytes);
+}
+
+// The caller holds the outbox lock. Release admission only when the terminal
+// can actually be consumed, including terminals delayed by backpressure.
+void Scheduler::deliver(Request& request, EngineEvent event, std::size_t bytes) {
+    auto& box = *request.outbox;
+    const bool end = terminal(event.data);
     box.events_.push_back(std::move(event));
+    box.bytes_ += bytes;
+    if (end) {
+        std::lock_guard lock(mutex_);
+        --request_count_;
+        input_bytes_ -= request.input_bytes;
+        pixel_bytes_ -= request.pixel_bytes;
+        box.terminal_ = true;
+    }
     box.ready_.notify_all();
 }
 void Scheduler::flush(Request& request) {
@@ -418,11 +432,8 @@ void Scheduler::flush(Request& request) {
         const auto bytes = event_bytes(event.data) + event.id.size();
         if (!end && (box.events_.size() >= limits_.events - 1 ||
                 box.bytes_ + bytes > limits_.bytes - terminal_reserve)) break;
-        box.bytes_ += bytes;
-        box.terminal_ = end;
-        box.events_.push_back(std::move(event));
+        deliver(request, std::move(event), bytes);
         request.pending.pop_front();
-        box.ready_.notify_all();
     }
 }
 void Scheduler::poll_cancellation(Request& request) {
@@ -785,12 +796,6 @@ void Scheduler::loop() noexcept {
             auto box = requests_.at(*it).outbox;
             std::lock_guard lock(box->mutex_);
             if (box->terminal_) {
-                {
-                    std::lock_guard lock(mutex_);
-                    --request_count_;
-                    input_bytes_ -= requests_.at(*it).input_bytes;
-                    pixel_bytes_ -= requests_.at(*it).pixel_bytes;
-                }
                 requests_.erase(*it); it = order_.erase(it);
             }
             else ++it;

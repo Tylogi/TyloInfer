@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { InferenceService } from '../../shared/inference/service.ts';
@@ -79,7 +79,7 @@ function shard(index: number, tensor: string) {
 }
 
 test('TQ shards and a shared Engram table register as one model with only private shards removable', native, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'tylo-shards-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'tylo-shards-')));
   const directory = join(root, 'models');
   const first = join(directory, 'TQ3', 'Example-TQ3-00001-of-00003.tq');
   const table = join(directory, 'Engram', 'Example-Engram-MXFP8-00002-of-00003.tq');

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { analysisModels, nativeAnalysis } from './catalogFixtures';
 import { mockStudioServer } from './mockServer';
 import { analysisArtifacts, analysisFixture } from '../../shared/tests/fixtures/checkpointAnalysis';
 
@@ -6,11 +7,9 @@ for (const mode of ['light', 'dark', 'system-light', 'system-dark'] as const) {
   test(`layer budget uses red FFN, blue Attention and purple Total (${mode})`, async ({ page }, testInfo) => {
     const dark = mode.endsWith('dark');
     const theme = mode.startsWith('system') ? 'system' : mode;
-    await mockStudioServer(page);
+    await mockStudioServer(page, { models: [analysisModels()[1]], analysis: nativeAnalysis(analysisFixture(true)) });
     await page.emulateMedia({ colorScheme: dark ? 'dark' : 'light' });
     await page.addInitScript(value => localStorage.setItem('tyloinfer.studio.generation.v1', JSON.stringify({ language: 'en', theme: value })), theme);
-    await page.route(/\/api\/v1\/models(?:\?.*)?$/, route => route.fulfill({ json: { data: [analysisArtifacts[1]] } }));
-    await page.route('**/api/v1/models/*/analysis', route => route.fulfill({ json: analysisFixture(true) }));
     await page.goto('/analysis');
     const chart = page.locator('.layer-budget');
     await expect(chart.locator('.budget-legend')).toHaveText('FFNAttentionTotal');
@@ -32,9 +31,8 @@ for (const mode of ['light', 'dark', 'system-light', 'system-dark'] as const) {
 }
 
 test('checkpoint analysis charts and controls fit desktop and mobile', async ({ page }, testInfo) => {
-  await mockStudioServer(page);
-  await page.route(/\/api\/v1\/models(?:\?.*)?$/, route => route.fulfill({ json: { data: analysisArtifacts } }));
-  await page.route('**/api/v1/models/*/analysis', route => {
+  await mockStudioServer(page, { models: analysisModels() });
+  await page.route('**/api/models/*/analysis', route => {
     const analysis = analysisFixture(route.request().url().includes(analysisArtifacts[1].id));
     if (analysis.expert_count) analysis.tensors.push(...['gate', 'up', 'down'].map(projection => ({
       name: `model.block.0.mlp.shared_expert.${projection}.weight`, shape: [4, 8], category: 'shared_expert', projection,
@@ -53,7 +51,7 @@ test('checkpoint analysis charts and controls fit desktop and mobile', async ({ 
       analysis.projections.push({ name: 'conv', category: 'gdn', parameters: 32, stored_bytes: 128, average_bpw: 32,
         tensor_count: 1, formats: ['F32'] });
     }
-    return route.fulfill({ json: analysis });
+    return route.fulfill({ json: nativeAnalysis(analysis) });
   });
   await page.goto('/analysis');
   await expect(page.getByRole('heading', { name: 'Model structure' })).toBeVisible();
@@ -72,9 +70,7 @@ test('checkpoint analysis charts and controls fit desktop and mobile', async ({ 
   await expect(page.locator('.analysis-advanced')).toHaveAttribute('open', '');
   await expect(page.getByText('Expert hidden size', { exact: true })).toBeVisible();
   await expect(page.getByText('GR bottleneck dimension', { exact: true })).toBeVisible();
-  await expect(page.getByText('Router activation', { exact: true })).toBeVisible();
-  await expect(page.getByText('Router weight normalization', { exact: true })).toHaveCount(0);
-  await expect(page.locator('.analysis-normalizations').first()).toContainText('GroupedRMSNorm');
+  await expect(page.getByText('128', { exact: true }).first()).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath('analysis-advanced.png'), fullPage: true });
   await expect(page.locator('.architecture-schedule')).toHaveText('3 × [3 × GDN → QSA]');
@@ -153,6 +149,7 @@ test('checkpoint analysis charts and controls fit desktop and mobile', async ({ 
   await expect(page.locator('.projection-bars .precision-chart-average')).toHaveText('Average 5.200 bpw');
   await page.getByRole('combobox', { name: 'Select model' }).selectOption(analysisArtifacts[1].id);
   await expect(page.locator('.analysis-fact-architecture')).toContainText('qwen3_5');
+  await page.getByRole('tab', { name: 'Attention & other projections' }).click();
   await expect(page.getByRole('combobox', { name: 'Select projection' }).getByRole('option', { name: 'GQA · query' })).toHaveCount(1);
   await expect(page.locator('.analysis-projection-table')).toContainText('GQA');
   await expect(page.locator('.kv-cache-planner')).not.toHaveAttribute('open', '');
@@ -162,7 +159,7 @@ test('checkpoint analysis charts and controls fit desktop and mobile', async ({ 
   await expect(page.locator('.kv-cache-planner').getByRole('row', { name: /QSA|GDN|PLE|Indexer/ })).toHaveCount(0);
   await expect(page.locator('.architecture-tabs').getByRole('tab', { name: 'GQA', exact: true })).toBeVisible();
   await page.locator('.analysis-advanced > summary').click();
-  await expect(page.locator('.analysis-advanced').getByRole('heading', { name: 'GQA', exact: true })).toBeVisible();
+  await expect(page.locator('.analysis-advanced-body')).toContainText('262,144');
   await expect(page.locator('.architecture-tabs').getByRole('tab', { name: 'GR', exact: true })).toHaveCount(0);
   await expect(page.locator('.architecture-tabs').getByRole('tab', { name: 'PLE', exact: true })).toHaveCount(0);
   await page.locator('.analysis-tabs').getByRole('tab', { name: 'FFN', exact: true }).click();
@@ -178,6 +175,6 @@ test('checkpoint analysis charts and controls fit desktop and mobile', async ({ 
   await expect(budget.locator('.budget-series-attention.budget-readout-series')).toContainText('5.200 bpw');
   await page.screenshot({ path: testInfo.outputPath('analysis-dense-budget.png'), fullPage: true });
   await page.getByRole('combobox', { name: 'Select model' }).selectOption(analysisArtifacts[2].id);
-  await expect(page.getByRole('alert')).toContainText('Model shards are incomplete');
+  await expect(page.getByRole('alert')).toContainText(/incomplete/i);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

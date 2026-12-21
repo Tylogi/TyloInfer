@@ -96,7 +96,7 @@ readline.createInterface({input:process.stdin}).on('line',line => {
 `;
 
 async function fixture(options: Partial<ModelsOptions> = {}) {
-  const directory = await mkdtemp(join(tmpdir(), 'tylo-models-'));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'tylo-models-')));
   const executable = join(directory, 'engine.mjs');
   const path = join(directory, 'fixture.tq');
   await writeFile(executable, fakeEngine);
@@ -208,6 +208,105 @@ test('cancelling a catalog refresh does not cancel a concurrent manual import', 
   release.resolve();
   const [, model] = await Promise.all([refresh, imported]);
   assert.equal(model.describe().name, 'independent');
+});
+
+for (const action of ['replace', 'delete'] as const) {
+  test('a stale catalog scan cannot undo a concurrent ' + action, { timeout: 8000 }, async t => {
+    const f = await fixture();
+    t.after(() => f.close());
+    const model = await f.models.get('fixture');
+    await writeFile(f.path, 'old metadata');
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    t.after(() => resume.resolve());
+    t.mock.method(f.models, 'inspect').mock.mockImplementationOnce(async () => {
+      entered.resolve();
+      await resume.promise;
+      return { config: { model_type: 'stale' }, tensors: {} };
+    });
+    const scan = f.models.refresh();
+    await entered.promise;
+    try {
+      if (action === 'delete') await model.delete((await model.deletion() as { token: string }).token);
+      else {
+        await writeFile(f.path, 'updated checkpoint file');
+        await f.models.register(f.path, 'new name');
+      }
+    } finally {
+      resume.resolve();
+    }
+    await scan;
+    const list = await f.models.list();
+    if (action === 'delete') assert.deepEqual(list, []);
+    else {
+      assert.equal(list.length, 1);
+      assert.equal(list[0]!.name, 'new name');
+      assert.equal(list[0]!.bytes, (await stat(f.path)).size);
+      assert.equal(list[0]!.summary?.architecture, 'fixture');
+    }
+  });
+}
+
+test('an import keeps the latest checkpoint when a slower scan publishes first', { timeout: 8000 }, async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  await f.models.get('fixture');
+  await writeFile(f.path, 'old metadata');
+  const scanning = Promise.withResolvers<void>();
+  const importing = Promise.withResolvers<void>();
+  const inspect = t.mock.method(f.models, 'inspect');
+  inspect.mock.mockImplementationOnce(async () => {
+    scanning.resolve();
+    await importing.promise;
+    return { config: { model_type: 'stale' }, tensors: {} };
+  });
+  const scan = f.models.refresh();
+  await scanning.promise;
+  await writeFile(f.path, 'updated checkpoint file');
+  inspect.mock.mockImplementationOnce(async () => {
+    importing.resolve();
+    await scan;
+    return { config: { model_type: 'fixture' }, tensors: {} };
+  });
+  const model = await f.models.register(f.path, 'new name');
+  assert.equal(model.describe().name, 'new name');
+  assert.equal(model.describe().bytes, (await stat(f.path)).size);
+  assert.equal(model.describe().summary?.architecture, 'fixture');
+});
+
+test('a checkpoint replaced during worker startup cannot become ready', { timeout: 8000 }, async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  t.mock.method(f.models.policy, 'applyWeightBudget').mock.mockImplementationOnce(async () => {
+    await writeFile(f.path, 'replacement during startup');
+    await f.models.refresh();
+  });
+  await assert.rejects(model.load(), { code: 'model_changed' });
+  assert.equal(model.describe().bytes, (await stat(f.path)).size);
+  await model.load();
+  assert.equal(model.describe().state, 'loaded');
+});
+
+test('refresh upgrades a cached Qwen summary without inspecting it again on every scan', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  const db = f.database.connection;
+  const row = db.prepare('SELECT record FROM models WHERE id=?').get(model.id) as { record: string };
+  const record = JSON.parse(row.record);
+  record.summary.architecture = 'qwen3_5_text';
+  delete record.summary.yarn;
+  db.prepare('UPDATE models SET record=? WHERE id=?').run(JSON.stringify(record), model.id);
+  const inspect = t.mock.method(f.models, 'inspect', async () => ({
+    config: { model_type: 'qwen3_5_text', max_position_embeddings: 8192,
+      rope_parameters: { full_attention: { rope_type: 'yarn', original_max_position_embeddings: 8192, factor: 2 } } },
+    tensors: {},
+  }));
+  await f.models.refresh();
+  assert.equal(model.describe().summary?.yarn?.maximum, 16384);
+  await f.models.refresh();
+  assert.equal(inspect.mock.callCount(), 1);
 });
 
 test('inspector overload does not mark a checkpoint unreadable and the next registration can retry', async t => {

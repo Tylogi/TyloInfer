@@ -136,6 +136,38 @@ async function checkpoint(path: string, videoModel?: 'qwen4' | 'qwen3_5') {
   await writeFile(join(path, 'model.safetensors'), Buffer.concat([length, header, Buffer.alloc(size)]));
 }
 
+test('replacement at the same path keeps the live identity until an explicit reload', native, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tylo-replace-'));
+  const path = join(root, 'checkpoint');
+  await checkpoint(path);
+  const service = await InferenceService.open({ directory: root, executable });
+  t.after(async () => {
+    try { await service.close(); }
+    finally { await rm(root, { recursive: true, force: true }); }
+  });
+  const model = await service.models.register(path);
+  await model.load({ contextSize: 128 });
+  const initial = await model.status();
+  const replacement = join(root, 'replacement');
+  await checkpoint(replacement, 'qwen4');
+  for (const file of await readdir(replacement))
+    await writeFile(join(path, file), await readFile(join(replacement, file)));
+  await service.models.refresh();
+  const live = await model.status();
+  assert.equal(live.summary?.architecture, initial.summary?.architecture);
+  assert.equal(live.runtime.instance_id, initial.runtime.instance_id);
+  assert.match(live.error ?? '', /changed/i);
+  await assert.rejects(model.generate([{ role: 'user', content: 'ab' }]).next(), { code: 'model_changed' });
+  await assert.rejects(model.analysis(), { code: 'model_changed' });
+  await assert.rejects(model.loadPlan(), { code: 'model_changed' });
+  await model.load({ contextSize: 128 });
+  const next = await model.status();
+  assert.notEqual(next.runtime.instance_id, initial.runtime.instance_id);
+  assert.equal(next.summary?.architecture, 'qwen4_text');
+  assert.equal((await model.capabilities()).model_type, 'qwen4');
+  assert.equal(next.error, undefined);
+});
+
 test('native configuration reload preserves the worker weight budget and still generates', native, async t => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-reload-'));
   let runtime: InferenceService | undefined;

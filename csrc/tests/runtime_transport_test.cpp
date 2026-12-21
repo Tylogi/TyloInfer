@@ -477,6 +477,8 @@ int main() {
         catch (const AdmissionError& error) { busy = error.reason == AdmissionError::Reason::busy; }
         engine.resume = true;
         drain(handle);
+        const auto completed = scheduler.snapshot();
+        assert(completed.requests == 0 && completed.input_bytes == 0);
         assert(busy);
         drain(scheduler.submit(request(1, 1)));
     }
@@ -501,6 +503,8 @@ int main() {
         engine.resume = true;
         assert(!rejected);
         drain(handle, true);
+        const auto cancelled = scheduler.snapshot();
+        assert(cancelled.requests == 0 && cancelled.input_bytes == 0);
         drain(scheduler.submit(request(1, 1)));
     }
     {
@@ -670,5 +674,6 @@ int main() {
         while (engine.released == 0) std::this_thread::yield();
         scheduler.shutdown();
         drain(slow); // shutdown must not wait for the consumer to drain
+        assert(scheduler.snapshot().requests == 0);
     }
 }

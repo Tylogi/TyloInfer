@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { mockStudioServer } from './mockServer';
 
 for (const language of ['en', 'zh-CN'] as const) {
-  test(`overview keeps appearance controls and inference navigation opens on demand (${language})`, async ({ page }, testInfo) => {
+  test(`overview keeps appearance controls and inference navigation follows the current route (${language})`, async ({ page }, testInfo) => {
     await mockStudioServer(page, { language, preserveSettings: true });
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -40,14 +40,11 @@ for (const language of ['en', 'zh-CN'] as const) {
     await expect(controls.getByRole('button', { name: 'Automatic appearance', exact: true })).toHaveAttribute('aria-pressed', 'true');
     const sidebar = page.locator('#studio-sidebar');
     if (testInfo.project.name === 'mobile') await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();
-    const engine = sidebar.getByRole('button', { name: 'Inference engine', exact: true });
-    await expect(engine).toHaveAttribute('aria-expanded', 'true');
-    await expect(sidebar.getByRole('button', { name: 'Downloads', exact: true })).toBeVisible();
-    await engine.click();
-    await expect(engine).toHaveAttribute('aria-expanded', 'false');
-    await expect(sidebar.getByRole('button', { name: 'Downloads', exact: true })).toBeHidden();
-    await engine.click();
+    await expect(sidebar.getByRole('navigation', { name: 'Inference navigation' })).toBeVisible();
+    await expect(sidebar.getByRole('button', { name: 'Overview', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(sidebar.getByRole('button', { name: 'Downloads' })).toBeVisible();
     await sidebar.getByRole('button', { name: 'Models', exact: true }).click();
+    await expect(page).toHaveURL(/\/models$/);
     await expect(page.locator('.appearance-controls')).toHaveCount(0);
     expect(errors).toEqual([]);
   });

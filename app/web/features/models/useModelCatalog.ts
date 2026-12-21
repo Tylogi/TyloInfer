@@ -109,11 +109,11 @@ export function useModelCatalog() {
     setSettingsModel(null);
     setLoadPreferences({});
   }, [connectionRevision]);
-  async function readArtifacts() {
+  async function readArtifacts(refresh = false) {
     const current = connectionScope();
     const request = ++artifactRequest.current;
     try {
-      const items = await modelsApi.modelArtifacts(false, true);
+      const items = await modelsApi.modelArtifacts(refresh, true);
       if (!current() || request !== artifactRequest.current) return;
       setListing({ artifacts: items });
       return items;
@@ -427,6 +427,16 @@ export function useModelCatalog() {
     pendingLoadId,
     catalogReady: listing.artifacts !== undefined,
     catalogError: listing.error,
+    refreshCatalog: async () => {
+      if (!ready || busy) return;
+      const current = connectionScope();
+      setBusy(true);
+      try {
+        if (await readArtifacts(true) && current()) await refreshRuntime(false);
+      } finally {
+        if (current()) setBusy(false);
+      }
+    },
     instances,
     modelFilter,
     setModelFilter,
