@@ -480,9 +480,19 @@ void Budget::open_batch_workspace(Device device, const BatchWorkspace& plan, wei
     }
     loan.finish();
     prefill_workspace(device, plan.bytes);
-    if (memory(device).allocatable < plan.bytes)
-        throw InferenceInputError(InferenceInputErrorCode::ContextLength,
-            "insufficient device workspace for batched prefill; reduce concurrent requests");
+    if (memory(device).allocatable >= plan.bytes) return;
+    // A previous prefill may have parked its workspace in the KV allocator.
+    // Free those regions before retrying against the now-current expert pool.
+    weights_.release_workspace(plan.bytes, "batch_prefill");
+    executor_.reclaim(device);
+    if (memory(device).allocatable >= plan.bytes) return;
+    loan.begin(plan.bytes);
+    const auto retry = memory(device);
+    if (retry.allocatable >= plan.ordinary_bytes &&
+        prefill_budget_add(retry.allocatable, retry.workspace) >= plan.bytes) return;
+    loan.finish();
+    throw InferenceInputError(InferenceInputErrorCode::ContextLength,
+        "insufficient device workspace for batched prefill; reduce concurrent requests");
 }
 
 void Budget::request(Device device, bool retire_decode) {

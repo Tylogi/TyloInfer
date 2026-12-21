@@ -42,12 +42,19 @@ struct RoutedStartupHostSpace {
     std::size_t reserve_shortfall;
     // A reclamation quote, never space available for a new allocation.
     std::optional<std::size_t> reclaimable_backing;
+    std::optional<std::size_t> room_with_margin;
 };
 
 inline RoutedStartupHostSpace routed_startup_host_space(std::size_t logical, std::size_t process_limit) {
-    const auto physical = routed_host_headroom(process_limit);
-    const auto reserve = std::min(physical, routed_host_reserve);
-    return {std::min(logical, physical - reserve), routed_host_reserve - reserve};
+    try {
+        const auto sample = sample_host_memory();
+        const auto physical = sample.headroom(process_limit);
+        const auto reserve = std::min(physical, routed_host_reserve);
+        return {std::min(logical, physical - reserve), routed_host_reserve - reserve, {},
+            optional_host_cache_room(sample, process_limit, routed_host_reserve)};
+    } catch (const std::runtime_error&) {
+        return {0, routed_host_reserve};
+    }
 }
 
 inline std::size_t routed_host_cache_budget(std::size_t configured, std::size_t process_limit) {

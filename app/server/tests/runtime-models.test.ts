@@ -38,6 +38,12 @@ readline.createInterface({input:process.stdin}).on('line',line => {
   const text = params.input.messages.at(-1).content;
   if(text==='badjson') {process.stdout.write('bad\n');return;}
   if(text==='crash') {process.exit(42);return;}
+  if(text==='burst') {
+    const lines=Array.from({length:512},(_,i)=>JSON.stringify({id,type:'event',data:{index:i}}));
+    lines.push(JSON.stringify({id,type:'done'}));
+    process.stdout.write(lines.join('\n')+'\n');
+    return;
+  }
   if(text==='hang') {active.set(id,null);return;}
   if(text==='error') {send({id,type:'error',error:{status_code:422,code:'invalid_input',message:'bad input'}});return;}
   const data={event:'delta',delta:{content:typeof text==='string'?text:text.map(part=>part.text??'').join('')}};
@@ -189,6 +195,20 @@ test('native frames support concurrent requests and UTF-8 split inside a charact
     ]);
     assert.deepEqual(a, ['你好']);
     assert.deepEqual(b, ['second']);
+    assert.equal((await engine.request('status')).active, 0);
+  } finally {
+    await engine.close();
+    await f.close();
+  }
+});
+
+test('a burst of deltas drains in order without overflowing a responsive consumer', async () => {
+  const f = await fixture();
+  const engine = new Engine({ command: process.execPath, args: [f.executable], maxPendingEvents: 32 });
+  try {
+    let count = 0;
+    for await (const event of engine.stream('generate', params('burst'))) assert.equal(event.index, count++);
+    assert.equal(count, 512);
     assert.equal((await engine.request('status')).active, 0);
   } finally {
     await engine.close();

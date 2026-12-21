@@ -59,6 +59,7 @@ struct BatchLog {
     bool fail_retire = false, fail_recover = false;
     std::int64_t admission_limit = 0;
     std::vector<std::vector<std::string>> decode;
+    std::vector<std::size_t> prefill_widths;
     std::vector<std::pair<std::string, std::int64_t>> prefill;
     std::vector<std::pair<std::string, bool>> published;
     std::vector<std::string> discarded, retired;
@@ -77,7 +78,9 @@ struct NumericalOps {
     std::int64_t prepare(const Row& row) {
         return row->prefill_offset = row->id == "restored" ? 2 : 0;
     }
-    std::int64_t prefix_tokens(const Row& row) const { return row->id == "restored" ? 4 : 0; }
+    std::int64_t prefix_tokens(const Row& row) const {
+        return row->id == "restored" ? 4 : row->cache_plan.stable_prefix_tokens;
+    }
     PrefillChunk prefill_chunk(const Row&, PrefillChunk chunk) const { return chunk; }
     void suspend_decode() {}
     void resume_decode(std::int64_t) {}
@@ -89,6 +92,7 @@ struct NumericalOps {
     }
     Sample prefill(const Row& row, PrefillChunk& chunk) {
         assert(chunk.offset == row->prefill_offset);
+        if (row->prefill_cancelled()) throw std::runtime_error("prefill cancelled");
         if (log.admission_limit && chunk.count > log.admission_limit) {
             chunk.count = log.admission_limit;
             chunk.last = false;
@@ -98,6 +102,7 @@ struct NumericalOps {
     }
     std::vector<PrefillBatchResult<Sample>> prefill_batch(
             std::vector<std::pair<Row, PrefillChunk>>& chunks) {
+        log.prefill_widths.push_back(chunks.size());
         std::vector<PrefillBatchResult<Sample>> results;
         for (auto& [row, chunk] : chunks) {
             auto publish = [this, id = row->id](bool commit) { log.published.emplace_back(id, commit); };
@@ -187,6 +192,30 @@ void tick(BatchHarness& batch, std::initializer_list<Lane*> lanes) {
     for (auto* lane : lanes) if (!lane->done) eligible.push_back(lane->id);
     batch.step(eligible);
     for (auto* lane : lanes) lane->advance();
+}
+
+void check_staggered_prefill() {
+    BatchLog log;
+    BatchHarness batch(8, 8, log);
+    Lane a(batch, "cold", 6), b(batch, "second"), c(batch, "third");
+    a.input.cache_plan.stable_prefix_tokens = 4;
+    tick(batch, {&a});
+    tick(batch, {&a, &b, &c});
+    for (int step = 0; step < 32 && !batch.empty(); ++step) tick(batch, {&a, &b, &c});
+    assert(a.done && b.done && c.done && batch.empty());
+    assert((log.prefill_widths == std::vector<std::size_t>{1, 3}));
+    assert(a.tokens == b.tokens && b.tokens == c.tokens && a.tokens.size() == 5);
+}
+
+void check_restored_leader() {
+    BatchLog log;
+    BatchHarness batch(8, 8, log);
+    Lane a(batch, "restored", 4), b(batch, "second"), c(batch, "third");
+    tick(batch, {&a});
+    for (int step = 0; step < 32 && !batch.empty(); ++step) tick(batch, {&a, &b, &c});
+    assert(a.done && b.done && c.done && batch.empty());
+    assert((log.prefill_widths == std::vector<std::size_t>{3}));
+    assert(a.tokens == b.tokens && b.tokens == c.tokens && a.tokens.size() == 5);
 }
 
 void check_shortened_admission() {
@@ -281,6 +310,18 @@ void check_decode_failure_boundary(bool cleanup_failure, bool recovery_failure =
     assert(batch.empty());
 }
 
+void check_cancel_during_prefill() {
+    BatchLog log;
+    BatchHarness batch(2, 4, log);
+    Lane a(batch, "cancelled", 6), b(batch, "survivor");
+    a.output.poll_cancellation = [&] { a.output.result.cancelled = true; };
+    for (int step = 0; step < 20 && !a.done; ++step) tick(batch, {&a});
+    assert(a.done && !a.failed && a.tokens.empty() && batch.empty());
+    assert((log.discarded == std::vector<std::string>{"cancelled"}));
+    for (int step = 0; step < 20 && !b.done; ++step) tick(batch, {&b});
+    assert(b.done && !b.failed && !b.tokens.empty() && batch.empty());
+}
+
 void check_cancel_paused_lane() {
     BatchLog log;
     BatchHarness batch(2, 4, log);
@@ -337,6 +378,8 @@ void check_compatible_verification_groups() {
 
 int main() {
     check_shared_graph_lifetime();
+    check_staggered_prefill();
+    check_restored_leader();
     check_shortened_admission();
     check_staggered_decode();
     check_packed_failure(BatchLog::Failure::prefill_row);
@@ -347,6 +390,7 @@ int main() {
     check_decode_failure_boundary(false);
     check_decode_failure_boundary(true);
     check_decode_failure_boundary(true, true);
+    check_cancel_during_prefill();
     check_cancel_paused_lane();
     check_graph_capture_runway();
     check_compatible_verification_groups();

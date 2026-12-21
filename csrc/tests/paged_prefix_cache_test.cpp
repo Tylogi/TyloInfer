@@ -1227,6 +1227,44 @@ int main() try {
     }
 
     {
+        PrefixBlockStoreConfig cfg{root / "append-prefix", "append", 4, 0, 3};
+        cfg.retain_tail_versions = 0;
+        cfg.spill_hot_on_eviction = true;
+        PagedPrefixCache cache(cfg);
+        const std::vector<std::int64_t> tokens{1, 2, 3, 4, 5, 6, 7, 8, 9};
+        const auto parent = cache.store({}, tokens.data(), 4, payload({1}));
+        const auto stale = cache.store(parent, tokens.data() + 4, 2, payload({2}));
+        const auto child = cache.store(parent, tokens.data() + 4, 4, payload({3}));
+        const auto prefix = cache.match(tokens, {}, false);
+        require(prefix.matched_tokens == 8, "append did not find its parent pages");
+        cache.store(child, tokens.data() + 8, 1, payload({4}));
+        require(cache.match(tokens).matched_tokens == tokens.size() && !cache.blocks.load(stale),
+                "appending a checkpoint evicted a reused parent ahead of an obsolete tail");
+        require(cache.metrics().hits == 1, "append lookup inflated the prefix hit count");
+    }
+
+    {
+        PrefixBlockStoreConfig cfg{root / "shared-prefix", "shared", 4, 0, 3};
+        cfg.retain_tail_versions = 0;
+        cfg.spill_hot_on_eviction = true;
+        PagedPrefixCache cache(cfg);
+        const std::vector<std::int64_t> system{1, 2, 3, 4, 5};
+        const auto first = cache.store({}, system.data(), 4, payload({1}), "k");
+        const auto tail = cache.store(first, system.data() + 4, 1, payload({2}), "k");
+        const std::vector<std::int64_t> branch{5, 6, 7, 8};
+        const auto stale = cache.store(first, branch.data(), 2, payload({3}), "k");
+        cache.blocks.touch_hot_prefix(system.data(), system.size(), "k");
+        cache.store(first, branch.data(), 4, payload({4}), "k");
+        require(cache.metrics().hot_bytes == 3 && cache.metrics().hits == 0,
+                "refreshing a shared prefix changed its size or lookup count");
+        require(cache.match(system, "k").matched_tokens == system.size() && !cache.blocks.load(stale),
+                "shared prefix refresh lost an ancestor or evicted the partial checkpoint");
+        cache.blocks.touch_hot_prefix(system.data(), system.size(), "other");
+        require(cache.blocks.trim_hot(0) == 3 && !cache.blocks.load(tail),
+                "refreshing an existing prefix pinned it");
+    }
+
+    {
         const auto trim_root = root / "hot-trim-test";
         PagedPrefixCache cache(PrefixBlockStoreConfig{
             trim_root,

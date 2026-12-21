@@ -1011,6 +1011,7 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
                 PrefillActivity activity;
                 return ops.prefill(chunk, first < end);
             }();
+            if (output.result.cancelled) co_return;
             hidden = std::move(step.hidden);
             if (stream_target_history) {
                 prime_blockwise(step.raw, end, offset == 0);

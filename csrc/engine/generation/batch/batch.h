@@ -80,6 +80,7 @@ struct BatchRequest {
     std::size_t prefix = 0, checkpoint = 0;
     bool completed = false;
     std::exception_ptr decode_failure;
+    std::function<bool()> prefill_cancelled;
 };
 
 template <class Request> struct BatchState {
@@ -224,6 +225,7 @@ template <class Ops> class ContinuousBatch : public Batch {
             throw std::invalid_argument("duplicate batch request id");
         ExecutionCleanup cleanup{output.cleanup_failure, [&] { release(*work); }};
         work->output = &output;
+        work->request->prefill_cancelled = [&output] { return output.prefill_cancelled(); };
         const auto reused = operations.prepare(work->request);
         require_cached_prefix(input.cache_plan.minimum_cached_tokens, static_cast<std::size_t>(reused));
         output.metrics.cached_tokens = static_cast<std::size_t>(reused);
@@ -329,6 +331,23 @@ template <class Ops> class ContinuousBatch : public Batch {
         bool run_decode = has_decode && (prefill == requests.end() || decode_next);
         if constexpr (requires { operations.ready_decode(state, eligible); })
             run_decode = run_decode && operations.ready_decode(state, eligible);
+        const auto prefill_limit = [&] {
+            if constexpr (requires { operations.prefill_batch_limit(); }) return operations.prefill_batch_limit();
+            else return eligible.size();
+        };
+        // Restored peers and rows that just published progress queue their
+        // spans later on this same pass. No sleep or extra admission window.
+        if (!run_decode && prefill != requests.end() && eligible.size() > 1 && prefill_limit() > 1) {
+            const auto& queued = *prefill->second->prefill;
+            const bool joining = std::ranges::any_of(eligible, [&](const auto& id) {
+                const auto it = requests.find(id);
+                // Let a cold leader publish the shared prefix before followers restore it.
+                if (it == requests.end()) return queued.offset > 0;
+                const auto& work = *it->second;
+                return !work.active && work.result && !work.failure && !work.prefill && !work.output->stopped();
+            });
+            if (joining) return;
+        }
         bool prefilling_operation = false;
         bool decoding_operation = false;
         std::vector<std::shared_ptr<Work>> prefill_work;
@@ -371,10 +390,7 @@ template <class Ops> class ContinuousBatch : public Batch {
                 if constexpr(requires {operations.prefill_batch_token_budget();})
                     budget=std::min(budget,operations.prefill_batch_token_budget());
                 auto remaining = budget - items.front().second.count;
-                const auto limit = [&] {
-                    if constexpr (requires { operations.prefill_batch_limit(); }) return operations.prefill_batch_limit();
-                    else return eligible.size();
-                }();
+                const auto limit = prefill_limit();
                 for (const auto& id : eligible) {
                     auto it = requests.find(id);
                     if (it == requests.end() || !it->second->prefill ||

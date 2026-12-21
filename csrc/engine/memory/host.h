@@ -44,10 +44,14 @@ inline std::size_t host_memory_headroom(const HostMemorySample& sample,
 }
 HostMemorySample sample_host_memory();
 // Optional replicas must leave room for ordinary allocations and OS file I/O.
-inline std::size_t optional_host_cache_room(const HostMemorySample& sample,
+inline std::size_t optional_host_cache_reserve(const HostMemorySample& sample,
         std::uint64_t process_limit, std::size_t working_bytes) noexcept {
     const auto capacity = process_limit ? std::min(process_limit, sample.total_bytes) : sample.total_bytes;
-    const auto reserve = std::max<std::uint64_t>(working_bytes, capacity / 10);
+    return std::max<std::uint64_t>(working_bytes, capacity / 10);
+}
+inline std::size_t optional_host_cache_room(const HostMemorySample& sample,
+        std::uint64_t process_limit, std::size_t working_bytes) noexcept {
+    const auto reserve = optional_host_cache_reserve(sample, process_limit, working_bytes);
     const auto available = sample.headroom(process_limit);
     return available - std::min<std::uint64_t>(available, reserve);
 }
@@ -79,4 +83,5 @@ std::size_t reclaim_host_caches(std::size_t bytes) noexcept;
 // Reclaim under pressure; the caller's existing admission checks still apply.
 std::size_t reclaim_host(std::size_t bytes, std::uint64_t process_limit = 0) noexcept;
 std::size_t reclaim_host_duplicates(std::size_t bytes) noexcept;
+void restore_host_cache_margin() noexcept;
 } // namespace tyloi

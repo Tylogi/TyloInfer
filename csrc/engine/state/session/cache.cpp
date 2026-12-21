@@ -75,6 +75,11 @@ bool SessionCache::persistent_prefix_enabled() const noexcept {
         ((native_hot_snapshots_ || host_snapshots_) && supported_ && snapshots_.enabled());
 }
 
+void SessionCache::touch_prefix(std::span<const std::int64_t> tokens, std::string_view key) {
+    if (paged_cache_ && native_hot_snapshots_ && paged_ram_budget_)
+        paged_cache_->blocks.touch_hot_prefix(tokens.data(), tokens.size(), key);
+}
+
 Restore SessionCache::restore_best(tyloi::models::State &state, tyloi::Executor& executor,
         tyloi::weights::Cache& weights, Budget& budget, tyloi::models::Mtp *mtp,
         const std::string &requested_session, const std::vector<int64_t> &prompt,
@@ -435,6 +440,10 @@ void SessionCache::store_paged(const std::string &session_id, const Snapshot &st
     tyloi::cache::BlockHash parent{};
     if (!blocks.empty())
         parent = blocks.back();
+    // KV growth can spend the headroom available when the model was loaded.
+    // Release redundant backing before encoding new RAM pages.
+    if (!final_already_stored && native_hot_snapshots_ && paged_ram_budget_)
+        restore_host_cache_margin();
     for (size_t index = blocks.size(); index < full_blocks; ++index) {
         const auto token_offset = index * block_size;
         const auto count=std::min(block_size,state.tokens.size()-token_offset);

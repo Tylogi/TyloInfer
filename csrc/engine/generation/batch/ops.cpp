@@ -340,6 +340,8 @@ public:
             (!request->cache_plan.session_id.empty() || sessions_.persistent_prefix_enabled());
         if (!request->caching) return 0;
         request->prefix = std::min(request->cache_plan.stable_prefix_tokens, request->prompt.size() - 1);
+        const auto system = std::min(request->cache_plan.system_prefix_tokens, request->prefix);
+        if (system) sessions_.touch_prefix(std::span(request->prompt).first(system), {});
         if (request->live_prefix_tokens) {
             request->checkpoint = request->live_prefix_tokens;
             ++live_continuations_;
@@ -369,13 +371,13 @@ public:
         // Layer outputs are live while the final packed feature tensor is written.
         return 2 * rows * bytes;
     }
-    PrefillChunk fit_prefill(const Request& request, PrefillChunk chunk) {
+    PrefillChunk fit_prefill(const Request& request, PrefillChunk chunk, bool allow_borrow = true) {
         return budget_->batch(device_, batch_->prefill_row_bytes(), chunk, [&](std::int64_t count) {
             auto workspace = request.state->prefill_workspace_bytes(count);
             workspace.ordinary = primary_growth_bytes(request.state->prefill_growth_bytes(count),
                 prefill_budget_add(workspace.ordinary, target_tap_workspace(request, count)));
             return workspace;
-        }, batch_->supports_prefill_workspace_loan());
+        }, allow_borrow && batch_->supports_prefill_workspace_loan());
     }
     PrefillChunk prefill_chunk(const std::shared_ptr<Request>& request, PrefillChunk chunk) {
         auto scope = executor_.enter();
@@ -427,23 +429,26 @@ public:
                 try {
                     workspace = plan_prefill_workspace(loan, chunk.count,
                         request->state->prefill_growth_bytes(chunk.count), scratch);
+                    if (!loan) loan = open_prefill_workspace(workspace);
                     break;
                 } catch (const InferenceInputError& error) {
                     // Replan only before executing the first layer. Preserve any
                     // evictions when rebinding the route journal to the new span.
                     if (error.code != InferenceInputErrorCode::ContextLength) throw;
-                    const auto smaller = fit_prefill(*request, chunk);
+                    // An actual loan can fall short of the estimate. Do not count
+                    // the same unavailable backing again when selecting a smaller span.
+                    const auto smaller = fit_prefill(*request, chunk, !workspace.borrow);
                     if (smaller.count >= chunk.count) throw;
                     routes.detach_prefill();
                     request->planned_prefill_routes.emplace(std::move(routes));
                     chunk = smaller;
                 }
             }
-            if (!loan) loan = open_prefill_workspace(workspace);
             weights::Cache::PrefillReservation reservation(weights_, device_, workspace.bytes);
             std::vector<models::BatchState*> states{request->state.get()};
             std::vector<Tensor> ids{ops::contiguous(ops::slice(request->ids,1,chunk.offset,chunk.offset+chunk.count))};
-            auto result = run_prefill(std::move(states), std::move(ids), {}, loan.get()).at(0);
+            auto result = run_prefill(std::move(states), std::move(ids), {}, loan.get(), nullptr,
+                request->prefill_cancelled).at(0);
             routes.detach_prefill();
             if (loan) loan->suspend();
             prime_prompt(request, chunk, result.raw);
@@ -508,23 +513,29 @@ public:
             auto timer = executor_.timer();
             Budget::BatchWorkspace admission;
             std::unique_ptr<weights::Loan> loan;
-            try { admission = plan_prefill_workspace(loan, tokens, batch_->step_growth(spans, forward_), workspace); }
-            catch (const InferenceInputError& error) {
-                if (error.code != InferenceInputErrorCode::ContextLength) throw;
-                const auto middle=rows.begin()+rows.size()/2;
-                self(self, std::vector<std::size_t>(rows.begin(),middle));
-                self(self, std::vector<std::size_t>(middle,rows.end()));
-                return;
-            }
+            weights::Cache::Routes routes;
+            bool publish = false;
             try {
+                admission = plan_prefill_workspace(loan, tokens, batch_->step_growth(spans, forward_), workspace);
                 std::vector<int> prompt_rows;
                 if (tokens > 8 && tokens <= INT_MAX)
                     for (const auto row : rows) prompt_rows.push_back(static_cast<int>(items[row].second.count));
-                weights::Cache::Routes routes;
-                const bool publish = routes.begin_prefill(weights_, prompt_rows) && !prompt_rows.empty();
+                publish = routes.begin_prefill(weights_, prompt_rows) && !prompt_rows.empty();
                 for (const auto row : rows)
                     inherit_prefill_displacements(routes, *items[row].first);
                 if (!loan) loan = open_prefill_workspace(admission);
+            } catch (const InferenceInputError& error) {
+                if (error.code != InferenceInputErrorCode::ContextLength) throw;
+                if (admission.borrow) {
+                    routes.detach_prefill();
+                    items[rows.front()].first->planned_prefill_routes.emplace(std::move(routes));
+                }
+                const auto middle = rows.begin() + rows.size() / 2;
+                self(self, std::vector<std::size_t>(rows.begin(), middle));
+                self(self, std::vector<std::size_t>(middle, rows.end()));
+                return;
+            }
+            try {
                 weights::Cache::PrefillReservation reservation(weights_, device_, admission.bytes);
                 std::vector<models::BatchState*> states;
                 std::vector<Tensor> ids;
@@ -533,7 +544,12 @@ public:
                     states.push_back(request->state.get());
                     ids.push_back(ops::contiguous(ops::slice(request->ids,1,chunk.offset,chunk.offset+chunk.count)));
                 }
-                auto outputs=run_prefill(std::move(states),std::move(ids),{},loan.get());
+                // One cancelled lane must not interrupt a shared numerical batch.
+                auto outputs = run_prefill(std::move(states), std::move(ids), {}, loan.get(), nullptr, [&] {
+                    return std::ranges::all_of(rows, [&](auto row) {
+                        return items[row].first->prefill_cancelled();
+                    });
+                });
                 routes.detach_prefill();
                 if (loan) loan->suspend();
                 if (outputs.size()!=rows.size()) throw std::runtime_error("invalid packed prefill output count");
@@ -2305,13 +2321,14 @@ private:
     }
     std::vector<models::Decoded> run_prefill(std::vector<models::BatchState*> states, std::vector<Tensor> ids,
             std::span<const models::VerificationRow> verification = {}, weights::Loan* loan = nullptr,
-            std::optional<std::size_t>* deferred_workspace = nullptr) {
+            std::optional<std::size_t>* deferred_workspace = nullptr,
+            const std::function<bool()>& cancelled = {}) {
 #if TYLOINFER_HAS_CUDA
         const cuda::options::VerificationFfnScope ffn(device_.is_cuda() && config_.cuda_graph &&
             !verification.empty() && weights_.has_full_routed_residency());
 #endif
         return tyloi::engine::prefill_batch(*batch_,executor_,weights_,*budget_,device_,std::move(states),std::move(ids),
-            verification,loan,deferred_workspace);
+            verification,loan,deferred_workspace,cancelled);
     }
     std::unique_ptr<models::Batch::Plan> plan_graph(const std::vector<models::BatchRow>& rows, bool greedy) {
         return plan_batch(*batch_,executor_,weights_,*budget_,device_,rows,greedy);

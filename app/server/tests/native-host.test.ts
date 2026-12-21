@@ -318,6 +318,24 @@ test(
     await assert.rejects(pending, { code: 'cancelled' });
     assert.equal((await successful).filter((frame) => frame.event === 'complete').length, 1);
     assert.equal((await engine.request('health')).model, 'first');
+    // Losing the response to one teardown must not terminate a sibling.
+    const retiring = worker('retiring', path, 40);
+    await retiring.start();
+    const request = host.request.bind(host);
+    const unload = t.mock.method(host, 'request');
+    unload.mock.mockImplementationOnce((op, data, timeout, listener) => {
+      assert.equal(op, 'engine.unload');
+      const stop = new AbortController();
+      const pending = request(op, data, timeout, listener, stop.signal);
+      stop.abort();
+      return pending;
+    });
+    await assert.rejects(retiring.close(), { name: 'AbortError' });
+    unload.mock.restore();
+    await retiring.finished;
+    assert.equal((await engine.request('health')).model, 'first');
+    assert.equal(engine.pid, pid);
+    assert.equal((await host.hardware()).engines, 1);
     const second = worker('second', path, 40);
     await second.start();
     process.kill(engine.pid!, 'SIGKILL');

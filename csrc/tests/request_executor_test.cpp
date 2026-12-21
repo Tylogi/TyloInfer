@@ -93,6 +93,14 @@ protected:
         if (id == "invalid") throw InferenceInputError(InferenceInputErrorCode::Invalid, "test invalid input");
         if (id == "invalid-logits") throw mtp::InvalidLogits("invalid target");
         if (id == "backend-error") throw std::runtime_error("test backend failed");
+        if (id == "long-prefill") {
+            const auto deadline = Clock::now() + 3s;
+            while (Clock::now() < deadline) {
+                if (output.prefill_cancelled()) co_return;
+                std::this_thread::sleep_for(1ms);
+            }
+            throw std::runtime_error("cancellation did not reach the active prefill");
+        }
         const bool first_delta_ready = id == "ready-first-delta";
         const auto prefill_execution = executions_;
         co_yield PrefillProgress{{item.input.prompt.size(), 2.0, 0.0, 2.0}, false, first_delta_ready};
@@ -211,6 +219,30 @@ void check_engine_lifecycle() {
     first.shutdown();
     assert(std::holds_alternative<Cancelled>(finish(pending).back().data));
     assert(first.live() == 0 && first.released() == 6 && second.status().healthy);
+}
+
+void check_prefill_cancellation() {
+    TestEngine engine(32);
+    for (int mode = 0; mode < 3; ++mode) {
+        auto box = engine.submit(request("long-prefill", "session"));
+        const auto deadline = Clock::now() + 2s;
+        while (!engine.live() && Clock::now() < deadline) std::this_thread::sleep_for(1ms);
+        assert(engine.live() == 1);
+        if (mode == 0) engine.cancel_async("long-prefill");
+        if (mode == 1) {
+            const auto cancelled = engine.cancel_session("session");
+            assert(cancelled);
+        }
+        if (mode == 2) {
+            const auto cancelled = engine.cancel("long-prefill");
+            assert(cancelled);
+        }
+        const auto end = finish(box);
+        assert(end.size() == 2 && std::holds_alternative<Cancelled>(end.back().data));
+        assert(engine.live() == 0 && engine.status().healthy);
+        const auto next = finish(engine.submit(request("resume", "session")));
+        assert(std::holds_alternative<Completed>(next.back().data));
+    }
 }
 
 void check_cleanup_failure() {
@@ -333,6 +365,13 @@ static void check_runtime_config() {
     rejects([] { resolve_batch_config(2, 16); });
     budget.set(nullptr);
     assert(resolve_batch_config(2, 16).prefill_token_budget == 16);
+    Environment packed("TYLOINFER_BATCH_PACKED_PREFILL_TOKEN_BUDGET", nullptr);
+    assert(resolve_batch_config(3, 2048).packed_tokens == 2048);
+    packed.set("256");
+    assert(resolve_batch_config(3, 2048).packed_tokens == 256);
+    assert(resolve_batch_config(3, 128).packed_tokens == 128);
+    packed.set("0");
+    rejects([] { resolve_batch_config(3, 2048); });
     Environment enabled("TYLOINFER_RUNTIME_TRACE_SESSION_CACHE", "false");
     rejects([] { environment_enabled("TYLOINFER_RUNTIME_TRACE_SESSION_CACHE"); });
 }
@@ -353,5 +392,6 @@ int main() {
     check_runtime_config();
     check_prefix_boundary();
     check_engine_lifecycle();
+    check_prefill_cancellation();
     check_cleanup_failure();
 }

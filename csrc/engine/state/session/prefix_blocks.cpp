@@ -1001,6 +1001,23 @@ public:
         return compatibility_hash_;
     }
 
+    void touch_hot_prefix(const std::int64_t* tokens, std::size_t size, std::string_view extra_key) {
+        // Partial checkpoint pages are siblings of the full page that follows.
+        // Refresh the exact path without loading, pinning or counting a hit.
+        BlockHash parent{};
+        while (size) {
+            const auto count = std::min(size, config_.block_size_tokens);
+            const auto hash = prefix_block_hash(compatibility_hash_, config_.block_size_tokens,
+                parent, tokens, count, extra_key);
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (auto it = hot_.find(hash); it != hot_.end()) it->second.last_used = ++clock_;
+            else if (!disk_.count(hash) && !pending_.count(hash)) break;
+            parent = hash;
+            tokens += count;
+            size -= count;
+        }
+    }
+
     bool contains(
         const BlockHash& hash,
         const BlockHash& parent,
@@ -1013,8 +1030,13 @@ public:
              disk->second.token_count != token_count)) {
             erase_corrupt_locked(hash);
         }
-        return disk_.count(hash) != 0 || pending_.count(hash) != 0 ||
-            hot_.count(hash) != 0;
+        if (auto hot = hot_.find(hash); hot != hot_.end()) {
+            // An append reuses full pages without reading their payloads.
+            // A matching partial tail may be discarded when the page grows.
+            if (token_count == config_.block_size_tokens) hot->second.last_used = ++clock_;
+            return true;
+        }
+        return disk_.count(hash) != 0 || pending_.count(hash) != 0;
     }
 
     std::vector<std::size_t> tail_lengths(
@@ -2635,6 +2657,10 @@ BlockHash PrefixBlockStore::store(
     return implementation_->store(
         hash, parent, token_ids, token_count, std::move(payload),
         extra_key, replace_existing);
+}
+
+void PrefixBlockStore::touch_hot_prefix(const std::int64_t* tokens, std::size_t size, std::string_view extra_key) {
+    implementation_->touch_hot_prefix(tokens, size, extra_key);
 }
 
 bool PrefixBlockStore::contains(

@@ -4,6 +4,7 @@ import { mkdtemp, rmdir } from 'node:fs/promises';
 import { createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { ServerError } from './errors.ts';
+import { readFrames } from './frames.ts';
 import type { Hardware } from './hardware.ts';
 import { watchLoadProgress, type LoadProgress } from './load-progress.ts';
 
@@ -172,47 +173,28 @@ class HostSession {
     connected: () => void,
   ) {
     let ready = false;
-    let parts: Buffer[] = [],
-      size = 0;
     socket.on('error', fail);
     socket.on('close', () => { fail(failure('Host disconnected')); });
-    socket.on('data', (chunk: Buffer) => {
-      try {
-        let start = 0;
-        while (start < chunk.length) {
-          const end = chunk.indexOf(10, start);
-          const bytes = chunk.subarray(start, end < 0 ? chunk.length : end);
-          size += bytes.length;
-          if (size > (ready ? limit : 4096)) throw failure('Oversized host frame');
-          parts.push(bytes);
-          if (end < 0) break;
-          const length = size;
-          const line = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts, size));
-          parts = [];
-          size = 0;
-          start = end + 1;
-          const frame = JSON.parse(line);
-          if (!frame || typeof frame !== 'object' || typeof frame.type !== 'string') throw failure('Invalid host frame');
-          if (!ready) {
-            if (
-              frame.type !== 'ready' ||
-              frame.token !== token ||
-              frame.role !== role ||
-              !Array.isArray(frame.capabilities) ||
-              !['request.registered', 'request.released'].every((name) => frame.capabilities.includes(name))
-            )
-              throw failure('Incompatible host handshake');
-            ready = true;
-            connected();
-          } else {
-            frame.bytes = length;
-            this.receive(frame);
-          }
-        }
-      } catch (error) {
-        fail(error instanceof Error ? error : failure('Invalid host response'));
+    void readFrames(socket, () => ready ? limit : 4096, bytes => {
+      const line = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      const frame = JSON.parse(line);
+      if (!frame || typeof frame !== 'object' || typeof frame.type !== 'string') throw failure('Invalid host frame');
+      if (!ready) {
+        if (
+          frame.type !== 'ready' ||
+          frame.token !== token ||
+          frame.role !== role ||
+          !Array.isArray(frame.capabilities) ||
+          !['request.registered', 'request.released'].every((name) => frame.capabilities.includes(name))
+        )
+          throw failure('Incompatible host handshake');
+        ready = true;
+        connected();
+      } else {
+        frame.bytes = bytes.length;
+        this.receive(frame);
       }
-    });
+    }).catch(error => fail(error instanceof Error ? error : failure('Invalid host response')));
   }
 
   private receive(frame: HostFrame) {
@@ -321,7 +303,9 @@ class HostSession {
         );
         return;
       }
-      if (op === 'engine.abort_load' || op === 'engine.unload') this.fail(error);
+      // Teardown is supervised per worker. A late acknowledgement must not
+      // close the host or drop the reservations of unrelated instances.
+      // The worker exit event still reaches its instance listener.
       result.reject(error);
     };
     const timer = setTimeout(() => { cancel(new ServerError(504, 'runtime_timeout', op + ' timed out')); }, timeout);
