@@ -1238,7 +1238,7 @@ struct BatchGraphBuffers {
     std::vector<DenseTensor> positions, cache_positions;
     std::vector<std::vector<std::shared_ptr<RowStage>>> ple;
     std::vector<std::vector<GraphCheckpoint>> checkpoints;
-    std::vector<Tensor> gdn_checkpoint_addresses;
+    std::vector<Tensor> gdn_addresses, gdn_checkpoint_addresses;
 };
 
 struct Qwen4BatchDecodeGraph::Impl : BatchGraphCache<BatchGraphBuffers, State, GraphCheckpoint> {
@@ -1399,9 +1399,9 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Plan> Qwen4BatchDecodeGraph::plan(
     }
     plan.rebuild = !window;
     attention->layout();
-    if (!reuse) {
+    if (plan.rebuild) {
         for (std::size_t row = 0; row < requests.size(); ++row) {
-            plan.capacities.push_back(attention->rows()[row].capacity);
+            if (!reuse) plan.capacities.push_back(attention->rows()[row].capacity);
             for (std::size_t i = 0; i < model.layers.size(); ++i)
                 if (model.layers[i]->gdn)
                     add_growth(plan.growth, model.layers[i]->device,
@@ -1512,7 +1512,7 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
                     checkpoint_growth(fixed, shared, layer, *requests[row]->layers[i], layout.width(row) - confirmed, 0, &pinned);
                 }
             }
-            if (fresh && layer.gdn && batch > 1 && ::tyloi::cuda::options::batch_attention_projections() &&
+            if (layer.gdn && batch > 1 && ::tyloi::cuda::options::batch_attention_projections() &&
                     ::tyloi::cuda::options::gdn_independent_batch()) {
                 add_growth(fixed, device, std::size_t(batch) * sizeof(int64_t), 3);
                 add_growth(fixed, Device(kCPU), std::size_t(batch) * sizeof(int64_t), 3);
@@ -1536,6 +1536,9 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
         graph.requests = requests;
         graph.capacities = plan.capacities;
         graph.position_storage.resize(batch);
+    }
+    if (plan.rebuild) {
+        // A session restore can replace layer storage without changing the request slot.
         for (auto* state : requests)
             for (std::size_t i = 0; i < state->layers.size(); ++i)
                 if (const auto& gdn = model.layers[i]->gdn)
@@ -1547,8 +1550,6 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
                     for (auto* request : requests) layers[i].emplace_back(gdn.get(), &request->layers[i]->gdn);
         }
         graph.gdn_addresses = ::tyloi::ops::Gdn::prepare_independent_layers(layers);
-    }
-    if (plan.rebuild) {
         graph.inputs.allocate(*graph.window, device, layout.tokens(), requested_position_history);
         if (!plan.verification && greedy)
             graph.greedy_host = graph.window->buffer({batch, 1},

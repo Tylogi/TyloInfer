@@ -29,7 +29,6 @@ public:
     std::vector<Request*> requests;
     std::vector<std::int64_t> capacities;
     std::vector<DenseTensor> position_storage;
-    std::vector<Tensor> gdn_addresses;
     std::vector<std::vector<Checkpoint>> shared_checkpoints;
 
     DecodeWindow* find(const std::vector<int>& key) const {
@@ -122,7 +121,7 @@ public:
         static_cast<Buffers&>(*this) = {};
     }
     void drop_windows() {
-        drop_programs(); capacities.clear(); position_storage.clear(); gdn_addresses.clear();
+        drop_programs(); capacities.clear(); position_storage.clear();
     }
     void drop_all() { trace("drop_all"); held_.clear(); drop_windows(); requests.clear(); }
     explicit BatchGraphCache(bool timings) : timings_(timings) {}
@@ -142,17 +141,16 @@ private:
         std::vector<Request*> requests;
         std::vector<std::int64_t> capacities;
         std::vector<DenseTensor> position_storage;
-        std::vector<Tensor> gdn_addresses;
         std::vector<std::vector<Checkpoint>> checkpoints;
         std::uint64_t used;
     };
     Group save() {
         Group value{std::move(static_cast<Buffers&>(*this)), std::move(window), std::move(variants),
             std::move(signature), std::move(requests), std::move(capacities), std::move(position_storage),
-            std::move(gdn_addresses), std::move(shared_checkpoints), ++clock_};
+            std::move(shared_checkpoints), ++clock_};
         static_cast<Buffers&>(*this) = {};
         signature.clear(); requests.clear(); capacities.clear(); variants.clear();
-        position_storage.clear(); gdn_addresses.clear(); shared_checkpoints.clear();
+        position_storage.clear(); shared_checkpoints.clear();
         return value;
     }
     void restore(Group value) {
@@ -160,7 +158,7 @@ private:
         window = std::move(value.window); variants = std::move(value.variants);
         signature = std::move(value.signature); requests = std::move(value.requests);
         capacities = std::move(value.capacities); position_storage = std::move(value.position_storage);
-        gdn_addresses = std::move(value.gdn_addresses); shared_checkpoints = std::move(value.checkpoints);
+        shared_checkpoints = std::move(value.checkpoints);
     }
     DecodeWindow* shared_window() const {
         if (window) return window.get();

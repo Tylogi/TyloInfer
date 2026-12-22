@@ -955,8 +955,10 @@ void shared_cache_late_session() {
     tyloi::cuda::QsaRamCache second(capacity,rows,1,16,options,live,false,{},{},false);
     const auto* b=bind(second,29,2);
     std::uint8_t values[2]{};
-    TYLOINFER_CUDA_CHECK(cudaMemcpy(values,a,1,cudaMemcpyDeviceToHost));
-    TYLOINFER_CUDA_CHECK(cudaMemcpy(values+1,b,1,cudaMemcpyDeviceToHost));
+    const auto stream=mfq_current_cuda_stream();
+    TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(values,a,1,cudaMemcpyDeviceToHost,stream));
+    TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(values+1,b,1,cudaMemcpyDeviceToHost,stream));
+    TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
     if(a==b || stage(first).key!=a || values[0]!=11 || values[1]!=29)
         throw std::runtime_error("Shared QSA owners aliased the same block");
     setting("TYLOINFER_QSA_RAM_SHARED_VRAM_CACHE_BYTES","");

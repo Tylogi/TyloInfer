@@ -9,6 +9,8 @@
 #include "engine/generation/session.h"
 #include "engine/models/qwen4_exp/ops.h"
 #include "engine/models/qwen4/ops.h"
+#include "engine/models/qwen4/cuda.h"
+#include "engine/models/qwen4_exp/cuda.h"
 #include "engine/models/common/vision/grid_vision.h"
 #include "engine/models/qwen4/components.h"
 #include "engine/models/qwen4/session_codec.h"
@@ -394,6 +396,49 @@ inline Model qwen4_test_model(TestExecution& test, int layers = 1) {
     return model;
 }
 
+template<bool experimental>
+inline void qwen4_batch_restore() {
+    using Model = std::conditional_t<experimental, models::qwen4_exp::Model, models::qwen4::Model>;
+    using Layer = std::conditional_t<experimental, models::qwen4_exp::Layer, models::qwen4::Layer>;
+    using State = std::conditional_t<experimental, models::qwen4_exp::State, models::qwen4::State>;
+    using Graph = std::conditional_t<experimental, models::qwen4_exp::Qwen4BatchDecodeGraph, models::qwen4::Qwen4BatchDecodeGraph>;
+    TestExecution test;
+    auto model = qwen4_test_model<Model, Layer>(test);
+    State first(model), second(model);
+    const auto prefix = cuda::arange(1, 4, TensorOptions{}.device(test.device).dtype(kInt64)).reshape({1, 3});
+    for (auto* state : {&first, &second})
+        (void)model.forward({.ids = prefix, .advance = true}, *state);
+    Graph graph(model);
+    const std::vector<State*> rows{&first, &second};
+    const Tensor ids = cuda::tensor(std::vector<std::int64_t>{4, 5}).reshape({2, 1});
+    const auto decode = [&](bool greedy) {
+        engine::Capture capture(test.executor, test.weights, test.budget, test.device);
+        auto planner = graph.plan(rows, greedy);
+        std::optional<typename Graph::Plan> plan;
+        while (auto step = planner.next()) {
+            if (step.graph) capture.step(*step.graph);
+            if (step.value) plan = std::move(step.value);
+        }
+        require(plan.has_value(), "missing batch plan");
+        test.budget.reserve_graph(plan->growth, false, plan->pinned_growth);
+        auto job = graph.run(rows, ids, greedy, *plan, false);
+        while (auto step = job.next()) if (step.graph) capture.step(*step.graph);
+        capture.finish();
+    };
+    decode(false);
+    require(graph.pause(second), "could not pause batch before restore");
+    {
+        State replacement(model);
+        (void)model.forward({.ids = prefix, .advance = true}, replacement);
+        second.publish_restore(replacement);
+    }
+    const auto before = capture_session_tensor(second.layers.front()->gdn.conv, true);
+    decode(true);
+    const auto after = capture_session_tensor(second.layers.front()->gdn.conv, true);
+    require(std::memcmp(before.dense().data_ptr(), after.dense().data_ptr(), before.nbytes()) != 0,
+        "new batch variant wrote to the previous session's GDN state");
+}
+
 inline void qwen4_discovery_retry() {
     TestExecution test;
     auto model = qwen4_test_model(test);
@@ -747,6 +792,8 @@ inline void verify_session_capture_placement() {
     session_capture_placement_detail::host_capture();
     session_capture_placement_detail::quantized_qsa_capture();
     session_capture_placement_detail::physical_layouts();
+    session_capture_placement_detail::qwen4_batch_restore<false>();
+    session_capture_placement_detail::qwen4_batch_restore<true>();
     session_capture_placement_detail::qwen4_discovery_retry();
     session_capture_placement_detail::qwen4_draft_taps<false>();
     session_capture_placement_detail::qwen4_draft_taps<true>();
