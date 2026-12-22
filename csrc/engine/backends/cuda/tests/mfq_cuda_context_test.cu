@@ -202,7 +202,7 @@ int memory_limit_cases() {
         {
             tyloi::cuda::Buffer cache(second,16*mib);
             bool rejected=false;
-            try {tyloi::cuda::Buffer overflow(first,first->memory_stats().limit);}catch(const MfqResourceExhausted& error) {
+            try {tyloi::cuda::Buffer overflow(first,first->memory_stats().limit);}catch(const tyloi::ResourceExhausted& error) {
                 rejected=std::string(error.what()).find("VRAM limit exceeded")!=std::string::npos;
             }
             assert(rejected && second->memory_stats().allocated==64*mib);
@@ -223,7 +223,7 @@ int memory_limit_cases() {
         }
         first->end_graph_capture(stream);
         bool retained_rejected=false;
-        try {tyloi::cuda::Buffer overflow(second,second->memory_stats().limit);}catch(const MfqResourceExhausted&) {retained_rejected=true;}
+        try {tyloi::cuda::Buffer overflow(second,second->memory_stats().limit);}catch(const tyloi::ResourceExhausted&) {retained_rejected=true;}
         assert(retained_rejected && first->memory_stats().allocated==64*mib);
         first->end_graph_pool(stream);
         assert(second->memory_stats().allocated==48*mib);

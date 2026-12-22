@@ -1298,7 +1298,7 @@ struct QsaRamCache::Impl {
     }
     std::optional<CodecSlots> prepare_observed_slots(const RamPinDemand& demand,const MaintenanceTarget& current) {
         try{return prepare_codec_slots(demand);}
-        catch(const MfqResourceExhausted&){
+        catch(const ResourceExhausted&){
             if(store->stats().ram_bytes>current.physical)throw;
             return std::nullopt;
         }
@@ -1608,7 +1608,7 @@ void QsaRamCache::prepare_workspace(std::span<QsaRamCache* const> pools,std::siz
         if(tyloi::sample_host_memory().available_host_bytes()>=bytes)return;
         const bool progress=current.logical<previous.logical || current.physical<previous.physical;
         if(!progress && retried)
-            throw MfqResourceExhausted("Insufficient host memory for prefill workspace: required="+
+            throw ResourceExhausted("Insufficient host memory for prefill workspace: required="+
                 std::to_string(bytes)+" available="+
                 std::to_string(tyloi::sample_host_memory().available_host_bytes())+
                 " logical_kv="+std::to_string(current.logical)+" pinned_kv="+std::to_string(current.physical));
@@ -1645,7 +1645,7 @@ void QsaRamCache::prepare_decode_stage(int queries, bool require_mapped_selectio
     }
     const auto check_selection=[&](const StageArena& arena) {
         if(require_mapped_selection && (!arena.mapped_missing || !arena.mapped_selected))
-            throw MfqResourceExhausted("QSA SSD graph could not map its selection buffers");
+            throw ResourceExhausted("QSA SSD graph could not map its selection buffers");
     };
     if(s.arena && s.arena->queries>=queries) {
         check_selection(*s.arena);
@@ -1722,9 +1722,9 @@ void QsaRamCache::bind_graph_cache(const std::shared_ptr<KvMemoryManager>& manag
             check(cudaStreamSynchronize(*s.shared_cache_stream));
             context->check_memory_limit(replay_growth);
             if(context->available_memory()<replay_growth)
-                throw MfqResourceExhausted("QSA shared cache would consume replay workspace");
+                throw ResourceExhausted("QSA shared cache would consume replay workspace");
             cache=std::move(candidate);
-        } catch(const MfqResourceExhausted&) {
+        } catch(const ResourceExhausted&) {
             (void)cudaGetLastError();
             context->reclaim_idle_memory();
             return;
@@ -1915,7 +1915,7 @@ std::optional<QsaRamPrefillStage> QsaRamCache::stage_prefill(std::size_t blocks,
                 const auto limit = context->memory_stats().limit;
                 if ((!limit || context->resident_memory_usage() <= limit) &&
                         headroom() >= next_resident_bytes) break;
-            } catch (const MfqResourceExhausted&) {
+            } catch (const ResourceExhausted&) {
                 (void)cudaGetLastError();
             }
             // Discard only unsubmitted optional allocations. Pool rounding

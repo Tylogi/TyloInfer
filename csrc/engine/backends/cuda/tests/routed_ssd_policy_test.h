@@ -56,7 +56,7 @@ inline void verify_routed_ssd_policy(Device device, const source::Source& source
         cache.finalize(0);
         bool rejected = false;
         try { cache.prepare(weights::Cache::Stage::loaded, device, nullptr); }
-        catch (const MfqResourceExhausted& error) {
+        catch (const ResourceExhausted& error) {
             if (std::string_view(error.what()).find("routed expert residency required") == std::string_view::npos)
                 throw;
             rejected = true;

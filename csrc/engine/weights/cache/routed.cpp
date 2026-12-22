@@ -671,7 +671,7 @@ bool Cache::reserve_graph_residency(Device device, std::size_t transient, std::s
         [&] { context->reclaim_idle_memory(); },
         [&] { reclaim_graph_residency(device, required, false); });
     if (available < required)
-        throw MfqResourceExhausted("insufficient CUDA Graph residency: required=" + std::to_string(required) +
+        throw GraphMemoryBudgetExceeded("insufficient CUDA Graph residency: required=" + std::to_string(required) +
             " available=" + std::to_string(available) + " pending=" + std::to_string(pending));
     return true;
 }
@@ -820,7 +820,7 @@ void Cache::reserve_host_pinning(Device device, std::size_t pending) {
     // Idle expert pinning yields its spare quota to execution. Active readers
     // may retain it; reject only when the actual new storage cannot fit.
     if (*available < pending)
-        throw MfqResourceExhausted("insufficient CUDA host-pinning space: required=" +
+        throw ResourceExhausted("insufficient CUDA host-pinning space: required=" +
             std::to_string(pending) + " available=" + std::to_string(*available));
 }
 

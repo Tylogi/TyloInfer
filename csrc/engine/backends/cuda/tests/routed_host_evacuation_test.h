@@ -289,7 +289,7 @@ inline void opportunistic_scope(Device device) {
         const auto execution = executor.enter(device.index);
         const RoutedWeightAllocationScope outer(true, false), nested;
         try { context->check_memory_limit(limit + 1); }
-        catch (const MfqResourceExhausted&) { return true; }
+        catch (const ResourceExhausted&) { return true; }
         return false;
     });
     const bool immediate = rejected.wait_for(std::chrono::seconds(5)) == std::future_status::ready;

@@ -252,7 +252,7 @@ tyloi::DenseTensor prefill_pairs(TqExec& exec, const TqMoeBanks& banks,
             // Free them before the scheduler computes the next wave's budget.
             tiles.clear(); indexed_hidden = {}; decoded = {}; plan.reset();
         }, stats);
-    if (!completed) throw MfqResourceExhausted("insufficient routed prefill arithmetic workspace");
+    if (!completed) throw ResourceExhausted("insufficient routed prefill arithmetic workspace");
     if (execution_stats) *execution_stats = stats;
     if (cuda::env_lookup("TYLOINFER_TQ_PROFILE_CACHE"))
         std::fprintf(stderr, "tq_prefill_shared jobs=%zu waves=%zu buffers=%zu capacity=%zu\n",

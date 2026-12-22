@@ -123,13 +123,13 @@ struct NumericalOps {
             throw InferenceInputError(InferenceInputErrorCode::ContextLength, "decode limit");
         batch_decode_admission([&] {
             if (log.failure == BatchLog::Failure::raw_growth && ids.size() > 1)
-                throw MfqResourceExhausted("injected raw capacity");
+                throw tyloi::ResourceExhausted("injected raw capacity");
         });
         if (log.failure == BatchLog::Failure::invalid_logits)
             for (const auto& row : state.active) if (row->eligible && row->id == "pressure")
                 row->decode_failure = std::make_exception_ptr(mtp::InvalidLogits("invalid target"));
         if (log.failure == BatchLog::Failure::numerical && ids.size() > 1)
-            throw MfqResourceExhausted("injected execution failure");
+            throw tyloi::ResourceExhausted("injected execution failure");
         return 0;
     }
     Sample sample(const Row& row, int) {
@@ -288,7 +288,7 @@ void check_decode_failure_boundary(bool cleanup_failure, bool recovery_failure =
         catch (const std::exception& error) {
             caught = true;
             if (!cleanup_failure) {
-                assert(dynamic_cast<const MfqResourceExhausted*>(&error));
+                assert(dynamic_cast<const tyloi::ResourceExhausted*>(&error));
                 assert(std::string(error.what()) == "injected execution failure");
             } else {
                 assert(std::string(error.what()).find(recovery_failure ? "injected recovery failure" :

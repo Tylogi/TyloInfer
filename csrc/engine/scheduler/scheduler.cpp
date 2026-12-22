@@ -193,11 +193,11 @@ void Scheduler::shutdown() {
 void Scheduler::enqueue(Command command) const {
     std::lock_guard lock(mutex_);
     if (stopping_) throw std::runtime_error("scheduler is stopping");
-    if (mailbox_.size() >= limits_.commands) throw MfqResourceExhausted("scheduler command queue is full");
+    if (mailbox_.size() >= limits_.commands) throw ResourceExhausted("scheduler command queue is full");
     if (const auto* submit = std::get_if<Submit>(&command)) {
         if (request_count_ >= limits_.requests || submit->input_bytes > limits_.input_bytes - input_bytes_ ||
                 submit->pixel_bytes > limits_.pixel_bytes - pixel_bytes_)
-            throw MfqResourceExhausted("scheduler request or input budget is exhausted");
+            throw ResourceExhausted("scheduler request or input budget is exhausted");
     }
     mailbox_.push_back(std::move(command));
     if (const auto* submit = std::get_if<Submit>(&mailbox_.back())) {
@@ -332,7 +332,7 @@ std::int64_t Scheduler::reload(std::int64_t context) const {
         std::lock_guard lock(mutex_);
         if (stopping_) throw std::runtime_error("scheduler is stopping");
         if (!reload_enabled_ || !info_.reload) throw std::runtime_error("reload is unavailable");
-        if (mailbox_.size() >= limits_.commands) throw MfqResourceExhausted("scheduler command queue is full");
+        if (mailbox_.size() >= limits_.commands) throw ResourceExhausted("scheduler command queue is full");
         mailbox_.push_back(std::move(command));
     }
     wake_->notify_one();
@@ -459,6 +459,10 @@ std::pair<bool, std::vector<EngineEvent>> Scheduler::advance(const std::vector<R
     auto scope = engine_.enter();
     try {
         engine_.execute(eligible);
+    } catch (const GraphMemoryBudgetExceeded&) {
+        // Batch recovery discarded started generations. A cleanup failure escapes as a fatal error.
+        for (auto& [id, request] : requests_)
+            if (request.output && request.started) request.complete(std::current_exception());
     } catch (...) {
         healthy_ = false;
         for (auto& [id, request] : requests_)
@@ -650,7 +654,7 @@ void Scheduler::loop() noexcept {
                     std::get<Session>(command).request.kind != SessionCommand::Kind::metrics);
             if (coordination_ && execution) {
                 if (deferred.size() >= limits_.commands) {
-                    const auto failure = std::make_exception_ptr(MfqResourceExhausted("execution command queue is full"));
+                    const auto failure = std::make_exception_ptr(ResourceExhausted("execution command queue is full"));
                     std::visit([&](auto& value) { value.reply.set_exception(failure); }, command);
                 } else deferred.push_back(std::move(command));
             } else process(command);

@@ -1834,7 +1834,7 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
         }
         catch(const std::exception& error) {
             const std::string message=error.what();
-            if(!dynamic_cast<const MfqResourceExhausted*>(&error) &&
+            if(!dynamic_cast<const ResourceExhausted*>(&error) &&
                !message.starts_with("CUDA process VRAM limit exceeded:") &&
                !message.starts_with("CUDA VRAM limit exceeded:") &&
                !message.starts_with("CUDA allocation failed:") &&
@@ -2280,7 +2280,7 @@ tyloi::StepSequence<tyloi::models::Prefill> qwen4::Model::prefill(
                 if(pending_branch.defined()) {
                     try {
                         attention_result=qwen_block.attention_gr.pre_after(pending_branch,source,pending_gate);
-                    } catch(const MfqResourceExhausted&) {
+                    } catch(const ResourceExhausted&) {
                         // Optional fusion must not exclude the original in-place
                         // post path when its extra live output cannot be admitted.
                         source=model.layers[layer-1]->ffn_gr.post(

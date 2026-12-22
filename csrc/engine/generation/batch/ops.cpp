@@ -98,7 +98,7 @@ std::exception_ptr prefill_failure(std::exception_ptr failure) {
     try { std::rethrow_exception(failure); }
     catch (const std::exception& error) {
         const std::string message = error.what();
-        if (dynamic_cast<const MfqResourceExhausted*>(&error) ||
+        if (dynamic_cast<const ResourceExhausted*>(&error) ||
             message.starts_with("CUDA process VRAM limit exceeded:") ||
             message.starts_with("CUDA VRAM limit exceeded:") ||
             message.starts_with("CUDA pinned allocation failed:")) {
@@ -822,7 +822,7 @@ public:
             decode_plan_.reset();
             if (numerical_decode) throw;
             const std::string message=error.what();
-            if (!dynamic_cast<const MfqResourceExhausted*>(&error) &&
+            if (!dynamic_cast<const ResourceExhausted*>(&error) &&
                 !message.starts_with("CUDA process VRAM limit exceeded:") &&
                 !message.starts_with("CUDA VRAM limit exceeded:") &&
                 !message.starts_with("CUDA pinned allocation failed:")) throw;

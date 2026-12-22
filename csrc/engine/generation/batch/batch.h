@@ -21,7 +21,7 @@ namespace tyloi::engine {
 template<class Admit>
 decltype(auto) batch_decode_admission(Admit&& admit) {
     try { return std::forward<Admit>(admit)(); }
-    catch (const MfqResourceExhausted& error) {
+    catch (const ResourceExhausted& error) {
         throw InferenceInputError(InferenceInputErrorCode::ContextLength,
             std::string("insufficient batch decode workspace: ") + error.what());
     }

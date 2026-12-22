@@ -218,7 +218,7 @@ void HostExpertMath::attach(RoutedGraphStage& stage, DecodeWindow& window,
         stage.cpu_experts = std::move(work);
         stage.cpu_ready = std::move(ready);
         stage.pcie_fraction = prepared->fraction;
-    } catch (const MfqResourceExhausted&) {
+    } catch (const ResourceExhausted&) {
         if (prepared->fraction) throw;
     }
 }

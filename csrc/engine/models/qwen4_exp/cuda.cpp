@@ -1758,7 +1758,7 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
         }
         catch(const std::exception& error) {
             const std::string message=error.what();
-            if(!dynamic_cast<const MfqResourceExhausted*>(&error) &&
+            if(!dynamic_cast<const ResourceExhausted*>(&error) &&
                !message.starts_with("CUDA process VRAM limit exceeded:") &&
                !message.starts_with("CUDA VRAM limit exceeded:") &&
                !message.starts_with("CUDA allocation failed:") &&

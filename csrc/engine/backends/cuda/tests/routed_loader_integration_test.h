@@ -98,7 +98,7 @@ inline void verify_routed_host_only_budget(Device device, const std::shared_ptr<
             "fixed CPU source allocation is missing from RAM accounting");
         bool rejected = false;
         try { (void)add(cache, existing ? 1 : 4096, false); }
-        catch (const MfqResourceExhausted&) { rejected = true; }
+        catch (const ResourceExhausted&) { rejected = true; }
         require(rejected, "host-only registration exceeded its RAM budget");
         require(metric(*cache, "ram_expert_payload_bytes") == expected &&
                 metric(*cache, "ram_expert_physical_bytes") == expected && cache->resident_bytes() == 0 &&
@@ -364,7 +364,7 @@ inline void verify_required_source_registration(weights::Cache& owner,
         auto registration = owner.begin_source_registration();
         auto excess = add("late.no-room", std::make_shared<std::atomic_size_t>(0), allow, host_budget + 1);
         registration.commit();
-    } catch (const MfqResourceExhausted&) { failed = true; }
+    } catch (const ResourceExhausted&) { failed = true; }
     require(failed && storage->cache_demand() == capacity_demand && storage->uncovered_bytes(device) == 0,
         "capacity failure displaced an old unique required image");
     storage->reclaim(SIZE_MAX);

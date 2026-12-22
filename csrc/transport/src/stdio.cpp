@@ -1100,7 +1100,7 @@ public:
             } catch (const tyloi::engine::InferenceInputError & error) {
                 send_error(
                     id, 400, input_error_type(error.code), error.what());
-            } catch (const MfqResourceExhausted & error) {
+            } catch (const tyloi::ResourceExhausted & error) {
                 send_error(id, 413, "resident_budget_exhausted", error.what());
             } catch (const json::exception & error) {
                 send_error(id, 400, "backend_protocol_error", error.what());

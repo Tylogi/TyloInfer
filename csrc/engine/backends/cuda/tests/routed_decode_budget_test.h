@@ -555,7 +555,7 @@ inline void fixed_admission_ceiling(Device device, cuda::Executor& executor) {
     const auto reads = f.source.reads->size();
     bool refused = false;
     try { (void)f.owner.reserve_graph_residency(device, 0, pending); }
-    catch (const MfqResourceExhausted& error) {
+    catch (const GraphMemoryBudgetExceeded& error) {
         const auto message = std::string_view(error.what());
         refused = message.starts_with("insufficient CUDA Graph residency:") &&
             message.find("required=") != message.npos && message.find("available=") != message.npos &&

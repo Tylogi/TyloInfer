@@ -292,7 +292,7 @@ void Cache::borrow_dense(Device device, std::size_t required, std::size_t reserv
                     weight = std::move(mapped);
                     data_->dense_bytes_borrowed = borrowed_at;
                     context->reclaim_idle_memory();
-                } catch (const MfqResourceExhausted&) {
+                } catch (const ResourceExhausted&) {
                     (void)cudaGetLastError();
                 }
             }
@@ -357,7 +357,7 @@ void Cache::restore_dense(Device device, std::size_t reserve, std::uint64_t borr
             auto restored = rebind_dense_projection(*weight, loan.buffer_index, DenseTensor(image.storage(),
                 weight->buffers().at(loan.buffer_index)->view_descriptor()));
             ready.push_back({i, std::move(projections), std::move(image), std::move(restored)});
-        } catch (const MfqResourceExhausted&) {
+        } catch (const ResourceExhausted&) {
             (void)cudaGetLastError();
             context->reclaim_idle_memory();
         } catch (const std::runtime_error& error) {
@@ -372,7 +372,7 @@ void Cache::restore_dense(Device device, std::size_t reserve, std::uint64_t borr
             }
             TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
             context->check_memory_limit(reserve);
-        } catch (const MfqResourceExhausted&) {
+        } catch (const ResourceExhausted&) {
             (void)cudaGetLastError();
             ready.clear();
             context->reclaim_idle_memory();

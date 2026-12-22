@@ -175,7 +175,7 @@ std::unique_ptr<GgufPrefillInputScope> GgufPrefillInputScope::prepare_gdn(
             tokens,gate.stride(1),eps,silu,out.data_ptr<float>(),half.data_ptr(),exponents.data_ptr<int32_t>(),stream.stream());
         ProjectionInputScope::publish(out,{&scaled_input_layout},{std::move(half),std::move(exponents)});
         normalized=std::move(out);return result;
-    } catch(const MfqResourceExhausted&) {return {};}
+    } catch(const ResourceExhausted&) {return {};}
 }
 std::unique_ptr<GgufPrefillInputScope> GgufPrefillInputScope::prepare_hc(
         const DenseTensor& input,const DenseTensor& weight,double eps,
@@ -215,7 +215,7 @@ std::unique_ptr<GgufPrefillInputScope> GgufPrefillInputScope::prepare_hc(
             exponents.data_ptr<int32_t>(),stream.stream());
         ProjectionInputScope::publish(out,{&scaled_input_layout},{std::move(half),std::move(exponents)});
         normalized=std::move(out);updated=std::move(sum);return result;
-    } catch(const MfqResourceExhausted&) {return {};}
+    } catch(const ResourceExhausted&) {return {};}
 }
 std::unique_ptr<GgufPrefillInputScope> GgufPrefillInputScope::prepare_rms(
         const ::tyloi::DenseTensor& input,const ::tyloi::DenseTensor& weight,double eps,double offset,::tyloi::DenseTensor& normalized) {
@@ -266,7 +266,7 @@ bool GgufPrefillInputScope::lookup(const ::tyloi::DenseTensor& input,::tyloi::De
         try {
             half=cuda::empty(input.sizes(),input.options().dtype(kFloat16));
             exponents=cuda::empty({rows},input.options().dtype(kInt32));
-        } catch (const MfqResourceExhausted&) {
+        } catch (const ResourceExhausted&) {
             half={};exponents={};return false;
         }
         const auto stream=current_stream(input.get_device());
@@ -1625,7 +1625,7 @@ static DenseTensor project_prefill_moe_impl(const GgmlExpertBank& gate, const Gg
             // Size the transfer waves against the space left after reserving
             // them, regardless of how many tiles share an upload.
             mmq_plan->reserve_arithmetic(g, d, mmq_tile_ends, joined, source.scalar_type() == kFloat32);
-        } catch (const MfqResourceExhausted& error) {
+        } catch (const ResourceExhausted& error) {
             (void)cudaGetLastError();
             if (cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false))
                 std::fprintf(stderr, "runtime_routed_prefill_fallback reason=mmq_setup detail=%s\n", error.what());

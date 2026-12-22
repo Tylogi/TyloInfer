@@ -1510,7 +1510,7 @@ void DecodeWindow::Capture::resume(bool admitted) {
         state.rediscover();
     } else {
         try { state.plan.materialize(); }
-        catch (const MfqResourceExhausted&) {
+        catch (const ResourceExhausted&) {
             if (!state.seeded) throw;
             state.rediscover();
         }
