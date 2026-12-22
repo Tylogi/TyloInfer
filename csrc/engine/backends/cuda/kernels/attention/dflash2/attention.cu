@@ -9,7 +9,7 @@
 #include <type_traits>
 #include <stdexcept>
 #include "q8.cuh"
-#include "selector.cuh"
+#include "plugins/cuda/dflash2/selector.cuh"
 
 namespace tyloi::cuda::dflash2 {
 namespace {

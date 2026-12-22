@@ -1,16 +1,18 @@
-#include "optimizations/qwen4/indexed.h"
-#include "optimizations/qwen4/model.h"
-#include "optimizations/qwen4/prefill_adapter.h"
-#include "optimizations/qwen4/repeat.h"
-#include "optimizations/qwen4/router.h"
-#include "optimizations/qwen4/residual.h"
-#include "optimizations/qwen4/gate_up.h"
-#include "optimizations/qwen4/down.h"
-#include "optimizations/qwen4/fixed.h"
-#include "optimizations/qwen4/topk.h"
-#include "optimizations/qwen4/tail.h"
-#include "optimizations/qwen4/gdn.h"
-#include "optimizations/qwen4/mmq_prepare.h"
+#include "engine/plugins/qwen4/bridge.h"
+#include "plugins/cuda/qwen4/indexed.h"
+#include "engine/plugins/qwen4/model.h"
+#include "engine/plugins/cuda.h"
+#include "engine/plugins/qwen4/prefill_adapter.h"
+#include "plugins/cuda/qwen4/repeat.h"
+#include "plugins/cuda/qwen4/router.h"
+#include "plugins/cuda/qwen4/residual.h"
+#include "plugins/cuda/qwen4/gate_up.h"
+#include "plugins/cuda/qwen4/down.h"
+#include "plugins/cuda/qwen4/fixed.h"
+#include "plugins/cuda/qwen4/topk.h"
+#include "plugins/cuda/qwen4/tail.h"
+#include "plugins/cuda/qwen4/gdn.h"
+#include "plugins/cuda/qwen4/mmq_prepare.h"
 #include "engine/backends/cuda/ops/gguf/prefill_fusion.h"
 #include "engine/backends/cuda/kernels/recurrent/gdn/raw.h"
 #include "engine/backends/cuda/kernels/projection/tq/ops.h"
@@ -44,7 +46,8 @@ bool router_input_supported(const Tensor& input, const Tensor& weight, std::int6
         input.dense().is_contiguous() && weight.dense().is_contiguous();
 }
 
-models::qwen4::Layer::RoutingInput project_router(const Tensor& input, const Tensor& weight) {
+template<class RoutingInput>
+RoutingInput project_router(const Tensor& input, const Tensor& weight) {
     const MfqCudaGuard guard(input.device());
     const bool half_input = input.scalar_type() == kFloat16;
     auto source = half_input ? input : ops::empty({input.size(0), input.size(1)}, input.options().dtype(kFloat16));
@@ -321,30 +324,29 @@ bool project_fixed_experts(const DenseTensor& gate,const DenseTensor& up,const D
         const DenseTensor& ids,const void* input,const float* weights,DenseTensor& hidden,DenseTensor& output,
         int input_width,int hidden_width,int output_width,int experts,float limit,std::uintptr_t native_stream) {
     const auto* setting=cuda::env_lookup("TYLOINFER_QWEN4_TQ_FIXED");
-    if((setting && setting[0]=='0') || input_width!=2048 || hidden_width!=512 || output_width!=2048 ||
-            experts<1 || ids.numel()!=8 || !ids.is_cuda() || !ids.is_contiguous() ||
+    if((setting && setting[0]=='0') || input_width<1 || hidden_width<1 || output_width<1 ||
+            experts<1 || ids.numel()<1 || ids.numel()>INT_MAX || !ids.is_cuda() || !ids.is_contiguous() ||
             (ids.scalar_type()!=kInt32 && ids.scalar_type()!=kInt64) || !input || !weights ||
-            hidden.numel()!=8*512 || output.numel()!=2048 ||
+            hidden.numel()!=ids.numel()*hidden_width || output.numel()!=output_width ||
             hidden.scalar_type()!=kFloat16 || output.scalar_type()!=kFloat16 ||
             !hidden.is_contiguous() || !output.is_contiguous() || hidden.device()!=ids.device() ||
-            output.device()!=ids.device() || !tq_fixed_available())return false;
+            output.device()!=ids.device() || !tq_fixed_available() ||
+            !supports_fixed_experts(input_width,hidden_width,output_width,int(ids.numel())))return false;
     for(const auto& table:{gate,up,down})
         if(!table.is_contiguous() || table.device()!=ids.device() || table.nbytes()!=std::size_t(experts)*sizeof(TrellisProjectionView))return false;
-    int major=0,minor=0;
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major,cudaDevAttrComputeCapabilityMajor,ids.get_device()));
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&minor,cudaDevAttrComputeCapabilityMinor,ids.get_device()));
-    if(major!=12 || minor!=0)return false;
+
     return tq_fixed_cuda(gate.data_ptr(),up.data_ptr(),down.data_ptr(),ids.data_ptr(),int(ids.element_size()),
         input,weights,hidden.data_ptr(),output.data_ptr(),experts,limit,reinterpret_cast<cudaStream_t>(native_stream));
 }
 
 DenseTensor project_shared_scale(const DenseTensor& input,const DenseTensor& weight,const DenseTensor& expert) {
     const auto* option=cuda::env_lookup("TYLOINFER_QWEN4_TQ_SHARED_GATE");
-    if((option && option[0]=='0') || input.dim()!=2 || input.size(0)!=1 || input.size(1)!=2048 ||
+    if((option && option[0]=='0') || input.dim()!=2 || input.size(0)!=1 || input.size(1)<1 || input.size(1)>INT_MAX ||
         expert.sizes()!=input.sizes() || weight.sizes()!=input.sizes() || input.scalar_type()!=kFloat16 ||
         expert.scalar_type()!=kFloat16 || weight.scalar_type()!=kBFloat16 || !input.is_cuda() ||
         input.device()!=weight.device() || input.device()!=expert.device() || !input.is_contiguous() ||
-        !weight.is_contiguous() || !expert.is_contiguous() || !tq_shared_gate_available())return {};
+        !weight.is_contiguous() || !expert.is_contiguous() || !tq_shared_gate_available() ||
+        !supports_shared_gate(int(input.size(1))))return {};
     const MfqCudaGuard guard(input.device());auto output=cuda::empty_like(expert);
     const auto stream=mfq_get_current_cuda_stream(input.get_device());
     for(const auto& value:{input,weight,expert,output})mfq_cuda_record_stream(value,stream);
@@ -414,12 +416,9 @@ bool project_tq_indexed_short(const void* host_jobs,const void* device_jobs,std:
     const auto* option=cuda::env_lookup("TYLOINFER_QWEN4_TQ_INDEXED_SHORT");
     if((option && option[0]=='0') || !tq_indexed_short_available() || !input.is_cuda() ||
         output.device()!=input.device() || input.scalar_type()!=kFloat16 || output.scalar_type()!=kFloat16 ||
-        !input.is_contiguous() || !output.is_contiguous() || count>INT_MAX || rows!=(pair?512:2048) ||
+        !input.is_contiguous() || !output.is_contiguous() || count>INT_MAX || rows<1 || rows>INT_MAX ||
         job_size!=sizeof(TrellisIndexedProjectionJob))return false;
-    const MfqCudaGuard guard(input.device());int major=0,minor=0;
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major,cudaDevAttrComputeCapabilityMajor,input.get_device()));
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&minor,cudaDevAttrComputeCapabilityMinor,input.get_device()));
-    if(major!=12 || minor!=0)return false;
+    const MfqCudaGuard guard(input.device());
     const auto current=mfq_get_current_cuda_stream(input.get_device());
     if(reinterpret_cast<std::uintptr_t>(current.stream())!=stream)return false;
     const bool used=tq_indexed_short_cuda(host_jobs,device_jobs,std::uint32_t(job_size),input.data_ptr(),
@@ -433,12 +432,13 @@ bool project_tq_indexed_down(const void* host_jobs,const void* device_jobs,std::
     const auto* option=cuda::env_lookup("TYLOINFER_QWEN4_TQ_INDEXED_DOWN");
     if((option && option[0]=='0') || !tq_indexed_down_available() || !input.is_cuda() ||
         output.device()!=input.device() || input.scalar_type()!=kFloat16 || output.scalar_type()!=kFloat16 ||
-        !input.is_contiguous() || !output.is_contiguous() || count>INT_MAX || rows!=2048 ||
+        !input.is_contiguous() || !output.is_contiguous() || count>INT_MAX || rows<1 || rows>INT_MAX ||
         job_size!=sizeof(TrellisIndexedWideProjectionJob))return false;
-    const MfqCudaGuard guard(input.device());int major=0,minor=0;
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major,cudaDevAttrComputeCapabilityMajor,input.get_device()));
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&minor,cudaDevAttrComputeCapabilityMinor,input.get_device()));
-    if(major!=12 || minor!=0)return false;
+    const MfqCudaGuard guard(input.device());
+    // The indexed down kernel emits mma.sync.m16n8k16 only for SM 8.0 and newer.
+    int major = 0;
+    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, input.get_device()));
+    if (major < 8) return false;
     const auto current=mfq_get_current_cuda_stream(input.get_device());
     if(reinterpret_cast<std::uintptr_t>(current.stream())!=stream)return false;
     const bool used=tq_indexed_down_cuda(host_jobs,device_jobs,std::uint32_t(job_size),input.data_ptr(),
@@ -458,27 +458,16 @@ bool reuse_gguf_residual_input(const ops::ResidualWeights& weights) {
         weights.injection.representation<GgmlQuantizedTensor>();
 }
 
-class Layer final : public models::qwen4::Layer {
+// Both families use the same routed FFN contract. Attention and residual
+// preparation have separate requirements and stay with their own adapter.
+template<class Base>
+class RoutedLayer : public Base {
+protected:
     Format format_;
+    using Base::device;
+    using RoutingInput = typename Base::RoutingInput;
 public:
-    explicit Layer(Format format) : format_(format) {}
-    void configure_gdn(ops::GdnWeights& weights) const override {
-        if(format_==Format::gguf && device.is_cuda() && gguf_prefill_preparation_enabled())
-            weights.projection={project_gguf_wide,project_gguf_group};
-        if(format_==Format::gguf && device.is_cuda())weights.decode=project_gguf_gdn_decode;
-        if (format_ == Format::tq && device.is_cuda()) {
-            weights.projection.function=project_tq;weights.projection.group_function=project_tq_group;
-            weights.decode=project_tq_gdn_decode;
-        }
-    }
-    void configure_qsa(ops::QsaWeights& weights) const override {
-        weights.prepared_q8_output=format_==Format::gguf && device.is_cuda();
-        if(format_==Format::gguf && device.is_cuda() && gguf_prefill_preparation_enabled())
-            weights.projection={project_gguf_wide,project_gguf_group};
-        if (format_ == Format::tq && device.is_cuda()) {
-            weights.projection.function=project_tq;weights.projection.group_function=project_tq_group;
-        }
-    }
+    explicit RoutedLayer(Format format) : format_(format) {}
     void configure_experts(ops::ExpertSpec& spec) const override {
         if(format_==Format::tq && device.is_cuda() && spec.activation==ops::MlpActivation::silu_gated) {
             spec.fixed=project_fixed_experts;spec.shared_scale=project_shared_scale;
@@ -490,23 +479,6 @@ public:
         if(format_==Format::gguf && device.is_cuda() && spec.activation==ops::MlpActivation::silu_gated && spec.swiglu_limit==0)
             spec.gate_up=project_expert_gate_up;
     }
-    void configure_residual(ops::ResidualConfig& config) const override {
-        if(format_==Format::gguf && config.target.is_cuda() && config.final) {
-            config.prepare=prepare_final_residual;config.prepare_max_tokens=2;
-        }
-        if(format_==Format::gguf && config.target.is_cuda() && !config.final) {
-            config.prepare=prepare_residual;config.prepare_max_tokens=32;
-            if(gguf_prefill_preparation_enabled()) {
-                config.projection=project_gguf_wide;
-                const auto* reuse=cuda::env_lookup("TYLOINFER_QWEN4_GGUF_RESIDUAL_REUSE");
-                config.reuse_projection_input=(!reuse || reuse[0]!='0') && config.hidden==2048 && config.streams==4;
-                config.reuse_projection_input_if=reuse_gguf_residual_input;
-            }
-        }
-        if(format_==Format::tq && config.target.is_cuda() && !config.final) {
-            config.prepare=prepare_tq_residual;config.prepare_max_tokens=1;
-        }
-    }
     RoutingInput prepare_routing(const Tensor& input, const models::Moe& weights,
             std::int64_t projection_rows) const override {
         if (input && input.dim() >= 2 && input.size(-1) > 0 && input.numel()/input.size(-1)<=8 && input.scalar_type() == kFloat32 &&
@@ -514,13 +486,13 @@ public:
             auto flat = ops::reshape(input, {-1, input.size(-1)});
             if (router_input_supported(flat, weights.router, projection_rows) &&
                     ops::Ffn::input_type(weights.gate_up.front(), input.scalar_type()) == kFloat16)
-                return project_router(flat, weights.router);
+                return project_router<RoutingInput>(flat, weights.router);
         }
-        return models::qwen4::Layer::prepare_routing(input, weights, projection_rows);
+        return Base::prepare_routing(input, weights, projection_rows);
     }
 
     ops::SelectedExperts select_experts(const Tensor& logits,const models::Moe& weights) const override {
-        const auto fallback=[&]{return models::qwen4::Layer::select_experts(logits,weights);};
+        const auto fallback=[&]{return Base::select_experts(logits,weights);};
         const auto* option=cuda::env_lookup("TYLOINFER_QWEN4_TOPK");
         if((option && option[0]=='0') || !logits.representation<DenseTensor>() || !logits.device().is_cuda() ||
             (logits.scalar_type()!=kFloat32 && logits.scalar_type()!=kFloat16) || !logits.is_contiguous() || logits.dim()!=2 ||
@@ -551,21 +523,83 @@ public:
     Tensor router_logits(const Tensor& input, const Tensor& weight,
             std::int64_t projection_rows) const override {
         if (!router_input_supported(input, weight, projection_rows) || input.scalar_type() != kFloat16)
-            return models::qwen4::Layer::router_logits(input, weight, projection_rows);
-        return project_router(input, weight).logits;
+            return Base::router_logits(input, weight, projection_rows);
+        return project_router<RoutingInput>(input, weight).logits;
     }
 };
+
+class Layer final : public RoutedLayer<models::qwen4::Layer> {
+public:
+    using RoutedLayer::RoutedLayer;
+    void configure_gdn(ops::GdnWeights& weights) const override {
+        if(format_==Format::gguf && device.is_cuda() && gguf_prefill_preparation_enabled())
+            weights.projection={project_gguf_wide,project_gguf_group};
+        if(format_==Format::gguf && device.is_cuda())weights.decode=project_gguf_gdn_decode;
+        if (format_ == Format::tq && device.is_cuda()) {
+            weights.projection.function=project_tq;weights.projection.group_function=project_tq_group;
+            weights.decode=project_tq_gdn_decode;
+        }
+    }
+    void configure_qsa(ops::QsaWeights& weights) const override {
+        weights.prepared_q8_output=format_==Format::gguf && device.is_cuda();
+        if(format_==Format::gguf && device.is_cuda() && gguf_prefill_preparation_enabled())
+            weights.projection={project_gguf_wide,project_gguf_group};
+        if (format_ == Format::tq && device.is_cuda()) {
+            weights.projection.function=project_tq;weights.projection.group_function=project_tq_group;
+        }
+    }
+    void configure_residual(ops::ResidualConfig& config) const override {
+        if(format_==Format::gguf && config.target.is_cuda() && config.final) {
+            config.prepare=prepare_final_residual;config.prepare_max_tokens=2;
+        }
+        if(format_==Format::gguf && config.target.is_cuda() && !config.final) {
+            config.prepare=prepare_residual;config.prepare_max_tokens=32;
+            if(gguf_prefill_preparation_enabled()) {
+                config.projection=project_gguf_wide;
+                const auto* reuse=cuda::env_lookup("TYLOINFER_QWEN4_GGUF_RESIDUAL_REUSE");
+                config.reuse_projection_input=(!reuse || reuse[0]!='0') && config.hidden==2048 && config.streams==4;
+                config.reuse_projection_input_if=reuse_gguf_residual_input;
+            }
+        }
+        if(format_==Format::tq && config.target.is_cuda() && !config.final) {
+            config.prepare=prepare_tq_residual;config.prepare_max_tokens=1;
+        }
+    }
+};
+
+template<class Base, class Adapter>
+auto factory_for(Format format) -> std::unique_ptr<Base> (*)() {
+    if (format == Format::gguf) return []() -> std::unique_ptr<Base> {
+        return std::make_unique<Adapter>(Format::gguf);
+    };
+    if (format == Format::tq) return []() -> std::unique_ptr<Base> {
+        return std::make_unique<Adapter>(Format::tq);
+    };
+    return nullptr;
+}
+} // namespace
+
+bool select_package(Device target) {
+    const auto selection = plugins::cuda_selection();
+    if (!target.is_cuda() || selection == "off") return false;
+    const MfqCudaGuard guard(target);
+    if (!available()) return false;
+    if (selection != "auto")
+        throw std::invalid_argument("TYLOINFER_MODEL_OPTIMIZATIONS must be auto or off");
+    return true;
 }
 
 models::qwen4::LayerFactory Model::layer_factory() const {
-    format_ = select_format(source.get(), graph.backbone);
-    if (format_ == Format::unsupported) return {};
-    if (format_ == Format::gguf) return []() -> std::unique_ptr<models::qwen4::Layer> {
-        return std::make_unique<Layer>(Format::gguf);
-    };
-    return []() -> std::unique_ptr<models::qwen4::Layer> {
-        return std::make_unique<Layer>(Format::tq);
-    };
+    format_ = accepts_backbone(graph.backbone) ? select_format(source.get()) : Format::unsupported;
+    return factory_for<models::qwen4::Layer, Layer>(format_);
+}
+
+models::qwen4_exp::LayerFactory RoutedModel::layer_factory() const {
+    // Do not load a package for dense checkpoints or unrecognized sources.
+    const auto format = accepts_backbone(graph.backbone) ? select_format(source.get()) : Format::unsupported;
+    active_ = format != Format::unsupported && select_package(target_);
+    using Base = models::qwen4_exp::Layer;
+    return active_ ? factory_for<Base, RoutedLayer<Base>>(format) : nullptr;
 }
 
 Tensor Model::repeat_hidden(const Tensor& hidden, std::int64_t streams) const {

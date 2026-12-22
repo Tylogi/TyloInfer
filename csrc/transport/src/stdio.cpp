@@ -1,3 +1,4 @@
+#include "engine/plugins/loader.h"
 #include "host/ipc.h"
 #include "protocol.h"
 #include "media.h"
@@ -263,6 +264,7 @@ public:
         };
         const auto health = [&] {
             json value = {
+                {"optimization_packages", tyloi::plugins::loaded_packages()},
                 {"status", reloading.load() ? "loading" : (engine.snapshot().status.healthy ? "ok" : "unhealthy")},
                 {"model", config_.model_name},
                 {"model_type", config_.model_type},

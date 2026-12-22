@@ -336,6 +336,9 @@ test('packed latent KV keeps device state out of host spill and aligns partial G
   assert.equal(plan.ramRequiredBytes, 2 * context * stream(8));
   assert.equal(plan.kvBytes, fixed + index + plan.ramRequiredBytes!);
   assert.equal(plan.residentBytes, 2 ** 30 + 100 + fixed + index);
+  const native = new LoadPlanner({ ...inspection, config, sparse_attention: true }, profile,
+    { ...hardware, cudaWorkspace: { managedKvBytes: 4 * 2 ** 30, stagingBytes: 2 ** 30 } }, true, null, {});
+  assert.equal(native.plan(input).residentBytes, 4 * 2 ** 30 + 100 + fixed + index);
   assert.equal(plan.components.reduce((sum, item) => sum + item.bytes, 0), plan.kvBytes);
   const multi = planner.plan({ ...input, kvAllocation: 'safe', maxConcurrentRequests: 3 });
   assert.equal(multi.ramRequiredBytes, plan.ramRequiredBytes! * 3);
@@ -422,4 +425,34 @@ test('discrete MoE plans reserve offloaded experts before fitting KV and prefix 
   const shared = new LoadPlanner(model, cache, { ...memory, memoryArchitecture: 'unified',
     host: { totalBytes: 56 * GiB, availableBytes: 56 * GiB } }, true);
   assert.equal(shared.plan({ ...settings, automaticContext: true }).contextSize, 6144);
+});
+
+test('explicit CUDA workspace reserves are respected without changing planner defaults', () => {
+  const small = { ...hardware, devices: [{ ...hardware.devices[0]!, availableBytes: 512 * 1024 ** 2 }] };
+  const plan = (reserve?: string) => new LoadPlanner(inspection, profile, small, true, null, {
+    TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB: reserve,
+  }).plan({ contextSize: 128, kvPlacement: 'vram' });
+  assert.equal(plan().reason, 'memory_limit');
+  assert.equal(plan('0.125').usable, true);
+  assert.equal(plan('2').reason, 'memory_limit');
+  for (const invalid of ['', '-1', 'NaN', 'Infinity'])
+    assert.throws(() => plan(invalid), { code: 'invalid_configuration' });
+});
+
+test('native workspace floors follow the KV allocator and explicit worker settings', () => {
+  const GiB = 2 ** 30;
+  const machine = { ...hardware, cudaWorkspace: { managedKvBytes: 4 * GiB, stagingBytes: GiB / 2 } };
+  const raw = { ...profile, components: profile.components.map(item => ({ ...item, group: 'QSA' })) };
+  const legacy = { contextSize: 128, qsaMode: 'legacy' as const };
+  const estimate = (cache: CacheProfile, env = {}) =>
+    new LoadPlanner(qsaInspection, cache, machine, true, null, env).plan(legacy);
+  const managed = estimate(raw);
+  const ordinary = estimate(profile);
+  assert.equal(managed.residentBytes! - ordinary.residentBytes!, 3.5 * GiB);
+  assert.equal(estimate(raw, { TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB: '0.5' }).residentBytes, ordinary.residentBytes);
+  const encoded = new LoadPlanner(qsaInspection, raw, machine, true, null, {}).plan({ contextSize: 128 });
+  assert.equal(encoded.residentBytes, encoded.weightsBytes! + encoded.gpuBudgetBytes! + GiB / 2);
+  const bad = { ...machine, cudaWorkspace: { ...machine.cudaWorkspace, managedKvBytes: -1 } };
+  assert.throws(() => new LoadPlanner(qsaInspection, raw, bad, true, null, {}).plan(legacy),
+    { code: 'kv_memory_unsupported' });
 });

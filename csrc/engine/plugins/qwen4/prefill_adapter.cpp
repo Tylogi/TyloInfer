@@ -1,6 +1,8 @@
+#include "bridge.h"
+#include <climits>
 #include "prefill_adapter.h"
-#include "prefill.h"
-#include "decode.h"
+#include "plugins/cuda/qwen4/prefill.h"
+#include "plugins/cuda/qwen4/decode.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
@@ -13,18 +15,21 @@
 namespace tyloi::optimizations::qwen4 {
 namespace {
 std::vector<DenseTensor> project_tq_wide_numeric(const DenseTensor& source,std::span<const Tensor> weights,std::size_t prefix) {
-    if(weights.size()<2 || weights.size()>8 || prefix<1 || prefix>weights.size())return {};
-    std::vector<TrellisProjectionView> views;std::int64_t rows=0;
+    if(weights.size()<2 || weights.size()>INT_MAX || prefix<1 || prefix>weights.size())return {};
+    std::vector<TrellisProjectionView> views;std::int64_t rows=0, scratch_words=0;
     for(const auto& weight:weights) {
         const auto* tq=weight.representation<encoding::TqTensor>();
         if(!tq || tq->device()!=source.device())return {};
         auto m=cuda::tq::view(*tq);
-        if(!m.columns || m.column_offset || m.stored_columns!=2048 || m.input_columns!=2048 || m.rows<512 || m.rows>12288)return {};
+        if(!m.columns || m.column_offset || m.stored_columns!=m.input_columns || m.input_columns!=source.size(-1))return {};
+        const auto words=decode_scratch_words(m.rows,m.input_columns,int(weights.size()));
+        if(words<=0 || rows>INT_MAX-m.rows)return {};
+        scratch_words+=words;
         views.push_back(m);rows+=m.rows;
     }
     DenseTensor scratch,output;
     try {
-        scratch=cuda::empty({std::int64_t(weights.size()*2048/16*6)},source.options().dtype(kInt32));
+        scratch=cuda::empty({scratch_words},source.options().dtype(kInt32));
         auto shape=source.sizes().vec();shape.back()=rows;output=cuda::empty(shape,source.options());
     } catch(const MfqResourceExhausted&) {(void)cudaGetLastError();return {};}
     const auto stream=mfq_get_current_cuda_stream(source.get_device());
@@ -44,12 +49,9 @@ std::vector<Tensor> project_tq_group(const Tensor& input,std::span<const Tensor>
     const auto* setting=cuda::env_lookup("TYLOINFER_QWEN4_TQ_WIDE");
     const auto* source=input.representation<DenseTensor>();
     if((setting && setting[0]=='0') || !source || !source->is_cuda() || source->scalar_type()!=kFloat32 ||
-        !source->is_contiguous() || source->dim()<2 || source->size(-1)!=2048 || source->numel()!=2048 ||
+        !source->is_contiguous() || source->dim()<2 || source->size(-1)<1 || source->numel()!=source->size(-1) ||
         !tq_wide_available())return {};
-    const MfqCudaGuard guard(input.device());int major=0,minor=0;
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major,cudaDevAttrComputeCapabilityMajor,source->get_device()));
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&minor,cudaDevAttrComputeCapabilityMinor,source->get_device()));
-    if(major!=12 || minor!=0)return {};
+    const MfqCudaGuard guard(input.device());
     auto outputs=cuda::Executor::current().projector(cuda::Executor::current_ffn()).run(weights,*source,prefix,project_tq_wide_numeric);
     std::vector<Tensor> result;for(auto& output:outputs)result.emplace_back(std::move(output));return result;
 }
@@ -65,18 +67,17 @@ Tensor project_tq_decode(const Tensor& input, const Tensor& tensor) {
     if (!weight || !source || !source->is_cuda() || weight->device() != input.device() ||
         !source->is_contiguous() || source->scalar_type() != kFloat32 || source->dim() < 2 ||
         source->size(-1) != weight->size(1) || source->numel() != weight->size(1) ||
-        weight->size(0) != 2048 || (weight->size(1) != 4096 && weight->size(1) != 8192)) return {};
+        weight->size(0) > INT_MAX || weight->size(1) > INT_MAX) return {};
     const auto view = cuda::tq::view(*weight);
     if (!view.columns || view.column_offset || view.input_columns != view.stored_columns ||
         !tq_decode_f32_available()) return {};
     const MfqCudaGuard guard(input.device());
-    int major = 0, minor = 0;
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, source->get_device()));
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, source->get_device()));
-    if (major != 12 || minor != 0) return {};
+
+    const auto words = decode_scratch_words(view.rows, view.input_columns, 1);
+    if (words <= 0) return {};
     DenseTensor scratch, output;
     try {
-        scratch = cuda::empty({view.input_columns / 16 * 6}, source->options().dtype(kInt32));
+        scratch = cuda::empty({words}, source->options().dtype(kInt32));
         auto shape = source->sizes().vec(); shape.back() = view.rows;
         output = cuda::empty(shape, source->options());
     } catch (const MfqResourceExhausted&) {
@@ -103,18 +104,16 @@ Tensor project_tq_prefill(const Tensor& input, const Tensor& tensor) {
         !source->is_contiguous() || source->scalar_type() != kFloat32 || source->dim() < 2 ||
         source->size(-1) != weight->size(1) || source->numel() != 128 * weight->size(1)) return {};
     const auto n = weight->size(0), k = weight->size(1);
-    if ((k != 2048 && k != 4096 && k != 8192) || n < 1 || n > 12288) return {};
+    if (k < 1 || k > (8ll << 20) / 4 || k % 128 || n < 1 || n > INT_MAX) return {};
     const std::int64_t original_tile = (8ll << 20) / (k * 4);
     if (n % original_tile || !tq_prefill_f32_available()) return {};
     const MfqCudaGuard guard(input.device());
-    int major = 0, minor = 0;
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, source->get_device()));
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, source->get_device()));
+
     int blas_major = 0, blas_minor = 0, blas_patch = 0;
-    if (major != 12 || minor != 0 || cublasGetProperty(MAJOR_VERSION, &blas_major) != CUBLAS_STATUS_SUCCESS ||
+    if (cublasGetProperty(MAJOR_VERSION, &blas_major) != CUBLAS_STATUS_SUCCESS ||
         cublasGetProperty(MINOR_VERSION, &blas_minor) != CUBLAS_STATUS_SUCCESS ||
         cublasGetProperty(PATCH_LEVEL, &blas_patch) != CUBLAS_STATUS_SUCCESS ||
-        blas_major != 13 || blas_minor != 1 || blas_patch != 0) return {};
+        !supports_prefill(int(n), int(k), blas_major, blas_minor, blas_patch)) return {};
     // At most four original tiles: 16 MiB of decoded half weights plus
     // 32 MiB of partials, within the original 64 MiB optional workspace.
     const auto wave = std::min(n, 4 * original_tile);

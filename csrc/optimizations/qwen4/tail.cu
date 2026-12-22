@@ -1,6 +1,6 @@
 #include "dependent.cuh"
 // Qwen4 exact arithmetic: unchanged BF16/F16 rounding and reduction order.
-#include "tail.h"
+#include "plugins/cuda/qwen4/tail.h"
 #include "engine/backends/cuda/kernels/ffn/residual/bf16_activation.cuh"
 #include <cuda_bf16.h>
 namespace tyloi::optimizations::qwen4 {

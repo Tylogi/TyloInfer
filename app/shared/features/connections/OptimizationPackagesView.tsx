@@ -76,8 +76,8 @@ export function OptimizationPackagesView({ services, tr, disabled = false, mode 
             : tr('未安装', 'Not installed')}
           trailing={<div className="optimization-actions">
             {downloading && item.available_version && item.available_version !== item.installed_version && <button type="button"
-              disabled={blocked || item.loaded}
-              title={item.loaded ? tr('更新前需要卸载模型。', 'Unload models before updating.') : undefined}
+              disabled={blocked || (item.busy ?? item.loaded)}
+              title={(item.busy ?? item.loaded) ? tr('更新前需要卸载模型。', 'Unload models before updating.') : undefined}
               onClick={() => void run(async signal => setJob(await services.installOptimization(item.id, item.available_version!, signal)))}>
               {item.installed ? tr('更新', 'Update') : tr('下载并安装', 'Download and install')}
               {!!item.download_bytes && <span className="optimization-download-size">{Math.ceil(item.download_bytes / 2 ** 20)} MiB</span>}</button>}

@@ -15,6 +15,7 @@ export class LoadPlanner {
   private expertHostLimit: number;
   private streamLayers: boolean;
   private rawInt8: boolean;
+  private readonly workspaceOverride?: number;
   constructor(
     inspection: Record<string, unknown>,
     profile: CacheProfile | null,
@@ -26,6 +27,12 @@ export class LoadPlanner {
     this.inspection = inspection;
     this.profile = profile;
     this.cuda = cuda;
+    const reserve = cuda ? environment.TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB : undefined;
+    if (reserve !== undefined) {
+      this.workspaceOverride = Math.floor(Number(reserve) * 1024 ** 3);
+      if (!reserve.trim() || !Number.isSafeInteger(this.workspaceOverride) || this.workspaceOverride < 0)
+        throw new ServerError(400, 'invalid_configuration', 'TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB must be finite and non-negative');
+    }
     this.rawInt8 = cuda && !environment.TYLOINFER_KV_TURBOQUANT_BITS &&
       ['q8', 'int8'].includes(environment.TYLOINFER_KV_DTYPE ?? '');
     this.ssdAvailable = ssdAvailableBytes;
@@ -126,14 +133,23 @@ export class LoadPlanner {
     const streamed = this.streamLayers ? weightMemory : undefined;
     const workingWeights = weights === null ? null :
       streamed?.stream_vram_bytes ?? weightMemory?.resident_vram_bytes ?? weights - coldExperts;
+    // Only packed KV and raw QSA go through KvMemoryManager.finalize.
+    // Older hosts do not report their defaults. Preserve their previous estimate.
+    const managedKv = profile?.packed_kv_group ||
+      (mode === 'legacy' && rawKv?.some(item => item.group === 'QSA'));
+    const defaults = this.hardware.cudaWorkspace;
+    const floor = this.cuda ? this.workspaceOverride ??
+      (managedKv ? defaults?.managedKvBytes : defaults?.stagingBytes) ?? 1024 ** 3 : 0;
+    if (!Number.isSafeInteger(floor) || floor < 0)
+      throw new ServerError(422, 'kv_memory_unsupported', 'Invalid native workspace size');
     const workspace = (tokens: number) => {
       if (!this.cuda) return 0;
       const transient = profile?.transient_attention;
-      if (!transient) return 1024 ** 3;
+      if (!transient) return floor;
       const attention = transient.projection + Math.min(transient.tile, tokens) * transient.score;
       const bytes = tokens * (Math.max(attention, transient.ffn) + transient.output);
       if (!Number.isSafeInteger(bytes)) throw new ServerError(422, 'kv_memory_unsupported', 'Invalid workspace geometry');
-      return Math.max(1024 ** 3, bytes);
+      return Math.max(floor, bytes);
     };
     const deviceState = (context: number) => mode !== 'legacy' ? (profile?.fixed_bytes ?? 0) * slots
       : profile?.packed_kv_group ? slots * profile.fixed_components.reduce(

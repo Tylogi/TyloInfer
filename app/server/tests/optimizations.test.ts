@@ -48,7 +48,28 @@ test('optimization updates verify release assets and preserve disabled packages 
   busy = true;
   assert.throws(() => packages.install('qwen4', '1'), /unload models/);
   busy = false;
+  const unrelated = Promise.withResolvers<void>();
+  const reportOther = packages.trackWorker(unrelated.promise);
+  const pending = (await packages.list(false)).data[0]!;
+  assert.equal(pending.loaded, false);
+  assert.equal(pending.busy, true);
+  assert.throws(() => packages.install(item.id, item.version), { code: 'optimization_busy' });
+  reportOther(['dflash2']);
+  assert.equal((await packages.list(false)).data[0]?.busy, false);
   assert.equal(await install(), 'succeeded');
+  const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();
+  const reportFirst = packages.trackWorker(first.promise);
+  reportFirst(['qwen4']);
+  packages.trackWorker(second.promise)(['qwen4']);
+  first.resolve();
+  await first.promise;
+  assert.equal((await packages.list(false)).data[0]?.loaded, true);
+  assert.throws(() => packages.install(item.id, item.version), { code: 'optimization_busy' });
+  second.resolve();
+  await second.promise;
+  reportFirst(['qwen4']); // A late health reply cannot resurrect an exited instance.
+  assert.equal((await packages.list(false)).data[0]?.busy, false);
+  unrelated.resolve();
   packages.configure(item.id, false);
   item.version = '2';
   await packages.list(true);

@@ -49,9 +49,10 @@ export function validateMediaInput(
   messages: readonly Message[],
   media?: ModelsOptions['media'],
   enableVision?: boolean,
+  reserveStored?: (bytes: number) => void,
 ): MediaInputSummary {
   const result: MediaInputSummary = { images: 0, videos: 0, audio: 0, documents: 0 };
-  let bytes = 0;
+  let bytes = 0, stored = 0;
   for (const { content, role } of messages) {
     if (!Array.isArray(content)) continue;
     for (const part of content) {
@@ -69,6 +70,7 @@ export function validateMediaInput(
         if (storedKind(record.mimeType) !== kind)
           throw new ServerError(400, 'invalid_media_type', 'Media reference does not match stored media');
         bytes += record.size;
+        stored += record.size;
       }
       if (bytes > MAX_MEDIA_BYTES)
         throw new ServerError(413, 'media_too_large', 'Media inputs exceed the request size limit');
@@ -80,5 +82,6 @@ export function validateMediaInput(
   validateMediaCapabilities(result);
   if (result.images + result.videos > 0 && enableVision === false)
     throw new ServerError(422, 'media_invalid', 'Vision is disabled for this request');
+  if (stored) reserveStored?.(stored);
   return result;
 }

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/generation/mtp/block_width.h"
+#include "plugins/mtp/block_width.h"
 #include "engine/generation/mtp/policy.h"
 #include "engine/requests/sampling.h"
 #include "engine/tensor/tensor.h"

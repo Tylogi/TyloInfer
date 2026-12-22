@@ -4,6 +4,7 @@
 #include "engine/weights/cache/routed_host.h"
 #include "engine/weights/cache/routed_storage.h"
 #include "engine/memory/host.h"
+#include "engine/memory/cuda_workspace.h"
 #include "engine/memory/operation_timing.h"
 #include "engine/generation/prefill/budget.h"
 
@@ -465,7 +466,10 @@ Cache::PrefillBudget Cache::prefill_budget(bool allow_borrow) const {
         for (const auto& pool : data_->routed_pools)
             lendable = std::max(lendable, pool->lendable_bytes(device));
     }
-    constexpr std::size_t expert_reserve = std::size_t(1) << 30;
+    // An explicit workspace budget also applies to staged expert projections.
+    // The scheduler accounts for activations and state growth separately.
+    const auto expert_reserve = cuda::env_lookup("TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB")
+        ? cuda::options::workspace_reserve_bytes() : cuda::workspace::staging_bytes;
     const auto route = routing();
     std::size_t reserve = route.shared_slots || route.needs_expert_staging ? expert_reserve : 0;
     if (route.storage_misses)

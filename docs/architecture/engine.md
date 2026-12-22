@@ -29,12 +29,18 @@ backends support them; directory count is not module count.
 
 ### Optional model optimization packages
 
-`csrc/optimizations/<model>/` contains optional numerical implementations. A package inherits the complete model
-implementation and overrides narrow computation interfaces. Packages are strictly additive: do not remove existing
-fast paths, replace generic computation, or change default scheduling to create a package. Omitting every package
-must preserve the existing model behavior and performance; selecting one may affect only its model family.
-The Qwen4 CUDA package is the first implementation:
-it fuses input conversion and residual-stream expansion, and prepares the expert input and router projection in one
+`csrc/optimizations/<package>/` contains optional numerical implementations. Adapters in
+`csrc/engine/plugins/` connect compatible operators to the versioned interfaces in `csrc/plugins/`.
+Each model validates its own backbone. The adapter selects the weight format once per layer group,
+and each operator checks its device, data types, layout and numerical requirements.
+
+Qwen4 and Flash-Next share the routed FFN adapter for TQ and GGUF. This covers router projection,
+expert selection and compatible expert kernels. Flash-Next retains its own attention and residual
+paths. For DFlash2, the target tap plan specifies which layer states to capture. Qwen4 uses the
+next attention input and excludes the final block as a tap. Flash-Next uses each selected block's
+output, averaged over residual streams. The same plan supplies the feature key for cache reuse.
+
+The Qwen4 CUDA package fuses input conversion and residual-stream expansion, and prepares the expert input and router projection in one
 CUDA kernel. Short router windows reuse weights across token rows while retaining the generic FP32 summation order.
 Its Q8 residual up-mix kernels retain the original reduction tree and fuse bottleneck activation for short windows.
 Residual overrides reuse the shared preparation and projection pipeline; an absent override keeps the existing kernels.

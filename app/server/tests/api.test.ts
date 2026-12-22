@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { Database } from "../../shared/inference/db/database.ts";
 import { Models } from "../../shared/inference/models/models.ts";
+import { maxInFlightRequests } from "../../shared/inference/models/admission.ts";
 import { Sessions } from "../sessions/sessions.ts";
 import { Media } from "../../shared/inference/media/media.ts";
 import { Downloads } from "../../shared/inference/models/downloads/index.ts";
@@ -1757,4 +1758,64 @@ test("realtime WebSocket checks origin, query and scope before upgrade", async t
     socket.once("error", reject);
   });
   assert.deepEqual(received, { type: "ready" });
+});
+
+test("inference routes reserve input before JSON parsing, after authentication", async t => {
+  const f = await fixture("test-token");
+  t.after(() => f.close());
+  const release = f.models.inputBudget.reserve(1024 ** 3);
+  const malformed = (path: string, token = "test-token") => fetch(f.url + path, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer " + token },
+    body: "{",
+  });
+  try {
+    assert.equal((await malformed("/v1/messages", "wrong")).status, 401);
+    for (const path of ["/v1/chat/completions", "/v1/messages", "/v1/systemone", "/v1/decisions",
+      "/api/models/fixture/generate", "/api/models/fixture/decide", "/api/sessions/fixture/generate"]) {
+      const response = await malformed(path);
+      assert.equal(response.status, 429, path);
+      const { error } = await response.json();
+      if (path === "/v1/messages") assert.equal(error.type, "rate_limit_error");
+      else assert.equal(error.code, "runtime_busy");
+    }
+    assert.equal((await f.call("/health")).status, 200);
+  } finally { release(); }
+  assert.equal((await malformed("/v1/messages")).status, 400);
+  f.models.inputBudget.reserve(1024 ** 3)();
+});
+
+test("aborted chunked input releases the full route reservation", { timeout: 10000 }, async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const budget = f.models.inputBudget;
+  const reserve = budget.reserveBody.bind(budget);
+  const started = Promise.withResolvers<number>();
+  const released = Promise.withResolvers<void>();
+  t.mock.method(budget, "reserveBody", (bytes: number) => {
+    const release = reserve(bytes);
+    started.resolve(bytes);
+    return () => { release(); released.resolve(); };
+  });
+  const request = httpRequest(f.url + "/v1/decisions", {
+    method: "POST", headers: { "content-type": "application/json" },
+  });
+  request.on("error", () => {});
+  request.write("{");
+  try { assert.equal(await started.promise, 16 * 1024 ** 2); }
+  finally { request.destroy(); }
+  await released.promise;
+  budget.reserve(1024 ** 3)();
+});
+
+test("slow request bodies are bounded separately from active generation streams", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const budget = f.models.inputBudget;
+  const uploads = Array.from({ length: maxInFlightRequests }, () => budget.reserveBody(1));
+  try {
+    assert.equal((await f.call("/v1/messages", "POST", {})).status, 429);
+    budget.reserve(1)();
+  } finally { for (const release of uploads) release(); }
+  assert.equal((await f.call("/v1/messages", "POST", {})).status, 400);
 });

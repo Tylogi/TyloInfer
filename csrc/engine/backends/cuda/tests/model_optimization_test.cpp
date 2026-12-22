@@ -1,5 +1,6 @@
+#include "engine/plugins/qwen4/bridge.h"
 #include "engine/backends/cuda/executor/graph/batch_cache.h"
-#include "optimizations/qwen4/indexed.h"
+#include "plugins/cuda/qwen4/indexed.h"
 #include "engine/backends/cuda/executor/tq/resources.h"
 #include "engine/backends/cuda/ops/ffn/tq/routed.h"
 #include "engine/backends/cuda/ops/projection/tq/layout.h"
@@ -9,21 +10,21 @@
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "capture_fixture.h"
 #include "gguf_routed_reduce_test.h"
-#include "optimizations/qwen4/residual.h"
-#include "optimizations/qwen4/gate_up.h"
-#include "optimizations/qwen4/down.h"
-#include "optimizations/qwen4/selection.h"
-#include "optimizations/qwen4/prefill_adapter.h"
-#include "optimizations/qwen4/prefill.h"
-#include "optimizations/qwen4/decode.h"
-#include "optimizations/qwen4/gdn.h"
-#include "optimizations/qwen4/mmq_prepare.h"
+#include "plugins/cuda/qwen4/residual.h"
+#include "plugins/cuda/qwen4/gate_up.h"
+#include "plugins/cuda/qwen4/down.h"
+#include "engine/plugins/qwen4/selection.h"
+#include "engine/plugins/qwen4/prefill_adapter.h"
+#include "plugins/cuda/qwen4/prefill.h"
+#include "plugins/cuda/qwen4/decode.h"
+#include "plugins/cuda/qwen4/gdn.h"
+#include "plugins/cuda/qwen4/mmq_prepare.h"
 #include "engine/backends/cuda/ops/gguf/prefill_fusion.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/projection/input_scope.h"
 #include "engine/backends/cuda/kernels/projection/gguf/mmq/mmq.h"
-#include "optimizations/qwen4/fixed.h"
-#include "optimizations/qwen4/topk.h"
+#include "plugins/cuda/qwen4/fixed.h"
+#include "plugins/cuda/qwen4/topk.h"
 #include "engine/backends/cuda/ops/ffn/experts/shared_gate.h"
 #include "engine/backends/cuda/kernels/recurrent/gdn/raw.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
@@ -99,32 +100,37 @@ static std::shared_ptr<PackageSource> test_format_selection(models::qwen4::Model
     using optimizations::qwen4::select_format;
     PackageEnvironment tq("TYLOINFER_QWEN4_TQ"), gguf("TYLOINFER_QWEN4_GGUF");
     auto source = std::make_shared<PackageSource>();
-    require(select_format(nullptr, "qwen4") == Format::unsupported, "unknown source enabled package");
-    require(select_format(source.get(), "qwen4") == Format::unsupported, "dense source enabled package");
+    require(select_format(nullptr) == Format::unsupported, "unknown source enabled package");
+    require(select_format(source.get()) == Format::unsupported, "dense source enabled package");
     source->records.push_back({"projection.weight", "TQ", "TQ"});
-    require(select_format(source.get(), "qwen4") == Format::tq, "TQ source not selected");
+    require(select_format(source.get()) == Format::tq, "TQ source not selected");
     for (const auto* backbone : {"qwen4_exp", "qwen3", "deepseek_v4", ""})
-        require(select_format(source.get(), backbone) == Format::unsupported, "foreign backbone enabled package");
+    {
+        model.source = source;
+        model.graph.backbone = backbone;
+        require(!model.layer_factory(), "foreign backbone enabled package");
+    }
     gguf.set("0");
-    require(select_format(source.get(), "qwen4_moe") == Format::tq, "GGUF switch changed TQ");
+    require(select_format(source.get()) == Format::tq, "GGUF switch changed TQ");
     tq.set("0");
-    require(select_format(source.get(), "qwen4") == Format::unsupported, "TQ opt-out ignored");
+    require(select_format(source.get()) == Format::unsupported, "TQ opt-out ignored");
     tq.set("invalid");
     bool rejected = false;
-    try { (void)select_format(source.get(), "qwen4"); }
+    try { (void)select_format(source.get()); }
     catch (const std::invalid_argument&) { rejected = true; }
     require(rejected, "invalid format option ignored");
     tq.set("0"); gguf.set("1");
     source->records.clear();
     source->properties["gguf_metadata"] = "{}";
-    require(select_format(source.get(), "qwen4") == Format::gguf, "TQ switch changed GGUF");
+    require(select_format(source.get()) == Format::gguf, "TQ switch changed GGUF");
     source->records.push_back({"projection.weight", "TQ", "TQ"});
-    require(select_format(source.get(), "qwen4") == Format::unsupported, "mixed source enabled package");
+    require(select_format(source.get()) == Format::unsupported, "mixed source enabled package");
     source->records.clear();
     model.source = source;
     model.graph.backbone = "qwen4";
     gguf.set("0");
-    require(!model.layer_factory(), "disabled format installed specialized layers");
+    require(!model.layer_factory() && model.optimization_package().empty(),
+        "disabled format installed specialized layers");
     auto hidden = values({1, 1, 32}, kFloat32);
     models::qwen4::Model reference;
     same(model.repeat_hidden(hidden, 2), reference.repeat_hidden(hidden, 2));
@@ -969,10 +975,8 @@ static void test_residual_dense_up(const models::qwen4::Layer& layer) {
 static void test_tq_prefill(models::qwen4::Model& model) {
     PackageEnvironment setting("TYLOINFER_QWEN4_TQ_PREFILL");
     PackageEnvironment tensorcore("TYLOINFER_PREFILL_TENSORCORE"); tensorcore.set("0");
-    int major=0,minor=0,blas_major=0,blas_minor=0,blas_patch=0;
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major,cudaDevAttrComputeCapabilityMajor,mfq_current_cuda_device()));
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&minor,cudaDevAttrComputeCapabilityMinor,mfq_current_cuda_device()));
-    const bool available=optimizations::qwen4::tq_prefill_f32_available() && major==12 && minor==0 &&
+    int blas_major=0,blas_minor=0,blas_patch=0;
+    const bool available=optimizations::qwen4::tq_prefill_f32_available() &&
         cublasGetProperty(MAJOR_VERSION,&blas_major)==CUBLAS_STATUS_SUCCESS &&
         cublasGetProperty(MINOR_VERSION,&blas_minor)==CUBLAS_STATUS_SUCCESS &&
         cublasGetProperty(PATCH_LEVEL,&blas_patch)==CUBLAS_STATUS_SUCCESS &&
@@ -1051,10 +1055,7 @@ static void test_tq_prefill(models::qwen4::Model& model) {
 static void test_tq_decode() {
     PackageEnvironment setting("TYLOINFER_QWEN4_TQ_DECODE");
     using optimizations::qwen4::project_tq_decode;
-    int major=0,minor=0;
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major,cudaDevAttrComputeCapabilityMajor,mfq_current_cuda_device()));
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&minor,cudaDevAttrComputeCapabilityMinor,mfq_current_cuda_device()));
-    const bool available=optimizations::qwen4::tq_decode_f32_available() && major==12 && minor==0;
+    const bool available=optimizations::qwen4::tq_decode_f32_available();
     for (bool columns : {false, true}) for (int width : {2048,4096,8192}) {
         ::tyloi::test::packed_tq::Fixture fixture(2048, width, columns, 6, 217);
         for (auto& descriptor : fixture.descriptors)
@@ -1124,7 +1125,7 @@ static void test_tq_wide() {
     std::cout<<"TQ wide group: real mixed-bit weights, mixed BF16 branch, joined prefixes, graph replay and fallback PASS\n";
 }
 
-static void test_selected_experts(const models::qwen4::Layer& layer) {
+static void test_selected_experts(const auto& layer) {
     PackageEnvironment setting("TYLOINFER_QWEN4_TOPK");
     const auto stream=mfq_current_cuda_stream();
     models::Moe weights;weights.top_k=8;weights.routing={ops::RouterActivation::softmax,true,false,1.0};
@@ -1184,10 +1185,9 @@ static void test_selected_experts(const models::qwen4::Layer& layer) {
 static void test_tq_fixed(ops::ExpertFixed override) {
     require(override!=nullptr,"TQ fixed numeric override missing");
     PackageEnvironment setting("TYLOINFER_QWEN4_TQ_FIXED");
-    int major=0,minor=0;
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major,cudaDevAttrComputeCapabilityMajor,mfq_current_cuda_device()));
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&minor,cudaDevAttrComputeCapabilityMinor,mfq_current_cuda_device()));
-    const bool available=major==12 && minor==0;
+    const bool available=optimizations::qwen4::supports_fixed_experts(2048,512,2048,8);
+    require(available && !optimizations::qwen4::supports_fixed_experts(2048,512,2048,7),
+        "fixed expert shape negotiation failed");
     constexpr int experts=8;
     const auto stream=mfq_current_cuda_stream();
     for(bool columns:{false,true}) for(bool padded:{false,true}) for(int misaligned:{0,1,2}) {
@@ -1373,10 +1373,7 @@ static void test_tq_indexed_short(ops::ExpertIndexedShort function) {
         require(!function(nullptr,nullptr,0,input,output,0,0,0,false,0,0),"missing short ABI changed fallback");return;
     }
     PackageEnvironment setting("TYLOINFER_QWEN4_TQ_INDEXED_SHORT");
-    int major=0,minor=0;
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major,cudaDevAttrComputeCapabilityMajor,mfq_current_cuda_device()));
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&minor,cudaDevAttrComputeCapabilityMinor,mfq_current_cuda_device()));
-    const bool available=major==12 && minor==0;
+    const bool available=optimizations::qwen4::tq_indexed_short_available();
     const auto stream=mfq_current_cuda_stream();const auto address=reinterpret_cast<std::uintptr_t>(stream);
     for(bool pair:{false,true})for(bool with_bias:{false,true})for(int tile:{1,2,3,4}) {
         const int rows=pair?512:2048,width=pair?2048:512;
@@ -1453,10 +1450,9 @@ static void test_tq_indexed_down(ops::ExpertIndexedDown function) {
         return;
     }
     PackageEnvironment setting("TYLOINFER_QWEN4_TQ_INDEXED_DOWN");
-    int major=0,minor=0;
+    int major=0;
     TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major,cudaDevAttrComputeCapabilityMajor,mfq_current_cuda_device()));
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&minor,cudaDevAttrComputeCapabilityMinor,mfq_current_cuda_device()));
-    const bool available=major==12 && minor==0;
+    const bool available=major>=8;
     const auto stream=mfq_current_cuda_stream();const auto address=reinterpret_cast<std::uintptr_t>(stream);
     for(bool with_bias:{false,true}) {
         ::tyloi::test::packed_tq::Fixture fixture(2048,512,true,6,173);
@@ -1754,6 +1750,60 @@ static void test_router_projection(const models::qwen4::Layer& optimized_layer) 
     std::cout<<"Qwen4 router projection, input preparation and fallback PASS\n";
 }
 
+static void test_shared_routing(models::qwen4_exp::Model& model, bool installed) {
+    PackageEnvironment tq("TYLOINFER_QWEN4_TQ"), gguf("TYLOINFER_QWEN4_GGUF");
+    auto source = std::make_shared<PackageSource>();
+    model.source = source;
+    model.graph.backbone = "qwen4_exp";
+    require(!model.layer_factory(), "dense model enabled routed package");
+    source->records.push_back({"projection.weight", "TQ", "TQ"});
+    for (const auto target : {Device(kCUDA, 0), Device(kCPU)}) {
+        auto disabled = models::qwen4_exp::make_model(target, target.is_cpu());
+        disabled->source = source;
+        disabled->graph.backbone = "qwen4_exp";
+        require(!disabled->layer_factory(), "disabled or CPU model enabled routed callbacks");
+    }
+    model.graph.backbone = "qwen4";
+    require(!model.layer_factory(), "routed adapter accepted the wrong model");
+    model.graph.backbone = "qwen4_exp";
+    tq.set("0");
+    require(!model.layer_factory(), "disabled TQ enabled routed package");
+    tq.set("1");
+    auto factory = model.layer_factory();
+    require(bool(factory) == installed && model.optimization_package().empty() != installed,
+        "routed adapter disagrees with package availability");
+    if (!installed) return;
+    auto layer = factory();
+    layer->device = Device(kCUDA, 0);
+    ops::ExpertSpec spec;
+    spec.activation = ops::MlpActivation::silu_gated;
+    layer->configure_experts(spec);
+    require(spec.fixed && spec.indexed_down && !spec.gate_up, "TQ expert callbacks missing");
+    models::qwen4_exp::Layer reference;
+    for (int rows : {1, 4, 9}) {
+        auto input = random_values({rows, 37}, kFloat16, 15 + rows);
+        auto weight = random_values({256, 37}, kFloat32, 71);
+        same(layer->router_logits(input, weight), reference.router_logits(input, weight));
+    }
+    test_selected_experts(*layer);
+    source->properties["gguf_metadata"] = "{}";
+    require(!model.layer_factory() && model.optimization_package().empty(), "mixed source enabled routed package");
+    source->records.clear();
+    factory = model.layer_factory();
+    require(factory != nullptr, "GGUF routed adapter missing");
+    auto gguf_layer = factory();
+    gguf_layer->device = Device(kCUDA, 0);
+    ops::ExpertSpec clipped;
+    clipped.activation = ops::MlpActivation::silu_gated;
+    clipped.swiglu_limit = 1;
+    gguf_layer->configure_experts(clipped);
+    require(clipped.down && !clipped.gate_up && !clipped.fixed, "unsafe GGUF expert callback selection");
+    ops::ExpertSpec cpu;
+    gguf_layer->device = Device(kCPU);
+    gguf_layer->configure_experts(cpu);
+    require(!cpu.down && !cpu.gate_up, "CPU layer enabled CUDA expert callbacks");
+}
+
 static void test_batch_graph_cache() {
     struct Buffers { Tensor output; };
     struct Request {};
@@ -1805,7 +1855,7 @@ int main(int argc, char** argv) try {
     static_assert(!std::is_base_of_v<models::qwen4_exp::Model, models::qwen4::Model>);
     auto flash = models::qwen4_exp::make_model(Device(kCUDA, 0));
     require(flash->optimization_package().empty() && !flash->layer_factory(),
-        "Qwen4 plugin changed Flash-Next");
+        "unloaded Flash-Next claimed an optimization package");
     auto cpu = make_model(Device(kCPU));
     auto generic = make_model(Device(kCUDA, 0), false);
     auto selected = make_model(Device(kCUDA, 0));
@@ -1900,6 +1950,7 @@ int main(int argc, char** argv) try {
     test_residual_admission();
     test_gguf_mmq_preparation();
     test_gguf_dense_direct();
+    test_shared_routing(*flash, !selected->optimization_package().empty());
     if (!selected->optimization_package().empty()) test_format_selection(*selected);
     if (const auto factory=selected->layer_factory()) {
         auto layer=factory();layer->device=Device(kCUDA,0);

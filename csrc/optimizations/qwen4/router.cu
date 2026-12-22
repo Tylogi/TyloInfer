@@ -1,6 +1,6 @@
 #include "dependent.cuh"
 #include "engine/backends/cuda/kernels/warp_sums.cuh"
-#include "optimizations/qwen4/router.h"
+#include "plugins/cuda/qwen4/router.h"
 #include <cuda_fp16.h>
 #include <type_traits>
 #include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"

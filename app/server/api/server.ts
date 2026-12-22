@@ -1,5 +1,5 @@
 import manifest from "#manifest" with { type: "json" };
-import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest, type preParsingAsyncHookHandler } from "fastify";
 import websocket, { type WebSocket } from "@fastify/websocket";
 import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
@@ -461,16 +461,33 @@ export class Api {
     app.register(async group => this.downloadRoutes(group));
   }
 
+  readonly #admitBody: preParsingAsyncHookHandler = async (request, reply, payload) => {
+    const limit = request.routeOptions.bodyLimit;
+    const bytes = Number(request.headers["content-length"] ?? limit);
+    // Fastify rejects oversized declared lengths before buffering the body.
+    if (bytes > limit) return payload;
+    const release = this.#options.models.inputBudget.reserveBody(bytes);
+    const done = () => {
+      payload.off("end", done);
+      reply.raw.off("close", done);
+      release();
+    };
+    payload.once("end", done);
+    reply.raw.once("close", done);
+    return payload;
+  };
+
   private modelRoutes(app: FastifyInstance): void {
     const { models } = this.#options;
     const read = { onRequest: this.auth.authorize("models:read") };
     const write = { onRequest: this.auth.authorize("models:write") };
-    const generate = { onRequest: this.auth.authorize("generate") };
+    const generate = { onRequest: this.auth.authorize("generate"), preParsing: this.#admitBody };
     const decisions = { ...generate, bodyLimit: 16 * 1024 * 1024 };
     const admin = { onRequest: this.auth.authorize("admin") };
     const sessionAccess = this.auth.authorize("sessions");
 
     app.post("/v1/chat/completions", {
+      preParsing: this.#admitBody,
       onRequest: [generate.onRequest, async request => {
         if (request.headers["x-tyloinfer-session-id"] !== undefined)
           await sessionAccess(request);
@@ -862,6 +879,7 @@ export class Api {
       return session.snapshot();
     });
     app.post<Id>("/api/sessions/:id/generate", {
+      preParsing: this.#admitBody,
       onRequest: this.auth.authorize("generate"),
     }, ({ http, params }) => this.track(this.#generation.session(http, params.id)));
     app.get<Id>("/api/sessions/:id", async ({ params: { id } }) =>

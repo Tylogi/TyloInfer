@@ -1,5 +1,5 @@
-#include "indexed.h"
-#include "engine/backends/cuda/kernels/projection/tq/ops.h"
+#include "plugins/cuda/qwen4/indexed.h"
+#include "plugins/cuda/trellis.h"
 #include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include <cuda_fp16.h>
 #include <cstdint>

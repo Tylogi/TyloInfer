@@ -9,6 +9,7 @@ export interface Hardware {
   sequence?: number;
   stale?: boolean;
   engines?: number;
+  cudaWorkspace?: { managedKvBytes: number; stagingBytes: number };
   cpuName: string | null;
   cpuCores: number | null;
   memoryArchitecture: "unified" | "discrete" | "unknown";

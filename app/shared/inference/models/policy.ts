@@ -16,9 +16,18 @@ export interface RuntimePolicy {
   cacheDirectory: string | null;
 }
 
+interface CacheRestore {
+  model: Model;
+  worker: Model['cacheWorker'];
+  parameters: Record<string, number>;
+}
+
 export class ModelPolicy {
+  private readonly pending = new Map<Model, CacheRestore>();
   private current: RuntimePolicy;
   private updating = false;
+  private readonly budgetWriters = new Set<Model>();
+  readonly #policyWrite = Symbol('policy cache write');
   private readonly defaultDirectory: string | undefined;
   private readonly models: Models;
   constructor(models: Models) {
@@ -32,11 +41,56 @@ export class ModelPolicy {
   }
 
   get mtpEnabled() { return this.current.mtpEnabled; }
-  assertIdle() {
+  assertIdle(model?: Model) {
+    if (model && this.pending.has(model) && this.pending.get(model)!.worker === model.cacheWorker)
+      throw new ServerError(503, 'cache_out_of_sync', 'Retry the cache settings update or reload this model');
     if (this.updating) throw new ServerError(409, 'configuration_busy', 'A settings update is already running');
   }
+  // Keep per-model writes independent, but never overlap a policy snapshot or rollback.
+  async writeBudget<T>(model: Model, write: () => Promise<T>, owner?: symbol): Promise<T> {
+    if (owner === this.#policyWrite) return await write();
+    this.assertIdle(model);
+    if (this.budgetWriters.has(model))
+      throw new ServerError(409, 'configuration_busy', 'A budget update is already running for this model');
+    this.budgetWriters.add(model);
+    try { return await write(); }
+    finally { this.budgetWriters.delete(model); }
+  }
+
+  private async restore(entries: CacheRestore[], cause?: unknown) {
+    const failures: unknown[] = [];
+    for (const entry of entries) {
+      const { model, worker, parameters } = entry;
+      // Replacements start from the committed policy and must never inherit an old worker's limits.
+      try {
+        if (model.cacheWorker === worker) await model.cache('budget', parameters, this.#policyWrite);
+        this.pending.delete(model);
+      } catch (error) {
+        if (model.cacheWorker !== worker) {
+          this.pending.delete(model);
+          continue;
+        }
+        failures.push(error);
+        if (!this.pending.has(model)) {
+          this.pending.set(model, entry);
+          void worker?.then(() => {
+            if (this.pending.get(model) === entry) this.pending.delete(model);
+          });
+        }
+      }
+    }
+    if (failures.length) {
+      const ids = [...this.pending.keys()].map(model => model.id).join(', ');
+      const error = new ServerError(503, 'cache_rollback_failed',
+        `Could not restore cache budgets for ${ids}. Retry the settings update or reload these models.`);
+      error.cause = new AggregateError(failures, 'Cache rollback failed', { cause });
+      throw error;
+    }
+  }
+
   snapshot() {
-    return { ...this.current, residentBytes: this.models.configuration().memoryBudgetBytes,
+    const outOfSyncModels = [...this.pending.keys()].map(model => model.id);
+    return { ...this.current, ...(outOfSyncModels.length ? { outOfSyncModels } : {}), residentBytes: this.models.configuration().memoryBudgetBytes,
       effectiveCacheDirectory: this.models.options.cacheDirectory ?? null };
   }
 
@@ -58,6 +112,8 @@ export class ModelPolicy {
   async configure(input: Partial<RuntimePolicy>) {
     this.models.assertOpen();
     this.assertIdle();
+    if (this.budgetWriters.size)
+      throw new ServerError(409, 'configuration_busy', 'A model budget update is already running');
     for (const [key, value] of Object.entries(input)) {
       if (!(key in this.current)) throw new ServerError(400, 'unknown_configuration', `Unknown policy: ${key}`);
       if (key === 'mtpEnabled') {
@@ -70,6 +126,7 @@ export class ModelPolicy {
     }
     this.updating = true;
     try {
+      if (this.pending.size) await this.restore([...this.pending.values()]);
       const before = this.snapshot(), next = { ...this.current, ...input };
       const changed = Object.keys(input).filter(key => input[key as keyof RuntimePolicy] !== before[key as keyof RuntimePolicy]);
       if (!changed.length) return before;
@@ -83,7 +140,7 @@ export class ModelPolicy {
         if (!(await stat(next.cacheDirectory)).isDirectory()) throw new ServerError(400, 'invalid_directory', 'Select a directory');
       }
       const count = this.models.configuration().maxModels;
-      const applied: { model: Model; parameters: Record<string, unknown> }[] = [];
+      const applied: CacheRestore[] = [];
       try {
         const cacheChanged = changed.some(key => key.startsWith('prefix'));
         if (cacheChanged) for (const model of loaded) {
@@ -102,16 +159,17 @@ export class ModelPolicy {
             changes[parameter] = Math.floor(value / count);
           }
           if (!Object.keys(changes).length) continue;
+          const worker = model.cacheWorker;
           const status = (await model.status()).runtime;
-          if (!status) throw new ServerError(409, 'models_busy', 'Model changed while updating cache budgets');
+          if (!status || model.cacheWorker !== worker) throw new ServerError(409, 'models_busy', 'Model changed while updating cache budgets');
           const previous = {
             target_bytes: Number(status.prefix_cache_max_bytes ?? 0),
             ram_target_bytes: Number(status.prefix_cache_ram_max_bytes ?? 0),
             disk_target_bytes: Number(status.prefix_cache_disk_max_bytes ?? 0),
           };
           const parameters = { ...previous, ...changes };
-          applied.push({ model, parameters: previous });
-          await model.cache('budget', parameters);
+          applied.push({ model, worker, parameters: previous });
+          await model.cache('budget', parameters, this.#policyWrite);
         }
         this.models.assertOpen();
         this.models.database.transaction(() => {
@@ -119,7 +177,7 @@ export class ModelPolicy {
           this.models.database.setSetting('runtimePolicy', next);
         });
       } catch (error) {
-        for (const previous of applied.reverse()) await previous.model.cache('budget', previous.parameters).catch(() => {});
+        await this.restore(applied.reverse(), error);
         throw error;
       }
       this.current = next;

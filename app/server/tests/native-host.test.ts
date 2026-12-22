@@ -16,9 +16,10 @@ import { Engine } from '../../shared/inference/engine.ts';
 import { nativeCacheOptions } from '../../shared/views/nativeViews.ts';
 
 // One full-attention layer with a tiny vocabulary, no downloads or Python.
-async function checkpoint(path: string, videoModel?: 'qwen4' | 'qwen3_5') {
+async function checkpoint(path: string, videoModel?: 'qwen4' | 'qwen4_exp' | 'qwen3_5') {
   const architecture = videoModel ?? 'qwen3_5';
   const video = !!videoModel;
+  const experimental = architecture === 'qwen4_exp';
   const vocabSize = video ? 36 : 32;
   await mkdir(path);
   const save = (file: string, value: unknown) => writeFile(join(path, file), JSON.stringify(value));
@@ -36,8 +37,10 @@ async function checkpoint(path: string, videoModel?: 'qwen4' | 'qwen3_5') {
       model_type: architecture + '_text',
       vocab_size: vocabSize,
       ...(video && { rope_parameters: { mrope_section: [12, 10, 10], mrope_interleaved: true } }),
-      ...(architecture === 'qwen4' && {
-        full_attention_interval: 1, hc_count: 1, hc_lowrank: 8,
+      ...(architecture.startsWith('qwen4') && {
+        full_attention_interval: 1, hc_count: experimental ? 2 : 1, hc_lowrank: 8,
+        ...(experimental && { num_experts: 2, num_experts_per_tok: 1,
+          moe_intermediate_size: 128, shared_expert_intermediate_size: 128 }),
         linear_num_key_heads: 1, linear_num_value_heads: 1, linear_key_head_dim: 64,
         linear_value_head_dim: 64, linear_conv_kernel_dim: 4,
         indexer_n_heads: 1, indexer_head_dim: 64, indexer_compress_ratio: 4, indexer_budget: 2048,
@@ -107,10 +110,24 @@ async function checkpoint(path: string, videoModel?: 'qwen4' | 'qwen3_5') {
   for (const name of ['input_layernorm', 'post_attention_layernorm', 'self_attn.q_norm', 'self_attn.k_norm'])
     weight(block + name, 64);
   for (const key of 'qkvo') weight(block + 'self_attn.' + key + '_proj', key === 'q' ? 128 : 64, 64);
-  weight(block + 'mlp.gate_proj', 128, 64);
-  weight(block + 'mlp.up_proj', 128, 64);
-  weight(block + 'mlp.down_proj', 64, 128);
-  if (architecture === 'qwen4') {
+  if (experimental) {
+    for (const name of [model + 'hyper_connection_mixer', block + 'attn_hyper_connection', block + 'mlp_hyper_connection']) {
+      weight(name + '.hc_norm', 128);
+      weight(name + '.input_mix_weight_down', 8, 128);
+      weight(name + '.input_mix_weight_up', 128, 8);
+      if (!name.endsWith('_mixer')) weight(name + '.block_inject_weight', 2, 128);
+    }
+    weight(block + 'mlp.gate', 2, 64);
+    weight(block + 'mlp.experts.gate_proj', 2, 128, 64);
+    weight(block + 'mlp.experts.up_proj', 2, 128, 64);
+    weight(block + 'mlp.experts.down_proj', 2, 64, 128);
+    weight(block + 'mlp.shared_expert_gate', 1, 64);
+  }
+  const ffn = block + (experimental ? 'mlp.shared_expert.' : 'mlp.');
+  weight(ffn + 'gate_proj', 128, 64);
+  weight(ffn + 'up_proj', 128, 64);
+  weight(ffn + 'down_proj', 64, 128);
+  if (architecture.startsWith('qwen4')) {
     weight(block + 'self_attn.indexer.q_layernorm', 64);
     weight(block + 'self_attn.indexer.k_layernorm', 64);
     weight(block + 'self_attn.indexer.index_qk_proj', 128, 64);
@@ -1145,5 +1162,42 @@ for (const family of ['D1', 'D3'] as const) {
       try { await api.close(); }
       finally { await runtime.close(); }
     }
+  });
+}
+
+for (const family of ['qwen4', 'qwen4_exp'] as const) {
+  test(family + ' loads and decodes single and batched inputs through the shared runtime', native, async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'tylo-family-'));
+    let runtime: InferenceService | undefined;
+    t.after(async () => {
+      try { await runtime?.close(); }
+      finally { await rm(directory, { recursive: true, force: true }); }
+    });
+    const path = join(directory, 'tiny');
+    await checkpoint(path, family);
+    runtime = await InferenceService.open({ directory, executable, maxRequests: 2,
+      runtimeEnvironment: { TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB: '0.125' } });
+    const model = await runtime.models.register(path);
+    await model.load({ contextSize: 128, maxConcurrentRequests: 2, prefixCache: false });
+    const health = await model.capabilities();
+    assert.equal(health.model_type, family);
+    assert.ok(Array.isArray(health.optimization_packages));
+    if (family === 'qwen4_exp') assert.ok(!health.optimization_packages.includes('qwen4'));
+    const generate = async (content: string) => {
+      let text = '', tokens = 0, complete = 0;
+      for await (const event of model.generate([{ role: 'user', content }],
+        { maxTokens: 6, topK: 1, temperature: 0, enableMtp: false })) {
+        if (event.event === 'delta') text += event.delta?.content ?? '';
+        if (event.event === 'usage') tokens = event.usage!.completion_tokens;
+        if (event.event === 'complete') complete++;
+      }
+      assert.equal(complete, 1);
+      assert.equal(tokens, 6);
+      return text;
+    };
+    const single = await generate('ab');
+    const paired = await Promise.all([generate('ab'), generate('abab')]);
+    assert.equal(paired[0], single);
+    assert.equal(model.describe().activeRequests, 0);
   });
 }

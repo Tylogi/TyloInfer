@@ -1,6 +1,6 @@
 #include "model.h"
 #include "weight_quant.h"
-#include "optimizations/dflash2/bridge.h"
+#include "engine/plugins/dflash2/bridge.h"
 
 #include "components/error.h"
 #include "engine/io/path.h"

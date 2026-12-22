@@ -160,9 +160,23 @@ Model load, unload, and configuration wait for the object method result and do n
 deletion of a busy model have mutual-exclusion checks. A failed configuration must not publish an ineffective value as running
 fact. File deletion requires re-validating the deletion token and file identity.
 
+After authentication, HTTP generation and decision routes reserve body bytes before JSON parsing.
+The server counts the declared length or the route limit for chunked uploads against the shared input
+budget. Up to 64 bodies can be read at once. Completing or aborting an upload releases the reservation.
+Model preparation accounts for parsed inputs and attached media separately.
+
 Global configuration includes default load options, model count, request count, memory budget, and remote selection. Load estimates
 return real probe results; when information is missing, they return the unavailability reason. Model file size must not be treated
 directly as resident memory size.
+
+`ModelPolicy` excludes direct cache and memory budget writes during a global update, including rollback.
+Direct writes on different models can proceed concurrently. A failed restore blocks the affected worker
+until a retry succeeds or the worker is replaced.
+
+CUDA hosts report `cudaWorkspace` through `hardware.status`. Packed KV and raw QSA use the managed KV
+reserve. Encoded QSA and ordinary models use the staging floor. An explicit
+`TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB` overrides both defaults. The planner also accounts for larger
+transient attention requirements. Older hosts retain the 1 GiB estimate.
 
 `LoadPlanner` checks GPU, RAM, and SSD capacity separately. The private `KvBudget` computes layered budgets for ordinary KV and QSA.
 Automatic context selection uses the same budget formula at every step. QSA depends on the engine's `qsa_cache_layout` output; when

@@ -1,19 +1,19 @@
-#include "optimizations/qwen4/indexed.h"
-#include "optimizations/qwen4/repeat.h"
-#include "optimizations/qwen4/prefill.h"
-#include "optimizations/qwen4/decode.h"
-#include "optimizations/qwen4/fixed.h"
-#include "optimizations/qwen4/topk.h"
-#include "optimizations/qwen4/tail.h"
-#include "optimizations/qwen4/gdn.h"
-#include "optimizations/qwen4/mmq_prepare.h"
-#include "engine/backends/cuda/kernels/projection/tq/ops.h"
-#include "optimizations/qwen4/router.h"
-#include "optimizations/qwen4/residual.h"
-#include "optimizations/qwen4/gate_up.h"
-#include "optimizations/qwen4/down.h"
+#include "plugins/cuda/qwen4/indexed.h"
+#include "plugins/cuda/qwen4/repeat.h"
+#include "plugins/cuda/qwen4/prefill.h"
+#include "plugins/cuda/qwen4/decode.h"
+#include "plugins/cuda/qwen4/fixed.h"
+#include "plugins/cuda/qwen4/topk.h"
+#include "plugins/cuda/qwen4/tail.h"
+#include "plugins/cuda/qwen4/gdn.h"
+#include "plugins/cuda/qwen4/mmq_prepare.h"
+#include "plugins/cuda/trellis.h"
+#include "plugins/cuda/qwen4/router.h"
+#include "plugins/cuda/qwen4/residual.h"
+#include "plugins/cuda/qwen4/gate_up.h"
+#include "plugins/cuda/qwen4/down.h"
 #include "plugins/qwen4.h"
-#include "optimizations/qwen4/bridge.h"
+#include "engine/plugins/qwen4/bridge.h"
 #include "engine/plugins/cuda.h"
 #include <atomic>
 #include <stdexcept>
@@ -52,23 +52,6 @@ bool available() noexcept {
         return true;
     } catch (...) { return false; }
 }
-static_assert(sizeof(TrellisProjectionView)==64 && alignof(TrellisProjectionView)==8);
-static_assert(offsetof(TrellisProjectionView,words)==0 && offsetof(TrellisProjectionView,descriptors)==8 &&
-    offsetof(TrellisProjectionView,scales)==16 && offsetof(TrellisProjectionView,relative)==24 &&
-    offsetof(TrellisProjectionView,bias)==32 && offsetof(TrellisProjectionView,rows)==40 &&
-    offsetof(TrellisProjectionView,stored_columns)==44 && offsetof(TrellisProjectionView,input_columns)==48 &&
-    offsetof(TrellisProjectionView,gslog)==52 && offsetof(TrellisProjectionView,columns)==56 &&
-    offsetof(TrellisProjectionView,column_offset)==60);
-static_assert(sizeof(TrellisIndexedWideProjectionJob)==200 && alignof(TrellisIndexedWideProjectionJob)==8);
-static_assert(offsetof(TrellisIndexedWideProjectionJob,weight)==0 &&
-    offsetof(TrellisIndexedWideProjectionJob,input_offsets)==64 &&
-    offsetof(TrellisIndexedWideProjectionJob,output_offsets)==128 &&
-    offsetof(TrellisIndexedWideProjectionJob,count)==192);
-static_assert(sizeof(TrellisIndexedProjectionJob)==200 && alignof(TrellisIndexedProjectionJob)==8);
-static_assert(offsetof(TrellisIndexedProjectionJob,second)==64 &&
-    offsetof(TrellisIndexedProjectionJob,input_offsets)==128 &&
-    offsetof(TrellisIndexedProjectionJob,output_offsets)==160 &&
-    offsetof(TrellisIndexedProjectionJob,count)==192);
 bool tq_indexed_short_available() {
     const auto* f=active.load(std::memory_order_acquire);
     return f && f->struct_size>=offsetof(TyloInferQwen4V1,tq_indexed_short_cuda)+sizeof(f->tq_indexed_short_cuda) && f->tq_indexed_short_cuda;
@@ -157,6 +140,27 @@ bool topk256_wide_cuda(const void* logits,bool half_input,int64_t* ids,float* we
     if(!topk256_wide_available())return false;
     char error[256]{};
     return checked(api().topk256_wide_cuda(logits,half_input,ids,weights,scale,stream,error,sizeof(error)),error);
+}
+int decode_scratch_words(int rows, int columns, int count) {
+    const auto* f = active.load(std::memory_order_acquire);
+    if (!f || f->struct_size < offsetof(TyloInferQwen4V1, decode_scratch_words) + sizeof(f->decode_scratch_words)
+        || !f->decode_scratch_words) return 0;
+    return f->decode_scratch_words(rows, columns, count);
+}
+bool supports_prefill(int rows, int columns, int major, int minor, int patch) {
+    const auto* f = active.load(std::memory_order_acquire);
+    return f && f->struct_size >= offsetof(TyloInferQwen4V1, supports_prefill) + sizeof(f->supports_prefill)
+        && f->supports_prefill && f->supports_prefill(rows, columns, major, minor, patch) > 0;
+}
+bool supports_fixed_experts(int input, int hidden, int output, int routes) {
+    const auto* f = active.load(std::memory_order_acquire);
+    return f && f->struct_size >= offsetof(TyloInferQwen4V1, supports_fixed_experts) + sizeof(f->supports_fixed_experts)
+        && f->supports_fixed_experts && f->supports_fixed_experts(input, hidden, output, routes) > 0;
+}
+bool supports_shared_gate(int width) {
+    const auto* f = active.load(std::memory_order_acquire);
+    return f && f->struct_size >= offsetof(TyloInferQwen4V1, supports_shared_gate) + sizeof(f->supports_shared_gate)
+        && f->supports_shared_gate && f->supports_shared_gate(width) > 0;
 }
 bool tq_fixed_available() {
     const auto& f=api();

@@ -1,6 +1,6 @@
 #include "plugins/dflash2.h"
-#include "engine/backends/cuda/kernels/attention/dflash2/selector.cuh"
-#include "engine/generation/mtp/block_width.h"
+#include "plugins/cuda/dflash2/selector.cuh"
+#include "plugins/mtp/block_width.h"
 #include <cstdio>
 #include <cstring>
 

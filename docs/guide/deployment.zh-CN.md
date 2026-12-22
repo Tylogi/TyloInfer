@@ -67,8 +67,9 @@ Auto 会保留专家传输缓冲区，并在支持的整层路径中临时借用
 
 CUDA TQ 缓存将显存淘汰的专家优先移入 RAM；RAM 预算或物理内存不足时才丢弃缓存，
 后续按需从 SSD 重读。RAM 预加载保留工作区和系统余量，不再固定空出一半可用内存。
-TQ prefill 根据实际工作区请求回收专家缓存。加载和 decode 的空闲显存余量由
-`TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB` 控制，默认 4 GiB；它不是已经分配的计算缓冲区。
+TQ prefill 根据实际工作区请求回收专家缓存。CUDA 主机向加载规划器提供两档默认显存预留值。
+打包 KV 和原始 QSA 预留 4 GiB，编码 QSA 和普通模型的工作区按至少 1 GiB 估算。
+可用 `TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB` 覆盖这两个默认值。实际计算需要更多空间时，规划器按较大值估算。
 直接设为 0 虽可提高加载时的权重驻留量，但可能增加后续换入换出和分配器碎片。
 `TYLOINFER_MOE_HOST_CACHE_BYTES` 和 `TYLOINFER_MOE_HOST_PHYSICAL_BYTES` 的旧手工限制
 可能阻止剩余专家进入 RAM；通常省略它们。不要用 `--moe-gpu-cache-gb 0` 表示

@@ -1,7 +1,7 @@
 #include "dependent.cuh"
 // Private Qwen4 softmax routing. Original per-lane sum order, selected-weight
 // normalization and lower-ID tie resolution are retained.
-#include "topk.h"
+#include "plugins/cuda/qwen4/topk.h"
 #include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>

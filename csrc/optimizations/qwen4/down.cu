@@ -1,5 +1,5 @@
 #include "dependent.cuh"
-#include "down.h"
+#include "plugins/cuda/qwen4/down.h"
 #include "engine/backends/cuda/kernels/async_copy.cuh"
 #include "engine/backends/cuda/kernels/moe/route_tiles.cuh"
 #include "engine/weights/encoding/gguf_quant.h"

@@ -124,6 +124,16 @@ typedef struct TyloInferQwen4V1 {
     /* Optional batched softmax routing, one packet of eight choices per row. */
     int32_t (TYLOINFER_PLUGIN_CALL *topk256_rows_cuda)(const void* logits,int32_t half_input,
         int32_t* ids,float* weights,int32_t rows,float scale,void* stream,char* error,size_t capacity);
+    /* Optional shape queries. Without a query the host uses its generic path.
+       The original launch signatures cannot convey dimensions to a kernel. */
+    int32_t (TYLOINFER_PLUGIN_CALL *supports_fixed_experts)(
+        int32_t input, int32_t hidden, int32_t output, int32_t routes);
+    int32_t (TYLOINFER_PLUGIN_CALL *supports_shared_gate)(int32_t width);
+    /* Returns required scratch words per projection, or zero if declined.
+       count == 1 selects decode, larger counts use the grouped launch. */
+    int32_t (TYLOINFER_PLUGIN_CALL *decode_scratch_words)(int32_t rows, int32_t columns, int32_t count);
+    int32_t (TYLOINFER_PLUGIN_CALL *supports_prefill)(int32_t rows, int32_t columns,
+        int32_t blas_major, int32_t blas_minor, int32_t blas_patch);
 } TyloInferQwen4V1;
 #ifdef __cplusplus
 }

@@ -1,11 +1,15 @@
 # Optimization packages
 
-Core includes the default kernels. Each CUDA package adds kernels for one model family or draft head.
+Core includes the default kernels. CUDA packages add optional kernels for compatible model operators or draft heads.
 
 | Package | Activated when | Core log |
 | --- | --- | --- |
-| `qwen4` | Loading a Qwen4 target model | `model_optimization=qwen4` |
+| `qwen4` | Loading a compatible TQ or GGUF Qwen4 or Flash-Next model | `model_optimization=qwen4` |
 | `dflash2` | Loading a supported DFlash2 draft head | `draft_optimization=dflash2` |
+
+Flash-Next uses the Qwen4 package for compatible routing and expert operations. Other operators
+continue to use the built-in implementation. The log identifies the selected adapter for the model.
+Individual operators can still fall back to built-in kernels.
 
 The packages work independently and can run together. The DFlash2 package accelerates draft selection. For adaptive greedy decoding it uses
 draft confidence, the fraction of short prefixes accepted so far in this request, and measured verification

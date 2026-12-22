@@ -2495,3 +2495,149 @@ test('a text-only model rejects images and video before decoding', async t => {
   await assert.rejects(model.decide({ state: 'x', media: content }), { code: 'video_unavailable' });
   assert.equal(model.describe().activeRequests, 0);
 });
+
+test('preparation is bounded before cloning and cancellation frees waiting requests', { timeout: 8000 }, async t => {
+  const f = await fixture({ maxRequests: 1 });
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await model.load();
+  const entered = Promise.withResolvers<void>();
+  const hold = Promise.withResolvers<void>();
+  const first = model.generate([{ role: 'user', content: 'first' }], {}, async () => {
+    entered.resolve();
+    await hold.promise;
+  });
+  const reading = first.next();
+  await entered.promise;
+  const controllers = Array.from({ length: 63 }, () => new AbortController());
+  const queued = controllers.map(controller => model.generate([{ role: 'user', content: 'queued' }],
+    { signal: controller.signal }).next().catch(error => error));
+  try {
+    assert.equal(model.describe().activeRequests, 64);
+    await assert.rejects(model.decide({ state: 'overflow' }), { code: 'runtime_busy' });
+    await assert.rejects(model.generate([{ role: 'user', content: 'overflow' }]).next(), { code: 'runtime_busy' });
+    assert.equal(model.describe().activeRequests, 64);
+    for (const controller of controllers) controller.abort();
+    const cancelled = await Promise.all(queued);
+    assert.ok(cancelled.every(error => error.name === 'AbortError' || error.code === 'cancelled'));
+    assert.equal(model.describe().activeRequests, 1);
+  } finally {
+    hold.resolve();
+    for (const controller of controllers) controller.abort();
+    await reading;
+    await first.return(undefined);
+  }
+  assert.equal((await model.decide({ state: 'after' })).decision, 'yes');
+  assert.equal(model.describe().activeRequests, 0);
+});
+
+test('input byte reservations are shared and released on errors', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  const release = f.models.inputBudget.reserve(1024 ** 3 - 10);
+  try {
+    await assert.rejects(model.generate([{ role: 'user', content: 'busy' }]).next(), { code: 'runtime_busy' });
+    await assert.rejects(model.decide({ state: 'busy' }), { code: 'runtime_busy' });
+    assert.equal(model.describe().activeRequests, 0);
+    assert.equal(model.describe().state, 'unloaded');
+  } finally { release(); }
+  await assert.rejects(model.generate([]).next(), { code: 'empty_messages' });
+  f.models.inputBudget.reserve(1024 ** 3)();
+});
+
+test('a failed cache rollback isolates the worker and retries even for unchanged policy', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  f.models.configure({ maxModels: 2 });
+  await writeFile(join(f.directory, 'second.tq'), 'weight');
+  const first = await f.models.get('fixture');
+  const second = await f.models.get('second');
+  await first.load();
+  await second.load();
+  await f.models.policy.configure({ prefixRamBytes: 8192 });
+  const changes: number[] = [];
+  let cannotRestore = true;
+  const status = first.status.bind(first);
+  t.mock.method(first, 'status', async () => {
+    const result = await status();
+    return { ...result, runtime: { ...result.runtime, prefix_cache_ram_max_bytes: 4096 } };
+  });
+  t.mock.method(first, 'cache', async (_action: string, p: Record<string, number>) => {
+    changes.push(p.ram_target_bytes!);
+    if (cannotRestore && p.ram_target_bytes === 4096) throw new Error('restore failed');
+    return {};
+  });
+  t.mock.method(second, 'cache', async (_action: string, p: Record<string, number>) => {
+    if (p.ram_target_bytes === 8192) throw new Error('update failed');
+    return {};
+  });
+  const policy = f.models.policy;
+  await assert.rejects(policy.configure({ prefixRamBytes: 16384 }), { code: 'cache_rollback_failed' });
+  assert.deepEqual(policy.snapshot().outOfSyncModels, [first.id]);
+  assert.equal(policy.snapshot().prefixRamBytes, 8192);
+  await assert.rejects(first.decide({}), { code: 'cache_out_of_sync' });
+  assert.equal((await second.decide({})).decision, 'yes');
+  await assert.rejects(policy.configure({ prefixRamBytes: 8192 }), { code: 'cache_rollback_failed' });
+  cannotRestore = false;
+  await policy.configure({ prefixRamBytes: 8192 });
+  assert.deepEqual(changes, [8192, 4096, 4096, 4096]);
+  assert.equal(policy.snapshot().outOfSyncModels, undefined);
+  assert.equal((await first.decide({})).decision, 'yes');
+
+  cannotRestore = true;
+  await assert.rejects(policy.configure({ prefixRamBytes: 16384 }), { code: 'cache_rollback_failed' });
+  await first.unload();
+  await first.load();
+  changes.length = 0;
+  await policy.configure({ prefixRamBytes: 8192 });
+  assert.deepEqual(changes, []);
+  assert.equal(policy.snapshot().outOfSyncModels, undefined);
+});
+
+test('a policy change protects the cache snapshot through rollback from direct writes', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  f.models.configure({ maxModels: 2 });
+  await writeFile(join(f.directory, 'second.tq'), 'weight');
+  const first = await f.models.get('fixture');
+  const second = await f.models.get('second');
+  await first.load();
+  await second.load();
+  const policy = f.models.policy;
+  await policy.configure({ prefixRamBytes: 8192 });
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  t.mock.method(second, 'status', async () => {
+    started.resolve();
+    await resume.promise;
+    throw new Error('second model unavailable');
+  });
+  const updating = assert.rejects(policy.configure({ prefixRamBytes: 16384 }), /second model unavailable/);
+  await started.promise;
+  try {
+    await assert.rejects(first.cache('budget', { ram_target_bytes: 6144 }), { code: 'configuration_busy' });
+    await assert.rejects(first.memoryBudget({}), { code: 'configuration_busy' });
+  } finally { resume.resolve(); }
+  await updating;
+  assert.equal(policy.snapshot().prefixRamBytes, 8192);
+  await first.cache('budget', { ram_target_bytes: 6144 });
+});
+
+test('concurrent direct writes exclude policy changes and release the reservation on error', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await model.load();
+  const policy = f.models.policy;
+  const resume = Promise.withResolvers<void>();
+  const engine = (model as unknown as { engine: { request: () => Promise<unknown> } }).engine;
+  t.mock.method(engine, 'request', () => resume.promise, { times: 1 });
+  const writing = assert.rejects(model.cache('budget', { ram_target_bytes: 6144 }), /write failed/);
+  try {
+    await assert.rejects(policy.configure({ prefixRamBytes: 8192 }), { code: 'configuration_busy' });
+    await assert.rejects(model.memoryBudget({}), { code: 'configuration_busy' });
+  } finally { resume.reject(new Error('write failed')); }
+  await writing;
+  await policy.configure({ prefixRamBytes: 8192 });
+});

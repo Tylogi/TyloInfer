@@ -1,4 +1,4 @@
-#include "optimizations/dflash2/bridge.h"
+#include "engine/plugins/dflash2/bridge.h"
 #include "engine/plugins/cuda.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/ops/ops.h"

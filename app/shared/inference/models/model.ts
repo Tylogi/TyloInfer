@@ -6,6 +6,7 @@ import { Engine, type Realtime } from '../engine.ts';
 import { validateMediaCapabilities, visionInputs } from '../media/capabilities.ts';
 import { validateMediaInput } from '../media/validation.ts';
 import { guardObserver, ServerError } from '../errors.ts';
+import { maxInFlightRequests, PreparationQueue } from './admission.ts';
 import { RequestLifetime, waitWithSignal } from '../wait.ts';
 import type { LoadProgress } from '../load-progress.ts';
 import type { GenerationEvent, GenerationOptions, Message, MessagePart, Usage } from '../types.ts';
@@ -62,6 +63,7 @@ export class Model {
   private state: ModelDescription['state'] = 'unloaded';
   private error: string | undefined;
   private readonly active = new Set<RequestLifetime>();
+  private readonly preparation = new PreparationQueue();
   private readonly forwarding = new Set<string>();
   private requestLifetime = new AbortController();
   private configuring?: Promise<void>;
@@ -524,8 +526,11 @@ export class Model {
         },
         onLog: (entry) => this.models.recordLog(this.id, entry),
       });
-      await this.engine.start();
       const engine = this.engine;
+      // start() creates the process lifetime synchronously, before its first await.
+      const starting = engine.start();
+      const reportPackages = this.models.optimizations.trackWorker(engine.finished);
+      await starting;
       void engine.finished.then(() => {
         if (this.engine === engine) {
           this.models.release(this.id);
@@ -542,6 +547,7 @@ export class Model {
           'runtime_identity',
           'Runtime did not confirm the requested model identity and health',
         );
+      reportPackages(health.optimization_packages);
       if (settings.kvQuantizationBits) {
         const status = await this.engine.request('status');
         const active = relative
@@ -724,6 +730,7 @@ export class Model {
     acceptInput?: () => Promise<void>,
   ): AsyncGenerator<GenerationEvent> {
     const { signal } = request;
+    let preparation: ReturnType<PreparationQueue['request']> | undefined;
     let unwatch: (() => void) | undefined;
     let usage: Usage | undefined;
     let metrics: Record<string, unknown> | undefined;
@@ -763,7 +770,10 @@ export class Model {
     };
     let prepared: PreparedInput | undefined;
     try {
-      const media = validateMediaInput(messages, this.models.options.media, options.enableVision);
+      preparation = this.preparation.request(this.models.inputBudget, [messages, options],
+        settings.maxConcurrentRequests ?? this.models.configuration().maxRequests, signal);
+      await preparation.enter();
+      const media = validateMediaInput(messages, this.models.options.media, options.enableVision, preparation.reserveMedia);
       let snapshot = structuredClone(messages);
       if (options.systemPrompt !== undefined)
         snapshot = [
@@ -778,6 +788,7 @@ export class Model {
         ? [{ node: this.models.node(this.record.nodeId), modelId: this.record.remoteId! }]
         : this.models.candidates(this.id);
       await this.resolveMedia(snapshot, candidates.length > 0, signal);
+      if (candidates.length) preparation.ready();
       for (const candidate of candidates) {
         let emitted = false;
         try {
@@ -830,6 +841,7 @@ export class Model {
       let retried = false;
       while (true) {
         const output = dialect ? modelOutput(dialect, { ...options, signal }) : {};
+        if (candidates.length || retried) await preparation.enter();
         prepared = { ...await this.prepareInput(snapshot, this.inputs, signal, cache), ...output };
         const input = prepared.messages;
         const params = this.generationParameters(input, {
@@ -848,6 +860,7 @@ export class Model {
           (params.input as Record<string, unknown>).preformatted_prompt = prepared.prompt;
         let emitted = false;
         try {
+          preparation.ready();
           for await (const raw of engine.stream('generate', params, signal, error => scope.abort(error))) {
             emitted = true;
             const frame = generationEvent(raw);
@@ -888,6 +901,7 @@ export class Model {
       try {
         await prepared?.cleanup();
       } finally {
+        preparation?.release();
         this.release(request);
       }
     }
@@ -952,7 +966,9 @@ export class Model {
 
   private admit(signal?: AbortSignal): RequestLifetime {
     this.assertCurrentCheckpoint();
-    this.models.policy.assertIdle();
+    this.models.policy.assertIdle(this);
+    if (this.active.size >= maxInFlightRequests)
+      throw new ServerError(429, 'runtime_busy', 'The model request queue is full');
     const request = new RequestLifetime(this.requestLifetime.signal, signal);
     request.signal.throwIfAborted();
     clearTimeout(this.idleTimer);
@@ -1123,12 +1139,16 @@ export class Model {
     const request = this.admit(options.signal);
     const { signal } = request;
     let prepared: PreparedInput | undefined;
+    let preparation: ReturnType<PreparationQueue['request']> | undefined;
     try {
+      preparation = this.preparation.request(this.models.inputBudget, [media, input],
+        this.models.effectiveSettings(this.id).maxConcurrentRequests ?? this.models.configuration().maxRequests, signal);
+      await preparation.enter();
       if ('mfq_multimodal' in input || 'media_prompt' in input)
         throw new ServerError(400, 'invalid_media', 'Decision requests cannot supply prepared tensors');
       const messages: Message[] = media?.length ? [{ role: 'user', content: media }] : [];
       const storage = this.models.options.media;
-      const summary = validateMediaInput(messages, storage);
+      const summary = validateMediaInput(messages, storage, undefined, preparation.reserveMedia);
       if (media && summary.images + summary.videos !== media.length)
         throw new ServerError(400, 'invalid_media', 'Decision media must be image or video parts');
       if (this.record.nodeId) {
@@ -1174,11 +1194,13 @@ export class Model {
         input.media_prompt = prepared.messages[0]!.content;
       }
       signal.throwIfAborted();
+      preparation.ready();
       return await this.engine!.request('decide', { ...input, model: this.id }, 1_800_000, signal);
     } finally {
       try {
         await prepared?.cleanup();
       } finally {
+        preparation?.release();
         this.release(request);
       }
     }
@@ -1261,9 +1283,14 @@ export class Model {
     return await this.readRuntime('health', signal) ?? { loaded: false };
   }
 
+  get cacheWorker(): Promise<void> | undefined {
+    return this.engine?.alive ? this.engine.finished : undefined;
+  }
+
   async cache(
     action: 'clear' | 'trim' | 'budget' | 'refresh',
     params: Record<string, unknown> = {},
+    owner?: symbol,
   ): Promise<Record<string, unknown>> {
     this.usable();
     if (!['clear', 'trim', 'budget', 'refresh'].includes(action))
@@ -1274,7 +1301,10 @@ export class Model {
       throw new ServerError(409, 'prefix_cache_disabled', 'Enable prefix caching before changing its budget');
     if (this.active.size && ['clear', 'trim'].includes(action))
       throw new ServerError(409, 'model_busy', 'Model has active requests');
-    const result = await this.engine.request(`cache.${action}`, params, 1_800_000);
+    const engine = this.engine;
+    if (action === 'budget')
+      return this.models.policy.writeBudget(this, () => engine.request('cache.budget', params, 1_800_000), owner);
+    const result = await engine.request(`cache.${action}`, params, 1_800_000);
     if (action === 'clear') this.videoCache.clear();
     return result;
   }
@@ -1287,7 +1317,8 @@ export class Model {
         'model_unloaded',
         'Load the model before changing its memory budget',
       );
-    return await this.engine.request('memory.budget', params);
+    const engine = this.engine;
+    return this.models.policy.writeBudget(this, () => engine.request('memory.budget', params));
   }
 
   async forkContext(source: string, target: string): Promise<void> {

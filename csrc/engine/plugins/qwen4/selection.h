@@ -11,8 +11,8 @@ enum class Format { unsupported, gguf, tq };
 
 // Called while loading the model, before CUDA graph capture. Format switches
 // belong to this package; changing one never changes the other format's path.
-inline Format select_format(const ModelSource* source, std::string_view backbone) {
-    if (!source || (backbone != "qwen4" && backbone != "qwen4_moe")) return Format::unsupported;
+inline Format select_format(const ModelSource* source) {
+    if (!source) return Format::unsupported;
     bool tq = false;
     for (const auto& tensor : source->tensors())
         tq |= tensor.dtype == "TQ";

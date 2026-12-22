@@ -9,6 +9,7 @@ import { RequestLifetime, waitWithSignal } from '../wait.ts';
 import { Database } from '../db/database.ts';
 import { errorMessage, ServerError } from '../errors.ts';
 import { Model, mergeLoadSettings, type LoadOptions, type ModelDescription } from './model.ts';
+import { InputBudget } from './admission.ts';
 import { ModelPolicy } from './policy.ts';
 import type {
   CacheProfile,
@@ -115,6 +116,7 @@ type MetricWindow = Record<typeof metricSums[number], number> & {
 export class Models {
   private readonly metricWindows: Partial<Record<'all' | 'since', MetricWindow & { since?: string }>> = {};
   readonly policy: ModelPolicy;
+  readonly inputBudget = new InputBudget();
   readonly database: Database;
   readonly optimizations: Optimizations;
   readonly options: ModelsOptions;
@@ -136,7 +138,7 @@ export class Models {
   constructor(database: Database, options: ModelsOptions) {
     this.database = database;
     this.configuredRoots = new Set(options.roots.map(root => resolve(root)));
-    this.optimizations = new Optimizations(options, () => this.reservations.size > 0);
+    this.optimizations = new Optimizations(options);
     this.options = {
       ...options,
       roots: [...new Set([...this.configuredRoots, ...database.getSetting<string[]>('modelRoots', [])])],

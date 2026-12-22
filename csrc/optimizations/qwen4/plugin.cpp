@@ -1,17 +1,18 @@
-#include "optimizations/qwen4/indexed.h"
-#include "optimizations/qwen4/repeat.h"
-#include "optimizations/qwen4/prefill.h"
-#include "optimizations/qwen4/decode.h"
-#include "optimizations/qwen4/fixed.h"
-#include "optimizations/qwen4/topk.h"
-#include "optimizations/qwen4/tail.h"
-#include "optimizations/qwen4/gdn.h"
-#include "optimizations/qwen4/mmq_prepare.h"
-#include "engine/backends/cuda/kernels/projection/tq/ops.h"
-#include "optimizations/qwen4/router.h"
-#include "optimizations/qwen4/residual.h"
-#include "optimizations/qwen4/gate_up.h"
-#include "optimizations/qwen4/down.h"
+#include "geometry.h"
+#include "plugins/cuda/qwen4/indexed.h"
+#include "plugins/cuda/qwen4/repeat.h"
+#include "plugins/cuda/qwen4/prefill.h"
+#include "plugins/cuda/qwen4/decode.h"
+#include "plugins/cuda/qwen4/fixed.h"
+#include "plugins/cuda/qwen4/topk.h"
+#include "plugins/cuda/qwen4/tail.h"
+#include "plugins/cuda/qwen4/gdn.h"
+#include "plugins/cuda/qwen4/mmq_prepare.h"
+#include "plugins/cuda/trellis.h"
+#include "plugins/cuda/qwen4/router.h"
+#include "plugins/cuda/qwen4/residual.h"
+#include "plugins/cuda/qwen4/gate_up.h"
+#include "plugins/cuda/qwen4/down.h"
 #include "plugins/qwen4.h"
 #include "engine/backends/cuda/native/env.h"
 #include <cstdio>
@@ -148,13 +149,6 @@ int32_t TYLOINFER_PLUGIN_CALL launch_tq_decode_f32_cuda(
             scratch, output, static_cast<cudaStream_t>(stream));
     });
 }
-static_assert(sizeof(TrellisProjectionView)==64 && alignof(TrellisProjectionView)==8);
-static_assert(offsetof(TrellisProjectionView,words)==0 && offsetof(TrellisProjectionView,descriptors)==8 &&
-    offsetof(TrellisProjectionView,scales)==16 && offsetof(TrellisProjectionView,relative)==24 &&
-    offsetof(TrellisProjectionView,bias)==32 && offsetof(TrellisProjectionView,rows)==40 &&
-    offsetof(TrellisProjectionView,stored_columns)==44 && offsetof(TrellisProjectionView,input_columns)==48 &&
-    offsetof(TrellisProjectionView,gslog)==52 && offsetof(TrellisProjectionView,columns)==56 &&
-    offsetof(TrellisProjectionView,column_offset)==60);
 int32_t TYLOINFER_PLUGIN_CALL launch_tq_fixed_cuda(
         const void* gate, const void* up, const void* down, int32_t view_bytes,
         const void* ids, int32_t id_bytes, const void* input, const float* weights,
@@ -212,6 +206,24 @@ int32_t TYLOINFER_PLUGIN_CALL launch_topk256_rows_cuda(const void* logits, int32
     return protect(error, capacity, [&] { return topk256_rows_cuda(logits, half_input, ids, weights,
         rows, scale, static_cast<cudaStream_t>(stream)); });
 }
+// The fixed launches in fixed.cu and tail.cu bake these extents into their grids.
+int32_t TYLOINFER_PLUGIN_CALL supports_fixed_experts(
+        int32_t input, int32_t hidden, int32_t output, int32_t routes) noexcept {
+    return input == 2048 && hidden == 512 && output == 2048 && routes == 8;
+}
+int32_t TYLOINFER_PLUGIN_CALL supports_shared_gate(int32_t width) noexcept {
+    return width == 2048;
+}
+int32_t TYLOINFER_PLUGIN_CALL decode_scratch_words(int32_t rows, int32_t columns, int32_t count) noexcept {
+    return scratch_words(rows, columns, count);
+}
+int32_t TYLOINFER_PLUGIN_CALL supports_prefill(int32_t rows, int32_t columns,
+        int32_t blas_major, int32_t blas_minor, int32_t blas_patch) noexcept {
+    // The ordered K128 partials reproduce this pedantic cuBLAS reduction.
+    return blas_major == 13 && blas_minor == 1 && blas_patch == 0 &&
+        (columns == 2048 || columns == 4096 || columns == 8192) && rows > 0 &&
+        rows <= 12288 && rows % ((8 << 20) / (columns * 4)) == 0;
+}
 const TyloInferQwen4V1 functions{sizeof(TyloInferQwen4V1), TYLOINFER_QWEN4_INTERFACE_VERSION,
     launch_repeat_hidden_cuda,
     launch_router_projection_cuda,
@@ -225,13 +237,14 @@ const TyloInferQwen4V1 functions{sizeof(TyloInferQwen4V1), TYLOINFER_QWEN4_INTER
     launch_tq_decode_f32_cuda,
     launch_tq_fixed_cuda, launch_topk256_cuda, launch_tq_wide_cuda,launch_tq_shared_gate_cuda,launch_tq_gr_up_cuda,launch_tq_gr_down_cuda,launch_tq_gdn_decode_cuda,launch_mmq_scaled_cuda,launch_tq_indexed_down_cuda,launch_tq_indexed_short_cuda,
     launch_residual_activate_mix_q8_half_cuda,launch_residual_finalize_q8_cuda,launch_topk256_wide_cuda,
-    launch_topk256_rows_cuda};
+    launch_topk256_rows_cuda, supports_fixed_experts, supports_shared_gate,
+    decode_scratch_words, supports_prefill};
 const void* TYLOINFER_PLUGIN_CALL get_interface(const char* name, uint32_t version) noexcept {
     return name && std::strcmp(name, TYLOINFER_QWEN4_INTERFACE) == 0 &&
         version == TYLOINFER_QWEN4_INTERFACE_VERSION ? &functions : nullptr;
 }
 const TyloInferPluginV1 plugin{sizeof(TyloInferPluginV1), TYLOINFER_PLUGIN_ABI,
-    TYLOINFER_PLUGIN_CUDA, CUDART_VERSION / 1000, "qwen4", "1.21.0", probe, get_interface};
+    TYLOINFER_PLUGIN_CUDA, CUDART_VERSION / 1000, "qwen4", "1.22.0", probe, get_interface};
 }
 extern "C" TYLOINFER_PLUGIN_EXPORT const TyloInferPluginV1* TYLOINFER_PLUGIN_CALL
 tyloinfer_optimization_query(const TyloInferPluginHostV1* host) noexcept {

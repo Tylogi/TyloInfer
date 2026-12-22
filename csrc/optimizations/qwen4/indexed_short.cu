@@ -1,9 +1,9 @@
-#include "indexed.h"
+#include "plugins/cuda/qwen4/indexed.h"
 #define TRELLIS_FIXED_BOOK 1
 #define TRELLIS_NORMALIZED_WINDOW 1
 #define TRELLIS_PAIR_BOOK 1
 #include "engine/backends/cuda/kernels/projection/tq/decode.cuh"
-#include "engine/backends/cuda/kernels/projection/tq/ops.h"
+#include "plugins/cuda/trellis.h"
 #include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include <algorithm>
 #include <cmath>
