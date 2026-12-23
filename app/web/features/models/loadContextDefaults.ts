@@ -20,7 +20,7 @@ export function readLoadContext(model?: string): LoadContextDefaults {
     const result = structuredClone(DEFAULT_LOAD_CONTEXT);
     if (Number.isSafeInteger(value.context_size) && value.context_size >= 512 && value.context_size <= 2147483647)
       result.context_size = value.context_size;
-    for (const field of ['automatic', 'ssd_kv', 'ram_preallocated', 'vram_preallocated'] as const)
+    for (const field of ['automatic', 'ssd_kv', 'ram_preallocated', 'vram_preallocated', 'deterministic'] as const)
       if (typeof value[field] === 'boolean') result[field] = value[field];
     if (typeof value.kv_quantization?.enabled === 'boolean' && [2, 2.5, 3, 3.5, 4, 6, 8].includes(value.kv_quantization.bits))
       result.kv_quantization = { enabled: true, bits: value.kv_quantization.enabled ? value.kv_quantization.bits : 8, algorithm: 'turboquant' };

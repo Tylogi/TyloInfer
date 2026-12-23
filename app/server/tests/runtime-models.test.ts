@@ -2279,6 +2279,20 @@ test('GGUF discovery groups auxiliary tensors without counting or loading them a
   assert.equal(other.describe().gguf?.projectorId, undefined);
 });
 
+test('deterministic mode is optional, validated and forwarded at load time', async t => {
+  const f = await fixture({ runtimeEnvironment: { TYLOINFER_DETERMINISTIC: '0' } });
+  t.after(() => f.close());
+  await writeFile(f.executable, fakeEngine.replace('active:active.size,args:',
+    'deterministic:process.env.TYLOINFER_DETERMINISTIC,active:active.size,args:'));
+  const model = await f.models.get('fixture');
+  await assert.rejects(model.load({ deterministic: 'false' as unknown as boolean }), /deterministic must be boolean/);
+  for (const [settings, expected] of [[{}, '0'], [{ deterministic: true }, '1'], [{ deterministic: false }, '0']] as const) {
+    await model.load(settings);
+    assert.equal((await model.status()).runtime?.deterministic, expected);
+    await model.unload();
+  }
+});
+
 test('native MTP companions are validated, forwarded and can replace an external draft', async t => {
   const f = await fixture({ runtimeEnvironment: { TEST_PAIR: '1' } });
   t.after(() => f.close());

@@ -216,6 +216,22 @@ it('switches from native MTP to an external draft and submits once from the dial
   await waitFor(() => expect(load).toHaveBeenCalledExactlyOnceWith('sample', expect.objectContaining({ mtpModelId: null, draftModelId: 'external-head', draftEnabled: true })));
 });
 
+it.each([false, true])('changes the saved CUDA deterministic mode from %s', async initial => {
+  const unloaded = { ...model, state: 'unloaded', settings: { deterministic: initial } };
+  const configure = vi.fn().mockResolvedValue(true);
+  render(wrap(<ModelsContent state={{ models: [unloaded] }} actions={{ configure }} api={{ cacheProfile: async () => null }} write={{}}
+    refresh={vi.fn()} tr={tr} directoryOpen={false} onDirectoryChange={vi.fn()}
+    values={{ ...values, instances: { value: { data: [] } } }} />));
+  fireEvent.click(screen.getByRole('button', { name: 'Configure model: Sample-QSA' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Residency and device' }));
+  const toggle = screen.getByRole('switch', { name: 'Deterministic mode' });
+  expect(toggle).toHaveAttribute('aria-checked', String(initial));
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+  await waitFor(() => expect(configure).toHaveBeenCalledExactlyOnceWith('sample',
+    expect.objectContaining({ deterministic: !initial })));
+});
+
 it.each(['save', 'load'])('submits no draft head through the %s button beside the main load action', async action => {
   const unloaded = { ...model, state: 'unloaded', settings: { mtpModelId: 'old-head', draftEnabled: true, loadNativeMtp: true } };
   const load = vi.fn().mockResolvedValue(true), configure = vi.fn().mockResolvedValue(true);

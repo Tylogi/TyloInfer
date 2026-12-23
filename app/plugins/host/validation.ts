@@ -9,13 +9,13 @@ export const validPayload = (value: any): boolean => {
 };
 const numericOptions = ['maxConcurrentRequests', 'contextSize', 'prefillChunkSize', 'kvQuantizationBits', 'kvGpuBudgetBytes', 'kvRamBudgetBytes', 'prefixCacheRamBytes', 'prefixCacheDiskBytes', 'qsaKvBudgetBytes', 'qsaKvRamBudgetBytes', 'idleTimeoutSeconds', 'residentMemoryBytes', 'maxContextSize', 'reservePercent'];
 export function loadOptions(value: any): boolean {
-  return fields(value, [...numericOptions, 'moeGpuCacheGb', 'yarn', 'prefixCache', 'pinned', 'deviceIds', 'kvPlacement', 'draftModelId', 'mtpModelId', 'draftEnabled', 'loadNativeMtp', 'streamLayerWeights', 'jevModelId', 'jevPriority', 'kvAllocation', 'kvRamPreallocated', 'qsaMode', 'automaticContext', 'kvVramPreallocated', 'companionPaths']) && Object.entries(value).every(([key, entry]) => {
+  return fields(value, [...numericOptions, 'moeGpuCacheGb', 'yarn', 'prefixCache', 'pinned', 'deviceIds', 'kvPlacement', 'draftModelId', 'mtpModelId', 'draftEnabled', 'loadNativeMtp', 'deterministic', 'streamLayerWeights', 'jevModelId', 'jevPriority', 'kvAllocation', 'kvRamPreallocated', 'qsaMode', 'automaticContext', 'kvVramPreallocated', 'companionPaths']) && Object.entries(value).every(([key, entry]) => {
     if (entry === undefined) return true;
     if (key === 'kvQuantizationBits') return [0, 2, 2.5, 3, 3.5, 4, 6, 8].includes(Number(entry)) && typeof entry === 'number';
     if (key === 'maxConcurrentRequests') return integer(entry, 1, 32);
     if (numericOptions.includes(key)) return integer(entry);
     if (key === 'moeGpuCacheGb') return typeof entry === 'number' && Number.isFinite(entry) && entry >= 0;
-    if (['yarn', 'prefixCache', 'pinned', 'kvRamPreallocated', 'automaticContext', 'kvVramPreallocated', 'draftEnabled', 'loadNativeMtp', 'streamLayerWeights'].includes(key)) return typeof entry === 'boolean';
+    if (['yarn', 'prefixCache', 'pinned', 'kvRamPreallocated', 'automaticContext', 'kvVramPreallocated', 'draftEnabled', 'loadNativeMtp', 'deterministic', 'streamLayerWeights'].includes(key)) return typeof entry === 'boolean';
     if (key === 'deviceIds') return Array.isArray(entry) && entry.length <= 64 && entry.every(value => text(value, 128));
     if (key === 'companionPaths') return Array.isArray(entry) && entry.length <= 16 && entry.every(value => text(value, 4096) && /^(?:\/(?!\/)|[A-Za-z]:[\\/])/.test(value));
     if (key === 'jevPriority') return entry === 'primary' || entry === 'jev';

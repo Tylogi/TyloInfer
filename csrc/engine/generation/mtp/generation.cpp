@@ -19,6 +19,7 @@
 #include "engine/executor.h"
 #include "engine/ops/ops.h"
 #if TYLOINFER_HAS_CUDA
+#include "engine/backends/cuda/native/determinism.h"
 #include "engine/backends/cuda/executor/recurrent_copy_batch.h"
 #endif
 
@@ -285,6 +286,19 @@ std::vector<Tensor> mtp::run_block_draft_batch(const models::Mtp& model,
     auto result = drive_draft(model.draft_blocks(rows, graph), 0, initialized, predictors,
         execution, weights, budget, device, models::MtpStepMode::full, depths);
     return result ? std::move(*result) : std::vector<Tensor>{};
+}
+
+std::unique_ptr<mtp::DepthPolicy> mtp::make_depth_policy(const models::Mtp& predictor,
+        int maximum, PolicyState& state, DepthCost cost) {
+#if TYLOINFER_HAS_CUDA
+    if (cuda::deterministic()) {
+        // Use the request's effective limit, including model and sampling constraints.
+        const int fixed = cuda::env_int("TYLOINFER_MTP_FIXED_DRAFT_DEPTH", 0, 0, maximum);
+        return std::make_unique<AdaptivePolicy>(maximum, &state, false, false,
+            fixed ? fixed : maximum, predictor.blockwise_drafting(), false);
+    }
+#endif
+    return predictor.depth_policy(maximum, state, cost);
 }
 
 mtp::DepthCost mtp::depth_cost(const models::Info& info, const weights::Cache& weights, bool graph_enabled) {
@@ -947,7 +961,7 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
             ? 1
             : std::clamp<int>(sampling.mtp_max_draft_tokens, 1, mtp.blockwise_drafting() ? policy::kMaximumBlockwiseDraftDepth : policy::kMaximumDraftDepth));
     ops.maximum_depth = maximum_depth;
-    auto depth_controller = mtp.depth_policy(maximum_depth, mtp_state.policy,
+    auto depth_controller = mtp::make_depth_policy(mtp, maximum_depth, mtp_state.policy,
         mtp::depth_cost(metadata, ops.weights, ops.graph_enabled && !transformed_prompt));
     mtp_state.stats.park_count=depth_controller->parks();
     {

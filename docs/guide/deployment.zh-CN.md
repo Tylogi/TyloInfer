@@ -59,7 +59,13 @@ Linux 用 `export TYLOINFER_TOKEN='replace-with-your-secret'`。
 | 专家 RAM / SSD | CUDA TQ 专家优先进入显存，其余进入有界 RAM 缓存；两级都放不下的专家从 SSD 读取 | 通常保留自动预算。GPU / RAM 不长期保存同一专家的重复副本；SSD 模式优先使用本机 NVMe |
 | KV | CUDA 默认预分配，KV 量化和 SSD KV 默认关闭 | 保持默认作为起点；需要长上下文时再配置[KV 内存策略](../runtime/cuda-kv-memory.md) |
 | 并发 | CUDA 每个模型默认 1 个请求 | 有并发需求再加 `--max-requests-per-runtime 2`；更多并发会增加 KV 和工作区需求 |
+| CUDA 确定性模式 | 默认关闭 | 在 Studio 的“驻留与设备”中开启，或在原生引擎启动时加 `--deterministic`，重新加载模型后生效 |
 | 前缀缓存 | 默认开启 | 多轮对话保留它；SSD 前缀缓存与 SSD KV 是不同功能 |
+
+需要复现贪心输出时，设置 `temperature=0`，保持模型、输入、GPU、KV 配置、批次和 MTP 深度相同。
+确定性模式让 GPU 计算从 RAM 调入的专家，固定 GGUF 投影调度和 MTP 草稿深度，可能降低速度。
+权重仍可存放在 RAM 中，KV 策略和采样参数保持原样。也可在加载模型时传入 `deterministic: true`，
+或在启动前设置 `TYLOINFER_DETERMINISTIC=1`。切换 MTP 深度或改变并发组合仍可能改变输出。
 
 Auto 会保留专家传输缓冲区，并在支持的整层路径中临时借用可归还的专家缓存。
 8192 是单次计算块的上限，**不要求整段长输入一次放进显存**。Flash-Next 可以在内部按层

@@ -2352,7 +2352,7 @@ private:
                 const auto max_depth = mtp_->blockwise_drafting() ? mtp::kMaximumBlockwiseDraftDepth : mtp::kMaximumDraftDepth;
                 const int maximum=std::min(mtp_->maximum_draft_depth(),!greedy && !compact ? 1 :
                     std::clamp<int>(request->sampling.mtp_max_draft_tokens,1,max_depth));
-                request->depth=mtp_->depth_policy(maximum,request->policy,
+                request->depth=mtp::make_depth_policy(*mtp_, maximum, request->policy,
                     mtp::depth_cost(model_.info(), weights_, config_.cuda_graph));
                 request->mtp_stats.available=request->mtp_stats.used=true;
             } else if (auto* target = request->state->target()) {

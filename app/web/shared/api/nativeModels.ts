@@ -65,7 +65,7 @@ export type NativeModelLoadPolicy = {
   jev_weights?: 'stream' | 'vram'; pin?: boolean; idle_ttl_seconds?: number | null; device_ids?: string[];
   jev_priority?: 'primary' | 'jev'; continuous_batching?: number; kv_allocation?: 'safe' | 'streaming'; yarn_enabled?: boolean;
   context_management?: ModelLoadContextSettings; gguf_companions?: string[]; dflash2_artifact_id?: string | null; mtp_artifact_id?: string | null; replace_instance_id?: string;
-  mtp_enabled?: boolean; load_native_mtp?: boolean;
+  mtp_enabled?: boolean; load_native_mtp?: boolean; deterministic?: boolean;
 };
 async function settingsForLoad(model: Awaited<ReturnType<typeof selectModel>>, contextSize: number | null, prefillChunkSize: number | 'auto', policy: NativeModelLoadPolicy) {
   const inspection = await inspect(model.id), details = record(inspection), config = record(inspection.config);

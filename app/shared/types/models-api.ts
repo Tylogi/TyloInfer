@@ -50,6 +50,7 @@ export interface SharedModelsApi {
         mtp_artifact_id?: string | null;
         mtp_enabled?: boolean;
         load_native_mtp?: boolean;
+        deterministic?: boolean;
         replace_instance_id?: string;
     }): Promise<{
         operation_id: string;

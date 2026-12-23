@@ -74,6 +74,14 @@ export function ModelLoadPolicy({ catalog }: { catalog: ModelCatalog }) {
             <option value="safe">{tr('安全模式', 'Safe')}</option>
           </select>}
         />}
+        {catalog.runtime?.backend === 'cuda' && !artifact?.structured_decisions && <SettingRow
+          title={tr('确定性模式', 'Deterministic mode')}
+          detail={tr('专家计算固定在 GPU 上，MTP 使用固定草稿深度。相同配置下更容易复现贪心输出，速度可能降低。',
+            'Run experts on the GPU and fix MTP draft depth for repeatable greedy output with the same settings. This may reduce speed.')}
+          trailing={<Switch label={tr('确定性模式', 'Deterministic mode')}
+            checked={catalog.loadContext.deterministic ?? artifact?.deterministic ?? false}
+            onCheckedChange={checked => catalog.setLoadContext({ ...catalog.loadContext, deterministic: checked })} />}
+        />}
         <SettingRow
           title={tr('固定到内存', 'Pin in memory')}
           detail={tr('跳过 LRU 与空闲卸载', 'Skip LRU and idle eviction')}

@@ -7,6 +7,7 @@ export function loadContext(settings: LoadOptions = {}): LoadContextDefaults {
     ssd_kv: settings.kvPlacement === 'auto_ssd', ram_preallocated: settings.kvRamPreallocated ?? true,
     vram_preallocated: settings.kvVramPreallocated ?? false, reserve_percent: settings.reservePercent ?? 10,
     kv_allocation: settings.kvAllocation,
+    deterministic: settings.deterministic,
     qsa_mode: settings.qsaMode === 'auto' ? 'adaptive' : settings.qsaMode === 'legacy' ? undefined : settings.qsaMode,
     kv_quantization: { enabled: true, bits: settings.kvQuantizationBits || 8, algorithm: 'turboquant' },
     continuous_batching: settings.maxConcurrentRequests ?? 4, jev_weights: settings.streamLayerWeights === false ? 'vram' : 'stream',

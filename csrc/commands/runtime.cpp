@@ -12,6 +12,7 @@
 #endif
 #if TYLOINFER_CLI_CUDA
 #include "cuda_startup.h"
+#include "engine/backends/cuda/native/determinism.h"
 #include <cuda_runtime_api.h>
 #include "plugins/abi.h"
 #include "engine/backends/cuda/executor/options.h"
@@ -107,6 +108,7 @@ void print_help() {
 #endif
         << "  --max-concurrent-requests N     concurrent request limit (CUDA default 4)\n"
 #if TYLOINFER_CLI_CUDA
+        << "  --deterministic                 use GPU expert math and fixed CUDA/MTP schedules\n"
         << "  --kv-allocation safe|streaming  reserve KV at load or grow as needed\n"
 #endif
         << "  --prefill-chunk-size auto|N     compute chunk limit (default auto, max 8192)\n"
@@ -140,6 +142,7 @@ struct RuntimeOptions : tyloi::engine::EngineOptions {
     int transport_port = 8080;
     bool transport_mode = false;
     bool stdio_mode = false;
+    bool deterministic = false;
     bool inspect_model_json = false;
     std::string jev_model;
     std::int64_t jev_context_size = 0;
@@ -201,6 +204,10 @@ RuntimeOptions parse_runtime(ArgCursor& args, bool managed) {
             const auto priority = args.value(option);
             if (priority != "primary" && priority != "jev") usage_error("invalid Jev priority");
             result.jev_priority = priority == "jev";
+        }
+        else if (option == "--deterministic") {
+            result.deterministic = true;
+            transport_option = true;
         }
         else if (option == "--kv-allocation") {
             const auto mode=args.value(option);
@@ -267,6 +274,9 @@ std::string read_runtime_asset_text(
 }
 
 int run_transport_runtime(RuntimeOptions& options) {
+#if TYLOINFER_CLI_CUDA
+    if (options.deterministic) cuda::env_set(cuda::deterministic_option, "1");
+#endif
     if (!options.config_path.empty()) {
         throw std::runtime_error(
             "model runtime does not accept an external model config");

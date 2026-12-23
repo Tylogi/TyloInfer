@@ -23,6 +23,7 @@ export function loadOptions(body: ObjectValue): LoadOptions {
   if (Object.hasOwn(body, 'mtp_artifact_id')) result.mtpModelId = body.mtp_artifact_id as string | null;
   assign('draftEnabled', body.mtp_enabled ?? body.dflash2_enabled);
   assign('loadNativeMtp', body.load_native_mtp);
+  assign('deterministic', body.deterministic);
   assign('companionPaths', body.gguf_companions);
   assign('yarn', body.yarn_enabled);
   assign('maxConcurrentRequests', body.continuous_batching);
@@ -133,6 +134,7 @@ export function artifactView(model: ModelDescription): ModelArtifact {
     asset_kind: assetKind, dflash2_target: summary?.draftTarget || (draft ? model.name.slice(0, draft.index) : null),
     native_mtp_draft: settings.mtpModelId, dflash2_draft: settings.draftModelId,
     native_mtp_loading: settings.loadNativeMtp,
+    deterministic: settings.deterministic,
     has_native_mtp: assetKind === 'model' && !settings.mtpModelId && !!(gguf?.hasNativeMtp ?? summary?.hasNativeMtp),
     projector_id: gguf?.projectorId, mtp_ids: gguf?.mtpIds,
     gguf_companion_required: summary?.companionRequired, total_bytes: model.bytes,

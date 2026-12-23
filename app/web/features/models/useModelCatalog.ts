@@ -176,6 +176,7 @@ export function useModelCatalog() {
       ...(artifact.structured_decisions ? { jev_weights: context.jev_weights, jev_priority: context.jev_priority } : {}),
       pin: options.pinned, device_ids: options.deviceIds, idle_ttl_seconds: options.idleTtl,
       ...(!context.automatic ? { context_management: context } : {}),
+      ...(context.deterministic !== undefined ? { deterministic: context.deterministic } : {}),
       ...(context.continuous_batching !== undefined ? { continuous_batching: context.continuous_batching } : {}),
       ...(context.kv_allocation ? { kv_allocation: context.kv_allocation } : {}),
       ...(context.yarn_enabled !== undefined ? { yarn_enabled: context.yarn_enabled } : {}),

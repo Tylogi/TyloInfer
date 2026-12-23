@@ -2,6 +2,7 @@
 
 #include "engine/generation/step.h"
 #include "engine/models/input.h"
+#include <memory>
 #include <optional>
 
 namespace tyloi {
@@ -16,6 +17,10 @@ std::vector<Tensor> run_block_draft_batch(const models::Mtp&, std::span<const mo
     Executor&, weights::Cache&, Budget&, Device, bool& initialized);
 struct State;
 struct DepthCost;
+class DepthPolicy;
+class PolicyState;
+std::unique_ptr<DepthPolicy> make_depth_policy(const models::Mtp&, int maximum,
+    PolicyState&, DepthCost);
 DepthCost depth_cost(const models::Info&, const weights::Cache&, bool graph_enabled);
 bool rollback_target(models::State&, std::int64_t accepted, bool graph_enabled,
     Executor&, weights::Cache&, Budget&, Device);

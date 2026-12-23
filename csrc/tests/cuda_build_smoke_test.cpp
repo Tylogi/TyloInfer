@@ -1,16 +1,60 @@
 #include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/executor/options.h"
+#include "engine/backends/cuda/native/determinism.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/ops/attention/gdn/launch.h"
 #include "engine/backends/cuda/ops/attention/launch.h"
 #include "engine/backends/cuda/ops/sampling/launch.h"
 #include "engine/models/deepseek_v4/model.h"
+#include "engine/generation/mtp/generation.h"
+#include "engine/models/qwen4/predictor.h"
 
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 
+namespace {
+void check_deterministic_mode() {
+    using namespace tyloi;
+    namespace mtp = engine::mtp;
+    models::qwen4::Predictor predictor;
+    mtp::PolicyState state;
+    const auto policy = [&](int maximum) {
+        return mtp::make_depth_policy(predictor, maximum, state, {});
+    };
+    cuda::env_clear(cuda::deterministic_option);
+    cuda::env_clear("TYLOINFER_MTP_FIXED_DRAFT_DEPTH");
+    cuda::env_set("TYLOINFER_MOE_RAM_PCIE_FRACTION", "0.5");
+    if (cuda::options::ram_pcie_fraction() != 0.5 || policy(3)->fixed_depth() != 0)
+        throw std::runtime_error("default inference must retain mixed routing and adaptive MTP");
+
+    cuda::env_set(cuda::deterministic_option, "1");
+    if (cuda::options::ram_pcie_fraction() != 1.0)
+        throw std::runtime_error("deterministic routing must keep RAM expert math on GPU");
+    for (int limit : {1, 3, 2}) {
+        const auto depth = policy(limit);
+        if (depth->fixed_depth() != limit || depth->depth() != limit)
+            throw std::runtime_error("deterministic MTP must follow each request limit");
+    }
+    cuda::env_set("TYLOINFER_MTP_FIXED_DRAFT_DEPTH", "2");
+    if (policy(3)->fixed_depth() != 2)
+        throw std::runtime_error("deterministic MTP must respect an explicit fixed depth");
+    bool rejected = false;
+    try { (void)policy(1); } catch (const std::runtime_error&) { rejected = true; }
+    if (!rejected) throw std::runtime_error("fixed depth exceeded the request limit");
+
+    cuda::env_clear("TYLOINFER_MTP_FIXED_DRAFT_DEPTH");
+    cuda::env_set(cuda::deterministic_option, "0");
+    if (cuda::options::ram_pcie_fraction() != 0.5 || policy(3)->fixed_depth() != 0)
+        throw std::runtime_error("disabling deterministic mode must restore normal scheduling");
+    cuda::env_clear(cuda::deterministic_option);
+    cuda::env_clear("TYLOINFER_MOE_RAM_PCIE_FRACTION");
+}
+} // namespace
+
 int main() try {
+    check_deterministic_mode();
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) return 77;
     tyloi::cuda::Executor executor({}, 0);

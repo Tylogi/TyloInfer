@@ -170,6 +170,7 @@ export class Model {
       'mtpModelId',
       'draftEnabled',
       'loadNativeMtp',
+      'deterministic',
       'jevModelId',
       'jevPriority',
       'pinned',
@@ -221,6 +222,7 @@ export class Model {
           'automaticContext',
           'draftEnabled',
           'loadNativeMtp',
+          'deterministic',
           'streamLayerWeights',
         ].includes(key) &&
         typeof value !== 'boolean'
@@ -474,6 +476,7 @@ export class Model {
       };
       if (settings.deviceIds?.length) environment.CUDA_VISIBLE_DEVICES = settings.deviceIds.join(',');
       const variables: Record<string, unknown> = {
+        TYLOINFER_DETERMINISTIC: settings.deterministic === undefined ? undefined : settings.deterministic ? 1 : 0,
         TYLOINFER_LOAD_NATIVE_MTP: settings.loadNativeMtp === undefined ? undefined : settings.loadNativeMtp ? 1 : 0,
         TYLOINFER_KV_TURBOQUANT_BITS: relative ? 0 : settings.kvQuantizationBits,
         TYLOINFER_KV_DTYPE: relative ? (settings.kvQuantizationBits ? 'q8' : 'fp16') : undefined,

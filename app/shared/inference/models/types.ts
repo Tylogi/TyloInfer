@@ -18,6 +18,7 @@ export interface LoadOptions {
   mtpModelId?: string | null;
   draftEnabled?: boolean;
   loadNativeMtp?: boolean;
+  deterministic?: boolean;
   jevModelId?: string;
   jevPriority?: 'primary' | 'jev';
   pinned?: boolean;

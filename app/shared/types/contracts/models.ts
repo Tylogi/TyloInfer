@@ -13,6 +13,7 @@ export interface ModelArtifact {
   native_mtp_draft?: string | null;
   dflash2_draft?: string | null;
   native_mtp_loading?: boolean;
+  deterministic?: boolean;
   dflash2_target?: string | null;
   owned_file_bytes?: number | null;
   gguf_companion_required?: boolean;
