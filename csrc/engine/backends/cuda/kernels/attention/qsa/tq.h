@@ -163,6 +163,12 @@ struct PendingBatchCausalViews {
     // Optional strided Q rows share the launch with the pending K/V tiles.
     PendingQuery query{};
     std::int64_t query_stride = 0;
+    // Eager tiles read the entire aligned raw block, without updating the
+    // committed tail. Staged attention addresses decoded prefixes by row.
+    std::int64_t staged_begin = -1;
+    int prefix_base = 0;
+    SelectedBlock* staged_selected = nullptr;
+    std::int64_t* staged_positions = nullptr;
 };
 int tq_batch_causal_views(const PendingBatchCausalViews& batch,cudaStream_t stream);
 struct PendingCommit {
@@ -262,6 +268,8 @@ int tq_sparse_attention(const void* query, const float* key_signs, const float* 
 // Transient FP16 token tiles retain the exact operands of the streaming MMA
 // kernel. Compressed resident/archive images remain unchanged.
 int tq_prefill_staging_available(int heads,int kv_heads,int padded,bool* available);
+int tq_observe_selection_mass(const SelectedBlock* selected,const std::int64_t* positions,
+    const float* log_mass,const float* norm,float* hits,float* mass,int queries,int heads,int count,cudaStream_t stream);
 int tq_observe_selection_hits(const SelectedBlock* selected,const std::int64_t* positions,
     float* hits,int queries,int count,cudaStream_t stream);
 int tq_stage_attention_blocks(const TqBlockView* blocks,const std::uint16_t* relative,

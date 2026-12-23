@@ -17,6 +17,7 @@ namespace tyloi::state::qsa { struct Session; }
 namespace tyloi::cuda {
 nlohmann::json qsa_cache_layout();
 std::optional<int> qsa_tq_cache_bits();
+bool qsa_fixed_cache_precision(std::optional<int> bits);
 bool qsa_cpu_indexer_requested();
 class QsaTqCache {
 public:

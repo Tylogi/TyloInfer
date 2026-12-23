@@ -1817,6 +1817,8 @@ private:
             std::vector<std::vector<float>> probabilities;
             const bool greedy = value.sampler->greedy();
             const bool compact_sampling = compact(value);
+            if (!greedy && value.token_constraint)
+                logits = constrain_verification(logits, value.drafts, value.token_constraint);
             if (targets.empty() && compact_targets.empty()) {
                 if (!counts && greedy) {
                     const auto ranked = ops::read_integers(ops::sample_greedy(ops::contiguous(logits)));

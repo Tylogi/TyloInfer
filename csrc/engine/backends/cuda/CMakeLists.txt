@@ -740,7 +740,7 @@ if(BUILD_TESTING)
         ${TYLOINFER_CUDA_ROOT}/tests/inkling_verification_test.cpp mfq-cuda-engine)
     set_tests_properties(tyloinfer-cuda-inkling-verification-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_add_cuda_test(tyloinfer-cuda-sampling-topk-test
-        ${TYLOINFER_CUDA_ROOT}/tests/sampling_topk_test.cpp mfq-cuda-engine)
+        ${TYLOINFER_CUDA_ROOT}/tests/sampling_topk_test.cpp mfq-cuda-engine mfq-tokenizer)
     set_tests_properties(tyloinfer-cuda-sampling-topk-test PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(tyloinfer-cuda-attention-mma-verify-test ${TYLOINFER_CUDA_ROOT}/tests/attention_mma_verify_test.cpp)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-attention-mma-verify-test)

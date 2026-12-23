@@ -918,6 +918,47 @@ void check_causal_pending_views() {
         <<" partial_prefixes="<<prefixes<<" phases=4 padded_widths=256,512,1024 history_only=1 last_query_only=1\n";
 }
 
+void check_eager_causality(int bits, int heads, int count) {
+    using namespace tyloi;
+    namespace gpu = tyloi::cuda;
+    constexpr int width=256, kv_heads=2, iw=16;
+    const auto options=TensorOptions{}.device(Device{kCUDA,mfq_current_cuda_device()}).dtype(kFloat32);
+    std::vector<float> data(count*kv_heads*width);
+    for(std::size_t i=0;i<data.size();++i)data[i]=std::sin(float(i)*.073f)*.37f;
+    auto q=gpu::full({1,heads,count,width},.1875,options.dtype(kFloat16));
+    auto iq=gpu::zeros({1,count,3,iw},options),raw=gpu::zeros({1,count,iw},options);
+    auto pos=gpu::arange(count,options.dtype(kInt64)).reshape({1,count});
+    const auto run=[&](int step) {
+        gpu::QsaTqCache cache(64,heads,kv_heads,width,3,iw,64,options,false,bits,{},true);
+        auto v=gpu::tensor(data,options).reshape({1,count,kv_heads,width});
+        auto out=gpu::empty({1,count,heads*width},options);
+        for(int begin=0;begin<count;begin+=step) {
+            const auto n=std::min(step,count-begin);
+            auto kv=v.narrow(1,begin,n);
+            cache.forward(q.narrow(2,begin,n),kv,kv,iq.narrow(1,begin,n),raw.narrow(1,begin,n),
+                pos.narrow(1,begin,n),[&](const auto& x,const auto&) {
+                    return gpu::zeros({1,x.size(1)/4,iw},options);
+                },false,{},out.narrow(1,begin,n));
+        }
+        return out.to(kCPU,kFloat32).contiguous();
+    };
+    const auto baseline=run(count);
+    // Do not compare two calls with the same cache history. Only the
+    // step-wise execution reads completed blocks back from the archive.
+    const auto sequential=run(1);
+    for(int64_t i=0;i<baseline.numel();++i) {
+        const auto delta=baseline.data_ptr<float>()[i]-sequential.data_ptr<float>()[i];
+        if(!std::isfinite(delta) || std::abs(delta)>.002f)
+            throw std::runtime_error("QSA precision changed across append boundaries, bits="+std::to_string(bits));
+    }
+    for(int i=(count-1)*kv_heads*width;i<count*kv_heads*width;++i)data[i]+=4.f;
+    const auto changed=run(count);
+    const auto prefix=(count-1)*heads*width;
+    if(std::memcmp(baseline.data_ptr(),changed.data_ptr(),prefix*sizeof(float)) ||
+       !std::memcmp(baseline.data_ptr<float>()+prefix,changed.data_ptr<float>()+prefix,heads*width*sizeof(float)))
+        throw std::runtime_error("eager QSA suffix changed the prefix or had no effect on its own row");
+}
+
 void check_accepted_prefix_rollback(int bits) {
     using namespace tyloi;
     namespace gpu = tyloi::cuda;
@@ -998,11 +1039,17 @@ void check_accepted_prefix_rollback(int bits) {
             // Only candidate sees the rejected suffix. Truncating both caches
             // would let the same lossy reconstruction hide in the reference.
             graph_append(*candidate, start, count);
+            auto eager=make_cache();
+            eager->restore_session(*prefix, false);
+            eager->forward(queries.narrow(2,start,count),keys.narrow(1,start,count),values.narrow(1,start,count),
+                index_queries.narrow(1,start,count),raw_index.narrow(1,start,count),positions.narrow(1,start,count),pool);
             if(count>=3 && retained<count-1) {
                 candidate->truncate(start+count-1);
+                eager->truncate(start+count-1);
                 ++double_truncates;
             }
             candidate->truncate(keep);
+            eager->truncate(keep);
             for (int row = start; row < keep; ++row) graph_append(*reference, row, 1);
             if (candidate->position() != keep || reference->position() != keep)
                 throw std::runtime_error(context + " changed the accepted position");
@@ -1010,6 +1057,10 @@ void check_accepted_prefix_rollback(int bits) {
             exact_tail(actual->tail_keys, expected->tail_keys, context, "tail keys");
             exact_tail(actual->tail_values, expected->tail_values, context, "tail values");
             exact_tail(actual->tail_index, expected->tail_index, context, "tail index");
+            const auto eager_state=eager->capture_session(keep);
+            exact_tail(eager_state->tail_keys, expected->tail_keys, context, "eager tail keys");
+            exact_tail(eager_state->tail_values, expected->tail_values, context, "eager tail values");
+            exact_tail(eager_state->tail_index, expected->tail_index, context, "eager tail index");
             if (keep % 4 && keep / 4 != (start + count) / 4) ++crossing;
             else ++within_block;
 
@@ -1551,6 +1602,11 @@ int main(int argc,char** argv)try {
     }
     check_attention_partitions();check_mass_observation();check_selected_blocks();check_packed_decode_windows();
     check_causal_pending_views();
+    for(int bits:{8,4,16}) {
+        check_eager_causality(bits,6,7);
+        check_eager_causality(bits,16,8);
+        check_eager_causality(bits,16,64);
+    }
     check_async_history();
     for(int bits:{16,8,4})check_async_history(bits);
     check(6,17);check(10,257);check(10,257,true,true);check(24,256,true,true);

@@ -78,7 +78,7 @@ class QsaCore {
                 adaptive = std::make_shared<QsaTqCache>(c.maximum, int(c.heads), int(c.kv_heads), int(c.width),
                     int(c.index_heads), int(c.index_width), int(c.budget), model.w_->query_norm.options().device(c.device),
                     manager && manager->ssd_enabled(),bits,manager ? manager->policy().qsa_directory : std::string{},
-                    manager && manager->policy().qsa_fixed_precision);
+                    manager ? manager->policy().qsa_fixed_precision : qsa_fixed_cache_precision(bits));
                 if(manager && manager->policy().preallocate_context)adaptive->preallocate_context();
                 if(index_reservation)index_reservation->cache=adaptive;
                 return;

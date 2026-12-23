@@ -1500,6 +1500,9 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest &request, Inference
             auto targets =
                 ops.reshape(ops.logits_for(verified), {std::int64_t(draft_count) + 1, metadata.vocab_size});
 
+            if (constraint_cursor && !greedy)
+                targets = constrain_verification(targets, draft.tokens, constraint_cursor);
+
             ++mtp_state.stats.cycles;
             mtp_state.stats.drafted_tokens += static_cast<uint64_t>(draft_count);
             ++mtp_state.stats.depth_cycles.at(static_cast<size_t>(draft_count));
