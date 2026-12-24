@@ -4,6 +4,7 @@
 #include "components/error.h"
 #include "components/protocol/protocol.h"
 #include "transport/src/media.h"
+#include <limits>
 #include <array>
 #include <atomic>
 #include <cassert>
@@ -289,6 +290,16 @@ void test_benchmark_input_contract() {
     assert(defaults.max_tokens == 65536);
     const auto automatic = parse_input(body, true, defaults);
     assert(automatic.default_output_limit && automatic.sampling.max_tokens == 65536);
+    auto seeded = params;
+    for (const auto& seed : std::vector<json>{0, 42, std::numeric_limits<std::uint64_t>::max()}) {
+        seeded["sampling"]["seed"] = seed;
+        const auto input = parse_input(runtime_generate_body(seeded), true, defaults);
+        assert(input.sampling.seed == seed.get<std::uint64_t>());
+    }
+    for (const auto& invalid : std::vector<json>{-1, -42, 0.5, true, "1"}) {
+        seeded["sampling"]["seed"] = invalid;
+        expect_api_error([&] { (void)parse_input(runtime_generate_body(seeded), true, defaults); });
+    }
     auto limited = body;
     limited["max_tokens"] = 8192;
     assert(!parse_input(limited, true, defaults).default_output_limit);

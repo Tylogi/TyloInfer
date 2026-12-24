@@ -621,8 +621,11 @@ RequestInput parse_input(
         throw ApiError(400, "invalid_request_error", "repetition_penalty must be in (0, 10]", "repetition_penalty");
     }
     if (body.contains("seed") && !body["seed"].is_null()) {
-        const int64_t seed = integer_field(body, "seed", 0);
-        work.sampling.seed = static_cast<uint64_t>(seed);
+        const auto& seed = body.at("seed");
+        if (!seed.is_number_integer() || (!seed.is_number_unsigned() && seed.get<int64_t>() < 0)) {
+            throw ApiError(400, "invalid_request_error", "seed must be a non-negative integer", "seed");
+        }
+        work.sampling.seed = seed.get<uint64_t>();
     } else {
         std::random_device device;
         work.sampling.seed = (static_cast<uint64_t>(device()) << 32) ^ device();

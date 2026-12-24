@@ -369,6 +369,22 @@ static void check_runtime_config() {
     rejects([] { environment_enabled("TYLOINFER_RUNTIME_TRACE_SESSION_CACHE"); });
 }
 
+void check_draft_eligibility() {
+    const auto tokens = request("draft-limit").token_ids;
+    MfqSamplingParams sampling;
+    for (int limit : {0, 1, 2, 7}) {
+        sampling.max_tokens = limit;
+        sampling.enable_mtp = true;
+        assert(needs_mtp(sampling) == (limit > 1));
+        sampling.enable_mtp = false;
+        assert(!needs_mtp(sampling));
+    }
+    // A long prompt can leave only the prefill token even with a larger request budget.
+    sampling.enable_mtp = true;
+    sampling.max_tokens = plan_generation(tokens, 32, 6, 8).generation_tokens;
+    assert(sampling.max_tokens == 1 && !needs_mtp(sampling));
+}
+
 void check_prefix_boundary() {
     const auto tokens = request("plan").token_ids;
     const auto plan = plan_generation(tokens, 32, 7, 8, 9);
@@ -384,6 +400,7 @@ int main() {
     check_cooperative_execution();
     check_runtime_config();
     check_prefix_boundary();
+    check_draft_eligibility();
     check_engine_lifecycle();
     check_prefill_cancellation();
     check_cleanup_failure();

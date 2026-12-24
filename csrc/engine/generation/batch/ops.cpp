@@ -17,6 +17,7 @@
 #include "engine/generation/batch/plan_cache.h"
 #include "engine/generation/decode.h"
 #include "engine/generation/mtp/generation.h"
+#include "engine/requests/policy.h"
 #include "engine/generation/mtp/cohort_policy.h"
 #include "engine/generation/mtp/history_lookup.h"
 #include "engine/generation/mtp/tree_policy.h"
@@ -234,7 +235,7 @@ public:
             (request.token_ids.empty() || input.cache_plan.stable_prefix_tokens) &&
             sessions_.persistent_prefix_enabled();
         const bool needs_session = !input.cache_plan.session_id.empty() || persistent_prefix;
-        const bool needs_predictor = input.sampling.enable_mtp && mtp_;
+        const bool needs_predictor = mtp_ && needs_mtp(input.sampling);
         return (!needs_session || supports_sessions()) && (!needs_predictor || supports_mtp());
     }
     bool supports_sessions() const noexcept { return batch_->supports_sessions(); }
@@ -2314,7 +2315,7 @@ private:
             });
             if (!active) { weights_.retire_decode(); executor_.reclaim(device_); }
             requests_.push_back(request);
-            request->speculative = request->sampling.enable_mtp && supports_mtp();
+            request->speculative = needs_mtp(request->sampling) && supports_mtp();
             if (idle_state_) {
                 request->state = std::move(idle_state_);
                 auto* target = request->state->target();

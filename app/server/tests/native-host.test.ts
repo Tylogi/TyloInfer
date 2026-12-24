@@ -302,6 +302,33 @@ test(
   },
 );
 
+test('a one-token cold batch leaves the deferred predictor usable by the next request', {
+  ...native, skip: native.skip || !process.env.TYLOINFER_TEST_QSA_MTP_MODEL, timeout: 180_000,
+}, async t => {
+  const companion = process.env.TYLOINFER_TEST_QSA_MTP_HEAD;
+  const engine = new Engine({
+    command: executable,
+    args: ['--transport', 'stdio', '--model', process.env.TYLOINFER_TEST_QSA_MTP_MODEL!,
+      ...(companion ? ['--gguf-companion', companion] : []),
+      '--ctx-size', '2048', '--max-concurrent-requests', '2'],
+    startupTimeoutMs: 120_000,
+  });
+  t.after(() => engine.close());
+  await engine.start();
+  const prompt = 'The first six positive integers are 1, 2,';
+  for (const [limit, enabled] of [[1, true], [4, true], [1, true], [4, false]] as const) {
+    const frames = await Array.fromAsync(engine.stream('generate', {
+      input: { messages: [{ role: 'user', content: prompt }], preformatted_prompt: prompt },
+      sampling: { max_new_tokens: limit, temperature: 0, top_k: 1, enable_mtp: enabled },
+      cache: { enabled: false }, stream: true, include_usage: true,
+    }));
+    const usage = frames.find(frame => frame.event === 'usage')?.usage as { completion_tokens: number };
+    const metrics = frames.find(frame => frame.event === 'complete')?.metrics as { mtp_used?: number };
+    assert.equal(usage.completion_tokens, limit);
+    assert.equal(Boolean(metrics.mtp_used), enabled && limit > 1);
+  }
+});
+
 test('batch cancellation leaves sibling streams, subsequent requests and graph replay intact', native, async t => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-batch-'));
   let runtime: InferenceService | undefined;

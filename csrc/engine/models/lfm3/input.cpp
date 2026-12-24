@@ -1,4 +1,5 @@
 ﻿#include "input.h"
+#include "assets.h"
 #include "engine/weights/source/safetensors.h"
 #include "engine/weights/source/mapped.h"
 #include "ggml.h"
@@ -79,7 +80,7 @@ Input::Input(const std::filesystem::path& assets, const std::filesystem::path& w
             throw std::invalid_argument("GGUF is missing d1 identity metadata");
         return std::string(gguf_get_val_str(impl_->gguf, i));
     };
-    if (string("general.architecture") != "lfm3" || string("lfm3.decision.type") != "lfm3-d1")
+    if (!matches_gguf(string("general.architecture"), string("lfm3.decision.type")))
         throw std::invalid_argument("GGUF must declare the lfm3-d1 decision contract");
     const auto equal = [&](const char* key, int expected) {
         const auto i = gguf_find_key(impl_->gguf, key);

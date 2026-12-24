@@ -467,7 +467,7 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
         (!prepared || !prepared->transformed() || !input_key.empty() || !media.empty()) &&
         plan.stable_prefix_tokens > 0 &&
         (!cache_plan.session_id.empty() || session_cache.persistent_prefix_enabled());
-    const bool use_mtp = mtp && sampling.enable_mtp && sampling.max_tokens > 1;
+    const bool use_mtp = mtp && needs_mtp(sampling);
     const bool trace_timing = caching && trace_session_timing(ops.config);
     // Prefix restore leaves one prompt token to recover the next logits.
     // Recurrent models therefore need a checkpoint at that same boundary.

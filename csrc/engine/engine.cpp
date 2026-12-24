@@ -1,5 +1,6 @@
 #include "engine/engine.h"
 #include "engine/scheduler/scheduler.h"
+#include "engine/requests/policy.h"
 #include "engine/generation/batch/batch.h"
 #include "engine/generation/batch/ops.h"
 #include "engine/generation/mtp/metrics.h"
@@ -321,7 +322,7 @@ void Engine::prepare_request(Request& request, bool batched) try {
     engine::prepare_request(request, text_.get(), info_, batched, model_->predictor() != nullptr);
     borrow_execution_storage(request);
     if (auto* predictor = model_->predictor(); predictor && !predictor->weights_ready() &&
-            request.input.sampling.enable_mtp && request.input.sampling.max_tokens > 1) {
+            needs_mtp(request.input.sampling)) {
         const bool trace = environment_enabled("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
         auto phase_start = std::chrono::steady_clock::now();
         const auto report_phase = [&](const char* phase) {
@@ -392,7 +393,7 @@ void Engine::prepare_request(Request& request, bool batched) try {
         throw std::logic_error("native engine state is already in use");
     }
     if (auto* predictor = model_->predictor(); predictor && predictor->weights_ready() &&
-            request.input.sampling.enable_mtp && request.input.sampling.max_tokens > 1 && !idle_state_->predictor) {
+            needs_mtp(request.input.sampling) && !idle_state_->predictor) {
         try {
             idle_state_->predictor = idle_state_->make_predictor(*predictor);
         } catch (const MfqResourceExhausted& error) {

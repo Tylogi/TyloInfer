@@ -1,5 +1,6 @@
 #include "engine/models/source/gguf_source.h"
 
+#include "engine/models/lfm3/assets.h"
 #include "engine/models/source/gguf.h"
 #include "engine/models/source/legacy_names.h"
 #include "engine/weights/prepare/gguf.h"
@@ -558,7 +559,16 @@ GgufSource::GgufSource(const std::filesystem::path& path,
             }
         }
     }
-    auto model_config = head_only ? json{{"model_type", "mtp"}} : gguf_config(meta, shapes, impl_->arch);
+    json model_config;
+    if (head_only) {
+        model_config = {{"model_type", "mtp"}};
+    } else if (lfm3::d1::matches_gguf(meta.at("general.architecture"), meta.value("lfm3.decision.type", json{}))) {
+        model_config = lfm3::d1::model_config(path);
+        if (!lfm3::d1::matches_model_config(model_config))
+            throw std::invalid_argument("D1 GGUF requires a matching D1Model config.json");
+    } else {
+        model_config = gguf_config(meta, shapes, impl_->arch);
+    }
     if (meta.value("clip.has_vision_encoder", false) &&
             (meta.contains("clip.projector_type") || has_prefix("mm.")))
         model_config["asset_kind"] = "mmproj";

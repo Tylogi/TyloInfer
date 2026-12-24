@@ -1025,6 +1025,38 @@ void qwen35_nextn_source(const std::filesystem::path& directory) {
 }
 } // namespace
 
+void d1_source(const std::filesystem::path& directory) {
+    const auto root = directory / "d1";
+    std::filesystem::create_directories(root);
+    const auto path = root / "model.gguf";
+    auto file = std::unique_ptr<gguf_context, decltype(&gguf_free)>(gguf_init_empty(), gguf_free);
+    auto tensors = std::unique_ptr<ggml_context, decltype(&ggml_free)>(ggml_init({4096, nullptr, false}), ggml_free);
+    gguf_set_val_str(file.get(), "general.architecture", "lfm3");
+    gguf_set_val_str(file.get(), "lfm3.decision.type", "lfm3-d1");
+    for (const auto* name : {"blk.0.attn_norm.weight", "blk.0.post_attention_norm.weight",
+                             "blk.0.ffn_norm.weight", "blk.0.post_ffw_norm.weight", "blk.0.attn_gate.weight"}) {
+        auto* tensor = ggml_new_tensor_1d(tensors.get(), GGML_TYPE_F32, 2);
+        ggml_set_name(tensor, name);
+        std::memset(tensor->data, 0, ggml_nbytes(tensor));
+        gguf_add_tensor(file.get(), tensor);
+    }
+    require(gguf_write_to_file(file.get(), path.string().c_str(), false), "D1 GGUF fixture write failed");
+    const nlohmann::json config = {{"architectures", {"D1Model"}}, {"model_type", "lfm3_vl"},
+                                   {"text_config", {{"model_type", "lfm3"}}}};
+    std::ofstream(root / "config.json") << config;
+    const tyloi::models::GgufSource model(path);
+    require(nlohmann::json::parse(tyloi::models::config_json(model)) == config, "D1 config sidecar lost");
+    for (const auto* name : {"model.block.0.attention.norm.weight", "model.block.0.attention.output_norm.weight",
+                             "model.block.0.mlp.norm.weight", "model.block.0.mlp.output_norm.weight",
+                             "model.block.0.attention.gate.weight"})
+        require(model.find_tensor(name) != nullptr, "D1 GGUF parameter was assigned to the wrong operation");
+    std::ofstream(root / "config.json") << "{}";
+    bool rejected = false;
+    try { const tyloi::models::GgufSource invalid(path); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    require(rejected, "D1 accepted an unrelated config sidecar");
+}
+
 void hy4_engram_source(const std::filesystem::path& directory) {
     auto main = std::unique_ptr<gguf_context, decltype(&gguf_free)>(gguf_init_empty(), gguf_free);
     auto table = std::unique_ptr<gguf_context, decltype(&gguf_free)>(gguf_init_empty(), gguf_free);
@@ -1228,6 +1260,7 @@ int main(int argc, char** argv) {
         qwen35_nextn_companion_source(directory);
         compact_formats(directory);
         deepseek_source(directory);
+        d1_source(directory);
         hy4_engram_source(directory);
         std::filesystem::remove_all(tyloi::native_path(directory));
         return 0;

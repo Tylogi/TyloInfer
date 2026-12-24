@@ -1,11 +1,19 @@
 #pragma once
 
+#include "sampling.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <stdexcept>
 
 namespace tyloi::engine {
+
+// Prefill supplies the first output token. Only a subsequent token can use a draft.
+// Use the effective output limit after planning, including any context clipping.
+inline bool needs_mtp(const MfqSamplingParams& sampling) noexcept {
+    return sampling.enable_mtp && sampling.max_tokens > 1;
+}
 
 void require_cached_prefix(std::size_t minimum, std::size_t restored);
 
