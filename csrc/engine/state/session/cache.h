@@ -32,8 +32,7 @@ public:
         return host_snapshots_ || use_ram_snapshots() || (native_hot_snapshots_ && !snapshots_.enabled());
     }
     void touch_prefix(std::span<const std::int64_t> tokens, std::string_view key) override;
-    tyloi::state::SessionRestore restore_best(tyloi::models::State& state, tyloi::Executor& executor,
-        tyloi::weights::Cache& weights, Budget& budget, tyloi::models::Mtp* mtp,
+    tyloi::state::SessionRestore restore_matching(tyloi::models::State& state, const RestoreSnapshot& apply, tyloi::models::Mtp* mtp,
         const std::string& session, const std::vector<std::int64_t>& prompt,
         std::size_t maximum_prefix, const std::string& input_key = {},
         const std::function<void()>& before_restore = {}, std::span<const MediaSpan> media = {}) override;
@@ -56,9 +55,8 @@ private:
     };
     std::optional<PagedMatch> find_paged(const std::vector<std::int64_t>& prompt,
         std::size_t limit, std::size_t better_than, const tyloi::models::Mtp* mtp, const std::string& input_key);
-    tyloi::state::SessionRestore restore_paged(PagedMatch match, tyloi::models::State& state,
-        tyloi::Executor& executor, tyloi::weights::Cache& weights, Budget& budget,
-        const std::string& requested_session, std::size_t prompt_tokens, tyloi::models::Mtp* mtp);
+    tyloi::state::SessionRestore restore_paged(PagedMatch match, const RestoreSnapshot& apply,
+        const std::string& requested_session, std::size_t prompt_tokens);
     void store_paged(const std::string& session_id, const TextSessionState& state);
     std::size_t fork_session(const std::string& source, const std::string& target);
     std::size_t close_session(const std::string& session);

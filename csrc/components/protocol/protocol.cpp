@@ -828,7 +828,7 @@ MfqSamplingParams default_sampling_params(
 namespace tyloi::protocol {
 
 
-std::shared_ptr<engine::Output> submit_request(const engine::Engine& engine, engine::EngineRequest request) {
+std::shared_ptr<engine::Output> submit_request(const engine::ScheduledEngine& engine, engine::EngineRequest request) {
     try {
         return engine.submit(std::move(request));
     } catch (const engine::AdmissionError& error) {
@@ -840,7 +840,7 @@ std::shared_ptr<engine::Output> submit_request(const engine::Engine& engine, eng
     }
 }
 
-CompletionStream::CompletionStream(const engine::Engine& engine, RequestWork work, std::string id)
+CompletionStream::CompletionStream(const engine::ScheduledEngine& engine, RequestWork work, std::string id)
     : include_usage(work.include_usage), sampling(work.sampling),
       cancel_([&engine, id] { engine.cancel(id); }), streaming_(work.stream),
       request_(submit_request(engine, engine::EngineRequest{std::move(id), std::move(work)})) {}

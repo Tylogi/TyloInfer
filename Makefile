@@ -81,10 +81,12 @@ serve:
 endif
 
 # make test engine runs the native tests: the full build covers every test
-# executable CMake configured. R=<target> builds and runs just that test.
+# executable CMake configured. R selects a build target and its exact test name
+# or an exact CTest label for targets with a differently named self-test.
+test_filter = $(if $(filter $(R),$(shell ctest --test-dir $(BUILD_DIR) --print-labels)),-L,-R)
 test: configure
 	cmake --build $(BUILD_DIR) $(if $(R),--target $(R),) --parallel $(JOBS)
-	ctest --test-dir $(BUILD_DIR) --no-tests=error -R '$(if $(R),^$(R)$$,.)' --output-on-failure
+	ctest --test-dir $(BUILD_DIR) --no-tests=error $(if $(R),$(test_filter) '^$(R)$$') --output-on-failure
 
 # App names select the package or Web entry point.
 ifneq ($(filter package serve,$(MAKECMDGOALS)),)

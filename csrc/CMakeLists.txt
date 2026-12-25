@@ -84,7 +84,7 @@ if(TYLOINFER_BUILD_CUDA_ENGINE)
 endif()
 
 # On Linux, host tests use only part of the engine. Discard unused functions that call GPU backends.
-if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT TYLOINFER_BUILD_CUDA_ENGINE AND NOT TYLOINFER_BUILD_HIP_RUNTIME)
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT TYLOINFER_BUILD_CUDA_ENGINE)
     add_compile_options(-ffunction-sections -fdata-sections)
     add_link_options(-Wl,--gc-sections)
 endif()

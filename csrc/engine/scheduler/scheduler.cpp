@@ -80,7 +80,10 @@ std::size_t event_bytes(const EventData& data) {
 }
 }
 
-void Engine::start() {
+ScheduledEngine::ScheduledEngine() = default;
+ScheduledEngine::~ScheduledEngine() = default;
+
+void ScheduledEngine::start() {
     try { scheduler_ = std::make_unique<Scheduler>(*this); }
     catch (...) {
         try { unload_model(); }
@@ -89,48 +92,39 @@ void Engine::start() {
         throw;
     }
 }
-std::shared_ptr<Output> Engine::submit(EngineRequest request) const { return scheduler_->submit(std::move(request)); }
-bool Engine::cancel(const std::string& id) const { return scheduler_->cancel_request(id); }
-void Engine::cancel_async(const std::string& id) const { scheduler_->cancel_async(id); }
-bool Engine::cancel_session(const std::string& id) const { return scheduler_->cancel_session(id); }
-bool Engine::cancel_all() const { return scheduler_->cancel_all(); }
-void Engine::coordinate(std::shared_ptr<ExecutionGroup> group, ExecutionGroup::Role role,
+std::shared_ptr<Output> ScheduledEngine::submit(EngineRequest request) const { return scheduler_->submit(std::move(request)); }
+bool ScheduledEngine::cancel(const std::string& id) const { return scheduler_->cancel_request(id); }
+void ScheduledEngine::cancel_async(const std::string& id) const { scheduler_->cancel_async(id); }
+bool ScheduledEngine::cancel_session(const std::string& id) const { return scheduler_->cancel_session(id); }
+bool ScheduledEngine::cancel_all() const { return scheduler_->cancel_all(); }
+void ScheduledEngine::coordinate(std::shared_ptr<ExecutionGroup> group, ExecutionGroup::Role role,
         ExecutionGroup::Priority priority) {
     scheduler_->coordinate(std::move(group), role, priority);
 }
-void Engine::pause_execution() {
-    auto scope = enter();
-    if (weights_) weights_->drain();
-    if (executor_) executor_->drain();
-}
-bool Engine::can_pause_execution() const {
-    return !executor_ || executor_->can_pause();
-}
-void Engine::resume_execution() {}
-EngineInfo Engine::info() const { return scheduler_->info(); }
-EngineStatus Engine::status() const { return scheduler_->status(); }
-Engine::Snapshot Engine::snapshot() const { return scheduler_->snapshot(); }
-ControlResult Engine::control(ControlRequest request) const { return scheduler_->control(std::move(request)); }
-SessionResult Engine::session(SessionCommand command) const { return scheduler_->session(std::move(command)); }
-std::int64_t Engine::reload(std::int64_t context) const { return scheduler_->reload(context); }
-void Engine::enable_reload() { scheduler_->enable_reload(); }
-std::optional<Engine::Reload> Engine::next_reload() { return scheduler_->next_reload(); }
-void Engine::shutdown() {
+EngineInfo ScheduledEngine::info() const { return scheduler_->info(); }
+EngineStatus ScheduledEngine::status() const { return scheduler_->status(); }
+ScheduledEngine::Snapshot ScheduledEngine::snapshot() const { return scheduler_->snapshot(); }
+ControlResult ScheduledEngine::control(ControlRequest request) const { return scheduler_->control(std::move(request)); }
+SessionResult ScheduledEngine::session(SessionCommand command) const { return scheduler_->session(std::move(command)); }
+std::int64_t ScheduledEngine::reload(std::int64_t context) const { return scheduler_->reload(context); }
+void ScheduledEngine::enable_reload() { scheduler_->enable_reload(); }
+std::optional<ScheduledEngine::Reload> ScheduledEngine::next_reload() { return scheduler_->next_reload(); }
+void ScheduledEngine::shutdown() {
     std::exception_ptr failure;
     try {
         if (scheduler_) scheduler_->shutdown();
         else unload_model();
     } catch (...) { failure = std::current_exception(); }
-    stop_reload();
+    if (reload_worker_.joinable()) reload_worker_.join();
     if (failure) std::rethrow_exception(failure);
 }
-void Engine::prepare_duplex_session(const std::string& prompt, MfqDuplexSessionParams& params) const {
+void ScheduledEngine::prepare_duplex_session(const std::string& prompt, MfqDuplexSessionParams& params) const {
     params = std::get<MfqDuplexSessionParams>(control(PrepareDuplex{prompt, params}));
 }
-void Engine::prepare_duplex_step(const std::string& text, MfqDuplexStepInput& input) const {
+void ScheduledEngine::prepare_duplex_step(const std::string& text, MfqDuplexStepInput& input) const {
     input = std::get<MfqDuplexStepInput>(control(PrepareDuplexStep{text, input}));
 }
-std::string Engine::decode_tokens(const std::vector<std::int64_t>& tokens,
+std::string ScheduledEngine::decode_tokens(const std::vector<std::int64_t>& tokens,
         const std::unordered_set<std::int64_t>& excluded) const {
     return std::get<std::string>(control(DecodeTokens{tokens, excluded}));
 }
@@ -159,8 +153,8 @@ bool Output::done() const {
     return terminal_ && events_.empty();
 }
 
-Scheduler::Scheduler(Engine& engine) : Scheduler(engine, Limits{}) {}
-Scheduler::Scheduler(Engine& engine, Limits limits)
+Scheduler::Scheduler(ScheduledEngine& engine) : Scheduler(engine, Limits{}) {}
+Scheduler::Scheduler(ScheduledEngine& engine, Limits limits)
     : engine_(engine), limits_(limits), info_(engine.describe()) {
     if (limits.events < 4 || limits.bytes < 4096 || !limits.requests || !limits.input_bytes || !limits.commands)
         throw std::invalid_argument("outbox requires at least 4 events and 4096 bytes");
@@ -237,7 +231,7 @@ void Scheduler::enable_reload() {
     if (reload_enabled_) throw std::runtime_error("reload owner already enabled");
     reload_enabled_ = true;
 }
-std::optional<Engine::Reload> Scheduler::next_reload() {
+std::optional<ScheduledEngine::Reload> Scheduler::next_reload() {
     std::unique_lock lock(mutex_);
     reload_wake_.wait(lock, [&] { return reload_job_.has_value() || stopping_; });
     if (!reload_job_) return std::nullopt;
@@ -249,7 +243,7 @@ EngineStatus Scheduler::status() const {
     Status command;
     auto result = command.reply.get_future(); enqueue(std::move(command)); return result.get();
 }
-Engine::Snapshot Scheduler::snapshot() const {
+ScheduledEngine::Snapshot Scheduler::snapshot() const {
     std::lock_guard lock(mutex_);
     if (!stopping_ && Clock::now() - snapshot_.captured >= std::chrono::milliseconds(250)) {
         snapshot_requested_ = true;
@@ -658,7 +652,7 @@ void Scheduler::loop() noexcept {
                         coordination_->release();
                         owns_turn_ = false;
                     }
-                    coordination_ = value.group ? value.group->join(value.role, value.priority, wake_, &engine_) : nullptr;
+                    coordination_ = value.group ? value.group->join(value.role, value.priority, wake_, engine_.execution_lender()) : nullptr;
                     owns_turn_ = coordination_ && value.role == ExecutionGroup::Role::primary;
                     value.reply.set_value();
                 } else {
@@ -810,7 +804,7 @@ void Scheduler::loop() noexcept {
                 if (reload->context < 1) throw std::invalid_argument("reload context must be positive");
                 unloading = true;
                 engine_.unload_model();
-                Engine::Reload job{reload->context, {}};
+                ScheduledEngine::Reload job{reload->context, {}};
                 auto done = job.reply.get_future();
                 {
                     std::lock_guard lock(mutex_);

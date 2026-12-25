@@ -366,8 +366,7 @@ void pressure(const std::string& directory) {
 struct RecordingSessions final : tyloi::state::Sessions {
     std::vector<std::size_t> reservations;
     bool persistent_prefix_enabled() const noexcept override { return false; }
-    tyloi::state::SessionRestore restore_best(tyloi::models::State&, tyloi::Executor&,
-        tyloi::weights::Cache&, tyloi::engine::Budget&, tyloi::models::Mtp*,
+    tyloi::state::SessionRestore restore_matching(tyloi::models::State&, const RestoreSnapshot&, tyloi::models::Mtp*,
         const std::string&, const std::vector<std::int64_t>&, std::size_t, const std::string&,
         const std::function<void()>&, std::span<const tyloi::MediaSpan>) override {
         return {};

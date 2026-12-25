@@ -43,11 +43,16 @@ public:
     virtual bool prefer_host_capture() const noexcept { return host_snapshots(); }
     // A longer restored snapshot also reuses its shared prompt boundary.
     virtual void touch_prefix(std::span<const std::int64_t>, std::string_view) {}
-    virtual SessionRestore restore_best(models::State& state, Executor& executor,
+    SessionRestore restore_best(models::State& state, Executor& executor,
         weights::Cache& weights, engine::Budget& budget,
         models::Mtp* mtp, const std::string& session, const std::vector<std::int64_t>& prompt,
         std::size_t maximum_prefix, const std::string& input_key = {},
-        const std::function<void()>& before_restore = {}, std::span<const MediaSpan> media = {}) = 0;
+        const std::function<void()>& before_restore = {}, std::span<const MediaSpan> media = {});
+    using RestoreSnapshot = std::function<Tensor(TextSessionState)>;
+    virtual SessionRestore restore_matching(models::State& state, const RestoreSnapshot& apply,
+        models::Mtp* mtp, const std::string& session, const std::vector<std::int64_t>& prompt,
+        std::size_t maximum_prefix, const std::string& input_key,
+        const std::function<void()>& before_restore, std::span<const MediaSpan> media) = 0;
     virtual void store(const std::string& session, ::TextSessionState snapshot) = 0;
     virtual engine::SessionResult control(const engine::SessionCommand& command) = 0;
     virtual std::vector<std::pair<std::string, double>> metrics() const = 0;

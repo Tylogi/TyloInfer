@@ -77,7 +77,7 @@ static ApiError api_error(const tyloi::engine::InferenceInputError & error) {
 
 int run_mfq_http_transport(
         const MfqHttpRuntimeTransportConfig & config,
-        const tyloi::engine::Engine & engine) {
+        const tyloi::engine::ScheduledEngine & engine) {
     const bool duplex = engine.info().duplex;
     if (config.port < 1 || config.port > 65535) {
         throw std::runtime_error("runtime transport port must be in [1, 65535]");
@@ -1036,7 +1036,7 @@ public:
     explicit MfqHttpTransport(MfqHttpRuntimeTransportConfig config)
         : config_(std::move(config)) {}
 
-    int run(const tyloi::engine::Engine & engine) override {
+    int run(const tyloi::engine::ScheduledEngine & engine) override {
         return run_mfq_http_transport(config_, engine);
     }
 

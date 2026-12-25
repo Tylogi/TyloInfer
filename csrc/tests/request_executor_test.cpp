@@ -34,7 +34,7 @@ EngineRequest request(std::string id, std::string session = {}) {
     return result;
 }
 
-class TestEngine final : public Engine {
+class TestEngine final : public ScheduledEngine {
 public:
     explicit TestEngine(int context) : context_(context) { start(); }
     ~TestEngine() override { shutdown(); }

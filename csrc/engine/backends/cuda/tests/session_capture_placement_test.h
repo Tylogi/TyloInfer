@@ -55,8 +55,7 @@ public:
     std::optional<TextSessionState> saved;
     bool persistent_prefix_enabled() const noexcept override { return true; }
     bool prefer_host_capture() const noexcept override { return host; }
-    state::SessionRestore restore_best(models::State&, tyloi::Executor&, weights::Cache&,
-        engine::Budget&, models::Mtp*, const std::string&, const std::vector<std::int64_t>&,
+    state::SessionRestore restore_matching(models::State&, const RestoreSnapshot&, models::Mtp*, const std::string&, const std::vector<std::int64_t>&,
         std::size_t, const std::string&, const std::function<void()>&, std::span<const tyloi::MediaSpan>) override { return {}; }
     void store(const std::string&, TextSessionState value) override {
         if (fail) throw std::runtime_error("injected session store failure");

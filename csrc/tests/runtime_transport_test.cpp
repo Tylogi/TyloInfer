@@ -88,8 +88,8 @@ void expect_api_error(Function&& function) {
     assert(rejected);
 }
 
-struct FakeEngine final : Engine {
-    using Engine::start;
+struct FakeEngine final : ScheduledEngine {
+    using ScheduledEngine::start;
     std::function<void()> batch_check;
     struct Work { EngineRequest request; int steps = 0; };
     std::map<std::string, Work> active;

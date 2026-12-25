@@ -176,10 +176,10 @@ static bool write_stdio_protocol(const json & frame) {
 
 class MfqStdioTransport final : public MfqTransport {
 public:
-    MfqStdioTransport(MfqRuntimeTransportConfig config, const tyloi::engine::Engine* jev)
+    MfqStdioTransport(MfqRuntimeTransportConfig config, const tyloi::engine::ScheduledEngine* jev)
         : config_(std::move(config)), jev_(jev) {}
 
-    int run(const tyloi::engine::Engine & engine) override {
+    int run(const tyloi::engine::ScheduledEngine & engine) override {
         const auto& decisions = jev_ ? *jev_ : engine;
         const bool duplex = engine.info().duplex;
         if (stdio_protocol_fd < 0) {
@@ -1186,7 +1186,7 @@ public:
 
 private:
     MfqRuntimeTransportConfig config_;
-    const tyloi::engine::Engine* jev_;
+    const tyloi::engine::ScheduledEngine* jev_;
 };
 
 } // namespace
@@ -1252,6 +1252,6 @@ void prepare_mfq_stdio_transport() {
 }
 
 std::unique_ptr<MfqTransport> make_mfq_stdio_transport(
-        MfqRuntimeTransportConfig config, const tyloi::engine::Engine* jev) {
+        MfqRuntimeTransportConfig config, const tyloi::engine::ScheduledEngine* jev) {
     return std::make_unique<MfqStdioTransport>(std::move(config), jev);
 }

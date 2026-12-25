@@ -187,11 +187,11 @@ std::vector<float> decode_audio_features(
 } // namespace tyloi::protocol
 
 namespace tyloi::protocol {
-std::shared_ptr<engine::Output> submit_request(const engine::Engine& engine, engine::EngineRequest request);
+std::shared_ptr<engine::Output> submit_request(const engine::ScheduledEngine& engine, engine::EngineRequest request);
 
 class CompletionStream {
 public:
-    CompletionStream(const engine::Engine& engine, RequestWork work, std::string id);
+    CompletionStream(const engine::ScheduledEngine& engine, RequestWork work, std::string id);
     CompletionStream(std::shared_ptr<engine::Output> request, bool streaming, std::function<void()> cancel);
     ~CompletionStream();
     std::optional<std::vector<common_chat_msg_diff>> next();

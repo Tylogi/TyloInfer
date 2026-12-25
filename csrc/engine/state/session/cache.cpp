@@ -88,8 +88,7 @@ void SessionCache::touch_prefix(std::span<const std::int64_t> tokens, std::strin
         paged_cache_->blocks.touch_hot_prefix(tokens.data(), tokens.size(), key);
 }
 
-Restore SessionCache::restore_best(tyloi::models::State &state, tyloi::Executor& executor,
-        tyloi::weights::Cache& weights, Budget& budget, tyloi::models::Mtp *mtp,
+Restore SessionCache::restore_matching(tyloi::models::State &state, const RestoreSnapshot& apply, tyloi::models::Mtp *mtp,
         const std::string &requested_session, const std::vector<int64_t> &prompt,
         size_t maximum_prefix_tokens, const std::string &input_key,
         const std::function<void()>& before_restore, std::span<const MediaSpan> media) {
@@ -99,8 +98,7 @@ Restore SessionCache::restore_best(tyloi::models::State &state, tyloi::Executor&
     const auto limit = std::min(maximum_prefix_tokens, prompt.size() - 1);
     const auto restore_paged_match = [&](PagedMatch candidate) {
         if (before_restore) before_restore();
-        return restore_paged(std::move(candidate), state, executor, weights, budget,
-            requested_session, prompt.size(), mtp);
+        return restore_paged(std::move(candidate), apply, requested_session, prompt.size());
     };
     const bool paged = media.empty() && paged_cache_ && snapshots_.max_sessions() &&
         state.supports_paged_text_session_state();
@@ -120,7 +118,7 @@ Restore SessionCache::restore_best(tyloi::models::State &state, tyloi::Executor&
     const auto restore_hot = [&](Snapshot snapshot) {
         if (before_restore) before_restore();
         Restore restored{match->tokens(), {}};
-        restored.mtp_last_target_hidden = tyloi::state::restore(state, std::move(snapshot), executor, weights, budget, mtp);
+        restored.mtp_last_target_hidden = apply(std::move(snapshot));
         snapshots_.record_hit(*match);
         if (paged_cache_ && native_hot_snapshots_) paged_cache_->record_match(restored.tokens);
         if (trace_)
@@ -183,11 +181,10 @@ std::optional<SessionCache::PagedMatch> SessionCache::find_paged(const std::vect
     return PagedMatch{std::move(snapshot), std::move(match.blocks)};
 }
 
-Restore SessionCache::restore_paged(PagedMatch match, tyloi::models::State &state,
-        tyloi::Executor& executor, tyloi::weights::Cache& weights, Budget& budget,
-        const std::string& requested_session, std::size_t prompt_tokens, tyloi::models::Mtp* mtp) {
+Restore SessionCache::restore_paged(PagedMatch match, const RestoreSnapshot& apply,
+        const std::string& requested_session, std::size_t prompt_tokens) {
     Restore restored{match.snapshot.tokens.size(), {}};
-    restored.mtp_last_target_hidden = tyloi::state::restore(state, match.snapshot, executor, weights, budget, mtp);
+    restored.mtp_last_target_hidden = apply(match.snapshot);
     if (native_hot_snapshots_ && !use_ram_snapshots() && snapshots_.enabled())
         snapshots_.store_prefix(requested_session, std::move(match.snapshot), same_snapshot);
     if (!requested_session.empty()) paged_bindings_.bind(requested_session, std::move(match.blocks), restored.tokens);
