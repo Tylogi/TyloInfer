@@ -162,7 +162,7 @@ export class Model {
     validateLoadOptions(options, this.id);
   }
 
-  private assertStandalone() {
+  assertStandalone() {
     if (this.record.gguf?.component)
       throw new ServerError(422, 'model_component', 'A GGUF companion must be loaded with its main model');
   }

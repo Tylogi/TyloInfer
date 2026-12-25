@@ -2403,7 +2403,11 @@ test('native MTP companions are validated, forwarded and can replace an external
     "{config:{model_type:'fixture'},tensors:process.argv[process.argv.indexOf('--model')+1].endsWith('head.gguf')?{'predictor.block.0.attention.key.weight':{shape:[2,2],nbytes:4}}:{'model.block.0.attention.key.weight':{shape:[2,2],nbytes:4}}}",
   ));
   for (const name of ['main.gguf', 'head.gguf', 'other.gguf']) await writeFile(join(f.directory, name), 'weights');
-  const main = await f.models.get('main'), head = await f.models.get('head'), other = await f.models.get('other');
+  const main = await f.models.get('main'), other = await f.models.get('other');
+  const head = (await f.models.list({ includeComponents: true })).find(item => item.gguf?.component === 'mtp');
+  assert.ok(head);
+  await assert.rejects(f.models.get(head.name), { code: 'model_not_found' });
+  assert.equal((await f.models.get(head.id)).id, head.id);
   await assert.rejects(main.load({ mtpModelId: other.id }), /not a native MTP head/);
   await assert.rejects(main.load({ mtpModelId: head.id, draftModelId: other.id }), /either native MTP/);
   await main.configure({ draftModelId: other.id });

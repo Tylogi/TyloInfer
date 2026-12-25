@@ -47,7 +47,9 @@ async function loadMetadata(id: string, signal?: AbortSignal) {
 
 export async function nativeLoadOptions(id: string, options: LoadOptions, metadata?: Awaited<ReturnType<typeof loadMetadata>>): Promise<LoadOptions> {
   const details = metadata ?? await loadMetadata(id);
-  return normalizeNativeLoad(options, details, details.cuda, () => modelObjects.list(false, true), id => modelObjects.files(id));
+  return normalizeNativeLoad(options, details, details.cuda,
+    () => cached('components', () => modelObjects.list(false, true)),
+    id => cached(`files:${id}`, () => modelObjects.files(id)));
 }
 export async function modelLoadPlan(id: string, p: ModelLoadPlanQuery, signal?: AbortSignal): Promise<ModelLoadPlan> {
   const options: LoadOptions = { automaticContext: p.context_size === undefined, reservePercent: p.reserve,
@@ -81,14 +83,43 @@ export async function saveModelSettings(name: string, contextSize: number | null
   invalidateNativeState();
   return result;
 }
-export async function loadModel(name: string, contextSize?: number | null, prefillChunkSize: number | 'auto' = 'auto', policy: NativeModelLoadPolicy = {}): Promise<{ operation_id: string; status: 'accepted' }> {
+export function canonicalJson(value: unknown) {
+  return JSON.stringify(value, (key, item) => {
+    if (Array.isArray(item)) return key === 'companionPaths' ? [...item].sort() : item;
+    if (!item || typeof item !== 'object') return item;
+    return Object.fromEntries(Object.keys(item).sort().map(k => [k, item[k]]));
+  });
+}
+
+type Accepted = { operation_id: string; status: 'accepted' };
+const preparing = new Map<string, { input: string; result: Promise<Accepted> }>();
+
+export async function loadModel(name: string, contextSize?: number | null, prefillChunkSize: number | 'auto' = 'auto', policy: NativeModelLoadPolicy = {}): Promise<Accepted> {
   const revision = apiConnectionRevision();
   const model = await selectModel(name);
   assertApiConnection(revision);
-  const settings = await settingsForLoad(model, contextSize, prefillChunkSize, policy);
-  assertApiConnection(revision);
+  const key = `${revision}:${model.id}`;
+  const { gguf_companions, ...rest } = policy;
+  const input = canonicalJson({ contextSize, prefillChunkSize, policy: rest, companionPaths: gguf_companions });
+  const previous = preparing.get(key);
+  if (previous?.input === input) return previous.result;
+  // Serialize preparation only. The running job owns conflict checks once submitted.
+  const result = (async () => {
+    if (previous) await previous.result.catch(() => undefined);
+    assertApiConnection(revision);
+    const settings = await settingsForLoad(model, contextSize, prefillChunkSize, policy);
+    assertApiConnection(revision);
+    return submitLoad(model, settings, policy, contextSize, prefillChunkSize, revision);
+  })();
+  preparing.set(key, { input, result });
+  try { return await result; }
+  finally { if (preparing.get(key)?.result === result) preparing.delete(key); }
+}
+
+function submitLoad(model: Awaited<ReturnType<typeof selectModel>>, settings: LoadOptions, policy: NativeModelLoadPolicy,
+    contextSize: number | null | undefined, prefillChunkSize: number | 'auto', revision: number): Accepted {
   const effective = { ...settings, replace_instance_id: policy.replace_instance_id };
-  const options = JSON.stringify(effective, Object.keys(effective).sort());
+  const options = canonicalJson(effective);
   const active = operationList().find(job => job.kind === 'model.load' && job.status === 'running' && job.payload.model_id === model.id);
   if (active) {
     if (active.payload.load_options !== options)

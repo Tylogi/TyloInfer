@@ -1,7 +1,9 @@
+import { applyModelAliases } from '@shared/views/modelAliases';
+import { selectRuntime } from '@shared/views/runtimeViews';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { setApiBaseUrl, setApiToken, setApiServerInstance } from '../shared/api/client';
 import { invalidateNativeState, nativeStatus } from '../shared/api/nativeState';
-import { inspect } from '../shared/api/nativeModels';
+import { canonicalJson, inspect } from '../shared/api/nativeModels';
 import { getOperation, operationList, startOperation } from '../shared/api/operations';
 import { resolveRuntimeHero } from '../../shared/features/runtime/runtimeHeroState';
 import { modelsApi } from '../shared/api/resources/models';
@@ -527,4 +529,75 @@ it('keeps the current model if replacement inspection fails', async () => {
   };
   await expect(modelsApi.loadModel('Sample', null, 'auto', { replace_instance_id: 'old' })).rejects.toThrow('Invalid checkpoint');
   expect(calls.filter(c => c.path.endsWith('/unload'))).toHaveLength(0);
+});
+
+it('removes obsolete aliases before swaps, transfers and duplicate-name clears', async () => {
+  const models = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
+  const entries = new Map([['old', 'a'], ['chat', 'a'], ['write', 'b']]);
+  const writes: string[] = [];
+  const sync = (aliases: Record<string, string>) => applyModelAliases(models, aliases, {
+    aliases: async () => [...entries].map(([alias, modelId]) => ({ alias, modelId })),
+    removeAlias: async alias => { writes.push('-' + alias); entries.delete(alias); },
+    setAlias: async (alias, id) => {
+      expect(entries.has(alias)).toBe(false);
+      writes.push('+' + alias);
+      entries.set(alias, id);
+    },
+  });
+  expect(await sync({ A: 'chat', B: 'write' })).toEqual({ aliases: { A: 'chat', B: 'write' } });
+  expect(writes).toEqual([]);
+  expect(await sync({ A: ' write ', B: 'chat' })).toEqual({ aliases: { A: 'write', B: 'chat' } });
+  expect(writes).toEqual(['-old', '-chat', '-write', '+write', '+chat']);
+  expect(await sync({ A: '', B: 'write' })).toEqual({ aliases: { B: 'write' } });
+  models.push({ id: 'c', name: 'B' });
+  entries.set('extra', 'c');
+  await expect(sync({ B: 'ambiguous' })).rejects.toThrow('unique');
+  expect(await sync({ B: ' B ' })).toEqual({ aliases: {} });
+  expect(entries.size).toBe(0);
+  expect(await sync({ B: '' })).toEqual({ aliases: {} });
+});
+
+it('canonicalizes nested options and companion sets while retaining device order', () => {
+  const a = { nested: { x: 1, y: true }, companionPaths: ['b', 'a'], deviceIds: ['1', '0'] };
+  expect(canonicalJson(a)).toBe(canonicalJson({ ...a, nested: { y: true, x: 1 }, companionPaths: ['a', 'b'] }));
+  expect(canonicalJson(a)).not.toBe(canonicalJson({ ...a, nested: { x: 2, y: true } }));
+  expect(canonicalJson(a)).not.toBe(canonicalJson({ ...a, deviceIds: ['0', '1'] }));
+  expect(a.companionPaths).toEqual(['b', 'a']);
+});
+
+it('keeps slow companion preparation first and shares its reads across concurrent loads', async () => {
+  const base = handler;
+  const files = Promise.withResolvers<{ files: { path: string }[] }>();
+  const pending = Promise.withResolvers<ModelDescription>();
+  const load = vi.spyOn(modelObjects, 'load').mockReturnValue(pending.promise);
+  handler = (path, method, body) => {
+    if (path.startsWith('/api/models?')) return { models: [{ ...model, id: 'head' }] };
+    if (path === '/api/models/head/files') return files.promise;
+    return base(path, method, body);
+  };
+  const start = (paths: string[]) => modelsApi.loadModel(model.id, 4096, 'auto', { gguf_companions: paths });
+  try {
+    const first = start(['head', '/other']), second = start(['/other', 'head']);
+    const conflict = expect(modelsApi.loadModel(model.id, 8192)).rejects.toMatchObject({ code: 'load_conflict' });
+    await vi.waitFor(() => expect(calls.some(c => c.path.endsWith('/files'))).toBe(true));
+    expect(load).not.toHaveBeenCalled();
+    files.resolve({ files: [{ path: '/head' }] });
+    expect(await first).toEqual(await second);
+    await conflict;
+    expect(calls.filter(c => c.path.endsWith('/files'))).toHaveLength(1);
+    expect(calls.filter(c => c.path.startsWith('/api/models?'))).toHaveLength(1);
+    expect(load).toHaveBeenCalledTimes(1);
+  } finally { pending.resolve(model); }
+});
+
+it('prefers exact runtime IDs even when another loaded model uses the ID as a name', async () => {
+  const exact = { ...model, state: 'loaded' as const };
+  const collision = { ...exact, name: model.id, id: 'other' };
+  const list = [collision, exact];
+  vi.spyOn(modelObjects, 'list').mockResolvedValue(list);
+  const capabilities = vi.spyOn(modelObjects, 'capabilities').mockResolvedValue({});
+  expect((await runtimeApi.runtimeCapabilities(model.id)).model).toBe(model.name);
+  expect(capabilities).toHaveBeenCalledWith(model.id);
+  expect(selectRuntime(list, model.id)).toBe(exact);
+  expect(selectRuntime([collision, model], model.id)).toBeUndefined();
 });

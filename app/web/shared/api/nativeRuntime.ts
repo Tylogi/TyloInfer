@@ -1,4 +1,4 @@
-import { modelAliasChanges, modelAliasMap } from '@shared/views/modelAliases';
+import { applyModelAliases, modelAliasMap } from '@shared/views/modelAliases';
 import type { InstancePolicy, ListenerChange } from '@shared/types/runtime-api';
 import { visionInputs } from '@shared/inference/media/capabilities';
 import { servingView, resourceView } from '@shared/views/telemetry';
@@ -22,7 +22,8 @@ export async function runtimeStatus(id?: string | null): Promise<RuntimeStatus> 
     active_requests: list.reduce((n, m) => n + m.activeRequests, 0) };
 }
 export async function runtimeCapabilities(id?: string | null): Promise<RuntimeCapabilities> {
-  const model = (await nativeModels()).find(m => id ? m.id === id || m.name === id : m.state === 'loaded');
+  const models = await nativeModels();
+  const model = id ? models.find(m => m.id === id) ?? models.find(m => m.name === id) : models.find(m => m.state === 'loaded');
   const c = model ? await modelObjects.capabilities(model.id) : {};
   const capability = record(c.model_capabilities);
   const { image_input, video_input, interleaved_vision } = visionInputs(c);
@@ -55,18 +56,7 @@ export async function modelAliases() {
 }
 export async function configureModelAliases(aliases: Record<string, string>) {
   const revision = apiConnectionRevision();
-  const [before, models] = await Promise.all([modelObjects.aliases(), nativeModels()]);
-  const changes = modelAliasChanges(models, before, aliases);
-  for (const { alias, modelId } of changes.set) {
-    assertApiConnection(revision);
-    await modelObjects.setAlias(alias, modelId);
-  }
-  for (const alias of changes.remove) {
-    assertApiConnection(revision);
-    await modelObjects.removeAlias(alias);
-  }
-  assertApiConnection(revision);
-  return modelAliases();
+  return applyModelAliases(await nativeModels(), aliases, modelObjects, () => assertApiConnection(revision));
 }
 export async function configureInstance(id: string, p: InstancePolicy) {
   const m = await selectModel(id);

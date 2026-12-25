@@ -65,7 +65,11 @@ export function hasRuntime(m: ModelStatus) {
 }
 
 export function selectRuntime(models: ModelStatus[], id?: string | null) {
-  if (id) return models.find(m => hasRuntime(m) && (m.id === id || m.name === id));
+  if (id) {
+    const exact = models.find(m => m.id === id);
+    if (exact) return hasRuntime(exact) ? exact : undefined;
+    return models.find(m => hasRuntime(m) && m.name === id);
+  }
   return models.find(m => m.state === 'loaded') ?? models.find(m => m.state === 'loading') ??
     models.find(m => m.state === 'unloading') ?? models.find(m => m.state === 'failed');
 }

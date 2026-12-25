@@ -1,4 +1,4 @@
-import { modelAliasChanges, modelAliasMap } from '@shared/views/modelAliases';
+import { applyModelAliases, modelAliasMap } from '@shared/views/modelAliases';
 import type { PageProps } from './client';
 import type { JobResource } from '@shared/types/api';
 import { useId, useMemo, useRef, useState, useEffect } from 'react';
@@ -22,12 +22,12 @@ export function ServiceContent({ values, models, api, write, tr, openSettings, g
   const runtime = values.status?.value;
   const aliasServices = useMemo(() => ({
     modelAliases: async () => ({ aliases: modelAliasMap(models, (await api.read('aliases')).aliases) }),
-    configureModelAliases: async (aliases: Record<string, string>) => write.run(async () => {
-      const changes = modelAliasChanges(models, (await api.read('aliases')).aliases, aliases);
-      for (const { alias, modelId } of changes.set) await api.setAlias(alias, modelId);
-      for (const alias of changes.remove) await api.deleteAlias(alias);
-      return { aliases };
-    }),
+    configureModelAliases: async (aliases: Record<string, string>) => write.run(() =>
+      applyModelAliases(models, aliases, {
+        aliases: async () => (await api.read('aliases')).aliases,
+        setAlias: (alias, id) => api.setAlias(alias, id),
+        removeAlias: alias => api.deleteAlias(alias),
+      })),
   }), [api, models, write.run]);
   const memoryServices: MemoryPolicyServices = {
     memoryPolicy: () => api.read('memory_policy'),

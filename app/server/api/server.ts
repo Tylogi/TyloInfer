@@ -556,7 +556,8 @@ export class Api {
             throw new ServerError(400, "model_cursor", "Unknown or ambiguous model cursor");
           names = key === "after_id" ? names.slice(index + 1) : names.slice(0, index);
         }
-        const data = names.slice(0, limit).map(anthropicModel);
+        const backward = http.url.searchParams.get("before_id") && !http.url.searchParams.get("after_id");
+        const data = (backward ? names.slice(-limit) : names.slice(0, limit)).map(anthropicModel);
         return {
           data,
           has_more: names.length > limit,
@@ -566,10 +567,11 @@ export class Api {
       }
       return { object: "list", data: names.map(openAIModel) };
     });
-    app.get<Id>("/v1/models/:id", read, async ({ params, headers, http }) => {
-      const { name } = await models.get(params.id, http.signal, "public");
+    app.get<{ Params: { "*": string } }>("/v1/models/*", read, async ({ params, headers, http }) => {
+      const selector = params["*"];
+      await models.get(selector, http.signal, "public");
       return headers["anthropic-version"] || headers["x-api-key"]
-        ? anthropicModel(name) : openAIModel(name);
+        ? anthropicModel(selector) : openAIModel(selector);
     });
 
     app.get("/api/models", read, async ({ http }) => {

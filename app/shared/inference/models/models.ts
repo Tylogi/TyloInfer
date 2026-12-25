@@ -24,6 +24,7 @@ import type {
 import type { Hardware } from '../hardware.ts';
 import { checkpoint, checkpointEntry, checkpointFile, missing, tqManifest, tqSources, modelFiles, removeModelFiles, storageUnavailable, validateConfig, type FileEntry } from './model-files.ts';
 import { summarizeInspection, supportsYarnArchitecture, type ModelSummary } from './analysis.ts';
+import { modelAliasPattern } from './alias.ts';
 import { modelComponents } from './components.ts';
 import { companionCandidates } from './gguf-companions.ts';
 
@@ -235,20 +236,8 @@ export class Models {
     signal?.throwIfAborted();
     if (!this.initialized) await this.refresh(signal);
     signal?.throwIfAborted();
-    let record: ModelRecord | null | undefined;
-    if (scope === 'public') record = this.publicCatalog().get(selector);
-    else {
-      record = this.record(selector);
-      if (!record) {
-        const alias = this.database.connection.prepare('SELECT model_id FROM model_aliases WHERE alias=?')
-          .get(selector) as { model_id: string } | undefined;
-        if (alias) record = this.record(alias.model_id);
-      }
-      if (!record) {
-        const matches = this.records().filter(item => item.name === selector);
-        record = matches.length > 1 ? null : matches[0];
-      }
-    }
+    const exact = scope === 'internal' ? this.record(selector) : undefined;
+    const record = exact ?? this.publicCatalog().get(selector);
     if (record === null) throw new ServerError(409, 'ambiguous_model', 'Use a unique model name or alias');
     if (!record) throw new ServerError(404, 'model_not_found', `Unknown model: ${selector}`);
     if (secondaryShard(record))
@@ -578,20 +567,23 @@ export class Models {
   }
 
   private checkIdentity(name: string, id: string, code: string) {
-    if (name === id || this.records().some(item => item.id === name ||
-        (isPublicRecord(item) && item.name === name && item.id !== id)) ||
-        this.aliases().some(item => item.alias === name && item.modelId !== id))
+    const records = this.records();
+    const publicIds = new Set(records.filter(isPublicRecord).map(item => item.id));
+    if (name === id || records.some(item => item.id === name ||
+        (publicIds.has(item.id) && item.name === name && item.id !== id)) ||
+        this.aliases().some(item => item.alias === name && item.modelId !== id && publicIds.has(item.modelId)))
       throw new ServerError(409, code, 'Name or alias conflicts with a model identity');
   }
 
   async setAlias(alias: string, id: string): Promise<void> {
-    if (!/^[\w][\w./:-]{0,127}$/.test(alias))
+    if (!modelAliasPattern.test(alias))
       throw new ServerError(
         400,
         'invalid_alias',
         'Alias must contain 1–128 letters, numbers, _, ., /, :, or -',
       );
     const model = await this.get(id);
+    model.assertStandalone();
     this.checkIdentity(alias, model.id, 'alias_conflict');
     this.database.connection
       .prepare(

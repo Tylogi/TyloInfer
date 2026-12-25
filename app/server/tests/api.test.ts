@@ -322,7 +322,7 @@ test("public model IDs and pagination use names while native IDs stay stable", a
   await f.models.setAlias("chat", model.id);
   for (const key of ["fixture", "chat"]) {
     const detail = await (await f.call("/v1/models/" + key)).json();
-    assert.deepEqual(detail, list.data[0]);
+    assert.deepEqual(detail, { ...list.data[0], id: key });
   }
   await assert.rejects(f.models.register(path, model.name), { code: "model_name_conflict" });
   const folder = join(f.directory, "copies");
@@ -345,6 +345,17 @@ test("public model IDs and pagination use names while native IDs stay stable", a
   assert.deepEqual(walked, publicNames);
   assert.equal((await f.call("/v1/models/fixture")).status, 409);
   assert.equal((await f.call("/v1/models/chat")).status, 200);
+  await f.models.setAlias("org/chat", model.id);
+  for (const path of ["org/chat", "org%2Fchat"]) {
+    assert.equal((await anthropic("/" + path)).id, "org/chat");
+    assert.equal((await (await f.call("/v1/models/" + path)).json()).id, "org/chat");
+  }
+  const previous = await anthropic("?limit=1&before_id=" + second.name);
+  assert.equal(previous.first_id, "org/chat");
+  assert.equal(previous.has_more, true);
+  const earliest = await anthropic("?limit=1&before_id=" + encodeURIComponent(previous.first_id));
+  assert.equal(earliest.first_id, "chat");
+  assert.equal(earliest.has_more, false);
   const ambiguous = await anthropic("?after_id=fixture");
   assert.equal(ambiguous.error.type, "invalid_request_error");
 });
@@ -359,6 +370,7 @@ test("explicit writes reject collisions, discovered conflicts never route by ali
   assert.equal((await f.call("/api/models", "POST", { path })).status, 409);
   await assert.rejects(f.models.register(path, alpha.id), { code: "model_name_conflict" });
   await f.models.refresh();
+  await assert.rejects(f.models.get("Beta"), { code: "ambiguous_model" });
   const detail = await f.call("/v1/models/Beta");
   const chat = await f.call("/v1/chat/completions", "POST",
     { model: "Beta", messages: [{ role: "user", content: "hello" }] });
@@ -386,7 +398,14 @@ test("component and secondary shard names cannot shadow public models", async t 
   ]) insert.run(record.id, JSON.stringify({ ...record, name: model.name, source: "local", bytes: 1 }));
   f.database.connection.prepare("INSERT INTO model_aliases(alias,model_id) VALUES (?,?)").run("fixture", "head");
   assert.equal((await f.call("/v1/models/fixture")).status, 200);
+  assert.equal((await f.models.get("fixture")).id, model.id);
+  assert.equal((await f.models.get("head")).id, "head");
+  for (const id of ["head", "projector", "shard"])
+    await assert.rejects(f.models.setAlias("companion", id), { code: "model_component" });
   assert.deepEqual(await f.models.listPublicNames(), ["fixture"]);
+  f.database.connection.prepare("INSERT INTO model_aliases(alias,model_id) VALUES (?,?)").run("old", "head");
+  await f.models.setAlias("old", model.id);
+  assert.equal((await f.models.get("old")).id, model.id);
 });
 
 test("public endpoints reject native model IDs before inference", async t => {
