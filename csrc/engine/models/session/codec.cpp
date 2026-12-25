@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cctype>
 #include <filesystem>
 #include <sstream>
 #include <stdexcept>
@@ -33,6 +34,12 @@ std::string prefix_cache_compatibility_key(
     tyloi::Device device, std::string_view kv_fingerprint, std::string* legacy_key) {
     if (!device.is_cuda() && !device.is_metal())
         throw std::invalid_argument("prefix cache requires a supported device");
+    std::error_code error;
+    const auto canonical_location = [&](const auto& path) {
+        const auto location = std::filesystem::canonical(path, error).generic_u8string();
+        if (error) throw std::runtime_error("cannot resolve prefix cache source: " + error.message());
+        return std::string(location.begin(), location.end());
+    };
     std::ostringstream key;
     std::string locations;
     const auto backend = device.is_cuda() ? "cuda" : "metal";
@@ -45,10 +52,8 @@ std::string prefix_cache_compatibility_key(
     if(!kv_fingerprint.empty())key<<"kv="<<kv_fingerprint<<'\n';
     for (std::size_t index = 0; index < source.source_paths().size(); ++index) {
         const auto path = tyloi::native_path(source.source_paths()[index]);
-        const auto location = std::filesystem::canonical(path).generic_u8string();
-        locations.append(location.begin(), location.end());
+        locations.append(canonical_location(path));
         locations.push_back('\0');
-        std::error_code error;
         const auto size = std::filesystem::file_size(path, error);
         if (error) {
             throw std::runtime_error(
@@ -61,8 +66,7 @@ std::string prefix_cache_compatibility_key(
         const auto modified_ns =
             std::chrono::duration_cast<std::chrono::nanoseconds>(modified.time_since_epoch())
                 .count();
-        const auto name = path.filename().u8string();
-        key << "source=" << index << ':' << std::string(name.begin(), name.end()) << ':' << size << ':'
+        key << "source=" << index << ':' << path_to_utf8(path.filename()) << ':' << size << ':'
             << modified_ns << '\n';
     }
     if (const auto* checkpoint = source.checkpoint_metadata()) {
@@ -72,15 +76,20 @@ std::string prefix_cache_compatibility_key(
                << cache::block_hash_hex(cache::sha256(checkpoint->effective_config));
         for (const auto& [name, file] : checkpoint->sidecars) {
             const auto path = tyloi::native_path(file);
-            const auto location = std::filesystem::canonical(path).generic_u8string();
-            const auto size = std::filesystem::file_size(path);
-            assets << '\0' << name << '\0' << std::string(location.begin(), location.end()) << '\0' << size << ':';
+            const auto location = canonical_location(path);
+            const auto size = std::filesystem::file_size(path, error);
+            if (error) throw std::runtime_error("cannot identify prefix cache asset: " + error.message());
+            assets << '\0' << name << '\0' << location << '\0' << size << ':';
             // Hash small configuration files even if an edit preserves file size and mtime.
-            if (size <= (16u << 20) && (path.extension() == ".json" || path.extension() == ".jinja")) {
+            auto extension = path_to_utf8(path.extension());
+            std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return std::tolower(c); });
+            if (size <= (16u << 20) && (extension == ".json" || extension == ".jinja")) {
                 const auto data = tyloi::source::read_file(path, 16u << 20);
                 assets << cache::block_hash_hex(cache::sha256(data.data(), data.size()));
             } else {
-                assets << std::filesystem::last_write_time(path).time_since_epoch().count();
+                const auto modified = std::filesystem::last_write_time(path, error);
+                if (error) throw std::runtime_error("cannot identify prefix cache asset timestamp: " + error.message());
+                assets << modified.time_since_epoch().count();
             }
         }
         key << "assets=" << cache::block_hash_hex(cache::sha256(assets.str())) << '\n';

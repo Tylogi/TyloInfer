@@ -1,4 +1,5 @@
 #include "hf_source.h"
+#include "engine/io/path.h"
 #include "decision.h"
 
 #include "engine/weights/source/assets.h"
@@ -160,16 +161,17 @@ HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
     impl_->asset_data.add_directory(impl_->files.root() / ".mfq-assets");
     if (const auto* configured = std::getenv("TYLOINFER_RUNTIME_ASSET_DIRECTORY");
         configured != nullptr && *configured != '\0') {
-        impl_->asset_data.add_directory(configured);
+        impl_->asset_data.add_directory(path_from_utf8(configured));
     }
     auto& checkpoint = impl_->checkpoint;
-    checkpoint.root = std::filesystem::canonical(impl_->files.root());
+    checkpoint.root = impl_->files.root();
     checkpoint.source_prefix = source_prefix;
     if (has_asset(kModelConfigAsset)) checkpoint.effective_config = read_asset_text(*this, kModelConfigAsset);
     const auto& files = impl_->asset_data.files();
     checkpoint.sidecars.assign(files.begin(), files.end());
     const auto index = impl_->files.root() / "model.safetensors.index.json";
-    if (std::filesystem::is_regular_file(index)) checkpoint.sidecars.emplace_back("index", index);
+    std::error_code index_error;
+    if (std::filesystem::is_regular_file(index, index_error)) checkpoint.sidecars.emplace_back("index", index);
     std::sort(checkpoint.sidecars.begin(), checkpoint.sidecars.end());
     impl_->asset_names = impl_->asset_data.names();
     // Defer the position cache and tokenizer scan until a model actually reads them.

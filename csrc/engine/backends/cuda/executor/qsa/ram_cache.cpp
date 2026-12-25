@@ -1367,13 +1367,15 @@ struct QsaRamCache::Impl {
         if(needed>after) {
             // Finish already-submitted finite work before treating leases as
             // unavailable capacity. No graph can wait for this foreground path.
-            const auto retire=[&] {
+            const auto retire_and_refresh=[&] {
                 drain();check(cudaStreamSynchronize(mfq_current_cuda_stream()));drain();
+                pool->trim(0);
+                needed=store->stats().ram_bytes;
+                after=budget();
             };
-            retire();
-            pool->trim(0);needed=store->stats().ram_bytes;after=budget();
+            retire_and_refresh();
             if(needed>after && ssd_enabled && store->evict_backed(maintenance_budget(after)).ram_bytes<needed) {
-                update_account();retire();pool->trim(0);needed=store->stats().ram_bytes;after=budget();
+                update_account();retire_and_refresh();
             }
             if(needed<=after){sampled_budget=after;budget_sampled=true;return;}
             RamForegroundCodec foreground(foreground_codec);
@@ -1381,25 +1383,25 @@ struct QsaRamCache::Impl {
             // pinned slabs. Pack exact images into existing holes first.
             const auto compact = [&](bool after_spill) {
                 const auto physical=worker->pool_account->physical.load();
-                const auto free=tyloi::sample_host_memory().available_host_bytes();
-                const auto shortage=std::max(needed-after,qsa::ram_kv_reclaim_bytes(free,physical,physical));
                 std::size_t logical=0;
                 {std::lock_guard<std::mutex> lock(worker->mutex);
                     for(const auto& weak:worker->accounts)if(const auto account=weak.lock())logical+=account->charged_ram();}
                 const auto quantum=std::max<std::size_t>(4ULL<<20,physical/64);
                 const auto changed=[](auto a,auto b){return a>b?a-b:b-a;};
-                if(shortage && (after_spill || !compacted_physical || changed(physical,compacted_physical)>=quantum ||
-                        changed(logical,compacted_logical)>=quantum)) {
+                if(after_spill || !compacted_physical || changed(physical,compacted_physical)>=quantum ||
+                        changed(logical,compacted_logical)>=quantum) {
                     // Foreground compaction must not race another layer's codec
                     // allocating from the same set of pinned destination holes.
                     std::uint64_t sequence=0;auto idle=worker->submit([]{},sequence);
                     worker->prioritize(sequence);idle.get();
-                    retire();pool->trim(0);needed=store->stats().ram_bytes;after=budget();
+                    retire_and_refresh();
                     if(needed<=after)return;
                     const auto compact_before=worker->pool_account->physical.load();
+                    const auto free=tyloi::sample_host_memory().available_host_bytes();
+                    const auto shortage=std::max(needed-after,qsa::ram_kv_reclaim_bytes(free,compact_before,compact_before));
                     const auto moved=store->relocate([&](const auto& images){return pool->compact(images,shortage);});
                     if(moved) {
-                        retire();pool->trim(0);needed=store->stats().ram_bytes;after=budget();
+                        retire_and_refresh();
                         if(tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ"))std::fprintf(stderr,
                             "native_qsa_ram_compact actual_match=1 images=%zu physical_before=%zu physical_after=%zu\n",
                             moved,compact_before,worker->pool_account->physical.load());
@@ -1409,8 +1411,11 @@ struct QsaRamCache::Impl {
             };
             compact(false);
             if(needed<=after) {sampled_budget=after;budget_sampled=true;return;}
-            maintain_foreground(maintenance_budget(after),false);update_account();retire();
-            needed=store->stats().ram_bytes;after=budget();
+            const auto before_quantization=needed;
+            maintain_foreground(maintenance_budget(after),false);
+            update_account();
+            retire_and_refresh();
+            if(needed<before_quantization && needed>after) compact(true);
             // Explicit per-layer caps cannot borrow optional expert RAM.
             const auto cap=setting("TYLOINFER_QSA_RAM_BUDGET_BYTES");
             if(needed>after && !ssd_enabled && (!cap || needed<=cap)) {
@@ -1427,10 +1432,7 @@ struct QsaRamCache::Impl {
                     // even when the logical change is below the retry threshold.
                     // Release publication leases and pack before another eviction
                     // charges those same holes as pinned overhead again.
-                    retire();
-                    pool->trim(0);
-                    needed=store->stats().ram_bytes;
-                    after=budget();
+                    retire_and_refresh();
                     if (needed>after) compact(true);
                 }
                 if(needed>after && !result.fits() && !result.needs_readers) {

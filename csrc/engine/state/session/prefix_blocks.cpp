@@ -842,11 +842,13 @@ bool compatible_legacy_prefix(const PrefixBlockStoreConfig& config, const std::f
     // recovery to treat a different page layout as a corrupt cache.
     const auto directory = tyloi::native_path(config.cache_dir) / space;
     if (!std::filesystem::is_directory(std::filesystem::symlink_status(directory, error))) return false;
-    for (std::filesystem::recursive_directory_iterator it(directory, error), end;
+    for (std::filesystem::recursive_directory_iterator it(directory,
+             std::filesystem::directory_options::skip_permission_denied, error), end;
          it != end && !error; it.increment(error)) {
         const auto& path = it->path();
         if (path.extension() != ".mfqkv" && path.extension() != ".tqkv") continue;
-        if (!std::filesystem::is_regular_file(it->symlink_status(error))) continue;
+        std::error_code entry_error;
+        if (!std::filesystem::is_regular_file(it->symlink_status(entry_error))) continue;
         std::ifstream input(path, std::ios::binary);
         RawPrefixHeader header;
         if (input && read_raw_header(input, header) && header.compatibility == *config.legacy_namespace)
@@ -1009,8 +1011,9 @@ public:
             namespace_dir_ = tyloi::native_path(config_.cache_dir) / block_hash_hex(compatibility_hash_);
         }
         if (config_.max_disk_bytes) {
-            open_disk_directory();
-            scan();
+            std::unique_lock lock(mutex_);
+            scan(lock);
+            enforce_disk_budget_locked();
             write_identity();
         }
         registration_ = std::make_shared<PrefixDirectoryRegistration>();
@@ -1594,16 +1597,27 @@ public:
     }
 
     std::uint64_t set_disk_limit(std::uint64_t max_bytes) {
+        std::lock_guard change(disk_limit_mutex_);
         const auto directory_lease = acquire_directory_read(directory_);
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock lock(mutex_);
         if (config_.max_disk_bytes == max_bytes) return 0;
         // Starting RAM-only must not apply a zero budget to a previous SSD cache.
         // Discover those pages once, when this store first opts into disk use.
-        const bool first_open = !disk_open_ && max_bytes;
-        if (first_open) open_disk_directory();
+        if (!disk_open_ && max_bytes) {
+            // RAM replacements can themselves be evicted while the directory is scanned.
+            scan_replacements_.emplace();
+            try {
+                for (const auto& [hash, entry] : hot_) scan_replacements_->insert(hash);
+                scan(lock);
+            } catch (...) {
+                if (!lock.owns_lock()) lock.lock();
+                scan_replacements_.reset();
+                throw;
+            }
+            scan_replacements_.reset();
+        }
         disk_identity_pending_ |= config_.max_disk_bytes == 0 && max_bytes > 0;
         config_.max_disk_bytes = max_bytes;
-        if (first_open) scan();
         disk_budget_pending_ = true;
         update_directory_queue_locked();
         work_available_.notify_one();
@@ -1662,7 +1676,6 @@ public:
         hot_.clear();
         deferred_.clear();
         tail_cleanup_.clear();
-        pending_.clear();
         pins_.clear();
         tail_lengths_.clear();
         tail_metadata_.clear();
@@ -2120,7 +2133,11 @@ private:
             error);
     }
 
-    void scan() {
+    void scan(std::unique_lock<std::mutex>& lock) {
+        // Keep disk writes disabled until discovery and stale-file cleanup finish.
+        lock.unlock();
+        open_disk_directory();
+        std::size_t corrupt = 0;
         struct ScannedEntry {
             BlockHash hash{};
             DiskEntry entry;
@@ -2154,7 +2171,7 @@ private:
                 std::error_code remove_error;
                 std::filesystem::remove(iterator->path(), remove_error);
                 remove_text(iterator->path());
-                ++metrics_.corrupt_blocks;
+                ++corrupt;
             };
             std::error_code symlink_error;
             if (iterator->is_symlink(symlink_error)) {
@@ -2213,7 +2230,28 @@ private:
                 }
                 return left.entry.path.native() < right.entry.path.native();
         });
+        lock.lock();
+        // Do not expose a partial index under the old zero limit. A concurrent
+        // RAM write can supersede another scanned page during cleanup.
+        while (scan_replacements_ && !scan_replacements_->empty()) {
+            std::vector<std::filesystem::path> stale;
+            scanned.erase(std::remove_if(scanned.begin(), scanned.end(), [&](auto& item) {
+                if (!scan_replacements_->count(item.hash)) return false;
+                stale.push_back(std::move(item.entry.path));
+                return true;
+            }), scanned.end());
+            if (stale.empty()) break;
+            scan_replacements_->clear();
+            lock.unlock();
+            for (const auto& path : stale) {
+                std::filesystem::remove(path);
+                remove_text(path);
+            }
+            lock.lock();
+        }
+        metrics_.corrupt_blocks += corrupt;
         for (auto& item : scanned) {
+            if (auto pin = pins_.find(item.hash); pin != pins_.end()) item.entry.pins = pin->second;
             item.entry.last_used = ++clock_;
             const auto file_bytes = item.entry.file_bytes;
             const auto insertion = disk_.emplace(item.hash, std::move(item.entry));
@@ -2223,7 +2261,6 @@ private:
                     insertion.first->second.token_count);
             }
         }
-        enforce_disk_budget_locked();
         sync_metrics_locked();
         disk_open_ = true;
     }
@@ -2231,6 +2268,7 @@ private:
     void put_hot_locked(
         const BlockHash& hash,
         std::shared_ptr<const std::vector<std::uint8_t>> payload) {
+        if (scan_replacements_) scan_replacements_->insert(hash);
         auto previous = hot_.find(hash);
         if (previous != hot_.end()) {
             hot_bytes_ -= previous->second.payload->capacity();
@@ -2543,6 +2581,8 @@ private:
     std::shared_ptr<PrefixDirectoryCoordinator> directory_;
     std::shared_ptr<PrefixDirectoryRegistration> registration_;
     mutable std::mutex mutex_;
+    std::mutex disk_limit_mutex_;
+    std::optional<std::unordered_set<BlockHash, HashHasher>> scan_replacements_;
     std::condition_variable work_available_;
     std::condition_variable writes_finished_;
     std::thread worker_;

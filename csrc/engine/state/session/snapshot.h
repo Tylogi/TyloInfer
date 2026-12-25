@@ -169,8 +169,10 @@ public:
         // Reuse a private slot only for an identical anonymous checkpoint.
         // Named sessions retain independent close and fork ownership.
         for (const auto& [key, history] : states_) {
-            if (key.front() == '\x01' && history.size() == 1 && same_snapshot(history.front().state, state))
-                return store(key, std::move(state), same_snapshot);
+            if (key.front() == '\x01' && history.size() == 1 && same_snapshot(history.front().state, state)) {
+                const std::string slot = key;
+                return store(slot, std::move(state), same_snapshot);
+            }
         }
         return store("\x01prefix-" + std::to_string(clock_ + 1), std::move(state), same_snapshot);
     }

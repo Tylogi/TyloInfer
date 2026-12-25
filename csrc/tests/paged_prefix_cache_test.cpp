@@ -1255,6 +1255,29 @@ int main() try {
         }
     }
     {
+        PrefixBlockStoreConfig config{root / "switch-pins", "switch-pins", 4, 4096, 4096, 2};
+        const std::vector<std::int64_t> other{9,8,7,6};
+        BlockHash pinned, replaced;
+        {
+            PagedPrefixCache disk(config);
+            pinned = disk.store({}, tokens.data(), 4, payload({1}));
+            replaced = disk.store({}, other.data(), 4, payload({2}));
+            disk.blocks.flush();
+        }
+        config.max_disk_bytes = 0;
+        PagedPrefixCache memory(config);
+        memory.blocks.pin({pinned});
+        memory.store({}, other.data(), 4, payload({3}));
+        memory.blocks.set_disk_limit(4096);
+        memory.blocks.flush();
+        memory.blocks.trim_hot();
+        require(!memory.blocks.load(replaced), "SSD activation resurrected stale RAM data");
+        memory.blocks.set_disk_limit(1);
+        memory.blocks.flush();
+        require(memory.blocks.load(pinned).has_value(), "SSD activation lost a live pin");
+        memory.blocks.unpin({pinned});
+    }
+    {
         const auto hot_only_root = root / "hot-only-test";
         PagedPrefixCache cache(PrefixBlockStoreConfig{
             hot_only_root,

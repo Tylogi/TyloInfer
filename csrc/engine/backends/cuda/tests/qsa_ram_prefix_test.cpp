@@ -1,4 +1,6 @@
 #include "engine/models/session/cache.h"
+#include "engine/models/session/paged.h"
+#include "engine/models/session/ram_session.h"
 #include "engine/models/qwen4_exp/session_codec.h"
 #include "engine/load.h"
 #include "engine/backends/cuda/executor/config.h"
@@ -524,7 +526,25 @@ void large_tq4_prefill(int heads=6,int kh=2,int width=63) {
         "Large TQ4 append lost constant-value reconstruction");
     std::cout<<"8192-token forced TQ4 encoding and M4 continuation PASS kv_heads="<<kh<<" width="<<width<<" elapsed_ms="<<elapsed<<"\n";
 }
+void check_exact_page_boundaries() {
+    Session session;
+    session.tokens = 2;
+    session.kv = std::make_shared<tyloinfer::qsa::RamKvSnapshot>();
+    for (size_t count : {1, 2}) {
+        SessionBlockWriter writer;
+        try {
+            tyloi::models::write_ram_page(writer, session, 0, count, true);
+        } catch (const CudaSessionStateError& error) {
+            require(std::string(error.what()) == (count == 1 ? "incomplete exact QSA prefix" : "missing QSA raw tail"),
+                "Unexpected exact page validation error");
+            continue;
+        }
+        throw std::runtime_error("Accepted an incomplete exact QSA page");
+    }
+}
+
 int main(int argc,char** argv)try {
+    check_exact_page_boundaries();
     check_session_layout_keys();
     check_adaptive_qsa_policy();
     int devices=0;if(cudaGetDeviceCount(&devices)!=cudaSuccess || !devices)return 77;

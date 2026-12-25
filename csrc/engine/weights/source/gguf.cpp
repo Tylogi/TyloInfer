@@ -35,12 +35,13 @@ std::vector<std::filesystem::path> raw_part_paths(const std::filesystem::path& p
     const auto part_path = [&] (int i, int width) {
         std::ostringstream name;
         name << stem << std::setfill('0') << std::setw(width) << i << suffix;
-        return path.parent_path() / std::filesystem::u8path(name.str());
+        return path.parent_path() / path_from_utf8(name.str());
     };
     auto width = static_cast<int>(match[2].length());
+    std::error_code error;
     if (width > 1 && match[2].str().front() != '0' &&
-        !std::filesystem::is_regular_file(part_path(1, width)) &&
-        std::filesystem::is_regular_file(part_path(1, 1)))
+        !std::filesystem::is_regular_file(part_path(1, width), error) &&
+        std::filesystem::is_regular_file(part_path(1, 1), error))
         width = 1;
     std::vector<std::filesystem::path> parts;
     parts.reserve(count);

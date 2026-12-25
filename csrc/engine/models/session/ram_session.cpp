@@ -19,7 +19,7 @@ size_t length(SessionBlockReader& r,const char* name) {
     require(n<=std::numeric_limits<size_t>::max(),"QSA prefix size overflow");return size_t(n);
 }
 void write_tail(SessionBlockWriter& w,const ::tyloi::DenseTensor& t) {
-    if(!t.defined()){w.scalar<uint64_t>(0);return;}
+    require(t.defined(),"missing QSA raw tail");
     const auto cpu=::tyloi::ops::contiguous(::tyloi::ops::cast(t,::tyloi::kFloat32,::tyloi::Device(::tyloi::kCPU)));
     const auto bytes=cpu.nbytes();w.scalar<uint64_t>(bytes);w.raw(cpu.dense().data_ptr(),bytes);
 }
@@ -39,6 +39,7 @@ void write_ram_page(SessionBlockWriter& w,const state::qsa::Session& s,size_t st
     require(s.tokens>0 && s.kv && s.index.size()==s.kv->blocks.size() &&
         s.kv->blocks.size()==size_t(s.tokens/4) && start<=size_t(s.tokens) && count<=size_t(s.tokens)-start,
         "invalid compressed QSA prefix boundary");
+    require(!exact || start+count==size_t(s.tokens),"incomplete exact QSA prefix");
     for(int n:{s.heads,s.kv_heads,s.width,s.padded,s.index_width,s.ram_bits})w.scalar<uint32_t>(uint32_t(n));
     const auto first=start/4,last=(start+count)/4;
     require(last-first<=std::numeric_limits<uint32_t>::max(),"QSA prefix block count overflow");
