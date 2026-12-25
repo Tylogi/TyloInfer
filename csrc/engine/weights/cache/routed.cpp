@@ -790,7 +790,7 @@ void Cache::reserve_host_pinning(Device device, std::size_t pending) {
     if (host_available < target) reclaim_host_duplicates(target - host_available);
     reclaim_host(pending, data_->host_limit);
     if (host_available < pending) {
-        const auto remaining = sample_host_memory().headroom(data_->host_limit);
+        const auto remaining = routed_host_headroom(data_->host_limit);
         if (remaining < pending)
             throw ResourceExhausted("insufficient RAM for host pinning: required=" +
                 std::to_string(pending) + " available=" + std::to_string(remaining));

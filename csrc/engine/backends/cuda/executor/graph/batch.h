@@ -22,10 +22,15 @@ struct BatchGraphOutput {
 };
 
 // Called outside recording, after admission and before any row advances.
-inline Tensor allocate_graph_output(const Tensor& source) try {
+inline Tensor allocate_graph_output(const Tensor& source) {
     return ::tyloi::ops::empty(source.dense().sizes(), source.options());
-} catch (const ResourceExhausted& error) {
-    throw GraphMemoryBudgetExceeded(error.what());
+}
+
+inline void add_gdn_checkpoint_growth(std::vector<std::pair<Device, std::size_t>>& growth,
+        Device layer_device, std::size_t batch, std::size_t width) {
+    const auto bytes = engine::prefill_budget_mul(batch, engine::prefill_budget_mul(width, 2 * sizeof(int64_t)));
+    add_graph_growth(growth, layer_device, bytes);
+    add_graph_growth(growth, Device(kCPU), bytes);
 }
 
 class BatchTokenLayout {

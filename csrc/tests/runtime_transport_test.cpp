@@ -2,6 +2,7 @@
 #include "engine/scheduler/admission.h"
 #include "engine/generation/step.h"
 #include "engine/generation/batch/draft.h"
+#include "engine/requests/dsml.h"
 #include "engine/ops/ops.h"
 #include "transport/include/transport.h"
 #include <iostream>
@@ -90,6 +91,7 @@ void expect_api_error(Function&& function) {
 
 struct FakeEngine final : ScheduledEngine {
     using ScheduledEngine::start;
+    ~FakeEngine() override { if (scheduler_) shutdown(); }
     std::function<void()> batch_check;
     struct Work { EngineRequest request; int steps = 0; };
     std::map<std::string, Work> active;
@@ -484,6 +486,53 @@ void test_live_decode_rate() {
     assert(value.decode_tps == 0 && value.peak_decode_tps == 0);
 }
 
+void test_verification_refusal() {
+    struct Row : BatchDraft {
+        std::optional<int> tree = 1;
+        int tree_depth = 2;
+        int64_t position = 9;
+    };
+    FakeEngine engine;
+    bool continued = false;
+    engine.batch_check = [&] {
+        Row survivor, victim;
+        std::vector<Row*> rows{&survivor, &victim};
+        for (auto* row : rows) {
+            row->drafts = {1, 2};
+            row->proposals = {{0, 1}};
+            row->compact_proposals.resize(1);
+            row->predictor_base = 7;
+        }
+        const auto rewind = [](Row* row) { row->position = row->predictor_base; };
+        std::weak_ptr<int> routes;
+        try {
+            verify_draft_round(rows, [&](bool&) {
+                auto pending = std::make_shared<int>(2);
+                routes = pending;
+                throw InferenceInputError(InferenceInputErrorCode::ContextLength, "verification admission");
+            }, rewind);
+            assert(false);
+        } catch (const InferenceInputError& error) { assert(error.code == InferenceInputErrorCode::ContextLength); }
+        assert(routes.expired());
+        for (auto* row : rows)
+            assert(row->position == 7 && !row->tree && !row->tree_depth && row->drafts.empty()
+                && row->proposals.empty() && row->compact_proposals.empty());
+        rows.pop_back();
+        verify_draft_round(rows, [&](bool& committed) {
+            survivor.drafts.push_back(3);
+            ++survivor.position;
+            committed = true;
+        }, rewind);
+        continued = survivor.position == 8 && survivor.drafts.size() == 1;
+    };
+    TestScheduler scheduler(engine, {8, 4096});
+    auto first = scheduler.submit(request(0, 32));
+    auto peer = scheduler.submit(request(1));
+    drain(peer);
+    drain(first);
+    assert(continued && scheduler.status().healthy);
+}
+
 void test_draft_isolation() {
     using namespace tyloi;
     FakeEngine engine;
@@ -561,7 +610,23 @@ void test_dsml_transport() {
 #endif
 
 int main() {
+    test_verification_refusal();
     test_draft_isolation();
+    try {
+        FakeEngine engine;
+        engine.start();
+        throw std::runtime_error("leave live scheduler");
+    } catch (const std::runtime_error& error) { assert(std::string(error.what()) == "leave live scheduler"); }
+    for (const auto* architecture : {"deepseek_v4", "deepseek_v41"}) {
+        using Json = nlohmann::ordered_json;
+        for (const auto* key : {"tool_calls", "tools", "parallelToolCalls"}) {
+            Json message{{"role", "system"}, {"content", "test"}}, options = Json::object();
+            if (std::string_view(key) == "parallelToolCalls") options[key] = "true";
+            else message[key] = Json{{"bad", 1}};
+            try { render_dsml(architecture, Json::array({message}), options); assert(false); }
+            catch (const std::invalid_argument& error) { assert(std::string(error.what()).find(key) != std::string::npos); }
+        }
+    }
 #ifndef _WIN32
     test_dsml_transport();
 #endif

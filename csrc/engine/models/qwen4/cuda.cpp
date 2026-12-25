@@ -321,6 +321,8 @@ bool Qwen4BatchDecodeGraph::refresh(Plan& plan, const std::vector<State*>& reque
 tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
         const std::vector<State*>& requests,
         const ::tyloi::Tensor& host_ids_handle, bool greedy, const Plan& plan, bool prepared) {
+    bool replaying = false;
+    try {
     const auto& host_ids = host_ids_handle.dense();
     auto& graph = *graph_;
     auto& model = graph.model;
@@ -384,9 +386,7 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
             }
             if (checkpoints && layer.gdn && batch>1 && layout.axis()==0 &&
                     ::tyloi::cuda::options::batch_attention_projections()) {
-                const auto bytes=std::size_t(batch)*std::size_t(2+2*(layout.width(0)-1))*sizeof(int64_t);
-                add_growth(fixed,device,bytes);
-                add_growth(fixed,Device(kCPU),bytes);
+                add_gdn_checkpoint_growth(fixed, layer.device, batch, layout.width(0));
             }
         }
         stream_scope.reset();
@@ -690,7 +690,7 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
                 << " count=" << graph.captures << " ms=" << graph.window->capture_ms() << '\n';
     }
     Tensor raw_output;
-    if (plan.retain_raw) {
+    if (plan.retain_raw && graph.raw.defined()) {
         stream_scope.reset();
         BatchGrowth growth{{device, graph.raw.nbytes()}};
         co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(growth)};
@@ -705,6 +705,7 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
         co_yield tyloi::GraphRequest{tyloi::GraphPhase::installed, nullptr, std::move(pending)};
         stream_scope = graph.stream.enter();
     }
+    replaying = true;
     graph.window->run();
     for (auto& update : next_ple_contexts) {
         update.weights->restore_graph_context(*update.state, std::move(update.next));
@@ -753,6 +754,10 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
     if (raw_output) ::tyloi::ops::copy_into(raw_output, graph.raw);
     Output output{graph.greedy_host.defined() ? graph.greedy_host : graph.logits, std::move(raw_output)};
     co_yield std::move(output);
+    } catch (const ResourceExhausted& error) {
+        if (replaying) throw;
+        throw GraphMemoryBudgetExceeded(error.what());
+    }
 }
 
 #include "engine/models/common/qwen4/cuda_batch.inc"

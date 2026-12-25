@@ -324,3 +324,7 @@ find_package(Threads REQUIRED)
 target_link_libraries(tyloinfer-gguf-cpu-balance-test PRIVATE Threads::Threads mfq-engine)
 target_compile_features(tyloinfer-gguf-cpu-balance-test PRIVATE cxx_std_20)
 add_test(NAME tyloinfer-gguf-cpu-balance-test COMMAND tyloinfer-gguf-cpu-balance-test)
+
+if(CMAKE_GENERATOR STREQUAL "Ninja")
+    add_test(NAME tyloinfer-selected-tests-test COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/selected_tests_test.cmake)
+endif()

@@ -35,6 +35,17 @@ void refuse_raw(TestExecution& ex, const GraphRequest& request, std::size_t byte
     throw std::runtime_error("admitted output beyond remaining budget");
 }
 
+void refuse_allocation(auto& job, Device device) {
+    const auto context = tb::default_context(device.index);
+    const auto stats = context->memory_stats();
+    context->set_memory_limit(std::max(stats.allocated, context->local_memory_usage()));
+    bool rejected = false;
+    try { (void)job.next(); }
+    catch (const GraphMemoryBudgetExceeded&) { rejected = true; }
+    context->set_memory_limit(stats.limit);
+    require(rejected, "pre-replay allocation was not classified as a graph refusal");
+}
+
 void pinned_admission(TestExecution& ex) {
     const auto bytes = std::size_t{1} << 60;
     try {
@@ -92,6 +103,7 @@ void qwen35_retention(TestExecution& ex) {
                 require(a->position() == pos && b->position() == pos, "late raw admission");
                 if (refuse) {
                     refuse_raw(ex, *step.graph, left.nbytes() + right.nbytes());
+                    refuse_allocation(job, ex.device);
                     return;
                 }
                 admitted = true;
@@ -205,6 +217,7 @@ template<class Model,class State,class Graph,class Predictor> void contract(cons
     require(step.graph.has_value(), "cached replay skipped output admission");
     if (step.graph->growth == models::BatchGrowth{{ex.device, saved.nbytes()}}) {
      refuse_raw(ex, *step.graph, saved.nbytes());
+     refuse_allocation(job, ex.device);
      refused = true;
      break;
     }
@@ -225,6 +238,10 @@ int main()try{
  int devices=0;
  if(cudaGetDeviceCount(&devices)!=cudaSuccess || !devices || !mfq_cuda_graph_capture_supported())return 77;
  const MfqCudaGuard guard(0);TestExecution ex;tb::default_context(0)->set_memory_limit(28ULL<<30);
+ models::BatchGrowth checkpoint;
+ const Device other(kCUDA, 1);
+ tb::add_gdn_checkpoint_growth(checkpoint, other, 2, 3);
+ require(checkpoint == models::BatchGrowth{{other, 96}, {Device(kCPU), 96}}, "wrong GDN checkpoint device");
  pinned_admission(ex);
  qwen35_retention(ex);
  contract<models::qwen4::Model,models::qwen4::State,models::qwen4::Qwen4BatchDecodeGraph,models::qwen4::Predictor>("qwen4",ex);

@@ -834,6 +834,7 @@ public:
             throw;
         }
         if (!captured) {
+            deferred_logits = {};
             batch_decode_admission([&] {
                 weights_.finish_route_admission();
                 leave_decode_graph();
@@ -1886,18 +1887,31 @@ private:
     }
     Decoded decode_mtp(State& state) {
         const bool trace = environment_enabled("TYLOINFER_PROFILE_MTP", false) && (environment_enabled("TYLOINFER_PROFILE_MTP_ALL_STEPS", false) || mtp_batches_ % 32 == 0);
-        using TraceClock = std::chrono::steady_clock;
         std::vector<std::shared_ptr<Request>> requests;
         for (const auto& request:state.active) if (request->eligible) {
             if (!request->state || request->state->position()!=request->cache_length || request->unresolved)
                 throw std::logic_error("batch MTP target position mismatch");
             request->row=std::int64_t(requests.size());
+            if (request->speculative)
+                request->predictor_base = predictor(request).position() + request->predictor_history_ids.size();
             requests.push_back(request);
         }
         tree_round_ = tree_eligible(requests);
         if (tree_round_) mtp_cohort_.reset();
         auto cohort_depth = tree_round_ ? std::optional<int>{} : select_cohort_depth(requests);
         cohort_started_ = mtp::DepthPolicy::Clock::now();
+        return verify_draft_round(requests, [&](bool& committed) {
+            return verify_round(state, requests, cohort_depth, trace, committed);
+        }, [&](const auto& request) {
+            if (!request->speculative || mtp_->blockwise_drafting()) return;
+            auto& cache = predictor(request);
+            // Merged history is now committed in KV. Unflushed history stays queued.
+            if (cache.position() > request->predictor_base) mtp_->trim_cache_to(cache, request->predictor_base);
+        });
+    }
+    Decoded verify_round(State& state, const std::vector<std::shared_ptr<Request>>& requests,
+            std::optional<int> cohort_depth, bool trace, bool& committed) {
+        using TraceClock = std::chrono::steady_clock;
         const auto draft_started = cohort_started_;
         draft(requests, cohort_depth);
         const auto draft_ms=std::chrono::duration<double,std::milli>(mtp::DepthPolicy::Clock::now()-draft_started).count();
@@ -1911,6 +1925,7 @@ private:
             tree_round_ = false;
             const auto started = mtp::DepthPolicy::Clock::now();
             auto output = decode_plain(state, true);
+            committed = true;
             for (const auto& request : requests) if (request->speculative && !request->verified.raw)
                 throw std::logic_error("batch decode omitted a predictor input");
             const auto elapsed = std::chrono::duration<double,std::milli>(mtp::DepthPolicy::Clock::now()-started).count();
@@ -1981,13 +1996,13 @@ private:
         reserve(growth, margin);
         restore_decode_residency(primary_growth_bytes(growth, margin), restore_dense,
             config_.cuda_graph && device_.is_cuda());
-        routes_=std::make_unique<weights::Cache::Routes>();
-        routes_->begin(weights_,int(tokens));
-        route_keep_.assign(tokens,0);
-        unresolved_=requests.size();
+        auto routes = std::make_unique<weights::Cache::Routes>();
+        routes->begin(weights_, int(tokens));
+        route_keep_.reserve(tokens);
+        std::optional<std::size_t> workspace;
         const auto target_started=trace?TraceClock::now():TraceClock::time_point{};
         auto timer=executor_.timer();
-        auto outputs=run_prefill(std::move(states),std::move(ids),verification, nullptr, &verification_workspace_);
+        auto outputs=run_prefill(std::move(states),std::move(ids),verification, nullptr, &workspace);
         const auto target_finished=trace?TraceClock::now():TraceClock::time_point{};
         if (outputs.size()!=requests.size()) throw std::logic_error("invalid MTP target output count");
         for (std::size_t i = 0; i < target_requests.size(); ++i) {
@@ -1996,6 +2011,11 @@ private:
             request.verified.initialized |= request.draft_initialized;
             request.unresolved = true;
         }
+        route_keep_.assign(tokens, 0);
+        routes_ = std::move(routes);
+        verification_workspace_ = workspace;
+        unresolved_ = requests.size();
+        committed = true;
         std::vector<VerificationRanks> ranks;
         try {
             ranks = rank_verification(requests);
@@ -2249,9 +2269,9 @@ private:
                 if (auto cost = mtp_cohort_ ? mtp_cohort_->cost(i) : request->depth->measured_cycle_ms(i))
                     stats.measured_depth_ms.at(i)=*cost;
         }
-        request->verified={}; request->drafts.clear(); request->proposals.clear();
+        request->verified={}; request->clear_draft();
         request->tree.reset(); request->accepted_path.clear(); request->tree_depth = 0;
-        request->compact_proposals.clear(); request->candidates.clear();
+        request->candidates.clear();
     }
     void checkpoint_prefill(const std::shared_ptr<Request>& request) {
         const auto position = static_cast<std::size_t>(request->state->position());

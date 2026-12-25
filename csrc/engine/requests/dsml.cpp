@@ -357,6 +357,9 @@ struct SelectedTools {
 
 SelectedTools select_tools(const json& options, const std::string& label) {
     SelectedTools selected;
+    const auto& parallel = field(options, "parallelToolCalls");
+    if (!parallel.is_null() && !parallel.is_boolean())
+        throw std::invalid_argument("parallelToolCalls must be a boolean");
     if (!field(options, "tools").is_null() && !options["tools"].is_array())
         throw std::invalid_argument("tools must be an array");
     if (options.contains("tools") && options["tools"].is_array())
@@ -402,8 +405,7 @@ SelectedTools select_tools(const json& options, const std::string& label) {
             throw std::invalid_argument("tool_choice='required' requires at least one tool");
         selected.instructions.push_back(REQUIRED_TOOL_INSTRUCTION);
     }
-    if (!selected.tools.empty() && options.contains("parallelToolCalls") &&
-        !options.at("parallelToolCalls").is_null() && !options.at("parallelToolCalls").get<bool>())
+    if (!selected.tools.empty() && parallel.is_boolean() && !parallel.get<bool>())
         selected.instructions.emplace_back("Call at most one tool in this response.");
     return selected;
 }
@@ -1067,6 +1069,9 @@ std::string render_dsml(const std::string& architecture, const nlohmann::ordered
     std::vector<json> message_list;
     for (const auto& message : messages) {
         if (!field(message, "role").is_string()) throw std::invalid_argument("message requires a role");
+        for (const auto key : {"tool_calls", "tools"})
+            if (!field(message, key).is_null() && !message.at(key).is_array())
+                throw std::invalid_argument(std::string(key) + " must be an array");
         message_list.push_back(message);
     }
 

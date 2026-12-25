@@ -347,7 +347,7 @@ void stream_dependencies(metal::Executor& executor) {
 void predictor_workspace(metal::Executor& target) {
     struct Sessions final : state::Sessions {
         bool persistent_prefix_enabled() const noexcept override { return false; }
-        state::SessionRestore restore_best(models::State&, Executor&, weights::Cache&, engine::Budget&,
+        state::SessionRestore restore_matching(models::State&, const RestoreSnapshot&,
                 models::Mtp*, const std::string&, const std::vector<std::int64_t>&, std::size_t,
                 const std::string&, const std::function<void()>&, std::span<const tyloi::MediaSpan>) override { return {}; }
         void store(const std::string&, TextSessionState) override {}
@@ -356,7 +356,9 @@ void predictor_workspace(metal::Executor& target) {
         std::map<int, std::size_t> device_hot_bytes() const override { return {}; }
         std::uint64_t trim_hot(std::uint64_t) override { return 0; }
         void reserve_ram(std::uint64_t) override {}
-    } sessions;
+    };
+    static_assert(!std::is_abstract_v<Sessions>);
+    Sessions sessions;
     weights::Memory ledger;
     weights::Cache cache;
     engine::Budget budget(target, ledger, cache, sessions, device);

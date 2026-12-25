@@ -1113,11 +1113,13 @@ if(BUILD_TESTING AND TARGET tyloi-engine)
         COMMAND tyloi-host --model --help)
     add_test(NAME tyloi-engine-rejects-token-input
         COMMAND tyloi-host --ids 1,2 --help)
-    set_tests_properties(
+    set(rejected_cli_tests
         tyloi-engine-rejects-check tyloi-engine-rejects-kl
         tyloi-engine-rejects-bad-number tyloi-engine-rejects-missing-value
-        tyloi-engine-rejects-token-input tyloi-engine-rejects-bad-jev-context
-        PROPERTIES WILL_FAIL TRUE)
+        tyloi-engine-rejects-token-input tyloi-engine-rejects-bad-jev-context)
+    set_tests_properties(${rejected_cli_tests} PROPERTIES WILL_FAIL TRUE)
+    set_tests_properties(tyloi-engine-help tyloi-engine-cli-options tyloi-engine-jev-options
+        ${rejected_cli_tests} PROPERTIES LABELS tyloi-host)
 endif()
 if(BUILD_TESTING AND TARGET mfq-diagnostics)
     add_test(NAME mfq-deepseek-v41-runtime-check COMMAND mfq-diagnostics --check-deepseek-v41)
