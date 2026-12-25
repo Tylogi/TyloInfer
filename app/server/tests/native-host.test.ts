@@ -155,6 +155,23 @@ async function checkpoint(path: string, videoModel?: 'qwen4' | 'qwen4_exp' | 'qw
   await writeFile(join(path, 'model.safetensors'), Buffer.concat([length, header, Buffer.alloc(size)]));
 }
 
+test('standalone stdio rejects an oversized line and reads the next request', native, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tylo-stdio-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, 'checkpoint');
+  await checkpoint(path);
+  const input = Buffer.concat([Buffer.alloc((64 << 20) + 1, 32),
+    Buffer.from('\n{"op":"health","id":"healthy"}\n{"op":"shutdown","id":"last"}\n')]);
+  const child = spawnSync(executable, ['--transport', 'stdio', '--model', path, '--ctx-size', '128'],
+    { input, encoding: 'utf8', timeout: 30_000 });
+  assert.equal(child.status, 0, child.error?.message ?? child.stderr);
+  const frames = child.stdout.trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(frames.slice(-3).map(frame => [frame.type, frame.id]),
+    [['error', ''], ['result', 'healthy'], ['result', 'last']]);
+  assert.equal(frames.at(-3).error.status_code, 413);
+  assert.equal(frames.at(-3).error.code, 'request_too_large');
+});
+
 test('worker drains pending replies and the shutdown acknowledgement before exit', {
   ...native, skip: native.skip || process.platform === 'win32',
 }, async t => {

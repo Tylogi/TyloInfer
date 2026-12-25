@@ -87,6 +87,28 @@ struct WorkerChannels {
 };
 std::optional<WorkerChannels> worker;
 
+// Standalone stdin may be a synchronous Windows console, pipe or file.
+bool read_stdin_frame(std::string& line, bool& oversized) {
+    line.clear();
+    oversized = false;
+    char chunk[8192];
+    for (;;) {
+        std::cin.getline(chunk, sizeof chunk);
+        const auto count = static_cast<size_t>(std::cin.gcount());
+        if (std::cin.bad() || !count) return !line.empty();
+        const bool delimiter = std::cin.good();
+        const auto bytes = count - (delimiter ? 1 : 0);
+        if (std::cin.fail()) std::cin.clear();
+        if (bytes > tyloi::ipc::frame_limit - line.size()) {
+            oversized = true;
+            if (!delimiter) std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+            return true;
+        }
+        line.append(chunk, bytes);
+        if (delimiter || std::cin.eof()) return true;
+    }
+}
+
 struct DispatchGuard {
     ~DispatchGuard() {
         if (!worker) return;
@@ -401,7 +423,23 @@ public:
             return send_event(channel_id, event.dump());
         };
 
+        const auto shutdown_tasks = [&] {
+            for (const auto& task : tasks) task.submitted->wait(false, std::memory_order_acquire);
+            // A failed scheduler must not prevent the remaining threads from joining.
+            const auto attempt = [](auto stop) {
+                try { stop(); }
+                catch (const std::exception& e) { std::cerr << e.what() << '\n'; }
+            };
+            if (jev_) attempt([&] { jev_->cancel_all(); });
+            attempt([&] { engine.cancel_all(); });
+            attempt([&] { close_realtime(""); });
+            reap_tasks(true);
+        };
         DispatchGuard dispatch_guard;
+        struct TaskGuard {
+            decltype(shutdown_tasks)& shutdown;
+            ~TaskGuard() { shutdown(); }
+        } task_guard{shutdown_tasks};
         if (worker) {
             std::lock_guard lock(worker->dispatch_gate);
             worker->dispatch = [&](const json& frame) {
@@ -444,13 +482,14 @@ public:
         else send({{"type", "ready"}});
         bool running = true;
         std::string line;
-        tyloi::ipc::Reader stdin_channel(0);
-        auto& input_channel = worker ? worker->inference_input : stdin_channel;
-        while (running && (!worker || !worker->stopping) && input_channel.next(line)) {
+        bool oversized = false;
+        while (running && (worker ? !worker->stopping && worker->inference_input.next(line)
+                                  : read_stdin_frame(line, oversized))) {
             reap_tasks(false);
             std::string id;
             std::shared_ptr<Registration> registration;
             try {
+                if (oversized) throw ApiError(413, "request_too_large", "stdio frame exceeds 64 MiB");
                 const json request = json::parse(line);
                 if (!request.is_object()) {
                     throw ApiError(
@@ -1142,11 +1181,6 @@ public:
         }
 
         if (worker && running && !worker->stopping) std::_Exit(1);
-        for(const auto& task:tasks)task.submitted->wait(false,std::memory_order_acquire);
-        if (jev_) jev_->cancel_all();
-        engine.cancel_all();
-        close_realtime("");
-        reap_tasks(true);
         return 0;
     }
 
