@@ -31,7 +31,7 @@ contextBridge.exposeInMainWorld('tyloinferStudio', {
   windowClose: call('window_close'),
   windowSetTheme: call('window_set_theme'),
   onWindowMaximizedChanged(listener) {
-    const handler = (_event: import('electron').IpcRendererEvent, maximized: boolean) => listener(maximized);
+    const handler = (_event: import('electron').IpcRendererEvent, maximized: boolean) => { listener(maximized); };
     ipcRenderer.on('window-maximized-changed', handler);
     return () => ipcRenderer.removeListener('window-maximized-changed', handler);
   },

@@ -1,23 +1,26 @@
 import { describe, expect, it, vi } from 'vitest';
+import * as fixture from '../../plugins/client/tests/page-fixtures';
+import type { Download } from '@shared/types/contracts/downloads';
 import { downloadServices } from '../../plugins/client/download-services';
 import { createPageApi } from '../../plugins/client/page-api';
 import { downloadJob } from '@shared/catalog/downloadPresentation';
 
-const model = { provider: 'huggingface', repository: 'example/checkpoint', revision: 'main', tags: ['gguf'],
+const model = { provider: 'huggingface' as const, repository: 'example/checkpoint', revision: 'main', tags: ['gguf'],
   description: '', downloads: 0, likes: 0, files: [
     { path: 'Sample-Q4_K_M-00001-of-00002.gguf', size: 12 },
     { path: 'Sample-Q4_K_M-00002-of-00002.gguf', size: 15 },
     { path: 'Sample-Q8_0.gguf', size: 40 },
   ] };
-const snapshot = { id: 'download', source: model, directory: 'checkpoint', status: 'downloading',
-  files: model.files.slice(0, 2), bytesDownloaded: 9, totalBytes: 27, bytesPerSecond: 3,
+const snapshot: Download = { id: 'download', source: model, directory: 'checkpoint', status: 'downloading',
+  files: model.files.slice(0, 2).map((file, i) => ({ ...file, downloaded: i === 0 ? 9 : 0, complete: false })),
+  bytesDownloaded: 9, totalBytes: 27, bytesPerSecond: 3,
   createdAt: '2026-01-01', updatedAt: '2026-01-01', error: null };
 
 describe('DSH download presentation adapter', () => {
   it('groups shards and submits the selected files through the confirmation callback', async () => {
-    const api = { info: vi.fn().mockResolvedValue(model) };
+    const api = { ...fixture.api, info: vi.fn().mockResolvedValue(model) };
     const create = vi.fn().mockResolvedValue(snapshot);
-    const services = downloadServices(api as never, create);
+    const services = downloadServices(api, create);
     const info = await services.modelsApi.hubModelInfo('huggingface', model.repository, 'main');
     expect(info.variants[0]).toMatchObject({ label: 'Sample-Q4_K_M', byte_size: 27,
       files: model.files.slice(0, 2).map(file => file.path) });
@@ -28,29 +31,29 @@ describe('DSH download presentation adapter', () => {
     expect(result).toMatchObject({ id: 'download', status: 'running', progress: 1 / 3 });
   });
   it('reuses repository metadata only within the same plugin instance', async () => {
-    const api = { info: vi.fn().mockResolvedValue(model) };
-    const source = { provider: 'huggingface' as const, repo_id: model.repository, revision: 'main' };
-    const first = downloadServices(api as never, vi.fn()).repositoryCache!;
+    const api = { ...fixture.api, info: vi.fn().mockResolvedValue(model) };
+    const source = { provider: model.provider, repo_id: model.repository, revision: 'main' };
+    const first = downloadServices(api, vi.fn()).repositoryCache!;
     await first.read(source);
     first.cancelPending();
-    await downloadServices(api as never, vi.fn()).repositoryCache!.read(source);
+    await downloadServices(api, vi.fn()).repositoryCache!.read(source);
     expect(api.info).toHaveBeenCalledOnce();
-    expect(downloadServices({ ...api } as never, vi.fn()).repositoryCache!.peek(source)).toBeUndefined();
+    expect(downloadServices({ ...api }, vi.fn()).repositoryCache!.peek(source)).toBeUndefined();
   });
   it('does not start a download when confirmation is cancelled', async () => {
-    const services = downloadServices({ info: vi.fn().mockResolvedValue(model) } as never, vi.fn().mockResolvedValue(null));
+    const services = downloadServices({ ...fixture.api, info: vi.fn().mockResolvedValue(model) }, vi.fn().mockResolvedValue(null));
     expect(await services.createJob('download.huggingface', { repo_id: model.repository, include: ['*.gguf'] })).toBeNull();
   });
   it('maps native download progress and completion for the shared queue', () => {
-    expect(downloadJob(snapshot as never)).toMatchObject({ status: 'running',
+    expect(downloadJob(snapshot)).toMatchObject({ status: 'running',
       progress_data: { downloaded_bytes: 9, total_bytes: 27, bytes_per_second: 3 } });
-    expect(downloadJob({ ...snapshot, status: 'completed' } as never).status).toBe('succeeded');
+    expect(downloadJob({ ...snapshot, status: 'completed' }).status).toBe('succeeded');
   });
   it('includes local hardware on entry and after a catalog refresh', async () => {
     const hardware = { cpuName: 'Test CPU', cpuCores: 8, memoryArchitecture: 'discrete',
       host: { totalBytes: 32 * 2 ** 30 }, devices: [{ id: '0', name: 'Test GPU', totalBytes: 12 * 2 ** 30 }] };
     const call = vi.fn(async (_channel, method) => ({
-      ok: true, value: method === 'studio/read' ? hardware : { models: [], errors: [], fetchedAt: null },
+      ok: true as const, value: method === 'studio/read' ? hardware : { models: [], errors: [], fetchedAt: null },
     }));
     const { modelsApi } = downloadServices(createPageApi({ rpc: { call } }), vi.fn());
     const signal = new AbortController().signal;

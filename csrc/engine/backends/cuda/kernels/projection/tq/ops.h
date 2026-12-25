@@ -1,6 +1,7 @@
 #pragma once
 #include <cuda_runtime.h>
 #include <cstdint>
+#include "plugins/cuda/trellis.h"
 
 #ifdef _WIN32
 #define TYLOINFER_TRELLIS_API __declspec(dllexport)
@@ -8,21 +9,6 @@
 #define TYLOINFER_TRELLIS_API
 #endif
 
-// Ordinary 2D projection view. No routing, expert axes or cache ownership.
-// All row descriptors select their own 1..8-bit precision and packed offset.
-struct TrellisProjectionView {
-    const uint32_t* words;
-    const uint64_t* descriptors;
-    const void* scales;
-    const void* relative;
-    const float* bias;
-    int rows;
-    int stored_columns;  // Encoded width; RTRELL06 retains a short final ring.
-    int input_columns;   // Logical input width; padding is masked in the kernel.
-    int gslog;
-    int columns;         // 0: subgroup selectors; 1: FP16 input-column scales.
-    int column_offset = 0; // Sparse embedding phase in an intact encoded ring.
-};
 
 // dtype=0: FP16; dtype=1: BF16; dtype=2: FP32 input/output. FP32 accumulation;
 // FP16 factors shared scales after partial dots, BF16/FP32 reconstruct FP16
@@ -74,17 +60,6 @@ extern "C" TYLOINFER_TRELLIS_API int mfq_tq_routed_down(const TrellisProjectionV
     const int64_t* ids,const void* hidden,void* output,int routes,int output_rows,
     int hidden_width,int dtype,cudaStream_t stream);
 
-// A zero-copy execution plan for independent projections sharing an input.
-// block_end is the cumulative number of ceil(weight.rows/GROUP_ROWS) blocks.
-// output_offset and strides count elements. Views may have different row
-// precisions, scale modes, subgroup sizes and output lengths. Callers validate
-// the plan and keep its weights alive; no per-matrix precision is involved.
-inline constexpr int TRELLIS_GROUP_ROWS=4;
-struct TrellisProjectionJob {
-    TrellisProjectionView weight;
-    int64_t output_offset;
-    int block_end;
-};
 extern "C" TYLOINFER_TRELLIS_API int mfq_tq_parallel(const TrellisProjectionJob* jobs,
     int count,int total_blocks,const void* x,void* output,int tokens,
     int input_stride,int output_stride,int dtype,cudaStream_t stream);
@@ -126,19 +101,6 @@ extern "C" TYLOINFER_TRELLIS_API int mfq_tq_q8_parallel_tokens(const TrellisProj
     int count,int total_blocks,const void* x,void* output,int tokens,int input_stride,int dtype,
     void* workspace,uint64_t workspace_bytes,int joined_count,int joined_rows,cudaStream_t stream);
 
-// Indexed execution over ordinary TQ projections. One decoded row serves up
-// to four arbitrary input vectors. Offsets count elements in the caller's
-// input/output arrays. The optional second projection is used by SwiGLU only.
-// The caller validates device plans: 1 <= count <= token_tile <= 4,
-// offsets are nonnegative,
-// output ranges do not overlap, views have at most max_rows rows, and the two
-// SwiGLU views have identical dimensions. All referenced storage stays alive
-// until execution completes. This plan never changes weight storage/layout.
-struct TrellisIndexedProjectionJob {
-    TrellisProjectionView weight,second;
-    int64_t input_offsets[4],output_offsets[4];
-    int count;
-};
 namespace tyloi::cuda { struct RouteGroup; }
 // Convert shared raw image addresses and the shared GPU route groups into
 // ordinary indexed jobs. Missing images produce empty jobs. Group size <= 4.
@@ -167,13 +129,6 @@ extern "C" TYLOINFER_TRELLIS_API int mfq_tq_resident_slot_swiglu(const TrellisPr
     const TrellisProjectionView* up,const void* input,void* hidden,int routes,int rows,int dtype,float limit,cudaStream_t stream);
 extern "C" TYLOINFER_TRELLIS_API int mfq_tq_resident_slot_down(const TrellisProjectionView* down,const void* hidden,
     void* output,int routes,int rows,int width,int dtype,cudaStream_t stream);
-// A single ordinary projection reused across up to eight input rows. Dropping
-// the unused SwiGLU view keeps this plan as small as the four-row pair plan.
-struct TrellisIndexedWideProjectionJob {
-    TrellisProjectionView weight;
-    int64_t input_offsets[8],output_offsets[8];
-    int count;
-};
 // Two ordinary projections sharing eight inputs. The native planner fills
 // complete eight-row jobs, leaving short remainders to the SIMT pair kernel.
 struct TrellisIndexedWidePairJob {

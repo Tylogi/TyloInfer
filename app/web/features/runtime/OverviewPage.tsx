@@ -14,9 +14,8 @@ import { RuntimeHero } from './RuntimeHero';
 import { useServingStatistics } from './useServingStatistics';
 import { MemoryHierarchy } from '@shared/features/runtime/MemoryHierarchy';
 import { residentMemoryCapacity } from '@shared/features/runtime/memoryArchitecture';
-import { anthropicEndpoint, jevEndpoint, openAIEndpoint } from './endpoint';
-import { getApiBaseUrl, getApiToken } from '../../shared/api/client';
-import { runtimeApi } from '../../shared/api/resources/runtime';
+import { jevEndpoint, openAIEndpoint } from './endpoint';
+import { getApiBaseUrl } from '../../shared/api/client';
 import { toast } from '../../stores/toastStore';
 import { OverviewModels, OverviewEndpoints } from '@shared/features/runtime/OverviewPanels';
 import { AppearanceControls } from '../../app/AppearanceControls';
@@ -59,7 +58,7 @@ export function OverviewPage() {
       setEndpointCopied(id);
       toast.success(tr('服务地址已复制到剪贴板', 'Endpoint URL copied to clipboard'));
       if (timer.current) clearTimeout(timer.current);
-      timer.current = setTimeout(() => setEndpointCopied(null), 1600);
+      timer.current = setTimeout(() => { setEndpointCopied(null); }, 1600);
     } catch (cause) {
       toast.error(errorMessage(cause));
     }

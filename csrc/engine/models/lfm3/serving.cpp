@@ -10,7 +10,6 @@
 #include "engine/weights/source/gguf.h"
 
 #include <algorithm>
-#include <fstream>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -22,15 +21,6 @@ namespace {
 using nlohmann::json;
 using RequestJson = nlohmann::ordered_json;
 namespace fs = std::filesystem;
-
-fs::path assets(const fs::path& path) { return fs::is_directory(path) ? path : path.parent_path(); }
-
-json read_json(const fs::path& path, std::uintmax_t limit) {
-    if (!fs::is_regular_file(path) || fs::file_size(path) > limit)
-        throw std::invalid_argument("d1 is missing compatible local assets");
-    std::ifstream file(path, std::ios::binary);
-    return json::parse(file);
-}
 
 std::unique_ptr<engine::MfqTokenizer> hf_tokenizer(const json& definition, const json& config) {
     const auto& model = definition.at("model");
@@ -490,17 +480,26 @@ private:
 };
 } // namespace
 
-bool has_model_config(const fs::path& path) {
-    const auto config = assets(path) / "config.json";
-    if (!fs::is_regular_file(config)) return false;
-    if (read_json(config, 1u << 20).value("architectures", json::array()) != json::array({"D1Model"})) return false;
-    if (fs::is_directory(path)) return true;
-    if (!is_gguf_file(path)) return false;
-    const gguf::Shard header(path);
-    return header.scalar("general.architecture") == "lfm3" && header.scalar("lfm3.decision.type") == "lfm3-d1";
+bool has_model_config(const fs::path& requested) {
+    try {
+        const auto path = native_path(requested);
+        std::error_code error;
+        const bool directory = fs::is_directory(path, error);
+        if (error) return false;
+        if (!directory) {
+            if (!is_gguf_file(path)) return false;
+            const gguf::Shard header(path);
+            if (!matches_gguf(header.scalar("general.architecture"), header.scalar("lfm3.decision.type"))) return false;
+        }
+        const auto config = (directory ? path : path.parent_path()) / "config.json";
+        if (!fs::is_regular_file(config, error) || fs::file_size(config, error) > (1u << 20) || error) return false;
+        return matches_model_config(read_json(config, 1u << 20));
+    } catch (const std::exception&) {
+        return false;
+    }
 }
 
 std::unique_ptr<engine::Engine> load_decision_engine(const fs::path& path, std::int64_t context, bool streamed, int device) {
-    return std::make_unique<DecisionEngine>(path, read_json(assets(path) / "config.json", 1u << 20), context, streamed, device);
+    return std::make_unique<DecisionEngine>(path, model_config(path), context, streamed, device);
 }
 } // namespace tyloi::models::lfm3::d1

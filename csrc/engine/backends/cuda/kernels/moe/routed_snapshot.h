@@ -1,15 +1,11 @@
 #pragma once
 #include "published_words.h"
+#include "plugins/cuda/route_group.h"
 #include <cuda_runtime_api.h>
 #include <cstddef>
 #include <cstdint>
 
 namespace tyloi::cuda {
-struct RouteGroup {
-    std::int64_t expert;
-    std::int32_t slots[8];
-    int count;
-};
 // Shared bounded register tile. Repeated expert routes keep independent
 // input/output slots while reusing each decoded weight row within the tile.
 inline constexpr int route_group_capacity(int tokens) noexcept { return tokens < 4 ? tokens : 4; }

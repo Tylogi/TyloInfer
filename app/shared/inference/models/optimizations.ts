@@ -8,11 +8,11 @@ import { ServerError } from '../errors.ts';
 import type { OptimizationJob } from '../../types/contracts/optimizations.ts';
 import type { ModelsOptions } from './models.ts';
 
-type Asset = { name: string; url: string; sha256: string; size: number };
-type Manifest = {
+interface Asset { name: string; url: string; sha256: string; size: number }
+interface Manifest {
   schema: number; id: string; version: string; library: string; backend: string; abi: number;
   platform: string; architecture: string; cuda_runtime_major: number; files: Asset[];
-};
+}
 
 const catalog = 'https://github.com/Tylogi/TyloInfer/releases/latest/download/optimization-packages.json';
 const validId = (id: string) => /^[a-z0-9-]{1,64}$/.test(id);
@@ -51,18 +51,40 @@ function validateFiles(item: Manifest) {
 export class Optimizations {
   private readonly options: ModelsOptions;
   private readonly base: string;
-  private readonly inUse: () => boolean;
+  private readonly workers = new Map<symbol, ReadonlySet<string> | undefined>();
+  private readonly externalUse: (id: string) => boolean;
   private readonly lifetime = new AbortController();
   private available = new Map<string, Manifest>();
   private job?: OptimizationJob;
   private installing?: Promise<void>;
   private info?: { backend: string; abi: number; cuda_runtime_major: number };
 
-  constructor(options: ModelsOptions, inUse: () => boolean) {
+  constructor(options: ModelsOptions, inUse: (id: string) => boolean = () => false) {
     this.options = options;
-    this.inUse = inUse;
+    this.externalUse = inUse;
     const root = options.runtimeEnvironment?.TYLOINFER_PLUGIN_DIR || process.env.TYLOINFER_PLUGIN_DIR;
     this.base = join(root || join(dirname(options.executable ?? ''), 'plugins'), 'cuda');
+  }
+
+  // A starting or legacy worker may hold any module. Its state blocks replacement
+  // without claiming that every installed package is actually loaded.
+  trackWorker(finished: Promise<void>) {
+    const key = Symbol();
+    this.workers.set(key, undefined);
+    void finished.then(() => { this.workers.delete(key); });
+    return (ids: unknown) => {
+      if (this.workers.has(key) && Array.isArray(ids) && ids.every(id => typeof id === 'string' && validId(id)))
+        this.workers.set(key, new Set<string>(ids));
+    };
+  }
+
+  private usage(id: string) {
+    let loaded = this.externalUse(id), pending = false;
+    for (const packages of this.workers.values()) {
+      if (!packages) pending = true;
+      else if (packages.has(id)) loaded = true;
+    }
+    return { loaded, busy: loaded || pending };
   }
 
   private compatible(item: Manifest) {
@@ -126,7 +148,7 @@ export class Optimizations {
       const local = installed.get(id), update = this.available.get(id);
       return { id, installed: !!local, installed_version: local?.version, available_version: update?.version,
         enabled: !!local && !existsSync(join(this.base, id, '.disabled')), compatible: !local || this.compatible(local),
-        loaded: this.inUse(), download_bytes: update && validateFiles(update) };
+        ...this.usage(id), download_bytes: update && validateFiles(update) };
     });
     return { data, backend: 'cuda', catalog_error, active_install: this.installing ? this.job : undefined,
       globally_disabled: (runtimeEnvironment?.TYLOINFER_MODEL_OPTIMIZATIONS ?? process.env.TYLOINFER_MODEL_OPTIMIZATIONS) === 'off' };
@@ -151,7 +173,7 @@ export class Optimizations {
   install(id: string, version: string) {
     const item = this.available.get(id);
     if (!item || item.version !== version) throw new ServerError(404, 'optimization_missing', 'Refresh the catalog first');
-    if (this.installing || this.inUse()) throw new ServerError(409, 'optimization_busy', 'Finish installation and unload models first');
+    if (this.installing || this.usage(id).busy) throw new ServerError(409, 'optimization_busy', 'Finish installation and unload models first');
     const job: OptimizationJob = { id: randomUUID(), status: 'running', progress: 0 };
     this.job = job;
     this.installing = this.replace(item, job).then(() => { job.status = 'succeeded'; }, () => {
@@ -188,7 +210,7 @@ export class Optimizations {
         sha256: files.find(file => file.name === item.library)!.sha256 }));
       this.lifetime.signal.throwIfAborted();
       // Keep the last worker check and both renames in one event-loop turn.
-      if (this.inUse() || existsSync(previous)) throw new Error('Package in use or unfinished update');
+      if (this.usage(item.id).busy || existsSync(previous)) throw new Error('Package in use or unfinished update');
       const replacing = existsSync(destination);
       if (replacing) {
         const expected = new Set([item.library, 'plugin.json', 'LICENSE', 'LICENSES', '.disabled']);

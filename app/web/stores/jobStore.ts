@@ -159,7 +159,7 @@ export const useJobStore = create<JobState>()((set, get) => ({
     if (activeStreams.has(id) || options?.signal?.aborted) return () => {};
     const controller = new AbortController();
     activeStreams.set(id, controller);
-    const stop = () => stopOwnedStream(id, controller);
+    const stop = () => { stopOwnedStream(id, controller); };
 
     if (options?.signal) {
       options.signal.addEventListener('abort', stop, { once: true, signal: controller.signal });
@@ -184,7 +184,7 @@ export const useJobStore = create<JobState>()((set, get) => ({
               : null;
           get().updateJob(id, {
             ...(event.type === 'state' && event.data.job && typeof event.data.job === 'object'
-              && (event.data.job as JobResource).id === id ? event.data.job as JobResource : {}),
+              && (event.data.job as JobResource).id === id ? event.data.job : {}),
             ...(status ? { status } : {}),
             ...(typeof event.progress === 'number' ? { progress: event.progress } : {}),
             ...(event.type === 'progress' ? { progress_data: event.data } : {}),

@@ -2,14 +2,14 @@ import { useSettings } from '../../settings/SettingsProvider';
 import { useConversationSelector } from '../state/conversationStore';
 import { Icon } from '@shared/ui/display';
 import { formatNumber } from '@shared/formatters';
-import type { ChatPageState } from '../hooks/useChatPageState';
+import type { ChatPageProps } from '../hooks/useChatPageState';
 import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
 import { useRef, useState } from 'react';
 import { Dialog } from '../../../shared/ui/Dialog';
 import { InferenceDefaultsPanel } from '../../connections/InferenceDefaultsPanel';
 import { CaretRightIcon } from '@phosphor-icons/react';
 
-export function ChatPageHeader({ page }: { page: ChatPageState }) {
+export function ChatPageHeader({ page }: ChatPageProps) {
   const { tr } = useSettings();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsTrigger = useRef<HTMLButtonElement>(null);
@@ -27,7 +27,7 @@ export function ChatPageHeader({ page }: { page: ChatPageState }) {
             ? tr('收起会话列表', 'Collapse conversations')
             : tr('展开会话列表', 'Expand conversations')}
           className="chat-sidebar-toggle"
-          onClick={() => setChatSessionsOpen((open) => !open)}
+          onClick={() => { setChatSessionsOpen((open) => !open); }}
           title={chatSessionsOpen
             ? tr('收起会话列表', 'Collapse conversations')
             : tr('展开会话列表', 'Expand conversations')}
@@ -43,7 +43,7 @@ export function ChatPageHeader({ page }: { page: ChatPageState }) {
             <select
               aria-label={tr('对话模型', 'Chat model')}
               disabled={conversation.transitioning}
-              onChange={(event) => selectModel(event.target.value)}
+              onChange={(event) => { selectModel(event.target.value); }}
               value={inference.selectedModel}
             >
               {inference.availableModelNames.map((name) => (
@@ -74,7 +74,7 @@ export function ChatPageHeader({ page }: { page: ChatPageState }) {
         </span>
         <button
           ref={settingsTrigger} aria-label={tr('对话设置', 'Chat settings')} className="chat-icon-button"
-          onClick={() => setSettingsOpen(true)} type="button"><Icon name="settings" size={16} /></button>
+          onClick={() => { setSettingsOpen(true); }} type="button"><Icon name="settings" size={16} /></button>
         <Dialog open={settingsOpen} onOpenChange={setSettingsOpen} title={tr('对话设置', 'Chat settings')}
           closeLabel={tr('关闭', 'Close')} className="chat-settings-dialog" returnFocusRef={settingsTrigger}>
           <div className="server-page"><InferenceDefaultsPanel /></div>

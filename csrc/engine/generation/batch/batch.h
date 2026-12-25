@@ -21,7 +21,7 @@ namespace tyloi::engine {
 template<class Admit>
 decltype(auto) batch_decode_admission(Admit&& admit) {
     try { return std::forward<Admit>(admit)(); }
-    catch (const MfqResourceExhausted& error) {
+    catch (const ResourceExhausted& error) {
         throw InferenceInputError(InferenceInputErrorCode::ContextLength,
             std::string("insufficient batch decode workspace: ") + error.what());
     }
@@ -79,6 +79,7 @@ struct BatchRequest {
     std::vector<std::int64_t> history;
     std::size_t prefix = 0, checkpoint = 0;
     bool completed = false;
+    std::exception_ptr decode_failure;
     std::function<bool()> prefill_cancelled;
 };
 
@@ -362,6 +363,11 @@ template <class Ops> class ContinuousBatch : public Batch {
                 decoding_operation = false;
                 for (const auto& request : state.active) if (request->eligible) {
                     auto& work = *requests.at(request->id);
+                    if (request->decode_failure) {
+                        work.failure = request->decode_failure;
+                        work.decode = false;
+                        continue;
+                    }
                     const auto produced=request->produced;
                     work.result = operations.sample(request, decoded);
                     if (!work.custom) publish(work, false);

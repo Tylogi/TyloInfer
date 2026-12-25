@@ -269,7 +269,7 @@ void Budget::reserve_host_pinning(Device device, std::size_t bytes) {
 }
 
 void Budget::reserve_graph(std::span<const std::pair<Device, std::size_t>> growth, bool measured,
-        std::span<const std::pair<Device, std::size_t>> pinned_growth) {
+        std::span<const std::pair<Device, std::size_t>> pinned_growth) try {
     reserve_growth(growth, false, measured);
     std::vector<std::pair<Device, std::size_t>> totals;
     for (const auto& [device, bytes] : pinned_growth) {
@@ -281,6 +281,10 @@ void Budget::reserve_graph(std::span<const std::pair<Device, std::size_t>> growt
         else entry->second = prefill_budget_add(entry->second, bytes);
     }
     for (const auto& [device, bytes] : totals) reserve_host_pinning(device, bytes);
+} catch (const GraphMemoryBudgetExceeded&) {
+    throw;
+} catch (const ResourceExhausted& error) {
+    throw GraphMemoryBudgetExceeded(error.what());
 }
 
 bool Budget::place_graph_snapshots(std::span<const std::pair<Device, std::size_t>> growth) {

@@ -23,14 +23,16 @@ public:
         bool host_snapshots = false, PrefixDecoder prefix_decoder = nullptr);
 
     bool persistent_prefix_enabled() const noexcept override;
+    bool snapshot_enabled() const noexcept override {
+        return supported_ && (snapshots_.enabled() || persistent_prefix_enabled());
+    }
     std::uint64_t revision() const noexcept override { return revision_; }
     bool host_snapshots() const noexcept override { return host_snapshots_; }
     bool prefer_host_capture() const noexcept override {
-        return host_snapshots_ || (native_hot_snapshots_ && !snapshots_.enabled());
+        return host_snapshots_ || use_ram_snapshots() || (native_hot_snapshots_ && !snapshots_.enabled());
     }
     void touch_prefix(std::span<const std::int64_t> tokens, std::string_view key) override;
-    tyloi::state::SessionRestore restore_best(tyloi::models::State& state, tyloi::Executor& executor,
-        tyloi::weights::Cache& weights, Budget& budget, tyloi::models::Mtp* mtp,
+    tyloi::state::SessionRestore restore_matching(tyloi::models::State& state, const RestoreSnapshot& apply, tyloi::models::Mtp* mtp,
         const std::string& session, const std::vector<std::int64_t>& prompt,
         std::size_t maximum_prefix, const std::string& input_key = {},
         const std::function<void()>& before_restore = {}, std::span<const MediaSpan> media = {}) override;
@@ -42,15 +44,19 @@ public:
     void reserve_ram(std::uint64_t bytes) override;
 
 private:
+    // Non-pageable states can share the page budget when device snapshots are disabled.
+    bool use_ram_snapshots() const noexcept {
+        return native_hot_snapshots_ && paged_cache_ && !paged_hot_budget_;
+    }
+    std::uint64_t rebalance_ram();
     struct PagedMatch {
         TextSessionState snapshot;
         std::vector<tyloi::cache::BlockHash> blocks;
     };
     std::optional<PagedMatch> find_paged(const std::vector<std::int64_t>& prompt,
         std::size_t limit, std::size_t better_than, const tyloi::models::Mtp* mtp, const std::string& input_key);
-    tyloi::state::SessionRestore restore_paged(PagedMatch match, tyloi::models::State& state,
-        tyloi::Executor& executor, tyloi::weights::Cache& weights, Budget& budget,
-        const std::string& requested_session, std::size_t prompt_tokens, tyloi::models::Mtp* mtp);
+    tyloi::state::SessionRestore restore_paged(PagedMatch match, const RestoreSnapshot& apply,
+        const std::string& requested_session, std::size_t prompt_tokens);
     void store_paged(const std::string& session_id, const TextSessionState& state);
     std::size_t fork_session(const std::string& source, const std::string& target);
     std::size_t close_session(const std::string& session);
@@ -66,6 +72,7 @@ private:
     std::uint64_t paged_disk_budget_ = 0;
     std::uint64_t paged_hot_budget_ = 0;
     std::uint64_t paged_ram_budget_ = 0;
+    bool prefix_enabled_ = true;
     bool trace_ = false;
     bool supported_ = true;
     int disabled_reason_ = 0;
@@ -73,7 +80,6 @@ private:
     bool host_snapshots_ = false;
     PrefixDecoder prefix_decoder_ = nullptr;
     std::uint64_t host_pressure_bytes_ = 0;
-    std::uint64_t anonymous_snapshots_ = 0;
     std::uint64_t revision_ = 0;
 };
 

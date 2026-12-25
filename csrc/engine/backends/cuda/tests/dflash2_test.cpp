@@ -1,5 +1,5 @@
 #include "engine/models/dflash2/model.h"
-#include "optimizations/dflash2/bridge.h"
+#include "engine/plugins/dflash2/bridge.h"
 #include "engine/plugins/loader.h"
 #include "engine/models/dflash2/weight_quant.h"
 #include "engine/models/common/target_taps.h"

@@ -1,5 +1,6 @@
 #include "engine/weights/source/safetensors.h"
 
+#include "engine/io/path.h"
 #include "engine/weights/source/json.h"
 #include "nlohmann/json.hpp"
 
@@ -76,8 +77,10 @@ std::filesystem::path shard_path(
     const std::filesystem::path& root,
     const std::string& name) {
     std::error_code error;
-    const auto path = std::filesystem::weakly_canonical(root / name, error);
-    if (error || !inside(root, path) ||
+    const auto resolved = std::filesystem::weakly_canonical(root / path_from_utf8(name), error);
+    if (error) throw std::runtime_error("invalid Safetensors shard path: " + name);
+    const auto path = native_path(resolved);
+    if (!inside(root, path) ||
         !std::filesystem::is_regular_file(path, error) || error) {
         throw std::runtime_error("invalid Safetensors shard path: " + name);
     }
@@ -205,7 +208,7 @@ Safetensors::Safetensors(
     std::string source_prefix)
     : impl_(std::make_unique<Impl>()) {
     std::error_code error;
-    impl_->root = std::filesystem::canonical(std::move(requested_root), error);
+    impl_->root = canonical_native_path(requested_root, error);
     if (error || !std::filesystem::is_directory(impl_->root, error) || error) {
         throw std::runtime_error("cannot open HF model directory: " +
                                  impl_->root.string());
@@ -244,7 +247,7 @@ Safetensors::Safetensors(
             if (entry.is_regular_file() &&
                 entry.path().extension() == ".safetensors" &&
                 !(decision_sidecar && entry.path().filename() == "readout.safetensors")) {
-                shard_names.push_back(entry.path().filename().string());
+                shard_names.push_back(path_to_utf8(entry.path().filename()));
             }
         }
         if (shard_names.empty()) {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { InferenceService } from '../../shared/inference/service.ts';
@@ -58,7 +58,7 @@ test('Host reads legacy config and per-row TQ precision without Python or a work
   const result = await model.analysis();
   assert.equal((result.config as { model_type: string }).model_type, 'qwen3_5');
   assert.deepEqual((result.tensors as Record<string, { shape: number[] }>)[name]?.shape, [1, 4, 16]);
-  const experts = result.experts as Array<Record<string, unknown>>;
+  const experts = result.experts as Record<string, unknown>[];
   assert.deepEqual(experts.map(e => [e.layer, e.projection, e.storedBytes, e.granularity]), [
     [0, 'gate', 232, 'row'],
     [0, 'up', 616, 'row'],
@@ -79,7 +79,7 @@ function shard(index: number, tensor: string) {
 }
 
 test('TQ shards and a shared Engram table register as one model with only private shards removable', native, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'tylo-shards-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'tylo-shards-')));
   const directory = join(root, 'models');
   const first = join(directory, 'TQ3', 'Example-TQ3-00001-of-00003.tq');
   const table = join(directory, 'Engram', 'Example-Engram-MXFP8-00002-of-00003.tq');
@@ -93,7 +93,7 @@ test('TQ shards and a shared Engram table register as one model with only privat
   await mkdir(join(directory, 'Engram'));
   const parts = [shard(0, 'model.embedding.weight'), shard(1, 'model.block.1.associative_memory.embedding.weight'),
     shard(2, 'model.block.0.attention.key.weight')];
-  await Promise.all([first, table, last].map((path, i) => writeFile(path, parts[i]!)));
+  await Promise.all([first, table, last].map((path, i) => writeFile(path, parts[i])));
   service = await InferenceService.open({ directory: root, executable });
   for (const [id, path] of [['old-table', table], ['old-shard', last]] as const) {
     service.database.connection.prepare('INSERT INTO models(id,record) VALUES(?,?)').run(id,
@@ -116,7 +116,7 @@ test('TQ shards and a shared Engram table register as one model with only privat
   await service.models.refresh();
   await assert.rejects(model.files(), { code: 'model_shard_missing' });
   await assert.rejects(model.load(), { code: 'model_shard_missing' });
-  await writeFile(table, parts[1]!);
+  await writeFile(table, parts[1]);
   assert.equal((await model.files()).length, 3);
   await service.models.refresh();
   const reads = t.mock.method(service.models, 'inspect');

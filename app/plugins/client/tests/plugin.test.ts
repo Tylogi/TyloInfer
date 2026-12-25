@@ -11,7 +11,7 @@ const artifact = await readFile(new URL('../../dist/dsh/lib/client.js', import.m
 // The test harness supplies the React version declared by the app.
 const declared = JSON.parse(await readFile(pluginManifest, 'utf8'));
 assert.equal(React.version, declared.dependencies.react, 'the client test must run on the plugin declared React');
-function harness(sessionStorage?: any, source: string = artifact) {
+function harness(sessionStorage?: any, source = artifact) {
   let definition: any;
   const imports: any[] = [];
   const styles = new Set<any>();
@@ -147,7 +147,7 @@ test('reuses Studio presentation without importing its standalone transport or r
     for (const selector of ['.metric-grid', '.overview-memory-tiers', '.model-library-summary', '.configuration-tabs', '.resource-monitor-grid', '.logs-console', '.model-browser-layout', '.analysis-layout']) assert.ok(css.includes('.tylo-studio-inference ' + selector), selector);
     assert.equal((artifact.match(/(?:var|const|let) PresentationContext =/g) || []).length, 1);
     assert.ok(!/fetch\(|getApiToken|setApiBaseUrl|\/api\/v1\//.test(artifact));
-    assert.match(artifact, /function ModelSettings/);
+    assert.match(artifact, /function ModelSettingsDialogView\(/);
     assert.match(artifact, /function DownloadQueueView/);
     assert.match(artifact, /function ModelBrowserView/);
     assert.doesNotMatch(css, /MFQ Small Numerals|unicode-range/);

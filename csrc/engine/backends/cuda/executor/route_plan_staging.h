@@ -40,7 +40,7 @@ public:
         const auto capacity = (elements + 1023) / 1024 * 1024;
         DenseTensor next;
         try { next = cuda::empty({capacity}, options.pinned_memory(true)); }
-        catch (const MfqResourceExhausted&) {
+        catch (const ResourceExhausted&) {
             // Pinning is optional for a blocking upload. Do not turn a small
             // routing workspace into a request failure under host pressure.
             return cuda::empty({elements}, options);

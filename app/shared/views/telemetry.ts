@@ -1,3 +1,4 @@
+import type { ResourceSample } from '../inference/monitor';
 import type { Hardware } from '../inference/hardware.ts';
 import type { ModelStatus } from '../inference/models/types.ts';
 import type { ServingStatistics, RuntimeResources } from '../types/api.ts';
@@ -9,7 +10,8 @@ export function servingView(totals: Record<string, unknown>, statuses: ModelStat
   return { scope, started_at: Date.parse(startedAt) / 1000, totals: {
     completed_requests: numeric(totals.requests), prompt_tokens: prompt, prefill_tokens: prefill,
     completion_tokens: numeric(totals.completionTokens), cached_tokens: cached,
-    prefill_tps: pp ? prefill * 1000 / pp : null, decode_tps: tg ? numeric(totals.decodeTokens) * 1000 / tg : null,
+    prefill_tps: pp ? numeric(totals.timedPrefillTokens ?? totals.prefillTokens) * 1000 / pp : null,
+    decode_tps: tg ? numeric(totals.timedDecodeTokens ?? totals.decodeTokens) * 1000 / tg : null,
     ttft_ms: typeof totals.ttftMs === 'number' ? totals.ttftMs : null, cache_hit_rate: prompt ? 100 * cached / prompt : null,
   }, activity: statuses.filter(m => m.state === 'loaded').map(m => {
     const s = m.runtime ?? {}, a = record(s.activity);
@@ -19,7 +21,7 @@ export function servingView(totals: Record<string, unknown>, statuses: ModelStat
   }) };
 }
 
-export function resourceView(h: Hardware, sample: { sampledAt: number; intervalMs: number; cpuPercent: number | null; gpuPercent: Record<string, number> }): RuntimeResources {
+export function resourceView(h: Hardware, sample: ResourceSample): RuntimeResources {
   return { sampled_at: sample.sampledAt / 1000, interval_seconds: sample.intervalMs / 1000, cpu_name: h.cpuName, cpu_cores: h.cpuCores,
     cpu_utilization_percent: sample.cpuPercent, memory_total_bytes: h.host.totalBytes, memory_available_bytes: h.host.availableBytes,
     memory_used_bytes: h.host.totalBytes != null && h.host.availableBytes != null ? h.host.totalBytes - h.host.availableBytes : null,

@@ -38,16 +38,22 @@ export class Documents {
     return { mediaId: row.media_id, text: row.text, pages: row.pages, extractor: row.extractor };
   }
 
-  async extract(mediaId: string): Promise<DocumentRecord> {
+  async extract(mediaId: string, { signal, verifyCached }: { signal?: AbortSignal; verifyCached?: boolean } = {}): Promise<DocumentRecord> {
+    signal?.throwIfAborted();
     const record = this.media.get(mediaId);
     const existing = this.database.connection.prepare('SELECT 1 FROM documents WHERE media_id=?').get(mediaId);
-    if (existing) return this.get(mediaId);
+    if (existing) {
+      if (verifyCached) await (await this.media.open(mediaId, signal)).close();
+      signal?.throwIfAborted();
+      return this.get(mediaId);
+    }
     if (record.size > MAX_EXTRACTION_BYTES) throw new ServerError(413, 'document_too_large', 'Document extraction is limited to 32 MiB.');
-    const data = await this.media.read(mediaId);
+    const data = await this.media.read(mediaId, signal);
+    signal?.throwIfAborted();
     const suffix = extname(record.name).toLowerCase();
     let result: Omit<DocumentRecord, 'mediaId'>;
     try {
-      if (record.mimeType === 'application/pdf' || suffix === '.pdf') result = await this.pdf(data);
+      if (record.mimeType === 'application/pdf' || suffix === '.pdf') result = await this.pdf(data, signal);
       else if (record.mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || suffix === '.docx') result = this.docx(data);
       else if (record.mimeType.startsWith('text/') || ['application/json', 'application/xml', 'application/yaml'].includes(record.mimeType)
         || /\.(?:csv|css|h|hpp|html|ini|java|js|json|jsonl|jsx|log|md|markdown|py|rs|sh|toml|ts|tsx|tsv|xml|yaml|yml)$/.test(suffix)) {
@@ -55,9 +61,11 @@ export class Documents {
         result = { text: this.bounded(new TextDecoder(encoding, { fatal: true }).decode(data)), pages: null, extractor: 'text' };
       } else throw new ServerError(415, 'unsupported_document', 'This document type does not support text extraction.');
     } catch (error) {
+      signal?.throwIfAborted();
       if (error instanceof ServerError) throw error;
       throw new ServerError(422, 'invalid_document', 'The document is invalid or cannot be decoded.');
     }
+    signal?.throwIfAborted();
     this.database.connection.prepare('INSERT OR REPLACE INTO documents(media_id,text,pages,extractor) VALUES(?,?,?,?)')
       .run(mediaId, result.text, result.pages, result.extractor);
     return { mediaId, ...result };
@@ -102,11 +110,12 @@ export class Documents {
     return { text: this.bounded(text), pages: null, extractor: 'docx' };
   }
 
-  private async pdf(data: Buffer): Promise<Omit<DocumentRecord, 'mediaId'>> {
+  private async pdf(data: Buffer, signal?: AbortSignal): Promise<Omit<DocumentRecord, 'mediaId'>> {
     if (!data.subarray(0, 1024).includes('%PDF-')) {
       throw new ServerError(422, 'invalid_document', 'Missing PDF header.');
     }
     const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    signal?.throwIfAborted();
     const packageUrl = import.meta.resolve('pdfjs-dist/package.json');
     const assetDirectory = (name: string) => fileURLToPath(new URL(`./${name}/`, packageUrl)).replaceAll('\\', '/');
     const task = getDocument({
@@ -120,7 +129,9 @@ export class Documents {
       if (document.numPages > 10_000) throw new ServerError(413, 'document_too_large', 'PDF exceeds the page limit.');
       let text = '';
       for (let i = 1; i <= document.numPages; i++) {
+        signal?.throwIfAborted();
         const page = await document.getPage(i);
+        signal?.throwIfAborted();
         const content = await page.getTextContent();
         for (const item of content.items) {
           if ('str' in item) text += item.str + (item.hasEOL ? '\n' : ' ');

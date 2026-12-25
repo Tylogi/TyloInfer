@@ -94,6 +94,8 @@ private:
     DecodeWindow* window_ = nullptr;
 };
 
+std::int64_t position_history_growth(const DenseTensor& previous, const DenseTensor& positions,
+    const DenseTensor& storage, std::int64_t maximum);
 DenseTensor reserve_position_history(const DenseTensor& previous, const DenseTensor& positions,
     DenseTensor& storage, std::int64_t maximum);
 

@@ -87,7 +87,7 @@ std::size_t save_session(models::State& state, state::Sessions& sessions,
     if (position <= 0 || static_cast<std::size_t>(position) > history.size()) return 0;
     if (!media.empty() && media.front().begin >= static_cast<std::size_t>(position)) return 0;
     if (mtp && (!last_hidden || !last_hidden.defined() || position <= 1)) return 0;
-    if (sessions.host_snapshots() && !sessions.persistent_prefix_enabled()) return 0;
+    if (!sessions.snapshot_enabled()) return 0;
     const auto started = timing_phase ? SessionClock::now() : SessionClock::time_point{};
     try {
         std::vector<std::int64_t> tokens(history.begin(), history.begin() + position);
@@ -467,7 +467,7 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
         (!prepared || !prepared->transformed() || !input_key.empty() || !media.empty()) &&
         plan.stable_prefix_tokens > 0 &&
         (!cache_plan.session_id.empty() || session_cache.persistent_prefix_enabled());
-    const bool use_mtp = mtp && sampling.enable_mtp && sampling.max_tokens > 1;
+    const bool use_mtp = mtp && needs_mtp(sampling);
     const bool trace_timing = caching && trace_session_timing(ops.config);
     // Prefix restore leaves one prompt token to recover the next logits.
     // Recurrent models therefore need a checkpoint at that same boundary.

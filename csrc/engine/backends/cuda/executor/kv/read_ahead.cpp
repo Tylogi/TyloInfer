@@ -60,7 +60,7 @@ KvReadAhead::KvReadAhead(Device device, std::span<const Planes> layers) {
     const auto options = TensorOptions{}.device(device).dtype(kUInt8);
     try {
         for (auto& slot : state->slots) slot = cuda::empty({std::int64_t(slot_bytes)}, options);
-    } catch (const MfqResourceExhausted&) {
+    } catch (const ResourceExhausted&) {
         return;
     }
     static const char identity = 0;

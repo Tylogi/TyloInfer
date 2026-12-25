@@ -9,6 +9,8 @@
 #include "engine/generation/session.h"
 #include "engine/models/qwen4_exp/ops.h"
 #include "engine/models/qwen4/ops.h"
+#include "engine/models/qwen4/cuda.h"
+#include "engine/models/qwen4_exp/cuda.h"
 #include "engine/models/common/vision/grid_vision.h"
 #include "engine/models/qwen4/components.h"
 #include "engine/models/qwen4/session_codec.h"
@@ -53,8 +55,7 @@ public:
     std::optional<TextSessionState> saved;
     bool persistent_prefix_enabled() const noexcept override { return true; }
     bool prefer_host_capture() const noexcept override { return host; }
-    state::SessionRestore restore_best(models::State&, tyloi::Executor&, weights::Cache&,
-        engine::Budget&, models::Mtp*, const std::string&, const std::vector<std::int64_t>&,
+    state::SessionRestore restore_matching(models::State&, const RestoreSnapshot&, models::Mtp*, const std::string&, const std::vector<std::int64_t>&,
         std::size_t, const std::string&, const std::function<void()>&, std::span<const tyloi::MediaSpan>) override { return {}; }
     void store(const std::string&, TextSessionState value) override {
         if (fail) throw std::runtime_error("injected session store failure");
@@ -122,6 +123,8 @@ inline void placement() {
     require(!hot.prefer_host_capture(), "online hot budget restoration retained host capture");
     engine::SessionCache explicit_session(sessions, prefix);
     require(!explicit_session.prefer_host_capture(), "ordinary session snapshots changed placement");
+    require(explicit_session.snapshot_enabled() && !explicit_session.persistent_prefix_enabled(),
+        "Named sessions must still support private snapshots without a shared prefix cache");
     engine::SessionCache host(sessions, prefix, {}, true, 0, false, true);
     require(host.prefer_host_capture() && host.host_snapshots(), "explicit RAM snapshots lost host placement");
 }
@@ -189,6 +192,11 @@ inline void host_capture() {
     const auto owned = context->memory_stats().allocated;
     try {
         require(target.supports_host_text_session_state(), "Qwen4 did not advertise real host capture");
+        engine::PrefixCacheConfig no_storage;
+        no_storage.hot_bytes = no_storage.ram_bytes = no_storage.disk_bytes = 0;
+        engine::SessionCache disabled({}, no_storage, {}, true, 0, true);
+        require(engine::save_session(target, disabled, "named", history) == 0,
+            "A named request saved a snapshot with all storage disabled");
         require(engine::save_session(target, sink, {}, history) == history.size() && sink.saved,
             "RAM archive capture failed at the live device allocation limit");
         require(context->memory_stats().allocated == owned && graph->released == 0 && graph->graph.valid(),
@@ -283,7 +291,12 @@ inline void host_capture() {
         require(!restore().tokens, "same-size replacement reused A's KV");
         media[0].key = "A";
         media[1].key = "C";
-        const auto restored = restore();
+        const auto restored = cache.restore_best(target, test.executor, test.weights, test.budget, draft,
+            "video", prompt, 3, {}, [&] {
+                engine::SessionCommand clear{};
+                clear.kind = engine::SessionCommand::Kind::clear;
+                require(cache.control(clear).count == 1, "graph exit did not evict the matched entry");
+            }, media);
         require(restored.tokens == 3 && target.decode_position_delta == -1,
             "visual restore retained a future position offset");
         same(capture_session_tensor(target.positions, true), axes);
@@ -392,6 +405,49 @@ inline Model qwen4_test_model(TestExecution& test, int layers = 1) {
         model.layers.push_back(std::move(layer));
     }
     return model;
+}
+
+template<bool experimental>
+inline void qwen4_batch_restore() {
+    using Model = std::conditional_t<experimental, models::qwen4_exp::Model, models::qwen4::Model>;
+    using Layer = std::conditional_t<experimental, models::qwen4_exp::Layer, models::qwen4::Layer>;
+    using State = std::conditional_t<experimental, models::qwen4_exp::State, models::qwen4::State>;
+    using Graph = std::conditional_t<experimental, models::qwen4_exp::Qwen4BatchDecodeGraph, models::qwen4::Qwen4BatchDecodeGraph>;
+    TestExecution test;
+    auto model = qwen4_test_model<Model, Layer>(test);
+    State first(model), second(model);
+    const auto prefix = cuda::arange(1, 4, TensorOptions{}.device(test.device).dtype(kInt64)).reshape({1, 3});
+    for (auto* state : {&first, &second})
+        (void)model.forward({.ids = prefix, .advance = true}, *state);
+    Graph graph(model);
+    const std::vector<State*> rows{&first, &second};
+    const Tensor ids = cuda::tensor(std::vector<std::int64_t>{4, 5}).reshape({2, 1});
+    const auto decode = [&](bool greedy) {
+        engine::Capture capture(test.executor, test.weights, test.budget, test.device);
+        auto planner = graph.plan(rows, greedy);
+        std::optional<typename Graph::Plan> plan;
+        while (auto step = planner.next()) {
+            if (step.graph) capture.step(*step.graph);
+            if (step.value) plan = std::move(step.value);
+        }
+        require(plan.has_value(), "missing batch plan");
+        test.budget.reserve_graph(plan->growth, false, plan->pinned_growth);
+        auto job = graph.run(rows, ids, greedy, *plan, false);
+        while (auto step = job.next()) if (step.graph) capture.step(*step.graph);
+        capture.finish();
+    };
+    decode(false);
+    require(graph.pause(second), "could not pause batch before restore");
+    {
+        State replacement(model);
+        (void)model.forward({.ids = prefix, .advance = true}, replacement);
+        second.publish_restore(replacement);
+    }
+    const auto before = capture_session_tensor(second.layers.front()->gdn.conv, true);
+    decode(true);
+    const auto after = capture_session_tensor(second.layers.front()->gdn.conv, true);
+    require(std::memcmp(before.dense().data_ptr(), after.dense().data_ptr(), before.nbytes()) != 0,
+        "new batch variant wrote to the previous session's GDN state");
 }
 
 inline void qwen4_discovery_retry() {
@@ -747,6 +803,8 @@ inline void verify_session_capture_placement() {
     session_capture_placement_detail::host_capture();
     session_capture_placement_detail::quantized_qsa_capture();
     session_capture_placement_detail::physical_layouts();
+    session_capture_placement_detail::qwen4_batch_restore<false>();
+    session_capture_placement_detail::qwen4_batch_restore<true>();
     session_capture_placement_detail::qwen4_discovery_retry();
     session_capture_placement_detail::qwen4_draft_taps<false>();
     session_capture_placement_detail::qwen4_draft_taps<true>();

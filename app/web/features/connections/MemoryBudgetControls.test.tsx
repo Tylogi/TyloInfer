@@ -16,7 +16,7 @@ vi.mock('../settings/SettingsProvider', () => ({ useSettings: () => ({ tr: (_zh:
 beforeEach(() => {
   vi.clearAllMocks();
   useJobStore.getState().setJobs([]);
-  api.addJob.mockImplementation(job => useJobStore.getState().addJob(job));
+  api.addJob.mockImplementation(job => { useJobStore.getState().addJob(job); });
   state.runtime = null;
   api.policy.mockResolvedValue({ total_limit_bytes: null, effective_total_limit_bytes: 107.52 * 2 ** 30 });
   api.configure.mockResolvedValue({ operation_id: 'job' });
@@ -27,7 +27,7 @@ it('updates the automatic amount from live runtime telemetry without resetting m
   state.runtime = { runtime_memory_effective_budget_bytes: 90 * 2 ** 30 };
   const view = render(<MemoryBudgetControls residency="80 GiB" />);
   await screen.findByText('90.0 GiB');
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Apply budgets' })).not.toBeDisabled());
+  await waitFor(() => { expect(screen.getByRole('button', { name: 'Apply budgets' })).not.toBeDisabled(); });
   expect(screen.queryByText('107.5 GiB')).not.toBeInTheDocument();
   state.runtime = { runtime_memory_effective_budget_bytes: 84 * 2 ** 30 };
   view.rerender(<MemoryBudgetControls residency="80 GiB" />);
@@ -56,7 +56,7 @@ it('restores the effective automatic policy when the server rejects a budget', a
   api.configure.mockRejectedValue(new ApiError(413, { error: { code: 'resident_budget_exhausted', message: 'native failure', retryable: false, details: {} } }));
   render(<MemoryBudgetControls residency="80 GiB" />);
   const mode = screen.getByLabelText('Total resident memory budget mode');
-  await waitFor(() => expect(mode).toBeEnabled());
+  await waitFor(() => { expect(mode).toBeEnabled(); });
   fireEvent.change(mode, { target: { value: 'manual' } });
   fireEvent.change(screen.getByLabelText('Total resident memory budget budget limit'), { target: { value: '2' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply budgets' }));
@@ -69,10 +69,10 @@ it('restores the policy after an accepted asynchronous budget task fails', async
   api.getJob.mockResolvedValue({ id: 'job', kind: 'runtime.memory.configure', status: 'queued', progress: 0, payload: {}, cancel_requested: false, created_at: '', updated_at: '' });
   render(<MemoryBudgetControls residency="80 GiB" />);
   const mode = screen.getByLabelText('Total resident memory budget mode');
-  await waitFor(() => expect(mode).toBeEnabled());
+  await waitFor(() => { expect(mode).toBeEnabled(); });
   fireEvent.change(mode, { target: { value: 'manual' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply budgets' }));
-  await waitFor(() => expect(api.addJob).toHaveBeenCalled());
+  await waitFor(() => { expect(api.addJob).toHaveBeenCalled(); });
   useJobStore.getState().updateJob('job', { status: 'failed', error: { code: 'resident_budget_exhausted', message: 'native failure', retryable: false, details: {} } });
   expect(await screen.findByRole('alert')).toHaveTextContent('Increase it or unload another model');
   expect(mode).toHaveValue('automatic');
@@ -88,7 +88,7 @@ it('shows detected automatic capacity and submits one shared total ceiling', asy
   expect(screen.getByLabelText('Total resident memory budget budget limit')).toHaveDisplayValue('107.5');
   fireEvent.change(screen.getByLabelText('Total resident memory budget budget limit'), { target: { value: '96' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply budgets' }));
-  await waitFor(() => expect(api.configure).toHaveBeenCalledWith({ total_limit_bytes: 96 * 2 ** 30, model_limit_bytes: null, prefix_limit_bytes: null }));
+  await waitFor(() => { expect(api.configure).toHaveBeenCalledWith({ total_limit_bytes: 96 * 2 ** 30, model_limit_bytes: null, prefix_limit_bytes: null }); });
 });
 
 it('initializes manual mode from the currently displayed one-decimal automatic amount', async () => {
@@ -96,7 +96,7 @@ it('initializes manual mode from the currently displayed one-decimal automatic a
   const view = render(<MemoryBudgetControls residency="80 GiB" />);
   await screen.findByText('84.7 GiB');
   const mode = screen.getByLabelText('Total resident memory budget mode');
-  await waitFor(() => expect(mode).toBeEnabled());
+  await waitFor(() => { expect(mode).toBeEnabled(); });
   fireEvent.change(mode, { target: { value: 'manual' } });
   expect(screen.getByLabelText('Total resident memory budget budget limit')).toHaveDisplayValue('84.7');
   state.runtime = { runtime_memory_effective_budget_bytes: 83.25 * 2 ** 30 };
@@ -114,7 +114,7 @@ it('clears the manual total without changing the weight and prefix sublimits', a
   await screen.findByLabelText('Total resident memory budget budget limit');
   fireEvent.change(screen.getByLabelText('Total resident memory budget mode'), { target: { value: 'automatic' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply budgets' }));
-  await waitFor(() => expect(api.configure).toHaveBeenCalledWith({ total_limit_bytes: null, model_limit_bytes: 80 * 2 ** 30, prefix_limit_bytes: 4 * 2 ** 30 }));
+  await waitFor(() => { expect(api.configure).toHaveBeenCalledWith({ total_limit_bytes: null, model_limit_bytes: 80 * 2 ** 30, prefix_limit_bytes: 4 * 2 ** 30 }); });
 });
 
 it('previews the automatic budget instead of the applied manual cap before applying', async () => {
@@ -135,8 +135,8 @@ it('previews the automatic budget instead of the applied manual cap before apply
   expect(screen.getByLabelText('Total resident memory budget budget limit')).toHaveDisplayValue('84.7');
   fireEvent.change(mode, { target: { value: 'automatic' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply budgets' }));
-  await waitFor(() => expect(api.configure).toHaveBeenCalledWith({ total_limit_bytes: null,
-    model_limit_bytes: 24 * 2 ** 30, prefix_limit_bytes: 2 * 2 ** 30 }));
+  await waitFor(() => { expect(api.configure).toHaveBeenCalledWith({ total_limit_bytes: null,
+    model_limit_bytes: 24 * 2 ** 30, prefix_limit_bytes: 2 * 2 ** 30 }); });
 });
 
 it('refreshes applied policy even when the budget job finishes before polling', async () => {
@@ -146,11 +146,11 @@ it('refreshes applied policy even when the budget job finishes before polling', 
   render(<MemoryBudgetControls residency="20 GiB" />);
   await screen.findByLabelText('Total resident memory budget budget limit');
   fireEvent.change(screen.getByLabelText('Total resident memory budget mode'), { target: { value: 'automatic' } });
-  await waitFor(() => expect(api.policy).toHaveBeenCalledTimes(2));
+  await waitFor(() => { expect(api.policy).toHaveBeenCalledTimes(2); });
   api.policy.mockResolvedValue({ total_limit_bytes: null, effective_total_limit_bytes: 90 * 2 ** 30 });
   fireEvent.click(screen.getByRole('button', { name: 'Apply budgets' }));
-  await waitFor(() => expect(api.addJob).toHaveBeenCalled());
-  await waitFor(() => expect(api.policy.mock.calls.length).toBeGreaterThanOrEqual(3));
+  await waitFor(() => { expect(api.addJob).toHaveBeenCalled(); });
+  await waitFor(() => { expect(api.policy.mock.calls.length).toBeGreaterThanOrEqual(3); });
   expect(screen.getByText('90.0 GiB')).toBeInTheDocument();
   expect(screen.queryByText('30.0 GiB')).not.toBeInTheDocument();
 });
@@ -181,7 +181,7 @@ it('does not present a manual cap as an automatic preview on an older backend', 
 it('places current residency and the shared apply action below expert-cache warmup', async () => {
   render(<MemorySettingsPanel />);
   const apply = screen.getByRole('button', { name: 'Apply budgets' });
-  await waitFor(() => expect(apply).toBeEnabled());
+  await waitFor(() => { expect(apply).toBeEnabled(); });
   const warmup = screen.getByText('Warm expert cache on launch').closest('.setting-row')!;
   const residency = screen.getByText('Current weight residency: --');
   expect(warmup.compareDocumentPosition(residency) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

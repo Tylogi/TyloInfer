@@ -1,6 +1,14 @@
 import { expect, it } from 'vitest';
-import { availableLoadMemory, estimateModelWeights } from '@shared/features/models/loadMemoryEstimate';
+import { availableLoadMemory, estimateLoadMemory, estimateModelWeights } from '@shared/features/models/loadMemoryEstimate';
 import type { ModelArtifact } from '@shared/types/api';
+
+it('estimates quantized latent KV up to the YaRN limit', () => {
+  const model = { estimated_resident_weight_bytes: 100, context_capacity: 512, yarn_context_capacity: 2048 } as ModelArtifact;
+  const profile = { max_context: 512, fixed_bytes: 0, components: [{ name: 'latent_kv', group: 'MLA',
+    head_dimension: 128, layers: 1, bytes_per_row: 384, minimum_rows: 1, tokens_per_row: 1 }] };
+  const settings = { context_size: 4096, automatic: false, yarn_enabled: true, kv_quantization: { enabled: true, bits: 4 } };
+  expect(estimateLoadMemory(model, profile as any, settings as any)).toMatchObject({ context: 2048, caches: 2048 * 104 });
+});
 
 it('counts unified memory once even for CUDA', () => {
   expect(availableLoadMemory({ memory_architecture: 'unified', backend: 'cuda', host_memory_available_bytes: 48,

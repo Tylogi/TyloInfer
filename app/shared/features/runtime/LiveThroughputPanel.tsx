@@ -6,9 +6,15 @@ import { usePresentation } from '../../presentation';
 import { liveThroughput } from './liveThroughput';
 import { appendThroughputSample, emptyThroughputHistory } from './throughputHistory';
 
-type Sample = { at: number; value: number | null };
+interface Sample { at: number; value: number | null }
 
-export function LiveThroughputPanel({ data, model, error }: { data?: ServingStatistics | null; model?: string; error?: string | null }) {
+interface LiveThroughputPanelProps {
+  data?: ServingStatistics | null;
+  model?: string;
+  error?: string | null;
+}
+
+export function LiveThroughputPanel({ data, model, error }: LiveThroughputPanelProps) {
   const { tr } = usePresentation();
   const gradient = useId().replaceAll(':', '');
   const key = `${data?.started_at ?? ''}:${model ?? ''}`;

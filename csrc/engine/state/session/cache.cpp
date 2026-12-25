@@ -34,6 +34,8 @@ SessionResult SessionCache::control(const SessionCommand &command) {
     case SessionCommand::Kind::trim:
         return {trim_hot(command.bytes), {}};
     case SessionCommand::Kind::budget: {
+        // Disabling prefix storage at load time is stronger than a zero live budget.
+        if (!prefix_enabled_) return {};
         if (command.disk_bytes) set_disk_limit(*command.disk_bytes);
         auto released = set_hot_limit(command.bytes);
         if (command.ram_bytes) released += set_ram_limit(*command.ram_bytes);
@@ -54,16 +56,21 @@ SessionCache::SessionCache(const SessionCacheConfig &session_config, const Prefi
         int disabled_reason, bool native_hot_snapshots, bool host_snapshots, PrefixDecoder prefix_decoder)
     : snapshots_([&] {
           auto configuration = session_config.snapshots;
-          if (host_snapshots) configuration.max_bytes = prefix_config.enabled
-              ? std::min<std::uint64_t>(prefix_config.ram_bytes, std::numeric_limits<std::size_t>::max()) : 0;
-          else if (native_hot_snapshots) configuration.max_bytes = prefix_config.enabled ? prefix_config.hot_bytes : 0;
+          if (!prefix_config.enabled) {
+              configuration.max_bytes = 0;
+          } else if (host_snapshots || native_hot_snapshots) {
+              const auto limit = host_snapshots || (paged_cache && !prefix_config.hot_bytes)
+                  ? prefix_config.ram_bytes : prefix_config.hot_bytes;
+              configuration.max_bytes = std::min<std::uint64_t>(limit, std::numeric_limits<std::size_t>::max());
+          }
           return configuration;
-      }()), paged_cache_(std::move(paged_cache)),
+      }()), paged_cache_(prefix_config.enabled ? std::move(paged_cache) : nullptr),
       paged_bindings_(paged_cache_, snapshots_.max_sessions()),
       paged_disk_budget_(paged_cache_ ? prefix_config.disk_bytes : 0),
       paged_hot_budget_(paged_cache_ ? prefix_config.hot_bytes : 0),
       paged_ram_budget_(paged_cache_ && native_hot_snapshots ? prefix_config.ram_bytes : 0),
-      trace_(session_config.trace), supported_(supported), disabled_reason_(disabled_reason),
+      prefix_enabled_(prefix_config.enabled), trace_(session_config.trace),
+      supported_(supported), disabled_reason_(disabled_reason),
       native_hot_snapshots_(native_hot_snapshots && !host_snapshots), host_snapshots_(host_snapshots),
       prefix_decoder_(prefix_decoder ? prefix_decoder : SessionOps::load_prefix) {
     if (host_snapshots_ && paged_cache_)
@@ -71,8 +78,9 @@ SessionCache::SessionCache(const SessionCacheConfig &session_config, const Prefi
 }
 
 bool SessionCache::persistent_prefix_enabled() const noexcept {
-    return static_cast<bool>(paged_cache_) ||
-        ((native_hot_snapshots_ || host_snapshots_) && supported_ && snapshots_.enabled());
+    if (!supported_ || !snapshots_.max_sessions()) return false;
+    if (paged_cache_) return paged_disk_budget_ || paged_ram_budget_ || paged_hot_budget_;
+    return (native_hot_snapshots_ || host_snapshots_) && snapshots_.enabled();
 }
 
 void SessionCache::touch_prefix(std::span<const std::int64_t> tokens, std::string_view key) {
@@ -80,8 +88,7 @@ void SessionCache::touch_prefix(std::span<const std::int64_t> tokens, std::strin
         paged_cache_->blocks.touch_hot_prefix(tokens.data(), tokens.size(), key);
 }
 
-Restore SessionCache::restore_best(tyloi::models::State &state, tyloi::Executor& executor,
-        tyloi::weights::Cache& weights, Budget& budget, tyloi::models::Mtp *mtp,
+Restore SessionCache::restore_matching(tyloi::models::State &state, const RestoreSnapshot& apply, tyloi::models::Mtp *mtp,
         const std::string &requested_session, const std::vector<int64_t> &prompt,
         size_t maximum_prefix_tokens, const std::string &input_key,
         const std::function<void()>& before_restore, std::span<const MediaSpan> media) {
@@ -91,8 +98,7 @@ Restore SessionCache::restore_best(tyloi::models::State &state, tyloi::Executor&
     const auto limit = std::min(maximum_prefix_tokens, prompt.size() - 1);
     const auto restore_paged_match = [&](PagedMatch candidate) {
         if (before_restore) before_restore();
-        return restore_paged(std::move(candidate), state, executor, weights, budget,
-            requested_session, prompt.size(), mtp);
+        return restore_paged(std::move(candidate), apply, requested_session, prompt.size());
     };
     const bool paged = media.empty() && paged_cache_ && snapshots_.max_sessions() &&
         state.supports_paged_text_session_state();
@@ -108,12 +114,13 @@ Restore SessionCache::restore_best(tyloi::models::State &state, tyloi::Executor&
             return saved.input_key == input_key && (!mtp || saved.mtp.has_value()) &&
                 matches_media_prefix(saved.media_spans, media, saved.tokens.size());
         });
-    const auto restore_hot = [&](const Snapshot& snapshot) {
+    // Leaving a batch graph can reclaim the matched entry before restore starts.
+    const auto restore_hot = [&](Snapshot snapshot) {
         if (before_restore) before_restore();
         Restore restored{match->tokens(), {}};
-        restored.mtp_last_target_hidden = tyloi::state::restore(state, snapshot, executor, weights, budget, mtp);
+        restored.mtp_last_target_hidden = apply(std::move(snapshot));
         snapshots_.record_hit(*match);
-        if (paged && native_hot_snapshots_) paged_cache_->record_match(restored.tokens);
+        if (paged_cache_ && native_hot_snapshots_) paged_cache_->record_match(restored.tokens);
         if (trace_)
             std::cerr << "runtime_session_cache action=hit session=" << requested_session
                       << " source=" << match->session_id << " reused_tokens=" << restored.tokens
@@ -133,17 +140,17 @@ Restore SessionCache::restore_best(tyloi::models::State &state, tyloi::Executor&
             if (!match)
                 return restore_paged_match(std::move(*candidate));
             // A longer restore may trim the hot cache while reserving active KV.
-            const auto fallback = *match->state;
+            auto fallback = *match->state;
             try {
                 return restore_paged_match(std::move(*candidate));
             } catch (const std::exception& error) {
                 if (trace_) std::cerr << "runtime_session_cache action=skip_paged error=" << error.what() << '\n';
-                return restore_hot(fallback);
+                return restore_hot(std::move(fallback));
             }
         }
     }
     if (match) return restore_hot(*match->state);
-    if (paged && native_hot_snapshots_) paged_cache_->record_match(0);
+    if (paged_cache_ && native_hot_snapshots_) paged_cache_->record_match(0);
     return {};
 }
 
@@ -174,14 +181,12 @@ std::optional<SessionCache::PagedMatch> SessionCache::find_paged(const std::vect
     return PagedMatch{std::move(snapshot), std::move(match.blocks)};
 }
 
-Restore SessionCache::restore_paged(PagedMatch match, tyloi::models::State &state,
-        tyloi::Executor& executor, tyloi::weights::Cache& weights, Budget& budget,
-        const std::string& requested_session, std::size_t prompt_tokens, tyloi::models::Mtp* mtp) {
+Restore SessionCache::restore_paged(PagedMatch match, const RestoreSnapshot& apply,
+        const std::string& requested_session, std::size_t prompt_tokens) {
     Restore restored{match.snapshot.tokens.size(), {}};
-    restored.mtp_last_target_hidden = tyloi::state::restore(state, match.snapshot, executor, weights, budget, mtp);
-    if (native_hot_snapshots_ && snapshots_.enabled())
-        snapshots_.store(requested_session.empty() ? "\x01prefix-" + std::to_string(++anonymous_snapshots_) : requested_session,
-            std::move(match.snapshot), same_snapshot);
+    restored.mtp_last_target_hidden = apply(match.snapshot);
+    if (native_hot_snapshots_ && !use_ram_snapshots() && snapshots_.enabled())
+        snapshots_.store_prefix(requested_session, std::move(match.snapshot), same_snapshot);
     if (!requested_session.empty()) paged_bindings_.bind(requested_session, std::move(match.blocks), restored.tokens);
     paged_cache_->record_match(restored.tokens);
     if (trace_) {
@@ -205,7 +210,7 @@ void SessionCache::store(const std::string &session_id, Snapshot state) {
         (state.input_key.empty() || SessionOps::paged_media(state));
     if (paged_cache_ && paged_media && (!state.mtp.has_value() || paged_mtp)) {
         store_paged(session_id, state);
-        if (!native_hot_snapshots_) return;
+        if (!native_hot_snapshots_ || use_ram_snapshots()) return;
     }
     if ((!native_hot_snapshots_ && !host_snapshots_ && session_id.empty()) || !snapshots_.enabled())
         return;
@@ -217,10 +222,13 @@ void SessionCache::store(const std::string &session_id, Snapshot state) {
         }
         return;
     }
-    const auto stored = snapshots_.store(
-        (native_hot_snapshots_ || host_snapshots_) && session_id.empty()
-            ? "\x01prefix-" + std::to_string(++anonymous_snapshots_) : session_id,
-        std::move(state), same_snapshot);
+    if (use_ram_snapshots()) {
+        bool host = true;
+        state.tensors([&](const Tensor& tensor) { host &= tensor.device().is_cpu(); });
+        if (!host) return;
+    }
+    const auto stored = snapshots_.store_prefix(session_id, std::move(state), same_snapshot);
+    if (use_ram_snapshots() && stored) rebalance_ram();
     if (trace_ && stored) {
         std::cerr << "runtime_session_cache action=store session=" << session_id
                   << " tokens=" << stored.state->tokens.size()
@@ -233,6 +241,7 @@ void SessionCache::store(const std::string &session_id, Snapshot state) {
 size_t SessionCache::fork_session(const std::string &source_session, const std::string &target_session) {
     const auto copied_paged = paged_bindings_.fork(source_session, target_session);
     const auto copied_snapshots = snapshots_.fork(source_session, target_session);
+    if (use_ram_snapshots()) rebalance_ram();
     if (trace_ && copied_snapshots > 0) {
         std::cerr << "runtime_session_cache action=fork source=" << source_session
                   << " target=" << target_session << " snapshots=" << copied_snapshots
@@ -244,6 +253,7 @@ size_t SessionCache::fork_session(const std::string &source_session, const std::
 size_t SessionCache::close_session(const std::string &session_id) {
     const auto released_paged = paged_bindings_.close(session_id);
     const auto released = snapshots_.close(session_id);
+    if (use_ram_snapshots() && released.snapshots) rebalance_ram();
     if (trace_ && released.snapshots > 0) {
         std::cerr << "runtime_session_cache action=close session=" << session_id
                   << " snapshots=" << released.snapshots << " bytes=" << released.bytes
@@ -256,31 +266,33 @@ std::vector<std::pair<std::string, double>> SessionCache::metrics() const {
     if (paged_cache_) {
         const auto value = paged_cache_->metrics();
         const auto native = snapshots_.metrics();
+        const auto host = use_ram_snapshots();
+        const auto hot_bytes = native_hot_snapshots_ ? (host ? 0 : native.bytes) : value.hot_bytes;
         std::vector<std::pair<std::string, double>> result{
             {"prefix_cache_supported", supported_ ? 1.0 : 0.0},
             {"prefix_cache_disabled_reason", static_cast<double>(disabled_reason_)},
             {"prefix_cache_queries", static_cast<double>(value.queries)},
             {"prefix_cache_hits", static_cast<double>(value.hits)},
             {"prefix_cache_hit_tokens", static_cast<double>(value.hit_tokens)},
-            {"prefix_cache_sessions", static_cast<double>(paged_bindings_.sessions())},
-            {"prefix_cache_snapshots", static_cast<double>(value.blocks ? value.blocks : native.snapshots)},
-            {"prefix_cache_tokens", static_cast<double>(paged_bindings_.tokens())},
-            {"prefix_cache_bytes", static_cast<double>(native_hot_snapshots_ ? native.bytes : value.hot_bytes)},
+            {"prefix_cache_sessions", static_cast<double>(std::max<std::size_t>(paged_bindings_.sessions(), native.sessions))},
+            {"prefix_cache_snapshots", static_cast<double>(host ? value.blocks + native.snapshots : std::max<std::size_t>(value.blocks, native.snapshots))},
+            {"prefix_cache_tokens", static_cast<double>(paged_bindings_.tokens() + (host ? native.tokens : 0))},
+            {"prefix_cache_bytes", static_cast<double>(hot_bytes)},
             {"prefix_cache_max_sessions", static_cast<double>(snapshots_.max_sessions())},
             {"prefix_cache_max_snapshots_per_session", 1.0},
             {"prefix_cache_max_bytes", static_cast<double>(paged_hot_budget_)},
             {"prefix_cache_disk_blocks", static_cast<double>(value.disk_blocks)},
             {"prefix_cache_disk_bytes", static_cast<double>(value.disk_bytes)},
             {"prefix_cache_disk_max_bytes", static_cast<double>(paged_disk_budget_)},
-            {"prefix_cache_hot_blocks", static_cast<double>(native_hot_snapshots_ ? native.snapshots : value.hot_blocks)},
-            {"prefix_cache_hot_bytes", static_cast<double>(native_hot_snapshots_ ? native.bytes : value.hot_bytes)},
+            {"prefix_cache_hot_blocks", static_cast<double>(native_hot_snapshots_ ? (host ? 0 : native.snapshots) : value.hot_blocks)},
+            {"prefix_cache_hot_bytes", static_cast<double>(hot_bytes)},
             {"prefix_cache_native_hot", native_hot_snapshots_ ? 1.0 : 0.0},
-            {"prefix_cache_ram_bytes", static_cast<double>(native_hot_snapshots_ ? value.resident_bytes : value.hot_bytes)},
+            {"prefix_cache_ram_bytes", static_cast<double>(native_hot_snapshots_ ? value.resident_bytes + (host ? native.bytes : 0) : value.hot_bytes)},
             {"prefix_cache_ram_max_bytes", static_cast<double>(paged_ram_budget_)},
-            {"prefix_cache_ram_blocks", static_cast<double>(native_hot_snapshots_ ? value.hot_blocks : 0)},
-            {"prefix_cache_ram_hits", static_cast<double>(native_hot_snapshots_ ? value.hot_hits : 0)},
+            {"prefix_cache_ram_blocks", static_cast<double>(native_hot_snapshots_ ? value.hot_blocks + (host ? native.snapshots : 0) : 0)},
+            {"prefix_cache_ram_hits", static_cast<double>(native_hot_snapshots_ ? value.hot_hits + (host ? native.hits : 0) : 0)},
             {"prefix_cache_hot_pressure_bytes", static_cast<double>(native_hot_snapshots_ ? 0 : value.hot_pressure_bytes)},
-            {"prefix_cache_ram_pressure_bytes", static_cast<double>(native_hot_snapshots_ ? value.hot_pressure_bytes : 0)},
+            {"prefix_cache_ram_pressure_bytes", static_cast<double>(native_hot_snapshots_ ? value.hot_pressure_bytes + host_pressure_bytes_ : 0)},
             {"prefix_cache_dynamic_budget", 1.0},
             {"prefix_cache_pending_writes", static_cast<double>(value.pending_writes)},
             {"prefix_cache_pending_bytes", static_cast<double>(value.pending_bytes)},
@@ -289,7 +301,7 @@ std::vector<std::pair<std::string, double>> SessionCache::metrics() const {
             {"prefix_cache_deduplicated_writes",
                 static_cast<double>(value.deduplicated_writes)},
             {"prefix_cache_disk_hits", static_cast<double>(value.disk_hits)},
-            {"prefix_cache_hot_hits", static_cast<double>(native_hot_snapshots_ ? native.hits : value.hot_hits)},
+            {"prefix_cache_hot_hits", static_cast<double>(native_hot_snapshots_ ? (host ? 0 : native.hits) : value.hot_hits)},
             {"prefix_cache_evictions", static_cast<double>(value.evictions)},
             {"prefix_cache_corrupt_blocks", static_cast<double>(value.corrupt_blocks)},
             {"prefix_cache_low_disk_space_skips", static_cast<double>(value.low_disk_space_skips)},
@@ -354,11 +366,12 @@ std::map<int, std::size_t> SessionCache::device_hot_bytes() const {
 size_t SessionCache::clear() {
     const auto snapshots = snapshots_.clear();
     paged_bindings_.clear();
+    if (use_ram_snapshots()) rebalance_ram();
     return snapshots + (paged_cache_ ? paged_cache_->blocks.clear() : 0);
 }
 
 uint64_t SessionCache::trim_hot(uint64_t target_bytes) {
-    if (native_hot_snapshots_) return snapshots_.trim(target_bytes);
+    if (native_hot_snapshots_) return use_ram_snapshots() ? 0 : snapshots_.trim(target_bytes);
     if (!paged_cache_)
         return 0;
     const auto released = paged_cache_->blocks.trim_hot(target_bytes);
@@ -369,8 +382,13 @@ uint64_t SessionCache::trim_hot(uint64_t target_bytes) {
 
 uint64_t SessionCache::set_hot_limit(uint64_t max_bytes) {
     if (native_hot_snapshots_) {
+        const bool was_host = use_ram_snapshots();
         paged_hot_budget_ = max_bytes;
-        return snapshots_.set_limit(max_bytes);
+        if (was_host == use_ram_snapshots())
+            return was_host ? 0 : snapshots_.set_limit(max_bytes);
+        const auto released = snapshots_.trim(0);
+        snapshots_.set_limit(use_ram_snapshots() ? paged_ram_budget_ : max_bytes);
+        return released + rebalance_ram();
     }
     if (!paged_cache_) return 0;
     paged_hot_budget_ = max_bytes;
@@ -390,13 +408,22 @@ uint64_t SessionCache::set_ram_limit(uint64_t max_bytes) {
         max_bytes, std::numeric_limits<std::size_t>::max()));
     if (!paged_cache_ || !native_hot_snapshots_) return 0;
     paged_ram_budget_ = max_bytes;
-    const auto released = paged_cache_->blocks.set_hot_limit(max_bytes);
+    const auto released = use_ram_snapshots() ? snapshots_.set_limit(max_bytes) : 0;
+    return released + rebalance_ram();
+}
+
+uint64_t SessionCache::rebalance_ram() {
+    const auto used = use_ram_snapshots() ? snapshots_.metrics().bytes : 0;
+    const auto released = paged_cache_->blocks.set_hot_limit(
+        paged_ram_budget_ - std::min<std::uint64_t>(paged_ram_budget_, used));
     if (released) trim_host_cache();
     return released;
 }
 
 void SessionCache::reserve_ram(uint64_t bytes) {
-    if (host_snapshots_) {
+    if (paged_cache_ && native_hot_snapshots_ && paged_cache_->blocks.reserve_ram(bytes))
+        trim_host_cache();
+    if (host_snapshots_ || use_ram_snapshots()) {
         if (!bytes || !snapshots_.metrics().bytes) return;
         const auto available = sample_host_memory().available_host_bytes();
         const auto reserve = tyloi::cache::PrefixBlockStoreConfig{}.min_free_ram_bytes;
@@ -405,10 +432,12 @@ void SessionCache::reserve_ram(uint64_t bytes) {
             const auto used = snapshots_.metrics().bytes;
             const auto released = snapshots_.trim(used - std::min<std::uint64_t>(used, bytes - free));
             host_pressure_bytes_ += released;
-            if (released) trim_host_cache();
+            if (released) {
+                trim_host_cache();
+                if (use_ram_snapshots()) rebalance_ram();
+            }
         }
-    } else if (paged_cache_ && native_hot_snapshots_ && paged_cache_->blocks.reserve_ram(bytes))
-        trim_host_cache();
+    }
 }
 
 uint64_t SessionCache::refresh_disk_index() {

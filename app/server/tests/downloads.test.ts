@@ -14,7 +14,14 @@ import type { Download } from '../../shared/inference/models/downloads/index.ts'
 const payload = Buffer.alloc(128 * 1024, 42);
 const checksum = createHash('sha256').update(payload).digest('hex');
 
-async function fixture(t: TestContext, options: { slow?: boolean; ignoreRange?: boolean; invalidRange?: boolean; corrupt?: boolean } = {}) {
+interface DownloadFixtureOptions {
+  slow?: boolean;
+  ignoreRange?: boolean;
+  invalidRange?: boolean;
+  corrupt?: boolean;
+}
+
+async function fixture(t: TestContext, options: DownloadFixtureOptions = {}) {
   const root = await mkdtemp(join(tmpdir(), 'tylo-download-'));
   const requests: string[] = [];
   const authorizations: (string | undefined)[] = [];
@@ -35,13 +42,13 @@ async function fixture(t: TestContext, options: { slow?: boolean; ignoreRange?: 
       response.write(content.subarray(position, position + 4096));
       position += 4096;
     }, 5);
-    response.on('close', () => clearInterval(interval));
+    response.on('close', () => { clearInterval(interval); });
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/weights`;
   const db = new Database(join(root, 'server.sqlite'));
   const downloads = new Downloads(db, join(root, 'models'), { allowHttp: true, reserveBytes: 0 });
-  t.after(async () => { await downloads.close(); db.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(root, { recursive: true, force: true }); });
+  t.after(async () => { await downloads.close(); db.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => { resolve(); })); await rm(root, { recursive: true, force: true }); });
   return { root, db, downloads, requests, authorizations, url, options };
 }
 
@@ -152,7 +159,7 @@ test('path traversal, duplicate paths and symbolic-link directories are rejected
   const { downloads, url, root } = await fixture(t);
   assert.throws(() => downloads.create({ ...input(url), directory: '../escape' }), /relative/);
   assert.throws(() => downloads.create(input(url, 'x/../../escape')), /relative/);
-  assert.throws(() => downloads.create({ ...input(url), files: [input(url).files[0]!, input(url).files[0]!] }), /unique/);
+  assert.throws(() => downloads.create({ ...input(url), files: [input(url).files[0], input(url).files[0]] }), /unique/);
   await symlink(root, join(root, 'models/link'), process.platform === 'win32' ? 'junction' : 'dir');
   const download = downloads.create({ ...input(url), directory: 'link/escape' });
   downloads.start();

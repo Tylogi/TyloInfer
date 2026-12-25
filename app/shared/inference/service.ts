@@ -57,8 +57,8 @@ export class InferenceService {
       });
       this.hub = new Hub({ database });
     } catch (error) {
-      database?.close();
-      this.lock.release();
+      try { database?.close(); }
+      finally { this.lock.release(); }
       throw error;
     }
   }

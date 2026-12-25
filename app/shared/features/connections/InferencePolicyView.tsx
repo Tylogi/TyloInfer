@@ -1,9 +1,19 @@
 import { useSharedDisplay } from '@shared/presentation';
 import { SectionLabel, SettingRow, TMPanel } from '@shared/ui/display';
-export function InferencePolicyView({ enabled, busy, ready, changeMtp, visionEnabled, changeVision, tr }: {
+interface InferencePolicyViewProps {
   enabled?: boolean; busy: boolean; ready: boolean; changeMtp(next: boolean): void;
   visionEnabled?: boolean; changeVision?(next: boolean): void; tr(zh: string, en: string): string;
-}) {
+}
+
+export function InferencePolicyView({
+  enabled,
+  busy,
+  ready,
+  changeMtp,
+  visionEnabled,
+  changeVision,
+  tr,
+}: InferencePolicyViewProps) {
   const { Switch } = useSharedDisplay();
   return <>
     <SectionLabel title={tr('推理控制', 'Inference controls')} /><TMPanel>

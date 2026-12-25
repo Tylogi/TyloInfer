@@ -1,4 +1,5 @@
 #include "scheduler.h"
+#include "admission.h"
 #include "components/error.h"
 #include "request.h"
 #include "engine/models/common/mtp.h"
@@ -79,7 +80,10 @@ std::size_t event_bytes(const EventData& data) {
 }
 }
 
-void Engine::start() {
+ScheduledEngine::ScheduledEngine() = default;
+ScheduledEngine::~ScheduledEngine() = default;
+
+void ScheduledEngine::start() {
     try { scheduler_ = std::make_unique<Scheduler>(*this); }
     catch (...) {
         try { unload_model(); }
@@ -88,48 +92,39 @@ void Engine::start() {
         throw;
     }
 }
-std::shared_ptr<Output> Engine::submit(EngineRequest request) const { return scheduler_->submit(std::move(request)); }
-bool Engine::cancel(const std::string& id) const { return scheduler_->cancel_request(id); }
-void Engine::cancel_async(const std::string& id) const { scheduler_->cancel_async(id); }
-bool Engine::cancel_session(const std::string& id) const { return scheduler_->cancel_session(id); }
-bool Engine::cancel_all() const { return scheduler_->cancel_all(); }
-void Engine::coordinate(std::shared_ptr<ExecutionGroup> group, ExecutionGroup::Role role,
+std::shared_ptr<Output> ScheduledEngine::submit(EngineRequest request) const { return scheduler_->submit(std::move(request)); }
+bool ScheduledEngine::cancel(const std::string& id) const { return scheduler_->cancel_request(id); }
+void ScheduledEngine::cancel_async(const std::string& id) const { scheduler_->cancel_async(id); }
+bool ScheduledEngine::cancel_session(const std::string& id) const { return scheduler_->cancel_session(id); }
+bool ScheduledEngine::cancel_all() const { return scheduler_->cancel_all(); }
+void ScheduledEngine::coordinate(std::shared_ptr<ExecutionGroup> group, ExecutionGroup::Role role,
         ExecutionGroup::Priority priority) {
     scheduler_->coordinate(std::move(group), role, priority);
 }
-void Engine::pause_execution() {
-    auto scope = enter();
-    if (weights_) weights_->drain();
-    if (executor_) executor_->drain();
-}
-bool Engine::can_pause_execution() const {
-    return !executor_ || executor_->can_pause();
-}
-void Engine::resume_execution() {}
-EngineInfo Engine::info() const { return scheduler_->info(); }
-EngineStatus Engine::status() const { return scheduler_->status(); }
-Engine::Snapshot Engine::snapshot() const { return scheduler_->snapshot(); }
-ControlResult Engine::control(ControlRequest request) const { return scheduler_->control(std::move(request)); }
-SessionResult Engine::session(SessionCommand command) const { return scheduler_->session(std::move(command)); }
-std::int64_t Engine::reload(std::int64_t context) const { return scheduler_->reload(context); }
-void Engine::enable_reload() { scheduler_->enable_reload(); }
-std::optional<Engine::Reload> Engine::next_reload() { return scheduler_->next_reload(); }
-void Engine::shutdown() {
+EngineInfo ScheduledEngine::info() const { return scheduler_->info(); }
+EngineStatus ScheduledEngine::status() const { return scheduler_->status(); }
+ScheduledEngine::Snapshot ScheduledEngine::snapshot() const { return scheduler_->snapshot(); }
+ControlResult ScheduledEngine::control(ControlRequest request) const { return scheduler_->control(std::move(request)); }
+SessionResult ScheduledEngine::session(SessionCommand command) const { return scheduler_->session(std::move(command)); }
+std::int64_t ScheduledEngine::reload(std::int64_t context) const { return scheduler_->reload(context); }
+void ScheduledEngine::enable_reload() { scheduler_->enable_reload(); }
+std::optional<ScheduledEngine::Reload> ScheduledEngine::next_reload() { return scheduler_->next_reload(); }
+void ScheduledEngine::shutdown() {
     std::exception_ptr failure;
     try {
         if (scheduler_) scheduler_->shutdown();
         else unload_model();
     } catch (...) { failure = std::current_exception(); }
-    stop_reload();
+    if (reload_worker_.joinable()) reload_worker_.join();
     if (failure) std::rethrow_exception(failure);
 }
-void Engine::prepare_duplex_session(const std::string& prompt, MfqDuplexSessionParams& params) const {
+void ScheduledEngine::prepare_duplex_session(const std::string& prompt, MfqDuplexSessionParams& params) const {
     params = std::get<MfqDuplexSessionParams>(control(PrepareDuplex{prompt, params}));
 }
-void Engine::prepare_duplex_step(const std::string& text, MfqDuplexStepInput& input) const {
+void ScheduledEngine::prepare_duplex_step(const std::string& text, MfqDuplexStepInput& input) const {
     input = std::get<MfqDuplexStepInput>(control(PrepareDuplexStep{text, input}));
 }
-std::string Engine::decode_tokens(const std::vector<std::int64_t>& tokens,
+std::string ScheduledEngine::decode_tokens(const std::vector<std::int64_t>& tokens,
         const std::unordered_set<std::int64_t>& excluded) const {
     return std::get<std::string>(control(DecodeTokens{tokens, excluded}));
 }
@@ -158,8 +153,8 @@ bool Output::done() const {
     return terminal_ && events_.empty();
 }
 
-Scheduler::Scheduler(Engine& engine) : Scheduler(engine, Limits{}) {}
-Scheduler::Scheduler(Engine& engine, Limits limits)
+Scheduler::Scheduler(ScheduledEngine& engine) : Scheduler(engine, Limits{}) {}
+Scheduler::Scheduler(ScheduledEngine& engine, Limits limits)
     : engine_(engine), limits_(limits), info_(engine.describe()) {
     if (limits.events < 4 || limits.bytes < 4096 || !limits.requests || !limits.input_bytes || !limits.commands)
         throw std::invalid_argument("outbox requires at least 4 events and 4096 bytes");
@@ -193,11 +188,28 @@ void Scheduler::shutdown() {
 void Scheduler::enqueue(Command command) const {
     std::lock_guard lock(mutex_);
     if (stopping_) throw std::runtime_error("scheduler is stopping");
-    if (mailbox_.size() >= limits_.commands) throw MfqResourceExhausted("scheduler command queue is full");
     if (const auto* submit = std::get_if<Submit>(&command)) {
+        if (submit->input_bytes > limits_.input_bytes || submit->pixel_bytes > limits_.pixel_bytes)
+            throw AdmissionError(AdmissionError::Reason::too_large, "request exceeds scheduler input capacity");
         if (request_count_ >= limits_.requests || submit->input_bytes > limits_.input_bytes - input_bytes_ ||
                 submit->pixel_bytes > limits_.pixel_bytes - pixel_bytes_)
-            throw MfqResourceExhausted("scheduler request or input budget is exhausted");
+            throw AdmissionError(AdmissionError::Reason::busy, "scheduler request or input budget is exhausted");
+    }
+    if (mailbox_.size() >= limits_.commands) {
+        // Keep one stop slot per admitted request plus one for shutdown.
+        const auto* stop = std::get_if<Cancel>(&command);
+        if (stop && stop->asynchronous) {
+            for (auto it = mailbox_.rbegin(); it != mailbox_.rend(); ++it) {
+                if (const auto* submit = std::get_if<Submit>(&*it); submit && submit->input.id == stop->id)
+                    break;
+                const auto* queued = std::get_if<Cancel>(&*it);
+                if (queued && (queued->all || (!queued->session && queued->id == stop->id)))
+                    return;
+            }
+        }
+        const auto extra = mailbox_.size() - limits_.commands;
+        if (!stop || extra > request_count_ || (extra == request_count_ && !stop->all))
+            throw AdmissionError(AdmissionError::Reason::busy, "scheduler command queue is full");
     }
     mailbox_.push_back(std::move(command));
     if (const auto* submit = std::get_if<Submit>(&mailbox_.back())) {
@@ -219,7 +231,7 @@ void Scheduler::enable_reload() {
     if (reload_enabled_) throw std::runtime_error("reload owner already enabled");
     reload_enabled_ = true;
 }
-std::optional<Engine::Reload> Scheduler::next_reload() {
+std::optional<ScheduledEngine::Reload> Scheduler::next_reload() {
     std::unique_lock lock(mutex_);
     reload_wake_.wait(lock, [&] { return reload_job_.has_value() || stopping_; });
     if (!reload_job_) return std::nullopt;
@@ -231,7 +243,7 @@ EngineStatus Scheduler::status() const {
     Status command;
     auto result = command.reply.get_future(); enqueue(std::move(command)); return result.get();
 }
-Engine::Snapshot Scheduler::snapshot() const {
+ScheduledEngine::Snapshot Scheduler::snapshot() const {
     std::lock_guard lock(mutex_);
     if (!stopping_ && Clock::now() - snapshot_.captured >= std::chrono::milliseconds(250)) {
         snapshot_requested_ = true;
@@ -296,13 +308,17 @@ std::shared_ptr<Output> Scheduler::submit(EngineRequest input) const {
     return outbox;
 }
 void Scheduler::cancel_async(const std::string& id) const {
-    enqueue(Cancel{id, false, false, {}});
+    Cancel command{id, false, false, {}};
+    command.asynchronous = true;
+    enqueue(std::move(command));
 }
 bool Scheduler::cancel_request(const std::string& id) const {
     Cancel command{id, false, false, {}};
     auto result = command.reply.get_future(); enqueue(std::move(command)); return result.get();
 }
 bool Scheduler::cancel_session(const std::string& id) const {
+    // An empty ID denotes unrelated, anonymous requests.
+    if (id.empty()) return false;
     Cancel command{id, true, false, {}};
     auto result = command.reply.get_future(); enqueue(std::move(command)); return result.get();
 }
@@ -332,7 +348,7 @@ std::int64_t Scheduler::reload(std::int64_t context) const {
         std::lock_guard lock(mutex_);
         if (stopping_) throw std::runtime_error("scheduler is stopping");
         if (!reload_enabled_ || !info_.reload) throw std::runtime_error("reload is unavailable");
-        if (mailbox_.size() >= limits_.commands) throw MfqResourceExhausted("scheduler command queue is full");
+        if (mailbox_.size() >= limits_.commands) throw ResourceExhausted("scheduler command queue is full");
         mailbox_.push_back(std::move(command));
     }
     wake_->notify_one();
@@ -382,9 +398,23 @@ void Scheduler::publish(Request& request, EngineEvent event) {
         request.pending.push_back(std::move(event));
         return;
     }
-    box.bytes_ += bytes;
-    box.terminal_ = end;
+    deliver(request, std::move(event), bytes);
+}
+
+// The caller holds the outbox lock. Release admission only when the terminal
+// can actually be consumed, including terminals delayed by backpressure.
+void Scheduler::deliver(Request& request, EngineEvent event, std::size_t bytes) {
+    auto& box = *request.outbox;
+    const bool end = terminal(event.data);
     box.events_.push_back(std::move(event));
+    box.bytes_ += bytes;
+    if (end) {
+        std::lock_guard lock(mutex_);
+        --request_count_;
+        input_bytes_ -= request.input_bytes;
+        pixel_bytes_ -= request.pixel_bytes;
+        box.terminal_ = true;
+    }
     box.ready_.notify_all();
 }
 void Scheduler::flush(Request& request) {
@@ -396,11 +426,8 @@ void Scheduler::flush(Request& request) {
         const auto bytes = event_bytes(event.data) + event.id.size();
         if (!end && (box.events_.size() >= limits_.events - 1 ||
                 box.bytes_ + bytes > limits_.bytes - terminal_reserve)) break;
-        box.bytes_ += bytes;
-        box.terminal_ = end;
-        box.events_.push_back(std::move(event));
+        deliver(request, std::move(event), bytes);
         request.pending.pop_front();
-        box.ready_.notify_all();
     }
 }
 void Scheduler::poll_cancellation(Request& request) {
@@ -459,6 +486,10 @@ std::pair<bool, std::vector<EngineEvent>> Scheduler::advance(const std::vector<R
     auto scope = engine_.enter();
     try {
         engine_.execute(eligible);
+    } catch (const GraphMemoryBudgetExceeded&) {
+        // Batch recovery discarded started generations. A cleanup failure escapes as a fatal error.
+        for (auto& [id, request] : requests_)
+            if (request.output && request.started) request.complete(std::current_exception());
     } catch (...) {
         healthy_ = false;
         for (auto& [id, request] : requests_)
@@ -600,8 +631,8 @@ void Scheduler::loop() noexcept {
                             if (value.request.kind == SessionCommand::Kind::clear ||
                                 value.request.kind == SessionCommand::Kind::memory_budget ||
                                 value.request.kind == SessionCommand::Kind::refresh ||
-                                ((value.request.kind == SessionCommand::Kind::fork ||
-                                  value.request.kind == SessionCommand::Kind::close) &&
+                                (value.request.kind == SessionCommand::Kind::close && session == value.request.source) ||
+                                (value.request.kind == SessionCommand::Kind::fork &&
                                  (session == value.request.source || session == value.request.target)))
                                 throw std::runtime_error("session operation conflicts with active generation");
                         }
@@ -621,7 +652,7 @@ void Scheduler::loop() noexcept {
                         coordination_->release();
                         owns_turn_ = false;
                     }
-                    coordination_ = value.group ? value.group->join(value.role, value.priority, wake_, &engine_) : nullptr;
+                    coordination_ = value.group ? value.group->join(value.role, value.priority, wake_, engine_.execution_lender()) : nullptr;
                     owns_turn_ = coordination_ && value.role == ExecutionGroup::Role::primary;
                     value.reply.set_value();
                 } else {
@@ -650,7 +681,7 @@ void Scheduler::loop() noexcept {
                     std::get<Session>(command).request.kind != SessionCommand::Kind::metrics);
             if (coordination_ && execution) {
                 if (deferred.size() >= limits_.commands) {
-                    const auto failure = std::make_exception_ptr(MfqResourceExhausted("execution command queue is full"));
+                    const auto failure = std::make_exception_ptr(ResourceExhausted("execution command queue is full"));
                     std::visit([&](auto& value) { value.reply.set_exception(failure); }, command);
                 } else deferred.push_back(std::move(command));
             } else process(command);
@@ -763,12 +794,6 @@ void Scheduler::loop() noexcept {
             auto box = requests_.at(*it).outbox;
             std::lock_guard lock(box->mutex_);
             if (box->terminal_) {
-                {
-                    std::lock_guard lock(mutex_);
-                    --request_count_;
-                    input_bytes_ -= requests_.at(*it).input_bytes;
-                    pixel_bytes_ -= requests_.at(*it).pixel_bytes;
-                }
                 requests_.erase(*it); it = order_.erase(it);
             }
             else ++it;
@@ -779,7 +804,7 @@ void Scheduler::loop() noexcept {
                 if (reload->context < 1) throw std::invalid_argument("reload context must be positive");
                 unloading = true;
                 engine_.unload_model();
-                Engine::Reload job{reload->context, {}};
+                ScheduledEngine::Reload job{reload->context, {}};
                 auto done = job.reply.get_future();
                 {
                     std::lock_guard lock(mutex_);

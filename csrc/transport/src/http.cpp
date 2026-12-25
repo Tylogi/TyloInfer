@@ -3,6 +3,7 @@
 #include "decision.h"
 #include "transport.h"
 #include "components/error.h"
+#include "engine/plugins/loader.h"
 
 #include "httplib.h"
 
@@ -12,7 +13,6 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
-#include <random>
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
@@ -77,7 +77,7 @@ static ApiError api_error(const tyloi::engine::InferenceInputError & error) {
 
 int run_mfq_http_transport(
         const MfqHttpRuntimeTransportConfig & config,
-        const tyloi::engine::Engine & engine) {
+        const tyloi::engine::ScheduledEngine & engine) {
     const bool duplex = engine.info().duplex;
     if (config.port < 1 || config.port > 65535) {
         throw std::runtime_error("runtime transport port must be in [1, 65535]");
@@ -296,15 +296,7 @@ int run_mfq_http_transport(
                         parameters.tts_repetition_penalty = number_field(
                             generation, "tts_repetition_penalty",
                             config.runtime_profile.tts.repetition_penalty.value_or(1.05));
-                        if (generation.contains("seed")) {
-                            parameters.seed = static_cast<uint64_t>(
-                                integer_field(generation, "seed", 0));
-                        } else {
-                            std::random_device random;
-                            parameters.seed =
-                                (static_cast<uint64_t>(random()) << 32) ^
-                                static_cast<uint64_t>(random());
-                        }
+                        parameters.seed = parse_seed(generation);
 
                         try {
                             (void)engine.control(parameters);
@@ -545,6 +537,7 @@ int run_mfq_http_transport(
 
     server.Get("/runtime/health", [&](const httplib::Request &, httplib::Response & res) {
         json health = {
+            {"optimization_packages", tyloi::plugins::loaded_packages()},
             {"status", reloading.load() ? "loading" : (engine.snapshot().status.healthy ? "ok" : "unhealthy")},
             {"model", config.model_name},
             {"model_type", config.model_type},
@@ -629,7 +622,8 @@ int run_mfq_http_transport(
         }
     });
 
-    server.Post("/runtime/cache/refresh", [&](const httplib::Request&, httplib::Response& res) {
+    server.Post("/runtime/cache/refresh", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!authorized(req, res, config.api_key)) return;
         try {
             json result = {{"status", "ok"},
                 {"removed_blocks", engine.session({tyloi::engine::SessionCommand::Kind::refresh}).count}};
@@ -655,7 +649,7 @@ int run_mfq_http_transport(
             add_session_metrics(result);
             set_json(res, result);
         } catch (const ApiError& error) { handle_api_error(res, error); }
-        catch (const MfqResourceExhausted& error) { set_json(res, error_body(error.what(), "resident_budget_exhausted"), 413); }
+        catch (const tyloi::ResourceExhausted& error) { set_json(res, error_body(error.what(), "resident_budget_exhausted"), 413); }
         catch (const std::exception& error) { set_json(res, error_body(error.what(), "server_error"), 500); }
     });
 
@@ -869,7 +863,7 @@ int run_mfq_http_transport(
                 throw ApiError(404, "model_not_found", "the requested decision model is not served", "model");
             const auto id = work.id = request_id("decide-");
             work.decision = std::move(decision.input);
-            auto output = engine.submit(std::move(work));
+            auto output = submit_request(engine, std::move(work));
             res.set_header("X-Request-ID", id);
             auto reads = collect_decisions(*output, req.is_connection_closed, [&] { engine.cancel(id); });
             set_json(res, decision_result_json(decision, reads, config.model_name));
@@ -902,11 +896,12 @@ int run_mfq_http_transport(
             const int64_t created = unix_time_seconds();
             std::shared_ptr<ActiveRequest> active_request;
             active_request = std::make_shared<ActiveRequest>(request_metrics_store);
-            auto completion = std::make_shared<CompletionStream>(engine, work, id);
+            auto completion = std::make_shared<CompletionStream>(engine, std::move(work), id);
 
-            if (!work.stream) {
+            if (!completion->streaming()) {
                 auto next_progress = std::chrono::steady_clock::time_point{};
                 while (completion->next()) {
+                    if (req.is_connection_closed()) { completion->cancel(); return; }
                     const auto now = std::chrono::steady_clock::now();
                     if (now >= next_progress) {
                         active_request->progress(id, completion->progress());
@@ -918,12 +913,12 @@ int run_mfq_http_transport(
                 const RequestMetricValues metric_values =
                     request_metric_values(result, metrics);
                 log_request_metrics(
-                    id, true, false, completion->prompt_tokens, work.sampling,
+                    id, true, false, completion->prompt_tokens, completion->sampling,
                     result, metric_values);
                 active_request->complete(
                     id, true, false, completion->prompt_tokens, result, metric_values);
                 auto performance =
-                    request_metric_values_json(metric_values, work.sampling);
+                    request_metric_values_json(metric_values, completion->sampling);
                 add_request_runtime_metrics(performance, metrics);
                 set_json(res, runtime_generation_result(
                     id, created, config.model_name, result,
@@ -936,7 +931,7 @@ int run_mfq_http_transport(
             res.set_header("X-Accel-Buffering", "no");
             res.set_chunked_content_provider(
                 "text/event-stream; charset=utf-8",
-                [work = std::move(work), id, created, &engine,
+                [id, created, &engine,
                  &config, active_request, completion]
                 (size_t offset, httplib::DataSink & sink) mutable -> bool {
                     if (offset != 0) {
@@ -946,6 +941,7 @@ int run_mfq_http_transport(
                     try {
                         auto next_progress = std::chrono::steady_clock::time_point{};
                         while (auto diffs = completion->next()) {
+                            if (!sink.is_writable()) { completion->cancel(); return false; }
                             const auto now = std::chrono::steady_clock::now();
                             if (now >= next_progress) {
                                 active_request->progress(id, completion->progress());
@@ -964,7 +960,7 @@ int run_mfq_http_transport(
                         const RequestMetricValues metric_values =
                             request_metric_values(result, metrics);
                         log_request_metrics(
-                            id, true, true, completion->prompt_tokens, work.sampling,
+                            id, true, true, completion->prompt_tokens, completion->sampling,
                             result, metric_values);
                         active_request->complete(
                             id, true, true, completion->prompt_tokens, result,
@@ -974,11 +970,11 @@ int run_mfq_http_transport(
                             "complete", id, created, config.model_name);
                         complete["finish_reason"] = result.finish_reason;
                         auto performance = request_metric_values_json(
-                            metric_values, work.sampling);
+                            metric_values, completion->sampling);
                         add_request_runtime_metrics(performance, metrics);
                         complete["metrics"] = std::move(performance);
                         if (!write_sse(sink, complete)) return false;
-                        if (work.include_usage) {
+                        if (completion->include_usage) {
                             auto usage = runtime_generation_event(
                                 "usage", id, created, config.model_name);
                             usage["usage"] = usage_json(
@@ -1040,7 +1036,7 @@ public:
     explicit MfqHttpTransport(MfqHttpRuntimeTransportConfig config)
         : config_(std::move(config)) {}
 
-    int run(const tyloi::engine::Engine & engine) override {
+    int run(const tyloi::engine::ScheduledEngine & engine) override {
         return run_mfq_http_transport(config_, engine);
     }
 

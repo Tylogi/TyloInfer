@@ -3,7 +3,9 @@ import { useEffect, useState } from 'react';
 import { loadVoiceClip } from '../../realtimeAudio';
 
 
-export function AudioClip({ audioId }: { audioId: string }) {
+interface AudioClipProps { audioId: string }
+
+export function AudioClip({ audioId }: AudioClipProps) {
   const [url, setUrl] = useState("");
   useEffect(() => {
     let current = true;

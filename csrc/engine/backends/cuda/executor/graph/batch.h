@@ -5,6 +5,8 @@
 #include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/generation/sequence.h"
+#include "engine/ops/ops.h"
+#include "components/error.h"
 #include <algorithm>
 #include <cstdio>
 #include <exception>
@@ -14,6 +16,22 @@
 #include <type_traits>
 
 namespace tyloi::cuda {
+
+struct BatchGraphOutput {
+    Tensor logits, raw;
+};
+
+// Called outside recording, after admission and before any row advances.
+inline Tensor allocate_graph_output(const Tensor& source) {
+    return ::tyloi::ops::empty(source.dense().sizes(), source.options());
+}
+
+inline void add_gdn_checkpoint_growth(std::vector<std::pair<Device, std::size_t>>& growth,
+        Device layer_device, std::size_t batch, std::size_t width) {
+    const auto bytes = engine::prefill_budget_mul(batch, engine::prefill_budget_mul(width, 2 * sizeof(int64_t)));
+    add_graph_growth(growth, layer_device, bytes);
+    add_graph_growth(growth, Device(kCPU), bytes);
+}
 
 class BatchTokenLayout {
 public:

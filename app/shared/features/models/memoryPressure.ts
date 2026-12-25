@@ -16,7 +16,7 @@ export function variantMemoryPressureRows(variant: HubModelVariant | undefined, 
     available: variant.configuration.available_memory_bytes });
 }
 
-export function memoryPressureRows({ weights, roles, system, available, cacheBytes = 0, moe = false, combineMoe = false, combineMemory = false, useTotalCapacity = false }: {
+export interface MemoryPressureOptions {
   weights?: number | null;
   roles?: WeightRoles;
   system?: PressureSystem;
@@ -26,7 +26,9 @@ export function memoryPressureRows({ weights, roles, system, available, cacheByt
   combineMoe?: boolean;
   combineMemory?: boolean;
   useTotalCapacity?: boolean;
-}): PressureRow[] {
+}
+
+export function memoryPressureRows({ weights, roles, system, available, cacheBytes = 0, moe = false, combineMoe = false, combineMemory = false, useTotalCapacity = false }: MemoryPressureOptions): PressureRow[] {
   const pools = system?.memory_pools ?? [];
   const vram = pools.find(pool => pool.kind === 'vram');
   if (!vram || pools.some(pool => pool.kind === 'uma')) {

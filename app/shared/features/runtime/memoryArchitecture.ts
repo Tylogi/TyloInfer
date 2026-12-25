@@ -58,7 +58,7 @@ export function memoryPoolUsage(capacityBytes: number | null | undefined,
     value != null && Number.isFinite(value) && value >= 0;
   const ceiling = measured(capacityBytes) ? capacityBytes : null;
   const total = (amounts: (number | null)[]) => amounts.every(measured)
-    ? amounts.reduce<number>((sum, value) => sum + value!, 0) : null;
+    ? amounts.reduce<number>((sum, value) => sum + value, 0) : null;
   const weightBytes = total(weights), cacheBytes = total(caches);
   const used = weightBytes != null && cacheBytes != null ? weightBytes + cacheBytes : null;
   const usable = used != null && measured(availableBytes) ? used + availableBytes : null;

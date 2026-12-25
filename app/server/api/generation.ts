@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { ToolCallBatch, toolValue } from "../../shared/inference/model-output.ts";
 import type {
   GenerationEvent,
   GenerationOptions,
   Message,
-  ToolCall,
   Usage,
 } from "../../shared/inference/types.ts";
 import type { Models } from "../../shared/inference/models/models.ts";
@@ -21,52 +21,75 @@ import {
 } from "./validation.ts";
 import { errorMessage, ServerError } from "../../shared/inference/errors.ts";
 
+// A routed worker can attach arbitrary metadata. Expose only inference counters.
+function publicMetrics(metrics?: Record<string, unknown>) {
+  if (!metrics) return undefined;
+  const values: Record<string, number | boolean> = {};
+  for (const key of [
+    "cached_tokens", "prefill_tokens", "ttft_ms", "first_step_ms", "first_step_tokens",
+    "prefill_ms", "prefill_tps", "decode_ms", "decode_tps", "generation_ms", "generation_tps",
+    "mtp_available", "mtp_used", "mtp_cycles", "mtp_drafted_tokens", "mtp_accepted_tokens",
+    "mtp_acceptance_rate", "mtp_selected_depth", "mtp_standard_tokens",
+  ]) {
+    const value = metrics[key];
+    if (typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value)))
+      values[key] = value;
+  }
+  return Object.keys(values).length ? values : undefined;
+}
+
+// Fastify has already validated the request. Keep numeric tool IDs intact when
+// returning assistant history to the model without changing sampling parameters.
+export function restoreToolInputs(body: unknown, source: string): void {
+  const messages = (body as { messages?: unknown } | null)?.messages;
+  if (!Array.isArray(messages) || !/\d{16}/.test(source)) return;
+  let exact: { content: { input: unknown }[] }[] | undefined;
+  for (const [i, message] of messages.entries()) {
+    if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
+    for (const [j, block] of message.content.entries()) {
+      if (block?.type !== "tool_use" || !block.input || typeof block.input !== "object") continue;
+      exact ??= JSON.parse(source, toolValue).messages;
+      block.input = exact![i]!.content[j]!.input;
+    }
+  }
+}
+
 export class GenerationResult {
   readonly message: Message = { role: "assistant", content: "" };
   finishReason = "stop";
   usage: Usage | undefined;
   metrics: Record<string, unknown> | undefined;
   completed = false;
-  readonly #tools = new Map<number, ToolCall>();
+  readonly #tools = new ToolCallBatch();
+  #calls: ReturnType<ToolCallBatch["finish"]> = [];
 
   accept(event: GenerationEvent): void {
+    if (event.event === "complete" && event.finish_reason === "cancelled")
+      throw new ServerError(499, "generation_cancelled", "Generation was cancelled");
     if (event.delta?.content)
       this.message.content = String(this.message.content) + event.delta.content;
     if (event.delta?.reasoning_content)
       this.message.reasoning_content =
         (this.message.reasoning_content ?? "") + event.delta.reasoning_content;
-    for (const delta of event.delta?.tool_calls ?? []) {
-      let call = this.#tools.get(delta.index);
-      if (!call) {
-        call = {
-          id: "",
-          type: "function",
-          function: { name: "", arguments: "" },
-        };
-        this.#tools.set(delta.index, call);
-      }
-      if (delta.id) call.id = delta.id;
-      if (delta.function?.name) call.function.name += delta.function.name;
-      if (delta.function?.arguments)
-        call.function.arguments += delta.function.arguments;
+    this.#tools.append(event.delta);
+    if (event.event === "complete") {
+      this.finishReason = event.finish_reason ?? "stop";
+      this.#calls = this.#tools.finish(this.finishReason);
+      if (this.#calls.length) this.message.tool_calls = this.#calls.map(tool => tool.call);
+      this.completed = true;
     }
-    if (this.#tools.size)
-      this.message.tool_calls = [...this.#tools.entries()]
-        .sort(([a], [b]) => a - b)
-        .map(([, call]) => call);
-    if (event.finish_reason) this.finishReason = event.finish_reason;
     if (event.usage) this.usage = event.usage;
     if (event.metrics) this.metrics = event.metrics;
-    if (event.event === "complete") this.completed = true;
   }
 
-  check(): void {
+  finalizeMessage() {
     if (!this.completed)
       throw new ServerError(
         502,
         "incomplete_generation",
         "The model ended without a completed result",
       );
+    return this.#calls;
   }
 
   json(): unknown {
@@ -89,32 +112,40 @@ export class GenerationController {
   }
 
   async decide(http: HttpRequest, modelId?: string) {
-    const input = modelId === undefined ? systemOne(http.request.body) : decision(http.request.body);
-    const model = await this.#models.get(modelId ?? string(input.model, "model", 512));
-    return model.decide(input, { signal: http.signal });
+    if (modelId !== undefined) {
+      const input = decision(http.request.body);
+      const model = await this.#models.get(modelId, http.signal);
+      return model.decide(input, { signal: http.signal });
+    }
+    const input = systemOne(http.request.body);
+    const model = await this.#models.get(string(input.model, "model", 512), http.signal, "public");
+    const result = await model.decide(input, { signal: http.signal });
+    return { ...result, model: model.name };
   }
 
-  async generate(http: HttpRequest, modelId: string): Promise<void> {
+  async generate(http: HttpRequest, modelId: string) {
     const input = object(http.request.body, ["messages", "options", "stream"]);
     const history = messages(input.messages);
     const options = generationOptions(input.options);
+    const forwardingId = http.request.headers["x-tyloinfer-forwarding-id"];
+    if (typeof forwardingId === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(forwardingId))
+      options.forwardingId = forwardingId;
     if (input.stream !== undefined && typeof input.stream !== "boolean")
       throw new ServerError(400, "invalid_stream", "stream must be boolean");
-    const model = await this.#models.get(modelId);
+    const model = await this.#models.get(modelId, http.signal);
+    using scope = model.generationScope(http.signal);
+    const { signal, generate } = scope;
     const result = new GenerationResult();
-    for await (const event of model.generate(history, {
-      ...options,
-      signal: http.signal,
-    })) {
+    for await (const event of generate(history, options)) {
       result.accept(event);
-      if (input.stream) await http.event(event.event, event);
+      if (input.stream) await http.event(event.event, event, undefined, signal);
     }
-    result.check();
+    result.finalizeMessage();
     if (input.stream) http.reply.raw.end();
     else http.reply.send(result.json());
   }
 
-  async session(http: HttpRequest, sessionId: string): Promise<void> {
+  async session(http: HttpRequest, sessionId: string) {
     const input = object(http.request.body, [
       "requestId",
       "expectedRevision",
@@ -138,8 +169,8 @@ export class GenerationController {
       http, sessionId,
       { requestId, expectedRevision, model: modelId, messages: history, options },
       result,
-      async event => {
-        if (input.stream && event.event !== "complete") await http.event(event.event, event);
+      async (event, signal) => {
+        if (input.stream && event.event !== "complete") await http.event(event.event, event, undefined, signal);
       },
       !!input.stream,
     );
@@ -161,7 +192,7 @@ export class GenerationController {
     sessionId: string,
     input: BeginGeneration,
     result: GenerationResult,
-    onEvent: (event: GenerationEvent) => Promise<void>,
+    onEvent: (event: GenerationEvent, signal: AbortSignal) => Promise<void>,
     emitAccepted = false,
   ) {
     http.signal.throwIfAborted();
@@ -169,30 +200,31 @@ export class GenerationController {
     const { requestId } = input;
     const plan = session.prepare(input);
     if (plan.replay) return plan.replay.record;
-    const model = await this.#models.get(input.model);
+    const model = await this.#models.get(input.model, http.signal);
     http.signal.throwIfAborted();
-    const accepted = plan.start({ deferMedia: true });
+    const accepted = plan.start({ deferMedia: true, modelId: model.id });
     if (!accepted.started) return accepted.record;
-    const signal = AbortSignal.any([http.signal, accepted.signal!]);
+    using scope = model.generationScope(http.signal, accepted.signal!);
+    const { signal, generate } = scope;
     let pending = accepted.pendingInput;
     const accept = async () => {
       signal.throwIfAborted();
       pending?.commit();
       pending = undefined;
       if (emitAccepted)
-        await http.event("accepted", { requestId, session: session.snapshot() });
+        await http.event("accepted", { requestId, session: session.snapshot() }, undefined, signal);
     };
     try {
       if (!pending) await accept();
-      for await (const event of model.generate(accepted.messages, {
+      for await (const event of generate(accepted.messages, {
         ...input.options,
         sessionId,
-        signal,
       }, pending ? accept : undefined)) {
         result.accept(event);
-        await onEvent(event);
+        await onEvent(event, signal);
       }
-      result.check();
+      signal.throwIfAborted();
+      result.finalizeMessage();
       const record = session.complete(requestId, result.message, {
         ...result.metrics,
         usage: result.usage,
@@ -205,7 +237,7 @@ export class GenerationController {
         );
       return record;
     } catch (error) {
-      if (signal.aborted)
+      if (http.signal.aborted || accepted.signal?.aborted || (error instanceof ServerError && error.status === 499))
         session.cancel(requestId);
       else if (pending) pending.discard();
       else session.fail(requestId, errorMessage(error));
@@ -232,8 +264,13 @@ export class GenerationController {
       "seed",
       "tools",
       "tool_choice",
+      "parallel_tool_calls",
       "response_format",
+      "reasoning_effort",
       "reasoning_format",
+      "enable_mtp",
+      "mtp_max_draft_tokens",
+      "enable_vision",
       "chat_template_kwargs",
       "n",
     ]);
@@ -263,7 +300,7 @@ export class GenerationController {
       );
     if (input.stream !== undefined && typeof input.stream !== "boolean")
       throw new ServerError(400, "invalid_stream", "stream must be boolean");
-    const modelId = string(input.model, "model");
+    const modelName = string(input.model, "model");
     const history = messages(input.messages);
     const mapping: Record<string, string> = {
       max_tokens: "maxTokens",
@@ -274,8 +311,12 @@ export class GenerationController {
       frequency_penalty: "frequencyPenalty",
       repetition_penalty: "repetitionPenalty",
       tool_choice: "toolChoice",
+      parallel_tool_calls: "parallelToolCalls",
       response_format: "responseFormat",
       reasoning_format: "reasoningFormat",
+      enable_mtp: "enableMtp",
+      mtp_max_draft_tokens: "mtpMaxDraftTokens",
+      enable_vision: "enableVision",
       chat_template_kwargs: "template",
     };
     const raw: Record<string, unknown> = {};
@@ -291,13 +332,31 @@ export class GenerationController {
       "seed",
       "tools",
       "tool_choice",
+      "parallel_tool_calls",
       "response_format",
       "reasoning_format",
+      "enable_mtp",
+      "mtp_max_draft_tokens",
+      "enable_vision",
       "chat_template_kwargs",
     ])
       if (input[field] !== undefined)
         raw[mapping[field] ?? field] = input[field];
     const options = generationOptions(raw);
+    const effort = input.reasoning_effort;
+    if (effort != null) {
+      if (typeof effort !== "string" || !["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(effort))
+        throw new ServerError(400, "invalid_reasoning_effort", "Expected none, minimal, low, medium, high, xhigh or max");
+      const enabled = effort !== "none";
+      const { reasoning_effort: nested, ...template } = options.template ?? {};
+      const templateEffort = nested === "off" ? "none" : nested;
+      if ((template.enable_thinking !== undefined && template.enable_thinking !== enabled) ||
+          (templateEffort != null && templateEffort !== effort))
+        throw new ServerError(400, "conflicting_reasoning_effort", "reasoning_effort conflicts with chat_template_kwargs");
+      template.enable_thinking = enabled;
+      if (enabled) template.reasoning_effort = effort;
+      options.template = template;
+    }
     const streamOptions =
       input.stream_options === undefined
         ? {}
@@ -312,35 +371,49 @@ export class GenerationController {
         "include_usage must be boolean",
       );
     const result = new GenerationResult();
+    const model = await this.#models.get(modelName, http.signal, "public");
     const base = {
       id: `chatcmpl-${randomUUID()}`,
       created: Math.floor(Date.now() / 1000),
-      model: modelId,
+      model: model.name,
     };
-    const writeDelta = async (event: GenerationEvent) => {
-      if (input.stream && event.event === "delta")
-        await http.data({
-          ...base,
-          object: "chat.completion.chunk",
-          choices: [{ index: 0, delta: event.delta, finish_reason: null }],
-        });
+    const writeDelta = async (event: GenerationEvent, signal = http.signal) => {
+      if (!input.stream || event.event !== "delta" || !event.delta) return;
+      // Only expose tool calls after the whole batch has passed validation.
+      const { tool_calls, ...delta } = event.delta;
+      if (tool_calls && !Object.keys(delta).length) return;
+      await http.data({
+        ...base,
+        object: "chat.completion.chunk",
+        choices: [{ index: 0, delta, finish_reason: null }],
+      }, signal);
     };
     const header = http.request.headers["x-tyloinfer-session-id"];
     if (header !== undefined) {
       const sessionId = string(header, "X-TyloInfer-Session-Id", 128);
       const { revision } = this.#sessions.get(sessionId).snapshot();
       await this.runSession(http, sessionId, {
-        requestId: base.id, expectedRevision: revision, model: modelId, messages: history, options,
+        requestId: base.id, expectedRevision: revision, model: model.id, messages: history, options,
       }, result, writeDelta);
     } else {
-      const model = await this.#models.get(modelId);
-      for await (const event of model.generate(history, { ...options, signal: http.signal })) {
+      using scope = model.generationScope(http.signal);
+      const { signal, generate } = scope;
+      for await (const event of generate(history, options)) {
         result.accept(event);
-        await writeDelta(event);
+        await writeDelta(event, signal);
       }
+      result.finalizeMessage();
     }
-    result.check();
+    const metrics = publicMetrics(result.metrics);
     if (input.stream) {
+      if (result.message.tool_calls?.length) {
+        const tool_calls = result.message.tool_calls.map((call, index) => ({ index, ...call }));
+        await http.data({
+          ...base,
+          object: "chat.completion.chunk",
+          choices: [{ index: 0, delta: { tool_calls }, finish_reason: null }],
+        });
+      }
       await http.data({
         ...base,
         object: "chat.completion.chunk",
@@ -351,7 +424,7 @@ export class GenerationController {
           ...base,
           object: "chat.completion.chunk",
           choices: [],
-          usage: result.usage,
+          usage: result.usage, mfq_metrics: metrics,
         });
       await http.data("[DONE]");
       http.reply.raw.end();
@@ -366,7 +439,7 @@ export class GenerationController {
             finish_reason: result.finishReason,
           },
         ],
-        usage: result.usage,
+        usage: result.usage, mfq_metrics: metrics,
       });
   }
 
@@ -385,7 +458,7 @@ export class GenerationController {
       "thinking",
       "metadata",
     ]);
-    const modelId = string(input.model, "model");
+    const modelName = string(input.model, "model");
     const maxTokens = integer(input.max_tokens, "max_tokens", 1);
     if (input.stream !== undefined && typeof input.stream !== "boolean")
       throw new ServerError(400, "invalid_stream", "stream must be boolean");
@@ -447,7 +520,7 @@ export class GenerationController {
               "invalid_content",
               "Text blocks require text",
             );
-          (message.content as Array<{ type: string; text: string }>).push({
+          (message.content as { type: string; text: string }[]).push({
             type: "text",
             text: block.text,
           });
@@ -465,10 +538,10 @@ export class GenerationController {
               "Image sources must contain supported base64 image data",
             );
           (
-            message.content as Array<{
+            message.content as {
               type: string;
               image_url: { url: string };
-            }>
+            }[]
           ).push({
             type: "image_url",
             image_url: {
@@ -546,7 +619,12 @@ export class GenerationController {
       });
     }
     if (input.tool_choice !== undefined) {
-      const choice = object(input.tool_choice, ["type", "name"]);
+      const choice = object(input.tool_choice, ["type", "name", "disable_parallel_tool_use"]);
+      if (choice.disable_parallel_tool_use !== undefined) {
+        if (typeof choice.disable_parallel_tool_use !== "boolean")
+          throw new ServerError(400, "invalid_tool_choice", "disable_parallel_tool_use must be boolean");
+        rawOptions.parallelToolCalls = !choice.disable_parallel_tool_use;
+      }
       if (choice.type === "tool")
         rawOptions.toolChoice = {
           type: "function",
@@ -562,14 +640,16 @@ export class GenerationController {
           "Unknown tool choice",
         );
     }
-    const model = await this.#models.get(modelId);
+    const model = await this.#models.get(modelName, http.signal, "public");
     const options = generationOptions(rawOptions);
     const result = new GenerationResult();
     const id = `msg_${randomUUID()}`;
     let blockIndex = -1;
     let blockType: "thinking" | "text" | undefined;
+    using scope = model.generationScope(http.signal);
+    const { signal, generate } = scope;
     const emit = (type: string, value: Record<string, unknown>) =>
-      http.event(type, { type, ...value });
+      http.event(type, { type, ...value }, undefined, signal);
     const closeBlock = async () => {
       if (blockType === undefined) return;
       if (blockType === "thinking")
@@ -586,17 +666,14 @@ export class GenerationController {
           id,
           type: "message",
           role: "assistant",
-          model: modelId,
+          model: model.name,
           content: [],
           stop_reason: null,
           stop_sequence: null,
           usage: { input_tokens: 0, output_tokens: 0 },
         },
       });
-    for await (const event of model.generate(history, {
-      ...options,
-      signal: http.signal,
-    })) {
+    for await (const event of generate(history, options)) {
       result.accept(event);
       if (!input.stream) continue;
       for (const [kind, value] of [
@@ -619,7 +696,7 @@ export class GenerationController {
         });
       }
     }
-    result.check();
+    const calls = result.finalizeMessage();
     const content: Record<string, unknown>[] = [];
     if (result.message.reasoning_content)
       content.push({
@@ -629,24 +706,9 @@ export class GenerationController {
       });
     if (result.message.content)
       content.push({ type: "text", text: result.message.content });
-    for (const call of result.message.tool_calls ?? []) {
-      let args: unknown;
-      try {
-        args = JSON.parse(call.function.arguments);
-      } catch {
-        throw new ServerError(
-          502,
-          "invalid_tool_arguments",
-          "The model returned invalid tool arguments",
-        );
-      }
-      content.push({
-        type: "tool_use",
-        id: call.id,
-        name: call.function.name,
-        input: args,
-      });
-    }
+    if (!input.stream)
+      for (const { call, input: args } of calls)
+        content.push({ type: "tool_use", id: call.id, name: call.function.name, input: args });
     const reason = result.message.tool_calls?.length
       ? "tool_use"
       : result.finishReason === "length"
@@ -661,7 +723,7 @@ export class GenerationController {
         id,
         type: "message",
         role: "assistant",
-        model: modelId,
+        model: model.name,
         content,
         stop_reason: reason,
         stop_sequence: null,
@@ -670,17 +732,17 @@ export class GenerationController {
       return;
     }
     await closeBlock();
-    for (const block of content.filter((block) => block.type === "tool_use")) {
+    for (const { call } of calls) {
       blockIndex++;
       await emit("content_block_start", {
         index: blockIndex,
-        content_block: { ...block, input: {} },
+        content_block: { type: "tool_use", id: call.id, name: call.function.name, input: {} },
       });
       await emit("content_block_delta", {
         index: blockIndex,
         delta: {
           type: "input_json_delta",
-          partial_json: JSON.stringify(block.input),
+          partial_json: call.function.arguments,
         },
       });
       await emit("content_block_stop", { index: blockIndex });

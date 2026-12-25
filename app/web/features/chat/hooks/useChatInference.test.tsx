@@ -4,11 +4,14 @@ import type { RuntimeStatus } from '@shared/types/api';
 import { DEFAULT_SETTINGS } from '../../settings/configuration';
 import { useChatInference } from './useChatInference';
 
-const context = vi.hoisted(() => ({
-  runtime: {} as RuntimeStatus,
-  instances: [{ model: 'model', state: 'ready', mtp_supported: true, mtp_available: true }],
-  selectedModel: 'model', models: [], capabilities: null, realtime: null,
-}));
+const context = vi.hoisted(() => {
+  const runtime: RuntimeStatus = {};
+  return {
+    runtime,
+    instances: [{ model: 'model', state: 'ready', mtp_supported: true, mtp_available: true }],
+    selectedModel: 'model', models: [], capabilities: null, realtime: null,
+  };
+});
 const settings = { ...DEFAULT_SETTINGS };
 vi.mock('../../../app/RuntimeProvider', () => ({ useRuntime: () => context }));
 vi.mock('../../settings/SettingsProvider', () => ({ useSettings: () => ({ settings, updateSettings: vi.fn() }) }));
@@ -37,4 +40,30 @@ it('still honors a disabled per-chat preference when the service permits MTP', (
   const view = renderHook(() => useChatInference('text'));
   expect(view.result.current.mtpAvailable).toBe(true);
   expect(view.result.current.sampling.enable_mtp).toBe(false);
+});
+
+it('never forwards an unavailable or hidden effort after switching models', () => {
+  settings.inheritModelDefaults = false;
+  settings.enableThinking = true;
+  settings.reasoningEffort = 'max';
+  context.runtime = { model: 'model', chat_template_capabilities: {
+    thinking: { supported: false }, reasoning_effort: { supported: true, values: ['high', 'max'] },
+  } };
+  const view = renderHook(() => useChatInference('text'));
+  expect(view.result.current.sampling.reasoning_effort).toBe('max');
+  context.runtime = { ...context.runtime, model: 'previous' };
+  view.rerender();
+  expect(view.result.current.sampling.reasoning_effort).toBeNull();
+  context.runtime = { model: 'model', chat_template_capabilities: {
+    thinking: { supported: true }, reasoning_effort: { values: ['medium', 'high'] },
+  } };
+  view.rerender();
+  expect(view.result.current.sampling.reasoning_effort).toBeNull();
+  expect(settings.reasoningEffort).toBe('max');
+  settings.reasoningEffort = 'medium';
+  view.rerender();
+  expect(view.result.current.sampling.reasoning_effort).toBe('medium');
+  settings.enableThinking = false;
+  view.rerender();
+  expect(view.result.current.sampling.reasoning_effort).toBeNull();
 });

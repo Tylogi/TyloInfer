@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.26)
 project(mfq_cpp_runtime LANGUAGES CXX)
 
 include(CTest)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,10 +10,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(TYLOINFER_REPOSITORY_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
 set(TYLOINFER_MODEL_OPTIMIZATIONS "" CACHE STRING
-    "Standalone runtime plugins to build (semicolon-separated; available: qwen4, dflash2)")
-set(TYLOINFER_SUPPORTED_OPTIMIZATIONS qwen4 dflash2)
+    "Standalone runtime plugins to build (semicolon-separated)")
+list(REMOVE_DUPLICATES TYLOINFER_MODEL_OPTIMIZATIONS)
 foreach(package IN LISTS TYLOINFER_MODEL_OPTIMIZATIONS)
-    if(NOT package IN_LIST TYLOINFER_SUPPORTED_OPTIMIZATIONS)
+    string(LENGTH "${package}" package_length)
+    if(package_length GREATER 64 OR NOT package MATCHES "^[a-z0-9][a-z0-9-]*$" OR
+       NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/optimizations/${package}/CMakeLists.txt")
         message(FATAL_ERROR "Unknown model optimization package: ${package}")
     endif()
 endforeach()
@@ -56,7 +59,7 @@ if(TYLOINFER_BUILD_CUDA_ENGINE AND TYLOINFER_BUILD_HIP_RUNTIME)
 endif()
 
 if(TYLOINFER_MODEL_OPTIMIZATIONS AND NOT TYLOINFER_BUILD_CUDA_ENGINE)
-    message(FATAL_ERROR "The qwen4 optimization package currently requires the CUDA backend")
+    message(FATAL_ERROR "Building optimization packages currently requires the CUDA backend")
 endif()
 
 if(TYLOINFER_BUILD_CUDA_ENGINE AND TYLOINFER_BUILD_METAL_RUNTIME)
@@ -78,6 +81,12 @@ endif()
 # before the shared Engine directory is processed.
 if(TYLOINFER_BUILD_CUDA_ENGINE)
     find_package(CUDAToolkit REQUIRED)
+endif()
+
+# On Linux, host tests use only part of the engine. Discard unused functions that call GPU backends.
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT TYLOINFER_BUILD_CUDA_ENGINE)
+    add_compile_options(-ffunction-sections -fdata-sections)
+    add_link_options(-Wl,--gc-sections)
 endif()
 
 # Common code is split by responsibility. JSON is defined first because the

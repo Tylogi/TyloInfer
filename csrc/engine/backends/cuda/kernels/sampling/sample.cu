@@ -469,19 +469,18 @@ __global__ void sample_softmax_kernel(
     float temperature)
 {
     int row = blockIdx.x;
-    __shared__ float red[SAMPLE_BD];
+    __shared__ double red[SAMPLE_BD];
     __shared__ float row_max;
-    __shared__ float row_sum;
     float local_max = -FLT_MAX;
     for (int i = threadIdx.x; i < V; i += SAMPLE_BD) {
-        float v = sample_load(logits, (size_t)row * V + i) / temperature;
+        float v = sample_load(logits, (size_t)row * V + i);
         local_max = fmaxf(local_max, v);
     }
     red[threadIdx.x] = local_max;
     __syncthreads();
     for (int stride = SAMPLE_BD / 2; stride > 0; stride >>= 1) {
         if (threadIdx.x < stride) {
-            red[threadIdx.x] = fmaxf(red[threadIdx.x], red[threadIdx.x + stride]);
+            red[threadIdx.x] = fmax(red[threadIdx.x], red[threadIdx.x + stride]);
         }
         __syncthreads();
     }
@@ -490,10 +489,10 @@ __global__ void sample_softmax_kernel(
     }
     __syncthreads();
 
-    float local_sum = 0.0f;
+    double local_sum = 0.0;
     for (int i = threadIdx.x; i < V; i += SAMPLE_BD) {
-        float v = sample_load(logits, (size_t)row * V + i) / temperature;
-        local_sum += expf(v - row_max);
+        float v = sample_load(logits, (size_t)row * V + i);
+        local_sum += expf((v - row_max) / temperature);
     }
     red[threadIdx.x] = local_sum;
     __syncthreads();
@@ -504,18 +503,19 @@ __global__ void sample_softmax_kernel(
         __syncthreads();
     }
     if (threadIdx.x == 0) {
-        row_sum = red[0];
-        float u = fminf(fmaxf(random[row], 0.0f), 0.99999994f);
-        float target = u * row_sum;
-        float cdf = 0.0f;
-        int chosen = V - 1;
+        // The tail of a large vocabulary can contain thousands of positive
+        // masses below one FP32 ulp of the partial sum.
+        const float u = fminf(fmaxf(random[row], 0.0f), 0.99999994f);
+        const double target = double(u) * red[0];
+        double cdf = 0.0;
+        int chosen = 0;
         for (int i = 0; i < V; ++i) {
-            float v = sample_load(logits, (size_t)row * V + i) / temperature;
-            cdf += expf(v - row_max);
-            if (cdf >= target) {
-                chosen = i;
-                break;
-            }
+            const float v = sample_load(logits, (size_t)row * V + i);
+            const float mass = expf((v - row_max) / temperature);
+            if (!(mass > 0.0f)) continue;
+            chosen = i;
+            cdf += mass;
+            if (cdf > target) break;
         }
         out[row] = chosen;
     }

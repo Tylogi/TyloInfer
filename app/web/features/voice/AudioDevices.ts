@@ -51,7 +51,7 @@ export class AudioDevices {
       const silent = this.inputContext.createGain();
       silent.gain.value = 0;
       this.source.connect(this.capture).connect(silent).connect(this.inputContext.destination);
-      this.capture.port.onmessage = (event: MessageEvent<Float32Array>) => onSamples(event.data);
+      this.capture.port.onmessage = (event: MessageEvent<Float32Array>) => { onSamples(event.data); };
     } catch (cause) {
       await this.close();
       throw cause;
@@ -65,7 +65,7 @@ export class AudioDevices {
 
 
   async stopCapture(): Promise<void> {
-    this.stream?.getTracks().forEach((track) => track.stop());
+    this.stream?.getTracks().forEach((track) => { track.stop(); });
     this.stream = null;
     this.source?.disconnect();
     if (this.capture) this.capture.port.onmessage = null;

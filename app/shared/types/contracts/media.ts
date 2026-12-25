@@ -5,6 +5,7 @@ export interface MediaRef {
   sha256: string;
   mime_type: string;
   byte_size: number;
+  inline?: { data: string; detail?: string };
 }
 
 export interface MediaResource {

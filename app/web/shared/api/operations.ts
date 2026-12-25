@@ -1,13 +1,13 @@
 import { loadJobProgress, type LoadProgress } from '@shared/views/loadProgress';
 import type { JobResource } from '@shared/types/api';
-import { ApiError, getApiBaseUrl, getApiToken } from './client';
+import { ApiError, apiConnectionRevision } from './client';
 import { invalidateNativeState } from './nativeState';
 
 const operations = new Map<string, JobResource>();
 const progress = new Map<string, () => Promise<LoadProgress | undefined>>();
-let scope = '';
+let scope = -1;
 function current() {
-  const next = `${getApiBaseUrl()}\0${getApiToken()}`;
+  const next = apiConnectionRevision();
   if (next !== scope) { operations.clear(); progress.clear(); scope = next; }
   return scope;
 }
@@ -34,9 +34,10 @@ export function startOperation(kind: string, payload: Record<string, unknown>, r
   return { ...job };
 }
 export async function getOperation(id: string): Promise<JobResource | undefined> {
-  current(); const job = operations.get(id);
+  const origin = current(), job = operations.get(id);
   if (!job) return;
   const value = await progress.get(id)?.();
+  if (origin !== current() || operations.get(id) !== job) return;
   if (value && job.status === 'running') {
     Object.assign(job, loadJobProgress(value));
     job.updated_at = new Date().toISOString();

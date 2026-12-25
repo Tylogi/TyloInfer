@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, unlinkSync } from 'node:fs';
 import { mkdtemp, readdir, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -46,7 +47,7 @@ test('media validation counts mixed inputs and applies interleaved capability', 
     video_available: true,
     model_capabilities: { features: { image_input: true, video_input: true } },
   });
-  assert.throws(() => validateMediaCapabilities(summary, legacy), { code: 'mixed_video' });
+  assert.throws(() => { validateMediaCapabilities(summary, legacy); }, { code: 'mixed_video' });
   const interleaved = visionInputs({
     model_type: 'qwen4',
     vision_available: true,
@@ -55,7 +56,7 @@ test('media validation counts mixed inputs and applies interleaved capability', 
       features: { image_input: true, video_input: true, interleaved_vision: true },
     },
   });
-  assert.doesNotThrow(() => validateMediaCapabilities(summary, interleaved));
+  assert.doesNotThrow(() => { validateMediaCapabilities(summary, interleaved); });
 });
 
 test('history limits count repeated references and inline bytes together', () => {
@@ -73,6 +74,49 @@ test('history limits count repeated references and inline bytes together', () =>
     { code: 'too_many_media' });
 });
 
+test('failed temporary cleanup leaves the original error and cleans later files', async t => {
+  const { media } = await fixture(t);
+  const warn = t.mock.method(console, 'warn', () => {});
+  const failure = new Error('failed commit');
+  const uploads = ['a', 'b'].map(name => ({ source: Buffer.from(name), details: { name, mimeType: 'text/plain' } }));
+  const staging = media as unknown as { stage: Media['stage'] };
+  const stage = staging.stage.bind(media);
+  const temporary: string[] = [];
+  t.mock.method(staging, 'stage', async (...args: Parameters<typeof stage>) => {
+    const item = await stage(...args);
+    temporary.push(item.temporary);
+    return item;
+  });
+  await assert.rejects(media.putBatch(uploads, () => {
+    // A directory in the first file's place makes unlink fail even as root.
+    unlinkSync(temporary[0]!);
+    mkdirSync(temporary[0]!);
+    throw failure;
+  }), error => error === failure);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.equal((await readdir(media.directory)).length, 1);
+});
+
+test('rollback continues when a published file cannot be removed', async t => {
+  const { media, database } = await fixture(t);
+  const warn = t.mock.method(console, 'warn', () => {});
+  const failure = new Error('commit failed');
+  const uploads = ['a', 'b'].map(name => ({ source: Buffer.from(name), details: { name, mimeType: 'text/plain' } }));
+  const transact = database.transaction.bind(database);
+  let first: string;
+  t.mock.method(database, 'transaction', (run: () => unknown) => transact(() => {
+    run();
+    unlinkSync(first);
+    mkdirSync(first);
+    throw failure;
+  }));
+  await assert.rejects(media.putBatch(uploads, records => {
+    first = join(media.directory, records[0]!.id);
+  }), error => error === failure);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.equal((await readdir(media.directory)).length, 1);
+});
+
 test('uploads are content addressed, streamed, and bounded', async (t) => {
   const { media } = await fixture(t);
   async function* input() { yield Buffer.from('hello '); yield Buffer.from('world'); }
@@ -88,6 +132,28 @@ test('uploads are content addressed, streamed, and bounded', async (t) => {
   async function* tooLarge() { const chunk = Buffer.alloc(8 * 1024 * 1024); for (let i = 0; i < 65; i++) yield chunk; }
   await assert.rejects(media.put(tooLarge(), { name: 'large.bin', mimeType: 'application/octet-stream' }), { code: 'media_too_large' });
   assert.deepEqual(await readdir(media.directory), [record.id]);
+});
+
+test('failed media registration removes the new file and keeps earlier attachments usable', async t => {
+  const { database, media } = await fixture(t);
+  const details = { name: 'sample.txt', mimeType: 'text/plain' };
+  const old = await media.put(Buffer.from('saved'), details);
+  database.connection.exec(`CREATE TEMP TRIGGER unavailable BEFORE INSERT ON media
+    BEGIN SELECT RAISE(ROLLBACK,'registration failed'); END`);
+  await assert.rejects(media.put(Buffer.from('lost'), details), /registration failed/);
+  assert.deepEqual(await readdir(media.directory), [old.id]);
+  assert.equal((await media.read(old.id)).toString(), 'saved');
+  database.connection.exec(`
+    DROP TRIGGER unavailable;
+    CREATE TABLE media_receipts(id TEXT REFERENCES media(id) DEFERRABLE INITIALLY DEFERRED);
+    CREATE TRIGGER reject_commit AFTER INSERT ON media BEGIN INSERT INTO media_receipts VALUES('missing'); END;
+  `);
+  await assert.rejects(media.put(Buffer.from('lost'), details), /FOREIGN KEY/);
+  assert.deepEqual(await readdir(media.directory), [old.id]);
+  database.connection.exec('DROP TRIGGER reject_commit');
+  const attempts = await Promise.all(Array.from({ length: 4 }, () => media.put(Buffer.from('lost'), details)));
+  assert.equal(new Set(attempts.map(m => m.id)).size, 1);
+  assert.equal((await readdir(media.directory)).length, 2);
 });
 
 test('media rejects paths, symlinks, and changed contents', async (t) => {

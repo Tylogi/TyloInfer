@@ -1,10 +1,11 @@
 #include "dependent.cuh"
+#include "geometry.h"
 // Qwen4-only singleton column-scaled projection. The procedural book and
 // Q8 preparation below retain Core q8_tokens.cuh arithmetic at 9e58a435.
 // Static shape/bit dispatch removes dynamic geometry from the dot loop;
 // partials are accumulated in the original K-tile order.
-#include "decode.h"
-#include "engine/backends/cuda/kernels/projection/tq/ops.h"
+#include "plugins/cuda/qwen4/decode.h"
+#include "plugins/cuda/trellis.h"
 #include "engine/backends/cuda/kernels/projection/tq/compact.cuh"
 #include <cuda_fp16.h>
 #include "engine/backends/cuda/native/env.h"
@@ -249,7 +250,7 @@ bool tq_decode_f32_cuda(const std::uint32_t* words, const std::uint64_t* descrip
         const void* scales, const float* bias, int rows, int columns, const float* input,
         std::uint32_t* scratch, float* output, cudaStream_t stream) {
     if (!words || !descriptors || !scales || !input || !scratch || !output ||
-        rows != 2048 || (columns != 4096 && columns != 8192) || input == output) return false;
+        !scratch_words(rows, columns, 1) || input == output) return false;
     TrellisProjectionView m{words, descriptors, scales, nullptr, bias, rows, columns, columns, 4, 1};
     launch_dependent(q8_prepare<2,false>,(columns+255)/256,256,0,stream,m,nullptr,input,scratch,1,columns,columns,1);
     const auto* option=tyloi::cuda::env_lookup("TYLOINFER_QWEN4_TQ_DECODE_ROWS");
@@ -269,7 +270,7 @@ bool tq_wide_cuda(const void* host_views,int count,const float* input,uint32_t* 
     for(int i=0;i<count;++i) {
         const auto& m=views[i];
         if(!m.words || !m.descriptors || !m.scales || !m.columns || m.column_offset ||
-            m.stored_columns!=2048 || m.input_columns!=2048 || m.rows<512 || m.rows>12288)return false;
+            m.stored_columns!=m.input_columns || !scratch_words(m.rows,m.input_columns,count))return false;
         plan.views[i]=m;plan.offsets[i]=rows;rows+=m.rows;blocks+=(m.rows+3)/4;plan.ends[i]=blocks;
     }
     launch_dependent(wide_prepare,dim3(8,count),256,0,stream,plan,input,scratch);

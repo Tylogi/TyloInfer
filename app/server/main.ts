@@ -5,7 +5,7 @@ import { InferenceService } from "../shared/inference/service.ts";
 import { Sessions } from "./sessions/sessions.ts";
 import { Api } from "./api/server.ts";
 
-export async function main(args = process.argv.slice(2)): Promise<void> {
+export async function main(args = process.argv.slice(2)) {
   const { values } = parseArgs({
     args,
     strict: true,
@@ -38,11 +38,11 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   let api: Api | undefined;
   let closing: Promise<void> | undefined;
   const startup = new AbortController();
-  const onSignal = (): void => {
+  const onSignal = () => {
     if (inference) void close();
     else startup.abort();
   };
-  const close = (): Promise<void> =>
+  const close = () =>
     (closing ??= (async () => {
       process.off("SIGINT", onSignal);
       process.off("SIGTERM", onSignal);
@@ -72,11 +72,12 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
       maxRequests: values["max-requests"] === undefined ? undefined : Number(values["max-requests"]),
       memoryBudgetBytes: values["memory-budget"] === undefined ? undefined : Number(values["memory-budget"]),
     }, startup.signal);
-    if (startup.signal.aborted) return await close();
+    if (startup.signal.aborted) { await close(); return; }
     const { database, models, media, downloads, voice, hardware, hub } = inference;
     const sessions = new Sessions(database, media);
     api = new Api({
       id: values.id,
+      hostOverride: values.host,
       database,
       models,
       media,
@@ -97,7 +98,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
       values.host ?? listener.host,
       values.port === undefined ? listener.port : Number(values.port),
     );
-    if (closing) return await closing;
+    if (closing) { await closing; return; }
     process.stdout.write(
       `${JSON.stringify({ event: "listening", server: api.id, ...address })}\n`,
     );

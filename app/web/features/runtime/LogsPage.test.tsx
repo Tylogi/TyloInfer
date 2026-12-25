@@ -94,7 +94,7 @@ it('expands raw fields and copies the actual selected event', async () => {
   fireEvent.click(screen.getByRole('button', { name: /PLE failed/ }));
   expect(screen.getByText('Raw record')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
-  await waitFor(() => expect(copy).toHaveBeenCalled());
+  await waitFor(() => { expect(copy).toHaveBeenCalled(); });
   expect(JSON.parse(copy.mock.calls[0][0])).toMatchObject({ sequence: 3, level: 'error', message: 'PLE failed' });
 });
 
@@ -292,7 +292,7 @@ it('shows task events and deletes only the selected completed record after confi
   fireEvent.click(screen.getByRole('button', { name: /Load model/ }));
   await screen.findByText('Weights ready');
   fireEvent.click(screen.getByRole('button', { name: 'Delete this record' }));
-  await waitFor(() => expect(remove).toHaveBeenCalledWith('job-a'));
+  await waitFor(() => { expect(remove).toHaveBeenCalledWith('job-a'); });
   expect(studioConfirm).toHaveBeenCalled();
   expect(useJobStore.getState().jobs).toHaveLength(0);
 });
@@ -362,7 +362,7 @@ it('keeps unloaded job targets available in the source filter without request sn
   useJobStore.getState().setJobs([job(),
     { ...job('unloaded'), kind: 'model.unload', payload: { instance_id: 'a' }, result: null }]);
   const { container } = render(<LogsPage />);
-  await waitFor(() => expect(screen.getByRole('option', { name: 'Qwen3.8 · a' })).toBeInTheDocument());
+  await waitFor(() => { expect(screen.getByRole('option', { name: 'Qwen3.8 · a' })).toBeInTheDocument(); });
   fireEvent.click(screen.getByRole('tab', { name: /Jobs/ }));
   fireEvent.change(screen.getByLabelText('Source'), { target: { value: 'a' } });
   expect(container.querySelectorAll('.log-job-record')).toHaveLength(2);
@@ -376,7 +376,7 @@ it('uses the resolved model name rather than the submitted asset ID in historica
   useJobStore.getState().setJobs([{ ...job(), payload: { model: 'submitted-asset-id' },
     result: { instance_id: 'past-a', model: 'Qwen3.8' } }]);
   render(<LogsPage />);
-  await waitFor(() => expect(screen.getByRole('option', { name: 'Qwen3.8 · past-a' })).toBeInTheDocument());
+  await waitFor(() => { expect(screen.getByRole('option', { name: 'Qwen3.8 · past-a' })).toBeInTheDocument(); });
   fireEvent.click(screen.getByRole('tab', { name: /Jobs/ }));
   fireEvent.change(screen.getByLabelText('Source'), { target: { value: 'past-a' } });
   expect(screen.getByRole('tabpanel')).toHaveTextContent('Qwen3.8');
@@ -490,7 +490,7 @@ it('does not move the last retrieved timestamp when both history queries fail', 
   vi.mocked(runtimeApi.runtimeLogs).mockRejectedValue(new Error('events offline'));
   vi.mocked(runtimeApi.runtimeMetrics).mockRejectedValue(new Error('metrics offline'));
   await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
-  expect(view.container.querySelector('.logs-footer')).toHaveTextContent(retrieved!);
+  expect(view.container.querySelector('.logs-footer')).toHaveTextContent(retrieved);
   expect(screen.getByText('PLE failed')).toBeInTheDocument();
   expect(screen.getByRole('status')).toHaveTextContent('events offline');
 });
@@ -567,7 +567,7 @@ it('does not mislabel a superseded runtime refresh as a server failure', async (
   render(<LogsPage />);
   await screen.findByText('PLE failed');
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-  await waitFor(() => expect(runtimeApi.runtimeLogs).toHaveBeenCalledTimes(2));
+  await waitFor(() => { expect(runtimeApi.runtimeLogs).toHaveBeenCalledTimes(2); });
   expect(screen.queryByRole('status')).not.toBeInTheDocument();
   expect(screen.queryByText('Refresh failed')).not.toBeInTheDocument();
   expect(screen.getByText('PLE failed')).toBeInTheDocument();
@@ -583,5 +583,5 @@ it('coalesces repeated manual refresh clicks while server job history is pending
   expect(state.refreshRuntime).toHaveBeenCalledTimes(1);
   expect(button).toBeDisabled();
   await act(async () => { resolve(true); });
-  await waitFor(() => expect(button).toBeEnabled());
+  await waitFor(() => { expect(button).toBeEnabled(); });
 });

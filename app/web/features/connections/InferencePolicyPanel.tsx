@@ -40,5 +40,5 @@ export function InferencePolicyPanel() {
     }
   }
 
-  return <InferencePolicyView enabled={enabled} ready={ready} busy={busy} changeMtp={next => void changeMtp(next)} visionEnabled={settings.enableVision} changeVision={next => updateSettings({ enableVision: next, inheritModelDefaults: false })} tr={tr} />;
+  return <InferencePolicyView enabled={enabled} ready={ready} busy={busy} changeMtp={next => void changeMtp(next)} visionEnabled={settings.enableVision} changeVision={next => { updateSettings({ enableVision: next, inheritModelDefaults: false }); }} tr={tr} />;
 }

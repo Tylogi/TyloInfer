@@ -1,6 +1,11 @@
+import { applyModelAliases } from '@shared/views/modelAliases';
+import { selectRuntime } from '@shared/views/runtimeViews';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { setApiBaseUrl, setApiToken, setApiServerInstance } from '../shared/api/client';
-import { invalidateNativeState } from '../shared/api/nativeState';
+import { invalidateNativeState, nativeStatus } from '../shared/api/nativeState';
+import { canonicalJson, inspect } from '../shared/api/nativeModels';
+import { getOperation, operationList, startOperation } from '../shared/api/operations';
+import { resolveRuntimeHero } from '../../shared/features/runtime/runtimeHeroState';
 import { modelsApi } from '../shared/api/resources/models';
 import { runtimeApi } from '../shared/api/resources/runtime';
 import { jobsApi, selectDownloadFiles } from '../shared/api/resources/jobs';
@@ -23,6 +28,7 @@ beforeEach(() => {
   vi.restoreAllMocks(); calls.length = 0;
   setApiBaseUrl(''); setApiToken(''); setApiServerInstance(''); invalidateNativeState();
   handler = path => {
+    if (path === '/api/hardware') return { backend: 'cuda', host: {}, devices: [] };
     if (path === '/api/models' || path === '/api/models?refresh=true') return { models: [model] };
     if (path === '/api/models/model-a') return model;
     if (path === '/api/models/model-a/analysis') return inspection;
@@ -35,6 +41,125 @@ beforeEach(() => {
     const result = await handler(url, init.method ?? 'GET', body);
     return result instanceof Response ? result : new Response(JSON.stringify(result), { headers: { 'Content-Type': 'application/json' } });
   }));
+});
+
+it('cancels only the submitted request without looking up a replacement turn', async () => {
+  handler = () => ({ requestId: 'old/turn', state: 'cancelled', outputMessageIds: [] });
+  const result = await sessionsApi.cancelResponse('session-a', 'old/turn');
+  expect(result.status).toBe('cancelled');
+  expect(calls.map(({ method, path }) => [method, path])).toEqual([
+    ['POST', '/api/sessions/session-a/requests/old%2Fturn/cancel'],
+  ]);
+});
+
+it('does not label failed, unloading or absent workers as ready', async () => {
+  let state: ModelDescription['state'] = 'unloaded';
+  handler = path => {
+    if (path === '/api/models') return { models: [{ ...model, state }] };
+    if (path === '/api/hardware') return { host: {}, devices: [] };
+    if (path === '/api/server/policy') return { mtpEnabled: true };
+    if (path.endsWith('/status')) return { ...model, state };
+    throw new Error('Unexpected request ' + path);
+  };
+  for (const current of ['unloaded', 'loading', 'failed', 'unloading', 'deleted'] as const) {
+    state = current;
+    invalidateNativeState();
+    const status = await runtimeApi.runtimeStatus();
+    const expected = ['unloaded', 'deleted'].includes(current) ? 'idle' : current;
+    expect(status.runtime_state).toBe(expected);
+    expect(resolveRuntimeHero(status, [], []).state).toBe(expected);
+    if (expected === 'idle') expect(status.instance_id).toBeUndefined();
+  }
+});
+
+it('keeps a pending inspection shared when another checkpoint opens', async () => {
+  const pending = Promise.withResolvers<typeof inspection>();
+  const read = vi.spyOn(modelObjects, 'analysis').mockImplementation(id =>
+    id === 'a' ? pending.promise : Promise.resolve(inspection));
+  const first = inspect('a');
+  await inspect('b');
+  const second = inspect('a');
+  pending.resolve(inspection);
+  await Promise.all([first, second]);
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it('drops stale tensor listings on checkpoint switch or server restart', async () => {
+  let reads = 0;
+  handler = () => ({ serial: ++reads });
+  setApiServerInstance('first');
+  expect(await inspect('a')).toEqual({ serial: 1 });
+  setApiServerInstance('first');
+  expect(await inspect('a')).toEqual({ serial: 1 });
+  setApiServerInstance('second');
+  expect(await inspect('a')).toEqual({ serial: 2 });
+  await inspect('b');
+  expect(await inspect('a')).toEqual({ serial: 4 });
+});
+
+it('refreshes capabilities when a model reloads without an intervening offline poll', async () => {
+  let worker = 'first';
+  const now = vi.spyOn(Date, 'now');
+  const start = Date.now();
+  try {
+    now.mockReturnValue(start);
+    handler = path => path.endsWith('/capabilities')
+      ? { vision_available: worker === 'first' }
+      : { ...model, state: 'loaded', runtime: { instance_id: worker } };
+    expect((await nativeStatus(model.id)).runtime?.vision_available).toBe(true);
+    now.mockReturnValue(start + 500);
+    expect((await nativeStatus(model.id)).runtime?.vision_available).toBe(true);
+    worker = 'second';
+    now.mockReturnValue(start + 1000);
+    expect((await nativeStatus(model.id)).runtime?.vision_available).toBe(false);
+    expect(calls.filter(call => call.path.endsWith('/capabilities'))).toHaveLength(2);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it('reuses the message snapshot for the response list and preserves tool result identity', async () => {
+  handler = path => path.endsWith('/messages') ? { messages: [
+    { id: 'first', role: 'assistant', content: '', tool_calls: [
+      { id: 'left', type: 'function', function: { name: 'one', arguments: '{}' } },
+      { id: 'right', type: 'function', function: { name: 'two', arguments: '{}' } },
+    ] },
+    { id: 'second', role: 'tool', tool_call_id: 'right', content: 'ok' },
+  ] } : { requests: [{ requestId: 'r', state: 'completed', outputMessageIds: ['first'] }] };
+  const messages = sessionsApi.listMessages('session-a');
+  const responses = await sessionsApi.listResponses('session-a', undefined, messages);
+  expect(calls.map(c => c.path).sort()).toEqual(['/api/sessions/session-a/messages', '/api/sessions/session-a/requests']);
+  expect(responses[0].output_message_id).toBe('first');
+  expect((await messages)[1].parts).toEqual([{ type: 'tool_result', call_id: 'right', result: 'ok', is_error: false }]);
+});
+
+it('restores inline attachments and exact tool arguments without requesting empty media IDs', async () => {
+  const content = [
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,YQ==', detail: 'high' } },
+    { type: 'video_url', video_url: { url: 'data:video/mp4;base64,YWI=' } },
+    { type: 'input_audio', input_audio: { format: 'wav', data: 'YWJj' } },
+  ];
+  const args = '{"id":9007199254740993}';
+  handler = (path, method, body) => {
+    if (path.endsWith('/messages') && method === 'GET') return { messages: [
+      { id: 'm', role: 'user', content },
+      { id: 't', role: 'assistant', content: '', tool_calls: [
+        { id: 'read', type: 'function', function: { name: 'lookup', arguments: args } },
+      ] },
+      { id: 'r', role: 'tool', tool_call_id: 'read', content: 'done' },
+    ] };
+    if (path.endsWith('/messages')) return {
+      session: { id: 's', metadata: {} }, messages: [{ id: 'new', ...body.messages[0] }],
+    };
+    throw new Error('Unexpected metadata request');
+  };
+  const messages = await sessionsApi.listMessages('s');
+  expect(messages[0].parts.map(p => p.type)).toEqual(['image', 'video', 'audio']);
+  expect(messages[0].parts.map(p => 'media' in p && p.media.byte_size)).toEqual([1, 2, 3]);
+  for (const m of messages) await sessionsApi.appendMessage('s', 1, m.role, m.parts);
+  expect(calls[1].body.messages[0].content).toEqual(content);
+  expect(calls[2].body.messages[0].tool_calls[0].function.arguments).toBe(args);
+  expect(calls[3].body.messages[0].tool_call_id).toBe('read');
 });
 
 it('renders the registered summaries without scanning the directory or requesting analysis', async () => {
@@ -50,6 +175,86 @@ it('renders the registered summaries without scanning the directory or requestin
     estimated_resident_weight_bytes: 64, ssd_ple_bytes: 32, dtypes: ['Q8_0'] });
 });
 
+it.each(['metal', 'cuda'])('normalizes relative KV on %s for preview and load', async backend => {
+  const base = handler;
+  handler = (path, method, body) => {
+    if (path.endsWith('/hardware')) return { backend, memoryArchitecture: 'unified', host: {}, devices: [] };
+    if (path.endsWith('/analysis')) return { config: { text_config: { model_type: 'inkling2_loop' } } };
+    if (path.endsWith('/load-plan')) return { contextSize: 32768, cacheMode: 'legacy', usable: true };
+    if (path.endsWith('/load')) return { ...model, state: 'loaded' };
+    return base(path, method, body);
+  };
+  expect(await runtimeApi.runtimeStatus()).toMatchObject({ backend, runtime_state: 'idle' });
+  const plan = await modelsApi.modelLoadPlan(model.id, { precision: 8, preallocate: false, reserve: 10, streamed_jev: false });
+  expect(plan.precisions).toEqual(backend === 'cuda' ? [8] : []);
+  const accepted = await modelsApi.loadModel(model.name);
+  await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'));
+  const writes = calls.filter(c => c.path.endsWith('/load') || c.path.endsWith('/load-plan'));
+  expect(writes).toHaveLength(2);
+  for (const { body } of writes) expect(body.kvQuantizationBits).toBe(backend === 'cuda' ? 8 : 0);
+});
+
+it('does not request a persistent KV format for a D1 decision worker', async () => {
+  const base = handler;
+  handler = (path, method, body) => {
+    if (path.endsWith('/analysis')) return { config: { text_config: { model_type: 'lfm3' } },
+      structured_decisions: true, default_context_size: 32768 };
+    if (path.endsWith('/load-plan')) return { contextSize: 32768, maxContext: 128000, cacheMode: 'legacy', usable: true };
+    if (path.endsWith('/load')) return { ...model, state: 'loaded' };
+    return base(path, method, body);
+  };
+  const preview = await modelsApi.modelLoadPlan('model-a', { precision: 8, preallocate: true, reserve: 10, streamed_jev: false });
+  expect(preview.precisions).toEqual([]);
+  const accepted = await modelsApi.loadModel('Sample');
+  await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'));
+  const writes = calls.filter(c => c.path.endsWith('/load') || c.path.endsWith('/load-plan'));
+  expect(writes).toHaveLength(2);
+  for (const { body } of writes) expect(body).toMatchObject({ kvQuantizationBits: 0, kvPlacement: 'auto' });
+});
+
+it('shares one load operation for simultaneous requests for the same model', async () => {
+  const load = vi.spyOn(modelObjects, 'load').mockResolvedValue({ ...model, state: 'loaded' });
+  const [first, second] = await Promise.all([modelsApi.loadModel(model.id), modelsApi.loadModel(model.name)]);
+  expect(second.operation_id).toBe(first.operation_id);
+  await vi.waitFor(async () => { expect((await jobsApi.getJob(first.operation_id)).status).toBe('succeeded'); });
+  expect(load).toHaveBeenCalledTimes(1);
+});
+
+it('separates equal display names and rejects conflicting options on the same model ID', async () => {
+  const other = { ...model, id: 'model-b' };
+  vi.spyOn(modelObjects, 'list').mockResolvedValue([model, other]);
+  const base = handler;
+  handler = (path, method, body) => path.endsWith('/analysis') ? inspection : base(path, method, body);
+  const pending = Promise.withResolvers<ModelDescription>();
+  const load = vi.spyOn(modelObjects, 'load').mockReturnValue(pending.promise);
+  try {
+    const first = await modelsApi.loadModel(model.id, 4096);
+    expect(await modelsApi.loadModel(model.id, 4096)).toEqual(first);
+    await expect(modelsApi.loadModel(model.id, 8192)).rejects.toMatchObject({ status: 409, code: 'load_conflict' });
+    const second = await modelsApi.loadModel(other.id, 4096);
+    expect(first.operation_id).not.toBe(second.operation_id);
+    expect(load.mock.calls.map(([id]) => id)).toEqual([model.id, other.id]);
+  } finally { pending.resolve(model); }
+});
+
+it('round trips model name to alias and deletes the old alias by its public key', async () => {
+  const aliases = new Map<string, string>();
+  handler = (path, method, body) => {
+    if (path === '/api/models') return { models: [model] };
+    if (path === '/api/aliases') return { aliases: [...aliases].map(([alias, modelId]) => ({ alias, modelId })) };
+    if (!path.startsWith('/api/aliases/')) throw new Error(path);
+    const alias = decodeURIComponent(path.slice('/api/aliases/'.length));
+    if (method === 'PUT') aliases.set(alias, body.model);
+    if (method === 'DELETE') aliases.delete(alias);
+    return {};
+  };
+  for (const alias of ['chat', 'new/name', '']) {
+    await runtimeApi.configureModelAliases({ Sample: alias });
+    expect([...aliases]).toEqual(alias ? [[alias, model.id]] : []);
+    expect(await runtimeApi.modelAliases()).toEqual({ aliases: alias ? { Sample: alias } : {} });
+  }
+});
+
 it('uses the same encoded QSA precision for the load preview and actual loading', async () => {
   const base = handler;
   handler = (path, method, body) => {
@@ -57,10 +262,10 @@ it('uses the same encoded QSA precision for the load preview and actual loading'
     if (path.endsWith('/load')) return { ...model, state: 'loaded' };
     return base(path, method, body);
   };
-  const preview = await modelsApi.modelLoadPlan('model-a', { context_size: 262144, precision: 8, preallocate: true });
+  const preview = await modelsApi.modelLoadPlan('model-a', { context_size: 262144, precision: 8, preallocate: true, reserve: 10, streamed_jev: false });
   expect(preview).toMatchObject({ context_size: 262144, precision: 8 });
-  const accepted = await modelsApi.loadModel('Sample', 262144, 'auto', { context_management: { precision: 8 } });
-  await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'));
+  const accepted = await modelsApi.loadModel('Sample', 262144, 'auto', { context_management: { precision: 8, vram_preallocated: false } });
+  await vi.waitFor(async () => { expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'); });
   const writes = calls.filter(c => c.path.endsWith('/load') || c.path.endsWith('/load-plan'));
   expect(writes).toHaveLength(2);
   for (const { body } of writes) {
@@ -77,7 +282,7 @@ it.each(['head-a', null])('loads a selected native MTP head (%s) and clears the 
     return base(path, method, body);
   };
   const accepted = await modelsApi.loadModel('Sample', 32768, 'auto', { mtp_artifact_id: headId, dflash2_artifact_id: null });
-  await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'));
+  await vi.waitFor(async () => { expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'); });
   expect(calls.find(c => c.path.endsWith('/load'))?.body).toMatchObject({ mtpModelId: headId, draftModelId: null, draftEnabled: true });
   const artifact = artifactView({ ...model, settings: { mtpModelId: headId }, gguf: { shards: 1, hasNativeMtp: true } });
   expect(artifact.native_mtp_draft).toBe(headId);
@@ -96,7 +301,7 @@ it.each(['save', 'load'])('preserves no-head selection for %s without restoring 
   if (action === 'save') await modelsApi.saveModelSettings('Sample', 32768, policy);
   else {
     const accepted = await modelsApi.loadModel('Sample', 32768, 'auto', policy);
-    await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'));
+    await vi.waitFor(async () => { expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'); });
   }
   const writes = calls.filter(c => c.method !== 'GET');
   expect(writes).toHaveLength(1);
@@ -113,15 +318,15 @@ it('shows native loading progress and preserves a rejected load without retrying
     return base(path, method, body);
   };
   const accepted = await modelsApi.loadModel('Sample');
-  await vi.waitFor(() => expect(rejectLoad).toBeTypeOf('function'));
+  await vi.waitFor(() => { expect(rejectLoad).toBeTypeOf('function'); });
   expect((await jobsApi.getJob(accepted.operation_id)).progress).toBe(3 / 8);
   rejectLoad(new Response(JSON.stringify({ error: { code: 'capacity', message: 'Insufficient capacity' } }), { status: 422 }));
-  await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('failed'));
+  await vi.waitFor(async () => { expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('failed'); });
   expect((await jobsApi.getJob(accepted.operation_id)).error?.message).toBe('Insufficient capacity');
   expect(calls.filter(c => c.path.endsWith('/load'))).toHaveLength(1);
 });
 
-it('preserves a configured context default and uses INT8 when no precision is selected', async () => {
+it('clears an explicit null context and uses INT8 when no precision is selected', async () => {
   const saved = { ...model, settings: { contextSize: 4096, kvQuantizationBits: 4 } };
   const base = handler;
   handler = (path, method, body) => {
@@ -133,21 +338,44 @@ it('preserves a configured context default and uses INT8 when no precision is se
   await modelsApi.modelLoadPlan('model-a', { reserve: 10, preallocate: true, streamed_jev: true });
   const accepted = await modelsApi.loadModel('Sample', null, 'auto', { jev_weights: 'stream',
     context_management: { precision: null, reserve_percent: 10, vram_preallocated: true } });
-  await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'));
+  await vi.waitFor(async () => { expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'); });
   const writes = calls.filter(c => c.path.endsWith('/load') || c.path.endsWith('/load-plan'));
   expect(writes).toHaveLength(2);
   for (const { body } of writes) {
     expect(body).toMatchObject({ automaticContext: true, qsaMode: 'affine8', streamLayerWeights: true });
-    if (body.contextSize !== undefined) expect(body.contextSize).toBe(4096);
+    expect(body).not.toHaveProperty('contextSize');
     expect(body).not.toHaveProperty('kvQuantizationBits');
   }
+});
+
+it.each([true, false])('preserves quick load but clears manual context and KV on save for sparse=%s', async sparse => {
+  const settings = { contextSize: 4096, kvPlacement: 'vram', kvRamPreallocated: true,
+    kvVramPreallocated: true, reservePercent: 20, kvAllocation: 'safe', kvQuantizationBits: 4 };
+  const saved = { ...model, settings };
+  const base = handler;
+  handler = (path, method, body) => {
+    if (path === '/api/models') return { models: [saved] };
+    if (path.endsWith('/analysis')) return { config: { model_type: 'llama' }, sparse_attention: sparse };
+    if (path.endsWith('/load') || path.endsWith('/configuration')) return saved;
+    return base(path, method, body);
+  };
+  const job = await modelsApi.loadModel(model.id);
+  await vi.waitFor(async () => expect((await jobsApi.getJob(job.operation_id)).status).toBe('succeeded'));
+  expect(calls.find(c => c.path.endsWith('/load'))?.body).toMatchObject(settings);
+  await modelsApi.saveModelSettings(model.id, null, {});
+  const body = calls.find(c => c.path.endsWith('/configuration'))?.body;
+  expect(body).toMatchObject({ automaticContext: true, kvQuantizationBits: 8 });
+  expect(body.kvPlacement).toBe(sparse ? 'auto_ssd' : undefined);
+  for (const key of ['contextSize', 'kvRamPreallocated', 'kvVramPreallocated', 'kvAllocation', 'reservePercent'])
+    expect(body).not.toHaveProperty(key);
 });
 
 it('keeps ordinary KV quantization on the ordinary native option', async () => {
   vi.spyOn(modelObjects, 'analysis').mockResolvedValue({ ...inspection, qsa_cache_layout: undefined } as any);
   vi.spyOn(modelObjects, 'loadPlan').mockResolvedValue({ precision: 8, cacheMode: 'legacy', usable: true } as any);
-  await modelsApi.modelLoadPlan('model-a', { precision: 8 });
-  expect(modelObjects.loadPlan).toHaveBeenCalledWith('model-a', expect.objectContaining({ kvQuantizationBits: 8 }));
+  const { signal } = new AbortController();
+  await modelsApi.modelLoadPlan('model-a', { precision: 8, preallocate: false, reserve: 10, streamed_jev: false }, signal);
+  expect(modelObjects.loadPlan).toHaveBeenCalledWith('model-a', expect.objectContaining({ kvQuantizationBits: 8 }), signal);
   expect(vi.mocked(modelObjects.loadPlan).mock.calls[0][1]).not.toHaveProperty('qsaMode');
 });
 
@@ -160,7 +388,7 @@ it.each([[true, 262144], [false, 32768]])('uses the displayed default context fo
     return base(path, method, body);
   };
   const accepted = await modelsApi.loadModel('Sample');
-  await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'));
+  await vi.waitFor(async () => { expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'); });
   expect(calls.find(c => c.path.endsWith('/load'))?.body).toMatchObject({ contextSize,
     ...(sparse ? { qsaMode: 'affine8', kvPlacement: 'auto_ssd' } : { kvQuantizationBits: 8 }) });
 });
@@ -210,6 +438,16 @@ it('does not count packed expert tensors and their virtual members twice', () =>
   expect(result.tensors).toHaveLength(1);
 });
 
+it('keeps malformed optional model data out of analysis views', () => {
+  const result = analysisView(model, { config: {
+    hidden_size: 'unknown', num_attention_heads: 16, max_position_embeddings: {}, ple_layer_ids: [1, '2', 3],
+  } });
+  expect(result.hidden_size).toBeNull();
+  expect(result.attention_heads).toBe(16);
+  expect(result.advanced?.max_context).toBeUndefined();
+  expect(result.advanced?.ple_layer_ids).toEqual([1, 3]);
+});
+
 it('keeps draft checkpoints and companion tables out of standalone model loading', () => {
   const draft = artifactView({ ...model, name: 'Sample-DFlash2' });
   expect(draft).toMatchObject({ asset_kind: 'dflash2', dflash2_target: 'Sample', loadable: false });
@@ -231,4 +469,135 @@ it('converts saved sampling presets both ways without losing MTP or zero tempera
   expect(calls[0].body.options).toMatchObject({ enableMtp: true, temperature: 0, maxTokens: 256 });
   expect(calls[0].body.options).not.toHaveProperty('max_tokens');
   expect(preset.settings.sampling).toMatchObject({ enable_mtp: true, temperature: 0, max_tokens: 256 });
+});
+
+it('does not load a replacement on a different instance if the service restarts during unload', async () => {
+  setApiServerInstance('first');
+  const original = handler;
+  handler = (path, method, body) => {
+    if (path.endsWith('/unload')) {
+      setApiServerInstance('second');
+      return model;
+    }
+    if (path.endsWith('/load')) return model;
+    return original(path, method, body);
+  };
+  const { operation_id } = await modelsApi.loadModel('Sample', null, 'auto', { replace_instance_id: 'old' });
+  await vi.waitFor(() => expect(calls.some(c => c.path.endsWith('/unload'))).toBe(true));
+  await vi.waitFor(() => expect(operationList().some(j => j.id === operation_id && j.status === 'running')).toBe(false));
+  expect(calls.filter(c => c.path.endsWith('/load'))).toHaveLength(0);
+  expect(await getOperation(operation_id)).toBeUndefined();
+});
+
+it('discards delayed job progress when reconnecting to the same address', async () => {
+  setApiServerInstance('first');
+  const job = startOperation('model.load', {}, async () => ({}), async () => {
+    setApiServerInstance('second');
+    setApiServerInstance('first');
+    return undefined;
+  });
+  expect(await getOperation(job.id)).toBeUndefined();
+  expect(operationList()).toHaveLength(0);
+});
+
+it('keeps shared analysis alive until the last caller leaves and allows an immediate retry', async () => {
+  const observers: AbortSignal[] = [];
+  const spy = vi.spyOn(modelObjects, 'analysis').mockImplementation((_id, signal) =>
+    new Promise((_resolve, reject) => {
+      observers.push(signal!);
+      signal!.addEventListener('abort', () => reject(signal!.reason), { once: true });
+    }));
+  const first = new AbortController();
+  const last = new AbortController();
+  const readers = [inspect(model.id, first.signal), inspect(model.id, last.signal)];
+  expect(observers).toHaveLength(1);
+  first.abort();
+  await expect(readers[0]).rejects.toMatchObject({ name: 'AbortError' });
+  expect(observers[0].aborted).toBe(false);
+  last.abort();
+  await expect(readers[1]).rejects.toMatchObject({ name: 'AbortError' });
+  expect(observers[0].aborted).toBe(true);
+  spy.mockRestore();
+  expect(await inspect(model.id)).toEqual(inspection);
+});
+
+it('keeps the current model if replacement inspection fails', async () => {
+  const original = handler;
+  handler = (path, method, body) => {
+    if (path.endsWith('/analysis')) throw new Error('Invalid checkpoint');
+    return original(path, method, body);
+  };
+  await expect(modelsApi.loadModel('Sample', null, 'auto', { replace_instance_id: 'old' })).rejects.toThrow('Invalid checkpoint');
+  expect(calls.filter(c => c.path.endsWith('/unload'))).toHaveLength(0);
+});
+
+it('removes obsolete aliases before swaps, transfers and duplicate-name clears', async () => {
+  const models = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
+  const entries = new Map([['old', 'a'], ['chat', 'a'], ['write', 'b']]);
+  const writes: string[] = [];
+  const sync = (aliases: Record<string, string>) => applyModelAliases(models, aliases, {
+    aliases: async () => [...entries].map(([alias, modelId]) => ({ alias, modelId })),
+    removeAlias: async alias => { writes.push('-' + alias); entries.delete(alias); },
+    setAlias: async (alias, id) => {
+      expect(entries.has(alias)).toBe(false);
+      writes.push('+' + alias);
+      entries.set(alias, id);
+    },
+  });
+  expect(await sync({ A: 'chat', B: 'write' })).toEqual({ aliases: { A: 'chat', B: 'write' } });
+  expect(writes).toEqual([]);
+  expect(await sync({ A: ' write ', B: 'chat' })).toEqual({ aliases: { A: 'write', B: 'chat' } });
+  expect(writes).toEqual(['-old', '-chat', '-write', '+write', '+chat']);
+  expect(await sync({ A: '', B: 'write' })).toEqual({ aliases: { B: 'write' } });
+  models.push({ id: 'c', name: 'B' });
+  entries.set('extra', 'c');
+  await expect(sync({ B: 'ambiguous' })).rejects.toThrow('unique');
+  expect(await sync({ B: ' B ' })).toEqual({ aliases: {} });
+  expect(entries.size).toBe(0);
+  expect(await sync({ B: '' })).toEqual({ aliases: {} });
+});
+
+it('canonicalizes nested options and companion sets while retaining device order', () => {
+  const a = { nested: { x: 1, y: true }, companionPaths: ['b', 'a'], deviceIds: ['1', '0'] };
+  expect(canonicalJson(a)).toBe(canonicalJson({ ...a, nested: { y: true, x: 1 }, companionPaths: ['a', 'b'] }));
+  expect(canonicalJson(a)).not.toBe(canonicalJson({ ...a, nested: { x: 2, y: true } }));
+  expect(canonicalJson(a)).not.toBe(canonicalJson({ ...a, deviceIds: ['0', '1'] }));
+  expect(a.companionPaths).toEqual(['b', 'a']);
+});
+
+it('keeps slow companion preparation first and shares its reads across concurrent loads', async () => {
+  const base = handler;
+  const files = Promise.withResolvers<{ files: { path: string }[] }>();
+  const pending = Promise.withResolvers<ModelDescription>();
+  const load = vi.spyOn(modelObjects, 'load').mockReturnValue(pending.promise);
+  handler = (path, method, body) => {
+    if (path.startsWith('/api/models?')) return { models: [{ ...model, id: 'head' }] };
+    if (path === '/api/models/head/files') return files.promise;
+    return base(path, method, body);
+  };
+  const start = (paths: string[]) => modelsApi.loadModel(model.id, 4096, 'auto', { gguf_companions: paths });
+  try {
+    const first = start(['head', '/other']), second = start(['/other', 'head']);
+    const conflict = expect(modelsApi.loadModel(model.id, 8192)).rejects.toMatchObject({ code: 'load_conflict' });
+    await vi.waitFor(() => expect(calls.some(c => c.path.endsWith('/files'))).toBe(true));
+    expect(load).not.toHaveBeenCalled();
+    files.resolve({ files: [{ path: '/head' }] });
+    expect(await first).toEqual(await second);
+    await conflict;
+    expect(calls.filter(c => c.path.endsWith('/files'))).toHaveLength(1);
+    expect(calls.filter(c => c.path.startsWith('/api/models?'))).toHaveLength(1);
+    expect(load).toHaveBeenCalledTimes(1);
+  } finally { pending.resolve(model); }
+});
+
+it('prefers exact runtime IDs even when another loaded model uses the ID as a name', async () => {
+  const exact = { ...model, state: 'loaded' as const };
+  const collision = { ...exact, name: model.id, id: 'other' };
+  const list = [collision, exact];
+  vi.spyOn(modelObjects, 'list').mockResolvedValue(list);
+  const capabilities = vi.spyOn(modelObjects, 'capabilities').mockResolvedValue({});
+  expect((await runtimeApi.runtimeCapabilities(model.id)).model).toBe(model.name);
+  expect(capabilities).toHaveBeenCalledWith(model.id);
+  expect(selectRuntime(list, model.id)).toBe(exact);
+  expect(selectRuntime([collision, model], model.id)).toBeUndefined();
 });

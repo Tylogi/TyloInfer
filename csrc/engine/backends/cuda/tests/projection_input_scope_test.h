@@ -147,7 +147,9 @@ inline void cross_stream_graph(Device device, const GgmlQuantizedTensor& image) 
 }
 
 inline void routed_graph(const std::shared_ptr<TqTable>& table, Executor& executor, Device device,
-        const std::array<Tensor, 2>& shared_gate_up) {
+        const std::array<Tensor, 2>& shared_gate_up, std::optional<bool> split = {}) {
+    std::optional<Setting> fraction;
+    if (split) fraction.emplace("TYLOINFER_MOE_RAM_PCIE_FRACTION", *split ? "0.5" : "1");
     const Setting overlap("TYLOINFER_ROUTED_RESIDENT_OVERLAP", "1");
     const Setting direct("TYLOINFER_MOE_DIRECT_RAM", "0");
     const auto options = TensorOptions{}.device(device).dtype(kFloat16);
@@ -224,8 +226,12 @@ inline void routed_graph(const std::shared_ptr<TqTable>& table, Executor& execut
             executor.drain(); window.run(); executor.drain();
             close(output, expected);
             const auto& stage = *layers.begin()->second;
-            require(stage.resident_routes == std::vector<std::int64_t>{1} && !stage.selected.empty(),
-                "shared-input replay did not exercise both resident and streamed expert math");
+            const auto on_host = stage.cpu_experts &&
+                stage.cpu_experts->buffers.masks.data_ptr<std::int32_t>()[0] != 0;
+            require(stage.resident_routes == std::vector<std::int64_t>{1} &&
+                    (on_host || !stage.selected.empty()), "shared-input replay lost a routed expert");
+            if (split && stage.cpu_experts)
+                require(on_host == *split, "shared-input replay did not honor CPU placement");
         }
     }
 }
@@ -360,6 +366,8 @@ inline void verify_projection_input_scope(const std::shared_ptr<TqTable>& table,
     const std::array shared_gate_up{Tensor(std::make_shared<GgmlQuantizedTensor>(image)),
         Tensor(std::make_shared<GgmlQuantizedTensor>(second))};
     routed_graph(table, executor, device, shared_gate_up);
+    routed_graph(table, executor, device, shared_gate_up, false);
+    routed_graph(table, executor, device, shared_gate_up, true);
     tq_group(table, executor, device);
     executor.drain();
     std::cout << "Projection input scope: basis, release, cross-stream Graph, mixed-bank shared Q8, mixed TQ and BF16 PASS\n";

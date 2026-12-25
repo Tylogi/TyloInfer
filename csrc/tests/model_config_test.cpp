@@ -2,6 +2,8 @@
 #include "models/glm5_next/config.h"
 #include "models/qwen4_exp/config.h"
 #include "models/qwen4/config.h"
+#include "models/qwen4/runtime_family.h"
+#include "models/qwen4_exp/runtime_family.h"
 #include "models/gemma4/config.h"
 #include "models/glm_dsa/config.h"
 #include "models/nemotron_h/config.h"
@@ -14,6 +16,30 @@
 #include <vector>
 
 namespace {
+
+constexpr bool check_target_taps() {
+    struct Taps {
+        int saved = 0;
+        constexpr bool contains(std::int64_t i, tyloi::models::TargetTapSource = tyloi::models::TargetTapSource::layer_output) const { return i == 1; }
+        constexpr void capture(std::int64_t i, int value) { if (contains(i)) saved = value; }
+    } taps;
+    const auto input = tyloi::models::qwen4::target_tap_plan;
+    const auto output = tyloi::models::qwen4_exp::target_tap_plan;
+    if (input.available_layers(4) != 3 || output.available_layers(4) != 4 ||
+        input.available_layers(0) != 0 || input.feature_key != "\nattention-input" ||
+        !output.feature_key.empty()) return false;
+    int value = 8;
+    if (input.streams(4).count != 1 || output.streams(4).count != 4 || input.input_slot(taps, 0, value) ||
+        input.input_slot(taps, 2, value) != &value || output.input_slot(taps, 2, value) ||
+        input.needs_output(taps, 1) || !output.needs_output(taps, 1)) return false;
+    input.capture(taps, 1, 3, 4);
+    if (taps.saved) return false;
+    input.capture(taps, 2, 5, 6);
+    if (taps.saved != 5) return false;
+    output.capture(taps, 1, 7, 8);
+    return taps.saved == 8;
+}
+static_assert(check_target_taps());
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);

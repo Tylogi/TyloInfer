@@ -7,6 +7,20 @@ function object(value: unknown): value is Config {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+export function usesLatentKv(kind: unknown) {
+  return kind === 'hy_v4_flash';
+}
+
+export function usesRelativeKv(kind: unknown) {
+  return kind === 'inkling2_loop';
+}
+
+export function nativeKvPrecisions(kind: unknown, decision = false, cuda = false) {
+  if (decision && (kind === 'lfm3' || kind === 'lfm3_d1')) return [];
+  if (usesRelativeKv(kind)) return cuda ? [8] : [];
+  return usesLatentKv(kind) ? [8, 6, 4, 3, 2] : [8, 6, 4, 3.5, 3, 2.5, 2];
+}
+
 export function usesQsa(kind: string) {
   return ['qwen4', 'qwen4_text', 'qwen4_moe', 'qwen4_moe_text'].includes(kind) || kind.startsWith('qwen4_exp');
 }
@@ -38,14 +52,16 @@ export function decisionWeightMemory(config: unknown, inspection: Config): Cache
     }
     const layer = /^model\.block\.(\d+)\./.exec(name)?.[1];
     const table = name === 'model.token_embedding.weight' || name === 'model.output.weight';
-    const residentVision = inspection.vision_resident && name.startsWith('vision.');
+    const tower = d1 && name.startsWith('model.vision_tower.');
+    const residentVision = inspection.vision_resident && (name.startsWith('vision.') ||
+      tower || (d1 && name.startsWith('model.multi_modal_projector.')));
     if (!layer && !table && !residentVision && name !== 'model.output_norm.weight') continue;
     if (!object(tensor)) return;
     let size = integer(tensor.nbytes, 0);
     const { shape, dtype } = tensor;
     if (Array.isArray(shape) && shape.length && (dtype === 'BF16' || dtype === 'F16' || dtype === 'F32')) {
       const fp32 = dtype === 'F32' || name.includes('norm') || /\.linear_attention\..*\b(a|dt_bias)$/.test(name);
-      size = shape.reduce((count, dim) => integer(count * integer(dim)), !d1 && fp32 ? 4 : 2);
+      size = shape.reduce((count, dim) => integer(count * integer(dim)), (!d1 && fp32) || (tower && shape.length === 1) ? 4 : 2);
     }
     if (layer) layers.set(layer, Math.ceil((layers.get(layer) ?? 0) / 256) * 256 + size);
     else if (table) tables += size;
@@ -86,10 +102,11 @@ export function cacheProfile(config: unknown, names: string[], cuda: boolean): C
       fixed_components: [],
       components: [],
     };
-    function state(group: string, name: string, count: number, bytes: number) {
+    function state(group: string, name: string, count: number, bytes: number, int8Bytes?: number) {
       if (!count || !bytes) return;
       profile.fixed_bytes = integer(profile.fixed_bytes + bytes);
-      profile.fixed_components.push({ group, name, layers: count, bytes: integer(bytes) });
+      profile.fixed_components.push({ group, name, layers: count, bytes: integer(bytes),
+        ...(int8Bytes !== undefined && { int8_bytes: integer(int8Bytes) }) });
     }
     function rows(
       group: string,
@@ -119,7 +136,18 @@ export function cacheProfile(config: unknown, names: string[], cuda: boolean): C
     const windowRows = () =>
       cuda ? Math.min(maximum, n('sliding_window') + 7) : n('sliding_window');
     const qsa = usesQsa(kind);
-    if (kind === 'deepseek_v4') {
+    if (cuda && kind === 'lfm3' && config.model_type === 'lfm3_vl' &&
+        Array.isArray(config.architectures) && config.architectures.length === 1 &&
+        config.architectures[0] === 'D1Model') {
+      // D1 reuses the same attention scratch across layers and retains no session KV.
+      const heads = n('num_attention_heads'), dim = n('head_dim'), hidden = n('hidden_size');
+      const query = heads * dim, kv = n('num_key_value_heads') * dim;
+      profile.transient_attention = {
+        projection: integer(16 * query + 2 * (query + 2 * kv + heads)),
+        score: integer(heads * 8), tile: 256,
+        ffn: integer(8 * hidden + 6 * n('intermediate_size')), output: integer(4 * hidden),
+      };
+    } else if (kind === 'deepseek_v4') {
       const dim = n('head_dim'),
         index = n('index_head_dim');
       const ratios = text.compress_ratios;
@@ -143,7 +171,7 @@ export function cacheProfile(config: unknown, names: string[], cuda: boolean): C
             tokens_per_row: ratio,
           });
       }
-    } else if (kind === 'hy_v4_flash') {
+    } else if (usesLatentKv(kind)) {
       const count = layerCounts(text.layer_types, layers, [
         'sliding_attention',
         'index_pool_attention',
@@ -158,7 +186,10 @@ export function cacheProfile(config: unknown, names: string[], cuda: boolean): C
         width = rank + integer(text.rotary_dim, 0);
       const sliding = count('sliding_attention'),
         indexed = count('index_pool_attention');
-      state('MLA', 'sliding_window', sliding, sliding * windowRows() * width * 2);
+      if (cuda) profile.packed_kv_group = group;
+      const window = sliding ? Math.min(maximum, n('sliding_window')) : 0;
+      state('MLA', 'sliding_window', sliding, sliding * window * width * 2);
+      if (sliding && cuda) profile.fixed_components.at(-1)!.max_rows = window;
       state('MLA', 'index_pool_pending', indexed, indexed * (cuda ? group : group - 1) * index * 8);
       if (!cuda) state('MLA', 'indexer_selection', indexed, indexed * budget * 4);
       const allocation = cuda ? {} : rounded;
@@ -177,13 +208,15 @@ export function cacheProfile(config: unknown, names: string[], cuda: boolean): C
         tokens_per_row: group,
         row_rounding: cuda ? 'ceil' : 'floor',
       });
-    } else if (kind === 'inkling2_loop') {
+    } else if (usesRelativeKv(kind)) {
       const count = layerCounts(text.layer_types, layers, ['sliding_attention', 'full_attention']);
       const heads = n('num_key_value_heads'),
         dim = n('head_dim'),
         size = heads * dim * 4;
-      const sliding = count('sliding_attention');
-      state('GQA', 'sliding_window', sliding, sliding * windowRows() * size);
+      // Each relative INT8 key and value carries a 16-byte scale/padding tail.
+      const int8Row = cuda && dim % 16 === 0 ? heads * (dim + 16) * 2 : undefined;
+      const sliding = count('sliding_attention'), window = sliding ? sliding * windowRows() : 0;
+      state('GQA', 'sliding_window', sliding, window * size, int8Row && window * int8Row);
       if (!cuda)
         state(
           'GQA',
@@ -191,7 +224,9 @@ export function cacheProfile(config: unknown, names: string[], cuda: boolean): C
           layers,
           integer(text.shortconv_state_elements ?? 0, 0) * 2,
         );
-      rows('GQA', 'raw_kv', count('full_attention'), size, {
+      const full = count('full_attention');
+      rows('GQA', 'raw_kv', full, size, {
+        ...(int8Row && { int8_bytes_per_row: full * int8Row }),
         ...(!cuda ? rounded : {}),
         head_dimension: dim,
         kv_heads: heads,
@@ -208,7 +243,7 @@ export function cacheProfile(config: unknown, names: string[], cuda: boolean): C
       ].includes(kind)
     ) {
       let linear: number;
-      if (kind === 'sensenova_loop') {
+      if (kind === 'sensenova_loop' && !Array.isArray(text.layer_types)) {
         const pattern = text.recurrent_layer_pattern;
         if (
           !Array.isArray(pattern) ||

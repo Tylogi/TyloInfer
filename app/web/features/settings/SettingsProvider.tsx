@@ -1,3 +1,4 @@
+import type { ChildrenProps } from '@shared/presentation';
 
 import {
   createContext,
@@ -7,7 +8,6 @@ import {
   useMemo,
   useState,
   type Dispatch,
-  type ReactNode,
   type SetStateAction,
 } from 'react';
 import { loadSettings, SETTINGS_KEY, type GenerationSettings } from './configuration';
@@ -31,12 +31,12 @@ interface SettingsContextValue {
 const SettingsContext = createContext<SettingsContextValue | null>(null);
 
 
-export function SettingsProvider({ children }: { children: ReactNode }) {
+export function SettingsProvider({ children }: ChildrenProps) {
   return <SettingsContexts><SharedDisplay>{children}</SharedDisplay></SettingsContexts>;
 }
 
 
-function SettingsContexts({ children }: { children: ReactNode }) {
+function SettingsContexts({ children }: ChildrenProps) {
   const [settings, replaceSettings] = useState(loadSettings);
   const [contextSize, setContextSize] = useState<number | null>(null);
   const [persistenceError, setPersistenceError] = useState(false);
@@ -45,8 +45,7 @@ function SettingsContexts({ children }: { children: ReactNode }) {
     (settings.language === 'system' && !navigator.language.toLowerCase().startsWith('zh'));
   const tr = useCallback((zh: string, en: string) => (english ? en : zh), [english]);
   const updateSettings = useCallback(
-    (patch: Partial<GenerationSettings>) =>
-      replaceSettings((current) => ({ ...current, ...patch })),
+    (patch: Partial<GenerationSettings>) => { replaceSettings((current) => ({ ...current, ...patch })); },
     [],
   );
 

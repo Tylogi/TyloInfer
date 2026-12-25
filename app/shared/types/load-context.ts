@@ -9,6 +9,7 @@ export interface LoadContextDefaults {
   jev_weights?: 'stream' | 'vram';
   jev_priority?: 'primary' | 'jev';
   continuous_batching?: number;
+  deterministic?: boolean;
   kv_allocation?: 'safe' | 'streaming';
   yarn_enabled?: boolean;
   qsa_mode?: QsaCacheMode;

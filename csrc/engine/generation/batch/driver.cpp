@@ -1,4 +1,5 @@
 #include "engine/generation/batch/driver.h"
+#include "components/error.h"
 #include "engine/memory/budget.h"
 #include "engine/executor.h"
 #include "engine/generation/decode.h"
@@ -22,6 +23,17 @@
 #include <utility>
 
 namespace tyloi::engine {
+
+// Graph events are serviced while the batch coroutine is suspended before replay.
+static void admit_graph_step(Capture& capture, const GraphRequest& request, bool restore = false,
+        std::optional<std::size_t>* workspace = nullptr) try {
+    capture.step(request, restore, workspace);
+} catch (const GraphMemoryBudgetExceeded&) {
+    throw;
+} catch (const ResourceExhausted& error) {
+    throw GraphMemoryBudgetExceeded(error.what());
+}
+
 void reserve_batch(Budget& budget, Device primary_device, const models::BatchGrowth& values,
         std::size_t margin, bool primary, bool graph_workspace,
         std::span<const std::pair<Device, std::size_t>> pinned_growth) {
@@ -128,7 +140,7 @@ std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& execu
             }
             else if(step.graph) {
                 const auto tick = profile_verification ? Clock::now() : Clock::time_point{};
-                capture.step(*step.graph, false, deferred_workspace);
+                admit_graph_step(capture, *step.graph, false, deferred_workspace);
                 if (profile_verification) {
                     graph_ms += std::chrono::duration<double,std::milli>(Clock::now()-tick).count();
                     ++graph_events;
@@ -204,7 +216,7 @@ std::unique_ptr<models::Batch::Plan> plan_batch(models::Batch& batch, Executor& 
             if(step.state!=StepState::advanced)throw std::logic_error("invalid batch graph plan event");
             if(step.graph) {
                 if(plan)throw std::logic_error("batch graph plan continued after its result");
-                capture.step(*step.graph);
+                admit_graph_step(capture, *step.graph);
             } else if(step.value) {
                 if(plan || !*step.value)throw std::logic_error("invalid batch graph plan result");
                 plan=std::move(*step.value);
@@ -232,7 +244,7 @@ std::optional<Tensor> capture_batch(models::Batch& batch, Executor& executor,
                 (step.graph && step.value) || result)
                 throw std::logic_error("invalid batch capture event");
             if (step.graph) {
-                capture.step(*step.graph, needs_routed_restore, deferred_workspace);
+                admit_graph_step(capture, *step.graph, needs_routed_restore, deferred_workspace);
                 if (step.graph->phase == GraphPhase::installed) needs_routed_restore = false;
             }
             else if (step.value) result.emplace(std::move(*step.value));

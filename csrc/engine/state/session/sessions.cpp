@@ -26,9 +26,20 @@ void drain(Executor& executor, weights::Cache& weights) {
 
 } // namespace
 
-Tensor restore(models::State& state, const TextSessionState& snapshot, Executor& executor,
+SessionRestore Sessions::restore_best(models::State& state, Executor& executor,
+        weights::Cache& weights, engine::Budget& budget, models::Mtp* mtp,
+        const std::string& session, const std::vector<std::int64_t>& prompt,
+        std::size_t maximum_prefix, const std::string& input_key,
+        const std::function<void()>& before_restore, std::span<const MediaSpan> media) {
+    const auto apply = [&](TextSessionState snapshot) {
+        return restore(state, std::move(snapshot), executor, weights, budget, mtp);
+    };
+    return restore_matching(state, std::cref(apply), mtp, session, prompt, maximum_prefix,
+        input_key, before_restore, media);
+}
+
+Tensor restore(models::State& state, TextSessionState held, Executor& executor,
         weights::Cache& weights, engine::Budget& budget, models::Mtp* mtp) {
-    const TextSessionState held = snapshot;
     std::unique_ptr<models::Restore> target, predictor;
     const auto dense_checkpoint = weights.dense_bytes_borrowed();
     std::vector<std::pair<Device, std::size_t>> growth;

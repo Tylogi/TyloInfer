@@ -16,6 +16,25 @@ Graphs. Adaptive speculation measures the current request group's cost and
 acceptance. Request arrivals, departures and verification widths can require
 additional graphs; compatible graph allocations are reused.
 
+## Deterministic mode
+
+Enable **Deterministic mode** under **Residency and device** in Studio, set
+`deterministic: true` in the model load options, or pass `--deterministic` to
+the native CUDA host. The environment equivalent is `TYLOINFER_DETERMINISTIC=1`.
+Reload the model after changing the setting. The default is off.
+
+The GPU computes routed experts even on RAM cache misses. This takes precedence
+over `TYLOINFER_MOE_RAM_PCIE_FRACTION` without requiring all weights to fit in VRAM.
+GGUF projection scheduling skips timing trials. Single and batched requests use
+their effective MTP draft limit instead of timing-based tuning. An explicit
+positive `TYLOINFER_MTP_FIXED_DRAFT_DEPTH` must fit that limit. These choices
+can reduce throughput.
+
+For repeatable greedy generation, set `temperature=0` and keep the build, device,
+model, input, KV state, batch composition and draft settings the same. Changing
+MTP depth or batch shape can change rounding and the winning token. The mode
+preserves sampling parameters, including the seed, and does not enable MTP.
+
 ## KV allocation
 
 Set `kvAllocation` in load settings or pass `--kv-allocation` to the native engine:

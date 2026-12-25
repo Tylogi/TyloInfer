@@ -19,7 +19,7 @@ export function KvQuantizationPanel({ supported, disabled, settings, onChange }:
     <div className="qsa-kv-heading">
       <div className="qsa-kv-title">
         <button type="button" className="qsa-kv-caret" aria-expanded={expanded} aria-controls={contentId}
-          aria-label={tr('KV量化', 'KV quantization')} onClick={() => setExpanded(value => !value)}>
+          aria-label={tr('KV量化', 'KV quantization')} onClick={() => { setExpanded(value => !value); }}>
           <CaretRightIcon size={14} aria-hidden="true" />
         </button>
         <strong>{tr('KV量化', 'KV quantization')}</strong>
@@ -38,7 +38,7 @@ export function KvQuantizationPanel({ supported, disabled, settings, onChange }:
       <div className="qsa-kv-fields qsa-kv-model-settings-fields">
         <label className="qsa-kv-field"><span>{tr('量化档位', 'Quantization level')}</span>
           <CompactSelect aria-label={tr('KV量化档位', 'KV quantization level')} value={settings.bits} disabled={!supported || disabled}
-            onChange={event => onChange({ ...settings, bits: Number(event.target.value) as KvQuantizationSettings['bits'] })}>
+            onChange={event => { onChange({ ...settings, bits: Number(event.target.value) as KvQuantizationSettings['bits'] }); }}>
             {[2, 2.5, 3, 3.5, 4, 6, 8].map(bits => <option key={bits} value={bits}>{bits} bit</option>)}
           </CompactSelect>
         </label>

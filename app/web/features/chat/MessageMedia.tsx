@@ -5,17 +5,19 @@ import type { ContentPart } from '@shared/types/api';
 import { formatNumber } from '@shared/formatters';
 
 
+interface VideoWithFirstFrameProps {
+  className?: string;
+  controls?: boolean;
+  muted?: boolean;
+  src: string;
+}
+
 export function VideoWithFirstFrame({
   className,
   controls = false,
   muted = false,
   src,
-}: {
-  className?: string;
-  controls?: boolean;
-  muted?: boolean;
-  src: string;
-}) {
+}: VideoWithFirstFrameProps) {
   const [poster, setPoster] = useState<string | null>(null);
 
   useEffect(() => {
@@ -56,7 +58,9 @@ export function VideoWithFirstFrame({
 }
 
 
-export function MediaPartView({ part }: { part: Extract<ContentPart, { media: unknown }> }) {
+interface MediaPartViewProps { part: Extract<ContentPart, { media: unknown }> }
+
+export function MediaPartView({ part }: MediaPartViewProps) {
   const [src, setSrc] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
 
@@ -65,7 +69,14 @@ export function MediaPartView({ part }: { part: Extract<ContentPart, { media: un
     let objectUrl: string | null = null;
     setSrc(null);
     setLoadFailed(false);
-    void mediaApi.fetchMedia(part.media.id, controller.signal).then((blob) => {
+    const load = async () => {
+      if (!part.media.inline) return mediaApi.fetchMedia(part.media.id, controller.signal);
+      const raw = atob(part.media.inline.data);
+      const bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; ++i) bytes[i] = raw.charCodeAt(i);
+      return new Blob([bytes], { type: part.media.mime_type });
+    };
+    void load().then((blob) => {
       if (controller.signal.aborted) return;
       objectUrl = URL.createObjectURL(blob);
       setSrc(objectUrl);
@@ -79,7 +90,7 @@ export function MediaPartView({ part }: { part: Extract<ContentPart, { media: un
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [part.media.id]);
+  }, [part.media.id, part.media.inline?.data, part.media.mime_type]);
 
   if (loadFailed) {
     return <span className="message-media-status" role="alert">Unable to load attachment</span>;
@@ -95,7 +106,9 @@ export function MediaPartView({ part }: { part: Extract<ContentPart, { media: un
 }
 
 
-export function DocumentPartView({ part }: { part: Extract<ContentPart, { type: "document" }> }) {
+interface DocumentPartViewProps { part: Extract<ContentPart, { type: "document" }> }
+
+export function DocumentPartView({ part }: DocumentPartViewProps) {
   const [downloadState, setDownloadState] = useState<"idle" | "loading" | "failed">("idle");
 
   async function downloadDocument() {
@@ -111,7 +124,7 @@ export function DocumentPartView({ part }: { part: Extract<ContentPart, { type: 
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      window.setTimeout(() => { URL.revokeObjectURL(url); }, 1000);
       setDownloadState("idle");
     } catch (error) {
       console.error("Unable to download document", error);

@@ -1,11 +1,8 @@
 #include "engine/models/qwen4/factory.h"
 
 #if TYLOINFER_DYNAMIC_OPTIMIZATIONS
-#include "optimizations/qwen4/model.h"
-#include "optimizations/qwen4/bridge.h"
-#include "engine/backends/cuda/native/tensor/backend.h"
-#include "engine/plugins/cuda.h"
-#include <stdexcept>
+#include "engine/plugins/qwen4/model.h"
+#include "engine/plugins/qwen4/bridge.h"
 #endif
 
 namespace tyloi::models::qwen4 {
@@ -20,15 +17,8 @@ bool optimization_package_available() noexcept {
 
 std::unique_ptr<Model> make_model(Device target, bool enable_optimizations) {
 #if TYLOINFER_DYNAMIC_OPTIMIZATIONS
-    if (enable_optimizations && target.is_cuda()) {
-        const auto selection = plugins::cuda_selection();
-        if (selection == "off") return std::make_unique<Model>();
-        const MfqCudaGuard guard(target);
-        if (!optimization_package_available()) return std::make_unique<Model>();
-        if (selection != "auto")
-            throw std::invalid_argument("TYLOINFER_MODEL_OPTIMIZATIONS must be auto or off");
+    if (enable_optimizations && optimizations::qwen4::select_package(target))
         return std::make_unique<optimizations::qwen4::Model>();
-    }
 #endif
     return std::make_unique<Model>();
 }

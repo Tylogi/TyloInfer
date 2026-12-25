@@ -1,15 +1,18 @@
+import type { AnalysisProps } from './analysisData';
 import { useState } from 'react';
 import { CaretRightIcon } from '@phosphor-icons/react';
 import { Icon } from '@shared/ui/display';
 import { formatBytes } from '@shared/formatters';
-import type { CheckpointAnalysis, ModelArtifact } from '@shared/types/api';
+import type { ModelArtifact } from '@shared/types/api';
 import { ArchitectureDiagram } from '@shared/features/analysis/ArchitectureDiagram';
 import { AdvancedDetails } from '@shared/features/analysis/AdvancedDetails';
 import { KvCachePlanner } from '@shared/features/models/KvCachePlanner';
 import { ExpertHeatmap, FfnBars, LayerBudget, PrecisionLegend, ProjectionBars } from '@shared/features/analysis/PrecisionCharts';
-import { analysisCategoryLabel, parameterLabel, type Translate } from '@shared/features/analysis/analysisData';
+import { analysisCategoryLabel, parameterLabel } from '@shared/features/analysis/analysisData';
 
-export function AnalysisPanels({ analysis, selectedArtifact, tr }: { analysis: CheckpointAnalysis; selectedArtifact?: ModelArtifact; tr: Translate }) {
+type AnalysisPanelsProps = AnalysisProps & { selectedArtifact?: ModelArtifact };
+
+export function AnalysisPanels({ analysis, selectedArtifact, tr }: AnalysisPanelsProps) {
   const [visualization, setVisualization] = useState<'ffn' | 'projections'>('ffn');
   const [category, setCategory] = useState('all');
   const [tensorSearch, setTensorSearch] = useState('');
@@ -45,7 +48,7 @@ export function AnalysisPanels({ analysis, selectedArtifact, tr }: { analysis: C
               <div className="analysis-strip-labels"><span>L0</span><span>L{Math.max(0, analysis.layer_count - 1)}</span></div>
             </div>
             <div className="analysis-section-heading analysis-projection-heading"><h3>{tr('各类投影', 'Projection breakdown')}</h3>
-              <select aria-label={tr('投影分类', 'Projection category')} value={category} onChange={event => setCategory(event.target.value)}>
+              <select aria-label={tr('投影分类', 'Projection category')} value={category} onChange={event => { setCategory(event.target.value); }}>
                 <option value="all">All components</option>{categories.map(item => <option key={item} value={item}>{analysisCategoryLabel(analysis, item)}</option>)}</select></div>
             <div className="analysis-table-scroll analysis-projection-table"><table><thead><tr>
               <th>{tr('组件 / 投影', 'Component / projection')}</th><th>{tr('参数量', 'Parameters')}</th><th>bpw</th><th>{tr('格式', 'Formats')}</th></tr></thead>
@@ -55,8 +58,8 @@ export function AnalysisPanels({ analysis, selectedArtifact, tr }: { analysis: C
           <section className="analysis-panel analysis-visualizations">
             <div className="analysis-panel-heading"><h2>{tr('量化可视化', 'Quantization visualization')}</h2><Icon name="chart" size={16} /></div>
             <div className="analysis-tabs" role="tablist" aria-label={tr('量化图表', 'Quantization charts')}>
-              <button role="tab" id="analysis-ffn-tab" aria-controls="analysis-chart-content" aria-selected={visualization === 'ffn'} onClick={() => setVisualization('ffn')} type="button">FFN</button>
-              <button role="tab" id="analysis-projection-tab" aria-controls="analysis-chart-content" aria-selected={visualization === 'projections'} onClick={() => setVisualization('projections')} type="button">{tr('注意力与其它投影', 'Attention & other projections')}</button></div>
+              <button role="tab" id="analysis-ffn-tab" aria-controls="analysis-chart-content" aria-selected={visualization === 'ffn'} onClick={() => { setVisualization('ffn'); }} type="button">FFN</button>
+              <button role="tab" id="analysis-projection-tab" aria-controls="analysis-chart-content" aria-selected={visualization === 'projections'} onClick={() => { setVisualization('projections'); }} type="button">{tr('注意力与其它投影', 'Attention & other projections')}</button></div>
             <div id="analysis-chart-content" role="tabpanel" aria-labelledby={visualization === 'ffn' ? 'analysis-ffn-tab' : 'analysis-projection-tab'}>
               {visualization === 'ffn' ? <>
                 {analysis.expert_count > 0 || analysis.experts.length > 0 ? <>
@@ -79,8 +82,8 @@ export function AnalysisPanels({ analysis, selectedArtifact, tr }: { analysis: C
             <div className="analysis-table-scroll"><table><thead><tr><th>{tr('张量 / 形状', 'Tensor / shape')}</th><th>{tr('参数量', 'Parameters')}</th><th>{tr('存储', 'Storage')}</th><th>bpw</th><th>{tr('格式', 'Format')}</th></tr></thead>
               <tbody>{tensors.slice(currentPage * 30, (currentPage + 1) * 30).map(item => <tr key={item.name}><td><strong>{item.name}</strong><span>{item.shape.join(' × ') || '—'}</span></td><td>{parameterLabel(item.parameters)}</td>
                 <td>{formatBytes(item.stored_bytes)}</td><td>{item.bpw?.toFixed(3) ?? '—'}</td><td>{item.format}</td></tr>)}</tbody></table></div>
-            <div className="analysis-pagination"><button disabled={currentPage === 0} onClick={() => setTensorPage(value => value - 1)} type="button">{tr('上一页', 'Previous')}</button>
-              <span>{currentPage + 1} / {pages}</span><button disabled={currentPage + 1 >= pages} onClick={() => setTensorPage(value => value + 1)} type="button">{tr('下一页', 'Next')}</button></div>
+            <div className="analysis-pagination"><button disabled={currentPage === 0} onClick={() => { setTensorPage(value => value - 1); }} type="button">{tr('上一页', 'Previous')}</button>
+              <span>{currentPage + 1} / {pages}</span><button disabled={currentPage + 1 >= pages} onClick={() => { setTensorPage(value => value + 1); }} type="button">{tr('下一页', 'Next')}</button></div>
           </details>
           {analysis.warnings.length > 0 && <details className="analysis-panel analysis-warnings"><summary>{tr('元数据提示', 'Metadata notices')}<span>{analysis.warnings.length}</span></summary>
             <ul>{analysis.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></details>}

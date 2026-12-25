@@ -1,6 +1,6 @@
+import type { ChildrenProps } from '@shared/presentation';
 
 import { act, renderHook, waitFor } from '@testing-library/react';
-import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ChatProvider, useChat } from '../features/chat/ChatProvider';
@@ -38,9 +38,9 @@ function deferred<T>() {
 
 
 async function mountChat() {
-  const wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter initialEntries={['/chat']}><ChatProvider>{children}</ChatProvider></MemoryRouter>;
+  const wrapper = ({ children }: ChildrenProps) => <MemoryRouter initialEntries={['/chat']}><ChatProvider>{children}</ChatProvider></MemoryRouter>;
   const hook = renderHook(() => ({ chat: useChat(), attachments: useChatAttachmentActions() }), { wrapper });
-  await waitFor(() => expect(hook.result.current.chat.conversation.conversationReady).toBe(true));
+  await waitFor(() => { expect(hook.result.current.chat.conversation.conversationReady).toBe(true); });
   return hook;
 }
 
@@ -58,7 +58,7 @@ beforeEach(() => {
 
 it('运行时未就绪时不加载会话或发送，就绪并加载历史后才开放输入', async () => {
   mocks.runtime.ready = false;
-  const wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter initialEntries={['/chat']}><ChatProvider>{children}</ChatProvider></MemoryRouter>;
+  const wrapper = ({ children }: ChildrenProps) => <MemoryRouter initialEntries={['/chat']}><ChatProvider>{children}</ChatProvider></MemoryRouter>;
   const { result, rerender } = renderHook(() => useChat(), { wrapper });
   expect(sessionsApi.listSessions).not.toHaveBeenCalled();
   expect(result.current.conversation.conversationReady).toBe(false);
@@ -66,7 +66,7 @@ it('运行时未就绪时不加载会话或发送，就绪并加载历史后才�
   expect(mocks.start).not.toHaveBeenCalled();
   mocks.runtime.ready = true;
   rerender();
-  await waitFor(() => expect(result.current.conversation.conversationReady).toBe(true));
+  await waitFor(() => { expect(result.current.conversation.conversationReady).toBe(true); });
   expect(sessionsApi.listSessions).toHaveBeenCalledOnce();
 });
 
@@ -79,9 +79,9 @@ it('清空先创建再删除，成功后才切换并清空历史', async () => {
   const { result } = await mountChat();
   let clearing!: Promise<void>;
   act(() => { clearing = result.current.chat.clearActiveConversation(); });
-  await waitFor(() => expect(sessionsApi.createSession).toHaveBeenCalledWith(undefined, session.mode));
+  await waitFor(() => { expect(sessionsApi.createSession).toHaveBeenCalledWith(undefined, session.mode); });
   expect(sessionsApi.deleteSession).not.toHaveBeenCalled();
-  await act(async () => created.resolve(replacement));
+  await act(async () => { created.resolve(replacement); });
   expect(sessionsApi.deleteSession).toHaveBeenCalledWith(session.id);
   expect(useConversationStore.getState().activeId).toBe(session.id);
   vi.mocked(sessionsApi.listMessages).mockReturnValue(new Promise(() => {}));
@@ -101,7 +101,7 @@ it.each([
   const accepted = vi.fn();
   let sending!: Promise<void>;
   act(() => { sending = result.current.chat.send('hello', accepted); });
-  await waitFor(() => expect(mocks.start).toHaveBeenCalledOnce());
+  await waitFor(() => { expect(mocks.start).toHaveBeenCalledOnce(); });
   expect(mocks.start.mock.calls[0][1].include_reasoning_history).toBe(!excludeReasoning);
   expect(mocks.start).toHaveBeenCalledWith(session.id, expect.objectContaining({ expected_revision: 7, system_prompt: prompt.trim(), sampling: expect.objectContaining({ max_tokens: 65536 }), input: [{ type: 'text', text: 'hello' }] }), expect.any(Function));
   expect(useConversationStore.getState().messages).toEqual([previous, expect.objectContaining({ role: 'user', parent_id: previous.id, parts: [{ type: 'text', text: 'hello' }] })]);
@@ -120,7 +120,7 @@ it('图片预览上传后以带尺寸的类型化片段发送，接受后释放�
   vi.spyOn(mediaApi, 'uploadMedia').mockResolvedValue({ media } as Awaited<ReturnType<typeof mediaApi.uploadMedia>>);
   const { result } = await mountChat();
   const file = new File(['image'], 'photo.png', { type: 'image/png' });
-  act(() => result.current.attachments.selectAttachments([file] as unknown as FileList));
+  act(() => { result.current.attachments.selectAttachments([file]); });
   expect(result.current.attachments.getAttachments()[0]).toMatchObject({ file, kind: 'image', previewUrl: 'blob:preview' });
   await act(async () => result.current.chat.send('describe', vi.fn()));
   expect(mediaApi.uploadMedia).toHaveBeenCalledExactlyOnceWith(file);
@@ -139,14 +139,14 @@ it('取消请求完成之前保持流连接，完成之后才中止读取', asyn
   const controller = new GenerationController({ onSynchronized: vi.fn(), onSessionState: vi.fn() }, {
     stream: (_id, _request, _receive, signal) => new Promise<void>((_resolve, reject) => {
       streamSignal = signal;
-      signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+      signal.addEventListener('abort', () => { reject(new DOMException('Aborted', 'AbortError')); }, { once: true });
     }),
     cancel,
     synchronize: async () => ({ session: { ...session, state: 'idle' }, messages: [], responses: [] }),
   });
   const running = controller.start(session.id, { request_id: 'request-a' } as StreamRequest);
   const stopping = controller.stop();
-  expect(cancel).toHaveBeenCalledWith(session.id, expect.any(AbortSignal));
+  expect(cancel).toHaveBeenCalledWith(session.id, 'request-a', expect.any(AbortSignal));
   expect(controller.getPhase()).toBe('stopping');
   expect(streamSignal.aborted).toBe(false);
   cancellation.resolve();

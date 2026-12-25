@@ -63,6 +63,7 @@ struct PrefixBlockStoreConfig {
     bool spill_hot_on_eviction = false;
     std::function<std::uint64_t()> available_ram_bytes;
     std::uint64_t min_free_ram_bytes = 512ULL << 20;
+    std::optional<BlockHash> legacy_namespace;
 };
 
 struct PrefixBlockStoreMetrics {

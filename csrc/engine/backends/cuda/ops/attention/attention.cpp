@@ -431,7 +431,7 @@ tyloi::ops::AttentionResult ops::attention(const tyloi::ops::AttentionInput& inp
                             auto key = decode(false), value = decode(true);
                             return mfq_attention_mma256_prefix_cuda(q.to(kFloat32).contiguous(), key, value, attn_scale);
                         });
-                    } catch (const MfqResourceExhausted&) {
+                    } catch (const ResourceExhausted&) {
                         context->reclaim_idle_memory();
                     }
                 }

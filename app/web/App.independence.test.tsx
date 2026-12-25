@@ -1,11 +1,11 @@
-import type { ReactNode } from 'react';
+import type { ChildrenProps } from '@shared/presentation';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter, Outlet, useLocation } from 'react-router';
 import { expect, it, vi } from 'vitest';
 import App from './App';
 
-vi.mock('./features/settings/UpdateManager', () => ({ StudioUpdateProvider: ({ children }: { children: ReactNode }) => children }));
-vi.mock('./app/RuntimeProvider', () => ({ RuntimeProvider: ({ children }: { children: ReactNode }) => children }));
+vi.mock('./features/settings/UpdateManager', () => ({ StudioUpdateProvider: ({ children }: ChildrenProps) => children }));
+vi.mock('./app/RuntimeProvider', () => ({ RuntimeProvider: ({ children }: ChildrenProps) => children }));
 vi.mock('./app/StudioShell', () => ({ StudioShell: () => <Outlet /> }));
 vi.mock('./features/runtime/OverviewPage', () => ({ OverviewPage: () => <p>Independent inference overview</p> }));
 function Location() { return <output aria-label="route">{useLocation().pathname}</output>; }

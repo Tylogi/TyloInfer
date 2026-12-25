@@ -1,3 +1,4 @@
+import type { ChildrenProps } from '@shared/presentation';
 import {
   createContext,
   useCallback,
@@ -6,7 +7,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type ReactNode,
 } from 'react';
 import { runtimeApi, type QsaKvStorageSettings, type KvQuantizationSettings, type KvMemorySettings } from '../shared/api/resources/runtime';
 import { jobsApi } from '../shared/api/resources/jobs';
@@ -33,6 +33,7 @@ interface RuntimeContextValue {
   realtime: RealtimeCapabilities | null;
   voiceComponent: VoiceOutputComponentStatus | null;
   studio: StudioStatus | null;
+  setStudio: (status: StudioStatus) => void;
   selectedModel: string;
   setSelectedModel: (model: string) => void;
   refreshRuntime: (quiet?: boolean) => Promise<boolean>;
@@ -53,7 +54,7 @@ interface RuntimeContextValue {
 
 const RuntimeContext = createContext<RuntimeContextValue | null>(null);
 
-export function RuntimeProvider({ children }: { children: ReactNode }) {
+export function RuntimeProvider({ children }: ChildrenProps) {
   const [runtime, setRuntime] = useState<RuntimeStatus | null>(null);
   const [models, setModels] = useState<RuntimeModel[]>([]);
   const [instances, setInstances] = useState<RuntimeInstance[]>([]);
@@ -95,9 +96,10 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => onAuthenticationRequired(requireAuthentication), [requireAuthentication]);
 
-  const refreshRuntime = useCallback(async (quiet = true): Promise<boolean> => {
+  const refreshOnce = useCallback(async (quiet = true): Promise<boolean> => {
     const version = ++requestVersion.current;
     const jobVersion = ++jobRequestVersion.current;
+    const token = getApiToken();
     if (!quiet) setLoading(true);
     try {
       const [nextInstances, nextJobs] = await Promise.all([runtimeApi.runtimeInstances(), jobsApi.jobs(100)]);
@@ -143,14 +145,29 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       return true;
     } catch (cause) {
       if (mounted.current && version === requestVersion.current) {
-        if (cause instanceof ApiError && cause.status === 401) requireAuthentication();
-        else setRefreshError(errorMessage(cause));
+        if (cause instanceof ApiError && cause.status === 401) {
+          if (token !== getApiToken()) return refreshOnce(quiet);
+          requireAuthentication();
+        } else setRefreshError(errorMessage(cause));
       }
       return false;
     } finally {
       if (mounted.current && version === requestVersion.current) setLoading(false);
     }
   }, [requireAuthentication]);
+
+  const latestRefresh = useRef<Promise<boolean> | null>(null);
+  const refreshRuntime = useCallback(async (quiet = true) => {
+    const connection = initializationVersion.current;
+    let pending = latestRefresh.current = refreshOnce(quiet);
+    // A superseded read finishes before the replacement has published its instances.
+    for (;;) {
+      const refreshed = await pending;
+      if (connection !== initializationVersion.current) return false;
+      if (pending === latestRefresh.current || !latestRefresh.current) return refreshed;
+      pending = latestRefresh.current;
+    }
+  }, [refreshOnce]);
 
   const reloadModelContext = useCallback(async (instanceId: string, contextSize: number | null, yarnEnabled?: boolean, qsaKvOffload?: QsaKvStorageSettings, kvQuantization?: KvQuantizationSettings, kvMemory?: KvMemorySettings) => {
     const version = initializationVersion.current;
@@ -355,6 +372,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       realtime,
       voiceComponent,
       studio,
+      setStudio,
       selectedModel,
       setSelectedModel,
       refreshRuntime,

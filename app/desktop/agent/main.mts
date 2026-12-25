@@ -16,7 +16,7 @@ let stopped = false;
 
 configureDesktopData(app, 'agent');
 if (process.platform === 'win32') app.setAppUserModelId(appId);
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => { app.quit(); });
 app.on('before-quit', event => {
   if (!host || stopped) return;
   event.preventDefault();
@@ -36,7 +36,7 @@ async function main() {
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
   let origin: string | undefined;
-  function guardNavigation(event: { url: string; preventDefault(): void }) {
+  function guardNavigation(event: Electron.Event<Electron.WebContentsWillFrameNavigateEventParams>) {
     const allowed = origin ? URL.parse(event.url)?.origin === origin :
       event.url === 'about:blank' || event.url === startingPage;
     if (!allowed) event.preventDefault();
@@ -45,7 +45,7 @@ async function main() {
   const { dshDir: home, serverDir } = dataPaths();
   contents.on('will-frame-navigate', guardNavigation);
   contents.on('will-redirect', guardNavigation);
-  contents.on('will-attach-webview', event => event.preventDefault());
+  contents.on('will-attach-webview', event => { event.preventDefault(); });
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
   try {

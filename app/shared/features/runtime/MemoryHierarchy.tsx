@@ -12,7 +12,7 @@ const modelCount = (count: number) => `${count} ${count === 1 ? 'model' : 'model
 const resourceBytes = (bytes: number) => bytes < 1024 ? `${formatNumber(bytes)} B` :
   formatBytes(bytes).replace(/\b(KB|MB|GB|TB)\b/g, (unit) => `${unit[0]}iB`);
 
-export function MemoryHierarchy({ instances, memoryCapacityBytes, runtime, connectionRevision = 0, detailed = false, compact = false, summary }: {
+interface MemoryHierarchyProps {
   instances: RuntimeInstance[];
   runtime?: RuntimeStatus | null;
   memoryCapacityBytes?: number | null;
@@ -20,7 +20,17 @@ export function MemoryHierarchy({ instances, memoryCapacityBytes, runtime, conne
   detailed?: boolean;
   compact?: boolean;
   summary?: ReactNode;
-}) {
+}
+
+export function MemoryHierarchy({
+  instances,
+  memoryCapacityBytes,
+  runtime,
+  connectionRevision = 0,
+  detailed = false,
+  compact = false,
+  summary,
+}: MemoryHierarchyProps) {
   const { tr, Tooltip } = useSharedDisplay();
   const separate = hasSeparateVram(runtime);
   const ramOnlyPrefix = separate && runtime?.prefix_cache_hot_tier === 'ram';

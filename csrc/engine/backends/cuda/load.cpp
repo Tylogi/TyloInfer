@@ -53,7 +53,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
 } // namespace
 
 std::unique_ptr<engine::Engine> load(tyloi::engine::EngineOptions options) {
-    const auto path = path_from_utf8(options.model_path);
+    const auto path = native_path(path_from_utf8(options.model_path));
     if (models::lfm3::d1::has_model_config(path))
         return models::lfm3::d1::load_decision_engine(path, options.context_size,
             !options.jev_full_vram.value_or(false), options.device.index);
@@ -229,9 +229,17 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                     throw std::invalid_argument("CUDA streamed KV requires a QSA model");
             }
             graph = root->graph();
-            auto kv_key = state::kv_quantization_key(quantization) + qsa_session_key(kv_policy);
+            const auto state_key = state->session_cache_key();
+            auto kv_key = state::kv_quantization_key(quantization);
+            // Keep the existing explicit-precision namespace when the store
+            // resolved an implicit dtype to the same physical packing.
+            if (kv_key.empty() && !state_key.empty() &&
+                state_key == state::kv_quantization_key(kv_precision.resolve(state::KvPrecisionCapability::packed)))
+                kv_key = state_key;
+            kv_key += qsa_session_key(kv_policy);
             if (const auto* draft = model->predictor()) kv_key += draft->session_cache_key();
-            kv_key += state->session_cache_key();
+            kv_key += state_key;
+            kv_key += session_layout_key(load, root->mode().transposed);
             const bool separate = separate_memory(load.layer_placement.primary_device());
             if (separate)
                 config.prefix_cache.hot_bytes = engine::environment_uint64(

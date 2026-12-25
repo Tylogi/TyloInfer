@@ -1,4 +1,5 @@
 #include "hf_source.h"
+#include "engine/io/path.h"
 #include "decision.h"
 
 #include "engine/weights/source/assets.h"
@@ -44,6 +45,7 @@ struct HfSource::Impl {
 
     Safetensors files;
     source::Assets asset_data;
+    CheckpointMetadata checkpoint;
     std::vector<std::string> asset_names;
     std::string_view generated_asset;
     std::string arch;
@@ -159,8 +161,18 @@ HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
     impl_->asset_data.add_directory(impl_->files.root() / ".mfq-assets");
     if (const auto* configured = std::getenv("TYLOINFER_RUNTIME_ASSET_DIRECTORY");
         configured != nullptr && *configured != '\0') {
-        impl_->asset_data.add_directory(configured);
+        impl_->asset_data.add_directory(path_from_utf8(configured));
     }
+    auto& checkpoint = impl_->checkpoint;
+    checkpoint.root = impl_->files.root();
+    checkpoint.source_prefix = source_prefix;
+    if (has_asset(kModelConfigAsset)) checkpoint.effective_config = read_asset_text(*this, kModelConfigAsset);
+    const auto& files = impl_->asset_data.files();
+    checkpoint.sidecars.assign(files.begin(), files.end());
+    const auto index = impl_->files.root() / "model.safetensors.index.json";
+    std::error_code index_error;
+    if (std::filesystem::is_regular_file(index, index_error)) checkpoint.sidecars.emplace_back("index", index);
+    std::sort(checkpoint.sidecars.begin(), checkpoint.sidecars.end());
     impl_->asset_names = impl_->asset_data.names();
     // Defer the position cache and tokenizer scan until a model actually reads them.
     if (impl_->arch.starts_with("minicpmo") && !has_asset(kMiniCPMResamplerPositionAsset)) {
@@ -178,7 +190,7 @@ HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
     if (has_explicit_source_map) {
         source_map = read_asset_text(*this, kHfSourceMapAsset);
     } else if (has_asset(kModelConfigAsset)) {
-        config_text = read_asset_text(*this, kModelConfigAsset);
+        config_text = checkpoint.effective_config;
     }
     auto mapping = hf_names(impl_->arch, raw_names, source_map, config_text);
     impl_->layout = mapping.layout;
@@ -347,6 +359,10 @@ HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
 HfSource::~HfSource() = default;
 HfSource::HfSource(HfSource&&) noexcept = default;
 HfSource& HfSource::operator=(HfSource&&) noexcept = default;
+
+const CheckpointMetadata* HfSource::checkpoint_metadata() const noexcept {
+    return &impl_->checkpoint;
+}
 
 const std::vector<std::filesystem::path>& HfSource::source_paths() const noexcept {
     return impl_->files.paths();

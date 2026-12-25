@@ -1,9 +1,7 @@
 import { type CSSProperties, useEffect, useRef, useState } from 'react';
-import { jobsApi } from '../../shared/api/resources/jobs';
 import type { JobResource } from '@shared/types/api';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';
-import { errorMessage } from '@shared/formatters';
 import { toast } from '../../stores/toastStore';
 import { useSettings } from '../settings/SettingsProvider';
 import { Icon } from '@shared/ui/display';
@@ -29,7 +27,7 @@ export function ModelHubPage() {
   const requestedTab = searchParams.get('tab');
   const tab: ModelBrowserTab = requestedTab === 'community' || requestedTab === 'downloads' || requestedTab === 'optimizations'
     ? requestedTab : capabilities.officialCatalog ? 'official' : 'community';
-  const setTab = (next: ModelBrowserTab) => setSearchParams(previous => { previous.set('tab', next); return previous; }, { replace: true });
+  const setTab = (next: ModelBrowserTab) => { setSearchParams(previous => { previous.set('tab', next); return previous; }, { replace: true }); };
   const [downloadDirectory, setDownloadDirectory] = useState<string | undefined>();
   const circle = useRef<HTMLButtonElement>(null);
   const page = useRef<HTMLDivElement>(null);
@@ -38,8 +36,8 @@ export function ModelHubPage() {
 
   useEffect(() => {
     if (!flight) return;
-    const timer = setTimeout(() => setFlight(null), 750);
-    return () => clearTimeout(timer);
+    const timer = setTimeout(() => { setFlight(null); }, 750);
+    return () => { clearTimeout(timer); };
   }, [flight]);
 
   /** Track a submitted download and animate its entry into the current connection's queue. */

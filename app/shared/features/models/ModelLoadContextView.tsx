@@ -1,3 +1,4 @@
+import { nativeKvPrecisions, usesRelativeKv } from '../../inference/models/cache-profile';
 import { useEffect, useState, type ReactNode } from 'react';
 import { SettingRow } from '@shared/ui/display';
 import { useSharedDisplay } from '@shared/presentation';
@@ -8,23 +9,45 @@ import type { QsaCacheMode } from '@shared/types/models';
 import '@shared/features/models/model-load-context.css';
 
 /** Shared load controls; allocation and workspace planning stay in the runtime. */
-export function ModelLoadContextView({ value, onChange, disabled = false, models = [], runtime, policy, renderEstimate, onReadyChange }: {
-  value: LoadContextDefaults; onChange: (value: LoadContextDefaults) => void; disabled?: boolean;
-  models?: ModelArtifact[]; runtime?: RuntimeStatus | null; policy?: RuntimeContextPolicy | null;
-  renderEstimate?: (value: LoadContextDefaults, valid: boolean, onSparseChange: (sparse: boolean | null) => void) => ReactNode;
+interface ModelLoadContextViewProps {
+  value: LoadContextDefaults;
+  onChange: (value: LoadContextDefaults) => void;
+  disabled?: boolean;
+  models?: ModelArtifact[];
+  runtime?: RuntimeStatus | null;
+  policy?: RuntimeContextPolicy | null;
+  renderEstimate?: (
+    value: LoadContextDefaults,
+    valid: boolean,
+    onSparseChange: (sparse: boolean | null) => void,
+  ) => ReactNode;
   onReadyChange?: (ready: boolean) => void;
-}) {
+}
+
+export function ModelLoadContextView({
+  value,
+  onChange,
+  disabled = false,
+  models = [],
+  runtime,
+  policy,
+  renderEstimate,
+  onReadyChange,
+}: ModelLoadContextViewProps) {
   const { tr, Switch } = useSharedDisplay();
   const [contextDraft, setContextDraft] = useState<string | null>(null);
   const [detectedSparse, setDetectedSparse] = useState<boolean | null>(null);
   const model = models.length === 1 ? models[0] : undefined;
   const sparse = model?.sparse_attention ?? detectedSparse === true;
   const native = runtime?.source === 'native-instances';
+  const qsa = native && (model?.qsa_cache_supported ?? sparse);
   const manual = !native || model?.manual_kv_settings === true;
   const context = contextDraft ?? (value.context_size == null ? '' : String(value.context_size));
-  const valid = context === '' || Number.isSafeInteger(Number(context)) && Number(context) >= 512 && Number(context) <= 2147483647;
+  const yarn = value.yarn_enabled ?? policy?.model_yarn_enabled?.[model?.name ?? ''] === true;
+  const maximum = (model?.yarn_context_capacity && (yarn ? model.yarn_context_capacity : model.context_capacity)) || 2147483647;
+  const valid = context === '' || Number.isSafeInteger(Number(context)) && Number(context) >= 512 && Number(context) <= maximum;
   useEffect(() => { onReadyChange?.(valid); }, [valid, onReadyChange]);
-  const patch = (change: Partial<LoadContextDefaults>) => onChange({ ...value, ...change });
+  const patch = (change: Partial<LoadContextDefaults>) => { onChange({ ...value, ...change }); };
   const capacity = model?.context_capacity;
   const configuredLimit = policy?.max_context_size;
   const modelDefault = model?.default_context_size ?? (sparse ? 262144 : 32768);
@@ -33,7 +56,7 @@ export function ModelLoadContextView({ value, onChange, disabled = false, models
       ? capacity ? configuredLimit != null && configuredLimit < capacity ? configuredLimit : modelDefault
         : sparse ? modelDefault : policy?.fallback_context_size ?? modelDefault
       : capacity ? Math.min(capacity, configuredLimit ?? Infinity) : policy?.fallback_context_size) : undefined;
-  const precision = value.automatic ? 'automatic' : native && sparse ? value.qsa_mode ?? 'automatic'
+  const precision = value.automatic ? 'automatic' : qsa ? value.qsa_mode ?? 'automatic'
     : value.kv_quantization.enabled ? String(value.kv_quantization.bits) : 'automatic';
 
   return <section className="model-load-context model-load-simple" aria-label={tr('加载选项', 'Load options')}>
@@ -45,44 +68,51 @@ export function ModelLoadContextView({ value, onChange, disabled = false, models
     <div className="setting-list model-load-primary">
       <SettingRow title={tr('上下文长度', 'Context length')}
         detail={tr('不手动填写则使用默认值；输入数值可覆盖默认值。', 'Leave empty to use the default; enter a value to override it.')}
-        trailing={<input type="number" min={512} max={2147483647} step={1} placeholder={automaticContext ? tr(`默认 ${automaticContext}`, `Default ${automaticContext}`) : tr('默认 · 自动', 'Default · Auto')} value={context}
+        trailing={<input type="number" min={512} max={maximum} step={1} placeholder={automaticContext ? tr(`默认 ${automaticContext}`, `Default ${automaticContext}`) : tr('默认 · 自动', 'Default · Auto')} value={context}
           aria-label={tr('上下文长度', 'Context length')} aria-invalid={!valid} disabled={disabled}
           onChange={event => {
             const text = event.target.value; setContextDraft(text);
-            if (text === '' || Number.isSafeInteger(Number(text)) && Number(text) >= 512 && Number(text) <= 2147483647)
+            if (text === '' || Number.isSafeInteger(Number(text)) && Number(text) >= 512 && Number(text) <= maximum)
               patch({ context_size: text === '' ? null : Number(text) });
           }} onBlur={() => { if (!valid) setContextDraft(null); }} />} />
-      {manual && !model?.structured_decisions && <SettingRow title={tr('KV 精度', 'KV precision')}
+      {manual && !model?.structured_decisions && !(native && usesRelativeKv(model?.architecture)) && <SettingRow title={tr('KV 精度', 'KV precision')}
         detail={tr('默认 INT8；更低精度可容纳更长的上下文。', 'INT8 by default. Lower precision makes room for longer contexts.')}
         trailing={<select aria-label={tr('KV 精度', 'KV precision')} disabled={disabled} value={precision}
           onChange={event => {
             const selected = event.target.value;
             if (selected === 'automatic') {
-              patch({ automatic: native && sparse ? value.automatic : true, qsa_mode: 'affine8',
+              patch({ automatic: native && sparse ? value.automatic : true,
+                kv_allocation: native && sparse ? value.kv_allocation : undefined, qsa_mode: qsa ? 'affine8' : undefined,
                 kv_quantization: { enabled: true, bits: 8, algorithm: 'turboquant' } }); return;
             }
             patch({ automatic: false, ssd_kv: value.automatic ? Boolean(native && sparse) : value.ssd_kv,
               ram_preallocated: true,
-              ...(native && sparse ? { qsa_mode: selected as QsaCacheMode }
+              ...(qsa ? { qsa_mode: selected as QsaCacheMode }
                 : { kv_quantization: { enabled: true, bits: Number(selected) as KvQuantizationSettings['bits'], algorithm: 'turboquant' } }) });
           }}>
           <option value="automatic">{tr('默认 · INT8', 'Default · INT8')}</option>
-          {native && sparse ? <><option value="affine8">INT8</option><option value="tq4">TQ4</option>
+          {qsa ? <><option value="affine8">INT8</option><option value="tq4">TQ4</option>
             <option value="adaptive">{tr('自适应精度', 'Adaptive precision')}</option></>
-            : [8, 6, 4, 3.5, 3, 2.5, 2].map(bits => <option key={bits} value={bits}>{bits} bit</option>)}
+            : nativeKvPrecisions(native ? model?.architecture : undefined, false, runtime?.backend === 'cuda').map(bits => <option key={bits} value={bits}>{bits} bit</option>)}
         </select>} />}
       {manual && native && sparse && <SettingRow title={tr('允许使用 SSD', 'Allow SSD spill')}
         detail={tr('内存不足时，将冷 KV 保存到 SSD。', 'Store cold KV on SSD when memory is full.')}
         trailing={<Switch label={tr('允许使用 SSD', 'Allow SSD spill')} disabled={disabled}
           checked={value.automatic || value.ssd_kv} onCheckedChange={ssd_kv => patch({ automatic: false, ssd_kv,
-            ram_preallocated: true, qsa_mode: value.automatic ? 'affine8' : value.qsa_mode ?? 'affine8' })} />} />}
+            ram_preallocated: true, qsa_mode: qsa ? (value.automatic ? 'affine8' : value.qsa_mode ?? 'affine8') : undefined })} />} />}
       {model?.yarn_context_capacity && <SettingRow title={tr('扩展上下文', 'Extended context')}
         detail={'YaRN · ' + model.yarn_context_capacity.toLocaleString() + ' tokens'}
         trailing={<Switch label={tr('扩展上下文', 'Extended context')} disabled={disabled}
-          checked={value.yarn_enabled ?? policy?.model_yarn_enabled?.[model.name] === true}
-          onCheckedChange={yarn_enabled => patch({ yarn_enabled })} />} />}
+          checked={yarn}
+          onCheckedChange={yarn_enabled => {
+            const limit = yarn_enabled ? model.yarn_context_capacity : capacity;
+            setContextDraft(null);
+            patch({ yarn_enabled, ...(limit && value.context_size && value.context_size > limit ? { context_size: limit } : {}) });
+          }} />} />}
     </div>
-    {!valid && <p role="alert">{tr('上下文长度至少为 512，或留空使用自动设置。', 'Enter at least 512 tokens, or leave empty for automatic sizing.')}</p>}
+    {!valid && <p role="alert">{Number(context) > maximum
+      ? tr(`上下文长度不能超过 ${maximum}。`, `Context length cannot exceed ${maximum}.`)
+      : tr('上下文长度至少为 512，或留空使用自动设置。', 'Enter at least 512 tokens, or leave empty for automatic sizing.')}</p>}
     {renderEstimate?.({ ...value, context_size: value.context_size ?? automaticContext ?? null }, valid, setDetectedSparse)}
   </section>;
 }

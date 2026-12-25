@@ -14,7 +14,7 @@ test("nested object transactions roll back with their outer operation", () => {
       () =>
         db.transaction(() => {
           db.setSetting("outer", true);
-          db.transaction(() => db.setSetting("inner", true));
+          db.transaction(() => { db.setSetting("inner", true); });
           throw new Error("rollback");
         }),
       /rollback/,
@@ -72,4 +72,16 @@ test("one data directory has one owner and release permits the next owner", asyn
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("busy timeout is installed before the first catalog read", t => {
+  const prepare = DatabaseSync.prototype.prepare;
+  let timeout;
+  t.mock.method(DatabaseSync.prototype, "prepare", function (this: DatabaseSync, sql: string) {
+    if (sql === "PRAGMA application_id") timeout = prepare.call(this, "PRAGMA busy_timeout").get()?.timeout;
+    return prepare.call(this, sql);
+  });
+  const db = new Database(":memory:");
+  try { assert.equal(timeout, 5000); }
+  finally { db.close(); }
 });

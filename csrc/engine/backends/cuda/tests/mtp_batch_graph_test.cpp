@@ -1,4 +1,5 @@
 #include "execution_fixture.h"
+#include "engine/backends/cuda/native/env.h"
 
 #include "engine/generation/mtp/generation.h"
 #include "engine/models/causal_model.h"
@@ -13,7 +14,10 @@
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
+#include <string_view>
+#include <vector>
 
 namespace {
 using namespace tyloi;
@@ -23,37 +27,64 @@ void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-float close(const Tensor& actual, const Tensor& expected) {
+float close(const Tensor& actual, const Tensor& expected, bool masked_logits = false) {
     require(actual.defined() && expected.defined(), "Missing predictor result");
     const auto a = ops::cast(actual, kFloat32).dense().cpu().contiguous();
     const auto b = ops::cast(expected, kFloat32).dense().cpu().contiguous();
     require(a.sizes() == b.sizes(), "Predictor result shape differs");
     float error = 0;
+    bool finite = false;
     for (std::int64_t i = 0; i < a.numel(); ++i) {
         const float x = a.data_ptr<float>()[i], y = b.data_ptr<float>()[i];
+        // A reduced draft vocabulary masks absent tokens in both paths.
+        if (masked_logits && x == -std::numeric_limits<float>::infinity() && x == y) continue;
         require(std::isfinite(x) && std::isfinite(y), "Non-finite predictor result");
+        finite = true;
         error = std::max(error, std::abs(x - y));
-        require(std::abs(x - y) <= .003f + .003f * std::abs(y), "Graph predictor differs from eager batch");
+        require(std::abs(x - y) <= .003f + .003f * std::abs(y), "Graph predictor differs from reference");
     }
+    require(finite, "Predictor produced no finite results");
     return error;
 }
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 2) {
-        std::cout << "Supply a model fixture with a native batched predictor\n";
+    bool fresh_graph = false;
+    state::KvQuantization kv;
+    while (argc > 1) {
+        const std::string_view option(argv[argc - 1]);
+        if (option == "--fresh-graph") fresh_graph = true;
+        else if (option == "--int8-kv") kv.bits = 8;
+        else break;
+        --argc;
+    }
+    std::vector<std::filesystem::path> paths;
+    for (int i = 1; i < argc; ++i) paths.push_back(std::filesystem::u8path(argv[i]));
+    if (paths.empty()) {
+        if (const auto path = tyloi::cuda::env_value("TYLOINFER_TEST_QSA_MTP_MODEL")) {
+            paths.push_back(std::filesystem::u8path(*path));
+            if (const auto head = tyloi::cuda::env_value("TYLOINFER_TEST_QSA_MTP_HEAD"))
+                paths.push_back(std::filesystem::u8path(*head));
+        }
+    }
+    if (paths.empty() || paths.size() > 2) {
+        std::cout << "Supply a model with a native batched predictor [MTP companion] [--int8-kv] [--fresh-graph]\n";
         return 77;
     }
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) return 77;
+    // Keep expert placement fixed across both sides of the numerical comparison.
+    tyloi::cuda::env_set("TYLOINFER_MOE_RAM_PCIE_FRACTION", "1");
     TestExecution execution;
     if (!mfq_cuda_graph_capture_supported()) return 77;
     constexpr std::int64_t capacity = 64;
-    const auto source = open_model_source(std::filesystem::u8path(argv[1]));
+    std::vector<std::filesystem::path> companions;
+    if (paths.size() == 2) companions.push_back(paths.back());
+    const auto source = open_model_source(paths.front(), std::move(companions));
     const auto loader = execution.weights.loader(*source, {}, {.target = execution.device});
     LayerPlacementConfig placement{{execution.device.index}};
     auto model = tyloi::models::load(source, config_json(*source), loader, placement,
-        {.context = capacity, .preallocate = true});
+        {.context = capacity, .preallocate = true, .kv_quantization = kv});
     auto* predictor = model->predictor();
     require(predictor != nullptr, "Fixture has no native predictor");
     const ForwardOptions options{.kv_capacity = capacity, .primary = execution.device.index};
@@ -77,6 +108,17 @@ int main(int argc, char** argv) try {
     };
     for (int lane = 0; lane < 2; ++lane) { prime(eager[lane], lane); prime(graph[lane], lane); }
 
+    // Quantized projections can round differently at different row counts.
+    // Compare retained graphs to new captures at identical shapes on request.
+    const auto reference = [&](std::span<const MtpRow> rows) {
+        if (!fresh_graph) return predictor->batch_step(rows, options);
+        for (const auto& row : rows) row.state->release_graphs();
+        bool initialized = false;
+        auto result = engine::mtp::run_predictor_batch_graph(*model, *predictor, rows,
+            options, execution.executor, execution.weights, execution.budget, execution.device, initialized);
+        require(result && initialized, "Fresh reference graph was not captured");
+        return std::move(*result);
+    };
     int captures = 0, replays = 0;
     float maximum_error = 0;
     const auto check = [&](bool reverse, int count, ScalarType dtype) {
@@ -89,7 +131,7 @@ int main(int argc, char** argv) try {
             graph_rows.push_back({graph[lane].get(), h, t, {}});
             execution.budget.reserve(predictor->growth(*eager[lane], h, t, {}, options));
         }
-        const auto expected = predictor->batch_step(eager_rows, options);
+        const auto expected = reference(eager_rows);
         bool initialized = false;
         const auto actual = engine::mtp::run_predictor_batch_graph(*model, *predictor,
             graph_rows, options, execution.executor, execution.weights, execution.budget,
@@ -101,7 +143,7 @@ int main(int argc, char** argv) try {
             maximum_error = std::max(maximum_error, close(actual->at(row).sample_hidden, expected[row].sample_hidden));
             maximum_error = std::max(maximum_error, close(actual->at(row).chain_hidden, expected[row].chain_hidden));
             const auto scores = expected[row].sample_logits ? expected[row].sample_logits : model->logits(expected[row].sample_hidden);
-            maximum_error = std::max(maximum_error, close(actual->at(row).sample_logits, scores));
+            maximum_error = std::max(maximum_error, close(actual->at(row).sample_logits, scores, expected[row].sample_logits.defined()));
             require(eager_rows[row].state->position() == graph_rows[row].state->position(), "Predictor positions differ");
         }
     };
@@ -121,24 +163,27 @@ int main(int argc, char** argv) try {
         check(false, 1, dtype);
         check(false, 2, dtype);
     }
-    // Compare mixed accepted-history lengths against independently executed
-    // history and next-token steps, including repeated layout reuse.
+    // Exercise both mixed history lengths and repeated layout reuse.
     for (const auto widths : {std::array{1, 2}, std::array{2, 1}, std::array{2, 2},
                               std::array{1, 2}, std::array{2, 1}, std::array{2, 2}}) {
         std::vector<MtpRow> rows;
-        std::vector<MtpStep> expected;
+        std::vector<MtpRow> tails;
         for (int lane = 0; lane < 2; ++lane) {
             const auto h = ops::slice(hidden, 1, 4, 4 + widths[lane]);
             const auto t = ops::slice(ids, 1, 4, 4 + widths[lane]);
             execution.budget.reserve(predictor->growth(*eager[lane], h, t, {}, options));
-            if (widths[lane] > 1)
-                predictor->prefill(*eager[lane], ops::slice(h, 1, 0, widths[lane] - 1),
-                    ops::slice(t, 1, 0, widths[lane] - 1), {}, options);
-            expected.push_back(predictor->step(*eager[lane],
-                ops::slice(h, 1, widths[lane] - 1, widths[lane]),
-                ops::slice(t, 1, widths[lane] - 1, widths[lane]), {}, options));
+            if (fresh_graph) {
+                tails.push_back({eager[lane].get(), h, t, {}});
+            } else {
+                if (widths[lane] > 1)
+                    predictor->prefill(*eager[lane], ops::slice(h, 1, 0, widths[lane] - 1),
+                        ops::slice(t, 1, 0, widths[lane] - 1), {}, options);
+                tails.push_back({eager[lane].get(), ops::slice(h, 1, widths[lane] - 1, widths[lane]),
+                    ops::slice(t, 1, widths[lane] - 1, widths[lane]), {}});
+            }
             rows.push_back({graph[lane].get(), h, t, {}});
         }
+        const auto expected = reference(tails);
         bool initialized = false;
         const auto actual = engine::mtp::run_predictor_batch_graph(*model, *predictor, rows,
             options, execution.executor, execution.weights, execution.budget, execution.device, initialized);
@@ -149,23 +194,27 @@ int main(int argc, char** argv) try {
             maximum_error = std::max(maximum_error, close(actual->at(row).sample_hidden, expected[row].sample_hidden));
             maximum_error = std::max(maximum_error, close(actual->at(row).chain_hidden, expected[row].chain_hidden));
             const auto scores = expected[row].sample_logits ? expected[row].sample_logits : model->logits(expected[row].sample_hidden);
-            maximum_error = std::max(maximum_error, close(actual->at(row).sample_logits, scores));
+            maximum_error = std::max(maximum_error, close(actual->at(row).sample_logits, scores, expected[row].sample_logits.defined()));
             require(eager[row]->position() == graph[row]->position(), "Combined predictor history position differs");
         }
     }
-    // A rejected proposal can replay the last committed anchor together with
-    // the next token. It must reproduce advancing the untouched state once.
+    // Replay the last committed anchor together with the next token after rejection.
     {
         std::vector<MtpRow> rows;
-        std::vector<MtpStep> expected;
+        std::vector<MtpRow> tails;
         for (int lane = 0; lane < 2; ++lane) {
             const auto h = ops::slice(hidden, 1, 5, 7);
             const auto t = ops::slice(ids, 1, 5, 7);
-            expected.push_back(predictor->step(*eager[lane], ops::slice(h, 1, 1, 2),
-                ops::slice(t, 1, 1, 2), {}, options));
+            if (fresh_graph) {
+                predictor->trim_cache_to(*eager[lane], eager[lane]->position() - 1);
+                tails.push_back({eager[lane].get(), h, t, {}});
+            } else {
+                tails.push_back({eager[lane].get(), ops::slice(h, 1, 1, 2), ops::slice(t, 1, 1, 2), {}});
+            }
             predictor->trim_cache_to(*graph[lane], graph[lane]->position() - 1);
             rows.push_back({graph[lane].get(), h, t, {}});
         }
+        const auto expected = reference(tails);
         bool initialized = false;
         const auto actual = engine::mtp::run_predictor_batch_graph(*model, *predictor, rows,
             options, execution.executor, execution.weights, execution.budget, execution.device, initialized);
@@ -174,7 +223,7 @@ int main(int argc, char** argv) try {
             maximum_error = std::max(maximum_error, close(actual->at(row).sample_hidden, expected[row].sample_hidden));
             maximum_error = std::max(maximum_error, close(actual->at(row).chain_hidden, expected[row].chain_hidden));
             const auto scores = expected[row].sample_logits ? expected[row].sample_logits : model->logits(expected[row].sample_hidden);
-            maximum_error = std::max(maximum_error, close(actual->at(row).sample_logits, scores));
+            maximum_error = std::max(maximum_error, close(actual->at(row).sample_logits, scores, expected[row].sample_logits.defined()));
             require(eager[row]->position() == graph[row]->position(), "Replayed anchor changed predictor position");
         }
     }
@@ -198,7 +247,9 @@ int main(int argc, char** argv) try {
     }
     require(replays > previous_replays, "Request reset did not retain a reusable predictor graph");
     require(captures > 0 && replays > 0, "Test did not exercise capture and replay");
-    std::cout << "Batched predictor graph matches eager: captures=" << captures
+    if (fresh_graph) require(maximum_error == 0, "Replayed predictor did not match fresh captures exactly");
+    std::cout << "Batched predictor graph matches " << (fresh_graph ? "fresh captures" : "eager")
+        << ": captures=" << captures
         << " replays=" << replays << " max_abs_error=" << maximum_error << '\n';
     return 0;
 } catch (const std::exception& error) {

@@ -141,6 +141,7 @@ tyloi::engine::CountTokens parse_token_count_request(const json& body);
 json token_count_json(const tyloi::engine::TokenCount& result);
 tyloi::engine::ScoreText parse_score_request(const json& body);
 json likelihood_result_json(const tyloi::engine::LikelihoodResult& result);
+uint64_t parse_seed(const json& body);
 RequestInput parse_input(
     const json & body,
     bool chat,
@@ -186,9 +187,11 @@ std::vector<float> decode_audio_features(
 } // namespace tyloi::protocol
 
 namespace tyloi::protocol {
+std::shared_ptr<engine::Output> submit_request(const engine::ScheduledEngine& engine, engine::EngineRequest request);
+
 class CompletionStream {
 public:
-    CompletionStream(const engine::Engine& engine, RequestWork work, std::string id);
+    CompletionStream(const engine::ScheduledEngine& engine, RequestWork work, std::string id);
     CompletionStream(std::shared_ptr<engine::Output> request, bool streaming, std::function<void()> cancel);
     ~CompletionStream();
     std::optional<std::vector<common_chat_msg_diff>> next();
@@ -197,6 +200,9 @@ public:
     CompletionResult result;
     RequestMetrics metrics;
     std::size_t prompt_tokens = 0;
+    bool streaming() const noexcept { return streaming_; }
+    const bool include_usage = false;
+    const MfqSamplingParams sampling{};
 private:
     std::function<void()> cancel_;
     bool streaming_ = false;

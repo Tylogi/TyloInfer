@@ -163,6 +163,21 @@ public:
     }
 
     template <typename SameSnapshot>
+    StoreResult store_prefix(const std::string& session_id, State state, SameSnapshot&& same_snapshot) {
+        if (!session_id.empty()) return store(session_id, std::move(state), same_snapshot);
+        if (!enabled() || state.bytes > config_.max_bytes) return {};
+        // Reuse a private slot only for an identical anonymous checkpoint.
+        // Named sessions retain independent close and fork ownership.
+        for (const auto& [key, history] : states_) {
+            if (key.front() == '\x01' && history.size() == 1 && same_snapshot(history.front().state, state)) {
+                const std::string slot = key;
+                return store(slot, std::move(state), same_snapshot);
+            }
+        }
+        return store("\x01prefix-" + std::to_string(clock_ + 1), std::move(state), same_snapshot);
+    }
+
+    template <typename SameSnapshot>
     StoreResult store(
             const std::string& session_id,
             State state,

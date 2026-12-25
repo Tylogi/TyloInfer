@@ -4,7 +4,7 @@ import { SettingsProvider } from '../features/settings/SettingsProvider';
 import { DEFAULT_SETTINGS, SETTINGS_KEY } from '../features/settings/configuration';
 import { AppearanceControls } from './AppearanceControls';
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => { localStorage.clear(); });
 it('applies theme and language immediately without changing inference preferences', () => {
   localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...DEFAULT_SETTINGS, language: 'en', temperature: .37 }));
   render(<SettingsProvider><AppearanceControls /></SettingsProvider>);

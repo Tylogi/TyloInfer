@@ -314,7 +314,7 @@ std::optional<DenseTensor> Mlp::project_residual(const Projector& project,
                 try {
                     decoded = prefill_linear_weight(down);
                     output = empty_like(residual);
-                } catch (const MfqResourceExhausted&) {}
+                } catch (const ResourceExhausted&) {}
                 if (output.defined()) {
                     const auto stream = current_stream(input.get_device());
                     auto& blas = default_context(input.get_device())->blas(stream.stream());

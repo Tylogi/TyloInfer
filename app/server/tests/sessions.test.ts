@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -21,6 +22,100 @@ async function fixture(t: TestContext) {
 function request(overrides: Partial<BeginGeneration> = {}): BeginGeneration {
   return { requestId: 'first', expectedRevision: 0, messages: [{ role: 'user', content: 'hello' }], model: 'test-model', ...overrides };
 }
+
+test('an automatic SQLite rollback preserves the original write failure', async t => {
+  const { database } = await fixture(t);
+  database.connection.exec(`CREATE TEMP TRIGGER unavailable BEFORE INSERT ON settings
+    BEGIN SELECT RAISE(ROLLBACK,'storage unavailable'); END`);
+  assert.throws(() => database.transaction(() => database.transaction(() => {
+    database.setSetting('write', 1);
+  })), /storage unavailable/);
+  assert.equal(database.connection.isTransaction, false);
+  database.connection.exec('DROP TRIGGER unavailable');
+  database.transaction(() => database.setSetting('write', 2));
+  assert.equal(database.getSetting('write', 0), 2);
+});
+
+test('a second API on the same connection preserves live turns and cancels the owning request', async t => {
+  const { database, media, sessions } = await fixture(t);
+  const first = sessions.create();
+  const active = first.begin(request());
+  const sibling = new Sessions(database, media);
+  const mirror = sibling.get(first.id);
+  assert.equal(mirror.request('first').state, 'running');
+  const other = sibling.create();
+  const pending = other.begin(request());
+  assert.equal(mirror.cancel('first').state, 'cancelled');
+  assert.equal(active.signal?.aborted, true);
+  assert.throws(() => mirror.append([{ role: 'user', content: 'early' }], 1), { code: 'session_busy' });
+  first.release('first');
+  const next = first.begin(request({ requestId: 'next', expectedRevision: 1 }));
+  sibling.close();
+  assert.equal(pending.signal?.aborted, true);
+  assert.equal(next.signal?.aborted, false);
+  other.release('first');
+  first.complete('next', { role: 'assistant', content: 'done' });
+  first.release('next');
+  assert.equal(mirror.request('next').state, 'completed');
+});
+
+test('cleanup after a committed turn works even if SQLite becomes unavailable', async t => {
+  const { database, sessions } = await fixture(t);
+  for (const state of ['completed', 'cancelled', 'failed'] as const) {
+    const session = sessions.create();
+    session.begin(request());
+    assert.throws(() => session.release('first'), { code: 'generation_active' });
+    if (state === 'completed') session.complete('first', { role: 'assistant', content: 'answer' });
+    else if (state === 'cancelled') session.cancel('first');
+    else session.fail('first', 'turn failed');
+    const unavailable = t.mock.method(database.connection, 'prepare', () => {
+      throw Object.assign(new Error('read failure'), { code: 'ERR_SQLITE_ERROR', errcode: 10 });
+    });
+    try { session.release('first'); }
+    finally { unavailable.mock.restore(); }
+    assert.equal(session.request('first').state, state);
+    assert.equal(session.begin(request({ requestId: 'retry', expectedRevision: session.snapshot().revision })).started, true);
+    session.cancel('retry');
+    session.release('retry');
+  }
+});
+
+test('failed cancellation storage cannot strand an active request after space returns', async t => {
+  const { database, sessions } = await fixture(t);
+  const session = sessions.create({});
+  const started = session.begin(request());
+  database.connection.exec(`CREATE TEMP TRIGGER unavailable BEFORE UPDATE OF state ON session_requests
+    BEGIN SELECT RAISE(ABORT,'storage unavailable'); END`);
+  assert.throws(() => session.cancel('first'), { status: 503, code: 'session_storage_unavailable' });
+  assert.equal(started.signal?.aborted, true);
+  assert.throws(() => session.complete('first', { role: 'assistant', content: 'late' }),
+    { code: 'session_storage_unavailable' });
+  session.release('first');
+  assert.throws(() => session.begin(request()), { code: 'session_storage_unavailable' });
+  database.connection.exec('DROP TRIGGER unavailable');
+  const recovered = sessions.get(session.id);
+  assert.equal(recovered.request('first').state, 'interrupted');
+  assert.equal(recovered.begin(request()).started, false);
+  assert.equal(recovered.messages().length, 1);
+  const next = recovered.begin(request({ requestId: 'retry', expectedRevision: 1 }));
+  assert.equal(next.started, true);
+  recovered.complete('retry', { role: 'assistant', content: 'ok' });
+  recovered.release('retry');
+  assert.equal(recovered.request('retry').state, 'completed');
+});
+
+test('shutdown interrupts every active stream even while SQLite refuses updates', async t => {
+  const { database, sessions } = await fixture(t);
+  const turns = Array.from({ length: 3 }, () => sessions.create({}));
+  const work = turns.map(session => session.begin(request()));
+  database.connection.exec(`CREATE TEMP TRIGGER unavailable BEFORE UPDATE OF state ON session_requests
+    BEGIN SELECT RAISE(ROLLBACK,'storage unavailable'); END`);
+  sessions.close();
+  for (const task of work) assert.equal(task.signal?.aborted, true);
+  for (const session of turns) session.release('first');
+  database.connection.exec('DROP TRIGGER unavailable');
+  for (const session of turns) assert.equal(session.request('first').state, 'interrupted');
+});
 
 test('identity, transaction rollback, and revisions protect session state', async (t) => {
   const { database, sessions } = await fixture(t);
@@ -54,13 +149,36 @@ test('media preflight cannot overwrite a newer turn or repeat a completed reques
   const stale = session.prepare(request({ requestId: 'different' }));
   assert.ok(first.start && retry.start && stale.start);
   assert.equal(first.start().started, true);
-  assert.throws(() => retry.start!(), { code: 'generation_active' });
+  assert.throws(() => retry.start(), { code: 'generation_active' });
   session.complete('first', { role: 'assistant', content: 'ok' });
   session.release('first');
   assert.equal(retry.start().started, false);
-  assert.throws(() => stale.start!(), { code: 'revision_conflict' });
+  assert.throws(() => stale.start(), { code: 'revision_conflict' });
   assert.equal(session.messages().length, 2);
   assert.equal(session.requests().length, 1);
+});
+
+test('deferred input callbacks cannot duplicate messages or discard a retry with the same ID', async t => {
+  const { sessions, media } = await fixture(t);
+  const file = await media.put(Buffer.from('video'), { name: 'video.mp4', mimeType: 'video/mp4' });
+  const session = sessions.create();
+  const start = () => session.prepare(request({
+    messages: [{ role: 'user', content: [{ type: 'video', mediaId: file.id }] }],
+  })).start!({ deferMedia: true }).pendingInput!;
+  const first = start();
+  first.discard();
+  const retry = start();
+  first.commit();
+  first.discard();
+  assert.equal(session.request('first').state, 'running');
+  assert.equal(session.messages().length, 0);
+  retry.commit();
+  retry.commit();
+  retry.discard();
+  assert.equal(session.messages().length, 1);
+  assert.equal(session.snapshot().revision, 1);
+  assert.equal(session.complete('first', { role: 'assistant', content: 'done' }).state, 'completed');
+  session.release('first');
 });
 
 test('replays completed requests and rejects reuse with a different payload', async (t) => {
@@ -76,6 +194,57 @@ test('replays completed requests and rejects reuse with a different payload', as
   assert.deepEqual(replay.record.metrics, { tokens: 2 });
   assert.equal(session.messages().length, 2);
   assert.throws(() => session.begin(request({ model: 'another-model' })), { code: 'request_conflict' });
+});
+
+test('replaying a long session uses its original history without storing a copy per turn', async t => {
+  const { sessions, database } = await fixture(t);
+  const session = sessions.create();
+  const inputs: BeginGeneration[] = [];
+  const body = 'x'.repeat(4096);
+  for (let i = 0; i < 64; ++i) {
+    const input = request({ requestId: String(i), expectedRevision: 2 * i,
+      messages: [{ role: 'user', content: 'input ' + i + body }] });
+    inputs.push(input);
+    session.begin(input);
+    session.complete(input.requestId, { role: 'assistant', content: 'output ' + i });
+    session.release(input.requestId);
+  }
+  for (const index of [0, 31, 63]) {
+    const replay = session.begin(inputs[index]!);
+    assert.equal(replay.started, false);
+    assert.equal(replay.messages.length, index * 2 + 1);
+    assert.equal(replay.messages.at(-1)?.content, 'input ' + index + body);
+    if (index) assert.equal(replay.messages.at(-2)?.content, 'output ' + (index - 1));
+    assert.ok(Object.isFrozen(replay.messages));
+  }
+  const { bytes } = database.connection.prepare(
+    'SELECT SUM(length(CAST(snapshot AS BLOB))) AS bytes FROM session_requests WHERE session_id=?',
+  ).get(session.id) as { bytes: number };
+  assert.ok(bytes < 128 * inputs.length, 'snapshot bytes: ' + bytes);
+  assert.equal(session.requests().length, inputs.length);
+
+  const original = session.messages();
+  session.rewind(original[63]!.id, session.snapshot().revision);
+  assert.equal(session.requests().length, 32);
+  assert.equal(session.begin(inputs[31]!).messages.length, 63);
+  assert.throws(() => session.request('32'), { code: 'generation_not_found' });
+  database.connection.prepare('UPDATE session_requests SET snapshot=? WHERE session_id=? AND request_id=?')
+    .run(JSON.stringify(inputs[0]!.messages), session.id, '0');
+  assert.deepEqual(session.begin(inputs[0]!).messages, inputs[0]!.messages);
+});
+
+test('rewinding removes an empty-input cancelled turn that depended on removed history', async t => {
+  const { sessions } = await fixture(t);
+  const session = sessions.create();
+  const { messages } = session.append([{ role: 'user', content: 'before' }, { role: 'assistant', content: 'after' }], 0);
+  const input = request({ messages: [], expectedRevision: 1 });
+  session.begin(input);
+  session.cancel('first');
+  session.release('first');
+  assert.equal(session.begin(input).messages.length, 2);
+  session.rewind(messages[0]!.id, 1);
+  session.append([{ role: 'assistant', content: 'new' }], session.snapshot().revision);
+  assert.throws(() => session.request('first'), { code: 'generation_not_found' });
 });
 
 test('cancellation is available immediately and prevents a late output commit', async (t) => {
@@ -106,9 +275,9 @@ test('forks share historical messages while rewind and delete preserve other ses
   const { sessions } = await fixture(t);
   const original = sessions.create();
   const added = original.append([{ role: 'user', content: 'one' }, { role: 'assistant', content: 'two' }], 0).messages;
-  const fork = original.fork(added[1]!.id, { title: 'Branch', expectedRevision: 1 });
+  const fork = original.fork(added[1].id, { title: 'Branch', expectedRevision: 1 });
   assert.deepEqual(fork.messages().map((message) => message.id), added.map((message) => message.id));
-  original.rewind(added[0]!.id, 1);
+  original.rewind(added[0].id, 1);
   assert.deepEqual(original.messages().map((message) => message.content), ['one']);
   assert.deepEqual(fork.messages().map((message) => message.content), ['one', 'two']);
   original.delete();
@@ -116,7 +285,7 @@ test('forks share historical messages while rewind and delete preserve other ses
   assert.equal(fork.messages().length, 2);
   fork.archive();
   assert.throws(() => fork.append([{ role: 'user', content: 'blocked' }], 2), { code: 'session_archived' });
-  assert.equal(sessions.list({ archived: true })[0]!.id, fork.id);
+  assert.equal(sessions.list({ archived: true })[0].id, fork.id);
   fork.archive(false);
   fork.append([{ role: 'user', content: 'three' }], fork.snapshot().revision);
   assert.equal(fork.messages().length, 3);
@@ -133,11 +302,36 @@ test('exports and imports referenced media with a new session identity', async (
   const imported = await sessions.import(archive);
   assert.notEqual(imported.id, original.id);
   assert.deepEqual(imported.snapshot().metadata, { topic: 'test' });
-  assert.deepEqual(imported.messages()[0]!.content, original.messages()[0]!.content);
-  assert.notEqual(imported.messages()[0]!.id, original.messages()[0]!.id);
+  assert.deepEqual(imported.messages()[0].content, original.messages()[0].content);
+  assert.notEqual(imported.messages()[0].id, original.messages()[0].id);
   await assert.rejects(sessions.import({ ...archive, media: [] }), { code: 'invalid_archive' });
-  await assert.rejects(sessions.import({ ...archive, media: [{ ...archive.media[0]!, data: Buffer.from('tampered').toString('base64') }] }), { code: 'invalid_archive' });
+  await assert.rejects(sessions.import({ ...archive, media: [{ ...archive.media[0], data: Buffer.from('tampered').toString('base64') }] }), { code: 'invalid_archive' });
   assert.equal(sessions.list().length, 2);
+});
+
+test('imports large attachments without retaining partial files or overwriting shared records on failure', async t => {
+  const { database, sessions, media } = await fixture(t);
+  const details = { name: 'sample.bin', mimeType: 'application/octet-stream' };
+  const shared = await media.put(Buffer.from('shared'), details);
+  const bytes = Buffer.alloc(4 * 1024 * 1024 + 1, 0x37);
+  const id = createHash('sha256').update(bytes).digest('hex');
+  const original = sessions.create();
+  original.append([{ role: 'user', content: [{ type: 'document', mediaId: shared.id }] }], 0);
+  const archive = await original.export();
+  archive.media.push({ ...details, id, data: bytes.toString('base64') });
+  archive.messages.push({ role: 'user', content: [{ type: 'document', mediaId: id }] });
+  for (const data of ['a', 'a===', '==ab', 'ab=c', 'abc!']) {
+    await assert.rejects(sessions.import({ ...archive, media: [{ ...archive.media[1]!, data }] }), { code: 'invalid_archive' });
+  }
+  database.connection.exec("CREATE TRIGGER reject_import BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT,'reject import'); END;");
+  await assert.rejects(sessions.import(archive), /reject import/);
+  assert.deepEqual(await readdir(media.directory), [shared.id]);
+  assert.throws(() => media.get(id), { code: 'media_not_found' });
+  assert.equal(sessions.list().length, 1);
+  database.connection.exec('DROP TRIGGER reject_import');
+  const restored = await sessions.import(archive);
+  assert.deepEqual((await restored.export()).media, archive.media);
+  assert.equal((await media.read(shared.id)).toString(), 'shared');
 });
 
 test('visual history is checked before a new turn and preserved across replay, import and rewind', async t => {
@@ -157,7 +351,7 @@ test('visual history is checked before a new turn and preserved across replay, i
   assert.equal(session.begin(input, () => assert.fail('replay consulted the model')).started, false);
   const imported = await sessions.import(await session.export());
   assert.deepEqual(imported.messages().map(m => m.content), [[video], [video], 'same video']);
-  session.rewind(first!.id, session.snapshot().revision);
+  session.rewind(first.id, session.snapshot().revision);
   assert.deepEqual(session.messages().map(m => m.content), [[video]]);
 });
 
@@ -203,7 +397,7 @@ test('presets persist and validation rejects unknown media and invalid data', as
   const preset = sessions.presets.create({ name: 'Careful', model: 'example', options: { temperature: 0.2 } });
   assert.equal(sessions.presets.get(preset.id).options.temperature, 0.2);
   sessions.presets.update(preset.id, { name: 'Quick', options: { temperature: 0.8 } });
-  assert.equal(sessions.presets.list()[0]!.name, 'Quick');
+  assert.equal(sessions.presets.list()[0].name, 'Quick');
   sessions.presets.delete(preset.id);
   assert.throws(() => sessions.presets.get(preset.id), { code: 'preset_not_found' });
   const session = sessions.create();

@@ -1,3 +1,4 @@
+import type { ToastOptions } from './toast';
 // Service shapes the shared display layer is handed by each application.
 // Studio implements them with HTTP and its own stores; the plugin Client
 // implements them with host RPC. The shared layer only sees these shapes.
@@ -6,9 +7,9 @@ import type { JobResource, ModelCacheProfile, RuntimeInstance, RuntimeStatus } f
 import type { KvMemorySettings, KvQuantizationSettings, QsaKvStorageSettings } from './runtime';
 
 export interface SharedToast {
-  success: (message: string, options?: { title?: string; duration?: number; id?: string }) => string;
-  warning: (message: string, options?: { title?: string; duration?: number; id?: string }) => string;
-  error: (message: string, options?: { title?: string; duration?: number; id?: string }) => string;
+  success: (message: string, options?: ToastOptions) => string;
+  warning: (message: string, options?: ToastOptions) => string;
+  error: (message: string, options?: ToastOptions) => string;
 }
 
 export type UseModelCacheProfiles = (models: string[], enabled?: boolean) => {

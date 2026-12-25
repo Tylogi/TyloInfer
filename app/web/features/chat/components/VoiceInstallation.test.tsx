@@ -19,7 +19,7 @@ it('installs voice as a Download and opens its progress queue', async () => {
   vi.mocked(voiceApi.download).mockResolvedValue(download);
   render(<MemoryRouter initialEntries={['/chat']}><Fixture/></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button',{name:'Install voice output'}));
-  await waitFor(()=>expect(screen.getByRole('status')).toHaveTextContent('/model-hub?tab=downloads'));
+  await waitFor(()=> { expect(screen.getByRole('status')).toHaveTextContent('/model-hub?tab=downloads'); });
   expect(voiceApi.download).toHaveBeenCalledOnce();
   expect(useDownloadStore.getState().downloads).toEqual([download]);
 });
@@ -35,7 +35,7 @@ it('restores an existing download without submitting another one', async () => {
 it('refreshes model capabilities when the component is ready', async () => {
   vi.mocked(voiceApi.status).mockResolvedValue({state:'ready',downloadId:'voice-download',totalBytes:1024});
   render(<MemoryRouter><VoiceInstallation/></MemoryRouter>);
-  await waitFor(()=>expect(refreshRuntime).toHaveBeenCalledOnce());
+  await waitFor(()=> { expect(refreshRuntime).toHaveBeenCalledOnce(); });
   expect(screen.queryByLabelText('Voice output component')).not.toBeInTheDocument();
 });
 
@@ -44,6 +44,6 @@ it('retries a failed voice download', async () => {
   vi.mocked(voiceApi.download).mockResolvedValue({id:'voice-download',directory:'voice',status:'queued',bytesDownloaded:0,bytesPerSecond:0,totalBytes:1024,files:[],error:null,createdAt:'',updatedAt:''});
   render(<MemoryRouter><Fixture/></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button',{name:'Retry voice download'}));
-  await waitFor(()=>expect(useDownloadStore.getState().downloads[0]?.id).toBe('voice-download'));
+  await waitFor(()=> { expect(useDownloadStore.getState().downloads[0]?.id).toBe('voice-download'); });
   expect(voiceApi.download).toHaveBeenCalledOnce();
 });

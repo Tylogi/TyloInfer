@@ -38,9 +38,13 @@ export function useChatInference(mode: SessionMode) {
     [settings, mode, runtime, realtime],
   );
   const instance = instances.find((item) => item.model === model && item.state !== 'failed');
-  const thinkingSupported = runtime?.chat_template_capabilities?.thinking?.supported === true;
-  const reasoningValues =
-    runtime?.chat_template_capabilities?.reasoning_effort?.values ?? EMPTY_REASONING_VALUES;
+  const template = !runtime?.model || runtime.model === model ? runtime?.chat_template_capabilities : undefined;
+  const thinkingSupported = template?.thinking?.supported === true;
+  const effort = template?.reasoning_effort;
+  const reasoningValues = (effort?.supported ?? thinkingSupported)
+    ? effort?.values ?? EMPTY_REASONING_VALUES : EMPTY_REASONING_VALUES;
+  const reasoningEffort = (!thinkingSupported || effectiveSettings.enableThinking) &&
+    reasoningValues.includes(effectiveSettings.reasoningEffort) ? effectiveSettings.reasoningEffort : null;
   const capabilities = runtimeContext.capabilities?.model === model ? runtimeContext.capabilities : null;
   const visionSupported = Boolean(
     capabilities?.model_capabilities.features.image_input ||
@@ -103,9 +107,9 @@ export function useChatInference(mode: SessionMode) {
       enable_thinking: thinkingSupported && effectiveSettings.enableThinking,
       enable_vision: effectiveSettings.enableVision,
       enable_mtp: mtpSupported && mtpAvailable && effectiveSettings.enableMtp,
-      reasoning_effort: effectiveSettings.reasoningEffort || null,
+      reasoning_effort: reasoningEffort,
     }),
-    [effectiveSettings, thinkingSupported, mtpSupported, mtpAvailable],
+    [effectiveSettings, thinkingSupported, reasoningEffort, mtpSupported, mtpAvailable],
   );
 
   const updateGlobalInference = useCallback(

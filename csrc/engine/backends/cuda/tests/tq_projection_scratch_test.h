@@ -209,7 +209,7 @@ inline void verify_tq_parallel_prefill_budget() {
             context->set_memory_limit(live + allowance - reusable);
             bool rejected = false;
             try { auto impossible = empty({64 * std::int64_t(mib)}, options.dtype(kUInt8)); }
-            catch (const MfqResourceExhausted&) { rejected = true; (void)cudaGetLastError(); }
+            catch (const ResourceExhausted&) { rejected = true; (void)cudaGetLastError(); }
             if (!rejected) throw std::runtime_error("TQ pressure fixture did not reject the preferred allocation");
             const auto fallback = tq::project(weight, &resources.blas(), input, &resources).cpu().contiguous();
             if (fallback.nbytes() != expected.nbytes() || std::memcmp(fallback.data_ptr(), expected.data_ptr(), expected.nbytes()))

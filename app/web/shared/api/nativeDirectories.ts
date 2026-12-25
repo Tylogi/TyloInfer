@@ -1,4 +1,3 @@
-import type { ModelDirectoryList } from '@shared/types/api';
 import { request } from './client';
 import { directoryView } from '@shared/views/directories';
 import type { Listing } from '@shared/views/directories';

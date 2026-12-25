@@ -1,5 +1,6 @@
 #include "engine/engine.h"
 #include "engine/scheduler/scheduler.h"
+#include "engine/requests/policy.h"
 #include "engine/generation/batch/batch.h"
 #include "engine/generation/batch/ops.h"
 #include "engine/generation/mtp/metrics.h"
@@ -301,8 +302,13 @@ Engine::~Engine() {
     }
 }
 
-void Engine::stop_reload() noexcept {
-    if (reload_worker_.joinable()) reload_worker_.join();
+void Engine::pause_execution() {
+    auto scope = enter();
+    if (weights_) weights_->drain();
+    if (executor_) executor_->drain();
+}
+bool Engine::can_pause_execution() const {
+    return !executor_ || executor_->can_pause();
 }
 
 EngineInfo Engine::describe() const { return info_; }
@@ -321,7 +327,7 @@ void Engine::prepare_request(Request& request, bool batched) try {
     engine::prepare_request(request, text_.get(), info_, batched, model_->predictor() != nullptr);
     borrow_execution_storage(request);
     if (auto* predictor = model_->predictor(); predictor && !predictor->weights_ready() &&
-            request.input.sampling.enable_mtp && request.input.sampling.max_tokens > 1) {
+            needs_mtp(request.input.sampling)) {
         const bool trace = environment_enabled("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
         auto phase_start = std::chrono::steady_clock::now();
         const auto report_phase = [&](const char* phase) {
@@ -348,7 +354,7 @@ void Engine::prepare_request(Request& request, bool batched) try {
             report_phase("submit");
             executor_->reclaim(config_.device);
             report_phase("reclaim");
-        } catch (const MfqResourceExhausted& error) {
+        } catch (const ResourceExhausted& error) {
             request.output.reset();
             request.input = {};
             throw InferenceInputError(InferenceInputErrorCode::ContextLength, error.what());
@@ -376,7 +382,7 @@ void Engine::prepare_request(Request& request, bool batched) try {
                 fresh->predictor = fresh->make_predictor(*predictor);
             idle_state_ = std::move(fresh);
             serial_state_ = idle_state_.get();
-        } catch (const MfqResourceExhausted& error) {
+        } catch (const ResourceExhausted& error) {
             request.output.reset();
             request.input = {};
             throw InferenceInputError(InferenceInputErrorCode::ContextLength, error.what());
@@ -392,10 +398,10 @@ void Engine::prepare_request(Request& request, bool batched) try {
         throw std::logic_error("native engine state is already in use");
     }
     if (auto* predictor = model_->predictor(); predictor && predictor->weights_ready() &&
-            request.input.sampling.enable_mtp && request.input.sampling.max_tokens > 1 && !idle_state_->predictor) {
+            needs_mtp(request.input.sampling) && !idle_state_->predictor) {
         try {
             idle_state_->predictor = idle_state_->make_predictor(*predictor);
-        } catch (const MfqResourceExhausted& error) {
+        } catch (const ResourceExhausted& error) {
             request.output.reset();
             request.input = {};
             throw InferenceInputError(InferenceInputErrorCode::ContextLength, error.what());
@@ -631,8 +637,6 @@ bool Engine::can_batch(const EngineRequest& request) const {
     return batch_ && batch_->accepts(request);
 }
 
-bool Engine::exclusive() const { return false; }
-
 void Engine::execute(const std::vector<RequestId>& eligible) {
     if (batch_) batch_->step(eligible);
 }
@@ -668,18 +672,16 @@ SessionResult Engine::set_budget(const SessionCommand& command) {
     return change.apply();
 }
 
-void Engine::reset_states(std::int64_t batch) { scheduler_->reset_states(batch); }
-
-void Scheduler::reset_states(std::int64_t batch) {
-    for (auto& [id, request] : requests_) {
+void Engine::reset_states(std::int64_t batch) {
+    for (auto& [id, request] : scheduler_->requests_) {
         if (!request.state) continue;
         auto& state = *request.state;
-        engine_.budget_->reserve(state.graph_exit_growth());
+        budget_->reserve(state.graph_exit_growth());
         state.release_graphs();
-        engine_.budget_->reserve(state.reset_growth(batch));
+        budget_->reserve(state.reset_growth(batch));
         state.reset(batch);
-        if (auto* predictor = engine_.model_->predictor(); predictor && state.predictor) {
-            engine_.budget_->reserve(predictor->reset_growth(*state.predictor, batch));
+        if (auto* predictor = model_->predictor(); predictor && state.predictor) {
+            budget_->reserve(predictor->reset_growth(*state.predictor, batch));
             predictor->reset(*state.predictor, batch);
         }
     }

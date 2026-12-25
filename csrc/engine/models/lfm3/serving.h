@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include "assets.h"
 
 namespace tyloi::engine { class Engine; }
 

@@ -1,6 +1,6 @@
 #include "dependent.cuh"
 // Exact singleton specialization. Core retains state ownership and checkpoints.
-#include "gdn.h"
+#include "plugins/cuda/qwen4/gdn.h"
 #include "engine/backends/cuda/kernels/recurrent/gdn/decode_columns.cuh"
 #include "engine/backends/cuda/kernels/recurrent/gdn/input.cuh"
 #include "engine/backends/cuda/kernels/reduce.cuh"

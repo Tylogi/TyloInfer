@@ -1,6 +1,7 @@
 #include "model.h"
 #include "decision.h"
 
+#include "engine/io/path.h"
 #include "engine/weights/source/gguf.h"
 #include "engine/weights/source/json.h"
 #include "engine/weights/source/read.h"
@@ -18,8 +19,10 @@
 namespace tyloi {
 
 std::shared_ptr<const ModelSource> open_model_source(
-        const std::filesystem::path& path,
+        const std::filesystem::path& requested,
         std::vector<std::filesystem::path> gguf_companions) {
+    const auto path = native_path(requested);
+    for (auto& companion : gguf_companions) companion = native_path(companion);
     for (const char* environment :
          {"TYLOINFER_TENSOR_OVERLAY", "TYLOINFER_EXPERT_OVERLAY"}) {
         const char* overlay = std::getenv(environment);

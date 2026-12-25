@@ -1,29 +1,23 @@
 import { expect, test } from '@playwright/test';
 import { mockStudioServer } from './mockServer';
-
 for (const language of ['zh-CN', 'en'] as const) {
-  test(`overview shows and copies the actual API URLs and refreshes changed ports (${language})`, async ({ page }, testInfo) => {
+  test(`overview shows and copies the running API URLs (${language})`, async ({ page }, testInfo) => {
     const state = await mockStudioServer(page, { language });
-    let port: number | null = 8091;
     await page.addInitScript(() => {
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
         writeText: async (value: string) => { document.documentElement.dataset.copiedEndpoint = value; },
       } });
     });
-    await page.route('**/api/v1/runtime/listener', route => route.fulfill({ json: {
-      host: '127.0.0.1', port: 8090, anthropic_port: port, configurable: true,
-    } }));
     await page.goto('/inference');
     const panel = page.locator('.overview-endpoint-panel');
     const serviceOrigin = new URL(page.url()).origin;
-    await expect(panel.locator('code')).toHaveText([`${serviceOrigin}/v1`, 'http://127.0.0.1:8091/v1/messages', `${serviceOrigin}/v1/systemone`]);
+    await expect(panel.locator('code')).toHaveText([`${serviceOrigin}/v1`, `${serviceOrigin}/v1/messages`, `${serviceOrigin}/v1/systemone`]);
     await panel.getByRole('button', { name: language === 'en' ? 'Copy OpenAI endpoint' : '复制 OpenAI 端点' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-copied-endpoint', `${serviceOrigin}/v1`);
     await panel.getByRole('button', { name: language === 'en' ? 'Copy Anthropic endpoint' : '复制 Anthropic 端点' }).click();
-    await expect(page.locator('html')).toHaveAttribute('data-copied-endpoint', 'http://127.0.0.1:8091/v1/messages');
-    port = 8092;
-    await page.evaluate(() => dispatchEvent(new Event('focus')));
-    await expect(panel.locator('code')).toHaveText([`${serviceOrigin}/v1`, 'http://127.0.0.1:8092/v1/messages', `${serviceOrigin}/v1/systemone`]);
+    await expect(page.locator('html')).toHaveAttribute('data-copied-endpoint', `${serviceOrigin}/v1/messages`);
+    await panel.getByRole('button', { name: language === 'en' ? 'Copy Jev endpoint' : '复制 Jev 端点' }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-copied-endpoint', `${serviceOrigin}/v1/systemone`);
     await panel.scrollIntoViewIfNeeded();
     const endpointBounds = await panel.boundingBox();
     const sessionBounds = await page.locator('.overview-session-panel').boundingBox();
@@ -37,59 +31,55 @@ for (const language of ['zh-CN', 'en'] as const) {
     })).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.locator('.overview-footer-grid').screenshot({ path: testInfo.outputPath('overview-api-endpoints.png'), animations: 'disabled' });
-    port = null;
-    await page.evaluate(() => dispatchEvent(new Event('focus')));
-    await expect(panel.getByRole('button', { name: language === 'en' ? 'Copy Anthropic endpoint' : '复制 Anthropic 端点' })).toBeDisabled();
     expect(state.requests.filter(request => /^(POST|PUT|DELETE) /.test(request))).toEqual([]);
   });
 
-  test(`independent API ports apply on blur and Enter with error feedback (${language})`, async ({ page }, testInfo) => {
+  test(`host and port changes wait for manual restart and leave the page connected (${language})`, async ({ page }) => {
     await mockStudioServer(page, { language });
     const writes: unknown[] = [];
-    let anthropicPort = 8091;
-    await page.route('**/api/v1/runtime/listener', async route => {
-      if (route.request().method() === 'PUT') {
-        const body = route.request().postDataJSON();
-        writes.push(body);
-        if (body.port === 8093) {
-          return route.fulfill({ status: 409, json: { error: { code: 'listener_port_in_use', message: 'the requested port is already in use' } } });
-        }
-        anthropicPort = body.port;
-      }
-      return route.fulfill({ json: { host: '127.0.0.1', port: 8090, anthropic_port: anthropicPort, configurable: true } });
+    const listener = { host: '127.0.0.1', port: 8090 };
+    const saved = { ...listener };
+    await page.route('**/api/server', route => route.fulfill({ json: {
+      server: 'studio-test', authentication: true, listener, configuredHost: saved.host, configuredPort: saved.port,
+    } }));
+    await page.route('**/api/server/listener', route => {
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      Object.assign(saved, body);
+      return route.fulfill({ json: saved });
     });
     await page.goto('/runtime');
     const panel = page.locator('.server-api-panel');
-    const oai = panel.getByRole('spinbutton', { name: language === 'en' ? 'OpenAI port' : 'OpenAI 端口' });
-    const anthropic = panel.getByRole('spinbutton', { name: language === 'en' ? 'Anthropic port' : 'Anthropic 端口' });
-    await expect(anthropic).toHaveValue('8091');
-    await expect(panel.getByRole('button', { name: /Save server|保存服务器/ })).toHaveCount(0);
+    const port = panel.getByRole('spinbutton', { name: language === 'en' ? 'OpenAI port' : 'OpenAI 端口' });
+    await expect(port).toHaveValue('8090');
+    await expect(panel.getByRole('spinbutton', { name: /Anthropic/ })).toHaveCount(0);
+    await expect(panel).toContainText('/v1/messages');
+    await panel.evaluate(element => { element.setAttribute('data-session', 'original'); });
+    await port.fill('8092');
     expect(writes).toEqual([]);
-    await anthropic.fill('8092');
-    expect(writes).toEqual([]);
-    await anthropic.press('Enter');
-    await expect.poll(() => writes).toEqual([{ port: 8092, protocol: 'anthropic' }]);
-    await expect(anthropic).toBeEnabled();
-    await anthropic.blur();
-    expect(writes).toHaveLength(1);
-    await expect(panel.getByText('http://127.0.0.1:8092/v1/messages')).toBeVisible();
-    await expect(oai).toHaveValue('8090');
-    await anthropic.fill('8090');
-    await anthropic.blur();
-    await expect(panel.getByRole('alert')).toContainText(language === 'en' ? 'cannot share a port' : '不能使用同一个端口');
-    await expect(anthropic).toHaveValue('8092');
-    expect(writes).toHaveLength(1);
-    await anthropic.fill('8093');
-    await anthropic.blur();
-    await expect(panel.getByRole('alert')).toContainText(language === 'en' ? 'Port is already in use' : '端口已被其它服务占用');
-    await expect(anthropic).toHaveValue('8092');
-    await expect(panel.getByText('http://127.0.0.1:8092/v1/messages')).toBeVisible();
-    await anthropic.fill('65536');
-    await anthropic.blur();
+    await port.press('Enter');
+    await expect(panel.getByRole('status')).toContainText(language === 'en' ? 'Restart the service manually' : '手动重启服务后生效');
+    await expect(panel).toHaveAttribute('data-session', 'original');
+    await expect(panel.getByText('http://127.0.0.1:8090/v1')).toBeVisible();
+    await expect(port).toHaveValue('8092');
+    const toggle = panel.getByRole('switch', { name: language === 'en' ? 'Allow access from other devices' : '允许其他设备访问' });
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+    await expect(panel.getByRole('status')).toContainText(language === 'en' ? 'Restart the service manually' : '手动重启服务后生效');
+    await expect(panel).toHaveAttribute('data-session', 'original');
+    await expect(panel.getByText('http://127.0.0.1:8090/v1')).toBeVisible();
+    await page.reload();
+    await expect(toggle).toBeChecked();
+    await expect(port).toHaveValue('8092');
+    await expect(panel.getByText(/127\.0\.0\.1.*0\.0\.0\.0/)).toBeVisible();
+    await port.fill('65536');
+    await port.blur();
     await expect(panel.getByRole('alert')).toHaveText(language === 'en'
       ? 'Port must be an integer between 1 and 65535' : '端口必须为 1–65535 的整数');
-    expect(writes).toHaveLength(2);
+    expect(writes).toEqual([{ port: 8092 }, { host: '0.0.0.0' }]);
+    await port.fill('9123');
+    await port.blur();
+    await expect.poll(() => writes.at(-1)).toEqual({ port: 9123 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await panel.screenshot({ path: testInfo.outputPath('api-ports.png'), animations: 'disabled' });
   });
 }

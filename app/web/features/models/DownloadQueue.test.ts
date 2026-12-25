@@ -12,7 +12,7 @@ describe('downloadEtaSeconds', () => {
   });
 
   it.each(['queued', 'cancelling', 'succeeded', 'failed', 'cancelled', 'interrupted'] as const)(
-    'does not predict for %s tasks', status => expect(downloadEtaSeconds({ ...job, status })).toBeNull());
+    'does not predict for %s tasks', status => { expect(downloadEtaSeconds({ ...job, status })).toBeNull(); });
 
   it.each([
     {}, { downloaded_bytes: 25 }, { downloaded_bytes: 25, total_bytes: 100 },

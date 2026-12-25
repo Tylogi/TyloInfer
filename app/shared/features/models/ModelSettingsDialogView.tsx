@@ -4,7 +4,8 @@ import type { ReactNode } from 'react';
 import { SettingRow } from '@shared/ui/display';
 import { errorMessage } from '@shared/formatters';
 import type { SharedRuntimeApi } from '@shared/types/runtime-api';
-import { useSharedDisplay } from '@shared/presentation';
+import { useSharedDisplay, useSharedJobStore } from '@shared/presentation';
+import { activeInstanceFor, modelLoadState } from '@shared/features/models/ModelLoadProgress';
 
 
 import { ModelLoadPolicy } from '@shared/features/models/ModelLoadPolicy';
@@ -13,12 +14,39 @@ import { ggufShard } from '@shared/inference/models/gguf-shard';
 
 import type { ModelCatalog } from '@shared/types/catalog';
 
-export function ModelSettingsDialogView({ catalog, refreshRuntime, connectionScope, configureInstance, renderContext, renderLoadContext, apiEndpoint, disabled = false, loadReady = true, onLoad, onSave, externalError, dflash2 }: {
-  catalog: ModelCatalog; refreshRuntime: () => Promise<unknown>; connectionScope: () => () => boolean;
-  configureInstance: (...args: Parameters<SharedRuntimeApi['configureInstance']>) => Promise<Awaited<ReturnType<SharedRuntimeApi['configureInstance']>> | null>;
-  renderContext: (modelName: string) => ReactNode; renderLoadContext: () => ReactNode; apiEndpoint?: string; disabled?: boolean; externalError?: ReactNode; dflash2?: ReactNode;
-  loadReady?: boolean; onLoad?: () => Promise<unknown>; onSave?: () => Promise<unknown>;
-}) {
+interface ModelSettingsDialogViewProps {
+  catalog: ModelCatalog;
+  refreshRuntime: () => Promise<unknown>;
+  connectionScope: () => () => boolean;
+  configureInstance: (
+    ...args: Parameters<SharedRuntimeApi['configureInstance']>
+  ) => Promise<Awaited<ReturnType<SharedRuntimeApi['configureInstance']>> | null>;
+  renderContext: (modelName: string) => ReactNode;
+  renderLoadContext: () => ReactNode;
+  apiEndpoint?: string;
+  disabled?: boolean;
+  externalError?: ReactNode;
+  dflash2?: ReactNode;
+  loadReady?: boolean;
+  onLoad?: () => Promise<unknown>;
+  onSave?: () => Promise<unknown>;
+}
+
+export function ModelSettingsDialogView({
+  catalog,
+  refreshRuntime,
+  connectionScope,
+  configureInstance,
+  renderContext,
+  renderLoadContext,
+  apiEndpoint,
+  disabled = false,
+  loadReady = true,
+  onLoad,
+  onSave,
+  externalError,
+  dflash2,
+}: ModelSettingsDialogViewProps) {
   const { tr, Dialog, Switch } = useSharedDisplay();
   const [section, setSection] = useState('context');
   const [pinned, setPinned] = useState(false);
@@ -26,17 +54,19 @@ export function ModelSettingsDialogView({ catalog, refreshRuntime, connectionSco
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
-  const name = catalog.settingsModel;
-  const artifact = catalog.artifacts.find(model => model.name === name);
+  const artifact = catalog.artifacts.find(model => model.id === catalog.settingsModel);
+  const name = artifact?.name;
   const defaultSection = artifact?.structured_decisions ? 'residency' : 'context';
-  const instance = catalog.instances?.find(model => model.model === name && model.state !== 'failed');
+  const instance = activeInstanceFor(catalog.instances, artifact?.id);
+  const jobs = useSharedJobStore(state => state.jobs);
+  const load = artifact && modelLoadState(jobs, catalog, artifact, instance);
   const loaded = instance?.state === 'ready' || instance?.state === 'busy';
   const wasLoaded = useRef(false);
   if (loaded) wasLoaded.current = true;
   useEffect(() => {
     setSection(defaultSection); setSaving(false); setSaved(false); setError('');
     setPinned(instance?.pinned ?? false); setTtl(instance?.idle_ttl_seconds ?? null);
-  }, [name, instance?.id, catalog.connectionRevision, defaultSection]);
+  }, [artifact?.id, instance?.id, catalog.connectionRevision, defaultSection]);
   if (!name) return null;
 
   /** Apply residency changes only when the connected service supports instance mutation. */
@@ -57,15 +87,15 @@ export function ModelSettingsDialogView({ catalog, refreshRuntime, connectionSco
     className={loaded || wasLoaded.current ? 'model-settings-dialog' : 'model-settings-dialog model-load-dialog'} returnFocusRef={catalog.modelSettingsTriggerRef}
     onOpenChange={open => { if (!open) catalog.setSettingsModel(null); }}>
     <div className="configuration-tabs" role="tablist" aria-label={tr('模型设置分类', 'Model settings sections')}>
-      {[
+      {([
         ['context', tr('上下文与 KV', 'Context and KV')], ['residency', tr('驻留与设备', 'Residency and device')],
-      ].map(([value, label], index, sections) => <button type="button" role="tab" key={value}
+      ] as const).map(([value, label], index, sections) => <button type="button" role="tab" key={value}
         id={`model-settings-tab-${value}`} aria-controls={`model-settings-section-${value}`}
         aria-selected={section === value} tabIndex={section === value ? 0 : -1}
-        onClick={() => setSection(value)} onKeyDown={event => {
+        onClick={() => { setSection(value); }} onKeyDown={event => {
           if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
           event.preventDefault();
-          const target = sections[event.key === 'Home' ? 0 : event.key === 'End' ? sections.length - 1 : (index + 1) % sections.length][0];
+          const target = sections[event.key === 'Home' ? 0 : event.key === 'End' ? sections.length - 1 : (index + 1) % sections.length]![0];
           setSection(target); document.getElementById(`model-settings-tab-${target}`)?.focus();
         }}>{label}</button>)}
     </div>
@@ -81,9 +111,7 @@ export function ModelSettingsDialogView({ catalog, refreshRuntime, connectionSco
         {loaded || wasLoaded.current ? <>
           <p className="configuration-effect">{tr('保存到服务端；应用上下文或 KV 更改会重载此模型并清除活动 KV。', 'Saved on the server. Applying context or KV changes reloads this model and clears its active KV cache.')}</p>
           {renderContext(name)}
-        </> : artifact ? <>
-          {renderLoadContext()}
-        </> : <p role="status">{tr('模型已不在本地目录中。', 'This model is no longer in the local catalog.')}</p>}
+        </> : renderLoadContext()}
       </section>
       <section role="tabpanel" id="model-settings-section-residency" aria-labelledby="model-settings-tab-residency" hidden={section !== 'residency'}>
         {loaded || wasLoaded.current ? <>
@@ -112,11 +140,11 @@ export function ModelSettingsDialogView({ catalog, refreshRuntime, connectionSco
       {!loaded && !wasLoaded.current && artifact && <div className="model-settings-actions">
         {onSave && <button type="button" disabled={disabled || catalog.busy || !loadReady || Boolean(instance)}
           onClick={() => void onSave()}>{tr('保存设置', 'Save settings')}</button>}
-        <button type="button" className="primary" disabled={disabled || catalog.busy || !loadReady || !artifact.loadable || Boolean(instance)}
+        <button type="button" className="primary" disabled={disabled || catalog.busy || !loadReady || !artifact.loadable || Boolean(instance) || load?.loading}
           onClick={() => {
-            void (onLoad ? onLoad() : catalog.loadArtifact(name));
+            void (onLoad ? onLoad() : catalog.loadArtifact(artifact.id));
             catalog.setSettingsModel(null);
-          }}>{tr('加载模型', 'Load model')}</button>
+          }}>{load?.preparing ? tr('准备中', 'Preparing') : load?.loading ? tr('加载中', 'Loading') : tr('加载模型', 'Load model')}</button>
       </div>}
     </div>
   </Dialog>;

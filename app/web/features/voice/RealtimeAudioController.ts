@@ -16,19 +16,20 @@ const SPEECH_END_SAMPLES = Math.round(INPUT_RATE * 0.7);
 const SPEECH_PREROLL_SAMPLES = Math.round(INPUT_RATE * 0.25);
 const MIN_USER_TURN_SAMPLES = Math.round(INPUT_RATE * 0.12);
 
+interface InputOptions { forceListen?: boolean; forceSpeak?: boolean }
 export class RealtimeAudioController {
   private socket: WebSocket | null = null;
   private readonly audio = new AudioDevices();
   private pending: Float32Array[] = [];
   private pendingLength = 0;
-  private outbound: Array<{
+  private outbound: {
     samples: Float32Array;
     forceListen?: boolean;
     forceSpeak?: boolean;
     turnId: string | null;
-  }> = [];
-  private pendingText: Array<{ text: string; turnId: string }> = [];
-  private pendingResponseTurns: Array<string | null> = [];
+  }[] = [];
+  private pendingText: { text: string; turnId: string }[] = [];
+  private pendingResponseTurns: (string | null)[] = [];
   private responseTurnIds = new Map<string, string | null>();
   private responseTurnOrder: string[] = [];
   private responseMessageIds = new Map<string, string>();
@@ -132,7 +133,7 @@ export class RealtimeAudioController {
           this.fail(error);
         }
       };
-      socket.onerror = () => this.callbacks.onError("Voice connection failed");
+      socket.onerror = () => { this.callbacks.onError("Voice connection failed"); };
       socket.onclose = () => {
         if (!this.stopping) void this.stop(false);
       };
@@ -229,7 +230,7 @@ export class RealtimeAudioController {
   }
 
   private async startAudio(): Promise<void> {
-    await this.audio.startCapture((samples) => this.queueInput(samples));
+    await this.audio.startCapture((samples) => { this.queueInput(samples); });
   }
 
   private async stopInputCapture(): Promise<void> {
@@ -398,7 +399,7 @@ export class RealtimeAudioController {
 
   private sendInput(
     samples: Float32Array,
-    options: { forceListen?: boolean; forceSpeak?: boolean } = {},
+    options: InputOptions = {},
     turnId = this.currentInputTurnId,
   ): void {
     if (this.socket?.readyState !== WebSocket.OPEN || !this.sessionReady) {

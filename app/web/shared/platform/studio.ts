@@ -80,24 +80,37 @@ export interface StudioUpdateProgress {
   total_bytes: number;
 }
 
+export interface ConfigureStudioArgs { config: StudioConfig }
+export interface ConnectStudioArgs { serverId: string; pid: number }
+export interface SelectDirectoryArgs { initialDirectory: string }
+export interface ConfirmArgs { message: string }
+export interface CredentialArgs { token: string }
+export interface OpenExternalArgs { url: string }
+export interface UpdateStatusArgs { force: boolean }
+export interface UpdatePreferenceArgs { enabled: boolean }
+export interface DownloadVersionArgs { tag: string }
+export interface InstalledVersionArgs { version: string }
+
 export interface StudioBridge {
   studioCustomTitlebar(): Promise<boolean>;
   studioStatus(): Promise<StudioStatus>;
-  studioConfigure(args: { config: StudioConfig }): Promise<StudioStatus>;
+  studioConfigure(args: ConfigureStudioArgs): Promise<StudioStatus>;
   studioStartLocal(): Promise<StudioStatus>;
-  studioConnectExisting(args: { serverId: string; pid: number }): Promise<StudioStatus>;
-  studioSelectModelDirectory(args: { initialDirectory: string }): Promise<{ path: string; names: string[] } | null>;
-  studioConfirm(args: { message: string }): Promise<boolean>;
+  studioConnectExisting(args: ConnectStudioArgs): Promise<StudioStatus>;
+  studioSelectModelDirectory(
+    args: SelectDirectoryArgs,
+  ): Promise<{ path: string; names: string[] } | null>;
+  studioConfirm(args: ConfirmArgs): Promise<boolean>;
   studioCredentialGet(): Promise<string>;
-  studioCredentialSet(args: { token: string }): Promise<void>;
-  studioOpenExternal(args: { url: string }): Promise<void>;
-  studioUpdateStatus(args: { force: boolean }): Promise<StudioUpdateStatus>;
+  studioCredentialSet(args: CredentialArgs): Promise<void>;
+  studioOpenExternal(args: OpenExternalArgs): Promise<void>;
+  studioUpdateStatus(args: UpdateStatusArgs): Promise<StudioUpdateStatus>;
   studioUpdateProgress(): Promise<StudioUpdateProgress | null>;
-  studioUpdateSetAutomatic(args: { enabled: boolean }): Promise<StudioUpdateStatus>;
-  studioUpdateSetDownload(args: { enabled: boolean }): Promise<StudioUpdateStatus>;
-  studioUpdateDownload(args: { tag: string }): Promise<InstalledStudioVersion>;
-  studioUpdateInstall(args: { version: string }): Promise<void>;
-  studioUpdateDelete(args: { version: string }): Promise<StudioUpdateStatus>;
+  studioUpdateSetAutomatic(args: UpdatePreferenceArgs): Promise<StudioUpdateStatus>;
+  studioUpdateSetDownload(args: UpdatePreferenceArgs): Promise<StudioUpdateStatus>;
+  studioUpdateDownload(args: DownloadVersionArgs): Promise<InstalledStudioVersion>;
+  studioUpdateInstall(args: InstalledVersionArgs): Promise<void>;
+  studioUpdateDelete(args: InstalledVersionArgs): Promise<StudioUpdateStatus>;
   windowMinimize(): Promise<void>;
   windowToggleMaximize(): Promise<void>;
   windowIsMaximized(): Promise<boolean>;

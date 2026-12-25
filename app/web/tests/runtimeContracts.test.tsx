@@ -1,3 +1,4 @@
+import type { JobState } from '../stores/jobStore';
 
 import { act, render, renderHook, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -19,7 +20,7 @@ vi.mock('../features/chat/ChatProvider', () => ({ useChat: vi.fn() }));
 vi.mock('../features/chat/state/conversationStore', () => ({ useConversationSelector: vi.fn() }));
 vi.mock('../features/voice/voiceLevelStore', () => ({ useVoiceLevel: () => 0 }));
 vi.mock('../stores/jobStore', () => ({
-  useJobStore: (selector: (state: { jobs: never[] }) => unknown) => selector({ jobs: [] }),
+  useJobStore: (selector: (state: Pick<JobState, 'jobs'>) => unknown) => selector({ jobs: [] }),
 }));
 
 let runtime: ReturnType<typeof useRuntime>;
@@ -153,7 +154,7 @@ describe('useChatInference', () => {
     settings = { ...settings, inheritModelDefaults: true };
     runtime.runtime = { sampling_defaults: { temperature: 0.25 } };
     const { result } = renderHook(() => useChatInference('text'));
-    act(() => result.current.updateGlobalInference({ enableVision: false }));
+    act(() => { result.current.updateGlobalInference({ enableVision: false }); });
     expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
       temperature: 0.25, enableVision: false, inheritModelDefaults: false, preset: 'custom',
     }));
@@ -176,7 +177,7 @@ describe('useChatInference', () => {
     runtime.selectedModel = 'unloaded';
     rerender();
     expect(result.current.attachmentAccept).not.toContain('video/*');
-    history[0]!.parts.push({ type: 'generated_audio', channels: 1, sample_rate_hz: 16000,
+    history[0].parts.push({ type: 'generated_audio', channels: 1, sample_rate_hz: 16000,
       media: { id: 'b', sha256: 'b', mime_type: 'audio/wav', byte_size: 1 } });
     expect(result.current.mediaCombinationError(history, pending)).toContain('text or images');
   });
@@ -223,6 +224,19 @@ describe('ChatToolbar', () => {
     expect(screen.getByRole('button', { name: 'MTP' })).toBeDisabled();
     await user.click(screen.getByRole('button', { name: 'MTP' }));
     expect(updateSettings).not.toHaveBeenCalled();
+  });
+
+  it('keeps an independent effort scale available and hides unsupported previous choices', () => {
+    runtime.runtime = { chat_template_capabilities: {
+      thinking: { supported: false }, reasoning_effort: { supported: true, values: ['none', 'high'] },
+    } };
+    settings = { ...settings, enableThinking: false, reasoningEffort: 'max' };
+    const view = render(<ToolbarHarness />);
+    const select = screen.getByRole('combobox', { name: 'Reasoning effort' });
+    expect(select).toHaveValue('');
+    settings = { ...settings, reasoningEffort: 'high' };
+    view.rerender(<ToolbarHarness />);
+    expect(select).toHaveValue('high');
   });
 
   it.each([

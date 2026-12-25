@@ -24,6 +24,7 @@
 #endif
 
 #if TYLOINFER_CLI_CUDA
+#include "engine/memory/cuda_workspace.h"
 #include <cuda.h>
 #if defined(__linux__)
 #include <dlfcn.h>
@@ -281,7 +282,19 @@ json hardware() {
     } else if (!cpu.name.is_null() && is_unified_cpu(cpu.name.get<std::string>())) {
         architecture = "unified";
     }
-    return {{"cpuName", cpu.name},
+    return {
+#if TYLOINFER_CLI_CUDA
+            {"backend", "cuda"},
+            {"cudaWorkspace", {{"managedKvBytes", cuda::workspace::managed_kv_bytes},
+                               {"stagingBytes", cuda::workspace::staging_bytes}}},
+#elif TYLOINFER_CLI_METAL
+            {"backend", "metal"},
+#elif TYLOINFER_CLI_HIP
+            {"backend", "hip"},
+#else
+            {"backend", "cpu"},
+#endif
+            {"cpuName", cpu.name},
             {"cpuCores", cpu.cores},
             {"memoryArchitecture", architecture},
             {"host", sample_host_memory()},

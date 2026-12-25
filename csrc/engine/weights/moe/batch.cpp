@@ -161,7 +161,7 @@ void ExpertBatch::Impl::start_route_readback() {
     try {
         route_readback = cuda::Executor::current().route_readbacks().acquire(stream);
         route_readback->submit(source, true);
-    } catch (const MfqResourceExhausted&) {
+    } catch (const ResourceExhausted&) {
         if (route_readback) route_readback->drain();
         route_readback.reset();
     }

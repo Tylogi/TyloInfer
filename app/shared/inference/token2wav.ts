@@ -14,8 +14,8 @@ const floats = (t: Tensor) => t.data as Float32Array;
 const empty = new Float32Array();
 const silence = 4218;
 const overlap = 8 * 480;
-type Cache = { cnn: Tensor; att: Tensor };
-type State = { encoder: Cache; diffusion: Cache[] };
+interface Cache { cnn: Tensor; att: Tensor }
+interface State { encoder: Cache; diffusion: Cache[] }
 
 function concat(a: Float32Array, b: Float32Array) {
   const result = new Float32Array(a.length + b.length);

@@ -56,7 +56,7 @@ public:
             try {
                 packet_ = cuda::empty({static_cast<std::int64_t>(growth)},
                     TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true));
-            } catch (const MfqResourceExhausted&) { return false; }
+            } catch (const ResourceExhausted&) { return false; }
         }
         auto* data = packet_.data_ptr<std::byte>();
         std::packaged_task<void()> task([data, ranges = std::move(ranges)] {
@@ -219,7 +219,7 @@ private:
         try {
             for (std::size_t i = 0; i < count; ++i)
                 images[i] = cuda::empty({static_cast<std::int64_t>(bytes)}, options.dtype(kUInt8));
-        } catch (const MfqResourceExhausted&) {
+        } catch (const ResourceExhausted&) {
             return false;
         }
         const auto& copy = stream();

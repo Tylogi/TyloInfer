@@ -13,13 +13,14 @@ export function stageServer(destination: string, license: string, env: NodeJS.Pr
   if (!['darwin', 'win32', 'linux'].includes(process.platform)) {
     throw new Error('Unsupported Server platform.');
   }
-  const dependencies = runtimeDependencies('server/**/*.js', 'shared/inference/**/*.js');
+  const dependencies = runtimeDependencies('server/**/*.js', 'shared/inference/**/*.js', 'shared/net/**/*.js');
   withAtomicStage(destination, stage => {
     stageDependencies(stage, dependencies, env);
     pruneNativeModules(join(stage, 'node_modules'));
     const mediaBinaries = stageMediaBinaries(stage, env);
     cpSync(join(APP_DIR, 'dist/server'), join(stage, 'dist'), { recursive: true, filter: excludeDeclarations });
     cpSync(join(APP_DIR, 'dist/shared/inference'), join(stage, 'shared/inference'), { recursive: true, filter: excludeDeclarations });
+    cpSync(join(APP_DIR, 'dist/shared/net'), join(stage, 'shared/net'), { recursive: true, filter: excludeDeclarations });
     const node = stageNode(stage, license);
     signMacRuntime(stage, node, mediaBinaries, env);
     verifyRuntime(stage, false, env);

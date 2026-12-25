@@ -801,7 +801,7 @@ public:
                         try {
                             slot_image = refill_backing.allocate(device, bytes, segment_bytes);
                             refill_room -= segment_bytes;
-                        } catch (const MfqResourceExhausted&) {}
+                        } catch (const ResourceExhausted&) {}
                     }
                     refill_bytes -= bytes;
                     if (!slot_image.defined()) {
@@ -860,7 +860,7 @@ public:
                             }
                         }
                 }
-            } catch (const MfqResourceExhausted&) {
+            } catch (const ResourceExhausted&) {
                 if (loading_sources) ++source_misses;
                 else ++allocation_misses;
                 prepared = false;
@@ -972,13 +972,13 @@ public:
             slot->packet = {};
             try {
                 slot->packet = cuda::empty({static_cast<std::int64_t>(capacity)}, options);
-            } catch (const MfqResourceExhausted&) {
+            } catch (const ResourceExhausted&) {
                 if (capacity == required_packet) {
                     if (diagnostic) ++diagnostic->packet_allocation_rejections;
                     return 0;
                 }
                 try { slot->packet = cuda::empty({static_cast<std::int64_t>(required_packet)}, options); }
-                catch (const MfqResourceExhausted&) {
+                catch (const ResourceExhausted&) {
                     if (diagnostic) ++diagnostic->packet_allocation_rejections;
                     return 0;
                 }
@@ -1010,7 +1010,7 @@ public:
             slot->signals.reset();
             if (mapped) {
                 try { slot->signals = cuda::make_graph_resource<RoutedResidentSignals>(device, ends.size()); }
-                catch (const MfqResourceExhausted&) {}
+                catch (const ResourceExhausted&) {}
             }
         }
         const auto signals = explicit_jobs.empty() ? slot->signals : nullptr;

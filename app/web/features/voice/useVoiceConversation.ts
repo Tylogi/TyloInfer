@@ -56,11 +56,10 @@ export function useVoiceConversation(
         onLevel: (level) => {
           if (voiceRef.current === controller && acceptVoiceLevel.current) setVoiceLevel(level);
         },
-        onText: (sessionId, text) =>
-          setLiveVoice((current) =>
+        onText: (sessionId, text) => { setLiveVoice((current) =>
             text ? { sessionId, text } : current?.sessionId === sessionId ? null : current,
-          ),
-        onError: (message) => setError(message),
+          ); },
+        onError: (message) => { setError(message); },
         onInputStart: ({ id, sessionId }) => {
           setVoiceMessages((current) => [
             ...current,
@@ -90,7 +89,7 @@ export function useVoiceConversation(
               ),
             );
           };
-          void persist().catch((cause) => setError(errorMessage(cause)));
+          void persist().catch((cause) => { setError(errorMessage(cause)); });
         },
         onTurn: ({ id, sessionId, text, audio }) => {
           setVoiceMessages((current) => {
@@ -122,7 +121,7 @@ export function useVoiceConversation(
             });
           voiceClipWrites.current.set(audioId, persist);
           void persist
-            .catch((cause) => setError(errorMessage(cause)))
+            .catch((cause) => { setError(errorMessage(cause)); })
             .finally(() => {
               if (voiceClipWrites.current.get(audioId) === persist) {
                 voiceClipWrites.current.delete(audioId);

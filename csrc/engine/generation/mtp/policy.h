@@ -94,6 +94,10 @@ inline ChainVerification verify_greedy(
 }
 
 
+struct InvalidLogits : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 inline std::vector<float> distribution(std::span<const float> logits,
                                       double temperature, int top_k, double top_p) {
     if (logits.empty() || !std::isfinite(temperature) || temperature <= 0. ||
@@ -119,14 +123,14 @@ inline std::vector<float> distribution(std::span<const float> logits,
     }
     float maximum = -std::numeric_limits<float>::infinity();
     for (int token : order) maximum = std::max(maximum, value(token));
-    if (!std::isfinite(maximum)) throw std::runtime_error("MTP logits have no finite maximum");
+    if (!std::isfinite(maximum)) throw InvalidLogits("MTP logits have no finite maximum");
     std::vector<double> masses(selected);
     double total = 0.;
     for (int i = 0; i < selected; ++i) {
         masses[i] = std::exp((double(value(order[i])) - maximum) / temperature);
         total += masses[i];
     }
-    if (!(total > 0.) || !std::isfinite(total)) throw std::runtime_error("invalid MTP softmax mass");
+    if (!(total > 0.) || !std::isfinite(total)) throw InvalidLogits("invalid MTP softmax mass");
     int keep = selected;
     double kept_mass = total;
     if (top_p < 1.) {
@@ -180,10 +184,13 @@ inline CompactDistribution compact_distribution_from_topk(
         int count,
         double temperature,
         double top_p) {
-    if (count <= 0 || !std::isfinite(values[0]) ||
-            !std::isfinite(temperature) || temperature <= 0.0 ||
-            !std::isfinite(top_p) || top_p <= 0.0 || top_p > 1.0) {
-        throw std::invalid_argument("invalid compact MTP logits or sampling");
+    if (count <= 0) throw std::invalid_argument("compact MTP needs a positive top-k");
+    if (!std::isfinite(temperature) || temperature <= 0.0)
+        throw std::invalid_argument("invalid compact MTP temperature");
+    if (!std::isfinite(top_p) || top_p <= 0.0 || top_p > 1.0)
+        throw std::invalid_argument("invalid compact MTP top-p");
+    if (!std::isfinite(values[0])) {
+        throw InvalidLogits("compact MTP logits have no finite maximum");
     }
     std::vector<double> masses(static_cast<std::size_t>(count));
     double total = 0.0;
@@ -193,7 +200,7 @@ inline CompactDistribution compact_distribution_from_topk(
         total += masses[static_cast<std::size_t>(index)];
     }
     if (!(total > 0.0) || !std::isfinite(total)) {
-        throw std::invalid_argument("invalid compact MTP softmax mass");
+        throw InvalidLogits("invalid compact MTP softmax mass");
     }
     int keep = count;
     double kept_mass = total;

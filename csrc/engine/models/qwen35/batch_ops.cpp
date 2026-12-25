@@ -208,7 +208,6 @@ StepSequence<std::vector<Decoded>> CudaBatch::verify(std::vector<models::BatchSt
             auto required = growth(states, tokens, &pinned);
             co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(required), false, std::move(pinned)};
         }
-        for (const auto& row : rows) row.state->prepare_pages(row.state->cache_pos + row.ids.size());
         auto job = execute(std::move(states), std::move(rows), std::move(extents), Readout::verification, rebuild, remaining);
         while (auto step = job.next()) {
             if (step.graph) co_yield *step.graph;
@@ -312,6 +311,10 @@ void CudaBatch::record(Cell& cell, const std::vector<Row>& rows,
 
 StepSequence<CudaBatch::Output> CudaBatch::execute(std::vector<State*> states, std::vector<Row> rows,
         std::vector<std::int64_t> extents, Readout readout, bool rebuild, std::int64_t remaining) {
+    bool replaying = false;
+    try {
+    if (readout == Readout::verification)
+        for (const auto& row : rows) row.state->prepare_pages(row.state->cache_pos + row.ids.size());
     const auto layout = key(extents, rows, readout);
     if (!rebuild) {
         // Admission and page growth can change backing after the layout check.
@@ -393,12 +396,32 @@ StepSequence<CudaBatch::Output> CudaBatch::execute(std::vector<State*> states, s
             throw;
         }
     }
+    // Keep graph scratch in the cell. A peer can replay it while consuming these rows.
+    auto output = cell.output;
+    const bool verify = readout == Readout::verification;
+    BatchGrowth retained;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const auto& raw = verify ? cell.output.lanes[i].raw : cell.raw[i];
+        if (rows[i].raw_output || (verify && raw)) add(retained, raw.device(), raw.nbytes());
+    }
+    std::vector<Tensor> owned;
+    if (!retained.empty()) {
+        scope.reset();
+        co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(retained)};
+        owned.resize(rows.size());
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const auto& raw = verify ? cell.output.lanes[i].raw : cell.raw[i];
+            if (rows[i].raw_output || (verify && raw)) owned[i] = cuda::allocate_graph_output(raw);
+        }
+        scope = stream_->enter();
+    }
+    replaying = true;
     cell.window->replay_to(*stream_, consumer);
     ++replays_;
     if (readout == Readout::verification) {
         ++verification_replays_;
         verification_tokens_ += index;
-        for (auto& lane : cell.output.lanes) lane.initialized = rebuild;
+        for (auto& lane : output.lanes) lane.initialized = rebuild;
         for (const auto& row : rows) if (row.ids.size() > 1) {
             row.state->speculative_start = row.state->cache_pos;
             row.state->speculative_confirmed = 1;
@@ -412,13 +435,18 @@ StepSequence<CudaBatch::Output> CudaBatch::execute(std::vector<State*> states, s
             ++linear.speculative_ffn_batches;
         }
     }
-    for (std::size_t i = 0; i < rows.size(); ++i) {
-        const auto& row = rows[i];
-        row.state->advance(row.ids.size());
-        if (row.raw_output) *row.raw_output = cell.raw[i];
-    }
+    for (const auto& row : rows) row.state->advance(row.ids.size());
     scope.reset();
-    co_yield cell.output;
+    for (std::size_t i = 0; i < owned.size(); ++i) if (owned[i]) {
+        ops::copy_into(owned[i], verify ? cell.output.lanes[i].raw : cell.raw[i]);
+        if (verify) output.lanes[i].raw = std::move(owned[i]);
+        else *rows[i].raw_output = std::move(owned[i]);
+    }
+    co_yield std::move(output);
+    } catch (const ResourceExhausted& error) {
+        if (replaying) throw;
+        throw GraphMemoryBudgetExceeded(error.what());
+    }
 }
 
 } // namespace

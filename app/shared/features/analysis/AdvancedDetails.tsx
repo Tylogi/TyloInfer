@@ -1,8 +1,8 @@
+import type { AnalysisProps } from './analysisData';
 import { CaretDownIcon } from '@phosphor-icons/react';
-import type { CheckpointAnalysis } from '@shared/types/api';
-import { activationLabel, routerWeightLabel, type Translate } from '@shared/features/analysis/analysisData';
+import { activationLabel, routerWeightLabel } from '@shared/features/analysis/analysisData';
 
-export function AdvancedDetails({ analysis, tr }: { analysis: CheckpointAnalysis; tr: Translate }) {
+export function AdvancedDetails({ analysis, tr }: AnalysisProps) {
   const info = analysis.advanced;
   const residual = analysis.architecture === 'qwen4_exp' ? 'GR' : 'mHC';
   const kinds = analysis.attention_distribution;
@@ -11,7 +11,7 @@ export function AdvancedDetails({ analysis, tr }: { analysis: CheckpointAnalysis
   const convType = (value?: string | null) => value === 'causal_depthwise_1d' ? tr('因果一维逐通道卷积', 'Causal depthwise 1D') : value;
   const normPosition = (value: string) => {
     const predictor = /^block\.(\d+)\.(attention(?:\.indexer)?|mlp)\.(norm|query_norm|key_norm)$/.exec(value);
-    if (predictor) return `L${predictor[1]} · ${predictor[2].includes('indexer') ? 'Indexer' : predictor[2] === 'mlp' ? 'FFN' : fullAttention} · ${predictor[3] === 'query_norm' ? 'Q' : predictor[3] === 'key_norm' ? 'K' : tr('输入', 'Input')}`;
+    if (predictor) return `L${predictor[1]} · ${predictor[2]!.includes('indexer') ? 'Indexer' : predictor[2] === 'mlp' ? 'FFN' : fullAttention} · ${predictor[3] === 'query_norm' ? 'Q' : predictor[3] === 'key_norm' ? 'K' : tr('输入', 'Input')}`;
     return ({ query: 'Q', key: 'K', output: tr('输出', 'Output'), input: tr('输入', 'Input'),
       conv: tr('卷积输入', 'Convolution input'), attention_input: tr('注意力读取', 'Attention read'), ffn_input: tr('FFN 读取', 'FFN read'),
       final_readout: tr('最终合流', 'Final readout'), embedding_norm: tr('词嵌入', 'Embedding'), hidden_norm: tr('隐藏状态', 'Hidden states'),

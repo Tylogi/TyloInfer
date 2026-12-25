@@ -1,6 +1,7 @@
 #include "engine/config.h"
 #include "engine/load.h"
 #include "engine/generation/step.h"
+#include "engine/generation/mtp/policy.h"
 #include "engine/requests/policy.h"
 #include "engine/scheduler/request.h"
 
@@ -33,7 +34,7 @@ EngineRequest request(std::string id, std::string session = {}) {
     return result;
 }
 
-class TestEngine final : public Engine {
+class TestEngine final : public ScheduledEngine {
 public:
     explicit TestEngine(int context) : context_(context) { start(); }
     ~TestEngine() override { shutdown(); }
@@ -90,6 +91,7 @@ protected:
             if (id == "wait-cleanup-error") throw std::runtime_error("test cleanup failed");
         }};
         if (id == "invalid") throw InferenceInputError(InferenceInputErrorCode::Invalid, "test invalid input");
+        if (id == "invalid-logits") throw mtp::InvalidLogits("invalid target");
         if (id == "backend-error") throw std::runtime_error("test backend failed");
         if (id == "long-prefill") {
             const auto deadline = Clock::now() + 3s;
@@ -200,6 +202,11 @@ void check_engine_lifecycle() {
     assert(first.reload(48) == 48 && first.info().max_context == 48 && first.status().healthy);
     assert(std::holds_alternative<Cancelled>(finish(b).back().data));
     assert(first.released() == 4 && first.live() == 0 && second.info().max_context == 64);
+
+    const auto bad_row = finish(second.submit(request("invalid-logits")));
+    assert(std::get<Failed>(bad_row.back().data).code == "backend_failure");
+    assert(second.status().healthy && second.live() == 0);
+    assert(std::holds_alternative<Completed>(finish(second.submit(request("after-invalid-logits"))).back().data));
 
     const auto failed = finish(first.submit(request("backend-error")));
     assert(std::get<Failed>(failed.back().data).code == "backend_failure" && !first.status().healthy);
@@ -369,6 +376,22 @@ static void check_runtime_config() {
     rejects([] { environment_enabled("TYLOINFER_RUNTIME_TRACE_SESSION_CACHE"); });
 }
 
+void check_draft_eligibility() {
+    const auto tokens = request("draft-limit").token_ids;
+    MfqSamplingParams sampling;
+    for (int limit : {0, 1, 2, 7}) {
+        sampling.max_tokens = limit;
+        sampling.enable_mtp = true;
+        assert(needs_mtp(sampling) == (limit > 1));
+        sampling.enable_mtp = false;
+        assert(!needs_mtp(sampling));
+    }
+    // A long prompt can leave only the prefill token even with a larger request budget.
+    sampling.enable_mtp = true;
+    sampling.max_tokens = plan_generation(tokens, 32, 6, 8).generation_tokens;
+    assert(sampling.max_tokens == 1 && !needs_mtp(sampling));
+}
+
 void check_prefix_boundary() {
     const auto tokens = request("plan").token_ids;
     const auto plan = plan_generation(tokens, 32, 7, 8, 9);
@@ -384,6 +407,7 @@ int main() {
     check_cooperative_execution();
     check_runtime_config();
     check_prefix_boundary();
+    check_draft_eligibility();
     check_engine_lifecycle();
     check_prefill_cancellation();
     check_cleanup_failure();

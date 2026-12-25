@@ -604,6 +604,18 @@ public:
     virtual std::uint64_t reentries() const noexcept = 0;
 };
 
+inline int fixed_draft_depth(int maximum) {
+    const auto* configured = std::getenv("TYLOINFER_MTP_FIXED_DRAFT_DEPTH");
+    if (!configured || !*configured) return 0;
+    const std::string_view value(configured);
+    const auto end = value.data() + value.size();
+    int depth = 0;
+    const auto [parsed, error] = std::from_chars(value.data(), end, depth);
+    if (error != std::errc{} || parsed != end || depth < 0 || depth > kMaximumBlockwiseDraftDepth)
+        throw std::invalid_argument("invalid TYLOINFER_MTP_FIXED_DRAFT_DEPTH");
+    return std::min(depth, maximum);
+}
+
 class AdaptivePolicy final : public DepthPolicy {
 public:
     using Clock = BatchDepthPolicy::Clock;
@@ -611,15 +623,7 @@ public:
             bool metal_batch_policy=false,int fixed_depth=0,bool blockwise=false,bool periodic_cost=true)
         : state_(state ? *state : local_state_),gradual_warmup_(gradual_warmup),blockwise_(blockwise),
           periodic_cost_(periodic_cost),fixed_depth_(fixed_depth) {
-        if (!fixed_depth_) {
-            if (const auto* configured = std::getenv("TYLOINFER_MTP_FIXED_DRAFT_DEPTH"); configured && *configured) {
-                const std::string_view value(configured);
-                const auto end = value.data() + value.size();
-                const auto [parsed, error] = std::from_chars(value.data(), end, fixed_depth_);
-                if (error != std::errc{} || parsed != end)
-                    throw std::invalid_argument("invalid TYLOINFER_MTP_FIXED_DRAFT_DEPTH");
-            }
-        }
+        if (!fixed_depth_) fixed_depth_ = fixed_draft_depth(maximum_depth);
         if(fixed_depth_<0 || fixed_depth_>maximum_depth)
             throw std::invalid_argument("fixed MTP draft depth exceeds the request limit");
         if(fixed_depth_) {

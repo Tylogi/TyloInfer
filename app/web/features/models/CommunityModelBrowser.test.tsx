@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { modelsApi } from '../../shared/api/resources/models';
-import type { HubModelInfo, HubModelSearchPage } from '@shared/types/api';
+import type { HubModelInfo } from '@shared/types/api';
 import { CommunityModelBrowser } from './CommunityModelBrowser';
 
 vi.mock('../../shared/api/resources/models', () => ({ modelsApi: {
@@ -20,7 +20,9 @@ function info(name: string): HubModelInfo {
 }
 
 const download = vi.fn();
-function Harness({ backend }: { backend?: string } = {}) {
+interface HarnessProps { backend?: string }
+
+function Harness({ backend }: HarnessProps = {}) {
   const [model, setModel] = useState<HubModelInfo | null>(null);
   return <CommunityModelBrowser model={model} onSelect={setModel} variants={model?.variants ?? []} backend={backend}
     details={<p>Repository details: {model?.repo_id}</p>} files={<p>Repository files: {model?.repo_id}</p>}
@@ -30,7 +32,7 @@ function Harness({ backend }: { backend?: string } = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(modelsApi.browseHubModels).mockResolvedValue({ data: [info('Qwen-GGUF'), info('Gemma-GGUF')] });
+  vi.mocked(modelsApi.browseHubModels).mockResolvedValue({ next_cursor: null, data: [info('Qwen-GGUF'), info('Gemma-GGUF')] });
   vi.mocked(modelsApi.hubModelInfo).mockImplementation(async (_, repo) => info(repo.split('/').pop()!));
   vi.mocked(modelsApi.resolveHubModel).mockResolvedValue(info('Direct-GGUF'));
   vi.mocked(modelsApi.hubModelReadme).mockResolvedValue({ content: '# Model documentation' });
@@ -54,11 +56,11 @@ it('sends format, sort and source changes to the server', async () => {
   render(<Harness />);
   await screen.findByRole('button', { name: 'Download Q3_K_M' });
   fireEvent.click(screen.getByRole('checkbox', { name: 'MLX' }));
-  await waitFor(() => expect(modelsApi.browseHubModels).toHaveBeenLastCalledWith('huggingface', '', expect.objectContaining({ formats: ['tq', 'gguf'] })));
+  await waitFor(() => { expect(modelsApi.browseHubModels).toHaveBeenLastCalledWith('huggingface', '', expect.objectContaining({ formats: ['tq', 'gguf'] })); });
   fireEvent.change(screen.getByRole('combobox', { name: 'Sort models' }), { target: { value: 'updated' } });
-  await waitFor(() => expect(modelsApi.browseHubModels).toHaveBeenLastCalledWith('huggingface', '', expect.objectContaining({ formats: ['tq', 'gguf'], sort: 'updated' })));
+  await waitFor(() => { expect(modelsApi.browseHubModels).toHaveBeenLastCalledWith('huggingface', '', expect.objectContaining({ formats: ['tq', 'gguf'], sort: 'updated' })); });
   fireEvent.change(screen.getByRole('combobox', { name: 'Model source' }), { target: { value: 'modelscope' } });
-  await waitFor(() => expect(modelsApi.browseHubModels).toHaveBeenLastCalledWith('modelscope', '', expect.objectContaining({ formats: ['tq', 'gguf'], sort: 'updated' })));
+  await waitFor(() => { expect(modelsApi.browseHubModels).toHaveBeenLastCalledWith('modelscope', '', expect.objectContaining({ formats: ['tq', 'gguf'], sort: 'updated' })); });
 });
 
 it('accepts a direct repository URL without waiting for the search debounce', async () => {
@@ -71,30 +73,33 @@ it('accepts a direct repository URL without waiting for the search debounce', as
 });
 
 it('ignores a stale model detail response after another result is selected', async () => {
-  let resolveFirst!: (model: HubModelInfo) => void;
-  vi.mocked(modelsApi.hubModelInfo).mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }));
+  const first = Promise.withResolvers<HubModelInfo>();
+  vi.mocked(modelsApi.hubModelInfo).mockReturnValueOnce(first.promise);
   render(<Harness />);
   const results = await screen.findByRole('region', { name: 'Model search results' });
-  await waitFor(() => expect(modelsApi.hubModelInfo).toHaveBeenCalledOnce());
+  await waitFor(() => { expect(modelsApi.hubModelInfo).toHaveBeenCalledOnce(); });
   const signal = vi.mocked(modelsApi.hubModelInfo).mock.calls[0][3];
   fireEvent.click(within(results).getByRole('button', { name: /Gemma-GGUF/ }));
   await screen.findByRole('heading', { name: 'Gemma-GGUF' });
-  await act(async () => resolveFirst(info('Qwen-GGUF')));
+  await act(async () => { first.resolve(info('Qwen-GGUF')); });
   expect(signal?.aborted).toBe(true);
   expect(screen.getByText('Repository details: community/Gemma-GGUF')).toBeVisible();
   expect(screen.queryByText('Repository details: community/Qwen-GGUF')).not.toBeInTheDocument();
 });
 
 it('ignores a stale search response after a new search is submitted', async () => {
-  let resolveFirst!: (models: HubModelSearchPage) => void;
-  vi.mocked(modelsApi.browseHubModels).mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
-    .mockResolvedValueOnce({ data: [info('New-GGUF')] });
+  const first = Promise.withResolvers<void>();
+  vi.mocked(modelsApi.browseHubModels).mockImplementationOnce(async () => {
+    await first.promise;
+    return { next_cursor: null, data: [info('Stale-GGUF')] };
+  })
+    .mockResolvedValueOnce({ next_cursor: null, data: [info('New-GGUF')] });
   render(<Harness />);
-  await waitFor(() => expect(modelsApi.browseHubModels).toHaveBeenCalledOnce());
+  await waitFor(() => { expect(modelsApi.browseHubModels).toHaveBeenCalledOnce(); });
   fireEvent.change(screen.getByRole('textbox', { name: 'Search models' }), { target: { value: 'new' } });
   fireEvent.click(screen.getByRole('button', { name: 'Search' }));
   await screen.findByRole('heading', { name: 'New-GGUF' });
-  await act(async () => resolveFirst({ data: [info('Stale-GGUF')] }));
+  await act(async () => { first.resolve(); });
   expect(screen.queryByText('Stale-GGUF')).not.toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'New-GGUF' })).toBeVisible();
 });
@@ -196,16 +201,16 @@ it('defaults to supported formats on CUDA without preventing explicit cross-devi
   expect(screen.getByRole('checkbox', { name: 'MLX' })).not.toBeChecked();
   expect(modelsApi.browseHubModels).toHaveBeenLastCalledWith('huggingface', '', expect.objectContaining({ formats: ['tq', 'gguf'] }));
   fireEvent.click(screen.getByRole('checkbox', { name: 'MLX' }));
-  await waitFor(() => expect(modelsApi.browseHubModels).toHaveBeenLastCalledWith('huggingface', '', expect.objectContaining({ formats: ['tq', 'gguf', 'mlx'] })));
+  await waitFor(() => { expect(modelsApi.browseHubModels).toHaveBeenLastCalledWith('huggingface', '', expect.objectContaining({ formats: ['tq', 'gguf', 'mlx'] })); });
 });
 
 it('supports ascending HF sorting and resets it for a source that cannot honor it', async () => {
   render(<Harness />);
   await screen.findByRole('button', { name: 'Download Q3_K_M' });
   fireEvent.click(screen.getByRole('button', { name: 'Descending' }));
-  await waitFor(() => expect(modelsApi.browseHubModels).toHaveBeenLastCalledWith('huggingface', '', expect.objectContaining({ direction: 'asc' })));
+  await waitFor(() => { expect(modelsApi.browseHubModels).toHaveBeenLastCalledWith('huggingface', '', expect.objectContaining({ direction: 'asc' })); });
   fireEvent.change(screen.getByRole('combobox', { name: 'Model source' }), { target: { value: 'modelscope' } });
-  await waitFor(() => expect(modelsApi.browseHubModels).toHaveBeenLastCalledWith('modelscope', '', expect.objectContaining({ direction: 'desc' })));
+  await waitFor(() => { expect(modelsApi.browseHubModels).toHaveBeenLastCalledWith('modelscope', '', expect.objectContaining({ direction: 'desc' })); });
   expect(screen.getByRole('button', { name: 'Descending' })).toBeDisabled();
 });
 
@@ -215,7 +220,7 @@ it('shows a validation hint and makes no search request when all formats are unc
   vi.mocked(modelsApi.browseHubModels).mockClear();
   for (const format of ['TQ', 'GGUF', 'MLX']) fireEvent.click(screen.getByRole('checkbox', { name: format }));
   expect(await screen.findByText('Select at least one weight format.')).toBeVisible();
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'Download Q3_K_M' })).not.toBeInTheDocument());
+  await waitFor(() => { expect(screen.queryByRole('button', { name: 'Download Q3_K_M' })).not.toBeInTheDocument(); });
   expect(modelsApi.browseHubModels).not.toHaveBeenCalled();
 });
 

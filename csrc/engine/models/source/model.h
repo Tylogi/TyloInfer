@@ -6,10 +6,19 @@
 
 namespace tyloi {
 
+// Directory checkpoints can change interpretation without changing a weight shard.
+struct CheckpointMetadata {
+    std::filesystem::path root;
+    std::string source_prefix;
+    std::string effective_config;
+    std::vector<std::pair<std::string, std::filesystem::path>> sidecars;
+};
+
 // Canonical model names, layout and graph interpretation over retained input bytes.
 class ModelSource : public source::Source {
 public:
     virtual std::string_view architecture() const noexcept = 0;
+    virtual const CheckpointMetadata* checkpoint_metadata() const noexcept { return nullptr; }
     virtual TensorLayout tensor_layout() const noexcept { return {}; }
     virtual std::optional<ModelGraph> model_graph() const = 0;
 };

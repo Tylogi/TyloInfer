@@ -2,6 +2,7 @@
 
 #include "components/ggml/include/gguf.h"
 #include "engine/io/file_range_reader.h"
+#include "engine/io/path.h"
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
@@ -34,12 +35,13 @@ std::vector<std::filesystem::path> raw_part_paths(const std::filesystem::path& p
     const auto part_path = [&] (int i, int width) {
         std::ostringstream name;
         name << stem << std::setfill('0') << std::setw(width) << i << suffix;
-        return path.parent_path() / std::filesystem::u8path(name.str());
+        return path.parent_path() / path_from_utf8(name.str());
     };
     auto width = static_cast<int>(match[2].length());
+    std::error_code error;
     if (width > 1 && match[2].str().front() != '0' &&
-        !std::filesystem::is_regular_file(part_path(1, width)) &&
-        std::filesystem::is_regular_file(part_path(1, 1)))
+        !std::filesystem::is_regular_file(part_path(1, width), error) &&
+        std::filesystem::is_regular_file(part_path(1, 1), error))
         width = 1;
     std::vector<std::filesystem::path> parts;
     parts.reserve(count);
@@ -50,8 +52,9 @@ std::vector<std::filesystem::path> raw_part_paths(const std::filesystem::path& p
 
 } // namespace
 
-bool is_gguf_file(const std::filesystem::path& path) {
+bool is_gguf_file(const std::filesystem::path& requested) {
     try {
+        const auto path = native_path(requested);
         const auto parts = raw_part_paths(path);
         if (!parts.empty() && !std::filesystem::is_regular_file(path)) return false;
         char magic[4]{};
@@ -95,7 +98,7 @@ public:
         parts_.reserve(paths_.size());
         for (const auto& path : paths_) {
             if (!std::filesystem::is_regular_file(path))
-                throw std::runtime_error("missing GGUF file part: " + path.filename().string());
+                throw std::runtime_error("missing GGUF file part: " + path_to_utf8(path.filename()));
             auto reader = std::make_unique<FileRangeReader>(path, mode);
             const auto bytes = reader->size();
             if (!bytes || bytes > std::numeric_limits<std::uint64_t>::max() - size_)
@@ -412,9 +415,9 @@ Shard::Shard(const std::filesystem::path& path, int split_count,
     else parts.push_back(std::filesystem::absolute(path));
     ggml_context* raw = nullptr;
     auto context = file ? file->parse(&raw)
-                        : Gguf(gguf_init_from_file(path.string().c_str(), {true, &raw}), gguf_free);
+                        : Gguf(gguf_init_from_file(path_to_utf8(path).c_str(), {true, &raw}), gguf_free);
     Ggml tensors(raw, ggml_free);
-    if (!context) throw std::runtime_error("invalid GGUF file: " + path.filename().string());
+    if (!context) throw std::runtime_error("invalid GGUF file: " + path_to_utf8(path.filename()));
     if (gguf_get_n_tensors(context.get()) > (1 << 20))
         throw std::runtime_error("GGUF has too many tensor records");
     const auto split_count_key = gguf_find_key(context.get(), "split.count");
@@ -511,8 +514,8 @@ FileReadStats file_read_stats(const File& file) noexcept { return file.stats(); 
 
 int splits(const std::filesystem::path& path) {
     if (!raw_part_paths(path).empty()) return 1;
-    Gguf context(gguf_init_from_file(path.string().c_str(), {true, nullptr}), gguf_free);
-    if (!context) throw std::runtime_error("invalid GGUF file: " + path.filename().string());
+    Gguf context(gguf_init_from_file(path_to_utf8(path).c_str(), {true, nullptr}), gguf_free);
+    if (!context) throw std::runtime_error("invalid GGUF file: " + path_to_utf8(path.filename()));
     const auto key = gguf_find_key(context.get(), "split.count");
     return key < 0 ? 1 : scalar_value(context.get(), key).get<int>();
 }
@@ -521,7 +524,7 @@ std::vector<std::filesystem::path> paths(const std::filesystem::path& path, int 
     if (splits < 1 || splits > 99999) throw std::runtime_error("invalid GGUF split count");
     std::vector<std::filesystem::path> result;
     if (splits > 1) {
-        const auto filename = path.filename().string();
+        const auto filename = path_to_utf8(path.filename());
         const auto marker = filename.rfind("-of-");
         if (marker == std::string::npos || marker < 6 || filename.substr(filename.size() - 5) != ".gguf")
             throw std::runtime_error("split GGUF requires a -00001-of-000NN.gguf filename");
@@ -529,7 +532,7 @@ std::vector<std::filesystem::path> paths(const std::filesystem::path& path, int 
         for (int i = 1; i <= splits; ++i) {
             std::ostringstream name;
             name << stem << '-' << std::setfill('0') << std::setw(5) << i << "-of-" << std::setw(5) << splits << ".gguf";
-            const auto shard = path.parent_path() / name.str();
+            const auto shard = path.parent_path() / path_from_utf8(name.str());
             if (!std::filesystem::is_regular_file(shard)) throw std::runtime_error("missing GGUF shard: " + name.str());
             result.push_back(std::filesystem::absolute(shard));
         }

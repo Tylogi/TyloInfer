@@ -54,24 +54,8 @@ struct EngineStatus {
     std::size_t available = 0;
     bool healthy = true;
 };
-class Engine {
+class ScheduledEngine {
 public:
-    // A batch borrows the model and execution resources; Engine retires it first.
-    Engine(std::unique_ptr<models::CausalModel> model, std::unique_ptr<tyloi::Executor> executor,
-        Config config, std::shared_ptr<const ModelSource> source,
-        std::shared_ptr<weights::Memory> memory, std::unique_ptr<weights::Cache> weights,
-        std::unique_ptr<models::State> model_state, std::unique_ptr<state::Sessions> sessions,
-        std::unique_ptr<TextProcessor> text, models::ForwardOptions forward,
-        std::unique_ptr<tyloi::Executor::Graph> graph, std::unique_ptr<Batch> batch = {},
-        std::unique_ptr<tyloi::Executor> predictor_execution = {});
-    // Retire active requests first. Failed retirement leaves incoming owners with the caller.
-    void rebind(std::unique_ptr<models::CausalModel>&& model, std::unique_ptr<tyloi::Executor>&& executor,
-        Config config, std::shared_ptr<const ModelSource>&& source,
-        std::shared_ptr<weights::Memory>&& memory, std::unique_ptr<weights::Cache>&& weights,
-        std::unique_ptr<models::State>&& model_state, std::unique_ptr<state::Sessions>&& sessions,
-        std::unique_ptr<TextProcessor>&& text, models::ForwardOptions forward,
-        std::unique_ptr<tyloi::Executor::Graph>&& graph, std::unique_ptr<Batch>&& batch = {},
-        std::unique_ptr<tyloi::Executor>&& predictor_execution = {});
     // Start one consumer before enable_reload(); next_reload() delivers posted work before shutdown.
     // Complete reply only after binding and its execution scopes have exited.
     struct Reload { std::int64_t context; std::promise<void> reply; };
@@ -84,7 +68,7 @@ public:
         std::optional<RequestActivity> last_request;
         weights::ExpertActivitySnapshot experts;
     };
-    virtual ~Engine();
+    virtual ~ScheduledEngine();
     std::shared_ptr<Output> submit(EngineRequest request) const;
     bool cancel(const std::string& id) const;
     void cancel_async(const std::string& id) const;
@@ -113,25 +97,69 @@ public:
         const std::unordered_set<std::int64_t>& excluded = {}) const;
 
 protected:
-    Engine();
+    ScheduledEngine();
     // Start after loading; shut down before derived members are destroyed.
     void start();
-    virtual EngineInfo describe() const;
-    virtual bool ready() const;
-    virtual bool can_batch(const EngineRequest& request) const;
-    virtual bool exclusive() const;
-    virtual std::unique_ptr<tyloi::Executor::Scope> enter();
-    virtual void prepare_request(Request& request, bool batched);
-    virtual tyloi::StepSequence<EventData> generate(const RequestId& id, Request& request);
-    virtual void retire_request(Request& request) noexcept;
-    virtual void pause_execution();
-    virtual bool can_pause_execution() const;
-    virtual void resume_execution();
+    virtual EngineInfo describe() const = 0;
+    virtual bool ready() const = 0;
+    virtual bool can_batch(const EngineRequest& request) const = 0;
+    virtual bool exclusive() const { return false; }
+    virtual std::unique_ptr<tyloi::Executor::Scope> enter() = 0;
+    virtual void prepare_request(Request& request, bool batched) = 0;
+    virtual tyloi::StepSequence<EventData> generate(const RequestId& id, Request& request) = 0;
+    virtual void retire_request(Request& request) noexcept = 0;
+    virtual void pause_execution() { auto scope = enter(); }
+    virtual bool can_pause_execution() const { return true; }
+    virtual void resume_execution() {}
+    virtual void execute(const std::vector<RequestId>& eligible) = 0;
+    virtual SessionResult session_command(const SessionCommand& command) = 0;
+    virtual void unload_model() = 0;
+    virtual ControlResult control_command(ControlRequest request) = 0;
+    virtual weights::ExpertActivitySnapshot expert_activity() const { return {}; }
+    virtual Engine* execution_lender() { return nullptr; }
+    std::unique_ptr<Scheduler> scheduler_;
+    std::jthread reload_worker_;
+
+private:
+    friend class Scheduler;
+};
+
+class Engine : public ScheduledEngine {
+public:
+    // A batch borrows the model and execution resources; Engine retires it first.
+    Engine(std::unique_ptr<models::CausalModel> model, std::unique_ptr<tyloi::Executor> executor,
+        Config config, std::shared_ptr<const ModelSource> source,
+        std::shared_ptr<weights::Memory> memory, std::unique_ptr<weights::Cache> weights,
+        std::unique_ptr<models::State> model_state, std::unique_ptr<state::Sessions> sessions,
+        std::unique_ptr<TextProcessor> text, models::ForwardOptions forward,
+        std::unique_ptr<tyloi::Executor::Graph> graph, std::unique_ptr<Batch> batch = {},
+        std::unique_ptr<tyloi::Executor> predictor_execution = {});
+    // Retire active requests first. Failed retirement leaves incoming owners with the caller.
+    void rebind(std::unique_ptr<models::CausalModel>&& model, std::unique_ptr<tyloi::Executor>&& executor,
+        Config config, std::shared_ptr<const ModelSource>&& source,
+        std::shared_ptr<weights::Memory>&& memory, std::unique_ptr<weights::Cache>&& weights,
+        std::unique_ptr<models::State>&& model_state, std::unique_ptr<state::Sessions>&& sessions,
+        std::unique_ptr<TextProcessor>&& text, models::ForwardOptions forward,
+        std::unique_ptr<tyloi::Executor::Graph>&& graph, std::unique_ptr<Batch>&& batch = {},
+        std::unique_ptr<tyloi::Executor>&& predictor_execution = {});
+    ~Engine() override;
+
+protected:
+    Engine();
+    EngineInfo describe() const override;
+    bool ready() const override;
+    bool can_batch(const EngineRequest& request) const override;
+    std::unique_ptr<tyloi::Executor::Scope> enter() override;
+    void prepare_request(Request& request, bool batched) override;
+    tyloi::StepSequence<EventData> generate(const RequestId& id, Request& request) override;
+    void retire_request(Request& request) noexcept override;
+    void pause_execution() override;
+    bool can_pause_execution() const override;
+    void execute(const std::vector<RequestId>& eligible) override;
+    SessionResult session_command(const SessionCommand& command) override;
+    void unload_model() override;
+    ControlResult control_command(ControlRequest request) override;
     void reset_states(std::int64_t batch);
-    virtual void execute(const std::vector<RequestId>& eligible);
-    virtual SessionResult session_command(const SessionCommand& command);
-    virtual void unload_model();
-    virtual ControlResult control_command(ControlRequest request);
     void drain();
     void borrow_execution_storage(Device device, std::size_t bytes, std::size_t contiguous_bytes = 0);
     void return_execution_storage();
@@ -142,12 +170,12 @@ protected:
 
 private:
     friend class Scheduler;
-    weights::ExpertActivitySnapshot expert_activity() const;
+    weights::ExpertActivitySnapshot expert_activity() const override;
+    Engine* execution_lender() override { return this; }
     friend std::unique_ptr<Engine> load(EngineOptions options);
     void install(std::unique_ptr<tyloi::Executor::Graph> graph);
     tyloi::StepSequence<EventData> generate_decisions(Request& request);
     void start_reload(EngineOptions options);
-    void stop_reload() noexcept;
 
     SessionResult set_budget(const SessionCommand&);
     void discard_idle_serial_state();
@@ -170,8 +198,6 @@ private:
     std::unique_ptr<TextProcessor> text_;
     EngineInfo info_;
     bool ready_ = false;
-    std::unique_ptr<Scheduler> scheduler_;
-    std::jthread reload_worker_;
 };
 
 } // namespace tyloi::engine

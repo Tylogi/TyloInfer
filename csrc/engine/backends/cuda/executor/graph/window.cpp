@@ -1075,8 +1075,8 @@ bool BatchDecodeInputs::writes_position_history() const noexcept {
     return window_->mapped_batch_input_ != nullptr;
 }
 
-DenseTensor reserve_position_history(const DenseTensor& previous, const DenseTensor& positions,
-        DenseTensor& storage, std::int64_t maximum) {
+std::int64_t position_history_growth(const DenseTensor& previous, const DenseTensor& positions,
+    const DenseTensor& storage, std::int64_t maximum) {
     if (positions.dim() < 1 || (previous.defined() && (previous.dim() != positions.dim() ||
             previous.scalar_type() != positions.scalar_type() || previous.device() != positions.device())))
         throw std::runtime_error("invalid decode position history");
@@ -1090,13 +1090,22 @@ DenseTensor reserve_position_history(const DenseTensor& previous, const DenseTen
     if (!owns_prefix || storage.size(-1) < required) {
         auto capacity = owns_prefix ? storage.size(-1) : std::min<std::int64_t>(256, maximum);
         while (capacity < required) capacity = capacity > maximum / 2 ? maximum : capacity * 2;
+        return capacity;
+    }
+    return 0;
+}
+
+DenseTensor reserve_position_history(const DenseTensor& previous, const DenseTensor& positions,
+        DenseTensor& storage, std::int64_t maximum) {
+    const auto count = previous.defined() ? previous.size(-1) : 0;
+    if (const auto capacity = position_history_growth(previous, positions, storage, maximum)) {
         auto shape = positions.sizes().vec();
         shape.back() = capacity;
         auto expanded = cuda::empty(shape, positions.options());
         if (count) expanded.narrow(-1, 0, count).copy_(previous);
         storage = std::move(expanded);
     }
-    return storage.narrow(-1, 0, required);
+    return storage.narrow(-1, 0, count + positions.size(-1));
 }
 
 DenseTensor BatchDecodeInputs::append_positions(std::int64_t row, const DenseTensor& previous,
@@ -1510,7 +1519,7 @@ void DecodeWindow::Capture::resume(bool admitted) {
         state.rediscover();
     } else {
         try { state.plan.materialize(); }
-        catch (const MfqResourceExhausted&) {
+        catch (const ResourceExhausted&) {
             if (!state.seeded) throw;
             state.rediscover();
         }

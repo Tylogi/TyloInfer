@@ -28,7 +28,6 @@
 
 using mfq_half = __half;
 using mfq_bfloat16 = __nv_bfloat16;
-using MfqBackendError = ::tyloi::cuda::Error;
 inline constexpr auto mfq_float8_e4m3fn = ::tyloi::kFloat8E4M3FN;
 inline constexpr auto mfq_dispatch_half = ::tyloi::ScalarType::float16;
 inline constexpr auto mfq_dispatch_bfloat16 = ::tyloi::ScalarType::bfloat16;

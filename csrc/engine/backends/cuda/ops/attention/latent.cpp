@@ -111,7 +111,7 @@ Tensor pool_select(const Tensor& records_tensor,const Tensor& query_tensor,const
                 context->workspace_allocations_fit({bytes * std::size_t(batch), minimum_scores * std::size_t(batch)}, available, stream)) {
             try {
                 staged = gpu::empty({batch, active, width + 2}, options.dtype(kInt16));
-            } catch (const MfqResourceExhausted&) {
+            } catch (const ResourceExhausted&) {
                 (void)cudaGetLastError();
             }
         }

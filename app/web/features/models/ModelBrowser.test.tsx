@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { HubModelInfo, HubSystemProfile, OfficialModelList } from '@shared/types/api';
+import type { HubDownloadReuseResponse, HubModelInfo, HubSystemProfile, OfficialModelList } from '@shared/types/api';
 import { modelsApi } from '../../shared/api/resources/models';
 import { jobsApi } from '../../shared/api/resources/jobs';
 import { ModelBrowser } from './ModelBrowser';
@@ -35,10 +35,10 @@ it('resolves a native repository and submits a download without keyword search r
     onError={onError} onJobCreated={onJobCreated} tr={(_, en) => en} />);
   fireEvent.change(screen.getByRole('textbox', { name: 'Search models' }), { target: { value: 'https://huggingface.co/owner/native/tree/main' } });
   fireEvent.click(screen.getByRole('button', { name: 'Search' }));
-  await waitFor(() => expect(modelsApi.resolveHubModel).toHaveBeenCalledWith('https://huggingface.co/owner/native/tree/main', 'huggingface', expect.any(AbortSignal)));
+  await waitFor(() => { expect(modelsApi.resolveHubModel).toHaveBeenCalledWith('https://huggingface.co/owner/native/tree/main', 'huggingface', expect.any(AbortSignal)); });
   expect(await screen.findByRole('tab', { name: 'Model card' })).toBeEnabled();
   fireEvent.click(await screen.findByRole('button', { name: 'Download' }));
-  await waitFor(() => expect(onJobCreated).toHaveBeenCalledWith(created, expect.any(Object)));
+  await waitFor(() => { expect(onJobCreated).toHaveBeenCalledWith(created, expect.any(Object)); });
   expect(jobsApi.createJob).toHaveBeenCalledWith('download.huggingface', expect.objectContaining({ repo_id: 'owner/native', revision: 'main', include: expect.arrayContaining(['Engram/native.tq']) }));
   expect(modelsApi.browseHubModels).not.toHaveBeenCalled();
   expect(modelsApi.downloadReuse).toHaveBeenCalledOnce();
@@ -72,11 +72,11 @@ it.each([3, 60])('downloads all shared Engram dependencies into one repository d
   render(<ModelBrowser tab="official" onTabChange={vi.fn()}
     onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   const button = await screen.findByRole('button', { name: 'Download' });
-  await waitFor(() => expect(button).toBeEnabled());
+  await waitFor(() => { expect(button).toBeEnabled(); });
   fireEvent.click(button);
-  await waitFor(() => expect(jobsApi.createJob).toHaveBeenCalledWith('download.modelscope',
+  await waitFor(() => { expect(jobsApi.createJob).toHaveBeenCalledWith('download.modelscope',
     expect.objectContaining({ destination: 'models/modelscope/owner/first',
-      include: expect.arrayContaining([table]) })));
+      include: expect.arrayContaining([table]) })); });
   const include = vi.mocked(jobsApi.createJob).mock.calls[0][1].include as string[];
   expect(include[0]).toMatch(/^Q3\//);
 });
@@ -130,7 +130,7 @@ function catalog(refreshing: boolean, available: boolean): OfficialModelList {
 afterEach(() => {
   vi.useRealTimers();
   vi.resetAllMocks();
-  vi.mocked(modelsApi.browseHubModels).mockResolvedValue({ data: [] });
+  vi.mocked(modelsApi.browseHubModels).mockResolvedValue({ data: [], next_cursor: null });
   vi.mocked(modelsApi.probeDownloadSources).mockResolvedValue({ data: [] });
   vi.mocked(modelsApi.downloadReuse).mockResolvedValue({ reusable_files: {} });
   useJobStore.getState().setJobs([]);
@@ -159,15 +159,15 @@ it.each([25, 50])('shows reusable Engram and reduces download size for %i GiB al
 
 it('clears previous-directory reuse immediately and ignores late responses', async () => {
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(engramCatalog());
-  let resolveOld!: (value: { reusable_files: Record<string, number> }) => void;
+  let resolveOld!: (value: HubDownloadReuseResponse) => void;
   vi.mocked(modelsApi.downloadReuse).mockImplementation(payload => payload.download_directory === '/old'
     ? new Promise(resolve => { resolveOld = resolve; }) : Promise.resolve({ reusable_files: {} }));
   const props = { tab: 'official' as const, onTabChange: vi.fn(), onError: vi.fn(), onJobCreated: vi.fn(), tr: (_: string, en: string) => en };
   const view = render(<ModelBrowser {...props} downloadDirectory="/old" />);
-  await waitFor(() => expect(resolveOld).toBeDefined());
+  await waitFor(() => { expect(resolveOld).toBeDefined(); });
   view.rerender(<ModelBrowser {...props} downloadDirectory="/new" />);
   expect(await screen.findByText('Download needed 70.0 GiB')).toBeInTheDocument();
-  await act(async () => resolveOld({ reusable_files: { [tableA]: 25 * 2 ** 30 } }));
+  await act(async () => { resolveOld({ reusable_files: { [tableA]: 25 * 2 ** 30 } }); });
   expect(screen.queryByText(/Engram reusable/)).not.toBeInTheDocument();
 });
 
@@ -178,8 +178,8 @@ it('refreshes reuse after a download completes and marks complete tiers download
   } });
   render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   await screen.findByText('Download needed 70.0 GiB');
-  act(() => useJobStore.getState().setJobs([{ id: 'new-table', kind: 'download.modelscope',
-    status: 'succeeded', progress: 1, cancel_requested: false, payload: {}, created_at: '', updated_at: '' }]));
+  act(() => { useJobStore.getState().setJobs([{ id: 'new-table', kind: 'download.modelscope',
+    status: 'succeeded', progress: 1, cancel_requested: false, payload: {}, created_at: '', updated_at: '' }]); });
   expect(await screen.findByText('Engram reusable · 50.0 GiB')).toBeInTheDocument();
   expect(screen.getByText('Download needed 0 B')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Downloaded' })).toBeDisabled();
@@ -201,7 +201,7 @@ it('automatically selects the faster measured source without overriding a manual
     files: [], tags: [], architectures: [], modalities: [], gated: false, variants: first.variants,
   }));
   render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
-  await waitFor(() => expect(screen.getByRole('option', { name: 'Auto · ModelScope' })).toBeInTheDocument());
+  await waitFor(() => { expect(screen.getByRole('option', { name: 'Auto · ModelScope' })).toBeInTheDocument(); });
   expect(screen.getByRole('combobox', { name: 'Download source' })).toHaveValue('auto');
   fireEvent.change(screen.getByRole('combobox', { name: 'Download source' }), { target: { value: '0' } });
   await act(async () => {});
@@ -319,7 +319,9 @@ it('keeps one MTP property with the selected source metadata after repeated sour
     expect(view.container.querySelectorAll('.model-mtp-support')).toHaveLength(1);
     expect(view.container.querySelectorAll('.kv-cache-planner')).toHaveLength(1);
     expect(screen.getAllByText('MTP support')).toHaveLength(1);
-    expect(view.container.querySelector('.model-mtp-support dd')).toHaveTextContent(index % 2 === 0 ? 'No' : 'Yes');
+    await waitFor(() => {
+      expect(view.container.querySelector('.model-mtp-support dd')).toHaveTextContent(index % 2 === 0 ? 'No' : 'Yes');
+    });
   }
 });
 

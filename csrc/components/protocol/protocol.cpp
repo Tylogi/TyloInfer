@@ -1,4 +1,5 @@
 #include "protocol.h"
+#include "engine/scheduler/admission.h"
 #include "engine/requests/dsml.h"
 
 #include "nlohmann/json.hpp"
@@ -447,6 +448,8 @@ json runtime_generate_body(const json & params, const std::string & model_type) 
         if (params.contains("template")) options["template"] = params["template"];
         if (params.contains("tools")) options["tools"] = params["tools"];
         if (params.contains("tool_choice")) options["toolChoice"] = params["tool_choice"];
+        if (params.contains("parallel_tool_calls") && !params["parallel_tool_calls"].is_null())
+            options["parallelToolCalls"] = boolean_field(params, "parallel_tool_calls", false);
         if (params.contains("response_format")) options["responseFormat"] = params["response_format"];
         body["mfq_preformatted_prompt"] = engine::render_dsml(model_type, input["messages"], options);
     }
@@ -501,8 +504,8 @@ json runtime_generate_body(const json & params, const std::string & model_type) 
                 params["output"]["reasoning_format"];
         }
     }
-    constexpr std::array<const char *, 3> constraint_fields{
-        "tools", "tool_choice", "response_format",
+    constexpr std::array<const char *, 4> constraint_fields{
+        "tools", "tool_choice", "parallel_tool_calls", "response_format",
     };
     for (const char * field : constraint_fields) {
         if (params.contains(field)) body[field] = params[field];
@@ -512,6 +515,19 @@ json runtime_generate_body(const json & params, const std::string & model_type) 
     }
     if (params.contains("media")) body["mfq_multimodal"] = params["media"];
     return body;
+}
+
+uint64_t parse_seed(const json& body) {
+    if (body.contains("seed") && !body["seed"].is_null()) {
+        const auto& seed = body.at("seed");
+        if (!seed.is_number_integer() || (!seed.is_number_unsigned() && seed.get<int64_t>() < 0)) {
+            throw ApiError(400, "invalid_request_error", "seed must be a non-negative integer", "seed");
+        }
+        return seed.get<uint64_t>();
+    } else {
+        std::random_device device;
+        return (static_cast<uint64_t>(device()) << 32) ^ device();
+    }
 }
 
 RequestInput parse_input(
@@ -617,13 +633,7 @@ RequestInput parse_input(
     if (work.sampling.repetition_penalty <= 0.0 || work.sampling.repetition_penalty > 10.0) {
         throw ApiError(400, "invalid_request_error", "repetition_penalty must be in (0, 10]", "repetition_penalty");
     }
-    if (body.contains("seed") && !body["seed"].is_null()) {
-        const int64_t seed = integer_field(body, "seed", 0);
-        work.sampling.seed = static_cast<uint64_t>(seed);
-    } else {
-        std::random_device device;
-        work.sampling.seed = (static_cast<uint64_t>(device()) << 32) ^ device();
-    }
+    work.sampling.seed = parse_seed(body);
 
     if (chat) {
         work.chat_input = parse_chat_input(
@@ -818,9 +828,22 @@ MfqSamplingParams default_sampling_params(
 namespace tyloi::protocol {
 
 
-CompletionStream::CompletionStream(const engine::Engine& engine, RequestWork work, std::string id)
-    : cancel_([&engine, id] { engine.cancel(id); }), streaming_(work.stream),
-      request_(engine.submit(tyloi::engine::EngineRequest{std::move(id), std::move(work)})) {}
+std::shared_ptr<engine::Output> submit_request(const engine::ScheduledEngine& engine, engine::EngineRequest request) {
+    try {
+        return engine.submit(std::move(request));
+    } catch (const engine::AdmissionError& error) {
+        if (error.reason == engine::AdmissionError::Reason::too_large)
+            throw ApiError(413, "request_too_large", error.what());
+        throw ApiError(429, "scheduler_busy", error.what());
+    } catch (const tyloi::ResourceExhausted& error) {
+        throw ApiError(503, "resource_exhausted", error.what());
+    }
+}
+
+CompletionStream::CompletionStream(const engine::ScheduledEngine& engine, RequestWork work, std::string id)
+    : include_usage(work.include_usage), sampling(work.sampling),
+      cancel_([&engine, id] { engine.cancel(id); }), streaming_(work.stream),
+      request_(submit_request(engine, engine::EngineRequest{std::move(id), std::move(work)})) {}
 CompletionStream::CompletionStream(std::shared_ptr<engine::Output> request, bool streaming, std::function<void()> cancel)
     : cancel_(std::move(cancel)), streaming_(streaming), request_(std::move(request)) {}
 CompletionStream::~CompletionStream() {

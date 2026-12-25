@@ -1,5 +1,5 @@
 
-import { HubModelSummary } from '@shared/types/api';
+import type { HubModelSummary } from '@shared/types/api';
 
 export interface HubReference {
   provider: HubModelSummary["provider"];

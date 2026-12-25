@@ -240,12 +240,24 @@ __device__ __forceinline__ void rotate_query_row(const void* input, const float*
 
 __device__ __forceinline__ void snapshot_causal_pending(const PendingBatchCausalViews& b, int64_t at) {
     if (at >= int64_t(b.queries) * b.selected_blocks) return;
-    const auto selected = b.selected[at];
+    const auto query = at / b.selected_blocks, position = b.query_positions[query];
+    auto selected = b.selected[at];
+    if (b.staged_selected) {
+        // Each partial query sees its own reconstructed block after the
+        // canonical rows. Preserve the original mask and logical boundary.
+        const bool partial = (position & 3) != 3;
+        const auto alias = b.prefix_base + int(query);
+        if (at % b.selected_blocks == 0)
+            b.staged_positions[query] = partial ? int64_t(alias) * 4 + (position & 3) : position;
+        if (selected.id > position / 4) selected = {};
+        else if (partial && selected.id == position / 4) selected.id = alias;
+        b.staged_selected[at] = selected;
+        return;
+    }
     if (selected.id < 0 || !selected.token_mask) {
         b.views[at] = TqBlockView{};
         return;
     }
-    const auto query = at / b.selected_blocks, position = b.query_positions[query];
     if ((position & 3) != 3 && selected.id == position / 4) {
         const auto offset = query * b.heads * 4 * b.padded_width;
         b.views[at] = {reinterpret_cast<const uint8_t*>(b.keys + offset),
@@ -269,7 +281,8 @@ template<int W> __global__ void prepare_causal_pending(PendingBatchCausalViews b
     const int d = threadIdx.x, kind = tile & 1;
     const int head = (tile / 2) % b.heads, query = (tile / 2) / b.heads;
     const bool commit=query==b.queries;
-    const auto start=*b.append_position,position=commit?start+b.tokens-1:b.query_positions[query];
+    const auto start=b.append_position?*b.append_position:b.staged_begin;
+    const auto position=commit?start+b.tokens-1:b.query_positions[query];
     const int last=int(position&3),prior=int(start&3);
     if(last==3)return; // Completed blocks keep their canonical representation.
     const auto block=position/4,first=start/4;
@@ -297,9 +310,18 @@ template<int W> __global__ void prepare_causal_pending(PendingBatchCausalViews b
         return;
     }
     auto* pending=reinterpret_cast<half*>(kind?b.values:b.keys);
-    for(int m=0;m<4;++m) {
-        const float mode=mix_mode(x,m);
-        pending[((int64_t(query)*b.heads+head)*4+m)*W+d]=__float2half_rn(mode);
+    half modes[4];
+    for(int m=0;m<4;++m)modes[m]=__float2half_rn(mix_mode(x,m));
+    for(int t=0;t<4;++t) {
+        half value=modes[t];
+        if(b.staged_selected) {
+            // Match stage_attention_blocks, including rounding the modes
+            // before the inverse four-token transform.
+            float sum=0.f;
+            for(int m=0;m<4;++m)sum+=((__popc(unsigned(t&m))&1)?-.5f:.5f)*__half2float(modes[m]);
+            value=__float2half_rn(sum);
+        }
+        pending[((int64_t(query)*b.heads+head)*4+t)*W+d]=value;
     }
 }
 
@@ -1446,6 +1468,15 @@ template<int W,bool Snapshots> int launch_attention(const void* query,const floa
 }
 } // namespace
 
+int tq_observe_selection_mass(const SelectedBlock* selected,const int64_t* positions,
+        const float* log_mass,const float* norm,float* hits,float* mass,int queries,int heads,int count,cudaStream_t stream) {
+    if(!selected || !positions || !log_mass || !norm || !hits || !mass || queries<=0 || heads<=0 || count<=0)
+        return int(cudaErrorInvalidValue);
+    observe_selection<true><<<dim3((count+31)/32,queries),dim3(32,4),0,stream>>>(
+        selected,positions,log_mass,norm,hits,mass,heads,count);
+    return int(cudaGetLastError());
+}
+
 int tq_observe_selection_hits(const SelectedBlock* selected,const int64_t* positions,
         float* hits,int queries,int count,cudaStream_t stream) {
     if(!selected || !positions || !hits || queries<=0 || count<=0)return int(cudaErrorInvalidValue);
@@ -1721,17 +1752,21 @@ int tq_publish_graph_batch(const PendingBatchPublication& b,cudaStream_t stream)
     publish_graph_batch<<<unsigned((total+255)/256),256,0,stream>>>(b);return int(cudaGetLastError());
 }
 int tq_batch_causal_views(const PendingBatchCausalViews& b,cudaStream_t stream) {
-    if(!b.append_position || !b.raw_keys || !b.raw_values || !b.previous_rotated_keys || !b.previous_rotated_values ||
-       !b.committed_rotated_keys || !b.committed_rotated_values || !b.key_signs || !b.value_signs ||
-       b.tokens<2 || b.tokens>8 || b.queries<0 || b.queries>b.tokens || b.heads<=0 || b.width<=0 || b.width>b.padded_width ||
-       (b.queries && (!b.query_positions || !b.source_views || !b.selected || !b.keys || !b.values || !b.views || b.selected_blocks<=0)))
+    const bool commit=b.append_position!=nullptr;
+    if(!b.raw_keys || !b.raw_values || !b.key_signs || !b.value_signs ||
+       (commit && (!b.previous_rotated_keys || !b.previous_rotated_values || !b.committed_rotated_keys ||
+                   !b.committed_rotated_values || b.tokens>8)) ||
+       (!commit && (b.staged_begin<0 || b.staged_begin%4 || !b.queries)) ||
+       b.tokens<2 || b.queries<0 || b.queries>b.tokens || b.heads<=0 || b.width<=0 || b.width>b.padded_width ||
+       (b.queries && (!b.query_positions || !b.selected || !b.keys || !b.values || b.selected_blocks<=0 ||
+          (b.staged_selected ? (!b.staged_positions || b.prefix_base<=0) : (!b.source_views || !b.views)))))
         return int(cudaErrorInvalidValue);
     if (b.query.heads < 0 || (b.query.heads && (!b.queries || !b.query.input || !b.query.output ||
             b.query.head_stride <= 0 || b.query_stride <= 0)))
         return int(cudaErrorInvalidValue);
     if (b.padded_width != 256 && b.padded_width != 512 && b.padded_width != 1024)
         return int(cudaErrorInvalidValue);
-    const auto images = int64_t(b.heads) * (b.queries + 1) * 2;
+    const auto images = int64_t(b.heads) * (b.queries + int(commit)) * 2;
     const auto rotations = int64_t(b.queries) * b.query.heads;
     const auto views = int64_t(b.queries) * b.selected_blocks;
     const auto tiles = images + rotations + (views + b.padded_width - 1) / b.padded_width;

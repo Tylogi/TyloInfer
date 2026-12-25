@@ -20,14 +20,14 @@ export function useChatPageState() {
   );
   const scroll = useChatAutoScroll(activeId, true);
 
-  useEffect(() => setEditDraft(null), [activeId]);
+  useEffect(() => { setEditDraft(null); }, [activeId]);
   useEffect(() => {
     const viewport = window.matchMedia('(max-width: 680px)');
     const close = () => {
       if (viewport.matches) setChatSessionsOpen(false);
     };
     viewport.addEventListener('change', close);
-    return () => viewport.removeEventListener('change', close);
+    return () => { viewport.removeEventListener('change', close); };
   }, []);
 
 
@@ -80,4 +80,5 @@ export function useChatPageState() {
   };
 }
 
+export interface ChatPageProps { page: ChatPageState }
 export type ChatPageState = ReturnType<typeof useChatPageState>;

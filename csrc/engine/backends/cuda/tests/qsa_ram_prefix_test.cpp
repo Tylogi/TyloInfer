@@ -1,6 +1,9 @@
 #include "engine/models/session/cache.h"
+#include "engine/models/session/paged.h"
+#include "engine/models/session/ram_session.h"
 #include "engine/models/qwen4_exp/session_codec.h"
 #include "engine/load.h"
+#include "engine/backends/cuda/executor/config.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
@@ -43,6 +46,30 @@ tyloi::engine::KvOptions adaptive_qsa_policy(const std::string& placement) {
     require(policy.placement == placement && policy.qsa_ram_bits == 8 && !policy.qsa_fixed_precision,
         "Production adaptive QSA did not select adaptive Affine8 RAM images");
     return policy;
+}
+
+void check_session_layout_keys() {
+    using namespace tyloi::cuda;
+    CudaLoadConfig options;
+    const auto standard = session_layout_key(options, true);
+    require(standard.empty(), "default single-device prefix key changed");
+    options.layer_placement.devices = {0};
+    options.layer_placement.prepare(4);
+    require(session_layout_key(options, true) == standard, "explicit primary device changed the prefix key");
+    require(session_layout_key(options, false) != standard, "different recurrent layouts shared a prefix");
+    options.layer_placement.devices = {1};
+    options.layer_placement.prepare(4);
+    require(session_layout_key(options, true) != standard, "different primary devices shared a prefix");
+    options.layer_placement.devices = {0, 1};
+    options.layer_placement.prepare(4);
+    const auto split = session_layout_key(options, true);
+    options.layer_placement.layer_devices = {0, 1, 1, 1};
+    require(split != standard && split != session_layout_key(options, true), "layer placements shared a prefix");
+    options.layer_placement = {};
+    options.tensor_parallel.devices = {0, 1};
+    const auto tensor = session_layout_key(options, true);
+    options.tensor_parallel.split = {1.0, 3.0};
+    require(tensor != standard && tensor != session_layout_key(options, true), "tensor splits shared a prefix");
 }
 
 void check_adaptive_qsa_policy() {
@@ -499,7 +526,26 @@ void large_tq4_prefill(int heads=6,int kh=2,int width=63) {
         "Large TQ4 append lost constant-value reconstruction");
     std::cout<<"8192-token forced TQ4 encoding and M4 continuation PASS kv_heads="<<kh<<" width="<<width<<" elapsed_ms="<<elapsed<<"\n";
 }
+void check_exact_page_boundaries() {
+    Session session;
+    session.tokens = 2;
+    session.kv = std::make_shared<tyloinfer::qsa::RamKvSnapshot>();
+    for (size_t count : {1, 2}) {
+        SessionBlockWriter writer;
+        try {
+            tyloi::models::write_ram_page(writer, session, 0, count, true);
+        } catch (const CudaSessionStateError& error) {
+            require(std::string(error.what()) == (count == 1 ? "incomplete exact QSA prefix" : "missing QSA raw tail"),
+                "Unexpected exact page validation error");
+            continue;
+        }
+        throw std::runtime_error("Accepted an incomplete exact QSA page");
+    }
+}
+
 int main(int argc,char** argv)try {
+    check_exact_page_boundaries();
+    check_session_layout_keys();
     check_adaptive_qsa_policy();
     int devices=0;if(cudaGetDeviceCount(&devices)!=cudaSuccess || !devices)return 77;
     tyloi::cuda::Executor executor({}, mfq_current_cuda_device());

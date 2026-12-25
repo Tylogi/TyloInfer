@@ -1,5 +1,5 @@
 #include "dependent.cuh"
-#include "optimizations/qwen4/repeat.h"
+#include "plugins/cuda/qwen4/repeat.h"
 
 #include <cuda_fp16.h>
 #include <algorithm>

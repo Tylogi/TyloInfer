@@ -54,13 +54,22 @@ it('固定与空闲卸载仍调用对应策略操作', () => {
 
 it('closes the load dialog before the standalone load request returns', () => {
   const state = catalog();
-  state.settingsModel = 'Sample';
+  state.settingsModel = 'sample';
   state.artifacts = [{ id: 'sample', name: 'Sample', loadable: true }] as typeof state.artifacts;
   state.setSettingsModel = vi.fn();
   state.loadArtifact = vi.fn(() => new Promise<void>(() => {}));
   render(<ModelSettingsDialogView catalog={state} refreshRuntime={vi.fn()} connectionScope={() => () => true}
     configureInstance={vi.fn()} renderContext={() => null} renderLoadContext={() => null} />);
-  fireEvent.click(screen.getByRole('button', { name: '加载模型', exact: true }));
-  expect(state.loadArtifact).toHaveBeenCalledExactlyOnceWith('Sample');
+  fireEvent.click(screen.getByRole('button', { name: '加载模型' }));
+  expect(state.loadArtifact).toHaveBeenCalledExactlyOnceWith('sample');
   expect(state.setSettingsModel).toHaveBeenCalledExactlyOnceWith(null);
+});
+
+it('keeps a removed artifact out of the settings dialog', () => {
+  const state = catalog();
+  state.settingsModel = 'removed';
+  state.artifacts = [];
+  const { container } = render(<ModelSettingsDialogView catalog={state} refreshRuntime={vi.fn()} connectionScope={() => () => true}
+    configureInstance={vi.fn()} renderContext={() => null} renderLoadContext={() => null} />);
+  expect(container).toBeEmptyDOMElement();
 });

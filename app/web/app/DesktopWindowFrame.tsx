@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import type { ChildrenProps } from '@shared/presentation';
+import { useEffect, useState } from 'react';
 import { CopySimpleIcon, MinusIcon, SquareIcon, XIcon } from '@phosphor-icons/react';
 import { useSettings } from '../features/settings/SettingsProvider';
 import { studioCustomTitlebar } from '../shared/platform/studio';
@@ -6,7 +7,7 @@ import tyloInferMark from '@shared/assets/tylogi-ai-lab-mark.svg';
 import './desktop-window.css';
 
 
-export function DesktopWindowFrame({ children }: { children: ReactNode }) {
+export function DesktopWindowFrame({ children }: ChildrenProps) {
   const { tr, settings } = useSettings();
   const [enabled, setEnabled] = useState(false);
   const [maximized, setMaximized] = useState(false);
@@ -17,8 +18,8 @@ export function DesktopWindowFrame({ children }: { children: ReactNode }) {
     if (!bridge) return;
     let disposed = false;
     let stopMaximized: (() => void) | undefined;
-    const focus = () => setFocused(true);
-    const blur = () => setFocused(false);
+    const focus = () => { setFocused(true); };
+    const blur = () => { setFocused(false); };
     void (async () => {
       if (!await studioCustomTitlebar() || disposed) return;
       setEnabled(true);

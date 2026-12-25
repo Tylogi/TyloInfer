@@ -67,7 +67,12 @@ StepSequence<Tensor> Encoder::encode(Tensor patches, int height, int width) cons
     const auto hidden = config_.hidden, heads = config_.heads, dim = config_.head_dim();
     if (!patches || !patches.defined())
         throw std::invalid_argument("axial patch vision patch geometry mismatch");
-    if (patches.dim() == 4) patches = tyloi::ops::reshape(patches, {count, config_.patch_width()});
+    if (patches.dim() == 4) {
+        if (patches.size(0) != count || patches.size(1) != 3 ||
+            patches.size(2) != config_.patch_size || patches.size(3) != config_.patch_size)
+            throw std::invalid_argument("axial patch vision expects [patches, 3, size, size]");
+        patches = tyloi::ops::reshape(patches, {count, config_.patch_width()});
+    }
     if (patches.dim() != 2 || patches.size(0) != count || patches.size(1) != config_.patch_width())
         throw std::invalid_argument("axial patch vision patch geometry mismatch");
     const auto host = loader_.for_layer(::tyloi::Device(::tyloi::kCPU));

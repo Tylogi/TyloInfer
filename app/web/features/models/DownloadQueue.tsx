@@ -10,10 +10,12 @@ import type { DownloadOrigin } from './ModelBrowser';
 import { useConnectionScope } from '../../app/useConnectionScope';
 
 export { isModelDownload, isActiveDownload, downloadProgress, downloadEtaSeconds } from '@shared/features/models/DownloadQueueView';
-export function DownloadQueue({ jobs, onJobCreated }: {
+interface DownloadQueueProps {
   jobs: JobResource[];
   onJobCreated(job: JobResource, origin: DownloadOrigin): void;
-}) {
+}
+
+export function DownloadQueue({ jobs, onJobCreated }: DownloadQueueProps) {
   const { tr } = useSettings();
   const connectionScope = useConnectionScope();
   const addJob = useJobStore((state) => state.addJob);

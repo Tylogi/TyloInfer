@@ -80,6 +80,15 @@ bool compatible(const TyloInferPluginV1* plugin, std::string_view id,
         plugin->id && id == plugin->id && plugin->version &&
         plugin->probe && plugin->get_interface;
 }
+std::vector<std::string> loaded_packages() {
+    auto& state = registry();
+    std::lock_guard lock(state.mutex);
+    std::vector<std::string> result;
+    result.reserve(state.modules.size());
+    for (const auto& entry : state.modules) result.push_back(entry.first);
+    return result;
+}
+
 bool loaded(std::string_view id) {
     auto& state = registry();
     std::lock_guard lock(state.mutex);

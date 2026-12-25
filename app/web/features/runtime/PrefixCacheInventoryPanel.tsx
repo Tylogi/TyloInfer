@@ -94,11 +94,14 @@ function CacheInventory() {
     if (!selected) return;
     const current = connectionScope();
     const version = ++sequence.current;
+    detailRequest.current?.abort();
+    const controller = new AbortController();
+    detailRequest.current = controller;
     setTextBlock(block);
     setText(null);
     setReading(true);
     try {
-      const value = await runtimeApi.prefixCacheText(selected, block, offset);
+      const value = await runtimeApi.prefixCacheText(selected, block, offset, controller.signal);
       if (version === sequence.current && current()) setText(value);
     } catch (cause) { if (version === sequence.current && current()) toast.error(errorMessage(cause, tr)); }
     finally { if (version === sequence.current && current()) setReading(false); }

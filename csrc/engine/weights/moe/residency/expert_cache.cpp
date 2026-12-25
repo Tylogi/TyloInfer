@@ -752,7 +752,7 @@ void MoeExpertCache::initialize_ssd_residency() {
         pinned=pinned/4096*4096;
         while(pinned) {
             try {pinned_expert_arena_=std::make_shared<MoePinnedExpertArena>(pinned);break;}
-            catch(const MfqResourceExhausted&) {pinned=pinned/2/4096*4096;}
+            catch(const tyloi::ResourceExhausted&) {pinned=pinned/2/4096*4096;}
         }
         if(pinned_expert_arena_) {
             pipeline_ram_complement_=std::make_shared<::tyloi::DenseTensor>(pinned_expert_arena_->tensor());
@@ -1234,8 +1234,7 @@ std::size_t MoeExpertCache::begin_prefill_loan(std::size_t workspace_bytes) {
                     try {
                         backup=::tyloi::cuda::empty(tail.sizes(),options.pinned_memory(true));
                         backup_budget-=tail.nbytes();
-                    } catch(const tyloi::cuda::Error& error) {
-                        if(!std::string_view(error.what()).starts_with("CUDA pinned allocation failed:"))throw;
+                    } catch(const tyloi::ResourceExhausted&) {
                         backup_budget=0;
                     }
                 }

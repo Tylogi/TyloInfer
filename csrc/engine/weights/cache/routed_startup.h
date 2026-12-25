@@ -266,7 +266,7 @@ private:
                     slot = backing.allocate(device, bytes,
                         std::min(limit, RoutedAllocationBatch::segment_bytes) &
                             ~(RoutedAllocationBatch::alignment - 1));
-                } catch (const MfqResourceExhausted&) {
+                } catch (const ResourceExhausted&) {
                     break;
                 }
             }

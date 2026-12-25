@@ -1,6 +1,8 @@
 #include "options.h"
+#include "engine/memory/cuda_workspace.h"
 #include "engine/backends/cuda/executor/config.h"
 
+#include "engine/backends/cuda/native/determinism.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/ffn/experts/moe.h"
 #include "engine/backends/cuda/kernels/ffn/mfe/token_groups.h"
@@ -51,7 +53,7 @@ bool resident_plan_overlap() {
     // The GPU-only RAM/VRAM path has exact ordinary-generation coverage. Its
     // small early-window gain is retained; steady-tail gain is not established.
     // Keep mixed CPU scheduling explicit until it has the same coverage.
-    return exact_one("TYLOINFER_MOE_RAM_PCIE_FRACTION");
+    return deterministic() || exact_one("TYLOINFER_MOE_RAM_PCIE_FRACTION");
 }
 bool routed_resident_overlap() {
     const auto* value = tyloi::cuda::env_lookup("TYLOINFER_ROUTED_RESIDENT_OVERLAP");
@@ -122,7 +124,7 @@ int continuous_batch_kv_initial_capacity() {
     return env_int("TYLOINFER_CONTINUOUS_BATCH_KV_INITIAL_CAPACITY",256,16,4096);
 }
 std::size_t workspace_reserve_bytes() {
-    std::size_t reserve = std::size_t(4) * 1024 * 1024 * 1024;
+    std::size_t reserve = workspace::managed_kv_bytes;
     if (const auto* value = tyloi::cuda::env_lookup("TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB")) {
         char* end = nullptr;
         const double gib = std::strtod(value, &end);
@@ -145,6 +147,8 @@ std::size_t resident_budget_bytes() {
 }
 bool phased_transfer() { return exact_one("TYLOINFER_MOE_FFN_TRANSFER_PHASES", true); }
 std::optional<double> ram_pcie_fraction() {
+    // A cache miss may move weights, but must not select different CPU arithmetic.
+    if (deterministic()) return 1.0;
     const auto setting = env_value("TYLOINFER_MOE_RAM_PCIE_FRACTION");
     if (!setting) return std::nullopt;
     std::size_t end = 0;

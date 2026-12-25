@@ -3,12 +3,12 @@
 // and fixed resident arithmetic at 9e58a435. Core retains ownership, route
 // scheduling, ready fences and allocations. FP16 stage boundaries and ordered
 // eight-route FP32 reduction are unchanged.
-#include "fixed.h"
+#include "plugins/cuda/qwen4/fixed.h"
 #define TRELLIS_FIXED_BOOK 1
 #define TRELLIS_NORMALIZED_WINDOW 1
 #define TRELLIS_PAIR_BOOK 1
 #include "engine/backends/cuda/kernels/projection/tq/decode.cuh"
-#include "engine/backends/cuda/kernels/projection/tq/ops.h"
+#include "plugins/cuda/trellis.h"
 
 #include <cuda_bf16.h>
 #include <cublas_v2.h>

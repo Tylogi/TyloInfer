@@ -6,11 +6,13 @@
 #include <map>
 #include <mutex>
 #include <nlohmann/json.hpp>
+#include <stdexcept>
 #include <thread>
 #ifdef _WIN32
 #include <io.h>
 #include <windows.h>
 #else
+#include <sys/socket.h>
 #include <unistd.h>
 #endif
 
@@ -20,7 +22,7 @@ inline constexpr size_t frame_limit = 64u << 20;
 
 #ifdef _WIN32
 // Independent overlapped operations allow a write while the reader waits.
-inline int transfer(int fd, void* data, DWORD size, bool writing) {
+inline int transfer(int fd, void* data, DWORD size, bool writing, HANDLE interrupt = nullptr) {
     auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
     OVERLAPPED op{};
     op.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -28,8 +30,12 @@ inline int transfer(int fd, void* data, DWORD size, bool writing) {
         return 0;
     DWORD count = 0;
     BOOL ok = writing ? WriteFile(handle, data, size, &count, &op) : ReadFile(handle, data, size, &count, &op);
-    if (!ok && GetLastError() == ERROR_IO_PENDING)
+    if (!ok && GetLastError() == ERROR_IO_PENDING) {
+        HANDLE events[]{op.hEvent, interrupt};
+        if (interrupt && WaitForMultipleObjects(2, events, FALSE, INFINITE) != WAIT_OBJECT_0)
+            CancelIoEx(handle, &op);
         ok = GetOverlappedResult(handle, &op, &count, TRUE);
+    }
     CloseHandle(op.hEvent);
     return ok ? int(count) : 0;
 }
@@ -46,9 +52,29 @@ inline int receive(int fd, char* buffer, unsigned size) {
 class Reader {
     int fd;
     std::string buffer;
+#ifdef _WIN32
+    HANDLE wake = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+#endif
 
 public:
-    explicit Reader(int fd) : fd(fd) {}
+    explicit Reader(int fd) : fd(fd) {
+#ifdef _WIN32
+        if (!wake) throw std::runtime_error("Cannot create IPC interrupt event");
+#endif
+    }
+    Reader(const Reader&) = delete;
+    ~Reader() {
+#ifdef _WIN32
+        CloseHandle(wake);
+#endif
+    }
+    void interrupt() {
+#ifdef _WIN32
+        SetEvent(wake);
+#else
+        ::shutdown(fd, SHUT_RD);
+#endif
+    }
     bool next(std::string& line) {
         size_t start = 0;
         for (;;) {
@@ -64,7 +90,11 @@ public:
                 return false;
             start = buffer.size();
             char bytes[16384];
+#ifdef _WIN32
+            auto n = transfer(fd, bytes, sizeof bytes, false, wake);
+#else
             auto n = receive(fd, bytes, sizeof bytes);
+#endif
             if (n < 0 && errno == EINTR)
                 continue;
             if (n <= 0)
@@ -128,26 +158,35 @@ public:
                   q.frames.pop_front();
                   q.bytes -= line.size();
                   bytes -= line.size();
-                  --count;
                   if (!q.frames.empty())
                       order.push_back(id);
                   else if (!q.failed)
                       queues.erase(id);
                   lock.unlock();
-                  if (!write_line(fd, std::move(line))) {
+                  const bool written = write_line(fd, std::move(line));
+                  lock.lock();
+                  if (!written) {
+                      stopped = true;
+                      ready.notify_all();
+                      lock.unlock();
                       disconnected();
                       return;
                   }
-                  lock.lock();
+                  if (--count == 0) ready.notify_all();
               }
           }) {}
-    ~Writer() {
+    ~Writer() { stop(); }
+    void flush() {
+        std::unique_lock lock(mutex);
+        ready.wait(lock, [&] { return !count || stopped; });
+    }
+    void stop() {
         {
             std::lock_guard lock(mutex);
             stopped = true;
         }
-        ready.notify_one();
-        thread.join();
+        ready.notify_all();
+        if (thread.joinable()) thread.join();
     }
     bool send(const json& frame, std::string line = {}) {
         if (line.empty())
@@ -179,7 +218,7 @@ public:
                 (type == "event" && frame.at("data").is_object() &&
                  frame.at("data").value("event", "").starts_with("request."))) {
                 stopped = overflow = true;
-                ready.notify_one();
+                ready.notify_all();
                 return false;
             }
             q.failed = !terminal;
@@ -198,7 +237,7 @@ public:
         bytes += line.size();
         ++count;
         q.frames.push_back(std::move(line));
-        ready.notify_one();
+        ready.notify_all();
         return !q.failed;
     }
 };

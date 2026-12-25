@@ -21,7 +21,7 @@ it('displays the whole checkpoint name while preserving its registered load iden
   expect(screen.getByText(/2 shards/)).toBeVisible();
   expect(screen.queryByText(artifact.name)).toBeNull();
   await userEvent.click(screen.getByRole('button', { name: 'Load' }));
-  expect(loadArtifact).toHaveBeenCalledWith(artifact.name);
+  expect(loadArtifact).toHaveBeenCalledWith(artifact.id);
 });
 
 it('hides pressure for streamed Jev and estimates explicit full VRAM placement', () => {
@@ -61,7 +61,7 @@ it('passes an explicit external Engram path only for the selected GGUF model', a
   expect(screen.getByPlaceholderText('Server-side GGUF/TQ/MFQ table file or Engram folder')).toBeInTheDocument();
   await userEvent.type(screen.getByRole('textbox', { name: 'Engram path: XQ' }), '/models/engram');
   await userEvent.click(screen.getByRole('button', { name: 'Load' }));
-  expect(loadArtifact).toHaveBeenCalledExactlyOnceWith('XQ', ['/models/engram']);
+  expect(loadArtifact).toHaveBeenCalledExactlyOnceWith(artifact.id, ['/models/engram']);
   catalog.connectionRevision = 1;
   view.rerender(<LocalCheckpoints catalog={catalog} />);
   expect(screen.getByRole('textbox', { name: 'Engram path: XQ' })).toHaveValue('');
@@ -84,25 +84,38 @@ it('selects only complete registered GGUF companion identities when embedded in 
   expect(screen.queryByRole('textbox', { name: /Engram path/ })).toBeNull();
   await userEvent.selectOptions(picker, table.id);
   await userEvent.click(screen.getByRole('button', { name: 'Load' }));
-  expect(loadArtifact).toHaveBeenCalledExactlyOnceWith('Main GGUF', [table.id]);
+  expect(loadArtifact).toHaveBeenCalledExactlyOnceWith(artifact.id, [table.id]);
   catalog.connectionRevision = 1;
   view.rerender(<LocalCheckpoints catalog={catalog} companionMode="registered-id" />);
   expect(picker).toHaveValue('');
   expect(screen.getByRole('button', { name: 'Load' })).toBeDisabled();
 });
 
-it('hides only the loading model’s memory estimate and keeps its load progress visible', () => {
+it('locks only the requested model from preparation through layer loading and allows retry on failure', async () => {
   const artifacts = ['First', 'Second'].map(name => ({ id: name, name, loadable: true, complete: true, format: 'gguf' }));
-  const catalog = { artifacts, filteredArtifacts: artifacts, instances: [], pendingLoadId: 'First', modelFilter: '' } as unknown as ReturnType<typeof useModelCatalog>;
+  const loadArtifact = vi.fn();
+  const catalog = { artifacts, filteredArtifacts: artifacts, instances: [], loadArtifact, pendingLoadId: 'First', modelFilter: '' } as unknown as ReturnType<typeof useModelCatalog>;
   const view = render(<LocalCheckpoints catalog={catalog} />);
   const first = within(screen.getByText('First', { selector: 'strong' }).closest('.model-row') as HTMLElement);
+  expect(first.getByRole('button', { name: 'Preparing' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Load' })).toBeEnabled();
   expect(first.queryByRole('progressbar')).toBeNull();
   expect(screen.getAllByRole('progressbar')).toHaveLength(1);
-  const job = { id: 'load', kind: 'model.load', status: 'queued', payload: { artifact_id: 'First' } } as JobResource;
-  act(() => useJobStore.getState().setJobs([job]));
+  const job: JobResource = { id: 'load', kind: 'model.load', status: 'queued', payload: { artifact_id: 'First' }, progress: 0, cancel_requested: false, created_at: '', updated_at: '' };
+  act(() => { useJobStore.getState().setJobs([job]); });
   view.rerender(<LocalCheckpoints catalog={{ ...catalog, pendingLoadId: null }} />);
   expect(first.getByRole('progressbar')).toHaveAccessibleName('First load progress');
-  act(() => useJobStore.getState().setJobs([]));
+  act(() => { useJobStore.getState().setJobs([{ ...job, status: 'running' }]); });
+  const preparing = first.getByRole('button', { name: 'Preparing' });
+  expect(preparing).toBeDisabled();
+  await userEvent.dblClick(preparing);
+  act(() => { useJobStore.getState().setJobs([{ ...job, status: 'running', progress_data: { completed_layers: 0, total_layers: 4 } }]); });
+  expect(first.getByRole('button', { name: 'Loading' })).toBeDisabled();
+  expect(first.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0');
+  expect(loadArtifact).not.toHaveBeenCalled();
+  act(() => { useJobStore.getState().setJobs([{ ...job, status: 'failed' }]); });
+  expect(first.getByRole('button', { name: 'Load' })).toBeEnabled();
+  act(() => { useJobStore.getState().setJobs([]); });
   expect(first.getByRole('progressbar')).toHaveAccessibleName(/Estimated share/);
 });
 
@@ -119,7 +132,7 @@ it('uses the instance list for unload, reload and deletion while the summary is 
   await userEvent.click(screen.getByRole('button', { name: 'Delete model: Model' }));
   expect(prepareModelDeletion).toHaveBeenCalledExactlyOnceWith('a');
   catalog.runtime = { model: 'Model' };
-  catalog.instances = [{ id: 'instance', model: 'Model', state: 'loading' } as typeof catalog.instances[number]];
+  catalog.instances = [{ id: 'instance', artifact_id: artifact.id, model: 'Model', state: 'loading' } as typeof catalog.instances[number]];
   view.rerender(<LocalCheckpoints catalog={catalog} />);
   expect(screen.queryByRole('progressbar')).toBeNull();
   catalog.instances[0].state = 'ready';
@@ -145,7 +158,7 @@ it('uses the instance list for unload, reload and deletion while the summary is 
   const load = screen.getByRole('button', { name: 'Load' });
   expect(load).toBeEnabled();
   await userEvent.click(load);
-  expect(catalog.loadArtifact).toHaveBeenCalledExactlyOnceWith('Model');
+  expect(catalog.loadArtifact).toHaveBeenCalledExactlyOnceWith(artifact.id);
   expect(screen.getByRole('button', { name: 'Delete model: Model' })).toBeEnabled();
 });
 
@@ -221,7 +234,7 @@ it.each(['unified', 'discrete'] as const)('allows loading a low-memory MoE and d
   expect(button).toBeEnabled();
   expect(button).toHaveAccessibleDescription('Insufficient remaining memory. Experts that do not fit will be streamed from SSD during inference.');
   await userEvent.click(button);
-  expect(loadArtifact).toHaveBeenCalledExactlyOnceWith('MoE');
+  expect(loadArtifact).toHaveBeenCalledExactlyOnceWith(artifact.id);
   catalog.busy = true;
   view.rerender(<LocalCheckpoints catalog={catalog} />);
   expect(button).toBeDisabled();
@@ -295,7 +308,7 @@ it('keeps quantized versions under their model and loads the exact selected vari
   expect(screen.getByRole('region', { name: 'Qwen3.8-27B' }).querySelectorAll('.model-row')).toHaveLength(1);
   const variant = [...flash.querySelectorAll<HTMLElement>('.model-row')].find(row => row.textContent?.includes('GSQ-RCO'))!;
   await userEvent.click(within(variant).getByRole('button', { name: 'Load' }));
-  expect(loadArtifact).toHaveBeenCalledExactlyOnceWith('Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS');
+  expect(loadArtifact).toHaveBeenCalledExactlyOnceWith('flash-iq3');
 });
 
 it('lists independent tables with file access but no load controls or pressure bars', async () => {

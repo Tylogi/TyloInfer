@@ -6,8 +6,8 @@ import { base64ToFloat32, float32ToBase64, StreamingLinearResampler, wavBlob } f
 function readBlob(blob: Blob): Promise<ArrayBuffer> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as ArrayBuffer);
-    reader.onerror = () => reject(reader.error);
+    reader.onload = () => { resolve(reader.result as ArrayBuffer); };
+    reader.onerror = () => { reject(reader.error); };
     reader.readAsArrayBuffer(blob);
   });
 }
@@ -48,7 +48,7 @@ describe('StreamingLinearResampler', () => {
       block += 1;
     }
     expect(actual).toHaveLength(expected.length);
-    actual.forEach((sample, index) => expect(sample).toBeCloseTo(expected[index], 5));
+    actual.forEach((sample, index) => { expect(sample).toBeCloseTo(expected[index], 5); });
   });
 
   it('插值会保留块尾样本，等待下一块到达后继续输出', () => {

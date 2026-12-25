@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { KvBudget } from '../../shared/inference/models/kv-budget.ts';
 import type { CacheProfile, LoadOptions } from '../../shared/inference/models/types.ts';
 
-type Budget = {
+interface Budget {
   indexerBytes: number;
   rawBytes: number;
   gpuBudgetBytes: number;
@@ -15,8 +15,8 @@ type Budget = {
   cacheMode: string;
   ramWorkingSetBytes: number;
   ssdCapacityBytes: number;
-};
-type OracleCase = {
+}
+interface OracleCase {
   operation: 'fraction' | 'tier' | 'qsa' | 'checkpoint';
   context: number;
   indexer?: number;
@@ -26,7 +26,7 @@ type OracleCase = {
   settings?: LoadOptions;
   profile?: CacheProfile | null;
   mode?: 'auto' | 'fp16' | 'affine8' | 'tq4';
-};
+}
 type OracleResult = { value: Budget | number; error?: never } | { error: string; value?: never };
 
 // Reference results were produced by the Python oracle (kv_budget/qsa_cache_policy)
@@ -35,7 +35,7 @@ const fixtures = new Map(
   (
     JSON.parse(
       readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'models-kv-budget.fixtures.json'), 'utf8'),
-    ) as Array<{ case: OracleCase; result: OracleResult }>
+    ) as { case: OracleCase; result: OracleResult }[]
   ).map((entry) => [caseKey(entry.case), entry.result]),
 );
 
@@ -52,7 +52,7 @@ async function oracle(cases: OracleCase[]): Promise<OracleResult[]> {
   return cases.map((input) => {
     const result = fixtures.get(caseKey(input));
     assert.ok(result !== undefined, `missing fixture for ${JSON.stringify(input)}`);
-    return result!;
+    return result;
   });
 }
 
@@ -74,7 +74,7 @@ function compare(input: OracleCase, expected: OracleResult): void {
       () => actual(input),
       (error: unknown) => {
         assert.ok(error instanceof Error, label);
-        const code = expected.error.split(':', 1)[0]!;
+        const code = expected.error.split(':', 1)[0];
         if (/^(qsa_|kv_)/.test(code))
           assert.equal((error as Error & { code?: string }).code, code, label);
         return true;
@@ -87,7 +87,7 @@ function compare(input: OracleCase, expected: OracleResult): void {
   const expectedBudget = expected.value as Budget;
   const result = actual(input);
   assert.deepEqual(Object.keys(result).sort(), Object.keys(expectedBudget).sort(), label);
-  for (const key of Object.keys(expectedBudget) as Array<keyof Budget>) {
+  for (const key of Object.keys(expectedBudget) as (keyof Budget)[]) {
     if (key === 'fraction') {
       assert.ok(
         Math.abs(result.fraction - expectedBudget.fraction) <= 4 * Number.EPSILON,
@@ -107,7 +107,7 @@ function compare(input: OracleCase, expected: OracleResult): void {
 async function compareCases(cases: OracleCase[]): Promise<void> {
   const results = await oracle(cases);
   assert.equal(results.length, cases.length);
-  cases.forEach((input, index) => compare(input, results[index]!));
+  cases.forEach((input, index) => { compare(input, results[index]!); });
 }
 
 // These geometry values are also used by the existing Python numerical tests.
@@ -208,7 +208,7 @@ test('KV interpolation matches the Python curve at anchors, boundaries and inter
   const expected = await oracle(contexts.map((context) => ({ operation: 'fraction', context })));
   const budget = new KvBudget({}, null);
   contexts.forEach((context, index) => {
-    const result = expected[index]!;
+    const result = expected[index];
     assert.equal(result.error, undefined);
     assert.ok(
       Math.abs(budget.tier(context, 0, 0).fraction - (result.value as number)) <=
@@ -368,7 +368,7 @@ test('QSA fails for absent layout, unsupported geometry and a GPU budget below s
     mode: 'tq4',
     inspection: inspection(),
   };
-  const expected = (await oracle([baseline]))[0]!;
+  const expected = (await oracle([baseline]))[0];
   assert.equal(expected.error, undefined);
   const required = (expected.value as Budget).gpuBudgetBytes;
   await compareCases(
@@ -404,7 +404,7 @@ test('checkpoint KV capacity matches Python for placement, fractional quantizati
 
 test('checkpoint budgets reject unsupported dynamic placement, missing profiles and insufficient GPU capacity', async () => {
   const missingGeometry = structuredClone(profile);
-  delete missingGeometry.components[0]!.head_dimension;
+  delete missingGeometry.components[0].head_dimension;
   const cases: OracleCase[] = [
     { operation: 'checkpoint', context: 4096, profile: null },
     {
@@ -445,7 +445,7 @@ test('checkpoint budgets reject unsupported dynamic placement, missing profiles 
     profile,
     settings: { kvPlacement: 'vram' },
   };
-  const expected = (await oracle([baseline]))[0]!;
+  const expected = (await oracle([baseline]))[0];
   assert.equal(expected.error, undefined);
   const { indexerBytes, rawBytes } = expected.value as Budget;
   await compareCases([

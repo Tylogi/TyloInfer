@@ -2,13 +2,26 @@ import type { MouseEvent } from 'react';
 import { Icon } from '@shared/ui/display';
 import { formatBytes } from '@shared/formatters';
 import type { ModelArtifact, RuntimeInstance } from '@shared/types/api';
-export function ModelLibrarySummary({ artifacts, instances, folderPath, onChooseFolder, busy, tr }: {
-  artifacts: ModelArtifact[]; instances: RuntimeInstance[]; folderPath?: string | null; tr(zh: string, en: string): string;
-  onChooseFolder?: (event: MouseEvent<HTMLButtonElement>) => void; busy?: boolean;
-}) {
+interface ModelLibrarySummaryProps {
+  artifacts: ModelArtifact[];
+  instances: RuntimeInstance[];
+  folderPath?: string | null;
+  tr(zh: string, en: string): string;
+  onChooseFolder?: (event: MouseEvent<HTMLButtonElement>) => void;
+  busy?: boolean;
+}
+
+export function ModelLibrarySummary({
+  artifacts,
+  instances,
+  folderPath,
+  onChooseFolder,
+  busy,
+  tr,
+}: ModelLibrarySummaryProps) {
   const totalBytes = artifacts.reduce((sum, artifact) => sum + (artifact.owned_file_bytes ?? artifact.total_bytes), 0);
   const modelCount = artifacts.filter(artifact => !artifact.asset_kind || artifact.asset_kind === 'model').length;
-  const loadedCount = new Set(instances.filter(instance => instance.state === 'ready' || instance.state === 'busy').map(instance => instance.model)).size;
+  const loadedCount = new Set(instances.filter(instance => instance.state === 'ready' || instance.state === 'busy').map(instance => instance.artifact_id ?? instance.id)).size;
   return <>
     <div className="model-folder-location">
       <Icon name="folder" /><span>{tr('模型文件夹', 'Model folder')}</span>

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -56,4 +57,18 @@ test('a standalone installation can be opened from Studio without copying the da
   const defaults = dataPaths(home, 'linux', {});
   assert.equal(defaults.serverDir, directory);
   assert.equal(defaults.cliDir, directory);
+});
+
+test('a damaged catalog releases both SQLite handles before the next startup', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'tylo-catalog-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'server.sqlite');
+  await writeFile(path, 'invalid catalog header'.repeat(64));
+  const closing = t.mock.method(DatabaseSync.prototype, 'close');
+  await assert.rejects(InferenceService.open({ directory }), { code: 'ERR_SQLITE_ERROR' });
+  assert.equal(closing.mock.callCount(), 2);
+  assert.ok(closing.mock.calls.every(call => call.this instanceof DatabaseSync && !call.this.isOpen));
+  await rm(path);
+  const next = await InferenceService.open({ directory });
+  await next.close();
 });

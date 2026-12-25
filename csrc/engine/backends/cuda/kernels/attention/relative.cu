@@ -662,7 +662,7 @@ RelativeCache stage_relative_cache(const RelativeCache& source, Device device) {
     try {
         staging.key = empty(source.key.sizes(), options);
         staging.value = empty(source.value.sizes(), options);
-    } catch (const MfqResourceExhausted&) {
+    } catch (const ResourceExhausted&) {
         return source;
     }
     copy_into(staging.key, source.key, true);

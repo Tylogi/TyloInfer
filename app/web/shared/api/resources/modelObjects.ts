@@ -1,3 +1,6 @@
+import type { Model } from '../../../../shared/inference/models/model';
+import type { Models, ModelProfile, RemoteNode } from '../../../../shared/inference/models/models';
+import type { FileEntry } from '../../../../shared/inference/models/model-files';
 import { request } from '../client';
 import type {
   LoadOptions,
@@ -24,39 +27,8 @@ export type {
   ModelAnalysis,
 } from '../../../../shared/inference/models/types';
 
-export interface ModelFile {
-  path: string;
-  bytes: number;
-  modified: number;
-  inode: number;
-}
-export interface ModelDeletion {
-  token: string;
-  files: ModelFile[];
-  bytes: number;
-}
-export interface ModelMetric {
-  id: number;
-  modelId: string;
-  createdAt: string;
-  usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number } | null;
-  metrics: Record<string, unknown> | null;
-}
-export interface RemoteNode {
-  id: string;
-  name: string;
-  url: string;
-  enabled: boolean;
-  keyEnvironment?: string;
-  models?: Record<string, string>;
-  health?: { healthy: boolean; error?: string; checkedAt: string };
-}
-export interface ModelProfile {
-  id: string;
-  name: string;
-  modelId: string;
-  options: LoadOptions;
-}
+export type { RemoteNode };
+
 const endpoint = (id: string) => `/api/models/${encodeURIComponent(id)}`;
 
 export const modelObjects = {
@@ -68,8 +40,8 @@ export const modelObjects = {
       await request<{ models: ModelDescription[] }>(`/api/models${query.size ? '?' + query : ''}`)
     ).models;
   },
-  get(id: string): Promise<ModelDescription> {
-    return request(endpoint(id));
+  get(id: string, signal?: AbortSignal): Promise<ModelDescription> {
+    return request(endpoint(id), { signal });
   },
   register(path: string): Promise<ModelDescription> {
     return request('/api/models', { method: 'POST', body: JSON.stringify({ path }) });
@@ -88,16 +60,16 @@ export const modelObjects = {
   configureModels(value: Partial<ModelsConfiguration>): Promise<ModelsConfiguration> {
     return request('/api/models/configuration', { method: 'PUT', body: JSON.stringify(value) });
   },
-  loadPlan(id: string, options: LoadOptions = {}): Promise<LoadPlan> {
-    return request(`${endpoint(id)}/load-plan`, { method: 'POST', body: JSON.stringify(options) });
+  loadPlan(id: string, options: LoadOptions = {}, signal?: AbortSignal): Promise<LoadPlan> {
+    return request(`${endpoint(id)}/load-plan`, { method: 'POST', body: JSON.stringify(options), signal });
   },
-  cacheEntries(id: string, query: CacheQuery = {}): Promise<CacheInventory> {
+  cacheEntries(id: string, query: CacheQuery = {}, signal?: AbortSignal): Promise<CacheInventory> {
     const params = new URLSearchParams(
       Object.entries(query)
         .filter(([, value]) => value !== undefined)
         .map(([key, value]) => [key, String(value)]),
     );
-    return request(`${endpoint(id)}/cache/entries?${params}`);
+    return request(`${endpoint(id)}/cache/entries?${params}`, { signal });
   },
   cacheText(
     id: string,
@@ -105,9 +77,11 @@ export const modelObjects = {
     digest: string,
     offset = 0,
     limit = 16384,
+    signal?: AbortSignal,
   ): Promise<{ text: string; tokens: number; characters: number; offset: number; limit: number }> {
     return request(
       `${endpoint(id)}/cache/text?${new URLSearchParams({ namespace, id: digest, offset: String(offset), limit: String(limit) })}`,
+      { signal },
     );
   },
   purgeCache(
@@ -122,8 +96,8 @@ export const modelObjects = {
   status(id: string, signal?: AbortSignal): Promise<ModelStatus> {
     return request(`${endpoint(id)}/status`, { signal });
   },
-  capabilities(id: string): Promise<NativeRuntimeStatus> {
-    return request(`${endpoint(id)}/capabilities`);
+  capabilities(id: string, signal?: AbortSignal): Promise<NativeRuntimeStatus> {
+    return request(`${endpoint(id)}/capabilities`, { signal });
   },
   load(id: string, options: LoadOptions = {}): Promise<ModelDescription> {
     return request(`${endpoint(id)}/load`, { method: 'POST', body: JSON.stringify(options) });
@@ -137,10 +111,10 @@ export const modelObjects = {
       body: JSON.stringify(options),
     });
   },
-  async files(id: string): Promise<ModelFile[]> {
-    return (await request<{ files: ModelFile[] }>(`${endpoint(id)}/files`)).files;
+  async files(id: string) {
+    return (await request<{ files: FileEntry[] }>(`${endpoint(id)}/files`)).files;
   },
-  deletion(id: string): Promise<ModelDeletion> {
+  deletion(id: string): ReturnType<Model['deletion']> {
     return request(`${endpoint(id)}/deletion`);
   },
   remove(id: string, token: string): Promise<{ deleted: string }> {
@@ -159,22 +133,22 @@ export const modelObjects = {
       body: JSON.stringify({ action, parameters }),
     });
   },
-  async logs(id: string): Promise<Array<{ time: string; message: string }>> {
+  async logs(id: string) {
     return (
-      await request<{ logs: Array<{ time: string; message: string }> }>(`${endpoint(id)}/logs`)
+      await request<{ logs: ReturnType<Model['logs']> }>(`${endpoint(id)}/logs`)
     ).logs;
   },
   resources(): Promise<ModelResources> {
     return request('/api/resources');
   },
-  async metrics(model?: string): Promise<ModelMetric[]> {
+  async metrics(model?: string) {
     return (
-      await request<{ metrics: ModelMetric[] }>(
+      await request<{ metrics: ReturnType<Models['metrics']> }>(
         `/api/metrics${model ? `?model=${encodeURIComponent(model)}` : ''}`,
       )
     ).metrics;
   },
-  async nodes(refresh = false): Promise<RemoteNode[]> {
+  async nodes(refresh = false) {
     return (await request<{ nodes: RemoteNode[] }>(`/api/nodes${refresh ? '?refresh=true' : ''}`))
       .nodes;
   },
@@ -188,8 +162,8 @@ export const modelObjects = {
   removeNode(id: string): Promise<unknown> {
     return request(`/api/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
-  async aliases(): Promise<Array<{ alias: string; modelId: string }>> {
-    return (await request<{ aliases: Array<{ alias: string; modelId: string }> }>('/api/aliases'))
+  async aliases() {
+    return (await request<{ aliases: ReturnType<Models['aliases']> }>('/api/aliases'))
       .aliases;
   },
   setAlias(alias: string, model: string): Promise<unknown> {
@@ -201,10 +175,10 @@ export const modelObjects = {
   removeAlias(alias: string): Promise<unknown> {
     return request(`/api/aliases/${encodeURIComponent(alias)}`, { method: 'DELETE' });
   },
-  async profiles(): Promise<ModelProfile[]> {
-    return (await request<{ profiles: ModelProfile[] }>('/api/profiles')).profiles;
+  async profiles() {
+    return (await request<{ profiles: ReturnType<Models['profiles']> }>('/api/profiles')).profiles;
   },
-  saveProfile(profile: Omit<ModelProfile, 'id'> & { id?: string }): Promise<{ id: string }> {
+  saveProfile(profile: ModelProfile): Promise<{ id: string }> {
     return request('/api/profiles', { method: 'POST', body: JSON.stringify(profile) });
   },
   removeProfile(id: string): Promise<unknown> {

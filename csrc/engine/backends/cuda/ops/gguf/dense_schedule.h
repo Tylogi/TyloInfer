@@ -1,6 +1,7 @@
 #pragma once
 #include "../../kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/native/context.h"
+#include "engine/backends/cuda/native/determinism.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -27,7 +28,7 @@ std::size_t choose_schedule(const std::vector<tyloi::cuda::gguf::DenseProjection
     // through capture. Timing candidates here would wait for queued layers
     // once per new projection group.
     using tyloi::cuda::GraphAllocationPlan;
-    if (GraphAllocationPlan::current() || GraphAllocationPlan::warming()) return 1;
+    if (GraphAllocationPlan::current() || GraphAllocationPlan::warming() || tyloi::cuda::deterministic()) return 1;
     cudaStreamCaptureStatus status=cudaStreamCaptureStatusNone;
     TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream,&status));
     if(status!=cudaStreamCaptureStatusNone)return 1;

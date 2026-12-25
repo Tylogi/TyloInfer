@@ -366,8 +366,7 @@ void pressure(const std::string& directory) {
 struct RecordingSessions final : tyloi::state::Sessions {
     std::vector<std::size_t> reservations;
     bool persistent_prefix_enabled() const noexcept override { return false; }
-    tyloi::state::SessionRestore restore_best(tyloi::models::State&, tyloi::Executor&,
-        tyloi::weights::Cache&, tyloi::engine::Budget&, tyloi::models::Mtp*,
+    tyloi::state::SessionRestore restore_matching(tyloi::models::State&, const RestoreSnapshot&, tyloi::models::Mtp*,
         const std::string&, const std::vector<std::int64_t>&, std::size_t, const std::string&,
         const std::function<void()>&, std::span<const tyloi::MediaSpan>) override {
         return {};
@@ -955,8 +954,10 @@ void shared_cache_late_session() {
     tyloi::cuda::QsaRamCache second(capacity,rows,1,16,options,live,false,{},{},false);
     const auto* b=bind(second,29,2);
     std::uint8_t values[2]{};
-    TYLOINFER_CUDA_CHECK(cudaMemcpy(values,a,1,cudaMemcpyDeviceToHost));
-    TYLOINFER_CUDA_CHECK(cudaMemcpy(values+1,b,1,cudaMemcpyDeviceToHost));
+    const auto stream=mfq_current_cuda_stream();
+    TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(values,a,1,cudaMemcpyDeviceToHost,stream));
+    TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(values+1,b,1,cudaMemcpyDeviceToHost,stream));
+    TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
     if(a==b || stage(first).key!=a || values[0]!=11 || values[1]!=29)
         throw std::runtime_error("Shared QSA owners aliased the same block");
     setting("TYLOINFER_QSA_RAM_SHARED_VRAM_CACHE_BYTES","");
@@ -1422,7 +1423,7 @@ void restore_reservation_and_idle_release() {
     std::cout<<"All-layer prefix reservation with different geometry, unused cache excluded, interrupted restore and cross-thread idle KV release PASS\n";
 }
 
-void fragmented_ram_capacity(const std::string& directory) {
+void fragmented_ram_capacity(const std::string& directory,bool foreground) {
     namespace tq=tyloinfer::qsa;
     const auto context=tyloi::cuda::default_context(mfq_current_cuda_device());
     const auto stream=mfq_get_stream_from_pool();const MfqCudaStreamGuard guard(stream);
@@ -1445,9 +1446,13 @@ void fragmented_ram_capacity(const std::string& directory) {
     std::vector<const std::uint8_t*> old_keys(blocks);std::vector<std::uint64_t> generations(blocks);
     {const auto snapshot=cache.snapshot(blocks);for(int id=0;id<blocks;++id){
         old_keys[id]=snapshot->blocks[id].image->key;generations[id]=snapshot->blocks[id].generation;}}
-    setting("TYLOINFER_KV_RAM_LIMIT_BYTES",std::to_string(before.allocated*3/4+(1u<<20)));
     std::vector<double> hits(blocks);for(int id=0;id<blocks;id+=2)hits[id]=1;
-    cache.observe(hits,10000);cache.wait();const auto after=cache.memory();
+    // Pressure can arrive between observations. Force wait() to perform the first
+    // eviction itself, without depending on a background worker winning the race.
+    if (foreground) cache.observe(hits,10000);
+    setting("TYLOINFER_KV_RAM_LIMIT_BYTES",std::to_string(before.allocated*3/4+(1u<<20)));
+    if (!foreground) cache.observe(hits,10000);
+    cache.wait();const auto after=cache.memory();
     if(after.allocated>=before.allocated*9/10 || after.payload<blocks/2*part*2)
         throw std::runtime_error("Fragmented pinned RAM did not release physical slabs while retaining hot KV: before="+
             std::to_string(before.allocated)+" after="+std::to_string(after.allocated)+" payload="+std::to_string(after.payload));
@@ -2571,7 +2576,9 @@ int main(int argc,char** argv)try {
     reclaimer_lifetime();
     restore_reservation_and_idle_release();
     ssd_kv_preserves_expert_ram((std::filesystem::path(argc>1?argv[1]:"qsa-ram-runtime-ssd-test-data")/"expert-priority").string());
-    fragmented_ram_capacity((std::filesystem::path(argc>1?argv[1]:"qsa-ram-runtime-ssd-test-data")/"fragmented-capacity").string());
+    for (bool foreground : {true, false})
+        fragmented_ram_capacity((std::filesystem::path(argc>1?argv[1]:"qsa-ram-runtime-ssd-test-data")/
+            (foreground ? "fragmented-foreground" : "fragmented-capacity")).string(),foreground);
     prefill_loan_lifetime();
     (void)prefill_allocation_plan_regression();
     long_prefill_operand_reuse();

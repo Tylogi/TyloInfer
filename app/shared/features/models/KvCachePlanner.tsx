@@ -1,3 +1,4 @@
+import type { Translate } from '@shared/presentation';
 import { Fragment, useState } from 'react';
 import type { HubModelVariant, ModelCacheProfile, ModelConfigurationStatus } from '@shared/types/api';
 import { CaretDownIcon } from '@phosphor-icons/react';
@@ -6,7 +7,6 @@ import type { CacheBreakdown } from '@shared/features/models/cacheData';
 
 export { cacheUsageBytes, estimateCacheBytes } from '@shared/features/models/cacheData';
 
-type Translate = (chinese: string, english: string) => string;
 
 function memoryLabel(bytes: number): string {
   return bytes < 2 ** 30 ? `${(bytes / 2 ** 20).toFixed(1)} MiB` : `${(bytes / 2 ** 30).toFixed(2)} GiB`;
@@ -40,7 +40,9 @@ export function plannedConfiguration(variants: HubModelVariant[], fallback: Mode
   };
 }
 
-function CacheRows({ items, depth = 0, tr }: { items: CacheBreakdown[]; depth?: number; tr: Translate }) {
+interface CacheRowsProps { items: CacheBreakdown[]; depth?: number; tr: Translate }
+
+function CacheRows({ items, depth = 0, tr }: CacheRowsProps) {
   return items.filter(item => item.name !== 'indexer_tail').map(item => <Fragment key={item.id}><tr className={depth === 0 ? 'kv-cache-group-row' : undefined}>
     <th scope="row" style={{ paddingLeft: `${12 + depth * 16}px` }}>{depth === 0 ? `${item.name} ${tr('总缓存', 'total cache')}` : cacheComponentLabel(item, tr)}
       {depth === 0 && item.layers != null && <small>{item.layers} {tr('层', 'layers')}</small>}</th>
@@ -48,12 +50,19 @@ function CacheRows({ items, depth = 0, tr }: { items: CacheBreakdown[]; depth?: 
   </tr>{item.children.length > 0 && <CacheRows items={item.children} depth={depth + 1} tr={tr} />}</Fragment>);
 }
 
-export function KvCachePlanner({ profile: sourceProfile, appliedContext, onApply, tr }: {
+interface KvCachePlannerProps {
   profile?: ModelCacheProfile | null;
   appliedContext?: number;
   onApply?(context: number | undefined): void;
   tr: Translate;
-}) {
+}
+
+export function KvCachePlanner({
+  profile: sourceProfile,
+  appliedContext,
+  onApply,
+  tr,
+}: KvCachePlannerProps) {
   const profile = sourceProfile ? kvOnlyProfile(sourceProfile) : null;
   const [draft, setDraft] = useState(String(appliedContext ?? Math.min(4096, profile?.max_context ?? 4096)));
   const [hoverContext, setHoverContext] = useState<number | null>(null);
@@ -111,18 +120,18 @@ export function KvCachePlanner({ profile: sourceProfile, appliedContext, onApply
       <summary><span>{tr('KV Cache 曲线与计算器', 'KV Cache curve & calculator')}</span><span className="kv-cache-summary-end">{profile && appliedContext != null && <small>{appliedContext.toLocaleString()} ctx · {memoryLabel(estimateCacheBytes(profile, appliedContext))}</small>}<CaretDownIcon size={14} aria-hidden="true" /></span></summary>
       {profile ? <div className="kv-cache-planner-body">
         <form className="kv-cache-controls" onSubmit={(event) => { event.preventDefault(); if (valid) onApply?.(context); }}>
-          <label>{tr('预期 ctx', 'Expected ctx')}<input type="number" min={1} max={profile.max_context} step={1} value={draft} onChange={(event) => setDraft(event.target.value)} /></label>
-          {groups.length > 1 && <label>{tr('缓存类型', 'Cache type')}<select value={selectedGroup} onChange={event => setSelectedGroup(event.target.value)}>
+          <label>{tr('预期 ctx', 'Expected ctx')}<input type="number" min={1} max={profile.max_context} step={1} value={draft} onChange={(event) => { setDraft(event.target.value); }} /></label>
+          {groups.length > 1 && <label>{tr('缓存类型', 'Cache type')}<select value={selectedGroup} onChange={event => { setSelectedGroup(event.target.value); }}>
             <option value="all">{tr('全部缓存', 'All caches')}</option>{groups.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
           {onApply && <><button disabled={!valid} type="submit">{tr('应用', 'Apply')}</button>
-          <button disabled={appliedContext == null} onClick={() => onApply(undefined)} type="button">{tr('清除', 'Clear')}</button></>}
+          <button disabled={appliedContext == null} onClick={() => { onApply(undefined); }} type="button">{tr('清除', 'Clear')}</button></>}
         </form>
         {!valid && <p role="alert">{tr('ctx 需为整数，范围', 'ctx must be an integer in')} 1–{profile.max_context.toLocaleString()}。</p>}
         <div className="kv-cache-estimate"><span>{tr('预算估计（含预分配）', 'Budget estimate (including preallocation)')}</span><strong>{preview == null ? '—' : memoryLabel(preview)}</strong></div>
         <div className="kv-cache-chart-shell">
         <svg className="kv-cache-chart" viewBox="0 0 460 174" role="img" aria-label={tr('KV Cache 占用随上下文长度变化', 'KV Cache memory by context length')}
-          onMouseMove={(event) => setHoverContext(chartContext(event.currentTarget, event.clientX, event.clientY))}
-          onMouseLeave={() => setHoverContext(null)}
+          onMouseMove={(event) => { setHoverContext(chartContext(event.currentTarget, event.clientX, event.clientY)); }}
+          onMouseLeave={() => { setHoverContext(null); }}
           onClick={(event) => { const tokens = chartContext(event.currentTarget, event.clientX, event.clientY); if (tokens != null) selectContext(tokens); }}>
           {[0, 0.5, 1].map((fraction) => <g key={fraction}><line x1={54} x2={444} y1={y(highest * fraction)} y2={y(highest * fraction)} /><text x={48} y={y(highest * fraction) + 3} textAnchor="end">{(highest * fraction / 2 ** 30).toFixed(2)}</text></g>)}
           <text x={54} y={18}>GiB</text>
@@ -144,8 +153,8 @@ export function KvCachePlanner({ profile: sourceProfile, appliedContext, onApply
         <div className="kv-cache-ruler" aria-label={tr('ctx 刻度', 'ctx ticks')}>
           {ticks.map((tokens) => <button key={tokens} type="button" aria-label={`ctx ${tokens}`} aria-pressed={valid && context === tokens}
             style={{ left: `${x(tokens) / 460 * 100}%` }}
-            onMouseEnter={() => setHoverContext(tokens)} onMouseLeave={() => setHoverContext(null)}
-            onFocus={() => setHoverContext(tokens)} onBlur={() => setHoverContext(null)} onClick={() => selectContext(tokens)}>
+            onMouseEnter={() => { setHoverContext(tokens); }} onMouseLeave={() => { setHoverContext(null); }}
+            onFocus={() => { setHoverContext(tokens); }} onBlur={() => { setHoverContext(null); }} onClick={() => { selectContext(tokens); }}>
             <span className="kv-cache-tick-full">{tokens}</span><span className="kv-cache-tick-short">{tokens < 16384 ? tokens : `${tokens / 1024}k`}</span>
           </button>)}
         </div>

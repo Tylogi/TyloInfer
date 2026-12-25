@@ -1,8 +1,19 @@
 #include "engine/scheduler/scheduler.h"
+#include "engine/scheduler/admission.h"
 #include "engine/generation/step.h"
+#include "engine/generation/batch/draft.h"
+#include "engine/requests/dsml.h"
+#include "engine/ops/ops.h"
+#include "transport/include/transport.h"
+#include <iostream>
+#include <sstream>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #include "components/error.h"
 #include "components/protocol/protocol.h"
 #include "transport/src/media.h"
+#include <limits>
 #include <array>
 #include <atomic>
 #include <cassert>
@@ -78,7 +89,10 @@ void expect_api_error(Function&& function) {
     assert(rejected);
 }
 
-struct FakeEngine final : Engine {
+struct FakeEngine final : ScheduledEngine {
+    using ScheduledEngine::start;
+    ~FakeEngine() override { if (scheduler_) shutdown(); }
+    std::function<void()> batch_check;
     struct Work { EngineRequest request; int steps = 0; };
     std::map<std::string, Work> active;
     std::array<std::atomic<int>, 16> advances{};
@@ -105,8 +119,11 @@ protected:
     }
     void execute(const std::vector<RequestId>& eligible) override {
         check_thread();
+        if (batch_check && active.size() == 2) std::exchange(batch_check, {})();
         for (const auto& id : eligible) {
             const auto& work = active.at(id);
+            if (work.request.token_ids == std::vector<int64_t>{58} && work.steps == 2)
+                throw tyloi::GraphMemoryBudgetExceeded("graph reservation refused");
             if (work.request.token_ids == std::vector<int64_t>{59} && !resume.load()) {
                 blocked = true;
                 while (!resume) std::this_thread::sleep_for(1ms);
@@ -260,6 +277,21 @@ void test_benchmark_input_contract() {
         assert(prompt.find("weather") == std::string::npos);
         assert(prompt.find("test input") != std::string::npos);
     }
+    auto tool_request = chat;
+    tool_request["tool_choice"] = "auto";
+    assert(!parse_input(runtime_generate_body(tool_request), true, {}).chat_input->parallel_tool_calls.has_value());
+    tool_request["parallel_tool_calls"] = nullptr;
+    assert(runtime_generate_body(tool_request, "deepseek_v4").at("mfq_preformatted_prompt")
+        .get<std::string>().find("at most one tool") == std::string::npos);
+    for (bool parallel : {false, true}) {
+        tool_request["parallel_tool_calls"] = parallel;
+        auto parsed = parse_input(runtime_generate_body(tool_request), true, {});
+        assert(parsed.chat_input && parsed.chat_input->parallel_tool_calls == parallel);
+        for (const auto* architecture : {"deepseek_v4", "deepseek_v41"}) {
+            auto rendered = runtime_generate_body(tool_request, architecture).at("mfq_preformatted_prompt").get<std::string>();
+            assert((rendered.find("at most one tool") != std::string::npos) == !parallel);
+        }
+    }
     chat["input"]["messages"].push_back({{"role","assistant"},{"reasoning_content","private"},{"content","answer"}});
     chat["input"]["messages"].push_back({{"role","user"},{"content","followup"}});
     auto prompt = runtime_generate_body(chat,"deepseek_v4").at("mfq_preformatted_prompt").get<std::string>();
@@ -276,6 +308,19 @@ void test_benchmark_input_contract() {
     assert(defaults.max_tokens == 65536);
     const auto automatic = parse_input(body, true, defaults);
     assert(automatic.default_output_limit && automatic.sampling.max_tokens == 65536);
+    (void)parse_seed({{"seed", nullptr}});
+    auto seeded = params;
+    for (const auto& seed : std::vector<json>{0, 42, std::numeric_limits<std::uint64_t>::max()}) {
+        assert(parse_seed({{"seed", seed}}) == seed.get<std::uint64_t>());
+        seeded["sampling"]["seed"] = seed;
+        const auto input = parse_input(runtime_generate_body(seeded), true, defaults);
+        assert(input.sampling.seed == seed.get<std::uint64_t>());
+    }
+    for (const auto& invalid : std::vector<json>{-1, -42, 0.5, true, "1"}) {
+        expect_api_error([&] { (void)parse_seed({{"seed", invalid}}); });
+        seeded["sampling"]["seed"] = invalid;
+        expect_api_error([&] { (void)parse_input(runtime_generate_body(seeded), true, defaults); });
+    }
     auto limited = body;
     limited["max_tokens"] = 8192;
     assert(!parse_input(limited, true, defaults).default_output_limit);
@@ -441,7 +486,150 @@ void test_live_decode_rate() {
     assert(value.decode_tps == 0 && value.peak_decode_tps == 0);
 }
 
+void test_verification_refusal() {
+    struct Row : BatchDraft {
+        std::optional<int> tree = 1;
+        int tree_depth = 2;
+        int64_t position = 9;
+    };
+    FakeEngine engine;
+    bool continued = false;
+    engine.batch_check = [&] {
+        Row survivor, victim;
+        std::vector<Row*> rows{&survivor, &victim};
+        for (auto* row : rows) {
+            row->drafts = {1, 2};
+            row->proposals = {{0, 1}};
+            row->compact_proposals.resize(1);
+            row->predictor_base = 7;
+        }
+        const auto rewind = [](Row* row) { row->position = row->predictor_base; };
+        std::weak_ptr<int> routes;
+        try {
+            verify_draft_round(rows, [&](bool&) {
+                auto pending = std::make_shared<int>(2);
+                routes = pending;
+                throw InferenceInputError(InferenceInputErrorCode::ContextLength, "verification admission");
+            }, rewind);
+            assert(false);
+        } catch (const InferenceInputError& error) { assert(error.code == InferenceInputErrorCode::ContextLength); }
+        assert(routes.expired());
+        for (auto* row : rows)
+            assert(row->position == 7 && !row->tree && !row->tree_depth && row->drafts.empty()
+                && row->proposals.empty() && row->compact_proposals.empty());
+        rows.pop_back();
+        verify_draft_round(rows, [&](bool& committed) {
+            survivor.drafts.push_back(3);
+            ++survivor.position;
+            committed = true;
+        }, rewind);
+        continued = survivor.position == 8 && survivor.drafts.size() == 1;
+    };
+    TestScheduler scheduler(engine, {8, 4096});
+    auto first = scheduler.submit(request(0, 32));
+    auto peer = scheduler.submit(request(1));
+    drain(peer);
+    drain(first);
+    assert(continued && scheduler.status().healthy);
+}
+
+void test_draft_isolation() {
+    using namespace tyloi;
+    FakeEngine engine;
+    bool checked = false;
+    engine.batch_check = [&] {
+        const auto cpu = Device(kCPU);
+        const auto nan = std::numeric_limits<float>::quiet_NaN();
+        const auto edges = ops::reshape(ops::tensor(std::array<std::int64_t, 3>{0, 0,
+            std::int64_t(std::bit_cast<std::uint32_t>(nan)) << 32}, cpu), {3, 1});
+        for (bool conditional : {false, true}) {
+            MfqSamplingParams params{.temperature=.8, .top_k=conditional ? 2 : 0, .top_p=1};
+            BatchDraft bad, peer;
+            bad.predictor_base = 7;
+            bad.drafts = {1};
+            bad.proposals = {{0, 1}};
+            int depth = 3, healthy_depth = 3;
+            std::int64_t position = 9;
+            const auto draw = [&] {
+                if (conditional)
+                    mtp::draw_conditional_block(edges, 3, 2, params, [] { return .25; },
+                        bad.drafts, bad.compact_proposals);
+                else bad.proposals.push_back(mtp::probabilities(ops::tensor(
+                    std::array<float, 2>{nan, -std::numeric_limits<float>::infinity()}, cpu), params));
+            };
+            assert(!bad.sample_draft(depth, 1, draw, [&](auto base) { position = base; }));
+            assert(position == 7 && depth == 1 && bad.drafts.empty() &&
+                bad.proposals.empty() && bad.compact_proposals.empty());
+            assert(peer.sample_draft(healthy_depth, 0, [&] {
+                auto proposal = mtp::probabilities(ops::tensor(std::array<float, 2>{0, 10}, cpu), params);
+                peer.drafts.push_back(mtp::sample(proposal, .5));
+            }, [](auto) { assert(false); }));
+            assert(healthy_depth == 3 && peer.drafts == std::vector<std::int32_t>{1});
+        }
+        checked = true;
+    };
+    TestScheduler scheduler(engine, {8, 4096});
+    auto first = scheduler.submit(request(0, 32));
+    auto peer = scheduler.submit(request(1));
+    drain(peer);
+    drain(first);
+    assert(checked && scheduler.status().healthy);
+}
+
+#ifndef _WIN32
+void test_dsml_transport() {
+    auto* output = std::tmpfile();
+    assert(output);
+    const auto original = dup(STDOUT_FILENO);
+    assert(dup2(fileno(output), STDOUT_FILENO) >= 0);
+    prepare_mfq_stdio_transport();
+    assert(dup2(original, STDOUT_FILENO) >= 0);
+    close(original);
+    for (const auto* architecture : {"deepseek_v4", "deepseek_v41"}) {
+        FakeEngine engine;
+        engine.start();
+        std::istringstream input(R"({"id":"bad","op":"generate","params":{"input":{"messages":[{"role":"user","content":"hello"}]},"template":{"reasoning_effort":"minimal"}}})" "\n");
+        auto* saved = std::cin.rdbuf(input.rdbuf());
+        assert(make_mfq_stdio_transport({.model_type=architecture})->run(engine) == 0);
+        std::cin.rdbuf(saved);
+        engine.shutdown();
+    }
+    std::rewind(output);
+    int rejected = 0;
+    char line[4096];
+    while (std::fgets(line, sizeof line, output)) {
+        const auto event = json::parse(line);
+        if (event.value("id", "") != "bad") continue;
+        assert(event.at("error").at("status_code") == 400);
+        assert(event.at("error").at("code") == "invalid_request_error");
+        ++rejected;
+    }
+    assert(rejected == 2);
+    std::fclose(output);
+}
+#endif
+
 int main() {
+    test_verification_refusal();
+    test_draft_isolation();
+    try {
+        FakeEngine engine;
+        engine.start();
+        throw std::runtime_error("leave live scheduler");
+    } catch (const std::runtime_error& error) { assert(std::string(error.what()) == "leave live scheduler"); }
+    for (const auto* architecture : {"deepseek_v4", "deepseek_v41"}) {
+        using Json = nlohmann::ordered_json;
+        for (const auto* key : {"tool_calls", "tools", "parallelToolCalls"}) {
+            Json message{{"role", "system"}, {"content", "test"}}, options = Json::object();
+            if (std::string_view(key) == "parallelToolCalls") options[key] = "true";
+            else message[key] = Json{{"bad", 1}};
+            try { render_dsml(architecture, Json::array({message}), options); assert(false); }
+            catch (const std::invalid_argument& error) { assert(std::string(error.what()).find(key) != std::string::npos); }
+        }
+    }
+#ifndef _WIN32
+    test_dsml_transport();
+#endif
     test_live_decode_rate();
     test_live_request_metrics();
     test_probability_contract();
@@ -450,6 +638,50 @@ int main() {
     test_decision_media_contract();
     test_token_count_contract();
     test_decode_timing();
+    {
+        FakeEngine engine;
+        Scheduler::Limits limits;
+        limits.requests = 1;
+        TestScheduler scheduler(engine, limits);
+        auto input = request(0, 1);
+        input.token_ids = {59};
+        auto handle = scheduler.submit(input);
+        while (!engine.blocked) std::this_thread::yield();
+        bool busy = false;
+        try { scheduler.submit(request(1)); }
+        catch (const AdmissionError& error) { busy = error.reason == AdmissionError::Reason::busy; }
+        engine.resume = true;
+        drain(handle);
+        const auto completed = scheduler.snapshot();
+        assert(completed.requests == 0 && completed.input_bytes == 0);
+        assert(busy);
+        drain(scheduler.submit(request(1, 1)));
+    }
+    {
+        FakeEngine engine;
+        Scheduler::Limits limits;
+        limits.requests = 1;
+        limits.commands = 1;
+        TestScheduler scheduler(engine, limits);
+        auto input = request(0, 20);
+        input.token_ids = {59};
+        auto handle = scheduler.submit(input);
+        while (!engine.blocked) std::this_thread::yield();
+        // A stale cancellation must not consume the last active request's stop slot.
+        scheduler.cancel_async("expired");
+        bool rejected = false;
+        try {
+            for (int n = 0; n < 16; ++n) scheduler.cancel_async("0");
+        } catch (const tyloi::ResourceExhausted&) {
+            rejected = true;
+        }
+        engine.resume = true;
+        assert(!rejected);
+        drain(handle, true);
+        const auto cancelled = scheduler.snapshot();
+        assert(cancelled.requests == 0 && cancelled.input_bytes == 0);
+        drain(scheduler.submit(request(1, 1)));
+    }
     {
         FakeEngine engine;
         Scheduler::Limits limits;
@@ -462,11 +694,11 @@ int main() {
         drain(scheduler.submit(input));
         pixels.push_back(0);
         try { scheduler.submit(input); assert(false); }
-        catch (const MfqResourceExhausted&) {}
+        catch (const AdmissionError& error) { assert(error.reason == AdmissionError::Reason::too_large); }
         pixels.pop_back();
         input.input.prompt.resize(limits.input_bytes);
         try { scheduler.submit(input); assert(false); }
-        catch (const MfqResourceExhausted&) {}
+        catch (const AdmissionError& error) { assert(error.reason == AdmissionError::Reason::too_large); }
         input.input.prompt.clear();
         drain(scheduler.submit(input));
     }
@@ -526,9 +758,18 @@ int main() {
         conflict = false;
         try { scheduler.session({SessionCommand::Kind::close, "session"}); } catch (const std::runtime_error&) { conflict = true; }
         assert(conflict);
+        for (const auto& fork : {SessionCommand{SessionCommand::Kind::fork, "session", "other"},
+                                 SessionCommand{SessionCommand::Kind::fork, "other", "session"}}) {
+            conflict = false;
+            try { scheduler.session(fork); } catch (const std::runtime_error&) { conflict = true; }
+            assert(conflict);
+        }
         assert(scheduler.cancel_session("session"));
         drain(handle, true);
+        auto anonymous = scheduler.submit(request(5, 100));
         assert(scheduler.session({SessionCommand::Kind::close, "session"}).count == 7);
+        assert(!scheduler.cancel_session(""));
+        drain(anonymous);
         auto deadline = request(6, 100); deadline.deadline = Clock::now() + 15ms;
         auto expiring = scheduler.submit(deadline);
         std::this_thread::sleep_for(30ms);
@@ -543,6 +784,22 @@ int main() {
         auto shutdown = scheduler.submit(request(10, 100));
         scheduler.shutdown();
         drain(shutdown, true);
+    }
+    {
+        FakeEngine engine;
+        TestScheduler scheduler(engine);
+        auto pressure = request(0); pressure.token_ids = {58};
+        auto output = scheduler.submit(pressure);
+        bool failed = false;
+        while (!output->done()) for (const auto& event : output->wait()) {
+            if (const auto* failure = std::get_if<Failed>(&event.data)) {
+                assert(failure->code == "resource_exhausted" && failure->retryable);
+                assert(failure->message == "graph reservation refused");
+                failed = true;
+            }
+        }
+        assert(failed && engine.released == 1 && scheduler.status().healthy);
+        drain(scheduler.submit(request(1)));
     }
     {
         FakeEngine engine;
@@ -608,5 +865,6 @@ int main() {
         while (engine.released == 0) std::this_thread::yield();
         scheduler.shutdown();
         drain(slow); // shutdown must not wait for the consumer to drain
+        assert(scheduler.snapshot().requests == 0);
     }
 }

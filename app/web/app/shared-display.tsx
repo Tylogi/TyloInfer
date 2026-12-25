@@ -1,5 +1,5 @@
-import { useMemo, type ReactNode } from 'react';
-import { PresentationProvider, type SharedPresentation } from '@shared/presentation';
+import { useMemo } from 'react';
+import { type ChildrenProps, PresentationProvider, type SharedPresentation } from '@shared/presentation';
 import { useSettings } from '../features/settings/SettingsProvider';
 import { useJobStore } from '../stores/jobStore';
 import { readLoadContext } from '../features/models/loadContextDefaults';
@@ -9,7 +9,7 @@ import { Tooltip } from '../shared/ui/Tooltip';
 
 // Studio hands the shared display layer what it needs: the active translation,
 // its own job store, the persisted load-context defaults and these controls.
-export function SharedDisplay({ children }: { children: ReactNode }) {
+export function SharedDisplay({ children }: ChildrenProps) {
   const { tr } = useSettings();
   const value = useMemo<SharedPresentation>(() => ({
     tr,

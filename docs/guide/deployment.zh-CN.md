@@ -40,8 +40,9 @@ node app/dist/server/main.js --runtime ./build/tyloi-host.exe --models ./Models 
 客户端填写 OpenAI Base URL：`http://127.0.0.1:8090/v1`。
 使用 `GET /v1/models` 返回的 `id` 作为模型名，分片序号不属于模型名。
 
-默认只接受本机连接。需要局域网访问时，设置 `TYLOINFER_TOKEN`，再加
-`--host 0.0.0.0`；客户端使用服务器实际 IP 和对应 API key。
+默认只接受本机连接。在「服务 → 常用」中先启用 API Key 鉴权，再打开端口旁的「允许其他设备访问」。手动重启服务后，服务会监听所有 IPv4 网卡（`0.0.0.0`）。关闭开关并重启后恢复为 `127.0.0.1`。保存地址或端口时不会试绑，端口占用等问题会在启动时报告。
+
+命令行也可以设置 `TYLOINFER_TOKEN` 并加上 `--host 0.0.0.0`。显式传入的 `--host` 和 `--port` 优先于页面设置。客户端使用服务器实际 IP 和对应 API Key。
 
 ```powershell
 $env:TYLOINFER_TOKEN = 'replace-with-your-secret'
@@ -59,7 +60,13 @@ Linux 用 `export TYLOINFER_TOKEN='replace-with-your-secret'`。
 | 专家 RAM / SSD | CUDA TQ 专家优先进入显存，其余进入有界 RAM 缓存；两级都放不下的专家从 SSD 读取 | 通常保留自动预算。GPU / RAM 不长期保存同一专家的重复副本；SSD 模式优先使用本机 NVMe |
 | KV | CUDA 默认预分配，KV 量化和 SSD KV 默认关闭 | 保持默认作为起点；需要长上下文时再配置[KV 内存策略](../runtime/cuda-kv-memory.md) |
 | 并发 | CUDA 每个模型默认 1 个请求 | 有并发需求再加 `--max-requests-per-runtime 2`；更多并发会增加 KV 和工作区需求 |
+| CUDA 确定性模式 | 默认关闭 | 在 Studio 的“驻留与设备”中开启，或在原生引擎启动时加 `--deterministic`，重新加载模型后生效 |
 | 前缀缓存 | 默认开启 | 多轮对话保留它；SSD 前缀缓存与 SSD KV 是不同功能 |
+
+需要复现贪心输出时，设置 `temperature=0`，保持模型、输入、GPU、KV 配置、批次和 MTP 深度相同。
+确定性模式让 GPU 计算从 RAM 调入的专家，固定 GGUF 投影调度和 MTP 草稿深度，可能降低速度。
+权重仍可存放在 RAM 中，KV 策略和采样参数保持原样。也可在加载模型时传入 `deterministic: true`，
+或在启动前设置 `TYLOINFER_DETERMINISTIC=1`。切换 MTP 深度或改变并发组合仍可能改变输出。
 
 Auto 会保留专家传输缓冲区，并在支持的整层路径中临时借用可归还的专家缓存。
 8192 是单次计算块的上限，**不要求整段长输入一次放进显存**。Flash-Next 可以在内部按层
@@ -67,8 +74,9 @@ Auto 会保留专家传输缓冲区，并在支持的整层路径中临时借用
 
 CUDA TQ 缓存将显存淘汰的专家优先移入 RAM；RAM 预算或物理内存不足时才丢弃缓存，
 后续按需从 SSD 重读。RAM 预加载保留工作区和系统余量，不再固定空出一半可用内存。
-TQ prefill 根据实际工作区请求回收专家缓存。加载和 decode 的空闲显存余量由
-`TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB` 控制，默认 4 GiB；它不是已经分配的计算缓冲区。
+TQ prefill 根据实际工作区请求回收专家缓存。CUDA 主机向加载规划器提供两档默认显存预留值。
+打包 KV 和原始 QSA 预留 4 GiB，编码 QSA 和普通模型的工作区按至少 1 GiB 估算。
+可用 `TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB` 覆盖这两个默认值。实际计算需要更多空间时，规划器按较大值估算。
 直接设为 0 虽可提高加载时的权重驻留量，但可能增加后续换入换出和分配器碎片。
 `TYLOINFER_MOE_HOST_CACHE_BYTES` 和 `TYLOINFER_MOE_HOST_PHYSICAL_BYTES` 的旧手工限制
 可能阻止剩余专家进入 RAM；通常省略它们。不要用 `--moe-gpu-cache-gb 0` 表示

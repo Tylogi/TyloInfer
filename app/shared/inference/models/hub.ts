@@ -14,6 +14,15 @@ export interface HubOptions {
 const repositoryPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const hashPattern = /^[a-f\d]{64}$/i;
 
+type HubDownloadInput = HubReference & { directory: string; files?: string[] };
+type HubSearchOptions = {
+  limit?: number;
+  cursor?: string;
+  page?: number;
+  owner?: string;
+  sort?: 'downloads' | 'likes' | 'updated';
+  format?: 'tq' | 'gguf' | 'hf' | 'mlx';
+};
 export class Hub {
   private readonly endpoints: Record<HubProvider, string>;
   private readonly request: typeof fetch;
@@ -39,7 +48,7 @@ export class Hub {
     this.officialCache = this.database?.getSetting<OfficialModels>('hub.official', { models: [], fetchedAt: null, errors: [] }) ?? { models: [], fetchedAt: null, errors: [] };
   }
 
-  async downloadInput(input: HubReference & { directory: string; files?: string[] }) {
+  async downloadInput(input: HubDownloadInput) {
     let files = await this.files(input.provider, input.repository, input.revision);
     if (input.files !== undefined) {
       if (!Array.isArray(input.files) || input.files.some(value => typeof value !== 'string'))
@@ -70,7 +79,7 @@ export class Hub {
     return { provider, repository, ...(revision ? { revision: this.revision(revision) } : {}) };
   }
 
-  async search(provider: HubProvider, query: string, options: { limit?: number; cursor?: string; page?: number; owner?: string; sort?: 'downloads' | 'likes' | 'updated'; format?: 'tq' | 'gguf' | 'hf' | 'mlx' } = {}): Promise<{ models: HubSummary[]; next: string | null }> {
+  async search(provider: HubProvider, query: string, options: HubSearchOptions = {}): Promise<{ models: HubSummary[]; next: string | null }> {
     this.provider(provider);
     const limit = options.limit ?? 20;
     if (!Number.isInteger(limit) || limit < 1 || limit > 100 || typeof query !== 'string' || query.length > 512) throw new ServerError(400, 'invalid_search', 'Search requires a query up to 512 characters and a limit between 1 and 100.');
@@ -104,7 +113,7 @@ export class Hub {
     }));
     let next: string | null = null;
     if (provider === 'huggingface') {
-      const link = response.headers.get('link')?.split(',').find(value => /rel="next"/.test(value));
+      const link = response.headers.get('link')?.split(',').find(value => value.includes('rel="next"'));
       const match = link?.match(/<([^>]+)>/);
       if (match?.[1]) {
         const nextUrl = new URL(match[1], url);
@@ -232,7 +241,7 @@ export class Hub {
     const files = await this.files(provider, repository, revision);
     const file = files.filter(file => /\.(gguf|tq|safetensors)$/i.test(file.path)).sort((a, b) => (b.size ?? 0) - (a.size ?? 0))[0];
     if (!file) return { bytesPerSecond: 0 };
-    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 5000);
+    const controller = new AbortController(), timer = setTimeout(() => { controller.abort(); }, 5000);
     const started = performance.now();
     let bytes = 0;
     try {

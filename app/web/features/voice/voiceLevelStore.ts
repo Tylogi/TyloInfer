@@ -18,7 +18,7 @@ export function getVoiceLevel(): number {
 export function setVoiceLevel(nextLevel: number): void {
   if (Object.is(level, nextLevel)) return;
   level = nextLevel;
-  listeners.forEach((listener) => listener());
+  listeners.forEach((listener) => { listener(); });
 }
 
 

@@ -11,6 +11,9 @@
 #include "engine/state/session/live.h"
 
 #include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <iostream>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -35,7 +38,7 @@ class PrefixIdentitySource final : public tyloi::ModelSource {
 public:
     std::string identity;
     std::optional<tyloi::ModelGraph> graph;
-    const std::vector<std::filesystem::path> paths;
+    std::vector<std::filesystem::path> paths;
     const std::unordered_map<std::string, std::string> properties;
     const std::vector<tyloi::TensorMetadata> records;
     const std::vector<std::string> blobs;
@@ -90,6 +93,79 @@ void test_prefix_identity_survives_backbone_aliases() {
     }
 }
 
+void test_prefix_model_switch() {
+    namespace fs = std::filesystem;
+    using namespace tyloi::cache;
+    const auto root = fs::current_path() / ("snapshot-switch-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { std::error_code error; fs::remove_all(path, error); }
+    } cleanup{root};
+    const auto a = root / "one" / "model.gguf";
+    const auto b = root / "two" / "model.gguf";
+    fs::create_directories(a.parent_path());
+    fs::create_directories(b.parent_path());
+    std::ofstream(a, std::ios::binary) << "aaaa";
+    std::ofstream(b, std::ios::binary) << "bbbb";
+    fs::last_write_time(b, fs::last_write_time(a));
+    PrefixIdentitySource source;
+    source.identity = "fixture";
+    tyloi::engine::PrefixCacheConfig config;
+    config.directory = root / "cache";
+    config.hot_bytes = 0;
+    config.disk_bytes = 4096;
+    const tyloi::Device device{tyloi::DeviceType::cuda, 0};
+    const auto open = [&](const fs::path& path, std::size_t block) {
+        config.block_tokens = block;
+        source.paths = {path};
+        return tyloi::models::make_paged_prefix_cache(source, 4096, true, config, device, false, "int8");
+    };
+    const std::vector<std::int64_t> tokens{1, 2, 3, 4};
+    const auto save = [&](const fs::path& path, std::size_t block, std::uint8_t value) {
+        auto cache = open(path, block);
+        require(!cache->match(tokens).matched_tokens, "unrelated checkpoint reused the same prefix");
+        const auto key = cache->store({}, tokens.data(), tokens.size(),
+            std::make_shared<const std::vector<std::uint8_t>>(1, value));
+        cache->blocks.flush();
+        require(cache->metrics().disk_blocks == 1, "prefix was not saved");
+        return key;
+    };
+    const auto original = save(a, 256, 1);
+    const auto other = save(b, 256, 2);
+    const auto shorter = save(a, 128, 3);
+    for (const auto& [path, block, hash, value] :
+         {std::tuple{a, 256, original, 1}, std::tuple{b, 256, other, 2}, std::tuple{a, 128, shorter, 3}}) {
+        auto cache = open(path, block);
+        auto payload = cache->blocks.load(hash);
+        require(payload && payload->at(0) == value, "switching checkpoints lost or replaced a prefix");
+    }
+
+    for (const std::size_t page : {256, 128}) {
+        PrefixBlockStoreConfig prior;
+        config.directory = root / ("legacy-" + std::to_string(page));
+        prior.cache_dir = config.directory;
+        prior.model_path = a;
+        prior.block_size_tokens = page;
+        prior.max_hot_bytes = 0;
+        prior.max_disk_bytes = config.disk_bytes;
+        prior.min_disk_free_bytes = 0;
+        source.paths = {a};
+        (void)tyloi::models::prefix_cache_compatibility_key(source, 4096, device, "int8", &prior.compatibility_key);
+        {
+            PagedPrefixCache previous(prior);
+            previous.store({}, tokens.data(), tokens.size(),
+                std::make_shared<const std::vector<std::uint8_t>>(1, 7));
+            previous.blocks.flush();
+        }
+        require(!open(b, 256)->match(tokens).matched_tokens, "unrelated legacy prefix was imported");
+        require(open(a, 256)->match(tokens).matched_tokens == (page == 256 ? tokens.size() : 0),
+            "legacy prefix compatibility check failed");
+        require(PagedPrefixCache(prior).match(tokens).matched_tokens == tokens.size(),
+            "opening a different page size deleted the legacy prefix");
+    }
+}
+
 void test_stale_session_payload_is_rejected() {
     SessionBlockWriter writer;
     writer.raw("MFQCUD2\0", 8);
@@ -106,6 +182,39 @@ void test_stale_session_payload_is_rejected() {
 const auto same_snapshot = [](const State& left, const State& right) {
     return left.tokens == right.tokens && left.input_key == right.input_key;
 };
+
+void test_full_checkpoint_growth() {
+    using namespace tyloi;
+    using models::SessionOps;
+    const auto opts = TensorOptions{}.device(kCPU).dtype(kFloat32);
+    TextSessionState state;
+    state.tokens = {1, 2, 3, 4, 5};
+    state.cache_pos = 5;
+    auto& layer = state.payload.emplace<std::vector<KvSnapshot>>(1).front();
+    layer.k = ops::zeros({1, 1, 5, 1}, opts);
+    layer.v = ops::zeros({1, 1, 5, 1}, opts);
+    layer.destination = Device{kCUDA, 0};
+    layer.k.dense().data_ptr<float>()[2] = 3;
+    layer.v.dense().data_ptr<float>()[4] = 5;
+    layer.capacity = 8;
+    const auto tail = SessionOps::encode(state, 3, 1);
+    const auto tokens = state.tokens;
+    state.tokens.resize(3);
+    state.cache_pos = layer.capacity = 3;
+    const auto first = SessionOps::encode(state, 3, 0);
+    require(SessionOps::partial_blocks(state) && SessionOps::token_count(tail) == 2,
+        "full-attention checkpoint omitted its last partial page");
+    const auto restored = SessionOps::decode({first, tail}, tokens, 3);
+    const auto& kv = std::get<std::vector<KvSnapshot>>(restored.payload).front();
+    require(kv.capacity == 8 && kv.k.size(2) == 5 && kv.k.dense().data_ptr<float>()[2] == 3 &&
+        kv.v.dense().data_ptr<float>()[4] == 5, "growing KV lost a prefix page");
+    for (const auto& pages : {std::vector<SessionBlockPayload>{tail, first}, {first, first}}) {
+        bool rejected = false;
+        try { (void)SessionOps::decode(pages, tokens, 3); }
+        catch (const CudaSessionStateError&) { rejected = true; }
+        require(rejected, "invalid full-attention page chain was accepted");
+    }
+}
 
 void test_hybrid_checkpoint_pages(bool recurrent, bool predictor = false) {
     using namespace tyloi;
@@ -319,6 +428,9 @@ void test_host_snapshots() {
     cache.store("", snapshot(2, true));
     require(metric("prefix_cache_ram_bytes") == 56.0 && metric("prefix_cache_ram_blocks") == 2.0,
         "resident CPU snapshots were not counted or stored without an explicit session ID");
+    for (int i = 0; i < 16; ++i) cache.store("", snapshot(2, true));
+    require(metric("prefix_cache_ram_bytes") == 56.0 && metric("prefix_cache_ram_blocks") == 2.0,
+        "repeated anonymous snapshots displaced another prefix");
     require(metric("prefix_cache_hot_bytes") == 0.0 && metric("prefix_cache_disk_bytes") == 0.0 &&
         cache.device_hot_bytes().empty() && cache.trim_hot(0) == 0,
         "RAM snapshots were charged to another tier");
@@ -339,6 +451,57 @@ void test_host_snapshots() {
     budget.ram_bytes = 0;
     require(cache.control(budget).count == 0 && !cache.persistent_prefix_enabled(),
         "zero RAM limit did not disable snapshot capture");
+    auto enable = budget;
+    enable.ram_bytes = 96;
+    cache.control(enable);
+    require(cache.persistent_prefix_enabled(), "an adjustable zero RAM limit became permanent");
+    cache.store("", snapshot(3, false));
+    cache.store("", snapshot(3, true));
+    auto keyed = snapshot(3, false);
+    keyed.input_key = "image";
+    cache.store("", std::move(keyed));
+    require(metric("prefix_cache_ram_blocks") == 3 && metric("prefix_cache_ram_bytes") == 80,
+        "anonymous snapshots ignored predictor state or the input key");
+    auto disabled = prefix;
+    disabled.enabled = false;
+    for (const bool host : {false, true}) {
+        SessionCache off({}, disabled, {}, true, 0, !host, host);
+        enable.bytes = 96;
+        off.control(enable);
+        require(!off.persistent_prefix_enabled() && !off.snapshot_enabled(),
+            "a budget update re-enabled disabled prefix snapshots");
+    }
+
+    tyloi::cache::PrefixBlockStoreConfig storage;
+    storage.cache_dir = "session-mixed-memory-test-data";
+    storage.compatibility_key = "mixed";
+    storage.max_disk_bytes = 0;
+    storage.max_hot_bytes = prefix.ram_bytes;
+    auto pages = std::make_shared<tyloi::cache::PagedPrefixCache>(storage);
+    SessionCache mixed(SessionCacheConfig{}, prefix, pages, true, 0, true);
+    auto media = snapshot(3, false);
+    media.input_key = "media";
+    mixed.store("video", std::move(media));
+    const auto value = [&](const char* key) {
+        for (const auto& [name, bytes] : mixed.metrics()) if (name == key) return bytes;
+        throw std::runtime_error("missing mixed prefix metric");
+    };
+    require(mixed.prefer_host_capture() && value("prefix_cache_ram_bytes") == 24 &&
+        !value("prefix_cache_hot_bytes") && mixed.device_hot_bytes().empty(),
+        "non-pageable snapshot was lost or charged to device memory");
+    const std::int64_t token = 19;
+    const auto page = std::make_shared<const std::vector<std::uint8_t>>(80);
+    pages->store({}, &token, 1, page);
+    require(value("prefix_cache_ram_bytes") == 24, "text and media overspent their shared RAM budget");
+    SessionCommand close{};
+    close.kind = SessionCommand::Kind::close;
+    close.source = "video";
+    require(mixed.control(close).count == 1, "media snapshot was not released");
+    pages->store({}, &token, 1, page);
+    require(value("prefix_cache_ram_bytes") == 80, "closing a media session did not return the page budget");
+    mixed.control(budget);
+    require(!mixed.persistent_prefix_enabled() && !value("prefix_cache_ram_bytes"),
+        "disabled tiers retained RAM prefixes");
 }
 
 void test_paged_checkpoint_tail() {
@@ -419,7 +582,7 @@ void test_media_prefix() {
 
 } // namespace
 
-int main() {
+int main() try {
     test_media_prefix();
     test_stale_session_payload_is_rejected();
     {
@@ -460,6 +623,8 @@ int main() {
         require(cache.revision() != revision, "explicit clear retained live sessions");
     }
     test_prefix_identity_survives_backbone_aliases();
+    test_prefix_model_switch();
+    test_full_checkpoint_growth();
     test_paged_checkpoint_tail();
     test_host_snapshots();
     test_hybrid_checkpoint_pages(false);
@@ -501,4 +666,7 @@ int main() {
     require(budget.find_best("d", {4, 9}, 2, [](const State&) { return true; }).has_value(), "newest snapshot must remain");
     require(budget.set_limit(0) == 10 && !budget.enabled(), "zero allowance must empty and disable the hot tier");
     return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
 }

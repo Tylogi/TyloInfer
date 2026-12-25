@@ -1,8 +1,9 @@
 #include "model.h"
 #include "weight_quant.h"
-#include "optimizations/dflash2/bridge.h"
+#include "engine/plugins/dflash2/bridge.h"
 
 #include "components/error.h"
+#include "engine/io/path.h"
 #include "engine/backends/cuda/kernels/attention/dflash2/attention.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
@@ -24,7 +25,7 @@ namespace tyloi::models::dflash2 {
 namespace {
 
 Config read_config(const std::filesystem::path& directory) {
-    std::ifstream input(directory / "config.json");
+    std::ifstream input(native_path(directory / "config.json"));
     nlohmann::json json;
     if (!input || !(input >> json)) throw std::invalid_argument("DFlash2 config is unavailable");
     const auto& d = json.at("dflash_config");
@@ -144,7 +145,7 @@ std::unique_ptr<Draft> load(const CausalModel& target, const std::filesystem::pa
                 auto mapped = map_embedding_storage(values, device.index);
                 mapped_bytes += mapped.nbytes();
                 return mapped;
-            } catch (const MfqResourceExhausted&) {
+            } catch (const ResourceExhausted&) {
                 // Optional pinned storage can fall back to the device.
             }
         }
@@ -190,9 +191,9 @@ std::unique_ptr<Draft> load(const CausalModel& target, const std::filesystem::pa
     std::sort(files.begin(), files.end());
     files.push_back(loader.source.root() / "config.json");
     for (const auto& file : files) {
-        const auto path = std::filesystem::canonical(file);
+        const auto path = native_path(file);
         const auto stamp = std::filesystem::last_write_time(path);
-        identity << '\n' << path.string() << ':' << std::filesystem::file_size(path) << ':'
+        identity << '\n' << path_to_utf8(std::filesystem::canonical(path)) << ':' << std::filesystem::file_size(path) << ':'
                  << std::chrono::duration_cast<std::chrono::nanoseconds>(stamp.time_since_epoch()).count();
     }
     model->cache_key = identity.str();

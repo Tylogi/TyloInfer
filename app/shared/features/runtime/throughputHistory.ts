@@ -1,11 +1,11 @@
 import type { liveThroughput } from './liveThroughput';
 
-export type ThroughputSample = { at: number; value: number | null };
-type Trace = { key: string; seenAt: number; average: number; tokens: number };
-type Run = { keys: string[]; active: boolean; concurrent: boolean; integral: number; seconds: number };
-export type ThroughputHistory = {
+export interface ThroughputSample { at: number; value: number | null }
+interface Trace { key: string; seenAt: number; average: number; tokens: number }
+interface Run { keys: string[]; active: boolean; concurrent: boolean; integral: number; seconds: number }
+export interface ThroughputHistory {
   key: string; samples: ThroughputSample[]; traces: Trace[]; peak: number; run: Run;
-};
+}
 
 export function emptyThroughputHistory(key = ''): ThroughputHistory {
   return { key, samples: [], traces: [], peak: 0,

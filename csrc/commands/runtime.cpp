@@ -12,6 +12,7 @@
 #endif
 #if TYLOINFER_CLI_CUDA
 #include "cuda_startup.h"
+#include "engine/backends/cuda/native/determinism.h"
 #include <cuda_runtime_api.h>
 #include "plugins/abi.h"
 #include "engine/backends/cuda/executor/options.h"
@@ -31,6 +32,7 @@
 #include <exception>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -51,8 +53,14 @@ nlohmann::json inspect(const ModelSource& source, const std::string& config_path
 #if TYLOINFER_CLI_CUDA
     if (decision) result["vision_resident"] = cuda::options::vision_resident();
     const auto& config = result.at("config");
+    if (models::lfm3::d1::matches_model_config(config)) {
+        result["structured_decisions"] = true;
+        result["decision_vocabulary_readout"] = true;
+        result["vision_resident"] = true;
+    }
     const auto& text = config.contains("text_config") ? config.at("text_config") : config;
-    const auto kind = text.value("model_type", std::string{});
+    const auto type = text.find("model_type");
+    const auto kind = type != text.end() && type->is_string() ? type->get<std::string>() : std::string{};
     if (kind == "qwen4" || kind == "qwen4_text" || kind == "qwen4_moe" ||
         kind == "qwen4_moe_text" || kind.starts_with("qwen4_exp")) {
         result["qsa_cache_layout"] = cuda::qsa_cache_layout();
@@ -102,6 +110,7 @@ void print_help() {
 #endif
         << "  --max-concurrent-requests N     concurrent request limit (CUDA default 4)\n"
 #if TYLOINFER_CLI_CUDA
+        << "  --deterministic                 use GPU expert math and fixed CUDA/MTP schedules\n"
         << "  --kv-allocation safe|streaming  reserve KV at load or grow as needed\n"
 #endif
         << "  --prefill-chunk-size auto|N     compute chunk limit (default auto, max 8192)\n"
@@ -135,6 +144,7 @@ struct RuntimeOptions : tyloi::engine::EngineOptions {
     int transport_port = 8080;
     bool transport_mode = false;
     bool stdio_mode = false;
+    bool deterministic = false;
     bool inspect_model_json = false;
     std::string jev_model;
     std::int64_t jev_context_size = 0;
@@ -196,6 +206,10 @@ RuntimeOptions parse_runtime(ArgCursor& args, bool managed) {
             const auto priority = args.value(option);
             if (priority != "primary" && priority != "jev") usage_error("invalid Jev priority");
             result.jev_priority = priority == "jev";
+        }
+        else if (option == "--deterministic") {
+            result.deterministic = true;
+            transport_option = true;
         }
         else if (option == "--kv-allocation") {
             const auto mode=args.value(option);
@@ -266,7 +280,7 @@ int run_transport_runtime(RuntimeOptions& options) {
         throw std::runtime_error(
             "model runtime does not accept an external model config");
     }
-    const auto model_path = path_from_utf8(options.model_path);
+    const auto model_path = native_path(path_from_utf8(options.model_path));
     bool d1 = false;
 #if TYLOINFER_CLI_CUDA
     if (options.device.is_cuda())
@@ -358,14 +372,21 @@ int run_transport_runtime(RuntimeOptions& options) {
     return transport->run(*engine);
 }
 
-int execute_runtime(RuntimeOptions options) {
+int execute_runtime(RuntimeOptions options, bool managed) {
     return with_command_errors([&]() -> int {
         if (options.inspect_model_json) {
             const auto result = host::inspect(*open_model_source(path_from_utf8(options.model_path), options.gguf_companions), options.config_path);
             std::cout << result.dump() << '\n';
             return 0;
         }
-        if (options.stdio_mode) prepare_mfq_stdio_transport();
+#if TYLOINFER_CLI_CUDA
+        cuda::deterministic_requested.store(options.deterministic, std::memory_order_relaxed);
+#elif TYLOINFER_CLI_METAL
+        if (managed) metal::initialize();
+#endif
+        std::optional<MfqIpcSession> ipc;
+        if (managed) ipc.emplace();
+        else if (options.stdio_mode) prepare_mfq_stdio_transport();
         return run_transport_runtime(options);
     });
 }
@@ -395,8 +416,7 @@ int run_runtime(int argc, char** argv, bool managed) {
         }
 #endif
         ArgCursor args(argc, argv);
-        auto options = parse_runtime(args, managed);
-        return execute_runtime(std::move(options));
+        return execute_runtime(parse_runtime(args, managed), managed);
     } catch (const HelpRequested&) {
         return 0;
     } catch (const UsageError& error) {

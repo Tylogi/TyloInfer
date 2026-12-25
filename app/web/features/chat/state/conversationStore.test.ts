@@ -14,7 +14,7 @@ const message = {
 } as Message;
 const response = { output_message_id: 'reply', id: 'response' } as ResponseResource;
 
-beforeEach(() => useConversationStore.getState().reset());
+beforeEach(() => { useConversationStore.getState().reset(); });
 
 it('替换活动会话时立即清空历史、响应和就绪标记', () => {
   const store = useConversationStore.getState();

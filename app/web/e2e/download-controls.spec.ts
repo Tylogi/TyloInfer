@@ -1,14 +1,14 @@
 import { expect, test } from '@playwright/test';
-import { mockStudioServer, officialCatalog } from './mockServer';
+import { mockRepository } from './catalogFixtures';
+import { mockStudioServer } from './mockServer';
 
 test('checked prefix control retains its paint and state across focus and a failed poll', async ({ page, context }) => {
   await mockStudioServer(page);
   let calls = 0;
-  await page.route('**/api/v1/hub/download-directory', route => {
+  await page.route('**/api/downloads/directory', route => {
     calls += 1;
     return calls === 1 ? route.fulfill({ json: {
-      directory: null, actual_directory: '/downloads', default_directory: '/downloads', evict_prefix_cache: true,
-      disk_total_bytes: 2048 * 2 ** 30, disk_free_bytes: 200 * 2 ** 30,
+      directory: { path: '/downloads', evictPrefixCache: true, totalBytes: 2048 * 2 ** 30, freeBytes: 200 * 2 ** 30, availableBytes: 200 * 2 ** 30 },
     } }) : route.fulfill({ status: 503, json: { error: { code: 'unavailable', message: 'offline', retryable: true, details: {} } } });
   });
   await page.goto('/model-hub');
@@ -30,33 +30,19 @@ test('checked prefix control retains its paint and state across focus and a fail
   await other.close();
 });
 
-test('chooses the faster source automatically and displays an existing-file reminder without adding a task', async ({ page }) => {
+test('switching the repository source keeps existing files out of the download queue', async ({ page }) => {
   await mockStudioServer(page);
-  await page.route('**/api/v1/jobs/kinds', route => route.fulfill({ json: { data: [
-    { kind: 'download.modelscope', payload_schema: {} }, { kind: 'download.huggingface', payload_schema: {} },
-  ] } }));
-  const catalog = structuredClone(officialCatalog);
-  const first = catalog.data[0];
-  const ms = first.sources[0];
-  const hf = { ...ms, provider: 'huggingface' as const, url: `https://huggingface.co/${ms.repo_id}` };
-  first.sources = [hf, ms]; first.selected_source = hf;
-  await page.route('**/api/v1/hub/official*', route => route.fulfill({ json: catalog }));
-  await page.route('**/api/v1/hub/download-sources/probe', route => route.fulfill({ json: { data: [
-    { provider: 'huggingface', repo_id: ms.repo_id, bytes_per_second: 100 },
-    { provider: 'modelscope', repo_id: ms.repo_id, bytes_per_second: 500 },
-  ] } }));
-  await page.route('**/api/v1/hub/models/modelscope/**', route => route.fulfill({ json: {
-    provider: 'modelscope', repo_id: ms.repo_id, revision: 'test', files: [], variants: first.variants,
-    downloads: 0, likes: 0, tags: [], architectures: [], modalities: ['text'], gated: false, total_bytes: 1,
-  } }));
-  await page.route(/\/api\/v1\/jobs$/, route => route.request().method() === 'POST'
-    ? route.fulfill({ status: 409, json: { error: { code: 'download_already_exists', message: 'already exists', retryable: false, details: {} } } })
-    : route.fallback());
+  await mockRepository(page, ['model-Q4_K_M.gguf']);
+  const requests: string[] = [];
+  await page.route('**/api/downloads', route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    requests.push(route.request().postDataJSON().provider);
+    return route.fulfill({ status: 409, json: { error: { code: 'download_already_exists', message: 'already exists' } } });
+  });
   await page.goto('/model-hub');
-  await expect(page.getByRole('option', { name: 'Auto · ModelScope' })).toBeAttached();
-  const count = await page.locator('.download-circle-count').count();
+  await page.getByRole('combobox', { name: 'Download source' }).selectOption({ label: 'ModelScope' });
   await page.locator('.model-variant button').first().click();
-  await expect(page.getByText('The complete files already exist in the destination folder. No download is needed.')).toBeVisible();
-  await expect(page.locator('.download-circle-count')).toHaveCount(count);
-  await expect(page.locator('.download-flight')).toHaveCount(0);
+  await expect.poll(() => requests).toEqual(['modelscope']);
+  await expect(page.getByText(/already exist/i).first()).toBeVisible();
+  await expect(page.locator('.download-circle-count')).toHaveCount(0);
 });

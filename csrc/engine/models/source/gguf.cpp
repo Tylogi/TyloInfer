@@ -63,14 +63,19 @@ std::string gguf_name(const std::string& name, std::string_view arch) {
         if (const auto found = roles.find(local); found != roles.end()) return prefix+found->second;
         if (local.rfind("loop_",0)==0) return prefix+local;
     }
+    if (hy4 || arch == "lfm3") {
+        // Sandwich normalization has distinct output and next-input weights.
+        const auto role = name.substr(dot + 1);
+        const auto prefix = "model.block." + name.substr(4, dot - 4) + ".";
+        if (role == "attn_gate.weight") return prefix + "attention.gate.weight";
+        if (role == "post_attention_norm.weight") return prefix + "attention.output_norm.weight";
+        if (role == "post_ffw_norm.weight") return prefix + "mlp.output_norm.weight";
+    }
     if (hy4) {
         static const std::map<std::string, std::string> roles{
-            {"attn_gate.weight", "attention.gate.weight"},
             {"attn_kv_a_mqa.weight", "attention.key_value_a.weight"},
             {"attn_k_b.weight", "attention.key_b.weight"},
             {"attn_v_b.weight", "attention.value_b.weight"},
-            {"post_attention_norm.weight", "attention.output_norm.weight"},
-            {"post_ffw_norm.weight", "mlp.output_norm.weight"},
             {"ffn_routed_down.weight", "mlp.latent.down.weight"},
             {"ffn_routed_up.weight", "mlp.latent.up.weight"},
             {"indexer_compressor_ape.weight", "attention.indexer.pool.position_bias"},

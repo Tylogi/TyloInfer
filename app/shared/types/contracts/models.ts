@@ -13,6 +13,7 @@ export interface ModelArtifact {
   native_mtp_draft?: string | null;
   dflash2_draft?: string | null;
   native_mtp_loading?: boolean;
+  deterministic?: boolean;
   dflash2_target?: string | null;
   owned_file_bytes?: number | null;
   gguf_companion_required?: boolean;
@@ -190,7 +191,7 @@ export interface ModelDirectoryList {
   current_path: string | null;
   parent_id: string | null;
   model_file_count: number;
-  files?: Array<{ name: string; byte_size: number }>;
+  files?: { name: string; byte_size: number }[];
   can_open_directory?: boolean;
   can_open_in_finder?: boolean;
   data: ModelDirectoryEntry[];
@@ -282,13 +283,15 @@ export interface ModelParameterBreakdown {
 export interface ModelCacheProfile {
   max_context: number;
   fixed_bytes: number;
-  fixed_components?: Array<{ group: string; name: string; layers?: number | null; bytes: number }>;
-  components: Array<{
+  fixed_components?: Array<{ group: string; name: string; layers?: number | null; bytes: number; int8_bytes?: number; max_rows?: number }>;
+  packed_kv_group?: number;
+  components: {
     group?: string | null;
     name?: string | null;
     subgroup?: string | null;
     layers?: number | null;
     bytes_per_row: number;
+    int8_bytes_per_row?: number;
     tokens_per_row: number;
     allocation: 'exact' | 'power_of_two';
     minimum_rows: number;
@@ -297,7 +300,7 @@ export interface ModelCacheProfile {
     max_read_rows_per_token?: number | null;
     head_dimension?: number | null;
     kv_heads?: number | null;
-  }>;
+  }[];
 }
 
 export interface ModelAttentionProfile {
@@ -309,7 +312,7 @@ export interface ModelAttentionProfile {
 export interface HubModelInfo extends HubModelSummary {
   capabilities?: string[];
   revision: string;
-  files: Array<{ name: string; byte_size: number; sha256?: string | null; weight_bytes?: number | null; weight_bytes_by_dtype?: Record<string, number>; ssd_ple_bytes?: number | null }>;
+  files: { name: string; byte_size: number; sha256?: string | null; weight_bytes?: number | null; weight_bytes_by_dtype?: Record<string, number>; ssd_ple_bytes?: number | null }[];
   tags: string[];
   license?: string | null;
   library?: string | null;

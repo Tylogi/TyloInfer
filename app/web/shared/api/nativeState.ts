@@ -1,31 +1,46 @@
-import { getApiBaseUrl, getApiToken, request } from './client';
+import { apiConnectionRevision, request } from './client';
 import { modelObjects, type ModelDescription, type ModelStatus } from './resources/modelObjects';
 import type { Hardware } from '../../../shared/inference/hardware';
-import { statusWithCapabilities } from '@shared/views/runtimeViews';
+import { SharedRead } from '@shared/inference/wait';
+import { RuntimeCapabilityCache } from '@shared/views/runtimeViews';
 
-let scope = '';
-const samples = new Map<string, { until: number; value: Promise<unknown> }>();
-export function cached<T>(key: string, read: () => Promise<T>, ttl = 250): Promise<T> {
-  const current = `${getApiBaseUrl()}\0${getApiToken()}`;
-  if (current !== scope) { samples.clear(); scope = current; }
-  const previous = samples.get(key);
-  if (previous && previous.until > Date.now()) return previous.value as Promise<T>;
-  const value = read();
-  samples.set(key, { until: Date.now() + ttl, value });
-  void value.catch(() => { if (samples.get(key)?.value === value) samples.delete(key); });
-  return value;
+const capabilities = new RuntimeCapabilityCache();
+let scope = -1;
+type Sample = { until: number; value: SharedRead<unknown> };
+const samples = new Map<string, Sample>();
+export async function cached<T>(key: string, read: (signal: AbortSignal) => Promise<T>, ttl = 250, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
+  const current = apiConnectionRevision();
+  if (current !== scope) { invalidateNativeState(); scope = current; }
+  const now = Date.now();
+  // Analysis includes full tensor tables. Retain only the selected checkpoint.
+  for (const [id, sample] of samples)
+    if (sample.value.settled && (sample.until <= now || (key.startsWith('analysis:') && id.startsWith('analysis:') && id !== key)))
+      samples.delete(id);
+  let sample = samples.get(key);
+  if (!sample) {
+    const value: SharedRead<T> = new SharedRead(read, () => {
+      if (samples.get(key)?.value === value) samples.delete(key);
+    });
+    sample = { until: now + ttl, value };
+    samples.set(key, sample);
+  }
+  return sample.value.wait(signal) as Promise<T>;
 }
 export const nativeModels = () => cached('models', () => modelObjects.list());
 export const hardware = () => cached('hardware', () => request<Hardware>('/api/hardware'), 1000);
-export const nativeStatus = (id: string): Promise<ModelStatus> => cached(`status:${id}`, async () => {
-  const status = await modelObjects.status(id);
-  if (status.state !== 'loaded') { samples.delete(`capabilities:${id}`); return status; }
-  return statusWithCapabilities(status, await cached(`capabilities:${id}`, () => modelObjects.capabilities(id), 60000));
+export const nativeStatus = (id: string): Promise<ModelStatus> => cached(`status:${id}`, async signal => {
+  const status = await modelObjects.status(id, signal);
+  return capabilities.merge(status, shared => modelObjects.capabilities(id, shared), signal);
 });
-export function invalidateNativeState() { samples.clear(); }
+export function invalidateNativeState() { samples.clear(); capabilities.clear(); }
 export async function selectModel(id?: string | null): Promise<ModelDescription> {
   const list = await nativeModels();
-  const model = id ? list.find(m => m.id === id || m.name === id) : list.find(m => m.state === 'loaded');
+  const exact = id && list.find(m => m.id === id);
+  if (exact) return exact;
+  const matches = id ? list.filter(m => m.name === id) : list.filter(m => m.state === 'loaded');
+  if (id && matches.length > 1) throw new Error('Select a model by ID. Multiple models have this name.');
+  const model = matches[0];
   if (!model) throw new Error('Select a loaded model.');
   return model;
 }

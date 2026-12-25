@@ -26,11 +26,13 @@ int main(int argc, char** argv) try {
     fs::create_directories(folder);
     fs::remove(file);
     require(!load("fixture", host), "absent plugin selected");
+    require(loaded_packages().empty(), "missing package reported loaded");
     fs::copy_file(argv[1], file);
     require(!load("fixture", host), "incompatible ABI selected");
     fs::copy_file(argv[2], file, fs::copy_options::overwrite_existing);
     const auto* api = load("fixture", host);
     require(api, "installation after a failed lookup was ignored");
+    require(loaded_packages() == std::vector<std::string>{"fixture"}, "incorrect mapped package list");
     require(loaded("fixture"), "mapped package was not reported");
     bool replaced = false;
     require(!replace_installation("fixture", [&] { replaced = true; }) && !replaced,

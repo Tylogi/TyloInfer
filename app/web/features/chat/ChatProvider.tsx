@@ -1,5 +1,5 @@
+import type { ChildrenProps } from '@shared/presentation';
 
-import { useChatAttachments } from './hooks/useChatAttachments';
 import {
   createContext,
   useCallback,
@@ -9,7 +9,6 @@ import {
   useRef,
   useState,
   type Context,
-  type ReactNode,
 } from 'react';
 import { useMatch } from 'react-router';
 import { STUDIO_PATHS } from '../../navigation';
@@ -36,12 +35,10 @@ import { conversationActions, useConversationStore } from './state/conversationS
 
 function useChatDomain() {
   const { controller: generation, phase: generationPhase } = useChatGeneration({
-    onSessionState: (id, state, revision) =>
-      conversationActions.setSessions((current) =>
+    onSessionState: (id, state, revision) => { conversationActions.setSessions((current) =>
         current.map((session) => (session.id === id ? { ...session, state, revision } : session)),
-      ),
-    onSynchronized: ({ session, messages, responses }) =>
-      conversationActions.applySynchronized(session, messages, responses),
+      ); },
+    onSynchronized: ({ session, messages, responses }) => { conversationActions.applySynchronized(session, messages, responses); },
   });
   const conversation = useConversationSessions(true, isGenerationBusy(generationPhase));
   const {
@@ -215,7 +212,7 @@ function useChatDomain() {
           if (resumeCapture && controller && currentInference.realtimeAvailable) {
             await controller
               .start(realtimeSessionConfig(active.id))
-              .catch((cause) => setError(errorMessage(cause)));
+              .catch((cause) => { setError(errorMessage(cause)); });
           }
         }
       }
@@ -357,7 +354,7 @@ function useChatDomain() {
     if (!active || active.mode === 'text' || !inferenceRef.current.realtimeAvailable || busy) return;
     await voiceRef.current
       ?.toggleCapture(realtimeSessionConfig(active.id))
-      .catch((cause) => setError(errorMessage(cause)));
+      .catch((cause) => { setError(errorMessage(cause)); });
   }, [active, busy, voiceRef, realtimeSessionConfig, setError]);
 
 
@@ -427,7 +424,7 @@ if (import.meta.hot?.data) import.meta.hot.data.chatContext = ChatContext;
 
 
 
-export function ChatProvider({ children }: { children: ReactNode }) {
+export function ChatProvider({ children }: ChildrenProps) {
   // Start Chat on first visit, then keep active generations alive across navigation.
   const onChatPage = useMatch(STUDIO_PATHS.chat) !== null;
   const [visited, setVisited] = useState(onChatPage);
@@ -444,7 +441,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 }
 
 
-function ChatLifecycleProvider({ children }: { children: ReactNode }) {
+function ChatLifecycleProvider({ children }: ChildrenProps) {
   const value = useChatDomain();
   return <ChatContext.Provider value={value}>{children}</ChatContext.Provider>;
 }

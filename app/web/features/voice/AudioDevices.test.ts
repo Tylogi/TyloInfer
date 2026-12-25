@@ -3,14 +3,14 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { AudioDevices } from './AudioDevices';
 
 const contexts: FakeContext[] = [];
-const sources: Array<{
+const sources: {
   start: ReturnType<typeof vi.fn>;
   stop: ReturnType<typeof vi.fn>;
   disconnect: ReturnType<typeof vi.fn>;
   buffer: unknown;
   onended: (() => void) | null;
   connect: ReturnType<typeof vi.fn>;
-}> = [];
+}[] = [];
 const stopTrack = vi.fn();
 let failWorklet = false;
 
@@ -25,7 +25,7 @@ class FakeContext {
       if (failWorklet) throw new Error('worklet unavailable');
     }),
   };
-  constructor(options?: { sampleRate?: number }) {
+  constructor(options?: AudioContextOptions) {
     this.sampleRate = options?.sampleRate ?? 48_000;
     contexts.push(this);
   }

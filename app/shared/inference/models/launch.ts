@@ -17,7 +17,7 @@ export async function launchOptions(
 ): Promise<{ arguments?: string[]; environment?: Record<string, string> }> {
   if (!record.path) return {};
   const name = basename(executable).toLowerCase();
-  const backend = name.match(/metal|hip|cuda/)?.[0] ??
+  const backend = (/metal|hip|cuda/.exec(name))?.[0] ??
     basename(dirname(executable)).toLowerCase();
   const hip = backend === 'hip';
   const metal =
@@ -81,6 +81,7 @@ async function directoryConfig(path: string) {
 export async function profileFor(
   record: ModelRecord,
   inspection: Record<string, unknown>,
+  cuda = process.platform !== 'darwin',
 ): Promise<CacheProfile | null> {
   let { config } = inspection;
   if (
@@ -94,7 +95,7 @@ export async function profileFor(
   const profile = cacheProfile(
     config,
     Object.keys(inspection.tensors ?? {}),
-    process.platform !== 'darwin',
+    cuda,
   );
   if (profile && inspection.structured_decisions) {
     const memory = decisionWeightMemory(config, inspection);

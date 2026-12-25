@@ -39,27 +39,23 @@ void validate_input(const DenseTensor& input, int columns, std::span<const int> 
             throw std::out_of_range("host projection selected input row");
 }
 
+void reserve_input_rows(HostProjectionInput& result, std::size_t rows, int columns) {
+    if (!rows) return;
+    if (!result.scratch.defined() || result.scratch.size(0) < rows || result.scratch.size(1) != columns)
+        result.scratch = cuda::zeros({std::int64_t(rows), columns}, TensorOptions{}.device(kCPU).dtype(kFloat32));
+}
+
 void prepare_raw_input(const DenseTensor& input, int columns, std::span<const int> selected,
         HostProjectionInput& result) {
     validate_input(input, columns, selected);
     if (selected.empty()) result.values = input;
     else {
-        if (!result.scratch.defined() || result.scratch.size(0) < selected.size())
-            result.scratch = cuda::empty({std::int64_t(std::max(result.capacity_selected, selected.size())), columns},
-                TensorOptions{}.device(kCPU).dtype(kFloat32));
+        reserve_input_rows(result, std::max(result.capacity_selected, selected.size()), columns);
         result.values = result.scratch.narrow(0, 0, std::int64_t(selected.size()));
         for (std::size_t row = 0; row < selected.size(); ++row)
             std::memcpy(result.values.data_ptr<float>() + row * columns,
                 input.data_ptr<float>() + std::size_t(selected[row]) * columns, std::size_t(columns) * sizeof(float));
     }
-}
-
-void reserve_raw_input(int columns, bool down, HostProjectionInput& result) {
-    if (down || !result.capacity_selected) return;
-    if (!result.scratch.defined() || result.scratch.size(0) < result.capacity_selected ||
-            result.scratch.size(1) != columns)
-        result.scratch = cuda::zeros({std::int64_t(result.capacity_selected), columns},
-            TensorOptions{}.device(kCPU).dtype(kFloat32));
 }
 
 HostExpertProjection tq_projection(const Tensor& weight, const TqBank& bank, bool down,
@@ -72,7 +68,7 @@ HostExpertProjection tq_projection(const Tensor& weight, const TqBank& bank, boo
     result.columns = int(bank.input);
     result.outputs = int(bank.out);
     result.reserve_workspace = [columns = int(bank.input), down](HostProjectionInput& input) {
-        reserve_raw_input(columns, down, input);
+        if (!down) reserve_input_rows(input, input.capacity_selected, columns);
     };
     result.half_output = true;
     result.workspace_bytes = [columns = bank.input, down](std::size_t, std::size_t selected) {
@@ -132,6 +128,7 @@ HostExpertProjection gguf_projection(const Tensor& weight, const GgmlExpertBank&
         const auto row_bytes = down ? cpu::gguf::hidden_bytes(int(image.neuron_len), image.type)
                                     : cpu::gguf::input_bytes(int(image.neuron_len),image.type);
         input.reserve_packed(input.capacity_rows, row_bytes, input.capacity_selected);
+        if (image.rotation) reserve_input_rows(input, input.capacity_rows, int(image.neuron_len));
     };
     // F16 routed input defines F16 Gate/Up operands. The existing fused
     // host reduction consumes Down's unrounded F32 accumulation directly.
@@ -158,7 +155,16 @@ HostExpertProjection gguf_projection(const Tensor& weight, const GgmlExpertBank&
     };
     result.prepare = [image, down](const DenseTensor& input, std::span<const int> selected, HostProjectionInput& result) {
         validate_input(input, int(image.neuron_len), selected);
-        result.values = image.rotation ? gguf::apply_rotation(*image.rotation, input) : input;
+        if (image.rotation && input.size(0)) {
+            // A graph may be waiting for this CPU lane. Cloning pinned input
+            // would allocate or free CUDA host storage while the graph waits.
+            reserve_input_rows(result, std::max(result.capacity_rows, std::size_t(input.size(0))), int(image.neuron_len));
+            result.values = result.scratch.narrow(0, 0, input.size(0));
+            std::memcpy(result.values.data_ptr<float>(), input.data_ptr<float>(), input.nbytes());
+            gguf::apply_rotation_inplace(*image.rotation, result.values);
+        } else {
+            result.values = input;
+        }
         const auto row_bytes = down ? cpu::gguf::hidden_bytes(int(image.neuron_len), image.type)
                                     : cpu::gguf::input_bytes(int(image.neuron_len),image.type);
         if (std::uint64_t(input.size(0)) > std::numeric_limits<std::size_t>::max() / row_bytes)

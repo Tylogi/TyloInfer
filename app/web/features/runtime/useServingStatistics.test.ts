@@ -37,13 +37,13 @@ it('polls at 500ms, pauses while hidden, refreshes on return and stops on unmoun
 it('ignores an old scope response and coalesces focus while a request is pending', async () => {
   let resolve!: (value: ServingStatistics) => void;
   api.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
-  const view = renderHook(({ scope }: { scope: 'session' | 'alltime' }) => useServingStatistics(scope, 0),
-    { initialProps: { scope: 'session' } });
+  const view = renderHook((scope: ServingStatistics['scope']) => useServingStatistics(scope, 0),
+    { initialProps: 'session' });
   window.dispatchEvent(new Event('focus'));
   await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
   expect(api).toHaveBeenCalledTimes(1);
   api.mockResolvedValueOnce(stats('alltime', 22));
-  view.rerender({ scope: 'alltime' });
+  view.rerender('alltime');
   await act(async () => {});
   expect(view.result.current.data?.totals.completed_requests).toBe(22);
   await act(async () => { resolve(stats('session', 999)); });

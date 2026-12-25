@@ -134,7 +134,7 @@ struct AllocationBudget {
         do {
             if(bytes>std::numeric_limits<std::size_t>::max()-before ||
                 (limit && (before>limit || bytes>limit-before)))
-                throw MfqResourceExhausted("CUDA VRAM limit exceeded: requested="+std::to_string(bytes)+
+                throw ResourceExhausted("CUDA VRAM limit exceeded: requested="+std::to_string(bytes)+
                     " allocated="+std::to_string(before)+" limit="+std::to_string(limit));
         } while(!allocated.compare_exchange_weak(before,before+bytes,std::memory_order_relaxed));
         auto maximum=peak.load(std::memory_order_relaxed);
@@ -764,7 +764,7 @@ void Context::check_memory_limit(std::size_t additional) const {
     }
     if(usage>allocation_budget_->limit || additional>allocation_budget_->limit-usage) {
         const auto [pool_used,pool_reserved]=pool_memory_stats();
-        throw MfqResourceExhausted("CUDA process VRAM limit exceeded: local_usage="+std::to_string(usage)+
+        throw ResourceExhausted("CUDA process VRAM limit exceeded: local_usage="+std::to_string(usage)+
             " requested="+std::to_string(additional)+" limit="+std::to_string(allocation_budget_->limit)+
             " owned="+std::to_string(memory_stats().allocated)+" pool_used="+std::to_string(pool_used)+
             " pool_reserved="+std::to_string(pool_reserved));
@@ -1306,7 +1306,7 @@ void* Context::allocate(std::size_t bytes, cudaStream_t stream) {
     void* pointer = nullptr;
     const bool async=async_allocations_;
     if(!allocation_retry && !async)
-        throw MfqResourceExhausted("opportunistic CUDA allocation needs an asynchronous allocator");
+        throw ResourceExhausted("opportunistic CUDA allocation needs an asynchronous allocator");
     if(async && (resident_allocations || prefill_allocations) && !pooled_allocation) {
         // Pack the many small recurrent tensors into their own pages instead
         // of paying cudaMalloc's WDDM allocation granularity for every layer.
@@ -1370,7 +1370,7 @@ void* Context::allocate(std::size_t bytes, cudaStream_t stream) {
             // A caller may continue with a smaller allocation or a different
             // staging path. Do not report the failed retry on its next launch.
             (void)cudaGetLastError();
-            throw MfqResourceExhausted("CUDA allocation failed: requested="+std::to_string(bytes)+
+            throw ResourceExhausted("CUDA allocation failed: requested="+std::to_string(bytes)+
                 " allocated="+std::to_string(memory_stats().allocated));
         }
         TYLOINFER_NATIVE_CUDA_CHECK(result);

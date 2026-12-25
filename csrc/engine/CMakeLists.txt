@@ -45,8 +45,7 @@ add_library(mfq-engine STATIC
     models/session/state.cpp
     models/qwen4_exp/session_codec.cpp
     models/qwen4/session_codec.cpp
-    models/qwen4_exp/ram_session.cpp
-    models/qwen4/ram_session.cpp
+    models/session/ram_session.cpp
     models/deepseek_v41/session_codec.cpp
     models/hy4_flash/session_codec.cpp
     models/deepseek_v4/input.cpp

@@ -61,7 +61,7 @@ engine::KvOptions kv_memory_options(const state::KvPrecisionPolicy* precision) {
     o.resident_cells=int64_t(setting("TYLOINFER_KV_RESIDENT_CELLS",32768));
     if (const auto* p=tyloi::cuda::env_lookup("TYLOINFER_RUNTIME_PREFIX_CACHE_DIR")) o.directory=p;
     o.qsa_ram_bits = qsa_tq_cache_bits();
-    o.qsa_fixed_precision = env_lookup("TYLOINFER_QSA_CACHE_MODE") && o.qsa_ram_bits.value_or(0)>0;
+    o.qsa_fixed_precision = qsa_fixed_cache_precision(o.qsa_ram_bits);
     if (const auto* p=tyloi::cuda::env_lookup("TYLOINFER_QSA_TQ_DIRECTORY")) o.qsa_directory=p;
     return o;
 }
@@ -182,7 +182,7 @@ std::size_t KvMemoryManager::spill_compact_indexes(Device device, std::size_t by
         if (!cache || !cache->ram() || cache->host_indexer_bytes()) continue;
         try {
             cache->relocate_indexer(true);
-        } catch (const MfqResourceExhausted&) {
+        } catch (const ResourceExhausted&) {
             break;
         }
         moved += index->index_bytes;

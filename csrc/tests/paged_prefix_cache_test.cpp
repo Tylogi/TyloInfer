@@ -515,6 +515,30 @@ int main() try {
         require(!cache.blocks.borrow(hash),"Changed prefix file bypassed checksum validation through the lease memo");
     }
     for (const bool disk : {false, true}) {
+        const std::vector<std::int64_t> a{1,2,3,4}, b{5,6,7,8};
+        auto page = std::make_shared<std::vector<std::uint8_t>>(4, 7);
+        page->reserve(32);
+        PrefixBlockStoreConfig config{inspect_root, disk ? "reserved-ssd" : "reserved-ram", 4,
+            disk ? 4096ULL : 0ULL, page->capacity(), 8};
+        config.spill_hot_on_eviction = true;
+        PagedPrefixCache cache(config);
+        const auto first = cache.store({}, a.data(), a.size(), page);
+        require(cache.metrics().resident_bytes == page->capacity(), "reserved RAM was counted twice");
+        const auto second = cache.store({}, b.data(), b.size(), payload({5,6,7,8}));
+        cache.blocks.flush();
+        const auto stats = cache.metrics();
+        require(stats.resident_bytes <= config.max_hot_bytes && stats.hot_blocks == 1,
+            "vector spare capacity bypassed the prefix RAM budget");
+        require(cache.blocks.load(second).has_value(), "RAM limit evicted the newest prefix");
+        const auto restored = cache.blocks.load(first);
+        require(disk ? restored && *restored == *page : !restored,
+            "RAM eviction did not preserve the configured SSD policy");
+        cache.blocks.set_hot_limit(4);
+        cache.replace({}, a.data(), a.size(), page);
+        cache.blocks.flush();
+        require(cache.metrics().resident_bytes <= 4, "oversized allocation bypassed the reduced budget");
+    }
+    for (const bool disk : {false, true}) {
         PrefixBlockStoreConfig config{inspect_root, disk ? "disposable-ram-ssd" : "disposable-ram", 4,
             disk ? 4096ULL : 0ULL, 8, 8};
         config.spill_hot_on_eviction = true;
@@ -565,7 +589,7 @@ int main() try {
     }
     {
         PrefixBlockStoreConfig config{inspect_root, "text-record-test", 4, 4096, 4096, 8};
-        config.model_path = inspect_root / "sample.mfq";
+        config.model_path = inspect_root / u8"sample-\u03A9-\U0001F31F.gguf";
         PagedPrefixCache cache(config);
         const std::vector<std::int64_t> sequence{1, 2, 3, 4};
         const auto hash = cache.store({}, sequence.data(), 4, payload({1, 2}));
@@ -591,6 +615,10 @@ int main() try {
                 [](unsigned char value) { return value == 0; }), "token record did not retain original IDs");
         }
         require(std::filesystem::exists(directory / "identity.txt"), "model cache identity is missing");
+        const auto identity = PrefixBlockStore::inspect_directory(inspect_root).identities.at(
+            block_hash_hex(cache.compatibility_hash()));
+        const auto expected = config.model_path.u8string();
+        require(identity.model_path == std::string(expected.begin(), expected.end()), "model path lost UTF-8 characters");
         record.close();
         std::filesystem::remove(block);
         std::filesystem::remove(text);
@@ -614,6 +642,24 @@ int main() try {
             "disk reserve did not reject the write");
         require(cache.metrics().disk_blocks == 0 && cache.match(sequence).matched_tokens == 4,
             "disk-full guard broke the RAM cache");
+    }
+    for (const auto ram : {0ULL, 8ULL}) {
+        PrefixBlockStoreConfig config{inspect_root, "bounded-failed-spills-" + std::to_string(ram), 4, 4096, ram, 8};
+        config.spill_hot_on_eviction = true;
+        config.min_disk_free_bytes = std::numeric_limits<std::uint64_t>::max();
+        config.max_pending_bytes = ram ? 4096 : 0;
+        PagedPrefixCache cache(config);
+        for (std::int64_t n = 0; n < 64; ++n) {
+            const std::int64_t tokens[]{n, 2, 3, 4};
+            cache.store({}, tokens, 4, payload({1, 2, 3, 4}));
+            cache.blocks.flush();
+        }
+        const auto metrics = cache.metrics();
+        require(metrics.failed_writes >= 62 && !metrics.disk_blocks, "fault injection missed the SSD writer");
+        require(metrics.hot_bytes <= ram && metrics.dirty_bytes <= ram && !metrics.pending_bytes,
+            "repeated SSD failures accumulated unbounded dirty prefix blocks");
+        require(cache.match({63, 2, 3, 4}).matched_tokens == (ram ? 4 : 0),
+            "failed SSD writes displaced the latest RAM checkpoint");
     }
     std::filesystem::remove_all(inspect_root);
     const auto tail_root = temporary_directory();
@@ -829,11 +875,13 @@ int main() try {
 
     const auto namespace_dir =
         root / block_hash_hex(sha256("model-sha|layout-v1|fp16"));
-    const auto stale_temporary = namespace_dir / "stale.mfqkv.tmp.1";
-    {
-        std::ofstream output(stale_temporary, std::ios::binary);
-        output << "incomplete";
-    }
+    const auto stale_temporary = namespace_dir / ".mfqkv.tmp.1.1";
+    const auto in_progress = namespace_dir / ".mfqkv.tmp.2.1";
+    const auto unrelated = namespace_dir / "notes.tmp.fixture";
+    for (const auto& file : {stale_temporary, in_progress, unrelated})
+        std::ofstream(file, std::ios::binary) << "incomplete";
+    for (const auto& file : {stale_temporary, unrelated})
+        std::filesystem::last_write_time(file, std::filesystem::file_time_type::clock::now() - std::chrono::hours(48));
     {
         PagedPrefixCache cache(PrefixBlockStoreConfig{
             root,
@@ -855,6 +903,8 @@ int main() try {
                 "refreshed payload did not survive restart");
         require(!std::filesystem::exists(stale_temporary),
                 "stale temporary write was not removed during recovery");
+        require(std::filesystem::exists(in_progress), "recovery deleted a concurrent prefix write");
+        require(std::filesystem::exists(unrelated), "recovery removed an unrelated file");
     }
 
     {
@@ -1172,6 +1222,62 @@ int main() try {
     }
 
     {
+        PrefixBlockStoreConfig config{root / "switch-tier", "switch-tier", 4, 4096, 4096, 2};
+        {
+            PagedPrefixCache disk(config);
+            disk.store({}, tokens.data(), 4, payload({1, 2, 3, 4}));
+            disk.blocks.flush();
+            require(disk.metrics().disk_blocks == 1, "disk prefix setup failed");
+        }
+        config.max_disk_bytes = 0;
+        {
+            PagedPrefixCache memory(config);
+            require(!memory.match(tokens).matched_tokens && !memory.metrics().disk_blocks,
+                "RAM-only cache read a previous SSD prefix");
+            const auto other = std::vector<std::int64_t>{9, 8, 7, 6};
+            memory.store({}, other.data(), 4, payload({9}));
+            memory.blocks.flush();
+            require(memory.match(other).matched_tokens == 4, "RAM-only cache missed its own prefix");
+        }
+        config.max_disk_bytes = 4096;
+        {
+            PagedPrefixCache disk(config);
+            require(disk.match(tokens).matched_tokens == 4 && disk.metrics().disk_blocks == 1,
+                "opening a RAM-only cache erased the previous SSD prefix");
+        }
+        config.max_disk_bytes = 0;
+        {
+            PagedPrefixCache memory(config);
+            memory.blocks.set_disk_limit(4096);
+            memory.blocks.flush();
+            require(memory.match(tokens).matched_tokens == 4,
+                "enabling SSD after RAM-only startup missed the existing prefix");
+        }
+    }
+    {
+        PrefixBlockStoreConfig config{root / "switch-pins", "switch-pins", 4, 4096, 4096, 2};
+        const std::vector<std::int64_t> other{9,8,7,6};
+        BlockHash pinned, replaced;
+        {
+            PagedPrefixCache disk(config);
+            pinned = disk.store({}, tokens.data(), 4, payload({1}));
+            replaced = disk.store({}, other.data(), 4, payload({2}));
+            disk.blocks.flush();
+        }
+        config.max_disk_bytes = 0;
+        PagedPrefixCache memory(config);
+        memory.blocks.pin({pinned});
+        memory.store({}, other.data(), 4, payload({3}));
+        memory.blocks.set_disk_limit(4096);
+        memory.blocks.flush();
+        memory.blocks.trim_hot();
+        require(!memory.blocks.load(replaced), "SSD activation resurrected stale RAM data");
+        memory.blocks.set_disk_limit(1);
+        memory.blocks.flush();
+        require(memory.blocks.load(pinned).has_value(), "SSD activation lost a live pin");
+        memory.blocks.unpin({pinned});
+    }
+    {
         const auto hot_only_root = root / "hot-only-test";
         PagedPrefixCache cache(PrefixBlockStoreConfig{
             hot_only_root,
@@ -1219,10 +1325,7 @@ int main() try {
                 "trim did not reclaim an unpinned RAM-only prefix block");
         require(!cache.blocks.load(hot),
                 "trimmed RAM-only prefix block remained readable");
-        require(std::none_of(
-                    std::filesystem::recursive_directory_iterator(hot_only_root),
-                    std::filesystem::recursive_directory_iterator(),
-                    [](const auto& entry) { return entry.is_regular_file(); }),
+        require(!std::filesystem::exists(hot_only_root),
                 "RAM-only prefix cache created a disk payload");
     }
 
@@ -1317,6 +1420,11 @@ int main() try {
                 "inline write retained pending payload memory");
         require(stats.pending_max_bytes == 3,
                 "pending payload byte budget was not reported");
+        auto page = std::make_shared<std::vector<std::uint8_t>>(1, 7);
+        page->reserve(128);
+        cache.replace(parent, tokens.data(), 4, page);
+        require(cache.metrics().writes == 2 && cache.metrics().resident_bytes == 0,
+                "a short payload with a large backing allocation bypassed the pending limit");
     }
 
     {

@@ -1,5 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
-import type { EditDraft } from '../SavedMessageList';
+import { useMemo, useRef } from 'react';
 import { sessionsApi } from '../../../shared/api/resources/sessions';
 import type { ContentPart, Message, Session } from '@shared/types/api';
 import { textParts, isMediaPart } from '../messageParts';

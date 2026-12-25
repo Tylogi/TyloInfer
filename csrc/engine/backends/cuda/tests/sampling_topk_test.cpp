@@ -1,6 +1,8 @@
 #include "engine/backends/cuda/ops/sampling/launch.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/generation/mtp/sampling.h"
+#include "engine/generation/sampling.h"
+#include "tests/grammar_fixture.h"
 #include "engine/ops/ops.h"
 
 #include <algorithm>
@@ -8,10 +10,61 @@
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
 namespace {
+void check_constrained_sampling(tyloi::Device device) {
+    namespace ops = tyloi::ops;
+    namespace engine = tyloi::engine;
+    const auto cursor = tyloi::test::grammar_constraint(4, "root ::= [ac] \"b\"\n");
+    const auto logits = ops::reshape(ops::tensor(std::vector<float>{0, 0, 0, -20}, device), {1, 4});
+    const auto masked = ops::copy(ops::constrain(logits, cursor), device);
+    for (const auto [k, p] : {std::pair{2, 1.}, std::pair{3, .6}}) {
+        MfqSamplingParams params;
+        params.temperature = 1.;
+        params.top_k = k;
+        params.top_p = p;
+        params.seed = 7512;
+        engine::Sampler actual(params, device), reference(params, device);
+        for (int i = 0; i < 64; ++i) {
+            auto clone = cursor->clone();
+            const auto token = ops::item(engine::sample_logits(actual, logits, {}, clone));
+            if (token != ops::item(reference.sample(masked)) || !clone->allows(1) || clone->allows(0))
+                throw std::runtime_error("constrained truncation changed the draw or grammar state");
+        }
+    }
+
+    const auto rows = ops::reshape(ops::tensor(std::vector<float>(12, 0.f), device), {3, 4});
+    for (const auto& drafts : {std::vector<std::int32_t>{0, 1}, std::vector<std::int32_t>{2, 0}}) {
+        const auto window = engine::constrain_verification(rows, drafts, cursor);
+        const auto v = ops::read_floats(window);
+        if (std::isfinite(v[1]) || std::isfinite(v[4]) || !std::isfinite(v[5]) || std::isfinite(v[6]) ||
+            (drafts[1] == 1 && (std::isfinite(v[8]) || !std::isfinite(v[11]))) ||
+            !cursor->allows(0) || !cursor->allows(2) || cursor->allows(1))
+            throw std::runtime_error("verification failed to condition on the draft prefix");
+    }
+}
+
+void check_softmax_tail(tyloi::Device device) {
+    namespace ops = tyloi::ops;
+    constexpr int n = 151936;
+    std::vector<float> logits(n, -17.f);
+    logits[0] = logits.back() = -std::numeric_limits<float>::infinity();
+    logits[1] = 0.f;
+    const auto input = ops::reshape(ops::tensor(logits, device), {1, n});
+    for (float u : {0.f, 0.997f, 0.99999994f}) {
+        const auto draw = ops::tensor(std::vector<float>{u}, device);
+        const auto token = ops::item(ops::sample_stochastic(input, draw, 1., 0, 1.));
+        const double mass = std::exp(-17.);
+        const double threshold = double(u) * (1. + (n - 3) * mass);
+        const auto expected = threshold < 1. ? 1 : 2 + int((threshold - 1.) / mass);
+        if (token != expected || token <= 0 || token >= n - 1)
+            throw std::runtime_error("full softmax lost tail mass or selected a masked token");
+    }
+}
+
 void check_verification_rows(tyloi::Device device) {
     namespace engine = tyloi::engine;
     namespace ops = tyloi::ops;
@@ -42,6 +95,28 @@ void check_verification_rows(tyloi::Device device) {
                     throw std::runtime_error("packed verification changed a candidate probability");
         }
     }
+}
+
+void check_nonfinite_logits(tyloi::Device device) {
+    namespace mtp = tyloi::engine::mtp;
+    namespace ops = tyloi::ops;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    MfqSamplingParams params;
+    params.top_k = 2;
+    params.top_p = 1;
+    auto logits = ops::reshape(ops::tensor(std::vector<float>{nan, 2, 3, 1, nan, nan, 1, nan}, device), {2, 4});
+    const auto result = mtp::compact_rows(logits, std::vector<MfqSamplingParams>(2, params));
+    if (result.at(0).tokens != std::vector<std::int32_t>{1, 2})
+        throw std::runtime_error("NaN displaced a valid top-k candidate");
+    if (result.at(1).probability(2) != 1.0f)
+        throw std::runtime_error("NaN received probability mass in a sparse row");
+    ops::fill(logits, nan);
+    try {
+        mtp::compact_rows(logits, params, true);
+    } catch (const mtp::InvalidLogits&) {
+        return;
+    }
+    throw std::runtime_error("invalid MTP row produced a token distribution");
 }
 
 void setting(const char* key, const char* value) {
@@ -111,6 +186,9 @@ int main() try {
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
     tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
     auto scope = executor.enter();
+    check_constrained_sampling(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
+    check_softmax_tail(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
+    check_nonfinite_logits(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
     check_compact_rankings(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
     check_verification_rows(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
     const auto cpu = tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32);

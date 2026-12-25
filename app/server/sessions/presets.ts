@@ -40,12 +40,12 @@ export class Presets {
     return this.get(id);
   }
 
-  delete(id: string): void {
+  delete(id: string) {
     this.get(id);
     this.database.connection.prepare('DELETE FROM presets WHERE id=?').run(id);
   }
 
-  private value(input: PresetInput): string {
+  private value(input: PresetInput) {
     object(input, 'Preset');
     text(input.name, 'Preset name', 256);
     if (input.model !== undefined) text(input.model, 'Preset model', 512);

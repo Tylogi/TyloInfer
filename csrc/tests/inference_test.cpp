@@ -132,6 +132,16 @@ int main() {
     assert(truncated.result.finish_reason == "length" && truncated.result.tool_calls.empty());
 
     chat.sampling.max_tokens = 2;
+    for (const auto token : {8, 9}) {
+        InferenceOutput cancelled(chat, &tokenizer, "cancelled-tool");
+        cancelled.append({token});
+        cancelled.result.cancelled = true;
+        const auto tail = cancelled.finish();
+        assert(cancelled.result.finish_reason == "cancelled");
+        assert(cancelled.result.tool_calls.empty() && tail.diffs.empty());
+        assert(cancelled.finish().diffs.empty());
+    }
+
     InferenceOutput complete(chat, &tokenizer, "completed-tool");
     complete.append({9, 7});
     complete.finish();

@@ -3,10 +3,25 @@ import type { MouseEventHandler } from 'react';
 import { Icon } from '@shared/ui/display';
 import { useSharedDisplay } from '@shared/presentation';
 import { ModelMemoryPressure } from '@shared/features/models/ModelMemoryPressure';
-export function DownloadDirectoryView({ directory, storage, saving, savingReclaim, onBrowse, onReclaim, reclaimAvailable = true }: {
-  reclaimAvailable?: boolean; directory: string | null; storage: DownloadDirectoryStatus | null; saving: boolean; savingReclaim: boolean;
-  onBrowse: MouseEventHandler<HTMLButtonElement>; onReclaim: (enabled: boolean) => void;
-}) {
+interface DownloadDirectoryViewProps {
+  reclaimAvailable?: boolean;
+  directory: string | null;
+  storage: DownloadDirectoryStatus | null;
+  saving: boolean;
+  savingReclaim: boolean;
+  onBrowse: MouseEventHandler<HTMLButtonElement>;
+  onReclaim: (enabled: boolean) => void;
+}
+
+export function DownloadDirectoryView({
+  directory,
+  storage,
+  saving,
+  savingReclaim,
+  onBrowse,
+  onReclaim,
+  reclaimAvailable = true,
+}: DownloadDirectoryViewProps) {
   const { tr } = useSharedDisplay();
   const free = storage?.disk_free_bytes;
   const total = storage?.disk_total_bytes;
@@ -26,7 +41,7 @@ export function DownloadDirectoryView({ directory, storage, saving, savingReclai
         label={tr('SSD 剩余空间', 'SSD free space')} emptyLabel="--" />
       {reclaimAvailable && <label className="download-prefix-reclaim" title={tr('将同盘可回收的 SSD Prefix Cache 计入可下载空间；下载时缩减其预算并按 LRU 驱逐缓存。', 'Include reclaimable SSD prefix cache on this drive in available download space. Downloads reduce its budget and evict least recently used blocks.')}>
         <input type="checkbox" checked={storage?.evict_prefix_cache ?? false} disabled={!storage || saving || savingReclaim}
-          onChange={event => onReclaim(event.target.checked)} />
+          onChange={event => { onReclaim(event.target.checked); }} />
         {tr('驱逐 SSD Prefix 预算', 'Reclaim SSD prefix budget')}
       </label>}
     </div>

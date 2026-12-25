@@ -1,5 +1,7 @@
+import { clientOriginForListener, isLoopbackHost } from '@shared/net/listener';
 import { useEffect, useRef, useState } from 'react';
 import { Icon, ScreenHeader, SectionLabel, SettingRow, TMPanel } from '@shared/ui/display';
+import type { RuntimeListener } from '@shared/types/api';
 import { errorMessage } from '@shared/formatters';
 import {
   configureStudio,
@@ -18,6 +20,7 @@ import { PrefixCacheSettingsPanel } from './PrefixCacheSettingsPanel';
 import { ModelAliasMapping } from './ModelAliasMapping';
 import { InferencePolicyPanel } from './InferencePolicyPanel';
 import { OptimizationPackages } from './OptimizationPackages';
+import { ApiHostControl } from '@shared/features/connections/ApiListenerControls';
 import { ApiAuthenticationPanel } from './ApiAuthenticationPanel';
 import { toast } from '../../stores/toastStore';
 import { ServerConnectionPage } from '../../app/ServerConnectionPage';
@@ -28,7 +31,7 @@ function browserConfig(): StudioConfig {
   const address = getApiBaseUrl() || window.location.origin;
   const url = new URL(address);
   return {
-    mode: ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ? 'local' : 'remote',
+    mode: isLoopbackHost(url.hostname) ? 'local' : 'remote',
     remote_url: address, local_service_port: Number(url.port) || (url.protocol === 'https:' ? 443 : 80),
   };
 }
@@ -38,17 +41,21 @@ export function ConnectionsPage() {
   const { tr } = useSettings();
   const {
     runtime,
+    connectionRevision,
     models,
     instances,
     selectedModel,
     studio,
+    setStudio,
     reloadService,
   } = useRuntime();
   const capabilities = serverCapabilities();
-  const managedLocal = isStudio() && studio?.connection === 'managed' && studio.config.mode === 'local';
+  const localEditable = isStudio() && studio?.config.mode === 'local' &&
+    studio.connection !== 'external' && studio.connection !== 'confirmation_required';
   const [draft, setDraft] = useState<StudioConfig>(() => studio?.config ?? browserConfig());
-  const [listeningPort, setListeningPort] = useState<number | null>(null);
-  const [configurable, setConfigurable] = useState(managedLocal);
+  const [listener, setListener] = useState<RuntimeListener>();
+  const listeningPort = listener?.port;
+  const configurable = studio ? localEditable : listener?.configurable;
   const [token, setToken] = useState('');
   const [credentialWritable, setCredentialWritable] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -57,22 +64,30 @@ export function ConnectionsPage() {
   const [visited, setVisited] = useState(['general']);
   const applying = useRef(false);
   const applied = useRef(draft);
+  const reconnectFailed = useRef(false);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
   useEffect(() => {
-    if (studio) { setDraft(studio.config); applied.current = studio.config; }
+    if (studio && !applying.current) {
+      setDraft(studio.config);
+      applied.current = studio.config;
+      if (studio.reachable) reconnectFailed.current = false;
+    }
     let active = true;
+    setListener(undefined);
     void runtimeApi.runtimeListener().then(listener => {
       if (!active) return;
-      setListeningPort(listener.port);
-      setConfigurable(listener.configurable);
-      if (!studio) { setDraft(current => ({ ...current, local_service_port: listener.port })); applied.current.local_service_port = listener.port; }
-    }).catch(() => { if (active) setConfigurable(managedLocal); });
+      setListener(listener);
+      if (!studio && applied.current.mode === 'local') {
+        applied.current = { ...applied.current, local_service_port: listener.configuredPort };
+        setDraft(applied.current);
+      }
+    }).catch(() => { if (active) setListener(undefined); });
     return () => { active = false; };
-  }, [managedLocal]);
+  }, [studio?.connection, connectionRevision]);
   useEffect(() => {
     let disposed = false;
     void studioCredential()
@@ -93,24 +108,67 @@ export function ConnectionsPage() {
 
 
   /** Apply connection settings through the launcher or native listener API. */
-  async function apply(draft: StudioConfig) {
+  async function apply(draft: StudioConfig, host?: string) {
     if (applying.current) return;
-    if (JSON.stringify(draft) === JSON.stringify(applied.current) && !credentialWritable && !applyState?.error) return;
+    if (!host && JSON.stringify(draft) === JSON.stringify(applied.current) && !credentialWritable && !reconnectFailed.current) return;
     const endpoint = getApiBaseUrl();
-    const restartsManagedService = managedLocal && draft.mode === 'local'
-      && studio.config.local_service_port !== draft.local_service_port;
     let credential = getApiToken();
     const current = () => getApiBaseUrl() === endpoint && getApiToken() === credential;
     applying.current = true;
     setBusy(true);
     setApplyState({ error: false, text: tr('正在应用…', 'Applying…') });
     try {
+      if (host) {
+        const saved = await runtimeApi.configureRuntimeListener({ host });
+        if (!mounted.current || !current()) return;
+        setListener(current => current && { ...current, configuredHost: saved.host });
+        setApplyState({ error: false, text: saved.host === listener?.host
+          ? tr('已保留当前监听地址。', 'The current address is retained.')
+          : tr('监听地址已保存，手动重启服务后生效。', 'Address saved. Restart the service manually to use it.') });
+        return;
+      }
       if (draft.mode === 'local' && (!Number.isInteger(draft.local_service_port) || draft.local_service_port < 1 || draft.local_service_port > 65535)) {
         throw new Error(tr('端口必须为 1–65535 的整数', 'Port must be an integer between 1 and 65535'));
       }
+      if (draft.mode === 'local' && applied.current.mode === 'local') {
+        if (draft.local_service_port !== applied.current.local_service_port) {
+          if (isStudio()) {
+            const status = await configureStudio(draft);
+            if (!current()) return;
+            setStudio(status);
+            if (status.connection !== 'managed' || status.service_url !== studio?.service_url ||
+                status.server?.server !== studio?.server?.server) {
+              applied.current = status.config;
+              setDraft(status.config);
+              setApplyState(status.connection_error ? { error: true, text: status.connection_error } : null);
+              if (status.reachable) await reloadService();
+              return;
+            }
+          } else {
+            const saved = await runtimeApi.configureRuntimeListener(draft.local_service_port);
+            if (!current()) return;
+            setListener(previous => previous && { ...previous, configuredPort: saved.port });
+            draft = { ...draft, local_service_port: saved.port };
+            setDraft(draft);
+          }
+        }
+        applied.current = draft;
+        setApplyState({ error: false, text: draft.local_service_port === listeningPort
+          ? tr('已保留当前端口。', 'The current port is retained.')
+          : tr('端口已保存，手动重启服务后生效。', 'Port saved. Restart the service manually to use it.') });
+        return;
+      }
       if (isStudio()) {
-        await configureStudio(draft);
+        const status = await configureStudio(draft);
         if (!current()) return;
+        if (status.connection === 'incompatible' || status.config.mode !== draft.mode) {
+          setStudio(status);
+          applied.current = status.config;
+          setDraft(status.config);
+          reconnectFailed.current = false;
+          setApplyState(status.connection_error ? { error: true, text: status.connection_error } : null);
+          return;
+        }
         if (credentialWritable) {
           await saveStudioCredential(token);
           if (!current()) return;
@@ -118,9 +176,7 @@ export function ConnectionsPage() {
       } else {
         let address = draft.remote_url.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
         if (draft.mode === 'local') {
-          if (draft.local_service_port !== listeningPort) await runtimeApi.configureRuntimeListener(draft.local_service_port);
-          if (!current()) return;
-          address = `http://127.0.0.1:${draft.local_service_port}`;
+          address = clientOriginForListener('127.0.0.1', draft.local_service_port);
         } else {
           let parsed: URL;
           try { parsed = new URL(address); }
@@ -145,29 +201,20 @@ export function ConnectionsPage() {
         }
         setBrowserServiceUrl(address);
         if (credentialWritable) { setApiToken(token); credential = token.trim(); }
-        if (draft.mode === 'local' && window.location.port === String(listeningPort)
-            && listeningPort !== draft.local_service_port) {
-          const page = new URL(window.location.href);
-          page.port = String(draft.local_service_port);
-          window.location.assign(page.toString());
-          return;
-        }
       }
-      if (mounted.current && draft.mode === 'local') setListeningPort(draft.local_service_port);
       const reconnected = await reloadService();
-      applied.current = draft;
       if (mounted.current && reconnected) {
+        applied.current = draft;
+        reconnectFailed.current = false;
         setCredentialWritable(false);
-        setApplyState({ error: false, text: restartsManagedService
-          ? tr('服务已按新端口重启，请在模型页面确认加载状态。', 'The service restarted on the new port. Check model loading status in Models.')
-          : tr('已应用，无需重载模型', 'Applied without reloading models') });
+        setApplyState({ error: false, text: tr('已应用，无需重载模型', 'Applied without reloading models') });
       } else if (mounted.current) {
+        reconnectFailed.current = true;
         setApplyState({ error: true, text: tr('设置已应用，但连接失败，请检查地址和凭据', 'Settings applied, but reconnection failed. Check the address and credentials.') });
       }
     } catch (cause) {
       if (mounted.current && current()) {
-        setDraft({ ...applied.current, local_service_port: listeningPort ?? applied.current.local_service_port });
-        setListeningPort(listeningPort);
+        setDraft(applied.current);
         setApplyState({ error: true, text: errorMessage(cause, tr) });
       }
     } finally {
@@ -211,10 +258,7 @@ export function ConnectionsPage() {
           <div className="server-active-notice">
             <Icon name="info" size={15} />
             <span>
-              {tr(
-                capabilities.runtimeConfiguration ? '服务器正在运行；网络设置失焦或按回车自动应用，无需重载模型。' : managedLocal ? '端口变更由桌面启动器应用，会重启此 App 管理的服务。模型别名与鉴权可直接修改。' : '原生服务的监听端口由启动参数决定。当前可修改模型别名与 API 鉴权。',
-                capabilities.runtimeConfiguration ? 'The server is active. Network settings apply on blur or Enter without reloading models.' : managedLocal ? 'Changing the port restarts the service managed by this app. Model aliases and authentication can be changed directly.' : 'Native listener ports are set at startup. Model aliases and API authentication can be changed here.',
-              )}
+              {tr('端口在输入框失焦或按回车时保存，手动重启服务后生效。', 'Port changes are saved on blur or Enter and take effect after you manually restart the service.')}
             </span>
           </div>
         )}
@@ -241,8 +285,8 @@ export function ConnectionsPage() {
             <SettingRow
               title={tr('服务连接', 'Service connection')}
               detail={tr(
-                '本地模式仅监听 127.0.0.1；远程模式连接另一台 TyloInfer Server。',
-                'Local mode stays on 127.0.0.1; remote mode connects to another TyloInfer Server.',
+                '选择本机服务或连接另一台 TyloInfer Server。',
+                'Use the local server or connect to another TyloInfer Server.',
               )}
               trailing={
                 <select
@@ -256,7 +300,7 @@ export function ConnectionsPage() {
                   value={draft?.mode ?? 'local'}
                 >
                   <option value="local">
-                    {tr('仅本机 · 127.0.0.1', 'Local only · 127.0.0.1')}
+                    {tr('本机服务', 'Local server')}
                   </option>
                   <option value="remote">{tr('远程 TyloInfer Server', 'Remote TyloInfer Server')}</option>
                 </select>
@@ -277,10 +321,9 @@ export function ConnectionsPage() {
                       disabled={busy}
                       onBlur={() => void apply(draft)}
                       onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void apply(draft); } }}
-                      onChange={(event) =>
-                        setDraft(
+                      onChange={(event) => { setDraft(
                           (current) => current && { ...current, remote_url: event.target.value },
-                        )
+                        ); }
                       }
                       placeholder="https://host:port"
                       type="url"
@@ -317,8 +360,8 @@ export function ConnectionsPage() {
               <>
               <SettingRow
                 title={tr('OpenAI 端口', 'OpenAI port')}
-                detail={listeningPort == null ? tr('OpenAI 兼容 HTTP 服务端口。', 'OpenAI-compatible HTTP server port.')
-                  : `http://127.0.0.1:${listeningPort}/v1`}
+                detail={!listener ? tr('OpenAI 兼容 HTTP 服务端口。', 'OpenAI-compatible HTTP server port.')
+                  : `${clientOriginForListener(listener.host, listener.port)}/v1`}
                 trailing={
                   <input
                     aria-label={tr('OpenAI 端口', 'OpenAI port')}
@@ -328,11 +371,10 @@ export function ConnectionsPage() {
                     min={1}
                     onBlur={() => void apply(draft)}
                     onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void apply(draft); } }}
-                    onChange={(event) =>
-                      setDraft(
+                    onChange={(event) => { setDraft(
                         (current) =>
                           current && { ...current, local_service_port: Number(event.target.value) },
-                      )
+                      ); }
                     }
                     type="number"
                     value={draft?.local_service_port ?? 8090}
@@ -344,11 +386,13 @@ export function ConnectionsPage() {
                 trailing={null}
                 detail={tr('与 OpenAI 共用服务端口 /v1/messages；不能单独配置。', 'Uses the same server port at /v1/messages; a separate port cannot be configured.')}
               />
+              {configurable && listener && <ApiHostControl listener={listener} disabled={busy}
+                changeHost={host => void apply(draft, host)} tr={tr} />}
               </>
             )}
             <ApiAuthenticationPanel />
           </div>
-          {applyState && <p className="server-apply-state" role={applyState.error ? 'alert' : 'status'}>{applyState.text}</p>}
+          {applyState && applyState.text !== studio?.connection_error && <p className="server-apply-state" role={applyState.error ? 'alert' : 'status'}>{applyState.text}</p>}
         </TMPanel>
         <InferencePolicyPanel />
       </div>

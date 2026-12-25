@@ -10,12 +10,11 @@ interface DraftState {
 
 export const useDraftStore = create<DraftState>()((set) => ({
   drafts: {},
-  setDraft: (sessionId, text) =>
-    set((state) => {
+  setDraft: (sessionId, text) => { set((state) => {
       if ((state.drafts[sessionId] ?? '') === text) return state;
       const drafts = { ...state.drafts };
       if (text) drafts[sessionId] = text;
       else delete drafts[sessionId];
       return { drafts };
-    }),
+    }); },
 }));

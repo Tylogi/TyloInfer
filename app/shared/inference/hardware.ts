@@ -5,10 +5,12 @@ import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 export interface Hardware {
+  backend?: "cuda" | "metal" | "hip" | "cpu";
   sample_age_ms?: number;
   sequence?: number;
   stale?: boolean;
   engines?: number;
+  cudaWorkspace?: { managedKvBytes: number; stagingBytes: number };
   cpuName: string | null;
   cpuCores: number | null;
   memoryArchitecture: "unified" | "discrete" | "unknown";
@@ -18,13 +20,13 @@ export interface Hardware {
     commitLimitBytes?: number | null;
     commitAvailableBytes?: number | null;
   };
-  devices: Array<{
+  devices: {
     id: string;
     name: string;
     totalBytes: number | null;
     availableBytes: number | null;
     unified: boolean;
-  }>;
+  }[];
 }
 
 // The standalone HIP executable supports this query without loading a model.

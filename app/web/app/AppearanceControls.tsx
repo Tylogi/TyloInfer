@@ -1,7 +1,9 @@
 import { MoonIcon, SunIcon } from '@phosphor-icons/react';
 import { useSettings } from '../features/settings/SettingsProvider';
 
-export function AppearanceControls({ section = 'all' }: { section?: 'all' | 'theme' | 'language' }) {
+interface AppearanceControlsProps { section?: 'all' | 'theme' | 'language' }
+
+export function AppearanceControls({ section = 'all' }: AppearanceControlsProps) {
   const { settings, updateSettings, tr } = useSettings();
   return <div className="appearance-controls" role="group" aria-label={section === 'theme' ? tr('明暗设置', 'Theme settings') : section === 'language' ? tr('语言设置', 'Language settings') : tr('明暗与语言', 'Appearance and language')}>
     {section !== 'language' && <div role="group" aria-label={tr('明暗', 'Appearance')}>

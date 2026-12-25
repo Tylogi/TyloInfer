@@ -1,23 +1,18 @@
 
+import { yarnLimits } from '../../../../shared/inference/models/analysis';
 import type {
-  RuntimeCapabilities,
   RuntimeStatus,
-  RuntimeResources,
-  RuntimeListener,
   RuntimeModel,
-  RuntimeInstance,
   RuntimeMetricSnapshot,
   RuntimeLogEntry,
   RealtimeCapabilities,
   VoiceOutputComponentStatus,
   JobResource,
-  ServingStatistics,
 } from '@shared/types/api';
-import { request, apiUrl, errorFromResponse, authorizedHeaders } from '../client';
+import { request } from '../client';
 import * as native from '../nativeRuntime';
 import * as cache from '../nativeCache';
 import { voiceApi } from './voice';
-import { downloadJob } from './jobs';
 import { modelObjects } from './modelObjects';
 import { nativeModels, selectModel, invalidateNativeState } from '../nativeState';
 import { startOperation } from '../operations';
@@ -60,10 +55,10 @@ export type {
 export const runtimeApi = {
   servingStatistics: native.servingStatistics,
   authenticationPolicy(): Promise<RuntimeAuthenticationPolicy> {
-    return request<{ authentication: boolean }>('/api/server').then(s => ({ enabled: s.authentication, has_key: s.authentication }));
+    return request<{ authentication: boolean; authenticationEnvironment: boolean }>('/api/server').then(s => ({ enabled: s.authentication, has_key: s.authentication, environment: s.authenticationEnvironment }));
   },
   configureAuthenticationPolicy(enabled: boolean, apiKey?: string): Promise<RuntimeAuthenticationPolicy> {
-    return request<{ enabled: boolean; token?: string }>('/api/server/authentication', { method: 'PUT', body: JSON.stringify({ enabled }) }).then(s => ({ ...s, has_key: s.enabled }));
+    return request<{ enabled: boolean; token?: string }>('/api/server/authentication', { method: 'PUT', body: JSON.stringify({ enabled, apiKey }) }).then(s => ({ ...s, has_key: s.enabled }));
   },
   async inferencePolicy(): Promise<{ mtp_enabled: boolean }> {
     return { mtp_enabled: (await policy.serverPolicy()).mtpEnabled };
@@ -157,11 +152,11 @@ export const runtimeApi = {
 
   async yarnContextInfo(instanceId: string): Promise<YarnContextInfo> {
     const [model, analysis] = await Promise.all([selectModel(instanceId), inspect(instanceId)]);
-    const config = record(analysis.config), text = record(config.text_config ?? config), rope = record(text.rope_scaling ?? text.rope_parameters);
-    const context = typeof text.max_position_embeddings === 'number' ? text.max_position_embeddings : null;
-    const factor = typeof rope.factor === 'number' ? rope.factor : 1;
-    return { supported: rope.rope_type === 'yarn' || rope.type === 'yarn', native_context: context, maximum_context: context,
-      maximum_factor: factor, enabled: model.settings.yarn ?? false, effective_factor: model.settings.yarn ? factor : 1 };
+    const limits = yarnLimits(record(analysis.config), analysis.architecture);
+    const enabled = limits.supported && !!model.settings.yarn;
+    return { supported: limits.supported, native_context: limits.native, maximum_context: limits.maximum,
+      maximum_factor: limits.factor, enabled, effective_factor: enabled && limits.native
+        ? Math.max(1, (model.settings.contextSize ?? limits.native) / limits.native) : 1 };
   },
 
   async configureContext(contextSize: number | null, instanceId: string, yarnEnabled?: boolean, qsaKvOffload?: QsaKvStorageSettings, kvQuantization?: KvQuantizationSettings, kvMemory?: KvMemorySettings): Promise<JobResource> {

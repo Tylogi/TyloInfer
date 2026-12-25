@@ -26,7 +26,7 @@ function flushFrames() {
   act(() => {
     const pending = [...frames.values()];
     frames.clear();
-    pending.forEach((callback) => callback(0));
+    pending.forEach((callback) => { callback(0); });
   });
 }
 
@@ -52,7 +52,7 @@ it('仅距尾部 80px 内跟随，内容增长合帧，向上阅读时不抢滚�
   expect(scroller.scrollTop).toBe(1000);
   scroller.scrollTop = 719;
   fireEvent.scroll(scroller);
-  act(() => observers[0].resize());
+  act(() => { observers[0].resize(); });
   expect(scroll.following).toBe(false);
   expect(frames.size).toBe(0);
   expect(scroller.scrollTop).toBe(719);
@@ -73,11 +73,11 @@ it('待执行帧尊重用户暂停，回到底部恢复后续跟随', () => {
   fireEvent.scroll(scroller);
   flushFrames();
   expect(scroller.scrollTop).toBe(100);
-  act(() => scroll.scrollToBottom());
+  act(() => { scroll.scrollToBottom(); });
   expect(scroll.following).toBe(true);
   expect(scroller.scrollTop).toBe(1000);
   Object.defineProperty(scroller, 'scrollHeight', { value: 1200 });
-  act(() => observers[0].resize());
+  act(() => { observers[0].resize(); });
   flushFrames();
   expect(scroller.scrollTop).toBe(1200);
 });

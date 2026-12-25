@@ -84,14 +84,14 @@ struct DecodedSessionBlock {
 /** Join host snapshot fragments without allocating accelerator storage. */
 ::tyloi::Tensor concatenate_session_tensors(std::span<const ::tyloi::Tensor> tensors, std::int64_t dimension);
 
-/** Encode a bounded range of complete blocks from a text session. */
+/** Encode a bounded range of blocks, including a possible short final block. */
 std::vector<SessionBlockPayload> encode_paged_session(
     const TextSessionState& state,
     size_t block_size,
     size_t first_block,
     size_t maximum_blocks = std::numeric_limits<size_t>::max());
 
-/** Encode one complete text session block. */
+/** Encode one text session block. */
 SessionBlockPayload encode_paged_block(
     const TextSessionState& state,
     size_t block_size,

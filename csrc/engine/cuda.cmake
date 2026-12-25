@@ -90,19 +90,20 @@ target_link_libraries(mfq-cuda-engine PRIVATE
 )
 target_compile_definitions(mfq-cuda-engine PRIVATE NOMINMAX TYLOINFER_HAS_CUDA=1 TYLOINFER_HAS_METAL=0)
 target_sources(mfq-cuda-engine PRIVATE
-    ${PROJECT_SOURCE_DIR}/optimizations/qwen4/model.cpp
-    ${PROJECT_SOURCE_DIR}/optimizations/qwen4/prefill_adapter.cpp
-    ${PROJECT_SOURCE_DIR}/optimizations/qwen4/bridge.cpp
-    ${PROJECT_SOURCE_DIR}/optimizations/dflash2/bridge.cpp)
+    ${PROJECT_SOURCE_DIR}/engine/plugins/qwen4/model.cpp
+    ${PROJECT_SOURCE_DIR}/engine/plugins/qwen4/prefill_adapter.cpp
+    ${PROJECT_SOURCE_DIR}/engine/plugins/qwen4/bridge.cpp
+    ${PROJECT_SOURCE_DIR}/engine/plugins/dflash2/bridge.cpp)
 set_property(SOURCE "${PROJECT_SOURCE_DIR}/engine/models/qwen4/factory.cpp"
+    "${PROJECT_SOURCE_DIR}/engine/models/qwen4_exp/factory.cpp"
     TARGET_DIRECTORY mfq-cuda-engine APPEND PROPERTY COMPILE_DEFINITIONS
     TYLOINFER_DYNAMIC_OPTIMIZATIONS=1)
-include("${PROJECT_SOURCE_DIR}/optimizations/cuda_plugin.cmake")
-foreach(package IN LISTS TYLOINFER_SUPPORTED_OPTIMIZATIONS)
-    if(package IN_LIST TYLOINFER_MODEL_OPTIMIZATIONS)
+if(TYLOINFER_MODEL_OPTIMIZATIONS)
+    include("${PROJECT_SOURCE_DIR}/optimizations/cuda_plugin.cmake")
+    foreach(package IN LISTS TYLOINFER_MODEL_OPTIMIZATIONS)
         add_subdirectory("${PROJECT_SOURCE_DIR}/optimizations/${package}" optimizations/${package})
-    endif()
-endforeach()
+    endforeach()
+endif()
 
 if(MSVC)
     foreach(target mfq-cuda-ops mfq-cuda-execution mfq-cuda-loading mfq-cuda-models mfq-cuda-engine)

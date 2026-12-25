@@ -133,16 +133,45 @@ inline Tensor sample_logits(Sampler& sampler, Tensor logits, const Tensor& count
     if (sampler.has_penalties())
         sampler.apply_penalties(logits, counts);
 
-    auto next = sampler.sample(logits);
-    if (token_constraint && !token_constraint->allows(ops::item(next))) {
-        auto masked = ops::constrain(logits, token_constraint);
-        next = sampler.sample(ops::contiguous(ops::copy(masked, logits.device())));
-        if (!token_constraint->allows(ops::item(next)))
-            throw std::runtime_error("constrained sampler returned an invalid token");
+    if (!token_constraint) return sampler.sample(logits);
+
+    // A legal argmax is unchanged by masking. Stochastic truncation must
+    // instead rank only legal tokens, and consume exactly one draw.
+    if (sampler.greedy()) {
+        auto next = sampler.sample(logits);
+        const auto token = ops::item(next);
+        if (token_constraint->allows(token)) {
+            token_constraint->accept(token);
+            return next;
+        }
     }
-    if (token_constraint)
-        token_constraint->accept(ops::item(next));
+    auto masked = ops::constrain(logits, token_constraint);
+    auto next = sampler.sample(ops::contiguous(ops::copy(masked, logits.device())));
+    const auto token = ops::item(next);
+    if (!token_constraint->allows(token))
+        throw std::runtime_error("constrained sampler returned an invalid token");
+    token_constraint->accept(token);
     return next;
+}
+
+// Condition each target distribution on its proposed prefix before computing
+// acceptance and residual probabilities. Only the verifier advances the live
+// cursor. Transfer the whole window once, including the bonus row.
+inline Tensor constrain_verification(const Tensor& logits, std::span<const std::int32_t> drafts,
+                                     const MfqTokenConstraintPtr& constraint) {
+    if (logits.dim() != 2 || logits.size(0) != std::int64_t(drafts.size()) + 1 || logits.size(1) <= 0)
+        throw std::invalid_argument("invalid constrained verification window");
+    const auto vocab = logits.size(1);
+    auto cursor = constraint->clone();
+    if (!cursor) throw std::logic_error("verification constraint cursor is unavailable");
+    auto rows = ops::read_floats(logits);
+    for (std::size_t i = 0; i <= drafts.size(); ++i) {
+        cursor->apply(rows.data() + i * vocab, vocab);
+        // The first illegal draft has zero acceptance probability.
+        if (i == drafts.size() || !cursor->allows(drafts[i])) break;
+        cursor->accept(drafts[i]);
+    }
+    return ops::reshape(ops::tensor(rows, logits.device()), {logits.size(0), vocab});
 }
 
 } // namespace tyloi::engine
