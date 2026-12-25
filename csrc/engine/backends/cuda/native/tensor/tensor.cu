@@ -159,7 +159,7 @@ std::shared_ptr<TensorStorage> allocate_pinned_storage(std::size_t bytes, bool u
             // Allocation rejection is recoverable. Do not leave the driver's
             // last error for an unrelated kernel launch or state restoration.
             (void)cudaGetLastError();
-            throw MfqResourceExhausted("CUDA pinned allocation failed: requested="+std::to_string(bytes)+
+            throw ResourceExhausted("CUDA pinned allocation failed: requested="+std::to_string(bytes)+
                 " host_allocated="+std::to_string(tensor_host_bytes.load())+
                 " error="+cudaGetErrorName(result));
         }

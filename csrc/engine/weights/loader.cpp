@@ -840,7 +840,7 @@ tyloi::DenseTensor read_native_host(const tyloi::source::Source& source, const t
                      <<" rows="<<cpu.size(0)<<" width="<<cpu.size(1)<<" dtype="<<dtype
                      <<" read="<<(mapped_control?"device_control":"mapped_host")<<std::endl;
             return result;
-        } catch (const MfqResourceExhausted& error) {
+        } catch (const ResourceExhausted& error) {
             if (mapped) throw;
             report_fallback(error);
         } catch (const tyloi::cuda::Error& error) {

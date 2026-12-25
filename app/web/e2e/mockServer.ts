@@ -77,7 +77,7 @@ export async function mockStudioServer(page: Page, options: MockOptions = {}) {
       state.writes.push({ path, body: req.postDataJSON() });
     state.requests.push(`${method} ${path}`);
     const json = (value: unknown) => route.fulfill({ json: value });
-    if (path === '/api/server') return json({ server: 'studio-test', listener: { host: '127.0.0.1', port: 8090 } });
+    if (path === '/api/server') return json({ server: 'studio-test', authentication: false, listener: { host: '127.0.0.1', port: 8090 } });
     if (path === '/api/server/policy') {
       if (method === 'PUT') Object.assign(policy, req.postDataJSON());
       return json(policy);

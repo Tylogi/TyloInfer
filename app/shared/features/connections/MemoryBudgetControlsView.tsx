@@ -1,14 +1,47 @@
 import { useSharedDisplay } from '../../presentation';
 import type { JobResource, RuntimeStatus } from '@shared/types/api';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type {RuntimeMemoryPolicy} from '@shared/types/runtime';
+import type { RuntimeMemoryPolicy } from '@shared/types/runtime';
 import { ApiError } from '@shared/types/ApiError';
 import { SettingRow } from '@shared/ui/display';
 import { errorMessage } from '@shared/formatters';
 import { hasSeparateVram, residentMemoryCapacity } from '@shared/features/runtime/memoryArchitecture';
 
-export function MemoryBudgetControlsView({ residency, children, runtime, jobs, services, connectionScope, addJob, notify, externalError, writeBlocked = false }: { residency: string; children?: ReactNode; runtime?: RuntimeStatus | null; jobs: JobResource[]; services: { memoryPolicy(): Promise<RuntimeMemoryPolicy>; configureMemoryPolicy(request: Partial<RuntimeMemoryPolicy>): Promise<{ operation_id: string; status?: string } | null>; getJob(id: string): Promise<JobResource> }; connectionScope(): () => boolean; addJob(job: JobResource): void; notify(message: string): void; externalError?: ReactNode; writeBlocked?: boolean; }) {
-  const { tr,  } = useSharedDisplay();
+export interface MemoryPolicyServices {
+  memoryPolicy(): Promise<RuntimeMemoryPolicy>;
+  configureMemoryPolicy(request: Partial<RuntimeMemoryPolicy>): Promise<{
+    operation_id: string;
+    status?: string;
+  } | null>;
+  getJob(id: string): Promise<JobResource>;
+}
+
+export interface MemoryPolicyProps {
+  runtime?: RuntimeStatus | null;
+  jobs: JobResource[];
+  services: MemoryPolicyServices;
+  connectionScope(): () => boolean;
+  addJob(job: JobResource): void;
+  notify(message: string): void;
+  externalError?: ReactNode;
+  writeBlocked?: boolean;
+}
+
+export interface MemoryBudgetControlsProps { residency: string; children?: ReactNode }
+
+export function MemoryBudgetControlsView({
+  residency,
+  children,
+  runtime,
+  jobs,
+  services,
+  connectionScope,
+  addJob,
+  notify,
+  externalError,
+  writeBlocked = false,
+}: MemoryBudgetControlsProps & MemoryPolicyProps) {
+  const { tr } = useSharedDisplay();
   const [modelManual, setModelManual] = useState(false);
   const [totalManual, setTotalManual] = useState(false);
   const [totalDraft, setTotalDraft] = useState('96');
@@ -117,7 +150,7 @@ export function MemoryBudgetControlsView({ residency, children, runtime, jobs, s
           setError(min === 0 ? tr('配额必须是非负数，已恢复原值。', 'The allowance must be nonnegative. The previous value was restored.') : tr('预算必须大于 0，已恢复原值。', 'The budget must be greater than zero. The previous value was restored.'));
         }} /><span>GiB</span></div>}
       <select aria-label={`${label} ${tr('模式', 'mode')}`} disabled={!available || saving || pending} value={manual ? 'manual' : 'automatic'}
-        onChange={(event) => setManual(event.target.value === 'manual')}>
+        onChange={(event) => { setManual(event.target.value === 'manual'); }}>
         <option value="automatic">{tr('自动', 'Automatic')}</option><option value="manual">{tr('手动', 'Manual')}</option>
       </select>
     </div>;

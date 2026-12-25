@@ -29,7 +29,7 @@ test('Windows desktop releases keep existing CUDA targets and ship native Blackw
     }
     assert.ok(entries.includes('89') || entries.includes('89-virtual'));
     checkCudaTargets(targets, codes);
-    assert.throws(() => checkCudaTargets(targets, codes.replace('sm_120', '')), /sm_120.*TYLOINFER_RELEASE_CUDA_ARCHITECTURES/);
+    assert.throws(() => { checkCudaTargets(targets, codes.replace('sm_120', '')); }, /sm_120.*TYLOINFER_RELEASE_CUDA_ARCHITECTURES/);
     const custom = createContext(options, { TYLOINFER_RELEASE_CUDA_ARCHITECTURES: '86-real;89-virtual' });
     assert.equal(custom.cudaArchitectures, '86-real;89-virtual');
     checkCudaTargets(custom.cudaArchitectures, 'sm_86');
@@ -120,7 +120,7 @@ test('bundled DSH sends images inline without a file upload or tracking identifi
       return next(url, context);
     },
   });
-  t.after(() => hook.deregister());
+  t.after(() => { hook.deregister(); });
   const { DeepSeekAdapter } = await import(adapter);
   const requests: Request[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
@@ -285,6 +285,6 @@ test('Electron copies runtime dependencies for both products', async t => {
     const { strToU8 } = await import(pathToFileURL(join(output, 'probe.mjs')).href);
     assert.equal(strToU8('Tylo').length, 4);
     await rm(join(output, 'node_modules'), { recursive: true });
-    assert.throws(() => verifyRuntime(output, app === 'agent', {}), /Missing runtime dependency fflate/);
+    assert.throws(() => { verifyRuntime(output, app === 'agent', {}); }, /Missing runtime dependency fflate/);
   }
 });

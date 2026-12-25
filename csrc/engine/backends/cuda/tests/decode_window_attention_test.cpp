@@ -337,10 +337,10 @@ void quota_recovery_case() {
         int calls=0;
         try {
             tyloi::cuda::test::capture_test_window(failed,[&] {
-                if(++calls==3)throw MfqResourceExhausted("CUDA VRAM limit exceeded: injected during graph recording");
+                if(++calls==3)throw ResourceExhausted("CUDA VRAM limit exceeded: injected during graph recording");
                 output=input+1;
             },[]{},[&]{output={};});
-        } catch(const MfqResourceExhausted& error) {
+        } catch(const ResourceExhausted& error) {
             rejected=std::string(error.what()).starts_with("CUDA VRAM limit exceeded:");
         }
         if(!rejected || failed.valid())throw std::runtime_error("graph recording lost the recoverable quota error");

@@ -19,9 +19,10 @@
 .checkpoint-model-heading { display: flex; min-width: 0; align-items: center; gap: 14px; margin: 18px 0 0; color: var(--ink-soft); font-size: 12px; font-weight: 500; line-height: 1.6; overflow-wrap: anywhere; }
 .checkpoint-model-heading::after { content: ''; flex: 1; min-width: 24px; height: 1px; background: var(--line-soft); }
 .model-library-panel .model-row { grid-template-columns: 8px minmax(0, 1fr) minmax(280px, 410px) 258px; }
-.model-library-panel .model-row-actions { grid-template-columns: 24px max-content 28px 52px 28px; gap: 7px; }
+.model-library-panel .model-row-actions { grid-template-columns: 24px max-content 28px 60px 28px; gap: 7px; }
 .model-library-panel .model-settings-action { display: grid; grid-column: 3; grid-row: 1; width: 28px; height: 30px; place-items: center; padding: 0; }
-.model-library-panel .model-load-action { grid-column: 4; }
+.model-library-panel .model-load-action { grid-column: 4; padding-inline: 2px; }
+.model-library-panel .local-checkpoint-resources { min-height: 24px; }
 .model-library-panel .model-delete-action { grid-column: 5; }
 .model-library-panel .component-asset-row .checkpoint-row-details { grid-column: 2 / -2; }
 .model-library-panel .component-asset-row .model-row-controls { grid-column: -2; }

@@ -5,7 +5,9 @@ import { runtimeApi } from '../../shared/api/resources/runtime';
 import { toast } from '../../stores/toastStore';
 import { useModelCacheProfiles } from '../models/useModelCacheProfiles';
 import { ModelContextSettingsView } from '@shared/features/runtime/ModelContextSettingsView';
-export function ModelContextSettings({ scope = 'all', modelName }: { scope?: 'all' | 'global' | 'model'; modelName?: string }) {
+interface ModelContextSettingsProps { scope?: 'all' | 'global' | 'model'; modelName?: string }
+
+export function ModelContextSettings({ scope = 'all', modelName }: ModelContextSettingsProps) {
   const runtimeState = useRuntime();
   const connectionScope = useConnectionScope();
   const jobs = useJobStore(state => state.jobs);

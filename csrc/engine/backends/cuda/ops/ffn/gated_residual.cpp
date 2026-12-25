@@ -452,7 +452,7 @@ ResidualCore::Result ResidualCore::prepare(
     };
     try {
         return project();
-    } catch (const MfqResourceExhausted&) {
+    } catch (const ResourceExhausted&) {
         if (!prepared_projection || rows <= 512) throw;
         cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(mfq_get_current_cuda_stream(input.get_device()), &capture));

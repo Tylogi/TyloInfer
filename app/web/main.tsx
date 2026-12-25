@@ -45,8 +45,8 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, AppErrorBounda
           detailLabel={chinese ? '查看错误详情' : 'View error details'}
           kind="render"
           leaveLabel={chinese ? '返回工作台' : 'Back to workspace'}
-          onLeave={() => window.location.assign(isStudio() ? '#/' : '/')}
-          onRetry={() => window.location.reload()}
+          onLeave={() => { window.location.assign(isStudio() ? '#/' : '/'); }}
+          onRetry={() => { window.location.reload(); }}
           retryLabel={chinese ? '重新载入' : 'Reload'}
           title={chinese ? '界面暂时无法显示' : 'Interface unavailable'}
         />

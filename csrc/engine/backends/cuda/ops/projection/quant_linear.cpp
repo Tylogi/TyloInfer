@@ -52,7 +52,7 @@ void prefill_f16_residual_tile(const DenseTensor& input, const DenseTensor& weig
     if (plan.workspace_bytes && (!scratch.defined() || scratch.nbytes() < plan.workspace_bytes)) {
         try {
             scratch = empty({static_cast<std::int64_t>(plan.workspace_bytes)}, input.options().dtype(kUInt8));
-        } catch (const MfqResourceExhausted&) {
+        } catch (const ResourceExhausted&) {
             (void)cudaGetLastError();
             plan = {};
         }

@@ -21,7 +21,7 @@ test('production Studio uses the real TS Server routes and security headers', as
   child.stderr.on('data', chunk => { diagnostics = (diagnostics + chunk).slice(-8192); });
   try {
     const address = await new Promise<{ host: string; port: number; server: string }>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error(`Server startup timed out: ${diagnostics}`)), 10000);
+      const timeout = setTimeout(() => { reject(new Error(`Server startup timed out: ${diagnostics}`)); }, 10000);
       child.once('error', reject);
       child.once('close', code => { clearTimeout(timeout); reject(new Error(`Server exited ${code}: ${diagnostics}`)); });
       lines.once('line', line => { clearTimeout(timeout); try { resolve(JSON.parse(line)); } catch (error) { reject(error); } });
@@ -42,6 +42,13 @@ test('production Studio uses the real TS Server routes and security headers', as
       if (url.origin === origin && (url.pathname.startsWith('/api/') || url.pathname === '/health' || url.pathname.startsWith('/assets/'))) {
         responses.set(url.pathname, response.status());
       }
+    });
+    // The remote model hubs are offline in this test. Keep the local Studio API live.
+    await page.route(/\/api\/hub\/(huggingface|modelscope)(\/|\?|$)/, route => {
+      const [, , , provider, repo] = new URL(route.request().url()).pathname.split('/');
+      return route.fulfill({ json: repo
+        ? { provider, repository: decodeURIComponent(repo), revision: 'main', description: '', downloads: 0, likes: 0, tags: [], files: [] }
+        : { models: [], next: null } });
     });
     await page.addInitScript(() => {
       localStorage.setItem('tyloinfer.studio.generation.v1', JSON.stringify({ language: 'en' }));

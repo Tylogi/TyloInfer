@@ -3,12 +3,11 @@ import { downloadJob, selectDownloadFiles } from '@shared/catalog/downloadPresen
 import { useDownloadReuseView } from '@shared/features/models/useDownloadReuseView';
 import { RepositoryMetadata } from '@shared/features/models/repositoryMetadata';
 import type { ModelBrowserServices } from '@shared/features/models/modelBrowserServices';
-import type { createPageApi } from './page-api';
+import type { PageApi } from './page-api';
 import type { DownloadRequest, Download } from '@shared/types/contracts/downloads';
-import type { HubModel, HubProvider, HubSummary, OfficialModels } from '@shared/types/contracts/hub';
+import type { HubProvider, OfficialModels } from '@shared/types/contracts/hub';
 import type { HubDownloadReuseRequest } from '@shared/types/api';
 
-type PageApi = ReturnType<typeof createPageApi>;
 const repositories = new WeakMap<PageApi, RepositoryMetadata>();
 
 export function downloadServices(api: PageApi, create: (request: DownloadRequest) => Promise<Download | null>): ModelBrowserServices {
@@ -21,7 +20,7 @@ export function downloadServices(api: PageApi, create: (request: DownloadRequest
     return officialCatalog(catalog, hardware);
   }
 
-  const info = (provider: HubProvider, repository: string, revision?: string, signal?: AbortSignal): Promise<HubModel> => api.info({ provider, repository, ...(revision ? { revision } : {}) }, signal);
+  const info = (provider: HubProvider, repository: string, revision?: string, signal?: AbortSignal) => api.info({ provider, repository, ...(revision ? { revision } : {}) }, signal);
   const hubModelInfo: ModelBrowserServices['modelsApi']['hubModelInfo'] = async (provider, repository, revision, signal) =>
     hubInfo(await info(provider, repository, revision, signal));
   let repositoryCache = repositories.get(api);
@@ -30,7 +29,7 @@ export function downloadServices(api: PageApi, create: (request: DownloadRequest
     repositories.set(api, repositoryCache);
   }
   const reuse = async (request: HubDownloadReuseRequest, signal?: AbortSignal) => {
-    const result: { files: { path: string; bytes: number; reusable: boolean }[] } = await api.reuse({ provider: request.provider, repository: request.repo_id,
+    const result = await api.reuse({ provider: request.provider, repository: request.repo_id,
       ...(request.revision ? { revision: request.revision } : {}), directory: request.destination }, signal);
     return { reusable_files: Object.fromEntries(result.files.filter(file => file.reusable).map(file => [file.path, file.bytes])) };
   };
@@ -47,7 +46,7 @@ export function downloadServices(api: PageApi, create: (request: DownloadRequest
       hubModelReadme: async (model, signal) => ({ content: (await api.readme({ provider: model.provider,
         repository: model.repo_id, revision: model.revision }, signal)).text }),
       browseHubModels: async (provider, query, options) => {
-        const result: { models: HubSummary[]; next: string | null } = await api.search({ provider, query, ...(options.formats.length === 1 ? { format: options.formats[0] } : {}),
+        const result = await api.search({ provider, query, ...(options.formats.length === 1 ? { format: options.formats[0] } : {}),
           ...(options.sort !== 'relevance' ? { sort: options.sort } : {}), ...(options.cursor ? { cursor: options.cursor } : {}) }, options.signal);
         const models = result.models.filter(model => options.formats.length !== 2 || options.formats.some(format =>
           model.tags.includes(format) || model.repository.toLowerCase().endsWith(`-${format}`)));

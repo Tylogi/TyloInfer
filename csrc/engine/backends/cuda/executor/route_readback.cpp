@@ -42,7 +42,7 @@ struct RouteReadback::Impl {
         std::unique_ptr<HostBuffer> next;
         try {
             next = std::make_unique<HostBuffer>(capacity, can_map);
-        } catch (const MfqResourceExhausted&) {
+        } catch (const ResourceExhausted&) {
             // Deferred callers may abandon the early copy and retry at the
             // immediate consumer. That retry must not require pinned memory.
             if (deferred) throw;

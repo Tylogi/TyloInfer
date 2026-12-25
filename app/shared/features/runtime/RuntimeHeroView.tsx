@@ -43,7 +43,7 @@ export function RuntimeHeroView({ runtime, modelHero, endpoint, onModels, onConv
       <div className="runtime-hero-actions">
         <ModelVendorMark name={modelHero.name} size={34}
           architecture={modelHero.name === runtime?.model ? runtime.model_capabilities?.architecture_family || runtime.model_type : undefined} />
-        <button className={modelHero.state === 'ready' ? undefined : 'primary'} onClick={() => onModels(modelHero.state === 'idle')} type="button">
+        <button className={modelHero.state === 'ready' ? undefined : 'primary'} onClick={() => { onModels(modelHero.state === 'idle'); }} type="button">
           <Icon name="folder" size={15} />
           {modelHero.state === 'idle' ? tr('加载', 'Load') : tr('模型', 'Models')}
         </button>

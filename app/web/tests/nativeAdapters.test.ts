@@ -183,7 +183,7 @@ it.each(['metal', 'cuda'])('normalizes relative KV on %s for preview and load', 
     return base(path, method, body);
   };
   expect(await runtimeApi.runtimeStatus()).toMatchObject({ backend, runtime_state: 'idle' });
-  const plan = await modelsApi.modelLoadPlan(model.id, { precision: 8 });
+  const plan = await modelsApi.modelLoadPlan(model.id, { precision: 8, preallocate: false, reserve: 10, streamed_jev: false });
   expect(plan.precisions).toEqual(backend === 'cuda' ? [8] : []);
   const accepted = await modelsApi.loadModel(model.name);
   await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'));
@@ -201,13 +201,21 @@ it('does not request a persistent KV format for a D1 decision worker', async () 
     if (path.endsWith('/load')) return { ...model, state: 'loaded' };
     return base(path, method, body);
   };
-  const preview = await modelsApi.modelLoadPlan('model-a', { precision: 8, preallocate: true });
+  const preview = await modelsApi.modelLoadPlan('model-a', { precision: 8, preallocate: true, reserve: 10, streamed_jev: false });
   expect(preview.precisions).toEqual([]);
   const accepted = await modelsApi.loadModel('Sample');
   await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'));
   const writes = calls.filter(c => c.path.endsWith('/load') || c.path.endsWith('/load-plan'));
   expect(writes).toHaveLength(2);
   for (const { body } of writes) expect(body).toMatchObject({ kvQuantizationBits: 0, kvPlacement: 'auto' });
+});
+
+it('shares one load operation for simultaneous requests for the same model', async () => {
+  const load = vi.spyOn(modelObjects, 'load').mockResolvedValue({ ...model, state: 'loaded' });
+  const [first, second] = await Promise.all([modelsApi.loadModel(model.id), modelsApi.loadModel(model.name)]);
+  expect(second.operation_id).toBe(first.operation_id);
+  await vi.waitFor(async () => { expect((await jobsApi.getJob(first.operation_id)).status).toBe('succeeded'); });
+  expect(load).toHaveBeenCalledTimes(1);
 });
 
 it('uses the same encoded QSA precision for the load preview and actual loading', async () => {
@@ -217,10 +225,10 @@ it('uses the same encoded QSA precision for the load preview and actual loading'
     if (path.endsWith('/load')) return { ...model, state: 'loaded' };
     return base(path, method, body);
   };
-  const preview = await modelsApi.modelLoadPlan('model-a', { context_size: 262144, precision: 8, preallocate: true });
+  const preview = await modelsApi.modelLoadPlan('model-a', { context_size: 262144, precision: 8, preallocate: true, reserve: 10, streamed_jev: false });
   expect(preview).toMatchObject({ context_size: 262144, precision: 8 });
-  const accepted = await modelsApi.loadModel('Sample', 262144, 'auto', { context_management: { precision: 8 } });
-  await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'));
+  const accepted = await modelsApi.loadModel('Sample', 262144, 'auto', { context_management: { precision: 8, vram_preallocated: false } });
+  await vi.waitFor(async () => { expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'); });
   const writes = calls.filter(c => c.path.endsWith('/load') || c.path.endsWith('/load-plan'));
   expect(writes).toHaveLength(2);
   for (const { body } of writes) {
@@ -237,7 +245,7 @@ it.each(['head-a', null])('loads a selected native MTP head (%s) and clears the 
     return base(path, method, body);
   };
   const accepted = await modelsApi.loadModel('Sample', 32768, 'auto', { mtp_artifact_id: headId, dflash2_artifact_id: null });
-  await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'));
+  await vi.waitFor(async () => { expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'); });
   expect(calls.find(c => c.path.endsWith('/load'))?.body).toMatchObject({ mtpModelId: headId, draftModelId: null, draftEnabled: true });
   const artifact = artifactView({ ...model, settings: { mtpModelId: headId }, gguf: { shards: 1, hasNativeMtp: true } });
   expect(artifact.native_mtp_draft).toBe(headId);
@@ -256,7 +264,7 @@ it.each(['save', 'load'])('preserves no-head selection for %s without restoring 
   if (action === 'save') await modelsApi.saveModelSettings('Sample', 32768, policy);
   else {
     const accepted = await modelsApi.loadModel('Sample', 32768, 'auto', policy);
-    await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'));
+    await vi.waitFor(async () => { expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'); });
   }
   const writes = calls.filter(c => c.method !== 'GET');
   expect(writes).toHaveLength(1);
@@ -273,10 +281,10 @@ it('shows native loading progress and preserves a rejected load without retrying
     return base(path, method, body);
   };
   const accepted = await modelsApi.loadModel('Sample');
-  await vi.waitFor(() => expect(rejectLoad).toBeTypeOf('function'));
+  await vi.waitFor(() => { expect(rejectLoad).toBeTypeOf('function'); });
   expect((await jobsApi.getJob(accepted.operation_id)).progress).toBe(3 / 8);
   rejectLoad(new Response(JSON.stringify({ error: { code: 'capacity', message: 'Insufficient capacity' } }), { status: 422 }));
-  await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('failed'));
+  await vi.waitFor(async () => { expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('failed'); });
   expect((await jobsApi.getJob(accepted.operation_id)).error?.message).toBe('Insufficient capacity');
   expect(calls.filter(c => c.path.endsWith('/load'))).toHaveLength(1);
 });
@@ -293,7 +301,7 @@ it('clears an explicit null context and uses INT8 when no precision is selected'
   await modelsApi.modelLoadPlan('model-a', { reserve: 10, preallocate: true, streamed_jev: true });
   const accepted = await modelsApi.loadModel('Sample', null, 'auto', { jev_weights: 'stream',
     context_management: { precision: null, reserve_percent: 10, vram_preallocated: true } });
-  await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'));
+  await vi.waitFor(async () => { expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'); });
   const writes = calls.filter(c => c.path.endsWith('/load') || c.path.endsWith('/load-plan'));
   expect(writes).toHaveLength(2);
   for (const { body } of writes) {
@@ -329,7 +337,7 @@ it('keeps ordinary KV quantization on the ordinary native option', async () => {
   vi.spyOn(modelObjects, 'analysis').mockResolvedValue({ ...inspection, qsa_cache_layout: undefined } as any);
   vi.spyOn(modelObjects, 'loadPlan').mockResolvedValue({ precision: 8, cacheMode: 'legacy', usable: true } as any);
   const { signal } = new AbortController();
-  await modelsApi.modelLoadPlan('model-a', { precision: 8 }, signal);
+  await modelsApi.modelLoadPlan('model-a', { precision: 8, preallocate: false, reserve: 10, streamed_jev: false }, signal);
   expect(modelObjects.loadPlan).toHaveBeenCalledWith('model-a', expect.objectContaining({ kvQuantizationBits: 8 }), signal);
   expect(vi.mocked(modelObjects.loadPlan).mock.calls[0][1]).not.toHaveProperty('qsaMode');
 });
@@ -343,7 +351,7 @@ it.each([[true, 262144], [false, 32768]])('uses the displayed default context fo
     return base(path, method, body);
   };
   const accepted = await modelsApi.loadModel('Sample');
-  await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'));
+  await vi.waitFor(async () => { expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'); });
   expect(calls.find(c => c.path.endsWith('/load'))?.body).toMatchObject({ contextSize,
     ...(sparse ? { qsaMode: 'affine8', kvPlacement: 'auto_ssd' } : { kvQuantizationBits: 8 }) });
 });
@@ -391,6 +399,16 @@ it('does not count packed expert tensors and their virtual members twice', () =>
   const result = analysisView(model, { ...inspection, tensors: { 'model.block.0.mlp.experts.down.weight': tensor, 'model.block.0.mlp.experts.0.down.weight': tensor } });
   expect(result.stored_bytes).toBe(16);
   expect(result.tensors).toHaveLength(1);
+});
+
+it('keeps malformed optional model data out of analysis views', () => {
+  const result = analysisView(model, { config: {
+    hidden_size: 'unknown', num_attention_heads: 16, max_position_embeddings: {}, ple_layer_ids: [1, '2', 3],
+  } });
+  expect(result.hidden_size).toBeNull();
+  expect(result.attention_heads).toBe(16);
+  expect(result.advanced?.max_context).toBeUndefined();
+  expect(result.advanced?.ple_layer_ids).toEqual([1, 3]);
 });
 
 it('keeps draft checkpoints and companion tables out of standalone model loading', () => {

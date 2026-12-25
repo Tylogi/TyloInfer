@@ -63,7 +63,7 @@ export interface GenerationEvent {
   delta?: {
     content?: string;
     reasoning_content?: string;
-    tool_calls?: Array<{ index: number; id?: string; type?: 'function'; function?: { name?: string; arguments?: string } }>;
+    tool_calls?: { index: number; id?: string; type?: 'function'; function?: { name?: string; arguments?: string } }[];
   };
   finish_reason?: string;
   usage?: Usage;

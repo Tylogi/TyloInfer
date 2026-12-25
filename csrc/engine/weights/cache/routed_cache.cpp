@@ -302,12 +302,12 @@ std::uint32_t RoutedExpertCache::register_source(const std::shared_ptr<RoutedExp
             {
                 std::lock_guard lock(mutex_);
                 if (bytes > ordinary_host_budget_ - reserved_host_bytes_)
-                    throw MfqResourceExhausted("host-only expert source exceeds the RAM budget: " + bank->name);
+                    throw ResourceExhausted("host-only expert source exceeds the RAM budget: " + bank->name);
                 if (source_registration_first_) {
                     const auto next = std::min(*host_.limit(), ordinary_host_budget_ - reserved_host_bytes_ - bytes);
                     reserve_distinct_routed_sources(host_, *host_.limit() - next, device_, [](auto key) { return key; });
                     if (host_.used() > next)
-                        throw MfqResourceExhausted("new host-only source cannot replace required RAM images: " + bank->name);
+                        throw ResourceExhausted("new host-only source cannot replace required RAM images: " + bank->name);
                 }
                 reserved_host_bytes_ += bytes;
                 reserved_host = bytes;
@@ -320,7 +320,7 @@ std::uint32_t RoutedExpertCache::register_source(const std::shared_ptr<RoutedExp
             // backing and representation views are ready. Failed reads release it.
             reclaim_host(bytes, host_limit_);
             if (routed_host_headroom(host_limit_) < bytes)
-                throw MfqResourceExhausted("insufficient RAM for host-only expert source: " + bank->name);
+                throw ResourceExhausted("insufficient RAM for host-only expert source: " + bank->name);
             fixed_host.reserve(bank->experts);
             const auto capacity = std::max(upload_packet_limit, bank->peak_bytes());
             for (std::int64_t first = 0; first < bank->experts;) {
@@ -795,7 +795,7 @@ void RoutedExpertCache::prime_registered_sources(Device device, std::size_t work
                 experts = experts.subspan(batch.size());
                 slots = slots.subspan(targets.size());
             }
-        } catch (const MfqResourceExhausted&) {
+        } catch (const ResourceExhausted&) {
             // Keep completed images when another allocator takes the spare bytes.
         }
     };
@@ -1004,7 +1004,7 @@ void RoutedExpertCache::exchange_resident_slots(Device device, std::size_t works
                 if (resident_required_.contains(device.index))
                     throw std::runtime_error("required routed residency forbids source reads after startup");
                 if (!source.recovery_bytes || routed_host_headroom(host_limit_) < source.recovery_bytes)
-                    throw MfqResourceExhausted("insufficient RAM to recover a displaced expert");
+                    throw ResourceExhausted("insufficient RAM to recover a displaced expert");
                 auto recovered = allocate_host_image(device, source.bytes, HostPin::reuse, true);
                 const auto& reader = sources_.at((source.key >> 32) - 1);
                 const auto bank = reader.bank.lock();
@@ -1078,7 +1078,7 @@ void RoutedExpertCache::exchange_resident_slots(Device device, std::size_t works
             transferred_ += exchanged;
             exchanged_bytes_ += exchanged;
         }
-    } catch (const MfqResourceExhausted&) {
+    } catch (const ResourceExhausted&) {
     } catch (...) {
         if (boundary) retire_prompt();
         throw;
@@ -1378,7 +1378,7 @@ RoutedExpertCache::ResidentViews RoutedExpertCache::pin_resident_views(
             });
             views.addresses[i] = host.to(bank.target);
         }
-    } catch (const MfqResourceExhausted&) {
+    } catch (const ResourceExhausted&) {
         (void)cudaGetLastError();
         return {};
     }
@@ -1415,7 +1415,7 @@ std::size_t RoutedExpertCache::refine_startup_prefill(RoutedBanks banks,
     if (workspace_budget_) {
         if (prompt && learning_) try {
             exchange_prefill_slots(banks, ordered_ids, route_counts, prompt_rows);
-        } catch (const MfqResourceExhausted&) {
+        } catch (const ResourceExhausted&) {
             // The prefill arena can still stage all demanded experts.
         }
         return 0;
@@ -1880,7 +1880,7 @@ void RoutedExpertCache::read_missing_images(const RoutedExpertBank& bank, std::s
     if (registering_source) {
         trim_host_cache();
         if (requested > routed_host_headroom(host_limit_))
-            throw MfqResourceExhausted("insufficient RAM to initialize a required routed source: " + bank.name);
+            throw ResourceExhausted("insufficient RAM to initialize a required routed source: " + bank.name);
     } else if (!transient || sources.upload_only) reclaim_host(requested, host_limit_);
     // GPU slots are already allocated. Read missing images directly into the upload packet.
     if (sources.upload_only) return;
@@ -2280,7 +2280,7 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
                     return allocations[index].narrow(0, 0, bytes);
                 };
                 try { target = allocate(); }
-                catch (const MfqResourceExhausted&) {
+                catch (const ResourceExhausted&) {
                     if (graph_warmup) throw;
                     reclaim_device(bank.target, upload_bytes, false);
                     target = allocate();
@@ -2329,10 +2329,10 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
                     const cuda::PinnedReclaimPause optional_packet;
                     const auto capacity = std::min({std::bit_ceil(packet_bytes), upload_packet_limit,
                         routed_host_headroom(host_limit_)});
-                    if (capacity < packet_bytes) throw MfqResourceExhausted("insufficient RAM for expert upload staging");
+                    if (capacity < packet_bytes) throw ResourceExhausted("insufficient RAM for expert upload staging");
                     slot->packet = cuda::empty({static_cast<std::int64_t>(capacity)},
                         TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true));
-                } catch (const MfqResourceExhausted&) {}
+                } catch (const ResourceExhausted&) {}
             }
             if (direct || (slot->packet.defined() && slot->packet.nbytes() >= packet_bytes)) {
                 ready = cuda::make_graph_resource<cuda::Event>();
@@ -2510,7 +2510,7 @@ bool RoutedExpertCache::preserve_device_source(std::uint64_t key, const DeviceIm
         ++unique_d2h_copies_;
         host_.put(key, std::move(backup), bytes, true);
         return true;
-    } catch (const MfqResourceExhausted&) {
+    } catch (const ResourceExhausted&) {
         return false;
     }
 }
@@ -2531,7 +2531,7 @@ void RoutedExpertCache::evict_device(std::uint64_t key, bool remember_displaced,
         for (const auto member : members) if (const auto* victim = member ? device_.find(member) : nullptr) {
             if (!preserve_device_source(member, *victim, protected_keys, backups) &&
                     resident_required_.contains(victim->tensor.get_device()))
-                throw MfqResourceExhausted("required routed residency cannot discard the last expert copy");
+                throw ResourceExhausted("required routed residency cannot discard the last expert copy");
         }
     }
     if (remember_displaced) {
@@ -2631,7 +2631,7 @@ std::vector<std::shared_ptr<TensorStorage>> RoutedExpertCache::take_workspace(De
     for (const auto key : protected_keys) {
         const auto& image = device_.at(key);
         if (!preserve_device_source(key, image, protected_keys, &backups) && resident_required_.contains(device.index))
-            throw MfqResourceExhausted("required routed residency cannot lend an unbacked expert image");
+            throw ResourceExhausted("required routed residency cannot lend an unbacked expert image");
     }
     auto saved = std::make_unique<WorkspaceImages>();
     saved->index.reserve(device_.entries().size());
@@ -2788,7 +2788,7 @@ void RoutedExpertCache::share_host(std::size_t available) {
             lock.lock();
         }
         if (routed_host_headroom(host_limit_) < available)
-            throw MfqResourceExhausted("host-only expert sources leave insufficient RAM for the requested reservation");
+            throw ResourceExhausted("host-only expert sources leave insufficient RAM for the requested reservation");
     }
 }
 
@@ -3097,7 +3097,7 @@ void RoutedExpertCache::require_resident(Device device) {
         throw std::invalid_argument("required routed residency needs a CUDA device");
     std::lock_guard lock(mutex_);
     const auto missing = uncovered_bytes_locked(device);
-    if (missing) throw MfqResourceExhausted("routed expert residency required; " +
+    if (missing) throw ResourceExhausted("routed expert residency required; " +
         std::to_string(missing) + " bytes remain outside RAM and VRAM");
     resident_required_.insert(device.index);
 }

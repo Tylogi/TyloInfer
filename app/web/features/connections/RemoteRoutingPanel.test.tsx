@@ -18,7 +18,7 @@ beforeEach(() => {
 
 it('only discovers remote inference nodes and has no tool registry', async () => {
   render(<RemoteRoutingPanel />);
-  await waitFor(() => expect(connectionsApi.remoteNodes).toHaveBeenCalledExactlyOnceWith(true));
+  await waitFor(() => { expect(connectionsApi.remoteNodes).toHaveBeenCalledExactlyOnceWith(true); });
   expect(screen.getByText('Remote routing')).toBeInTheDocument();
   expect(screen.queryByText('MCP')).not.toBeInTheDocument();
   expect(Object.keys(connectionsApi).sort()).toEqual(['createRemoteNode', 'deleteRemoteNode', 'remoteNodes']);
@@ -27,12 +27,12 @@ it('only discovers remote inference nodes and has no tool registry', async () =>
 it('still registers a node and refreshes its health', async () => {
   const create = vi.spyOn(connectionsApi, 'createRemoteNode').mockResolvedValue(node);
   render(<RemoteRoutingPanel />);
-  await waitFor(() => expect(connectionsApi.remoteNodes).toHaveBeenCalledOnce());
+  await waitFor(() => { expect(connectionsApi.remoteNodes).toHaveBeenCalledOnce(); });
   fireEvent.change(screen.getByRole('textbox', { name: 'Node name' }), { target: { value: node.name } });
   fireEvent.change(screen.getByRole('textbox', { name: 'Node URL' }), { target: { value: node.url } });
   fireEvent.click(screen.getByRole('button', { name: 'Add' }));
-  await waitFor(() => expect(create).toHaveBeenCalledExactlyOnceWith({ name: node.name, url: node.url, api_key_env: null, enabled: true }));
-  await waitFor(() => expect(connectionsApi.remoteNodes).toHaveBeenCalledTimes(2));
+  await waitFor(() => { expect(create).toHaveBeenCalledExactlyOnceWith({ name: node.name, url: node.url, api_key_env: null, enabled: true }); });
+  await waitFor(() => { expect(connectionsApi.remoteNodes).toHaveBeenCalledTimes(2); });
   expect(screen.getByRole('textbox', { name: 'Node name' })).toHaveValue('');
 });
 
@@ -42,6 +42,6 @@ it('still removes registered remote nodes', async () => {
   render(<RemoteRoutingPanel />);
   expect(await screen.findByText(node.name)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-  await waitFor(() => expect(remove).toHaveBeenCalledExactlyOnceWith(node.id));
-  await waitFor(() => expect(screen.queryByText(node.name)).not.toBeInTheDocument());
+  await waitFor(() => { expect(remove).toHaveBeenCalledExactlyOnceWith(node.id); });
+  await waitFor(() => { expect(screen.queryByText(node.name)).not.toBeInTheDocument(); });
 });

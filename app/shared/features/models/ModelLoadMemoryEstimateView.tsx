@@ -10,12 +10,23 @@ function gib(bytes: number | null) {
 }
 
 /** Estimate memory only when the service supplies a cache profile and memory budget. */
-export function ModelLoadMemoryEstimateView({ models, runtime, deviceIds, value, valid, disabled, onSparseChange, readProfile }: {
+interface ModelLoadMemoryEstimateViewProps {
   models: ModelArtifact[]; runtime?: RuntimeStatus | null; deviceIds: string[];
   value: LoadContextDefaults; valid: boolean; disabled: boolean;
   onSparseChange?: (sparse: boolean | null) => void;
   readProfile: (id: string, signal: AbortSignal) => Promise<ModelCacheProfile | null>;
-}) {
+}
+
+export function ModelLoadMemoryEstimateView({
+  models,
+  runtime,
+  deviceIds,
+  value,
+  valid,
+  disabled,
+  onSparseChange,
+  readProfile,
+}: ModelLoadMemoryEstimateViewProps) {
   const { tr } = useSharedDisplay();
   const [selectedId, setSelectedId] = useState('');
   const [data, setData] = useState<{ key: string; profile: ModelCacheProfile | null } | null>(null);
@@ -52,7 +63,7 @@ export function ModelLoadMemoryEstimateView({ models, runtime, deviceIds, value,
             : estimate ? gib(estimate.total) : tr('暂无法估算', 'Estimate unavailable')}
         </output>
         {models.length !== 1 && <select aria-label={tr('估算模型', 'Model to estimate')} value={selected?.id ?? ''} disabled={disabled}
-          onChange={event => setSelectedId(event.target.value)}>
+          onChange={event => { setSelectedId(event.target.value); }}>
           <option value="">{tr('无', 'None')}</option>
           {choices.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
         </select>}

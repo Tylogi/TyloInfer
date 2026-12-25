@@ -24,7 +24,6 @@
 namespace mfq_tensor_backend = ::mfq::cuda;
 using mfq_half = __half;
 using mfq_bfloat16 = __hip_bfloat16;
-using MfqBackendError = ::mfq::cuda::Error;
 inline constexpr auto mfq_float8_e4m3fn = ::mfq::cuda::kFloat8E4M3FN;
 inline constexpr auto mfq_dispatch_half = ::mfq::cuda::ScalarType::float16;
 inline constexpr auto mfq_dispatch_bfloat16 = ::mfq::cuda::ScalarType::bfloat16;

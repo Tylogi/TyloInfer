@@ -5,17 +5,19 @@ import type { ContentPart } from '@shared/types/api';
 import { formatNumber } from '@shared/formatters';
 
 
+interface VideoWithFirstFrameProps {
+  className?: string;
+  controls?: boolean;
+  muted?: boolean;
+  src: string;
+}
+
 export function VideoWithFirstFrame({
   className,
   controls = false,
   muted = false,
   src,
-}: {
-  className?: string;
-  controls?: boolean;
-  muted?: boolean;
-  src: string;
-}) {
+}: VideoWithFirstFrameProps) {
   const [poster, setPoster] = useState<string | null>(null);
 
   useEffect(() => {
@@ -56,7 +58,9 @@ export function VideoWithFirstFrame({
 }
 
 
-export function MediaPartView({ part }: { part: Extract<ContentPart, { media: unknown }> }) {
+interface MediaPartViewProps { part: Extract<ContentPart, { media: unknown }> }
+
+export function MediaPartView({ part }: MediaPartViewProps) {
   const [src, setSrc] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
 
@@ -102,7 +106,9 @@ export function MediaPartView({ part }: { part: Extract<ContentPart, { media: un
 }
 
 
-export function DocumentPartView({ part }: { part: Extract<ContentPart, { type: "document" }> }) {
+interface DocumentPartViewProps { part: Extract<ContentPart, { type: "document" }> }
+
+export function DocumentPartView({ part }: DocumentPartViewProps) {
   const [downloadState, setDownloadState] = useState<"idle" | "loading" | "failed">("idle");
 
   async function downloadDocument() {
@@ -118,7 +124,7 @@ export function DocumentPartView({ part }: { part: Extract<ContentPart, { type: 
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      window.setTimeout(() => { URL.revokeObjectURL(url); }, 1000);
       setDownloadState("idle");
     } catch (error) {
       console.error("Unable to download document", error);

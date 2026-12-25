@@ -109,6 +109,8 @@ protected:
         check_thread();
         for (const auto& id : eligible) {
             const auto& work = active.at(id);
+            if (work.request.token_ids == std::vector<int64_t>{58} && work.steps == 2)
+                throw tyloi::GraphMemoryBudgetExceeded("graph reservation refused");
             if (work.request.token_ids == std::vector<int64_t>{59} && !resume.load()) {
                 blocked = true;
                 while (!resume) std::this_thread::sleep_for(1ms);
@@ -514,7 +516,7 @@ int main() {
         bool rejected = false;
         try {
             for (int n = 0; n < 16; ++n) scheduler.cancel_async("0");
-        } catch (const MfqResourceExhausted&) {
+        } catch (const tyloi::ResourceExhausted&) {
             rejected = true;
         }
         engine.resume = true;
@@ -626,6 +628,22 @@ int main() {
         auto shutdown = scheduler.submit(request(10, 100));
         scheduler.shutdown();
         drain(shutdown, true);
+    }
+    {
+        FakeEngine engine;
+        TestScheduler scheduler(engine);
+        auto pressure = request(0); pressure.token_ids = {58};
+        auto output = scheduler.submit(pressure);
+        bool failed = false;
+        while (!output->done()) for (const auto& event : output->wait()) {
+            if (const auto* failure = std::get_if<Failed>(&event.data)) {
+                assert(failure->code == "resource_exhausted" && failure->retryable);
+                assert(failure->message == "graph reservation refused");
+                failed = true;
+            }
+        }
+        assert(failed && engine.released == 1 && scheduler.status().healthy);
+        drain(scheduler.submit(request(1)));
     }
     {
         FakeEngine engine;

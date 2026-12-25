@@ -7,7 +7,9 @@ import { LiveThroughputPanel } from './LiveThroughputPanel';
 
 type Read = (id: string, signal: AbortSignal) => Promise<ModelStatus>;
 
-export function ModelActivity({ id, read, loading = false }: { id: string; read: Read; loading?: boolean }) {
+interface ModelActivityProps { id: string; read: Read; loading?: boolean }
+
+export function ModelActivity({ id, read, loading = false }: ModelActivityProps) {
   const { tr } = usePresentation();
   const [status, setStatus] = useState<ModelStatus>();
   const [error, setError] = useState('');

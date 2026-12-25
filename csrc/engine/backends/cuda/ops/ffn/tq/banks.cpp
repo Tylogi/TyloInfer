@@ -168,7 +168,7 @@ struct TqMoeGraphStage : tyloi::cuda::RoutedGraphStage {
                     views[role] = banks[role]->cache->resident_views(banks[role]->source_id,
                         source.get_device(), fixed_views.images[role]);
                 resident = std::ranges::all_of(views, [](const auto& view) { return view.defined(); });
-            } catch (const MfqResourceExhausted&) {
+            } catch (const tyloi::ResourceExhausted&) {
                 if (fixed_views.availability == ResidentCache::ResidentViewAvailability::fixed) throw;
                 (void)cudaGetLastError();
             }

@@ -3,7 +3,7 @@ import { Database } from '../../shared/inference/db/database.ts';
 import { ServerError } from '../../shared/inference/errors.ts';
 import { Media, MAX_MEDIA_BYTES } from '../../shared/inference/media/media.ts';
 import type { Message } from '../../shared/inference/types.ts';
-import { Session } from './session.ts';
+import { type SessionDetails, Session } from './session.ts';
 import { Presets } from './presets.ts';
 import type { SessionArchive, SessionSummary } from './types.ts';
 import { json, messages, object, text } from './validation.ts';
@@ -12,6 +12,7 @@ export interface SessionRow {
   id: string; title: string; metadata: string; revision: number; archived: number; created_at: string; updated_at: string;
 }
 
+interface SessionListOptions { limit?: number; offset?: number; archived?: boolean }
 interface ConnectionState {
   owners: Map<string, Session>;
   pendingInterruptions: Map<string, string>;
@@ -79,7 +80,7 @@ export class Sessions {
     this.presets = new Presets(database);
   }
 
-  create(input: { title?: string; metadata?: Record<string, unknown> } = {}): Session {
+  create(input: SessionDetails = {}): Session {
     object(input, 'Session');
     const title = input.title ?? 'New session';
     text(title, 'Session title', 1000);
@@ -104,7 +105,7 @@ export class Sessions {
     return session;
   }
 
-  list(options: { limit?: number; offset?: number; archived?: boolean } = {}): SessionSummary[] {
+  list(options: SessionListOptions = {}): SessionSummary[] {
     const limit = options.limit ?? 50;
     const offset = options.offset ?? 0;
     if (!Number.isInteger(limit) || limit < 1 || limit > 200 || !Number.isSafeInteger(offset) || offset < 0) throw new ServerError(400, 'invalid_pagination', 'Invalid session pagination.');
@@ -179,7 +180,7 @@ export class Sessions {
     this.pendingInterruptions.delete(id);
   }
 
-  collectMessages(): void {
+  collectMessages() {
     this.database.connection.exec('DELETE FROM messages WHERE NOT EXISTS(SELECT 1 FROM session_messages WHERE session_messages.message_id=messages.id)');
   }
 

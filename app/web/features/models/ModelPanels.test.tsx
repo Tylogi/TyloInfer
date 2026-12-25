@@ -60,7 +60,7 @@ it('closes the load dialog before the standalone load request returns', () => {
   state.loadArtifact = vi.fn(() => new Promise<void>(() => {}));
   render(<ModelSettingsDialogView catalog={state} refreshRuntime={vi.fn()} connectionScope={() => () => true}
     configureInstance={vi.fn()} renderContext={() => null} renderLoadContext={() => null} />);
-  fireEvent.click(screen.getByRole('button', { name: '加载模型', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: '加载模型' }));
   expect(state.loadArtifact).toHaveBeenCalledExactlyOnceWith('Sample');
   expect(state.setSettingsModel).toHaveBeenCalledExactlyOnceWith(null);
 });

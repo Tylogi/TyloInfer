@@ -43,7 +43,7 @@ export function useJobEventLog(selectedJobId: string | null) {
     ).catch((cause) => {
       if (!controller.signal.aborted) toast.error(errorMessage(cause));
     });
-    return () => controller.abort();
+    return () => { controller.abort(); };
   }, [selectedJobId]);
   return { jobLogs, setJobLogs };
 }

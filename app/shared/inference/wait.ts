@@ -2,7 +2,7 @@
 export async function waitWithSignal<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return pending;
   const cancelled = Promise.withResolvers<never>();
-  const abort = () => cancelled.reject(signal.reason);
+  const abort = () => { cancelled.reject(signal.reason); };
   signal.addEventListener('abort', abort, { once: true });
   try {
     if (signal.aborted) abort();

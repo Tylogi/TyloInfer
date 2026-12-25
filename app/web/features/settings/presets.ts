@@ -1,6 +1,6 @@
 
-import { GenerationPresetResource, SessionMode } from '@shared/types/api';
-import { GenerationSettings, DEFAULT_SETTINGS } from './configuration';
+import type { GenerationPresetResource, SessionMode } from '@shared/types/api';
+import { type GenerationSettings, DEFAULT_SETTINGS } from './configuration';
 
 export type StoredPresetSettings = Pick<
   GenerationSettings,

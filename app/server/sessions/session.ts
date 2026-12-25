@@ -13,6 +13,9 @@ interface GenerationRow {
 }
 interface RequestRow extends GenerationRow { fingerprint: string; snapshot: string }
 
+export type SessionDetails = { title?: string; metadata?: Record<string, unknown> };
+interface MediaPreparation { inputs?: ReturnType<typeof visionInputs>; deferMedia?: boolean; modelId?: string }
+interface ForkOptions { title?: string; expectedRevision?: number }
 export class Session {
   readonly id: string;
   private readonly sessions: Sessions;
@@ -65,11 +68,11 @@ export class Session {
     this.snapshot();
     const rows = this.sessions.database.connection.prepare(`SELECT messages.id,messages.message,messages.created_at FROM session_messages
       JOIN messages ON messages.id=session_messages.message_id WHERE session_id=? ORDER BY position`).all(this.id) as unknown as
-      Array<{ id: string; message: string; created_at: string }>;
+      { id: string; message: string; created_at: string }[];
     return rows.map((row) => ({ ...JSON.parse(row.message) as Message, id: row.id, createdAt: row.created_at }));
   }
 
-  update(input: { title?: string; metadata?: Record<string, unknown> }, expectedRevision?: number): SessionSummary {
+  update(input: SessionDetails, expectedRevision?: number): SessionSummary {
     object(input, 'Session update');
     if (input.title !== undefined) text(input.title, 'Session title', 1000);
     if (input.metadata !== undefined) { object(input.metadata, 'Session metadata'); json(input.metadata, 64 * 1024); }
@@ -121,9 +124,7 @@ export class Session {
     const hasMedia = Boolean(media.images || media.videos || media.audio || media.documents);
     return {
       needsVision: Boolean(media.images || media.videos),
-      start: ({ inputs, deferMedia = false, modelId }: {
-        inputs?: ReturnType<typeof visionInputs>; deferMedia?: boolean; modelId?: string;
-      } = {}) => {
+      start: ({ inputs, deferMedia = false, modelId }: MediaPreparation = {}) => {
         if (inputs) validateMediaCapabilities(media, inputs);
         return this.start(input, fingerprint, history, deferMedia && hasMedia, modelId);
       },
@@ -251,7 +252,7 @@ export class Session {
     return rows.map((row) => this.record(row));
   }
 
-  fork(messageId: string, options: { title?: string; expectedRevision?: number } = {}): Session {
+  fork(messageId: string, options: ForkOptions = {}): Session {
     let fork: Session | undefined;
     try {
       return this.sessions.database.transaction(() => {
@@ -302,7 +303,7 @@ export class Session {
     });
   }
 
-  delete(): void {
+  delete() {
     this.sessions.database.transaction(() => {
       this.idle();
       this.sessions.database.connection.prepare('DELETE FROM sessions WHERE id=?').run(this.id);
@@ -369,7 +370,7 @@ export class Session {
     }));
   }
 
-  private requestRow(requestId: string): RequestRow | undefined {
+  private requestRow(requestId: string) {
     return this.sessions.database.connection.prepare('SELECT * FROM session_requests WHERE session_id=? AND request_id=?').get(this.id, requestId) as unknown as RequestRow | undefined;
   }
 
@@ -398,7 +399,7 @@ export class Session {
     };
   }
 
-  private checkRevision(current: SessionSummary, expected: number): void {
+  private checkRevision(current: SessionSummary, expected: number) {
     revision(expected);
     if (current.revision !== expected) throw new ServerError(409, 'revision_conflict', `Session revision is ${current.revision}.`);
   }
@@ -418,11 +419,11 @@ export class Session {
     return current;
   }
 
-  private advance(): void {
+  private advance() {
     this.sessions.database.connection.prepare('UPDATE sessions SET revision=revision+1,updated_at=? WHERE id=?').run(new Date().toISOString(), this.id);
   }
 
-  private position(messageId: string): number {
+  private position(messageId: string) {
     text(messageId, 'Message ID', 128);
     const row = this.sessions.database.connection.prepare('SELECT position FROM session_messages WHERE session_id=? AND message_id=?').get(this.id, messageId) as { position: number } | undefined;
     if (!row) throw new ServerError(404, 'message_not_found', 'Message does not belong to this session.');

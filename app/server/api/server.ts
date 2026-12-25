@@ -6,7 +6,7 @@ import { createReadStream } from "node:fs";
 import { stat, realpath } from "node:fs/promises";
 import { resolve, sep, extname, dirname } from "node:path";
 import { finished } from "node:stream/promises";
-import type { Socket } from "node:net";
+import { isIP, type Socket } from "node:net";
 import type { Database } from "../../shared/inference/db/database.ts";
 import { ServerError, storageFailure } from "../../shared/inference/errors.ts";
 import type { Models } from "../../shared/inference/models/models.ts";
@@ -26,6 +26,16 @@ import { integer, messages, object, string } from "./validation.ts";
 import { Directories } from "../directories.ts";
 import { ResourceMonitor } from "../monitor.ts";
 
+const loopbackHosts = ["127.0.0.1", "::1", "localhost"];
+
+function openAIModel(name: string) {
+  return { id: name, object: "model", created: 0, owned_by: "tyloinfer" };
+}
+
+function anthropicModel(name: string) {
+  return { id: name, type: "model", display_name: name, created_at: "1970-01-01T00:00:00Z" };
+}
+
 type Id = { Params: { id: string } };
 type RequestId = { Params: { id: string; requestId: string } };
 
@@ -37,6 +47,7 @@ declare module "fastify" {
 
 export interface ApiOptions {
   id?: string;
+  hostOverride?: string;
   database: Database;
   models: Models;
   sessions: Sessions;
@@ -93,11 +104,37 @@ export class Api {
     return { host: this.#host, port: this.#port };
   }
 
+  get configuredAddress() {
+    return this.#options.database.getSetting("listener", this.address);
+  }
+
+  saveListener(input: unknown) {
+    const body = object(input, ["host", "port"]);
+    const saved = this.configuredAddress;
+    if (body.port === undefined && body.host === undefined)
+      throw new ServerError(400, "invalid_field", "Provide a host or port");
+    const port = body.port === undefined ? saved.port : integer(body.port, "port", 1, 65535);
+    const host = body.host === undefined ? saved.host : string(body.host, "host", 255);
+    if (!isIP(host) && (!/[a-z]/i.test(host) || !host.replace(/\.$/, "").split(".").every(
+      label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label),
+    ))) throw new ServerError(400, "invalid_host", "Expected an IP address or hostname");
+    this.validateHost(host);
+    this.#options.database.setSetting("listener", { host, port });
+    return { host, port };
+  }
+
+  configureAuthentication(enabled: boolean, apiKey?: unknown) {
+    if (!enabled && (this.#binding || !loopbackHosts.includes(this.#host) ||
+        !loopbackHosts.includes(this.configuredAddress.host)))
+      throw new ServerError(409, "authentication_required", "Authentication must remain enabled outside loopback");
+    return this.auth.configure(enabled, apiKey);
+  }
+
   async listen(
     host: string,
     port: number,
     persist = false,
-  ): Promise<{ host: string; port: number }> {
+  ) {
     if (this.#closing)
       throw new ServerError(503, "server_closing", "The server is shutting down");
     if (this.#binding)
@@ -114,13 +151,17 @@ export class Api {
     }
   }
 
-  private async bind(host: string, port: number, persist: boolean) {
-    if (!["127.0.0.1", "::1", "localhost"].includes(host) && !this.auth.enabled)
+  private validateHost(host: string) {
+    if (!loopbackHosts.includes(host) && !this.auth.enabled)
       throw new ServerError(
         400,
         "authentication_required",
         "A root token is required when listening outside loopback",
       );
+  }
+
+  private async bind(host: string, port: number, persist: boolean) {
+    this.validateHost(host);
     integer(port, "port", 0, 65535);
     const server = Fastify({
       http: { maxHeaderSize: 16384 },
@@ -160,7 +201,7 @@ export class Api {
     } catch (error) {
       await server.close();
       if ((error as NodeJS.ErrnoException).code === "EADDRINUSE")
-        throw new ServerError(409, "listener_port_in_use", "The requested port is already in use");
+        throw new ServerError(409, "listener_port_in_use", `The server port ${String(port)} is already in use. Close the other service or choose a different port.`);
       throw error;
     }
     const previous = this.#server;
@@ -176,7 +217,7 @@ export class Api {
     return this.address;
   }
 
-  close(): Promise<void> {
+  close() {
     return this.#closing ??= this.shutdown();
   }
 
@@ -190,15 +231,15 @@ export class Api {
     await Promise.allSettled(this.#inflight);
   }
 
-  private track<T>(operation: Promise<T>): Promise<T> {
+  private track<T>(operation: Promise<T>) {
     this.#inflight.add(operation);
     return operation.finally(() => this.#inflight.delete(operation));
   }
 
-  private checkOrigin(request: FastifyRequest): string | undefined {
+  private checkOrigin(request: FastifyRequest) {
     const host = URL.parse(`http://${request.headers.host ?? ""}`)?.hostname ?? "";
     if (
-      ["127.0.0.1", "::1", "localhost"].includes(this.#host) &&
+      loopbackHosts.includes(this.#host) &&
       !["127.0.0.1", "localhost", "[::1]"].includes(host)
     )
       throw new ServerError(
@@ -220,7 +261,7 @@ export class Api {
     return origin;
   }
 
-  private async handshake(request: FastifyRequest): Promise<void> {
+  private async handshake(request: FastifyRequest) {
     if (!request.ws || request.http.url.search)
       throw new ServerError(404, "not_found", "Realtime route not found");
     const protocols = (request.headers["sec-websocket-protocol"] ?? "")
@@ -290,10 +331,9 @@ export class Api {
             "slow_client",
             "Realtime client is not consuming output",
           );
-        await new Promise<void>((resolve, reject) =>
-          socket.send(JSON.stringify(event), (error) =>
+        await new Promise<void>((resolve, reject) => { socket.send(JSON.stringify(event), (error) =>
             error ? reject(error) : resolve(),
-          ),
+          ); },
         );
       }
       socket.close(1000);
@@ -320,7 +360,7 @@ export class Api {
     }
   }
 
-  private async begin(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  private async begin(request: FastifyRequest, reply: FastifyReply) {
     try {
       request.http = new HttpRequest(request, reply);
     } catch {
@@ -456,9 +496,9 @@ export class Api {
     }));
     this.serverRoutes(app);
     this.modelRoutes(app);
-    app.register(async group => this.sessionRoutes(group));
-    app.register(async group => this.mediaRoutes(group));
-    app.register(async group => this.downloadRoutes(group));
+    app.register(async group => { this.sessionRoutes(group); });
+    app.register(async group => { this.mediaRoutes(group); });
+    app.register(async group => { this.downloadRoutes(group); });
   }
 
   readonly #admitBody: preParsingAsyncHookHandler = async (request, reply, payload) => {
@@ -503,46 +543,31 @@ export class Api {
     for (const path of ["/v1/systemone", "/v1/decisions"])
       app.post(path, decisions, ({ http }) => this.track(this.#generation.decide(http)));
     app.get("/v1/models", read, async ({ http, headers }) => {
-      let items = await models.list({}, http.signal);
+      let names = (await models.list({}, http.signal)).map(model => model.name);
       if (headers["anthropic-version"] || headers["x-api-key"]) {
         const limit = integer(this.queryInt(http, "limit", 20), "limit", 1, 1000);
         for (const key of ["after_id", "before_id"]) {
           const id = http.url.searchParams.get(key);
           if (!id) continue;
-          const index = items.findIndex((item) => item.id === id);
-          if (index < 0)
-            throw new ServerError(400, "model_cursor", "Unknown model cursor");
-          items =
-            key === "after_id" ? items.slice(index + 1) : items.slice(0, index);
+          const index = names.indexOf(id);
+          if (index < 0 || index !== names.lastIndexOf(id))
+            throw new ServerError(400, "model_cursor", "Unknown or ambiguous model cursor");
+          names = key === "after_id" ? names.slice(index + 1) : names.slice(0, index);
         }
-        const data = items
-          .slice(0, limit)
-          .map((model) => ({
-            id: model.id,
-            type: "model",
-            display_name: model.name,
-            created_at: "1970-01-01T00:00:00Z",
-          }));
+        const data = names.slice(0, limit).map(anthropicModel);
         return {
           data,
-          has_more: items.length > limit,
+          has_more: names.length > limit,
           first_id: data[0]?.id ?? null,
           last_id: data.at(-1)?.id ?? null,
         };
       }
-      return {
-        object: "list",
-        data: items.map(model => ({
-          id: model.id, object: "model", created: 0, owned_by: "tyloinfer",
-        })),
-      };
+      return { object: "list", data: names.map(openAIModel) };
     });
-    app.get<Id>("/v1/models/:id", read, async ({ params, headers }) => {
-      const model = (await models.get(params.id)).describe();
-      if (model.gguf?.component) throw new ServerError(404, "model_not_found", "Unknown model");
+    app.get<Id>("/v1/models/:id", read, async ({ params, headers, http }) => {
+      const { name } = await models.get(params.id, http.signal, "public");
       return headers["anthropic-version"] || headers["x-api-key"]
-        ? { id: model.id, type: "model", display_name: model.name, created_at: "1970-01-01T00:00:00Z" }
-        : { id: model.id, object: "model", created: 0, owned_by: "tyloinfer" };
+        ? anthropicModel(name) : openAIModel(name);
     });
 
     app.get("/api/models", read, async ({ http }) => {
@@ -622,7 +647,7 @@ export class Api {
     });
     app.get<Id>("/api/models/:id/directory", admin, async ({ params: { id } }) => {
       const model = await models.get(id);
-      const files = await model.files() as Array<{ path: string }>;
+      const files = await model.files() as { path: string }[];
       if (!files[0]) throw new ServerError(404, "model_files_missing", "Model files are unavailable");
       return this.#directories.browse(dirname(files[0].path));
     });
@@ -720,10 +745,14 @@ export class Api {
     const downloadAccess = { onRequest: this.auth.authorize("downloads") };
 
     app.get("/api/server", read, async () => {
+      const configured = this.configuredAddress;
       return {
         id: this.id,
         version: manifest.version,
         listener: this.address,
+        configuredPort: configured.port,
+        configuredHost: configured.host,
+        hostOverride: this.#options.hostOverride,
         authentication: this.auth.enabled,
         authenticationEnvironment: this.auth.environment,
       };
@@ -738,32 +767,16 @@ export class Api {
       return this.#directories.open(string(body.path, "path"));
     });
     app.put("/api/server/authentication", admin, async ({ body: input }) => {
-      const body = object(input, ["enabled"]);
+      const body = object(input, ["enabled", "apiKey"]);
       if (typeof body.enabled !== "boolean")
         throw new ServerError(
           400,
           "invalid_authentication",
           "enabled must be boolean",
         );
-      if (
-        !body.enabled &&
-        (this.#binding || !["127.0.0.1", "::1", "localhost"].includes(this.#host))
-      )
-        throw new ServerError(
-          409,
-          "authentication_required",
-          "Authentication must remain enabled outside loopback",
-        );
-      return this.auth.configure(body.enabled);
+      return this.configureAuthentication(body.enabled, body.apiKey);
     });
-    app.put("/api/server/listener", admin, async ({ body: input }) => {
-      const body = object(input, ["host", "port"]);
-      return this.listen(
-        string(body.host, "host", 255),
-        integer(body.port, "port", 1, 65535),
-        true,
-      );
-    });
+    app.put("/api/server/listener", admin, ({ body }) => this.saveListener(body));
     app.get("/api/keys", admin, async () => ({ keys: this.auth.list() }));
     app.post("/api/keys", admin, async ({ body: input }, reply) => {
       const body = object(input, ["name", "scopes", "expiresAt"]);
@@ -987,7 +1000,7 @@ export class Api {
     app.addHook("onRequest", this.auth.authorize("media"));
     app.register(async uploads => {
       uploads.removeAllContentTypeParsers();
-      uploads.addContentTypeParser("*", (_request, stream, done) => done(null, stream));
+      uploads.addContentTypeParser("*", (_request, stream, done) => { done(null, stream); });
       uploads.post("/api/media", async ({ raw, headers, http }, reply) => {
         const name = headers["x-file-name"];
         let filename = "upload";
@@ -1162,7 +1175,7 @@ export class Api {
     }
   }
 
-  private get voice(): Voice {
+  private get voice() {
     if (!this.#options.voice)
       throw new ServerError(
         503,
@@ -1183,7 +1196,7 @@ export class Api {
     return { id: profileId };
   }
 
-  private queryInt(http: HttpRequest, name: string, fallback: number): number {
+  private queryInt(http: HttpRequest, name: string, fallback: number) {
     return integer(
       http.url.searchParams.has(name)
         ? Number(http.url.searchParams.get(name))
@@ -1225,7 +1238,7 @@ export class Api {
   private async closeContexts(
     modelIds: string[],
     sessionId: string,
-  ): Promise<void> {
+  ) {
     const results = await Promise.allSettled(
       modelIds.map(async (id) =>
         (await this.#options.models.get(id)).closeContext(sessionId),

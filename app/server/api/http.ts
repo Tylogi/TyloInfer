@@ -24,7 +24,7 @@ export class HttpRequest {
     });
   }
 
-  private stream(): void {
+  private stream() {
     if (!this.reply.raw.headersSent)
       this.reply.raw.writeHead(200, {
         "content-type": "text/event-stream; charset=utf-8",

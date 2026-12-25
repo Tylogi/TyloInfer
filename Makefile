@@ -42,8 +42,12 @@ $(BUILD_DIR)/CMakeCache.txt: Makefile
 configure: $(BUILD_DIR)/CMakeCache.txt
 
 # The native inference runtime; R=<target> builds that one target instead.
+ifneq ($(filter test,$(MAKECMDGOALS)),)
+engine: test
+else
 engine: configure
 	cmake --build $(BUILD_DIR) --target $(or $(R),$(TARGET)) --parallel $(JOBS)
+endif
 
 # A named part makes make build <part> build just that part.
 build: $(or $(filter $(PARTS),$(MAKECMDGOALS)),$(PARTS))
@@ -77,11 +81,10 @@ serve:
 endif
 
 # make test engine runs the native tests: the full build covers every test
-# executable CMake configured. R=<target> builds and runs that one only; engine
-# then rebuilds the same target, which ninja reports as no work.
+# executable CMake configured. R=<target> builds and runs just that test.
 test: configure
 	cmake --build $(BUILD_DIR) $(if $(R),--target $(R),) --parallel $(JOBS)
-	ctest --test-dir $(BUILD_DIR) -R '$(or $(R),.)' --output-on-failure
+	ctest --test-dir $(BUILD_DIR) --no-tests=error -R '$(if $(R),^$(R)$$,.)' --output-on-failure
 
 # App names select the package or Web entry point.
 ifneq ($(filter package serve,$(MAKECMDGOALS)),)

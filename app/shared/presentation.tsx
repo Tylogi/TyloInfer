@@ -1,6 +1,6 @@
 import { createContext, useContext, type ComponentType, type ReactNode } from 'react';
-import type { ReactElement, RefObject } from 'react';
-import type { JobResource } from './types/api';
+import type { AriaAttributes, ReactElement, RefObject } from 'react';
+import type { JobProgress } from './types/api';
 import type { LoadContextDefaults } from './types/load-context';
 
 // What an application must hand to the shared display code: translation, the
@@ -31,7 +31,7 @@ export interface SharedSwitchProps {
 
 export interface SharedTooltipProps {
   content: ReactNode;
-  children: ReactElement;
+  children: ReactElement<AriaAttributes>;
 }
 
 export interface SharedPrimitives {
@@ -41,7 +41,7 @@ export interface SharedPrimitives {
 }
 
 export interface SharedJobState {
-  jobs: JobResource[];
+  jobs: JobProgress[];
 }
 
 export interface SharedPresentation {
@@ -62,7 +62,11 @@ export function setSharedPresentationTestDefault(value: SharedPresentation | nul
   testDefault = value;
 }
 
-export function PresentationProvider({ value, children }: { value: SharedPresentation; children: ReactNode }) {
+export interface ChildrenProps { children: ReactNode }
+
+type PresentationProviderProps = ChildrenProps & { value: SharedPresentation };
+
+export function PresentationProvider({ value, children }: PresentationProviderProps) {
   return <PresentationContext.Provider value={value}>{children}</PresentationContext.Provider>;
 }
 

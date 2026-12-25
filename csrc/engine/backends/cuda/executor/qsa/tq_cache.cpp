@@ -1723,7 +1723,7 @@ struct QsaTqCache::Impl {
             if(context->workspace_allocations_fit({bytes},context->available_memory(),stream)) {
                 try {
                     index_stage=::tyloi::cuda::empty({elements},options.dtype(::tyloi::kInt16));
-                } catch(const MfqResourceExhausted&) {
+                } catch(const ResourceExhausted&) {
                     (void)cudaGetLastError();
                 }
             }
@@ -1777,7 +1777,7 @@ struct QsaTqCache::Impl {
                 try {
                     prepare_workspace(queries, pools, parts, false, !host_scores, use_flash_prefill && queries>8);
                     break;
-                } catch(const MfqResourceExhausted&) {
+                } catch(const ResourceExhausted&) {
                     prefill_attention={};
                     if(index_stage.defined()) {
                         index_stage={};staged_index={};host_scores=true;query_limit=8;
@@ -1898,7 +1898,7 @@ struct QsaTqCache::Impl {
                     if(const auto* trace=env_lookup("TYLOINFER_TRACE_QSA_TQ");trace && trace[0]=='1')
                         std::fprintf(stderr,"native_qsa_prefill_union_plan queries=%lld blocks=%zu recall_blocks=%zu staged=%d\n",
                             static_cast<long long>(t),selected.size(),batched,int(bool(union_stage)));
-                } catch(const MfqResourceExhausted&) {
+                } catch(const ResourceExhausted&) {
                     retained_selection={};
                     prefill_attention={};
                     (void)cudaGetLastError();
@@ -1993,7 +1993,7 @@ struct QsaTqCache::Impl {
                             if (layer_stage && reserve > blocks &&
                                 std::size_t(layer_stage->views.size(0)) > std::min(blocks + 1, std::size_t(capacity)))
                                 prefill_layer_stage = layer_stage;
-                        } catch(const MfqResourceExhausted&) {
+                        } catch(const ResourceExhausted&) {
                             prefill_layer_stage.reset();
                             (void)cudaGetLastError();
                         }
@@ -2033,7 +2033,7 @@ struct QsaTqCache::Impl {
                         ram->prepare_prefill_stage(rows);
                         prepare_workspace(rows,pools,splits,false,false);
                         break;
-                    } catch(const MfqResourceExhausted&) {
+                    } catch(const ResourceExhausted&) {
                         if(rows==1)throw;
                         ram->release_prefill_stage();
                         prefill_attention={};
@@ -2326,7 +2326,7 @@ int64_t QsaTqCache::prefill_rows(int64_t requested, const PrefillInputs& inputs)
         }
     }
     if (!a.prefill_plan(rows, inputs, requested).fits(*context, headroom, stream))
-        throw MfqResourceExhausted("QSA prefill workspace cannot fit one append row");
+        throw ResourceExhausted("QSA prefill workspace cannot fit one append row");
     const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");
     if (trace && trace[0] == '1') {
         static std::atomic<bool> full_reported{false}, shrink_reported{false};

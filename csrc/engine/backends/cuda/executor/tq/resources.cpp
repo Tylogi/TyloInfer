@@ -30,13 +30,13 @@ namespace {
 void prefill_resource(cudaError_t status) {
     if (status == cudaErrorMemoryAllocation) {
         (void)cudaGetLastError();
-        throw MfqResourceExhausted("TQ parallel prefill CUDA resource allocation failed");
+        throw tyloi::ResourceExhausted("TQ parallel prefill CUDA resource allocation failed");
     }
     TYLOINFER_NATIVE_CUDA_CHECK(status);
 }
 void prefill_resource(cublasStatus_t status) {
     if (status == CUBLAS_STATUS_ALLOC_FAILED)
-        throw MfqResourceExhausted("TQ parallel prefill cuBLAS allocation failed");
+        throw tyloi::ResourceExhausted("TQ parallel prefill cuBLAS allocation failed");
     TYLOINFER_NATIVE_CUDA_CHECK(status);
 }
 }
@@ -85,7 +85,7 @@ std::shared_ptr<TqParallelPrefill> TqGemmResources::parallel_prefill() {
     if (!parallel_prefill_) {
         try {
             parallel_prefill_ = std::make_shared<TqParallelPrefill>(device_);
-        } catch (const MfqResourceExhausted&) {
+        } catch (const tyloi::ResourceExhausted&) {
             parallel_prefill_unavailable_ = true;
             return {};
         }

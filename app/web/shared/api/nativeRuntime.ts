@@ -1,3 +1,4 @@
+import type { InstancePolicy, ListenerChange } from '@shared/types/runtime-api';
 import { visionInputs } from '@shared/inference/media/capabilities';
 import { servingView, resourceView } from '@shared/views/telemetry';
 import type { RuntimeCapabilities, RuntimeInstance, RuntimeStatus, RuntimeResources, ServingStatistics } from '@shared/types/api';
@@ -28,7 +29,7 @@ export async function runtimeCapabilities(id?: string | null): Promise<RuntimeCa
     vision_available: image_input, mtp_available: !!c.mtp_available, duplex_available: !!c.duplex_available,
     model_capabilities: { architecture_family: '', source: '', ...capability, features: { text: true,
       audio_input: !!c.duplex_available, audio_output: !!c.duplex_available, full_duplex: !!c.duplex_available, mtp: !!c.mtp_available,
-      ...record(capability.features), image_input, video_input, interleaved_vision } } as RuntimeCapabilities['model_capabilities'] };
+      ...record(capability.features), image_input, video_input, interleaved_vision } } };
 }
 export async function runtimeResources(signal?: AbortSignal): Promise<RuntimeResources> {
   const [h, sample] = await Promise.all([hardware(), request<{ sampledAt: number; intervalMs: number; cpuPercent: number | null; gpuPercent: Record<string, number> }>('/api/resources/monitor', { signal })]);
@@ -40,12 +41,12 @@ export async function servingStatistics(scope: 'session' | 'alltime', _signal?: 
   return servingView(totals, statuses, scope, String(totals.sessionStartedAt));
 }
 export async function runtimeListener() {
-  const s = await request<{ listener: { host: string; port: number } }>('/api/server');
-  return { ...s.listener, configurable: true, anthropic_port: s.listener.port, shared_protocol_port: true };
+  const s = await request<{ listener: { host: string; port: number }; configuredPort?: number; configuredHost?: string; hostOverride?: string }>('/api/server');
+  return { ...s.listener, configuredHost: s.configuredHost ?? s.listener.host, hostOverride: s.hostOverride, configuredPort: s.configuredPort ?? s.listener.port, configurable: true, anthropic_port: s.listener.port, shared_protocol_port: true };
 }
-export async function configureRuntimeListener(port: number, _protocol: 'openai' | 'anthropic' = 'openai') {
-  const { host } = await runtimeListener();
-  return { ...await request<{ host: string; port: number }>('/api/server/listener', { method: 'PUT', body: JSON.stringify({ host, port }) }), configurable: true, anthropic_port: port, shared_protocol_port: true };
+export async function configureRuntimeListener(change: ListenerChange, _protocol: 'openai' | 'anthropic' = 'openai') {
+  const body = typeof change === 'number' ? { port: change } : change;
+  return request<{ host: string; port: number }>('/api/server/listener', { method: 'PUT', body: JSON.stringify(body) });
 }
 export async function modelAliases() {
   const [aliases, models] = await Promise.all([modelObjects.aliases(), nativeModels()]);
@@ -66,7 +67,7 @@ export async function configureModelAliases(aliases: Record<string, string>) {
   }
   return modelAliases();
 }
-export async function configureInstance(id: string, p: { pinned?: boolean; idle_ttl_seconds?: number | null; dflash2_enabled?: boolean; mtp_enabled?: boolean }) {
+export async function configureInstance(id: string, p: InstancePolicy) {
   const m = await selectModel(id);
   const settings = { ...m.settings, ...(p.pinned !== undefined ? { pinned: p.pinned } : {}),
     ...(p.idle_ttl_seconds !== undefined ? { idleTimeoutSeconds: p.idle_ttl_seconds ?? undefined } : {}) };

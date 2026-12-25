@@ -182,7 +182,7 @@ std::size_t KvMemoryManager::spill_compact_indexes(Device device, std::size_t by
         if (!cache || !cache->ram() || cache->host_indexer_bytes()) continue;
         try {
             cache->relocate_indexer(true);
-        } catch (const MfqResourceExhausted&) {
+        } catch (const ResourceExhausted&) {
             break;
         }
         moved += index->index_bytes;

@@ -39,7 +39,7 @@ export function StudioSidebar() {
       ) closeSidebar();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => { window.removeEventListener('keydown', onKeyDown); };
   }, [closeSidebar, settingsOpen]);
 
   function open(path: string) {
@@ -58,7 +58,7 @@ export function StudioSidebar() {
         <button
           className="brand studio-brand"
           type="button"
-          onClick={() => open('/')}
+          onClick={() => { open('/'); }}
           aria-label={tr('返回概览', 'Back to overview')}
         >
           <img src={tyloInferMark} alt="" />
@@ -82,7 +82,7 @@ export function StudioSidebar() {
                 type="button"
                 className={location.pathname.replace(/\/+$/, '') === item.path ? 'active' : ''}
                 aria-current={location.pathname.replace(/\/+$/, '') === item.path ? 'page' : undefined}
-                onClick={() => open(item.path)}
+                onClick={() => { open(item.path); }}
               >
                 <Icon name={item.icon} size={17} />
                 {tr(...item.label)}
@@ -99,7 +99,7 @@ export function StudioSidebar() {
             className="studio-settings-trigger"
             aria-haspopup="dialog"
             aria-expanded={settingsOpen}
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => { setSettingsOpen(true); }}
           >
             <Icon name="settings" size={18} />
             <span>{tr('设置', 'Settings')}</span>
@@ -130,7 +130,7 @@ export function StudioSidebar() {
         className="studio-settings-panel"
         returnFocusRef={settingsTrigger}
       >
-        <StudioSettingsPanel onOpenVersions={() => open('/versions')} />
+        <StudioSettingsPanel onOpenVersions={() => { open('/versions'); }} />
       </Dialog>
     </>
   );

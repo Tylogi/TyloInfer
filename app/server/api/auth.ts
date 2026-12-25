@@ -46,29 +46,31 @@ export class Auth {
     );
   }
 
-  get enabled(): boolean {
+  get enabled() {
     return this.#rootHash !== undefined;
   }
-  get environment(): boolean {
+  get environment() {
     return this.#environment;
   }
 
-  configure(enabled: boolean): { enabled: boolean; token?: string } {
+  configure(enabled: boolean, apiKey?: unknown): { enabled: boolean; token?: string } {
     if (this.#environment)
       throw new ServerError(
         409,
         "auth_environment",
         "The root token is managed by the Server environment",
       );
-    if (enabled === this.enabled) return { enabled };
-    const token = enabled ? randomBytes(32).toString("base64url") : undefined;
+    if (apiKey !== undefined && (!enabled || typeof apiKey !== "string" || !/^[\x21-\x7e]{1,512}$/.test(apiKey)))
+      throw new ServerError(400, "invalid_authentication_policy", "Use 1–512 printable ASCII characters without spaces when setting an API key");
+    if (enabled === this.enabled && apiKey === undefined) return { enabled };
+    const token = enabled ? apiKey ?? randomBytes(32).toString("base64url") : undefined;
     const digest = token ? hash(token) : undefined;
     this.#database.setSetting(
       "authentication.rootHash",
       digest?.toString("hex") ?? null,
     );
     this.#rootHash = digest;
-    return { enabled, ...(token ? { token } : {}) };
+    return { enabled, ...(token && apiKey === undefined ? { token } : {}) };
   }
 
   authorize(scope: Scope) {
@@ -170,7 +172,7 @@ export class Auth {
     return { id, token };
   }
 
-  revoke(id: string): void {
+  revoke(id: string) {
     if (
       !this.#database.connection
         .prepare("DELETE FROM access_keys WHERE id=?")

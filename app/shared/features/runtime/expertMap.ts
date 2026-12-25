@@ -3,7 +3,7 @@ import type { ServingStatistics } from '../../types/contracts/serving';
 export type ExpertRow = NonNullable<ServingStatistics['activity'][number]['experts']>[number] & {
   model: string; instance: string; key: string;
 };
-export type ExpertCell = { key: string; row: ExpertRow; expert: number; heat: number; resident: number; strength: number };
+export interface ExpertCell { key: string; row: ExpertRow; expert: number; heat: number; resident: number; strength: number }
 
 export function expertRows(data?: ServingStatistics | null, model?: string): ExpertRow[] {
   return (data?.activity ?? []).filter(item => !model || item.model === model)

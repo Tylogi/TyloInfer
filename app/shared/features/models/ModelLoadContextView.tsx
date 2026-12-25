@@ -9,12 +9,31 @@ import type { QsaCacheMode } from '@shared/types/models';
 import '@shared/features/models/model-load-context.css';
 
 /** Shared load controls; allocation and workspace planning stay in the runtime. */
-export function ModelLoadContextView({ value, onChange, disabled = false, models = [], runtime, policy, renderEstimate, onReadyChange }: {
-  value: LoadContextDefaults; onChange: (value: LoadContextDefaults) => void; disabled?: boolean;
-  models?: ModelArtifact[]; runtime?: RuntimeStatus | null; policy?: RuntimeContextPolicy | null;
-  renderEstimate?: (value: LoadContextDefaults, valid: boolean, onSparseChange: (sparse: boolean | null) => void) => ReactNode;
+interface ModelLoadContextViewProps {
+  value: LoadContextDefaults;
+  onChange: (value: LoadContextDefaults) => void;
+  disabled?: boolean;
+  models?: ModelArtifact[];
+  runtime?: RuntimeStatus | null;
+  policy?: RuntimeContextPolicy | null;
+  renderEstimate?: (
+    value: LoadContextDefaults,
+    valid: boolean,
+    onSparseChange: (sparse: boolean | null) => void,
+  ) => ReactNode;
   onReadyChange?: (ready: boolean) => void;
-}) {
+}
+
+export function ModelLoadContextView({
+  value,
+  onChange,
+  disabled = false,
+  models = [],
+  runtime,
+  policy,
+  renderEstimate,
+  onReadyChange,
+}: ModelLoadContextViewProps) {
   const { tr, Switch } = useSharedDisplay();
   const [contextDraft, setContextDraft] = useState<string | null>(null);
   const [detectedSparse, setDetectedSparse] = useState<boolean | null>(null);
@@ -28,7 +47,7 @@ export function ModelLoadContextView({ value, onChange, disabled = false, models
   const maximum = (model?.yarn_context_capacity && (yarn ? model.yarn_context_capacity : model.context_capacity)) || 2147483647;
   const valid = context === '' || Number.isSafeInteger(Number(context)) && Number(context) >= 512 && Number(context) <= maximum;
   useEffect(() => { onReadyChange?.(valid); }, [valid, onReadyChange]);
-  const patch = (change: Partial<LoadContextDefaults>) => onChange({ ...value, ...change });
+  const patch = (change: Partial<LoadContextDefaults>) => { onChange({ ...value, ...change }); };
   const capacity = model?.context_capacity;
   const configuredLimit = policy?.max_context_size;
   const modelDefault = model?.default_context_size ?? (sparse ? 262144 : 32768);

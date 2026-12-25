@@ -12,7 +12,7 @@ import { executable, native } from './fixtures/native-host.ts';
 
 test('video planning and time markers share the clip-relative frame timestamps', async t => {
   if (['ffmpeg', 'ffprobe'].some(name => spawnSync(name, ['-version']).status !== 0))
-    return t.skip('requires ffmpeg and ffprobe');
+    { t.skip('requires ffmpeg and ffprobe'); return; }
   const directory = await mkdtemp(join(tmpdir(), 'tylo-media-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const file = join(directory, 'variable.mp4');
@@ -114,9 +114,9 @@ test('media is local, validated and removed after generation', native, async (t)
   await assert.rejects(prepare(png, '<|vision_start|>'), /placeholder/);
   if (['ffmpeg', 'ffprobe'].some((name) => spawnSync(name, ['-version']).status !== 0)) return;
   const input = await prepare(png);
-  const path = (input.media!.binary_file as { path: string }).path;
+  const path = (input.media.binary_file as { path: string }).path;
   try {
-    assert.match(String(input.messages[0]!.content), /^describe<\|vision_start\|>/);
+    assert.match(String(input.messages[0].content), /^describe<\|vision_start\|>/);
     if (process.platform !== 'win32') assert.equal((await stat(path)).mode & 0o777, 0o600);
   } finally {
     await input.cleanup();
@@ -136,7 +136,7 @@ test(
     await host.start(executable);
     const rt = await openAudio(host, () => process.env.TYLOINFER_TEST_VOICE!, {
       tts_sampling_defaults: { token2wav_steps: 2 },
-    } as Parameters<typeof openAudio>[2]);
+    });
     t.after(() => rt.close());
     const [init] = await rt.input({ type: 'session.init', payload: {} });
     assert.ok((init.payload as { reference_audio_frames: number }).reference_audio_frames > 0);
@@ -162,7 +162,7 @@ test(
 
 test('native processors prepare the same video with their own frame and token layouts', native, async t => {
   if (['ffmpeg', 'ffprobe'].some(name => spawnSync(name, ['-version']).status !== 0))
-    return t.skip('requires ffmpeg and ffprobe');
+    { t.skip('requires ffmpeg and ffprobe'); return; }
   const host = new NativeHost();
   const directory = await mkdtemp(join(tmpdir(), 'tylo-video-'));
   t.after(async () => {
@@ -187,10 +187,10 @@ test('native processors prepare the same video with their own frame and token la
     ] }];
     const prepare = (parts = messages) => prepareMedia(host, processor, parts, undefined, undefined, cache);
     const input = await prepare();
-    const media = input.media!;
+    const media = input.media;
     const path = (media.binary_file as { path: string }).path;
     try {
-      const prompt = String(input.messages[0]!.content);
+      const prompt = String(input.messages[0].content);
       assert.ok(prompt.startsWith('before') && prompt.endsWith('after'));
       assert.equal(media.audio_features, undefined);
       const shape = (media.pixel_values as { shape: number[] }).shape;
@@ -209,10 +209,10 @@ test('native processors prepare the same video with their own frame and token la
         const cached = await prepare();
         t.after(cached.cleanup);
         assert.deepEqual(cached.messages, input.messages);
-        assert.deepEqual((cached.media!.pixel_values as { shape: number[] }).shape, [0, 1536]);
+        assert.deepEqual((cached.media.pixel_values as { shape: number[] }).shape, [0, 1536]);
         const repeated = await prepare([...messages, ...messages]);
         t.after(repeated.cleanup);
-        assert.deepEqual((repeated.media!.pixel_values as { shape: number[] }).shape, shape);
+        assert.deepEqual((repeated.media.pixel_values as { shape: number[] }).shape, shape);
         assert.equal(cache.videos.size, 1);
         const replacement = spawnSync('ffmpeg', [
           '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:size=512x256:rate=10:duration=3',
@@ -280,7 +280,7 @@ test('Qwen grids match the official video processor for odd frames and the full 
     return {
       grid: [0, 4, 8].map(i => gridBytes.readInt32LE(i)),
       pixels: bytes ? bytes.subarray(data_offset, data_offset + data_length) : Buffer.alloc(0),
-      prompt: (result.placeholders as string[])[0]!,
+      prompt: (result.placeholders as string[])[0],
       videoHashes: result.video_hashes,
     };
   };
@@ -329,8 +329,11 @@ test('native media planning limits frames and rejects unsupported video inputs',
   for (const processor of ['d3', 'd1']) {
     assert.deepEqual((await plan(processor, 30)).indices, [0, 6, 12, 17, 23, 29]);
   }
-  assert.equal((await plan('d3', 4000)).indices.length, 32);
-  assert.equal((await plan('d1', 4000)).indices.length, 768);
+  for (const [processor, count] of [['d3', 32], ['d1', 768]] as const) {
+    const { indices } = await plan(processor, 4000);
+    assert.ok(Array.isArray(indices));
+    assert.equal(indices.length, count);
+  }
   assert.deepEqual((await plan('qwen_grid', 1)).indices, [0]);
   assert.deepEqual((await plan('qwen_grid', 5)).indices, [0, 1, 3, 4]);
   assert.deepEqual((await plan('qwen_grid', 3)).indices, [0, 1, 2]);

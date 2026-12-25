@@ -48,7 +48,7 @@ test('checkpoint warnings stay separate from pressure bars and actions', async (
       return { height: row.height, pressureLeft: pressure.left, pressureRight: pressure.right, noticeRight: notice.right,
         noticeCenter: notice.y + notice.height / 2, resourcesCenter: resources.y + resources.height / 2,
         filesLeft: files.left, rowRight: row.right,
-        actionWarnings: element.querySelector('.model-row-controls')!.textContent!.includes('Incomplete shards') || element.querySelector('.model-row-controls')!.textContent!.includes('Insufficient remaining memory.') };
+        actionWarnings: element.querySelector('.model-row-controls')!.textContent.includes('Incomplete shards') || element.querySelector('.model-row-controls')!.textContent.includes('Insufficient remaining memory.') };
     }));
     expect(Math.max(...layout.map(row => row.height)) - Math.min(...layout.map(row => row.height)), JSON.stringify({ width, layout })).toBeLessThanOrEqual(1);
     const message = page.locator('.model-streaming-notice');

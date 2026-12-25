@@ -8,11 +8,12 @@ import type { ModelDirectoryList } from '@shared/types/api';
 import { toast } from '../../stores/toastStore';
 import { useSettings } from '../settings/SettingsProvider';
 import { ModelDirectoryDialog } from '@shared/features/models/ModelDirectoryDialog';
-import { ModelMemoryPressure } from '@shared/features/models/ModelMemoryPressure';
 import { serverCapabilities } from '../../app/serverCapabilities';
 
 /** Browse the server's download folder and expose cache reclamation only when supported. */
-export function DownloadDirectoryControl({ onDirectoryChange }: { onDirectoryChange(path: string | undefined): void }) {
+interface DownloadDirectoryControlProps { onDirectoryChange(path: string | undefined): void }
+
+export function DownloadDirectoryControl({ onDirectoryChange }: DownloadDirectoryControlProps) {
   const { tr } = useSettings();
   const { connectionRevision } = useRuntime();
   const capabilities = serverCapabilities();

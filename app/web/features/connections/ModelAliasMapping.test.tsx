@@ -14,7 +14,7 @@ beforeEach(() => {
 async function open() {
   const view = render(<ModelAliasMapping models={['model-a', 'model-b']} selectedModel="model-a" />);
   const button = screen.getByRole('button', { name: 'Alias mapping' });
-  await waitFor(() => expect(button).toBeEnabled());
+  await waitFor(() => { expect(button).toBeEnabled(); });
   fireEvent.click(button);
   return view;
 }

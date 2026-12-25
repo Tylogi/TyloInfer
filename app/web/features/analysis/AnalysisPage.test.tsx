@@ -277,12 +277,12 @@ it('ignores a late response from the previously selected checkpoint', async () =
   vi.mocked(modelsApi.checkpointAnalysis).mockImplementation(id => id === analysisArtifacts[0].id
     ? new Promise(resolve => { complete = resolve; }) : Promise.resolve(analysisFixture(true)));
   render(<MemoryRouter><AnalysisPage /></MemoryRouter>);
-  await waitFor(() => expect(modelsApi.checkpointAnalysis).toHaveBeenCalledTimes(1));
+  await waitFor(() => { expect(modelsApi.checkpointAnalysis).toHaveBeenCalledTimes(1); });
   const signal = vi.mocked(modelsApi.checkpointAnalysis).mock.calls[0][1];
   fireEvent.change(screen.getByRole('combobox', { name: 'Select model' }), { target: { value: analysisArtifacts[1].id } });
   await screen.findByText('Model structure');
   expect(signal?.aborted).toBe(true);
   complete(analysisFixture());
-  await waitFor(() => expect(screen.getByText('qwen3_5')).toBeInTheDocument());
+  await waitFor(() => { expect(screen.getByText('qwen3_5')).toBeInTheDocument(); });
   expect(screen.queryByText('qwen4_exp')).not.toBeInTheDocument();
 });

@@ -1,3 +1,4 @@
+import type { ChildrenProps } from '@shared/presentation';
 import {
   createContext,
   useCallback,
@@ -6,7 +7,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type ReactNode,
 } from 'react';
 import { runtimeApi, type QsaKvStorageSettings, type KvQuantizationSettings, type KvMemorySettings } from '../shared/api/resources/runtime';
 import { jobsApi } from '../shared/api/resources/jobs';
@@ -33,6 +33,7 @@ interface RuntimeContextValue {
   realtime: RealtimeCapabilities | null;
   voiceComponent: VoiceOutputComponentStatus | null;
   studio: StudioStatus | null;
+  setStudio: (status: StudioStatus) => void;
   selectedModel: string;
   setSelectedModel: (model: string) => void;
   refreshRuntime: (quiet?: boolean) => Promise<boolean>;
@@ -53,7 +54,7 @@ interface RuntimeContextValue {
 
 const RuntimeContext = createContext<RuntimeContextValue | null>(null);
 
-export function RuntimeProvider({ children }: { children: ReactNode }) {
+export function RuntimeProvider({ children }: ChildrenProps) {
   const [runtime, setRuntime] = useState<RuntimeStatus | null>(null);
   const [models, setModels] = useState<RuntimeModel[]>([]);
   const [instances, setInstances] = useState<RuntimeInstance[]>([]);
@@ -98,6 +99,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
   const refreshRuntime = useCallback(async (quiet = true): Promise<boolean> => {
     const version = ++requestVersion.current;
     const jobVersion = ++jobRequestVersion.current;
+    const token = getApiToken();
     if (!quiet) setLoading(true);
     try {
       const [nextInstances, nextJobs] = await Promise.all([runtimeApi.runtimeInstances(), jobsApi.jobs(100)]);
@@ -143,8 +145,10 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       return true;
     } catch (cause) {
       if (mounted.current && version === requestVersion.current) {
-        if (cause instanceof ApiError && cause.status === 401) requireAuthentication();
-        else setRefreshError(errorMessage(cause));
+        if (cause instanceof ApiError && cause.status === 401) {
+          if (token !== getApiToken()) return refreshRuntime(quiet);
+          requireAuthentication();
+        } else setRefreshError(errorMessage(cause));
       }
       return false;
     } finally {
@@ -355,6 +359,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       realtime,
       voiceComponent,
       studio,
+      setStudio,
       selectedModel,
       setSelectedModel,
       refreshRuntime,

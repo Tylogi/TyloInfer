@@ -112,12 +112,18 @@ export class GenerationController {
   }
 
   async decide(http: HttpRequest, modelId?: string) {
-    const input = modelId === undefined ? systemOne(http.request.body) : decision(http.request.body);
-    const model = await this.#models.get(modelId ?? string(input.model, "model", 512), http.signal);
-    return model.decide(input, { signal: http.signal });
+    if (modelId !== undefined) {
+      const input = decision(http.request.body);
+      const model = await this.#models.get(modelId, http.signal);
+      return model.decide(input, { signal: http.signal });
+    }
+    const input = systemOne(http.request.body);
+    const model = await this.#models.get(string(input.model, "model", 512), http.signal, "public");
+    const result = await model.decide(input, { signal: http.signal });
+    return { ...result, model: model.name };
   }
 
-  async generate(http: HttpRequest, modelId: string): Promise<void> {
+  async generate(http: HttpRequest, modelId: string) {
     const input = object(http.request.body, ["messages", "options", "stream"]);
     const history = messages(input.messages);
     const options = generationOptions(input.options);
@@ -139,7 +145,7 @@ export class GenerationController {
     else http.reply.send(result.json());
   }
 
-  async session(http: HttpRequest, sessionId: string): Promise<void> {
+  async session(http: HttpRequest, sessionId: string) {
     const input = object(http.request.body, [
       "requestId",
       "expectedRevision",
@@ -260,6 +266,7 @@ export class GenerationController {
       "tool_choice",
       "parallel_tool_calls",
       "response_format",
+      "reasoning_effort",
       "reasoning_format",
       "enable_mtp",
       "mtp_max_draft_tokens",
@@ -293,7 +300,7 @@ export class GenerationController {
       );
     if (input.stream !== undefined && typeof input.stream !== "boolean")
       throw new ServerError(400, "invalid_stream", "stream must be boolean");
-    const modelId = string(input.model, "model");
+    const modelName = string(input.model, "model");
     const history = messages(input.messages);
     const mapping: Record<string, string> = {
       max_tokens: "maxTokens",
@@ -336,6 +343,20 @@ export class GenerationController {
       if (input[field] !== undefined)
         raw[mapping[field] ?? field] = input[field];
     const options = generationOptions(raw);
+    const effort = input.reasoning_effort;
+    if (effort != null) {
+      if (typeof effort !== "string" || !["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(effort))
+        throw new ServerError(400, "invalid_reasoning_effort", "Expected none, minimal, low, medium, high, xhigh or max");
+      const enabled = effort !== "none";
+      const { reasoning_effort: nested, ...template } = options.template ?? {};
+      const templateEffort = nested === "off" ? "none" : nested;
+      if ((template.enable_thinking !== undefined && template.enable_thinking !== enabled) ||
+          (templateEffort != null && templateEffort !== effort))
+        throw new ServerError(400, "conflicting_reasoning_effort", "reasoning_effort conflicts with chat_template_kwargs");
+      template.enable_thinking = enabled;
+      if (enabled) template.reasoning_effort = effort;
+      options.template = template;
+    }
     const streamOptions =
       input.stream_options === undefined
         ? {}
@@ -350,10 +371,11 @@ export class GenerationController {
         "include_usage must be boolean",
       );
     const result = new GenerationResult();
+    const model = await this.#models.get(modelName, http.signal, "public");
     const base = {
       id: `chatcmpl-${randomUUID()}`,
       created: Math.floor(Date.now() / 1000),
-      model: modelId,
+      model: model.name,
     };
     const writeDelta = async (event: GenerationEvent, signal = http.signal) => {
       if (!input.stream || event.event !== "delta" || !event.delta) return;
@@ -371,10 +393,9 @@ export class GenerationController {
       const sessionId = string(header, "X-TyloInfer-Session-Id", 128);
       const { revision } = this.#sessions.get(sessionId).snapshot();
       await this.runSession(http, sessionId, {
-        requestId: base.id, expectedRevision: revision, model: modelId, messages: history, options,
+        requestId: base.id, expectedRevision: revision, model: model.id, messages: history, options,
       }, result, writeDelta);
     } else {
-      const model = await this.#models.get(modelId, http.signal);
       using scope = model.generationScope(http.signal);
       const { signal, generate } = scope;
       for await (const event of generate(history, options)) {
@@ -437,7 +458,7 @@ export class GenerationController {
       "thinking",
       "metadata",
     ]);
-    const modelId = string(input.model, "model");
+    const modelName = string(input.model, "model");
     const maxTokens = integer(input.max_tokens, "max_tokens", 1);
     if (input.stream !== undefined && typeof input.stream !== "boolean")
       throw new ServerError(400, "invalid_stream", "stream must be boolean");
@@ -499,7 +520,7 @@ export class GenerationController {
               "invalid_content",
               "Text blocks require text",
             );
-          (message.content as Array<{ type: string; text: string }>).push({
+          (message.content as { type: string; text: string }[]).push({
             type: "text",
             text: block.text,
           });
@@ -517,10 +538,10 @@ export class GenerationController {
               "Image sources must contain supported base64 image data",
             );
           (
-            message.content as Array<{
+            message.content as {
               type: string;
               image_url: { url: string };
-            }>
+            }[]
           ).push({
             type: "image_url",
             image_url: {
@@ -619,7 +640,7 @@ export class GenerationController {
           "Unknown tool choice",
         );
     }
-    const model = await this.#models.get(modelId, http.signal);
+    const model = await this.#models.get(modelName, http.signal, "public");
     const options = generationOptions(rawOptions);
     const result = new GenerationResult();
     const id = `msg_${randomUUID()}`;
@@ -645,7 +666,7 @@ export class GenerationController {
           id,
           type: "message",
           role: "assistant",
-          model: modelId,
+          model: model.name,
           content: [],
           stop_reason: null,
           stop_sequence: null,
@@ -702,7 +723,7 @@ export class GenerationController {
         id,
         type: "message",
         role: "assistant",
-        model: modelId,
+        model: model.name,
         content,
         stop_reason: reason,
         stop_sequence: null,

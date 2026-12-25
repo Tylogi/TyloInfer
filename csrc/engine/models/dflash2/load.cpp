@@ -145,7 +145,7 @@ std::unique_ptr<Draft> load(const CausalModel& target, const std::filesystem::pa
                 auto mapped = map_embedding_storage(values, device.index);
                 mapped_bytes += mapped.nbytes();
                 return mapped;
-            } catch (const MfqResourceExhausted&) {
+            } catch (const ResourceExhausted&) {
                 // Optional pinned storage can fall back to the device.
             }
         }

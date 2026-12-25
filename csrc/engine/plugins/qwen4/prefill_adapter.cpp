@@ -31,7 +31,7 @@ std::vector<DenseTensor> project_tq_wide_numeric(const DenseTensor& source,std::
     try {
         scratch=cuda::empty({scratch_words},source.options().dtype(kInt32));
         auto shape=source.sizes().vec();shape.back()=rows;output=cuda::empty(shape,source.options());
-    } catch(const MfqResourceExhausted&) {(void)cudaGetLastError();return {};}
+    } catch(const ResourceExhausted&) {(void)cudaGetLastError();return {};}
     const auto stream=mfq_get_current_cuda_stream(source.get_device());
     for(const auto& weight:weights)weight.representation<encoding::TqTensor>()->record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()),stream.lifetime());
     for(const auto& value:{source,scratch,output})mfq_cuda_record_stream(value,stream);
@@ -80,7 +80,7 @@ Tensor project_tq_decode(const Tensor& input, const Tensor& tensor) {
         scratch = cuda::empty({words}, source->options().dtype(kInt32));
         auto shape = source->sizes().vec(); shape.back() = view.rows;
         output = cuda::empty(shape, source->options());
-    } catch (const MfqResourceExhausted&) {
+    } catch (const ResourceExhausted&) {
         (void)cudaGetLastError(); return {};
     }
     const auto stream = mfq_get_current_cuda_stream(source->get_device());
@@ -123,7 +123,7 @@ Tensor project_tq_prefill(const Tensor& input, const Tensor& tensor) {
         partial = cuda::empty({k / 128, 128, wave}, source->options());
         auto shape = source->sizes().vec(); shape.back() = n;
         output = cuda::empty(shape, source->options());
-    } catch (const MfqResourceExhausted&) {
+    } catch (const ResourceExhausted&) {
         (void)cudaGetLastError();
         return {}; // No work has been submitted; ordinary admission can retry.
     }

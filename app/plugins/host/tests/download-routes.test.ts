@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { resolveDownloadCall } from '../../dist/dsh/lib/host/download-routes.js';
+import { resolveDownloadCall } from '#plugin-host/download-routes';
 
 const id = '8f164f16-1a21-4ea8-88ae-1dd6e2c324d2';
 const input = { provider: 'huggingface', repository: 'owner/model', directory: 'owner/model', files: ['model.gguf'] };

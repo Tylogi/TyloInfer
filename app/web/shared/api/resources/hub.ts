@@ -1,8 +1,9 @@
 import type { HubModel, HubProvider, HubReference, HubSummary, OfficialModels } from '@shared/types/contracts/hub';
 import { request } from '../client';
 
+interface SearchOptions { cursor?: string; format?: string; sort?: string; signal?: AbortSignal }
 export const hubApi = {
-  search(provider: HubProvider, query: string, options: { cursor?: string; format?: string; sort?: string; signal?: AbortSignal } = {}): Promise<{ models: HubSummary[]; next: string | null }> {
+  search(provider: HubProvider, query: string, options: SearchOptions = {}): Promise<{ models: HubSummary[]; next: string | null }> {
     const params = new URLSearchParams({ q: query, limit: '40' });
     if (options.cursor) params.set('cursor', options.cursor);
     if (options.format) params.set('format', options.format);

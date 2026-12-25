@@ -1,12 +1,11 @@
 
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { useEffect, useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useRuntime } from './RuntimeProvider';
 import { StudioShell } from './StudioShell';
 import { NotFoundPage } from './NotFoundPage';
-import { useUiStore } from '../stores/uiStore';
 
 vi.mock('./RuntimeProvider', () => ({ useRuntime: vi.fn() }));
 vi.mock('../features/settings/SettingsProvider', () => ({
@@ -91,7 +90,7 @@ describe('StudioShell 持久运行时告警', () => {
     function ServerForm() {
       const [value, setValue] = useState('new server');
       useEffect(() => { mounted(); return disposed; }, []);
-      return <input aria-label="Server-owned draft" value={value} onChange={(event) => setValue(event.target.value)} />;
+      return <input aria-label="Server-owned draft" value={value} onChange={(event) => { setValue(event.target.value); }} />;
     }
     const state = { runtime: null, selectedModel: '', models: [], instances: [], loading: false,
       connectionError: null, refreshError: null, jobStreamErrors: {}, ready: true, connectionRevision: 1,

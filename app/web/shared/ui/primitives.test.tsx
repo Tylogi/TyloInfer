@@ -22,15 +22,17 @@ beforeEach(() => {
 });
 
 
-function DialogFixture({ explicitTarget = false }: { explicitTarget?: boolean }) {
+interface DialogFixtureProps { explicitTarget?: boolean }
+
+function DialogFixture({ explicitTarget = false }: DialogFixtureProps) {
   const [open, setOpen] = useState(false);
   const returnFocusRef = useRef<HTMLButtonElement | null>(null);
   return (
     <>
-      <button type="button" ref={returnFocusRef} onClick={() => setOpen(true)}>
+      <button type="button" ref={returnFocusRef} onClick={() => { setOpen(true); }}>
         入口一
       </button>
-      <button type="button" onClick={() => setOpen(true)}>
+      <button type="button" onClick={() => { setOpen(true); }}>
         入口二
       </button>
       <Dialog
@@ -42,7 +44,7 @@ function DialogFixture({ explicitTarget = false }: { explicitTarget?: boolean })
         returnFocusRef={explicitTarget ? returnFocusRef : undefined}
       >
         <input aria-label="目录路径" />
-        <button type="button" onClick={() => setOpen(false)}>
+        <button type="button" onClick={() => { setOpen(false); }}>
           确认目录
         </button>
       </Dialog>
@@ -61,8 +63,8 @@ describe('Dialog', () => {
       expect(dialog).toHaveAccessibleDescription('选择服务器上的目录');
       expect(dialog).toContainElement(document.activeElement as HTMLElement);
       await user.keyboard('{Escape}');
-      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-      await waitFor(() => expect(trigger).toHaveFocus());
+      await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); });
+      await waitFor(() => { expect(trigger).toHaveFocus(); });
     }
   });
 
@@ -82,7 +84,7 @@ describe('Dialog', () => {
     render(<DialogFixture explicitTarget />);
     await user.click(screen.getByRole('button', { name: '入口二' }));
     await user.click(screen.getByRole('button', { name: '关闭目录' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: '入口一' })).toHaveFocus());
+    await waitFor(() => { expect(screen.getByRole('button', { name: '入口一' })).toHaveFocus(); });
   });
 
   it('does not dismiss a settings dialog when closing a notification outside its portal', async () => {
@@ -95,7 +97,7 @@ describe('Dialog', () => {
     await new Promise(resolve => setTimeout(resolve, 0));
     fireEvent.pointerDown(close, { pointerType: 'mouse', button: 0 });
     fireEvent.click(close);
-    await waitFor(() => expect(document.querySelector('.studio-toast-container')).toBeNull());
+    await waitFor(() => { expect(document.querySelector('.studio-toast-container')).toBeNull(); });
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
     expect(screen.getByRole('dialog', { name: '模型目录' })).toBeInTheDocument();
   });
@@ -104,7 +106,7 @@ describe('Switch', () => {
   it('暴露名称和受控状态，空格键触发更新且不提交表单', async () => {
     const user = userEvent.setup();
     const change = vi.fn();
-    const submit = vi.fn((event: React.FormEvent) => event.preventDefault());
+    const submit = vi.fn((event: React.FormEvent) => { event.preventDefault(); });
     const view = render(
       <form onSubmit={submit}>
         <Switch label="自动跟随" checked={false} onCheckedChange={change} />
@@ -143,7 +145,7 @@ describe('Tooltip', () => {
     expect(await screen.findByRole('tooltip')).toHaveTextContent('重新生成回答');
     expect(screen.getByRole('button', { name: '重新生成' })).toHaveFocus();
     await user.keyboard('{Escape}');
-    await waitFor(() => expect(screen.queryByRole('tooltip')).not.toBeInTheDocument());
+    await waitFor(() => { expect(screen.queryByRole('tooltip')).not.toBeInTheDocument(); });
   });
 });
 
@@ -169,7 +171,7 @@ describe('Toast', () => {
     expect(closeButtons).toHaveLength(2);
 
     await user.click(closeButtons[0]);
-    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    await waitFor(() => { expect(screen.queryByRole('alert')).not.toBeInTheDocument(); });
     expect(screen.getByRole('status')).toHaveTextContent('配置已保存');
   });
 

@@ -1,0 +1,2 @@
+Checks: '-*,clang-analyzer-*,bugprone-*,performance-*'
+HeaderFilterRegex: '(^|/)csrc/(apps|backends|commands|components|core|engine|host|models|optimizations|plugins|tests|tools|transport)/'

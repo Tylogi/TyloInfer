@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveCoreRead } from '../../dist/dsh/lib/host/page-reads.js';
-import { resolveModelAction } from '../../dist/dsh/lib/host/model-actions.js';
-import { resolveMaintenanceCall } from '../../dist/dsh/lib/host/maintenance-routes.js';
-import { resolvePageAction } from '../../dist/dsh/lib/host/page-actions.js';
+import { resolveCoreRead } from '#plugin-host/page-reads';
+import { resolveModelAction } from '#plugin-host/model-actions';
+import { resolveMaintenanceCall } from '#plugin-host/maintenance-routes';
+import { resolvePageAction } from '#plugin-host/page-actions';
 
 test('model requests require one model and supported settings', () => {
   for (const action of ['status', 'files', 'logs', 'capabilities', 'analysis', 'deletion']) assert.equal(resolveModelAction('models/' + action, { id: 'model' })?.kind, 'read');

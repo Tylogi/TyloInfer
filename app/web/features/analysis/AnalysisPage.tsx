@@ -44,7 +44,7 @@ export function AnalysisPage() {
       if (!controller.signal.aborted) setAnalysis(result);
     }).catch(cause => { if (!controller.signal.aborted) setError(errorMessage(cause)); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
+    return () => { controller.abort(); };
   }, [selected, listing, connectionRevision, revision]);
-  return <AnalysisWorkspaceView models={models} selected={selected} analysis={analysis} loading={loading} listing={listing} error={error} onSelect={id => { setSelected(id); setSearch({ checkpoint: id }, { replace: true }); }} onRefresh={() => setRevision(value => value + 1)} tr={tr} />;
+  return <AnalysisWorkspaceView models={models} selected={selected} analysis={analysis} loading={loading} listing={listing} error={error} onSelect={id => { setSelected(id); setSearch({ checkpoint: id }, { replace: true }); }} onRefresh={() => { setRevision(value => value + 1); }} tr={tr} />;
 }

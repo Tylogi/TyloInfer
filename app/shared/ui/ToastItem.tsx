@@ -28,8 +28,8 @@ export interface ToastItemProps {
 export function ToastItem({ toast, onDismiss, dismissLabel = '关闭通知' }: ToastItemProps) {
   const { id, revision, type, message, title, duration } = toast;
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const remainingTimeRef = useRef<number>(duration ?? 0);
-  const startTimeRef = useRef<number>(Date.now());
+  const remainingTimeRef = useRef(duration ?? 0);
+  const startTimeRef = useRef(Date.now());
   const hoveredRef = useRef(false);
 
 
@@ -52,7 +52,7 @@ export function ToastItem({ toast, onDismiss, dismissLabel = '关闭通知' }: T
   useEffect(() => {
     remainingTimeRef.current = duration ?? 0;
     if (!hoveredRef.current) startTimer();
-    return () => clearTimer();
+    return () => { clearTimer(); };
   }, [id, revision, duration, onDismiss]);
 
 
@@ -94,7 +94,7 @@ export function ToastItem({ toast, onDismiss, dismissLabel = '关闭通知' }: T
       <button
         type="button"
         className="studio-toast-close"
-        onClick={() => onDismiss(id, revision)}
+        onClick={() => { onDismiss(id, revision); }}
         aria-label={dismissLabel}
       >
         <XIcon size={14} aria-hidden="true" />

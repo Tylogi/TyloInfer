@@ -97,12 +97,12 @@ async function findModel(api, selector) {
   return { model: matches[0] };
 }
 
-async function loaded(api, id, backend) {
+async function loaded(api, { id, name }, backend) {
   const health = await api.json(modelRoute(id) + '/capabilities');
   require(health.status === 'ok' && health.backend === backend, 'model did not load on the expected backend');
-  require((await api.json('/v1/models')).data?.some(item => item.id === id),
+  require((await api.json('/v1/models')).data?.some(item => item.id === name),
     'loaded model is absent from the inference API');
-  return { ...health, api_model: id };
+  return { ...health, api_model: name, model_id: id };
 }
 
 async function* stream(api, route, body) {
@@ -193,7 +193,7 @@ function verifyPrefix(request, minimum) {
 async function concurrentChat(api, instance, requests, maximum) {
   require(tokenCount(instance.max_requests, 'concurrent request capacity') >= requests,
     'loaded instance has insufficient concurrency');
-  const instanceRoute = modelRoute(instance.api_model) + '/capabilities';
+  const instanceRoute = modelRoute(instance.model_id) + '/capabilities';
   const keys = ['continuous_batching_decode_batches', 'continuous_batching_decode_tokens'];
   const counters = async () => {
     const metrics = await api.json(instanceRoute);
@@ -353,7 +353,7 @@ async function checkChat(results, api, instance, args) {
   if (args.speculation) {
     await results.run('chat_speculation_requested', async () => {
       require(instance.mtp_available, 'loaded model does not expose speculative decoding');
-      const result = await api.json(modelRoute(model) + '/generate',
+      const result = await api.json(modelRoute(instance.model_id) + '/generate',
         { messages, options: { maxTokens: args.output_tokens, temperature: 0, enableMtp: true } });
       require(result.metrics?.mtp_drafted_tokens > 0, 'no actual speculative drafts were produced');
       return usageCounts(result.usage, args.output_tokens);
@@ -402,11 +402,11 @@ export async function run(args) {
   } else {
     try {
       const instance = await results.run('model_instance',
-        () => loaded(api, current.id, args.backend), { reportDetails: false });
+        () => loaded(api, current, args.backend), { reportDetails: false });
       if (instance && args.kind === 'chat') {
         await checkChat(results, api, instance, args);
       } else if (instance) {
-        await results.run('decision', () => decisions(api, instance.api_model));
+        await results.run('decision', () => decisions(api, current.id));
         await results.run('decision_streamed_weights', async () => weightPlacement(
           await api.json(modelRoute(current.id) + '/capabilities'), args.kind));
       }

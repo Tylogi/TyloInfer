@@ -61,7 +61,7 @@ function setup() {
     receive = callback;
     signal.addEventListener(
       'abort',
-      () => transport.reject(new DOMException('Aborted', 'AbortError')),
+      () => { transport.reject(new DOMException('Aborted', 'AbortError')); },
       { once: true },
     );
     return transport.promise;
@@ -76,7 +76,7 @@ function setup() {
     controller,
     transport,
     history,
-    receive: (frame: ResponseFrame) => receive(frame),
+    receive: (frame: ResponseFrame) => { receive(frame); },
     onSynchronized,
     stream,
     synchronize,

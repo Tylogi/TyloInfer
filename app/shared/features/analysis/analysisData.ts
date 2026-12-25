@@ -1,6 +1,7 @@
+import type { Translate } from '@shared/presentation';
 import type { AnalysisAdvanced, AnalysisExpert, AnalysisTensor, CheckpointAnalysis } from '@shared/types/api';
 
-export type Translate = (zh: string, en: string) => string;
+export interface AnalysisProps { analysis: CheckpointAnalysis; tr: Translate }
 
 export function activationLabel(value?: string | null): string {
   const labels: Record<string, string> = { silu: 'SiLU', sigmoid: 'Sigmoid', softmax: 'Softmax',
@@ -57,7 +58,9 @@ export function precisionColor(value: number): string {
   return `rgb(${shade},${shade},${shade})`;
 }
 
-export function averageBpw(items: Iterable<{ parameters: number; bpw: number | null }>): number | null {
+interface PrecisionSample { parameters: number; bpw: number | null }
+
+export function averageBpw(items: Iterable<PrecisionSample>): number | null {
   let parameters = 0, bits = 0;
   for (const item of items) {
     if (item.bpw == null || item.parameters <= 0) continue;
@@ -98,7 +101,7 @@ export function projectionSeries(tensors: AnalysisTensor[], category: string, pr
   return tensorPrecisionSeries(tensors.filter(item => item.category === category && item.projection === projection), layers);
 }
 
-export function isFfnTensor(item: { category: string; projection: string }): boolean {
+export function isFfnTensor(item: Pick<AnalysisTensor, 'category' | 'projection'>): boolean {
   return ['ffn', 'routed_experts', 'shared_expert'].includes(item.category) && !/(^|\.)router(\.|$)/.test(item.projection);
 }
 

@@ -349,7 +349,7 @@ void Engine::prepare_request(Request& request, bool batched) try {
             report_phase("submit");
             executor_->reclaim(config_.device);
             report_phase("reclaim");
-        } catch (const MfqResourceExhausted& error) {
+        } catch (const ResourceExhausted& error) {
             request.output.reset();
             request.input = {};
             throw InferenceInputError(InferenceInputErrorCode::ContextLength, error.what());
@@ -377,7 +377,7 @@ void Engine::prepare_request(Request& request, bool batched) try {
                 fresh->predictor = fresh->make_predictor(*predictor);
             idle_state_ = std::move(fresh);
             serial_state_ = idle_state_.get();
-        } catch (const MfqResourceExhausted& error) {
+        } catch (const ResourceExhausted& error) {
             request.output.reset();
             request.input = {};
             throw InferenceInputError(InferenceInputErrorCode::ContextLength, error.what());
@@ -396,7 +396,7 @@ void Engine::prepare_request(Request& request, bool batched) try {
             needs_mtp(request.input.sampling) && !idle_state_->predictor) {
         try {
             idle_state_->predictor = idle_state_->make_predictor(*predictor);
-        } catch (const MfqResourceExhausted& error) {
+        } catch (const ResourceExhausted& error) {
             request.output.reset();
             request.input = {};
             throw InferenceInputError(InferenceInputErrorCode::ContextLength, error.what());

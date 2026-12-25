@@ -39,7 +39,7 @@ public:
         try {
             for (auto& slot : slots_)
                 slot.bytes = cuda::empty({size}, options.pinned_memory(true));
-        } catch (const MfqResourceExhausted&) {
+        } catch (const ResourceExhausted&) {
             for (auto& slot : slots_) slot.bytes = {};
             slots_.front().bytes = cuda::empty({size}, options);
             slot_count_ = 1;

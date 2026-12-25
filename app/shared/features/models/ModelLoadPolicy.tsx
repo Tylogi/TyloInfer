@@ -1,10 +1,10 @@
 
 import { useSharedDisplay } from '@shared/presentation';
 import { TMPanel, SettingRow } from '@shared/ui/display';
-import type { ModelCatalog } from '@shared/types/catalog';
+import type { ModelCatalogProps } from '@shared/types/catalog';
 
 
-export function ModelLoadPolicy({ catalog }: { catalog: ModelCatalog }) {
+export function ModelLoadPolicy({ catalog }: ModelCatalogProps) {
   const { tr, Switch } = useSharedDisplay();
   const { loadPinned, setLoadPinned, loadIdleTtl, setLoadIdleTtl } = catalog;
   const artifact = catalog.artifacts.find(item => item.name === catalog.settingsModel);
@@ -22,7 +22,7 @@ export function ModelLoadPolicy({ catalog }: { catalog: ModelCatalog }) {
           detail={tr('选择加载此模型的 GPU。', 'Choose the GPU for this model.')}
           trailing={<select aria-label={tr('计算设备', 'Compute device')}
             value={catalog.loadDeviceIds[0] ?? ''}
-            onChange={event => catalog.setLoadDeviceIds(event.target.value ? [event.target.value] : [])}>
+            onChange={event => { catalog.setLoadDeviceIds(event.target.value ? [event.target.value] : []); }}>
             <option value="">{tr('默认 GPU', 'Default GPU')}</option>
             {catalog.runtime.gpu_devices.map(device => <option key={device.id} value={device.id}>
               {`GPU ${device.id} · ${device.name}`}
@@ -35,7 +35,7 @@ export function ModelLoadPolicy({ catalog }: { catalog: ModelCatalog }) {
             'By default, requests allocate up to two layer buffers, caching weights in spare RAM and reading the rest from SSD. Enable to keep all weights in VRAM.')}
           trailing={<Switch label={tr('全部载入显存', 'Load all Jev weights into VRAM')}
             checked={catalog.loadContext.jev_weights === 'vram'}
-            onCheckedChange={checked => catalog.setLoadContext({ ...catalog.loadContext, jev_weights: checked ? 'vram' : 'stream' })} />}
+            onCheckedChange={checked => { catalog.setLoadContext({ ...catalog.loadContext, jev_weights: checked ? 'vram' : 'stream' }); }} />}
         />}
         {catalog.runtime?.backend === 'cuda' && artifact?.structured_decisions && <SettingRow
           title={tr('执行优先级', 'Execution priority')}
@@ -43,8 +43,8 @@ export function ModelLoadPolicy({ catalog }: { catalog: ModelCatalog }) {
             'Primary priority queues Jev until primary requests finish. Jev priority pauses primary requests and resumes them afterward.')}
           trailing={<select aria-label={tr('执行优先级', 'Execution priority')}
             value={catalog.loadContext.jev_priority ?? 'primary'}
-            onChange={event => catalog.setLoadContext({ ...catalog.loadContext,
-              jev_priority: event.target.value as 'primary' | 'jev' })}>
+            onChange={event => { catalog.setLoadContext({ ...catalog.loadContext,
+              jev_priority: event.target.value as 'primary' | 'jev' }); }}>
             <option value="primary">{tr('主模型优先', 'Primary model first')}</option>
             <option value="jev">{tr('Jev 优先', 'Jev first')}</option>
           </select>}
@@ -68,8 +68,8 @@ export function ModelLoadPolicy({ catalog }: { catalog: ModelCatalog }) {
             : tr('KV 随实际上下文按需增长。', 'KV grows with the actual context.')}
           trailing={<select aria-label={tr('KV 分配模式', 'KV allocation')}
             value={catalog.loadContext.kv_allocation ?? 'streaming'}
-            onChange={event => catalog.setLoadContext({ ...catalog.loadContext,
-              kv_allocation: event.target.value as 'safe' | 'streaming' })}>
+            onChange={event => { catalog.setLoadContext({ ...catalog.loadContext,
+              kv_allocation: event.target.value as 'safe' | 'streaming' }); }}>
             <option value="streaming">{tr('流式模式', 'Streaming')}</option>
             <option value="safe">{tr('安全模式', 'Safe')}</option>
           </select>}
@@ -95,7 +95,7 @@ export function ModelLoadPolicy({ catalog }: { catalog: ModelCatalog }) {
             : tr('每次使用后重新计时', 'Resets after each use')}
           trailing={
             <select aria-label={tr('空闲卸载', 'Idle unload')} disabled={loadPinned}
-              onChange={(event) => setLoadIdleTtl(event.target.value ? Number(event.target.value) : null)}
+              onChange={(event) => { setLoadIdleTtl(event.target.value ? Number(event.target.value) : null); }}
               value={loadIdleTtl ?? ''}>
               <option value="">{tr('永不', 'Never')}</option>
               <option value="300">5 min</option>

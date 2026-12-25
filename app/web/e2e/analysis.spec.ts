@@ -9,7 +9,7 @@ for (const mode of ['light', 'dark', 'system-light', 'system-dark'] as const) {
     const theme = mode.startsWith('system') ? 'system' : mode;
     await mockStudioServer(page, { models: [analysisModels()[1]], analysis: nativeAnalysis(analysisFixture(true)) });
     await page.emulateMedia({ colorScheme: dark ? 'dark' : 'light' });
-    await page.addInitScript(value => localStorage.setItem('tyloinfer.studio.generation.v1', JSON.stringify({ language: 'en', theme: value })), theme);
+    await page.addInitScript(value => { localStorage.setItem('tyloinfer.studio.generation.v1', JSON.stringify({ language: 'en', theme: value })); }, theme);
     await page.goto('/analysis');
     const chart = page.locator('.layer-budget');
     await expect(chart.locator('.budget-legend')).toHaveText('FFNAttentionTotal');

@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.26)
 project(mfq_cpp_runtime LANGUAGES CXX)
 
 include(CTest)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -80,6 +81,12 @@ endif()
 # before the shared Engine directory is processed.
 if(TYLOINFER_BUILD_CUDA_ENGINE)
     find_package(CUDAToolkit REQUIRED)
+endif()
+
+# On Linux, host tests use only part of the engine. Discard unused functions that call GPU backends.
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT TYLOINFER_BUILD_CUDA_ENGINE AND NOT TYLOINFER_BUILD_HIP_RUNTIME)
+    add_compile_options(-ffunction-sections -fdata-sections)
+    add_link_options(-Wl,--gc-sections)
 endif()
 
 # Common code is split by responsibility. JSON is defined first because the

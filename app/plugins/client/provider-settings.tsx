@@ -1,8 +1,18 @@
+import type { ProviderCardExtrasOwnerProps } from '@deepseek-ai/dsh-client-ui-settings-models/client';
+import type { ModelCatalogModel } from '@deepseek-ai/dsh-api-session-controller';
+import type { Translate } from '@shared/presentation';
+import type { SlotProps } from './client';
 import React, { useEffect, useState } from 'react';
 
-function ModelParameters({ model, settings, form, tr }) {
+type ModelParametersProps = SlotProps<'provider'> & {
+  model: ModelCatalogModel;
+  tr: Translate;
+};
+
+function ModelParameters({ model, useSettings, form, tr }: ModelParametersProps) {
+  const settings = useSettings(value => value);
   const [result, setResult] = useState('');
-  const [editRevision, setEditRevision] = useState();
+  const [editRevision, setEditRevision] = useState<number>();
   const defaults = settings.value?.generation?.[model.id] ?? {};
   const fields = [
     ['maxTokens', tr('最大输出 Token', 'Max output tokens'), 1, undefined, 1],
@@ -13,18 +23,19 @@ function ModelParameters({ model, settings, form, tr }) {
     ['presencePenalty', tr('存在惩罚', 'Presence penalty')],
     ['frequencyPenalty', tr('频率惩罚', 'Frequency penalty')],
     ['seed', tr('随机种子', 'Seed'), 0, undefined, 1],
-  ];
-  async function save(event) {
+  ] as const;
+  async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const values = {};
+    const values: Record<string, string | number> = {};
     for (const [key, value] of new FormData(event.currentTarget)) {
-      if (value !== '') values[key] = key === 'reasoningEffort' ? value : Number(value);
+      if (typeof value === 'string' && value !== '') values[key] = key === 'reasoningEffort' ? value : Number(value);
     }
     setResult('saving');
     const path = ['generation', model.id];
-    const op = Object.keys(values).length ? { op: 'set', path, value: values } : { op: 'unset', path };
     try {
-      const saved = await form.mutate([op], editRevision ?? settings.revision);
+      const saved = await form.mutate([
+        Object.keys(values).length ? { op: 'set', path, value: values } : { op: 'unset', path },
+      ], editRevision ?? settings.revision);
       if (saved) setEditRevision(undefined);
       setResult(saved ? 'saved' : 'failed');
     } catch { setResult('failed'); }
@@ -48,11 +59,12 @@ function ModelParameters({ model, settings, form, tr }) {
   </form>;
 }
 
-export function ProviderSettings({ provider, useSettings, form, remote, t }) {
-  const settings = useSettings(value => value);
-  const [models, setModels] = useState(null);
+export function ProviderSettings(props: SlotProps<'provider'> & ProviderCardExtrasOwnerProps) {
+  const { provider, useSettings, remote, t } = props;
+  const status = useSettings(value => value.status);
+  const [models, setModels] = useState<readonly ModelCatalogModel[] | false | null>(null);
   const [selected, select] = useState('');
-  const tr = (zh, en) => t('languageCode') === 'zh' ? zh : en;
+  const tr: Translate = (zh, en) => t('languageCode') === 'zh' ? zh : en;
   const providerId = provider.provider;
   useEffect(() => {
     let revision = 0;
@@ -68,15 +80,15 @@ export function ProviderSettings({ provider, useSettings, form, remote, t }) {
     const off = remote.$on('llm/models-updated', id => { if (id === providerId) void refresh(); });
     return () => { revision++; off(); };
   }, [remote, providerId]);
-  if (models === false || settings.status === 'unavailable') return <p role="alert">{tr('无法读取模型设置', 'Could not read model settings')}</p>;
-  if (!models || settings.status !== 'ready') return <p role="status">{t('loading')}</p>;
+  if (models === false || status === 'unavailable') return <p role="alert">{tr('无法读取模型设置', 'Could not read model settings')}</p>;
+  if (!models || status !== 'ready') return <p role="status">{t('loading')}</p>;
   const model = models.find(item => item.id === selected) ?? models[0];
   return <div className="tylo-provider">
     {!model ? tr('请先在推理引擎中加载模型。', 'Load a model in Inference engine first.') : <>
-      <select aria-label={tr('选择模型', 'Select model')} value={model.id} onChange={e => select(e.target.value)}>
+      <select aria-label={tr('选择模型', 'Select model')} value={model.id} onChange={e => { select(e.target.value); }}>
         {models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select>
-      <ModelParameters key={model.id} model={model} settings={settings} form={form} tr={tr} />
+      <ModelParameters key={model.id} model={model} {...props} tr={tr} />
     </>}
   </div>;
 }

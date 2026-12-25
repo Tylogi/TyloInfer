@@ -67,7 +67,7 @@ test('a damaged catalog releases both SQLite handles before the next startup', a
   const closing = t.mock.method(DatabaseSync.prototype, 'close');
   await assert.rejects(InferenceService.open({ directory }), { code: 'ERR_SQLITE_ERROR' });
   assert.equal(closing.mock.callCount(), 2);
-  assert.ok(closing.mock.calls.every(call => !call.this.isOpen));
+  assert.ok(closing.mock.calls.every(call => call.this instanceof DatabaseSync && !call.this.isOpen));
   await rm(path);
   const next = await InferenceService.open({ directory });
   await next.close();

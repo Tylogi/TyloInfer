@@ -14,7 +14,7 @@ test("nested object transactions roll back with their outer operation", () => {
       () =>
         db.transaction(() => {
           db.setSetting("outer", true);
-          db.transaction(() => db.setSetting("inner", true));
+          db.transaction(() => { db.setSetting("inner", true); });
           throw new Error("rollback");
         }),
       /rollback/,

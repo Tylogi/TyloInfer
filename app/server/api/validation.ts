@@ -5,7 +5,7 @@ import { messageParts, messages as validateMessages } from "../sessions/validati
 export function object(
   value: unknown,
   allowed?: readonly string[],
-): Record<string, unknown> {
+) {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new ServerError(400, "invalid_object", "Expected a JSON object");
   const result = value as Record<string, unknown>;
@@ -17,7 +17,7 @@ export function object(
   return result;
 }
 
-export function string(value: unknown, name: string, max = 4096): string {
+export function string(value: unknown, name: string, max = 4096) {
   if (
     typeof value !== "string" ||
     !value.trim() ||

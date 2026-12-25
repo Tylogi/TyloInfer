@@ -95,7 +95,7 @@ it('focuses absolute contrast on 1–8 bpw and saturates every 8-bit or higher p
   expect(precisionColor(16)).toBe('rgb(45,45,45)');
   expect(precisionColor(8)).toBe('rgb(45,45,45)');
   expect(precisionColor(8.4)).toBe(precisionColor(8.7));
-  const shade = (bpw: number) => Number(precisionColor(bpw).match(/\d+/)![0]);
+  const shade = (bpw: number) => Number(/\d+/.exec(precisionColor(bpw))![0]);
   expect(shade(4) - shade(4.3)).toBeLessThanOrEqual(9);
 });
 
@@ -106,7 +106,7 @@ it('uses a clamped grayscale precision scale that darkens with bpw', () => {
   colors.forEach((color, index) => {
     expect(color[0]).toBe(color[1]);
     expect(color[1]).toBe(color[2]);
-    if (index) color.forEach((channel, i) => expect(channel).toBeLessThan(colors[index - 1][i]));
+    if (index) color.forEach((channel, i) => { expect(channel).toBeLessThan(colors[index - 1][i]); });
   });
   expect(precisionColor(-1)).toBe(precisionColor(1));
   expect(precisionColor(33)).toBe(precisionColor(8));

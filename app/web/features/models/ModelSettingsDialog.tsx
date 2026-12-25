@@ -14,7 +14,9 @@ import { STUDIO_PATHS } from '../../navigation';
 import { useJobStore } from '../../stores/jobStore';
 import { useSettings } from '../settings/SettingsProvider';
 import type { useModelCatalog } from './useModelCatalog';
-export function ModelSettingsDialog({ catalog }: { catalog: ReturnType<typeof useModelCatalog> }) {
+interface ModelSettingsDialogProps { catalog: ReturnType<typeof useModelCatalog> }
+
+export function ModelSettingsDialog({ catalog }: ModelSettingsDialogProps) {
   const { refreshRuntime, studio } = useRuntime();
   const connectionScope = useConnectionScope();
   const artifact = catalog.artifacts.find(model => model.name === catalog.settingsModel);
@@ -25,7 +27,7 @@ export function ModelSettingsDialog({ catalog }: { catalog: ReturnType<typeof us
     && job.payload?.repo_id === flashNextDraft.repo_id && ['queued', 'running', 'cancelling'].includes(job.status)));
   const navigate = useNavigate();
   const [loadReady, setLoadReady] = useState(true);
-  useEffect(() => setLoadReady(true), [artifact?.id]);
+  useEffect(() => { setLoadReady(true); }, [artifact?.id]);
   return <ModelSettingsDialogView key={catalog.settingsModel ?? ''} catalog={catalog} loadReady={loadReady} onSave={catalog.saveModelSettings} refreshRuntime={() => refreshRuntime(false)} connectionScope={connectionScope}
     configureInstance={runtimeApi.configureInstance} apiEndpoint={jevEndpoint(studio?.service_url || getApiBaseUrl() || window.location.origin) ?? undefined}
     dflash2={artifact && <MtpAccelerationControls key={artifact.id} model={artifact} artifacts={catalog.artifacts} instance={instance}

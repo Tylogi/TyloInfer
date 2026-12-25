@@ -835,7 +835,7 @@ std::shared_ptr<engine::Output> submit_request(const engine::Engine& engine, eng
         if (error.reason == engine::AdmissionError::Reason::too_large)
             throw ApiError(413, "request_too_large", error.what());
         throw ApiError(429, "scheduler_busy", error.what());
-    } catch (const MfqResourceExhausted& error) {
+    } catch (const tyloi::ResourceExhausted& error) {
         throw ApiError(503, "resource_exhausted", error.what());
     }
 }

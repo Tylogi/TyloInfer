@@ -33,7 +33,7 @@ export function useChatAttachments(
 
 
   const selectAttachments = useCallback(
-    (files: FileList | null) => {
+    (files: ArrayLike<File> | null) => {
       if (!files) return;
       const next: PendingAttachment[] = [];
       for (const file of Array.from(files).slice(0, Math.max(0, 8 - latest.current.length))) {

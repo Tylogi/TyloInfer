@@ -649,7 +649,7 @@ int run_mfq_http_transport(
             add_session_metrics(result);
             set_json(res, result);
         } catch (const ApiError& error) { handle_api_error(res, error); }
-        catch (const MfqResourceExhausted& error) { set_json(res, error_body(error.what(), "resident_budget_exhausted"), 413); }
+        catch (const tyloi::ResourceExhausted& error) { set_json(res, error_body(error.what(), "resident_budget_exhausted"), 413); }
         catch (const std::exception& error) { set_json(res, error_body(error.what(), "server_error"), 500); }
     });
 

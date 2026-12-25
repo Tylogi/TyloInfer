@@ -1,19 +1,25 @@
-import { memoryPressureRows, type PressureSystem, type WeightRoles } from '@shared/features/models/memoryPressure';
+import { type MemoryPressureOptions, memoryPressureRows } from '@shared/features/models/memoryPressure';
 
-export function ModelPressureBars({ weights, roles, system, available, cacheBytes, moe, combineMoe, combineMemory, useTotalCapacity, showDetails = true, label, tr }: {
-  weights?: number | null;
-  roles?: WeightRoles;
-  system?: PressureSystem;
-  available?: number | null;
-  cacheBytes?: number;
-  moe?: boolean;
-  combineMoe?: boolean;
-  combineMemory?: boolean;
-  useTotalCapacity?: boolean;
+type ModelPressureBarsProps = MemoryPressureOptions & {
   showDetails?: boolean;
   label: string;
   tr(chinese: string, english: string): string;
-}) {
+};
+
+export function ModelPressureBars({
+  weights,
+  roles,
+  system,
+  available,
+  cacheBytes,
+  moe,
+  combineMoe,
+  combineMemory,
+  useTotalCapacity,
+  showDetails = true,
+  label,
+  tr,
+}: ModelPressureBarsProps) {
   const rows = memoryPressureRows({ weights, roles, system, available, cacheBytes, moe, combineMoe, combineMemory, useTotalCapacity });
   const bytes = (value?: number | null) => value == null ? '—' : `${(value / 2 ** 30).toFixed(1)} GiB`;
   return <div className="variant-memory-tiers">{rows.map(row => <div key={row.kind}>
@@ -29,12 +35,19 @@ export function ModelPressureBars({ weights, roles, system, available, cacheByte
   </div>)}</div>;
 }
 
-export function ModelMemoryPressure({ required, available, label, emptyLabel }: {
+interface ModelMemoryPressureProps {
   required?: number | null;
   available?: number | null;
   label: string;
   emptyLabel: string;
-}) {
+}
+
+export function ModelMemoryPressure({
+  required,
+  available,
+  label,
+  emptyLabel,
+}: ModelMemoryPressureProps) {
   const known = required != null && available != null && Number.isFinite(required)
     && Number.isFinite(available) && required >= 0 && available >= 0;
   const exhausted = known && available === 0 && required > 0;

@@ -80,5 +80,5 @@ export function useLogHistory(paused: boolean) {
     return () => { disposed = true; controller.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
   }, [ready, connectionRevision, paused, refreshVersion]);
   return { logs, requests, jobs: jobSnapshot, loading, error, updatedAt, ready,
-    refresh: () => setRefreshVersion((version) => version + 1) };
+    refresh: () => { setRefreshVersion((version) => version + 1); } };
 }

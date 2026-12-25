@@ -64,7 +64,7 @@ export function ChatComposer({
       return;
     submitting.current = true;
     try {
-      await onSend(draft.trim(), () => setDraft(sessionId, ''));
+      await onSend(draft.trim(), () => { setDraft(sessionId, ''); });
     } catch (error) {
       onError(error);
     } finally {
@@ -94,7 +94,7 @@ export function ChatComposer({
               <button
                 aria-label={tr('移除附件', 'Remove attachment')}
                 disabled={busy}
-                onClick={() => removeAttachment(attachment.id)}
+                onClick={() => { removeAttachment(attachment.id); }}
                 type="button"
               >
                 ×
@@ -107,7 +107,7 @@ export function ChatComposer({
         aria-label={tr('消息', 'Message')}
         disabled={!editable || busy}
         maxLength={32768}
-        onChange={(event) => setDraft(sessionId, event.target.value)}
+        onChange={(event) => { setDraft(sessionId, event.target.value); }}
         onKeyDown={(event) => {
           if (
             event.key === 'Enter' &&

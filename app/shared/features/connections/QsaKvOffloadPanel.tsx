@@ -37,7 +37,7 @@ export function QsaKvOffloadPanel({ model, context, enabled, budget, separateVra
     <div className="qsa-kv-heading">
       <div className="qsa-kv-title">
         <button type="button" className="qsa-kv-caret" aria-expanded={expanded} aria-controls={contentId}
-          aria-label={tr('流式稀疏注意力', 'Streaming Sparse Attention')} onClick={() => setExpanded(value => !value)}>
+          aria-label={tr('流式稀疏注意力', 'Streaming Sparse Attention')} onClick={() => { setExpanded(value => !value); }}>
           <CaretRightIcon size={14} aria-hidden="true" />
         </button>
         <strong>{tr('流式稀疏注意力', 'Streaming Sparse Attention')}</strong>
@@ -61,7 +61,7 @@ export function QsaKvOffloadPanel({ model, context, enabled, budget, separateVra
           <span>{separateVram ? tr('KV 显存常驻预算', 'Resident VRAM KV budget') : tr('KV 常驻预算', 'Resident KV budget')}</span>
           <div className="qsa-kv-input"><input type="number" step="any" min="0" max={2 ** 20}
             aria-label={separateVram ? tr('KV 显存常驻预算', 'Resident VRAM KV budget') : tr('KV 常驻预算', 'Resident KV budget')} value={budget} disabled={!supported || disabled}
-            onChange={event => onBudgetChange(event.target.value)} onBlur={onBudgetBlur} /><span>GiB</span></div>
+            onChange={event => { onBudgetChange(event.target.value); }} onBlur={onBudgetBlur} /><span>GiB</span></div>
         </label>
         {separateVram && <label className="qsa-kv-field" title={tr('留空根据可用内存自动设置；0 表示直接溢出到 SSD。', 'Leave empty to size from available RAM; zero spills directly to SSD.')}>
           <span>{tr('内存流式 KV 预算', 'RAM streaming KV budget')}</span>

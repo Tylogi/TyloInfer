@@ -1,9 +1,9 @@
 import { useSharedDisplay } from '@shared/presentation';
 import { formatNumber } from '@shared/formatters';
-import type { ModelCatalog } from '@shared/types/catalog';
+import type { ModelCatalogProps } from '@shared/types/catalog';
 import '@shared/features/models/model-delete.css';
 
-export function ModelDeleteDialog({ catalog }: { catalog: ModelCatalog }) {
+export function ModelDeleteDialog({ catalog }: ModelCatalogProps) {
   const { tr, Dialog } = useSharedDisplay();
   const { modelDeletion: plan, busy, cancelModelDeletion, confirmModelDeletion, deletionTriggerRef } = catalog;
   if (!plan) return null;

@@ -114,7 +114,7 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
     expect(MAIN).toContain('static getDerivedStateFromError');
     expect(MAIN).toContain('<FailureView');
     expect(MAIN).toContain('detail={this.state.error.message || this.state.error.name}');
-    expect(MAIN).toContain('onRetry={() => window.location.reload()}');
+    expect(MAIN).toContain('onRetry={() => { window.location.reload(); }}');
     expect(readSources('app/FailurePage.tsx')).toContain('role="alert"');
     expect(MAIN).toContain('<AppErrorBoundary>');
   });
@@ -184,7 +184,7 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
     expect(overview).toContain('className="overview-models-panel"');
     expect(overview).toContain('names.map(name =>');
     expect(overview).toContain('candidate.model === name && candidate.state !== \'failed\'');
-    expect(overview).toContain('onClick={() => selectModel(name)}');
+    expect(overview).toContain('onClick={() => { selectModel(name); }}');
     expect(STYLES).toContain('.overview-model-grid {');
   });
 

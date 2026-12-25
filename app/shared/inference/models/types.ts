@@ -178,7 +178,7 @@ export interface LoadPlan {
   availableBytes: number | null;
   usable: boolean;
   reason?: string;
-  components: Array<{ name: string; bytes: number }>;
+  components: { name: string; bytes: number }[];
   settings: LoadOptions;
 }
 export interface ModelResources {
@@ -218,7 +218,7 @@ export interface ModelAnalysisGraph {
   topology?: { text_layers?: number; vision_layers?: number; predictor_layers?: number };
   optional_components?: Record<string, boolean>;
   capabilities?: string[];
-  components?: Array<{
+  components?: {
     kind: string;
     tensor_root: string;
     implementation: string;
@@ -226,7 +226,7 @@ export interface ModelAnalysisGraph {
     input_contract?: string;
     position_policy?: string;
     requires?: string[];
-  }>;
+  }[];
 }
 export interface ModelAnalysis {
   architecture?: string;

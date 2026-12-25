@@ -5,11 +5,21 @@ import type { LoadContextDefaults } from './loadContextDefaults';
 import { ModelLoadMemoryEstimate } from './ModelLoadMemoryEstimate';
 import { ModelLoadContextView } from '@shared/features/models/ModelLoadContextView';
 
-export function ModelLoadContext({ value, onChange, onReadyChange, disabled = false, models = [], runtime, deviceIds = [] }: {
+interface ModelLoadContextProps {
   value: LoadContextDefaults; onChange(value: LoadContextDefaults): void; disabled?: boolean;
   models?: ModelArtifact[]; runtime?: RuntimeStatus | null; deviceIds?: string[];
   onReadyChange?: (ready: boolean) => void;
-}) {
+}
+
+export function ModelLoadContext({
+  value,
+  onChange,
+  onReadyChange,
+  disabled = false,
+  models = [],
+  runtime,
+  deviceIds = [],
+}: ModelLoadContextProps) {
   const [policy, setPolicy] = useState<RuntimeContextPolicy | null>(null);
   const model = models.length === 1 ? models[0] : undefined;
   useEffect(() => {

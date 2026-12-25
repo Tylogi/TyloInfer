@@ -248,6 +248,7 @@ test('replacement at the same path keeps the live identity until an explicit rel
   await service.models.refresh();
   const live = await model.status();
   assert.equal(live.summary?.architecture, initial.summary?.architecture);
+  assert.ok(live.runtime && initial.runtime);
   assert.equal(live.runtime.instance_id, initial.runtime.instance_id);
   assert.match(live.error ?? '', /changed/i);
   await assert.rejects(model.generate([{ role: 'user', content: 'ab' }]).next(), { code: 'model_changed' });
@@ -255,6 +256,7 @@ test('replacement at the same path keeps the live identity until an explicit rel
   await assert.rejects(model.loadPlan(), { code: 'model_changed' });
   await model.load({ contextSize: 128 });
   const next = await model.status();
+  assert.ok(next.runtime);
   assert.notEqual(next.runtime.instance_id, initial.runtime.instance_id);
   assert.equal(next.summary?.architecture, 'qwen4_text');
   assert.equal((await model.capabilities()).model_type, 'qwen4');
@@ -274,7 +276,7 @@ test('native configuration reload preserves the worker weight budget and still g
   const model = await runtime.models.register(path);
   await model.load({ contextSize: 128 });
   const capabilities = (await model.status()).runtime;
-  if (!capabilities.resident_weight_dynamic_budget) return t.skip('Worker has no dynamic weight budget');
+  if (!capabilities?.resident_weight_dynamic_budget) { t.skip('Worker has no dynamic weight budget'); return; }
   await model.unload();
   const weightBytes = 256 * 1024 * 1024;
   await runtime.models.policy.configure({ weightBytes });
@@ -282,6 +284,7 @@ test('native configuration reload preserves the worker weight budget and still g
   const previous = (await model.status()).runtime;
   await model.configure({ contextSize: 256 });
   const current = (await model.status()).runtime;
+  assert.ok(previous && current);
   assert.notEqual(previous.instance_id, current.instance_id);
   assert.equal(current.resident_weight_budget_bytes, weightBytes);
   const prefixHotBytes = 16 * 1024 * 1024;
@@ -292,7 +295,7 @@ test('native configuration reload preserves the worker weight budget and still g
     await runtime.models.policy.configure({ prefixRamBytes });
     await runtime.models.policy.configure({ prefixHotBytes });
     const after = (await model.status()).runtime;
-    assert.equal(after.prefix_cache_ram_max_bytes, prefixRamBytes);
+    assert.equal(after?.prefix_cache_ram_max_bytes, prefixRamBytes);
   }
   const events = [];
   for await (const event of model.generate([{ role: 'user', content: 'ab' }], { maxTokens: 2, topK: 1 }))
@@ -318,7 +321,7 @@ test(
       maxRequests: 2,
     });
     const model = await runtime.models.register(path);
-    const metadata = await runtime.models.inspect(model.record);
+    const metadata = await runtime.models.inspect(model['record']);
     const cli = JSON.parse(
       execFileSync(executable, ['--model', path, '--inspect-model-json'], { encoding: 'utf8' }),
     );
@@ -349,7 +352,7 @@ test(
     assert.equal(events.at(-1), 'usage');
     await sleep(550);
     const first = (await model.status()).runtime;
-    assert.ok(first.sequence >= 1);
+    assert.ok(first?.activity && typeof first.sequence === 'number' && first.sequence >= 1);
     assert.equal(first.instance_id, first.activity.instance_id);
     const transport = runtime.models.options.host!;
     const unload = t.mock.method(transport, 'request');
@@ -360,7 +363,7 @@ test(
     await assert.rejects(model.unload(), /temporary transport failure/);
     unload.mock.restore();
     assert.equal(model.describe().state, 'loaded');
-    assert.equal((await model.status()).runtime.instance_id, first.instance_id);
+    assert.equal((await model.status()).runtime?.instance_id, first.instance_id);
     const beforeUnload = await runtime.hardware();
     await model.unload();
     const snapshots = await Promise.all(Array.from({ length: 8 }, () => runtime!.hardware()));
@@ -376,7 +379,7 @@ test(
     assert.equal((await runtime.hardware()).engines, 0);
     await model.load();
     await sleep(550);
-    assert.notEqual((await model.status()).runtime.instance_id, first.instance_id);
+    assert.notEqual((await model.status()).runtime?.instance_id, first.instance_id);
   },
 );
 
@@ -438,8 +441,9 @@ test('batch cancellation leaves sibling streams, subsequent requests and graph r
     assert.equal(model.describe().activeRequests, 0);
     for (let retry = 0; retry < 100; ++retry) {
       const state = (await model.status()).runtime;
+      assert.ok(state);
       if (state.continuous_batching_requests === undefined ||
-          (state.continuous_batching_requests >= requests && !state.continuous_batching_active &&
+          (Number(state.continuous_batching_requests) >= requests && !state.continuous_batching_active &&
            !state.continuous_batching_prefilling)) return state;
       await sleep(50);
     }
@@ -454,9 +458,9 @@ test('batch cancellation leaves sibling streams, subsequent requests and graph r
   await Promise.all([generate(2), generate(0)]);
   const reused = await idle(8);
   assert.equal(reused.instance_id, before.instance_id);
-  if (before.continuous_batching_cuda_graph_replays > 0) {
-    assert.ok(after.continuous_batching_cuda_graph_replays > before.continuous_batching_cuda_graph_replays);
-    assert.ok(reused.continuous_batching_cuda_graph_replays > after.continuous_batching_cuda_graph_replays);
+  if (Number(before.continuous_batching_cuda_graph_replays) > 0) {
+    assert.ok(Number(after.continuous_batching_cuda_graph_replays) > Number(before.continuous_batching_cuda_graph_replays));
+    assert.ok(Number(reused.continuous_batching_cuda_graph_replays) > Number(after.continuous_batching_cuda_graph_replays));
   }
 });
 
@@ -531,6 +535,7 @@ test('manual and automatic context use compatible default INT8 prefixes on CUDA'
     assert.equal(plan.precision, precision);
     await model.load();
     const status = (await model.status()).runtime;
+    assert.ok(status);
     assert.equal(status.kv_quantization_bits, precision === 16 ? 0 : precision);
     const events = await Array.fromAsync(model.generate(
       [{ role: 'user', content: 'ab'.repeat(170) }], { topK: 1, maxTokens: 3, prefixCache: true },
@@ -566,6 +571,7 @@ test('named and anonymous requests honor cache opt-out across model reloads', na
   for (const enabled of [true, false]) {
     await model.load({ contextSize: 128, prefixCache: enabled, prefixCacheDiskBytes: 0 });
     const status = (await model.status()).runtime;
+    assert.ok(status);
     assert.equal(await ask('same'), 0);
     assert.equal(await ask('same', false), 0);
     const reused = await ask('same', true);
@@ -577,7 +583,8 @@ test('named and anonymous requests honor cache opt-out across model reloads', na
       await assert.rejects(model.cache('budget', { ram_target_bytes: 1024 ** 2 }), { code: 'prefix_cache_disabled' });
       assert.equal(await ask(undefined, true), 0);
       assert.equal(await ask('same', true), 0);
-      assert.equal(await ask('same'), 0);
+      assert.ok(status);
+    assert.equal(await ask('same'), 0);
     }
     assert.equal(model.describe().activeRequests, 0);
     await model.unload();
@@ -768,13 +775,13 @@ test(
     await checkpoint(path);
     await host.start(executable);
     const summary = await host.request('model.inspect', { path, companions: [] });
-    assert.ok(summary.tensor_count > 1);
+    assert.ok(typeof summary.tensor_count === 'number' && summary.tensor_count > 1);
     assert.equal(summary.tensors, undefined);
     const page = await host.request('model.inspect', { path, companions: [], offset: 1, limit: 2 });
-    assert.equal(Object.keys(page.tensors).length, 2);
+    assert.equal(Object.keys(page.tensors ?? {}).length, 2);
     const batch = await Promise.all(Array.from({ length: 8 }, (_, offset) =>
       host.request('model.inspect', { path, companions: [], offset, limit: 1 })));
-    for (const entry of batch) assert.equal(Object.keys(entry.tensors).length, 1);
+    for (const entry of batch) assert.equal(Object.keys(entry.tensors ?? {}).length, 1);
     // Obsolete panel reads must not fill the host queue ahead of a live inspection.
     const abandoned = Array.from({ length: 96 }, () => {
       const controller = new AbortController();
@@ -944,7 +951,7 @@ test('chat draft controls reach native sampling and both response modes return i
     const response = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        model: model.id, messages: [{ role: 'user', content: 'ab' }],
+        model: model.name, messages: [{ role: 'user', content: 'ab' }],
         max_tokens: 3, top_k: 1, enable_mtp: stream, mtp_max_draft_tokens: 2,
         stream, stream_options: { include_usage: true },
       }),
@@ -957,9 +964,8 @@ test('chat draft controls reach native sampling and both response modes return i
     assert.ok(Number.isFinite(body.mfq_metrics.prefill_tps));
     assert.ok(Number.isFinite(body.mfq_metrics.ttft_ms));
     assert.equal(body.mfq_metrics.sampling, undefined);
-    const [entry] = models.metrics(model.id, 1) as Array<{ metrics: { sampling: Record<string, unknown> } }>;
-    assert.equal(entry!.metrics.sampling.enable_mtp, stream);
-    assert.equal(entry!.metrics.sampling.mtp_max_draft_tokens, 2);
+    const [entry] = models.metrics(model.id, 1);
+    assert.partialDeepStrictEqual(entry?.metrics, { sampling: { enable_mtp: stream, mtp_max_draft_tokens: 2 } });
   }
 });
 
@@ -990,8 +996,9 @@ test('live acceptance checks the Server and unloads only the model it started', 
     const { stdout } = await promisify(execFile)(process.execPath, args);
     const report = JSON.parse(stdout);
     assert.equal(report.status, 'pass');
-    const passed = report.checks.filter((item: { status: string }) => item.status === 'pass')
-      .map((item: { check: string }) => item.check);
+    const checks: { status: string; check: string }[] = report.checks;
+    const passed = checks.filter((item) => item.status === 'pass')
+      .map((item) => item.check);
     for (const name of ['chat_cold', 'chat_warm_sse', 'agent_anthropic_sse']) assert.ok(passed.includes(name));
     assert.equal(passed.includes('model_unload'), !preloaded);
     assert.equal(model.describe().state, preloaded ? 'loaded' : 'unloaded');
@@ -999,7 +1006,7 @@ test('live acceptance checks the Server and unloads only the model it started', 
 });
 
 test('QSA reports the loaded packed KV precision and clears it when switching to block encoding', native, async t => {
-  if (process.platform === 'darwin') return t.skip('requires the CUDA block cache');
+  if (process.platform === 'darwin') { t.skip('requires the CUDA block cache'); return; }
   const directory = await mkdtemp(join(tmpdir(), 'tylo-packed-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, 'tiny');
@@ -1040,7 +1047,7 @@ test('QSA reports the loaded packed KV precision and clears it when switching to
 
 test('cancel during visual preparation frees the request while the host still owns the files', native, async t => {
   if (process.platform === 'darwin' || ['ffmpeg', 'ffprobe'].some(name => spawnSync(name, ['-version']).status !== 0))
-    return t.skip('requires CUDA, ffmpeg and ffprobe');
+    { t.skip('requires CUDA, ffmpeg and ffprobe'); return; }
   const directory = await mkdtemp(join(tmpdir(), 'tylo-cancel-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, 'tiny');
@@ -1089,7 +1096,7 @@ test('cancel during visual preparation frees the request while the host still ow
 
 async function verifyVideoSession(t: TestContext, family: 'qwen4' | 'qwen3_5') {
   if (process.platform === 'darwin' || ['ffmpeg', 'ffprobe'].some(name => spawnSync(name, ['-version']).status !== 0))
-    return t.skip('requires CUDA, ffmpeg and ffprobe');
+    { t.skip('requires CUDA, ffmpeg and ffprobe'); return; }
   const directory = await mkdtemp(join(tmpdir(), 'tylo-video-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, 'tiny');
@@ -1164,7 +1171,7 @@ async function verifyVideoSession(t: TestContext, family: 'qwen4' | 'qwen3_5') {
         const rejected = await fetch('http://127.0.0.1:' + port + '/v1/chat/completions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-TyloInfer-Session-Id': session.id },
-          body: JSON.stringify({ model: model.id, messages: [{ role: 'user', content: 'rejected' }], max_tokens: 4 }),
+          body: JSON.stringify({ model: model.name, messages: [{ role: 'user', content: 'rejected' }], max_tokens: 4 }),
         });
         assert.equal(rejected.status, 409, await rejected.text());
         assert.equal(session.snapshot().revision, revision);
@@ -1173,7 +1180,7 @@ async function verifyVideoSession(t: TestContext, family: 'qwen4' | 'qwen3_5') {
       const response = await fetch('http://127.0.0.1:' + port + '/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-TyloInfer-Session-Id': session.id },
-        body: JSON.stringify({ model: model.id, messages: [{ role: 'user', content }], max_tokens: 4, top_k: 1 }),
+        body: JSON.stringify({ model: model.name, messages: [{ role: 'user', content }], max_tokens: 4, top_k: 1 }),
       });
       const result = await response.json();
       assert.equal(response.status, 200, JSON.stringify(result));
@@ -1235,7 +1242,7 @@ for (const family of ['D1', 'D3'] as const) {
       const { port } = await api.listen('127.0.0.1', 0);
       const call = (path: string, extra: Record<string, unknown> = {}) => fetch('http://127.0.0.1:' + port + path, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: model.id, state: 'A green circle.',
+        body: JSON.stringify({ model: model.name, state: 'A green circle.',
           questions: { green: { type: 'noul', instructions: 'Does the input mention green?' } }, ...extra }),
       });
       const check = async (response: Response) => {
@@ -1255,7 +1262,7 @@ for (const family of ['D1', 'D3'] as const) {
           return;
         }
         if (['ffmpeg', 'ffprobe'].some(name => spawnSync(name, ['-version']).status !== 0))
-          return child.skip('requires ffmpeg and ffprobe');
+          { child.skip('requires ffmpeg and ffprobe'); return; }
         const png = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=green:size=256x256',
           '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-']);
         const clip = join(directory, 'sample.mp4');

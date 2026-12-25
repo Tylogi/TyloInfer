@@ -30,7 +30,7 @@ export function InferenceDefaultsPanel() {
                 <textarea
                   aria-label={tr('系统提示词', 'System prompt')}
                   className="server-prompt-input"
-                  onChange={(event) => updateInference({ systemPrompt: event.target.value })}
+                  onChange={(event) => { updateInference({ systemPrompt: event.target.value }); }}
                   placeholder={tr('系统提示词', 'System prompt')}
                   rows={2}
                   value={settings.systemPrompt}
@@ -47,7 +47,7 @@ export function InferenceDefaultsPanel() {
                     className="server-number-input"
                     max={2147483647}
                     min={1}
-                    onChange={(event) => updateInference({ maxTokens: Number(event.target.value) })}
+                    onChange={(event) => { updateInference({ maxTokens: Number(event.target.value) }); }}
                     type="number"
                     value={settings.inheritModelDefaults
                       ? modeTemplateSettings(settings, 'text', runtime, realtime).maxTokens
@@ -66,8 +66,7 @@ export function InferenceDefaultsPanel() {
                     aria-label={tr('温度', 'Temperature')}
                     max={2}
                     min={0}
-                    onChange={(event) =>
-                      updateInference({ temperature: Number(event.target.value) })
+                    onChange={(event) => { updateInference({ temperature: Number(event.target.value) }); }
                     }
                     step={0.05}
                     type="range"

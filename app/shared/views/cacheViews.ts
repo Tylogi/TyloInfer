@@ -20,7 +20,7 @@ export async function readPrefixPages(
     while (cursor < models.length) {
       group.signal.throwIfAborted();
       const index = cursor++;
-      const model = models[index];
+      const model = models[index]!;
       const page = await read(model.id, query, group.signal);
       const entries = [...page.entries];
       while (entries.length < page.matched) {

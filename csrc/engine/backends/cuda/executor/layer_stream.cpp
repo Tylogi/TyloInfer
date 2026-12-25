@@ -152,7 +152,7 @@ struct LayerStream::Impl {
             const cuda::PinnedReclaimPause optional;
             image->bytes = cuda::empty({static_cast<std::int64_t>(layer.size)},
                 TensorOptions{}.device(kCPU).dtype(kUInt8));
-        } catch (const MfqResourceExhausted&) { return {}; }
+        } catch (const ResourceExhausted&) { return {}; }
         catch (const std::bad_alloc&) { return {}; }
         image->file_bytes = file_bytes;
         for (const auto& fragment : layer.fragments) {
@@ -405,7 +405,7 @@ void LayerStream::allocate_host(std::size_t bytes) {
         try {
             layer.packed = cuda::empty({static_cast<std::int64_t>(bytes)},
                 TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true));
-        } catch (const MfqResourceExhausted&) {
+        } catch (const ResourceExhausted&) {
             // The driver can reject pinning before ordinary RAM runs out.
             impl_->pack_host = false;
         }

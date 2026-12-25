@@ -8,7 +8,7 @@ for (const language of ['zh-CN', 'en'] as const) {
     await page.goto('/runtime');
     const panel = page.getByRole('tabpanel');
     await expect(panel.getByText(longName, { exact: true })).toBeVisible();
-    await expect(panel.getByRole('switch')).toHaveCount(2);
+    await expect(panel.getByRole('switch')).toHaveCount(3);
     await expect(panel.getByRole('combobox')).toHaveCount(2);
     for (const width of testInfo.project.name === 'mobile' ? [390] : [1440, 1024]) {
       await page.setViewportSize({ width, height: 900 });

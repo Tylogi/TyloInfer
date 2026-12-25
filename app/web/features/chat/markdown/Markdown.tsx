@@ -91,7 +91,7 @@ const customMarked = new Marked({
   breaks: true,
   gfm: true,
   renderer: {
-    code({ text, lang }: { text: string; lang?: string }) {
+    code({ text, lang }) {
       const { rawLang, normalizedLang, grammar } = resolveLanguage(lang);
       const displayLang = rawLang || 'text';
       const langClass = rawLang ? `language-${rawLang}` : 'language-text';
@@ -213,9 +213,10 @@ export const Markdown = memo(function Markdown({
     return () => {
       disposed = true;
       timers.forEach(clearTimeout);
-      buttons.forEach((button) => button.remove());
+      buttons.forEach((button) => { button.remove(); });
     };
   }, [html, live]);
 
+  // eslint-disable-next-line react-dom/no-dangerously-set-innerhtml -- DOMPurify sanitizes the rendered Markdown above.
   return <div className="rich-text" dangerouslySetInnerHTML={markup} ref={rootRef} />;
 });

@@ -1,3 +1,5 @@
+import type { EngineLogEntry } from '../engine.ts';
+import type { GenerationEvent } from '../types.ts';
 import type { NativeHost } from '../native-host.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -55,6 +57,8 @@ export interface ModelsOptions {
   hardware?: () => Promise<Hardware>;
 }
 
+type LocalProjector = ModelRecord & { path: string };
+
 export interface ModelRecord {
   signature?: string;
   tqParts?: string[];
@@ -80,6 +84,14 @@ export interface RemoteNode {
   enabled: boolean;
   keyEnvironment?: string;
   models?: Record<string, string>;
+  health?: { healthy: boolean; error?: string; checkedAt: string };
+}
+
+export interface ModelProfile {
+  id?: string;
+  name: string;
+  modelId: string;
+  options: LoadOptions;
 }
 
 function localModelId(path: string) {
@@ -106,6 +118,8 @@ function inspectionFailed(error: unknown) {
   return error instanceof RangeError || error instanceof ServerError && error.code === 'model_inspection_failed';
 }
 
+interface ModelListOptions { refresh?: boolean; includeComponents?: boolean }
+type RemoteNodeInput = Omit<RemoteNode, 'id' | 'health'> & Partial<Pick<RemoteNode, 'id'>>;
 const metricSums = [
   'requests', 'promptTokens', 'completionTokens', 'decodeTokens', 'prefillTokens',
   'cachedTokens', 'timedPrefillTokens', 'timedDecodeTokens', 'prefillMs', 'decodeMs', 'ttftSum', 'ttftCount',
@@ -134,7 +148,7 @@ export class Models {
   private closed = false;
   private remoteActive = new Map<string, number>();
   private readonly nodeRefreshes = new Map<string, { scope: RequestLifetime; pending: Promise<void> }>();
-  private remoteHealth = new Map<string, { healthy: boolean; error?: string; checkedAt: string }>();
+  private remoteHealth = new Map<string, RemoteNode['health']>();
 
   constructor(database: Database, options: ModelsOptions) {
     this.database = database;
@@ -174,13 +188,13 @@ export class Models {
     this.policy = new ModelPolicy(this);
   }
 
-  async list(options: { refresh?: boolean; includeComponents?: boolean } = {}, signal?: AbortSignal): Promise<ModelDescription[]> {
+  async list(options: ModelListOptions = {}, signal?: AbortSignal): Promise<ModelDescription[]> {
     this.assertOpen();
     signal?.throwIfAborted();
     if (!this.initialized || options.refresh) await this.refresh(signal);
     signal?.throwIfAborted();
     return this.records()
-      .filter(record => !secondaryShard(record) && (options.includeComponents || !record.gguf?.component))
+      .filter(record => !secondaryShard(record) && (options.includeComponents === true || !record.gguf?.component))
       .map((record) => this.object(record).describe())
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   }
@@ -189,32 +203,29 @@ export class Models {
     if (this.closed) throw new ServerError(503, 'models_closed', 'Models are shutting down');
   }
 
-  async get(idOrAlias: string, signal?: AbortSignal): Promise<Model> {
+  async get(selector: string, signal?: AbortSignal, scope: 'internal' | 'public' = 'internal'): Promise<Model> {
     this.assertOpen();
     signal?.throwIfAborted();
     if (!this.initialized) await this.refresh(signal);
     signal?.throwIfAborted();
-    return this.object(this.lookup(idOrAlias));
-  }
-
-  private lookup(idOrAlias: string): ModelRecord {
-    let record = this.record(idOrAlias);
+    let record = scope === 'internal' ? this.record(selector) : undefined;
     if (!record) {
       const alias = this.database.connection
         .prepare('SELECT model_id FROM model_aliases WHERE alias=?')
-        .get(idOrAlias) as { model_id: string } | undefined;
+        .get(selector) as { model_id: string } | undefined;
       if (alias) record = this.record(alias.model_id);
     }
     if (!record) {
-      const matches = this.records().filter((item) => item.name === idOrAlias);
+      const matches = this.records().filter(item => item.name === selector);
       if (matches.length > 1)
-        throw new ServerError(409, 'ambiguous_model', 'Use a model ID or an unambiguous alias');
+        throw new ServerError(409, 'ambiguous_model', 'Use a unique model name or alias');
       record = matches[0];
     }
-    if (!record) throw new ServerError(404, 'model_not_found', `Unknown model: ${idOrAlias}`);
+    if (!record || (scope === 'public' && (record.id === selector || record.gguf?.component || secondaryShard(record))))
+      throw new ServerError(404, 'model_not_found', `Unknown model: ${selector}`);
     if (secondaryShard(record))
       throw new ServerError(422, 'model_component', 'Load the main checkpoint for this TQ shard');
-    return record;
+    return this.object(record);
   }
 
   private object(record: ModelRecord): Model {
@@ -508,7 +519,7 @@ export class Models {
     }
   }
 
-  private async projectorSummary(model: ModelRecord, projector: ModelRecord & { path: string }, signal: AbortSignal) {
+  private async projectorSummary(model: ModelRecord, projector: LocalProjector, signal: AbortSignal) {
     const signature = projector.signature;
     if (!signature || await realpath(projector.path).catch(() => null) !== projector.path) return;
     if (model.projector?.signature === signature && !this.needsYarnInspection(model.projector.summary)) return model.projector;
@@ -525,10 +536,10 @@ export class Models {
     }
   }
 
-  aliases(): Array<{ alias: string; modelId: string }> {
+  aliases(): { alias: string; modelId: string }[] {
     return this.database.connection
       .prepare('SELECT alias,model_id AS modelId FROM model_aliases ORDER BY alias')
-      .all() as Array<{ alias: string; modelId: string }>;
+      .all() as { alias: string; modelId: string }[];
   }
 
   async setAlias(alias: string, id: string): Promise<void> {
@@ -540,10 +551,10 @@ export class Models {
       );
     const model = await this.get(id);
     const conflict = this.records().find(
-      (item) => (item.id === alias || item.name === alias) && item.id !== model.id,
+      (item) => item.id === alias || (item.name === alias && item.id !== model.id),
     );
     if (conflict)
-      throw new ServerError(409, 'alias_conflict', 'Alias conflicts with another model identity');
+      throw new ServerError(409, 'alias_conflict', 'Alias conflicts with a model identity');
     const current = this.database.connection
       .prepare('SELECT model_id FROM model_aliases WHERE alias=?')
       .get(alias) as { model_id: string } | undefined;
@@ -688,7 +699,7 @@ export class Models {
     this.localReservations.delete(id);
   }
 
-  recordLog(id: string, entry: { time: string; message: string }): void {
+  recordLog(id: string, entry: EngineLogEntry): void {
     this.database.connection
       .prepare('INSERT INTO model_logs(model_id,time,message) VALUES(?,?,?)')
       .run(id, entry.time, entry.message);
@@ -697,10 +708,10 @@ export class Models {
       .run();
   }
 
-  logs(id: string): Array<{ time: string; message: string }> {
+  logs(id: string) {
     const rows = this.database.connection
       .prepare('SELECT time,message FROM model_logs WHERE model_id=? ORDER BY id DESC LIMIT 1000')
-      .all(id) as Array<{ time: string; message: string }>;
+      .all(id) as EngineLogEntry[];
     return rows.reverse();
   }
 
@@ -889,7 +900,7 @@ export class Models {
 
   private storedNodes(): RemoteNode[] {
     return (
-      this.database.connection.prepare('SELECT record FROM model_nodes').all() as Array<{ record: string }>
+      this.database.connection.prepare('SELECT record FROM model_nodes').all() as { record: string }[]
     ).map((row) => JSON.parse(row.record) as RemoteNode);
   }
 
@@ -907,7 +918,7 @@ export class Models {
     return nodes.map((node) => ({ ...node, health: this.remoteHealth.get(node.id) }));
   }
 
-  saveNode(input: Omit<RemoteNode, 'id'> & { id?: string }): RemoteNode {
+  saveNode(input: RemoteNodeInput): RemoteNode {
     if (
       typeof input.name !== 'string' ||
       !input.name.trim() ||
@@ -1117,11 +1128,11 @@ export class Models {
     else this.remoteActive.set(id, count - 1);
   }
 
-  profiles(): Array<{ id: string; name: string; modelId: string; options: LoadOptions }> {
+  profiles() {
     return (
       this.database.connection
         .prepare('SELECT id,name,model_id,options FROM model_profiles')
-        .all() as Array<{ id: string; name: string; model_id: string; options: string }>
+        .all() as { id: string; name: string; model_id: string; options: string }[]
     ).map((row) => ({
       id: row.id,
       name: row.name,
@@ -1130,12 +1141,7 @@ export class Models {
     }));
   }
 
-  async saveProfile(input: {
-    id?: string;
-    name: string;
-    modelId: string;
-    options: LoadOptions;
-  }): Promise<string> {
+  async saveProfile(input: ModelProfile) {
     const model = await this.get(input.modelId);
     model.validateSettings(input.options);
     const id = input.id ?? randomUUID();
@@ -1228,7 +1234,7 @@ export class Models {
     return { ...totals, ttftMs: ttftCount ? ttftSum / ttftCount : null };
   }
 
-  metrics(modelId?: string, limit = 100): unknown[] {
+  metrics(modelId?: string, limit = 100) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000)
       throw new ServerError(400, 'invalid_limit', 'Metric limit must be between 1 and 1000');
     const rows = (
@@ -1239,19 +1245,19 @@ export class Models {
         : this.database.connection
             .prepare('SELECT * FROM model_metrics ORDER BY id DESC LIMIT ?')
             .all(limit)
-    ) as Array<{
+    ) as {
       id: number;
       model_id: string;
       created_at: string;
       usage: string;
       metrics: string;
-    }>;
+    }[];
     return rows.map((row) => ({
       id: row.id,
       modelId: row.model_id,
       createdAt: row.created_at,
-      usage: JSON.parse(row.usage),
-      metrics: JSON.parse(row.metrics),
+      usage: JSON.parse(row.usage) as GenerationEvent['usage'] | null,
+      metrics: JSON.parse(row.metrics) as GenerationEvent['metrics'] | null,
     }));
   }
 

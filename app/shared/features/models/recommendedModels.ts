@@ -52,7 +52,8 @@ export function repositoryLabel(model: OfficialModelInfo): string {
   if (/-GSQ-RCO-GGUF$/i.test(repo)) return 'GSQ-RCO';
   if (/-Gyro-GGUF$/i.test(repo)) return 'Gyro';
   if (/^sensenova\//i.test(repo)) return 'SenseNova';
-  return repo.split('/')[0].toLowerCase() === 'unsloth' ? 'Unsloth' : repo.split('/')[0];
+  const [owner = ''] = repo.split('/');
+  return owner.toLowerCase() === 'unsloth' ? 'Unsloth' : owner;
 }
 
 export function recommendedCatalog(official: OfficialModelInfo[]): OfficialModelInfo[] {
@@ -90,7 +91,7 @@ export function groupRecommendations(models: OfficialModelInfo[]): RecommendedMo
     const group: RecommendedModelGroup = groups.get(key) ?? { key, name, gguf: [], tq: [], manufacturer: details?.manufacturer ?? 'other',
       parameters: details?.parameters ?? Infinity, description: details?.description ?? [model.description_zh, model.description] };
     if (repositoryLabel(model) === 'TQ') {
-      if (!group.tq.length || (model.updated_at ?? '') > (group.tq[0].updated_at ?? '')) group.tq = [model];
+      if (!group.tq.length || (model.updated_at ?? '') > (group.tq[0]!.updated_at ?? '')) group.tq = [model];
     } else if (!group.gguf.some(item => item.selected_source.repo_id.toLowerCase() === model.selected_source.repo_id.toLowerCase())) group.gguf.push(model);
     groups.set(key, group);
   }

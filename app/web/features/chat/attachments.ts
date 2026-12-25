@@ -46,7 +46,7 @@ export const MAX_DOCUMENT_BYTES = 64 * 1024 * 1024;
 
 
 export function isTextDocument(file: File): boolean {
-  const extension = file.name.toLowerCase().match(/\.[^.]+$/)?.[0] ?? "";
+  const extension = (/\.[^.]+$/.exec(file.name.toLowerCase()))?.[0] ?? "";
   return (
     file.type.startsWith("text/") ||
     ["application/json", "application/xml", "application/yaml"].includes(file.type) ||
@@ -94,7 +94,7 @@ export async function mediaMetadata(
           callback();
         };
         const timeout = window.setTimeout(
-          () => finish(() => reject(new Error("Unable to read video metadata"))),
+          () => { finish(() => reject(new Error("Unable to read video metadata"))); },
           15_000,
         );
         video.preload = "metadata";
@@ -103,12 +103,12 @@ export async function mediaMetadata(
           const height = video.videoHeight;
           const durationMs = Math.round(video.duration * 1000);
           if (!width || !height || !Number.isFinite(durationMs)) {
-            finish(() => reject(new Error("Unable to read video metadata")));
+            finish(() => { reject(new Error("Unable to read video metadata")); });
             return;
           }
-          finish(() => resolve({ width, height, duration_ms: durationMs }));
+          finish(() => { resolve({ width, height, duration_ms: durationMs }); });
         };
-        video.onerror = () => finish(() => reject(new Error("Unable to read video metadata")));
+        video.onerror = () => { finish(() => reject(new Error("Unable to read video metadata"))); };
         video.src = url;
         video.load();
       },
@@ -121,7 +121,7 @@ export async function mediaMetadata(
 
 export function documentMimeType(file: File): string {
   if (file.type) return file.type;
-  const extension = file.name.toLowerCase().match(/\.[^.]+$/)?.[0] ?? "";
+  const extension = (/\.[^.]+$/.exec(file.name.toLowerCase()))?.[0] ?? "";
   if (extension === ".pdf") return "application/pdf";
   if (extension === ".docx") {
     return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";

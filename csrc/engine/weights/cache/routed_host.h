@@ -133,7 +133,7 @@ public:
                 releases_->fetch_add(1, std::memory_order_release);
                 return block;
             }
-        } catch (const MfqResourceExhausted&) {}
+        } catch (const ResourceExhausted&) {}
         growth_failed_ = true;
         return {};
     }

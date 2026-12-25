@@ -6,7 +6,7 @@ export function isAssetLoadError(error: unknown): boolean {
   return /(?:failed to fetch|error loading) dynamically imported module|importing a module script failed|unable to preload css|loading (?:css )?chunk .+ failed|chunkloaderror/i.test(message);
 }
 
-export function installAssetRecovery(target: Window = window, reload = () => target.location.reload()): () => void {
+export function installAssetRecovery(target: Window = window, reload = () => { target.location.reload(); }): () => void {
   let reloading = false;
   const onError = (event: Event) => {
     if (reloading || !target.navigator.onLine || !isAssetLoadError((event as Event & { payload?: unknown }).payload)) return;
@@ -21,5 +21,5 @@ export function installAssetRecovery(target: Window = window, reload = () => tar
     reload();
   };
   target.addEventListener('vite:preloadError', onError);
-  return () => target.removeEventListener('vite:preloadError', onError);
+  return () => { target.removeEventListener('vite:preloadError', onError); };
 }

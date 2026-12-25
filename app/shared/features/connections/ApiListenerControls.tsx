@@ -1,44 +1,74 @@
+import { useSharedDisplay, type Translate } from '@shared/presentation';
+import type { ListenerChange } from '@shared/types/runtime-api';
 import { useEffect, useState } from 'react';
 import { SettingRow } from '@shared/ui/display';
+import { ApiAuthenticationControls } from './ApiAuthenticationControls';
 
-export function ApiListenerControls({ value, disabled, configureListener, configureAuthentication, tr }: {
-  value?: { port: number; openai_base_url: string; authentication: { enabled: boolean; environment?: boolean } };
-  disabled: boolean; configureListener(port: number): Promise<unknown>;
-  configureAuthentication(enabled: boolean): Promise<{ enabled: boolean; token?: string } | null>;
+interface HostProps {
+  listener: { host: string; configuredHost?: string; hostOverride?: string };
+  disabled: boolean;
+  changeHost(host: string): void;
+  tr: Translate;
+}
+
+export function ApiHostControl({ listener, disabled, changeHost, tr }: HostProps) {
+  const { Switch } = useSharedDisplay();
+  const host = listener.configuredHost ?? listener.host;
+  const label = tr('允许其他设备访问', 'Allow access from other devices');
+  const external = !['127.0.0.1', 'localhost', '::1'].includes(host);
+  const detail = host !== listener.host
+    ? tr(`已保存 ${host}，手动重启服务后生效。`, `Saved ${host}. Restart the service manually to use it.`)
+    : tr('开启后监听所有 IPv4 网卡 (0.0.0.0)，需要 API Key 鉴权。', 'Listening on all IPv4 interfaces (0.0.0.0) requires API key authentication.');
+  const override = listener.hostOverride ? tr('重启时请移除 --host 参数。', ' Remove --host on restart to use this setting.') : '';
+  return <SettingRow title={label} detail={tr(`当前监听 ${listener.host}。`, `Listening on ${listener.host}. `) + detail + override}
+    trailing={<Switch label={label} checked={external} disabled={disabled}
+      onCheckedChange={checked => { changeHost(checked ? '0.0.0.0' : '127.0.0.1'); }} />} />;
+}
+
+interface ApiListenerControlsProps {
+  value?: {
+    host: string;
+    configuredHost: string;
+    port: number;
+    configuredPort?: number;
+    openai_base_url: string;
+    authentication: { enabled: boolean; environment?: boolean };
+  };
+  disabled: boolean;
+  configureListener(change: ListenerChange): Promise<unknown>;
+  configureAuthentication(enabled: boolean, apiKey?: string): Promise<{ enabled: boolean; token?: string } | null>;
   tr(zh: string, en: string): string;
-}) {
-  const [port, setPort] = useState(''), [enabled, setEnabled] = useState(false), [key, setKey] = useState('');
+}
+
+export function ApiListenerControls({
+  value, disabled, configureListener, configureAuthentication, tr,
+}: ApiListenerControlsProps) {
+  const saved = value?.configuredPort ?? value?.port;
+  const [port, setPort] = useState('');
   const [busy, setBusy] = useState(false), [message, setMessage] = useState(''), [error, setError] = useState('');
-  useEffect(() => { setPort(value ? String(value.port) : ''); }, [value?.port]);
-  useEffect(() => { setEnabled(value?.authentication.enabled ?? false); }, [value?.authentication.enabled]);
+  useEffect(() => { setPort(String(saved ?? '')); }, [saved]);
   const blocked = disabled || busy || !value;
   const valid = Number.isInteger(Number(port)) && Number(port) >= 1 && Number(port) <= 65535;
-  async function apply(kind: 'port' | 'authentication') {
-    if (blocked) return;
+  async function apply(host?: string) {
+    if (blocked || (!host && (!valid || Number(port) === saved))) return;
     setBusy(true); setError(''); setMessage('');
     try {
-      const result = kind === 'port' ? await configureListener(Number(port)) : await configureAuthentication(enabled);
-      if (!result) return;
-      if (kind === 'authentication') setKey((result as { token?: string }).token ?? '');
-      setMessage(tr('已应用，无需重载模型。', 'Applied without reloading models.'));
+      if (await configureListener(host ? { host } : Number(port)))
+        setMessage(host === value.host ? tr('已保留当前监听地址。', 'The current address is retained.')
+          : tr('设置已保存，手动重启服务后生效。', 'Settings saved. Restart the service manually to use them.'));
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
   return <>
     <SettingRow title={tr('OpenAI 端口', 'OpenAI port')} detail={value?.openai_base_url ?? ''}
-      trailing={<form className="server-row-actions" onSubmit={event => { event.preventDefault(); if (valid && Number(port) !== value?.port) void apply('port'); }}>
-        <input className="server-number-input" aria-label={tr('OpenAI 端口', 'OpenAI port')} type="number" min={1} max={65535} value={port} disabled={blocked} onChange={event => setPort(event.target.value)} />
-        <button type="submit" disabled={blocked || !valid || Number(port) === value?.port}>{tr('应用', 'Apply')}</button>
+      trailing={<form className="server-row-actions" onSubmit={event => { event.preventDefault(); void apply(); }}>
+        <input className="server-number-input" aria-label={tr('OpenAI 端口', 'OpenAI port')} type="number" min={1} max={65535} value={port} disabled={blocked} onChange={event => { setPort(event.target.value); setMessage(''); }} />
+        <button type="submit" disabled={blocked || !valid || Number(port) === saved}>{tr('保存', 'Save')}</button>
       </form>} />
     <SettingRow title={tr('Anthropic 端口', 'Anthropic port')}
-      detail={tr('与 OpenAI 共用端口，接口为 /v1/messages。', 'Shares the OpenAI port at /v1/messages.')} trailing={null} />
-    <SettingRow title={tr('鉴权', 'Authentication')} detail={tr('OpenAI 与 Anthropic API 共用；不影响 Agent 内部连接。', 'Shared by the OpenAI and Anthropic APIs; the Agent connection stays active.')}
-      trailing={<div className="server-row-actions"><select aria-label={tr('鉴权', 'Authentication')} disabled={blocked || value?.authentication.environment} value={enabled ? 'api-key' : 'none'}
-        onChange={event => { setEnabled(event.target.value === 'api-key'); setKey(''); }}>
-        <option value="none">{tr('无', 'None')}</option><option value="api-key">API Key</option></select>
-        <button disabled={blocked || value?.authentication.environment || enabled === value?.authentication.enabled} onClick={() => void apply('authentication')}>{tr('应用鉴权', 'Apply authentication')}</button></div>} />
-    {enabled && <SettingRow title="API Key" detail={tr('启用后生成密钥，仅显示一次，请保存。', 'A key is generated when enabled and shown once. Keep it safe.')}
-      trailing={<input aria-label="API Key" className="server-wide-input" type="password" readOnly autoComplete="off" value={key} placeholder={tr('已设置', 'Configured')} onFocus={event => event.target.select()} />} />}
+      detail={tr('与 OpenAI 共用端口。手动重启服务后新端口生效。', 'Shares the OpenAI port. Restart the service manually to use a new port.')} trailing={null} />
+    {value && <ApiHostControl listener={value} disabled={blocked} changeHost={host => void apply(host)} tr={tr} />}
     {message && <p className="server-apply-state" role="status">{message}</p>}{error && <p className="server-apply-state" role="alert">{error}</p>}
+    <ApiAuthenticationControls policy={value?.authentication} disabled={blocked} configure={configureAuthentication} tr={tr} />
   </>;
 }

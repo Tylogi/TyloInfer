@@ -1,9 +1,9 @@
 import type { HubModel, HubReference } from '../types/contracts/hub';
 
-type Source = Pick<HubReference, 'provider' | 'repository' | 'revision'>;
+type Source = Pick<HubReference, 'provider' | 'repository' | 'revision'> & { available?: boolean };
 type Load = (provider: Source['provider'], repo: string, revision?: string, signal?: AbortSignal) => Promise<HubModel>;
-type Task = { source: Source; key: string; background: boolean; controller: AbortController;
-  promise: Promise<HubModel>; resolve(info: HubModel): void; reject(error: unknown): void };
+interface Task { source: Source; key: string; background: boolean; controller: AbortController;
+  promise: Promise<HubModel>; resolve(info: HubModel): void; reject(error: unknown): void }
 
 export function repositoryKey(source: Source) {
   return `${source.provider}:${source.repository}:${source.revision || (source.provider === 'modelscope' ? 'master' : 'main')}`;
@@ -43,7 +43,7 @@ export class RepositoryMetadata {
     return promise;
   }
 
-  preload(sources: Array<Source & { available?: boolean }>) {
+  preload(sources: Source[]) {
     for (const source of sources) {
       if (source.available === false || (this.retryAfter.get(repositoryKey(source)) ?? 0) > Date.now()) continue;
       void this.read(source, true).catch(() => {});

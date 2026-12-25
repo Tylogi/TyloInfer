@@ -1,6 +1,6 @@
-import type { JobResource, RuntimeInstance, RuntimeStatus } from '@shared/types/api';
+import type { JobProgress, RuntimeInstance, RuntimeStatus } from '@shared/types/api';
 
-export function resolveRuntimeHero(runtime: RuntimeStatus | null | undefined, instances: RuntimeInstance[], jobs: JobResource[]) {
+export function resolveRuntimeHero(runtime: RuntimeStatus | null | undefined, instances: RuntimeInstance[], jobs: JobProgress[]) {
   const runtimeModelName = runtime?.model || 'Empty';
   const activeLoadJob = jobs.find(
     (job) =>

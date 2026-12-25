@@ -1,4 +1,5 @@
 #include "request.h"
+#include "../generation/mtp/policy.h"
 #include "../requests/processor.h"
 #include "components/error.h"
 
@@ -63,7 +64,7 @@ void finish_request(const RequestId &id, Request &request, bool &healthy, std::v
         else
             events.push_back({id,
                 Completed{request.output->result.finish_reason, usage, request.output->metrics}});
-    } catch (const MfqResourceExhausted &error) {
+    } catch (const ResourceExhausted &error) {
         events.push_back({id, Failed{healthy ? "resource_exhausted" : "backend_failure", error.what(), healthy}});
     } catch (const InferenceInputError &error) {
         const auto code = !healthy                                              ? "backend_failure"
@@ -74,6 +75,9 @@ void finish_request(const RequestId &id, Request &request, bool &healthy, std::v
     } catch (const std::invalid_argument &error) {
         events.push_back(
             {id, Failed{healthy ? "invalid_request" : "backend_failure", error.what()}});
+    } catch (const mtp::InvalidLogits &error) {
+        // A retired row cannot invalidate its peers. Preserve any earlier cleanup failure.
+        events.push_back({id, Failed{"backend_failure", error.what()}});
     } catch (const std::exception &error) {
         healthy = false;
         events.push_back({id, Failed{"backend_failure", error.what()}});

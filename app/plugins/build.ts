@@ -124,7 +124,7 @@ for (const path of STYLE_PATHS) {
   const tree = postcss.parse(await readFile(new URL(path, sharedSource), 'utf8'));
   tree.walkAtRules('import', rule => { rule.remove(); });
   tree.walkRules(rule => {
-    if (rule.parent?.type === 'atrule' && /keyframes$/.test(rule.parent.name)) return;
+    if (rule.parent?.type === 'atrule' && rule.parent.name.endsWith("keyframes")) return;
     rule.selectors = rule.selectors.map(selector => selector.includes(':root')
       ? selector.replaceAll(':root', '.tylo-studio-inference').replaceAll('data-theme', 'data-studio-theme')
       : `.tylo-studio-inference ${selector}`);
@@ -160,7 +160,7 @@ const result = await build({
     },
     transform(code, id) {
       const path = id.replaceAll('\\', '/');
-      if (path.startsWith(sharedRoot) && /\.tsx$/.test(path) && !hasReactValueImport(code)) {
+      if (path.startsWith(sharedRoot) && path.endsWith(".tsx") && !hasReactValueImport(code)) {
         return `import React from 'react';\n${code}`;
       }
     },

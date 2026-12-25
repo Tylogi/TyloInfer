@@ -1,19 +1,24 @@
 // Local graph-shell contract: synthetic identity embeddings/head, no transformer
 // blocks or checkpoint/model loader. Exercises the actual production batch owner.
 #include "execution_fixture.h"
+#include "engine/models/qwen4/components.h"
 #include "engine/models/qwen4/cuda.h"
+#include "engine/models/qwen4/predictor.h"
+#include "engine/models/qwen4_exp/components.h"
 #include "engine/models/qwen4_exp/cuda.h"
+#include "engine/models/qwen4_exp/predictor.h"
 #include "engine/ops/residual.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/context.h"
 #include <nlohmann/json.hpp>
 #include <iostream>
 #include <cmath>
+#include <cstring>
 using namespace tyloi;
 namespace tb=tyloi::cuda;
 std::string phase;
 void require(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
-template<class Model,class State,class Graph> void contract(const char* name,TestExecution& ex){
+template<class Model,class State,class Graph,class Predictor> void contract(const char* name,TestExecution& ex){
  phase=std::string(name)+":initialize";Model model;model.device=ex.device;model.activation_type=kFloat32;model.config={};
  model.config.maximum=8192;model.config.hidden=32;model.config.vocab=32;
  model.metadata.hidden_size=32;model.metadata.vocab_size=32;model.metadata.hc_mult=1;
@@ -27,8 +32,9 @@ template<class Model,class State,class Graph> void contract(const char* name,Tes
  Graph graph(model);int checks=0,rebuilds=0,reuses=0;std::vector<std::int64_t> last_expected;
  std::vector<Tensor> retained;std::vector<std::vector<std::int64_t>> retained_ids;
  auto handle=[&](const GraphRequest& g){ex.budget.reserve_graph(g.growth,g.measured,g.pinned_growth);if(g.prepared)*g.prepared=true;};
+ bool retain_raw = false;
  auto plan=[&](const std::vector<State*>& rows,bool greedy,int width){
-  auto seq=graph.plan(rows,greedy,width?std::vector<int64_t>(rows.size(),width):std::vector<int64_t>{});
+  auto seq=graph.plan(rows,greedy,width?std::vector<int64_t>(rows.size(),width):std::vector<int64_t>{},retain_raw);
   std::optional<typename Graph::Plan> value;
   while(auto step=seq.next()){if(step.graph)handle(*step.graph);if(step.value)value=std::move(step.value);}
   require(value.has_value(),"missing synthetic graph plan");return std::move(*value);
@@ -45,17 +51,18 @@ template<class Model,class State,class Graph> void contract(const char* name,Tes
    if(step.value)out=std::move(step.value);
   }
   require(out.has_value(),"missing batch output");auto& v=out->logits;
+  require(out->raw.defined() == (width > 0 || retain_raw), "unexpected MTP batch output");
   if(greedy && !width){require(v.device().is_cpu() && v.scalar_type()==kInt64,"greedy output is not host int64");require(ops::read_integers(v)==ids,"stale batch host token");last_expected=ids;}
   else {
    require(v.device().is_cuda() && v.scalar_type()==kFloat32,"logits/verification inherited greedy packet");
    require(v.numel()==int64_t(ids.size()*32),"logits shape");DenseTensor host=v.dense().cpu().contiguous();
    for(size_t row=0;row<ids.size();++row){int best=0;for(int col=0;col<32;++col){float x=host.data_ptr<float>()[row*32+col];require(std::isfinite(x),"nonfinite graph logits");if(x>host.data_ptr<float>()[row*32+best])best=col;}require(best==ids[row],"logits/verification argmax");}
   }
-  ++checks;return v;
+  ++checks;return std::move(*out);
  };
  int64_t logits_cpu=0,logits_pin=0,greedy_cpu=0,greedy_pin=0;
  execute({&first},false,0,1,true,&logits_cpu,&logits_pin);graph.clear();
- auto surviving=execute({&first},true,0,2,true,&greedy_cpu,&greedy_pin);
+ auto surviving=execute({&first},true,0,2,true,&greedy_cpu,&greedy_pin).logits;
  require(greedy_cpu-logits_cpu==8 && greedy_pin-logits_pin==8,"greedy pinned admission is not 8 bytes per row");
  execute({&first},true,0,3,false);
  execute({&first},false,0,4,true);
@@ -69,7 +76,7 @@ template<class Model,class State,class Graph> void contract(const char* name,Tes
  // Crossing capacity clears variants; old owning host views remain readable.
  seed(first,256);execute({&first},true,0,11,true);
  require(ops::read_integers(retained.back())==retained_ids.back(),"capacity replacement freed prior output");
- surviving=execute({&replacement},true,0,12,true);auto replaced_expected=last_expected;
+ surviving=execute({&replacement},true,0,12,true).logits;auto replaced_expected=last_expected;
  execute({&first,&second},true,0,13,true);
  require(ops::read_integers(surviving)==replaced_expected,"request replacement freed prior output");
  execute({&first,&second},false,0,14,true);
@@ -83,15 +90,30 @@ template<class Model,class State,class Graph> void contract(const char* name,Tes
  graph.clear();auto cancelled=plan({&first},true,0);
  {std::vector<State*> cancel_rows{&first};Tensor input=tb::tensor(std::vector<int64_t>{17}).reshape({1,1});auto seq=graph.run(cancel_rows,input,true,cancelled,false);auto step=seq.next();require(step.graph.has_value(),"cancel point absent");}
  graph.clear();execute({&first},true,0,16,true);
- auto tail=execute({&first},true,0,17,false);auto tail_ids=last_expected;
+ auto tail=execute({&first},true,0,17,false).logits;auto tail_ids=last_expected;
  graph.release(first);require(ops::read_integers(tail)==tail_ids,"release invalidated returned packet");
  graph.clear();require(ops::read_integers(tail)==tail_ids,"clear invalidated returned packet");
+ // Replay with different tokens to deterministically overwrite the captured workspace.
+ model.parts = std::make_unique<typename decltype(model.parts)::element_type>();
+ model.parts->mtp = std::make_unique<Predictor>();
+ execute({&first, &second}, false, 0, 18, true);
+ for (int width : {0, 1}) {
+  retain_raw = width == 0;
+  const auto saved = execute({&first, &second}, false, width, 19, width != 0).raw;
+  const auto snapshot = saved.dense().cpu().contiguous();
+  execute({&first, &second}, false, width, 20, false);
+  const auto after = saved.dense().cpu().contiguous();
+  require(snapshot.numel() == 64 && !std::memcmp(snapshot.data_ptr(), after.data_ptr(), snapshot.nbytes()),
+          "replay overwrote retained MTP batch rows");
+ }
  for(size_t i=0;i<retained.size();++i)require(ops::read_integers(retained[i])==retained_ids[i],"old retained packet mutated");
  std::cout<<nlohmann::json{{"suite","production_batch_graph_shell"},{"model",name},{"checks",checks},{"rebuilds",rebuilds},{"reuses",reuses},{"captures",graph.captures()},{"replays",graph.replays()},{"greedy_extra_cpu_bytes",greedy_cpu-logits_cpu},{"greedy_extra_pinned_bytes",greedy_pin-logits_pin},{"capacity_replacement",true},{"request_replacement",true},{"invalid_input_rejected",rejected},{"cancel_admission_retry",true},{"status","PASS"},{"model_requests",0}}.dump()<<std::endl;
 }
 int main()try{
+ int devices=0;
+ if(cudaGetDeviceCount(&devices)!=cudaSuccess || !devices || !mfq_cuda_graph_capture_supported())return 77;
  const MfqCudaGuard guard(0);TestExecution ex;tb::default_context(0)->set_memory_limit(28ULL<<30);
- contract<models::qwen4::Model,models::qwen4::State,models::qwen4::Qwen4BatchDecodeGraph>("qwen4",ex);
- contract<models::qwen4_exp::Model,models::qwen4_exp::State,models::qwen4_exp::Qwen4BatchDecodeGraph>("qwen4_exp",ex);
+ contract<models::qwen4::Model,models::qwen4::State,models::qwen4::Qwen4BatchDecodeGraph,models::qwen4::Predictor>("qwen4",ex);
+ contract<models::qwen4_exp::Model,models::qwen4_exp::State,models::qwen4_exp::Qwen4BatchDecodeGraph,models::qwen4_exp::Predictor>("qwen4_exp",ex);
  return 0;
 }catch(const std::exception& e){std::cerr<<phase<<": "<<e.what()<<'\n';return 1;}

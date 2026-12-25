@@ -179,7 +179,7 @@ void reserve_pinned_workspace(std::size_t required, std::size_t margin,
     if (shortage && reclaim) { const PinnedReclaimPause boundary; released = reclaim(shortage); }
     const auto after = pinned_memory_budget_stats();
     if (pinned_headroom_shortage(after.live_bytes, after.proven_bytes, required, margin))
-        throw MfqResourceExhausted("CUDA pinned allocation failed: required_headroom=" + std::to_string(required) +
+        throw ResourceExhausted("CUDA pinned allocation failed: required_headroom=" + std::to_string(required) +
             " safety_margin=" + std::to_string(margin) + " live_bytes=" + std::to_string(after.live_bytes) +
             " proven_budget=" + std::to_string(after.proven_bytes) + " before_state_advance=1");
     if (released || env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false))
@@ -240,7 +240,7 @@ HostBuffer::HostBuffer(std::size_t bytes, bool mapped) : bytes_(bytes) {
     if(pinned_allocation_rejected(allocation)) {
         (void)cudaGetLastError();
         data_=nullptr;
-        throw MfqResourceExhausted("CUDA pinned allocation failed: requested="+std::to_string(bytes_)+
+        throw ResourceExhausted("CUDA pinned allocation failed: requested="+std::to_string(bytes_)+
             " error="+cudaGetErrorName(allocation));
     }
     TYLOINFER_NATIVE_CUDA_CHECK(allocation);

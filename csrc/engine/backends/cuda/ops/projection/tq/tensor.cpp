@@ -158,7 +158,7 @@ void project_tokens(const TrellisProjectionView& view,tyloi::cuda::BlasResources
             static_cast<unsigned long long>(bytes));
     try {
         return ::tyloi::cuda::empty({workspace_length(bytes)},weight.options().dtype(::tyloi::kUInt8));
-    } catch (const MfqResourceExhausted&) {
+    } catch (const tyloi::ResourceExhausted&) {
         if (bytes == required.minimum) throw;
         // Physical free memory does not imply room in the managed budget.
         // A larger tile is optional; preserve the original minimum fallback.
@@ -214,7 +214,7 @@ bool scaled_prefill(const tyloi::encoding::TqTensor& weight,
         image = empty({tile, columns}, half);
         column_exponents = empty({tile}, integers);
         product = empty({tokens, tile}, half);
-    } catch (const MfqResourceExhausted&) {
+    } catch (const tyloi::ResourceExhausted&) {
         return false;
     }
     if (!prepared) gguf::pack_scaled_f16_unit(source.data_ptr<float>(), input.data_ptr(),
@@ -356,7 +356,7 @@ std::vector<tyloi::DenseTensor> tyloi::cuda::tq::residual_down(const encoding::T
     };
     try {
         workspace = projection_workspace(weight, workspace_tokens, source.scalar_type(), 1, bool(parallel));
-    } catch (const MfqResourceExhausted&) {
+    } catch (const tyloi::ResourceExhausted&) {
         if (!parallel) throw;
         release_parallel();
         (void)cudaGetLastError();
@@ -409,7 +409,7 @@ std::vector<tyloi::DenseTensor> tyloi::cuda::tq::residual_down(const encoding::T
     try {
         output = empty_like(residual);
         decoded = empty({tile, columns}, input.options());
-    } catch (const MfqResourceExhausted&) {
+    } catch (const tyloi::ResourceExhausted&) {
         return {};
     }
     for (const auto& tensor : {weight.image(), input, residual}) mfq_cuda_record_stream(tensor, stream);

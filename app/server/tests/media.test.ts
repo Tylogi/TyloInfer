@@ -47,7 +47,7 @@ test('media validation counts mixed inputs and applies interleaved capability', 
     video_available: true,
     model_capabilities: { features: { image_input: true, video_input: true } },
   });
-  assert.throws(() => validateMediaCapabilities(summary, legacy), { code: 'mixed_video' });
+  assert.throws(() => { validateMediaCapabilities(summary, legacy); }, { code: 'mixed_video' });
   const interleaved = visionInputs({
     model_type: 'qwen4',
     vision_available: true,
@@ -56,7 +56,7 @@ test('media validation counts mixed inputs and applies interleaved capability', 
       features: { image_input: true, video_input: true, interleaved_vision: true },
     },
   });
-  assert.doesNotThrow(() => validateMediaCapabilities(summary, interleaved));
+  assert.doesNotThrow(() => { validateMediaCapabilities(summary, interleaved); });
 });
 
 test('history limits count repeated references and inline bytes together', () => {
@@ -79,9 +79,10 @@ test('failed temporary cleanup leaves the original error and cleans later files'
   const warn = t.mock.method(console, 'warn', () => {});
   const failure = new Error('failed commit');
   const uploads = ['a', 'b'].map(name => ({ source: Buffer.from(name), details: { name, mimeType: 'text/plain' } }));
-  const stage = media.stage.bind(media);
+  const staging = media as unknown as { stage: Media['stage'] };
+  const stage = staging.stage.bind(media);
   const temporary: string[] = [];
-  t.mock.method(media, 'stage', async (...args) => {
+  t.mock.method(staging, 'stage', async (...args: Parameters<typeof stage>) => {
     const item = await stage(...args);
     temporary.push(item.temporary);
     return item;
@@ -103,7 +104,7 @@ test('rollback continues when a published file cannot be removed', async t => {
   const uploads = ['a', 'b'].map(name => ({ source: Buffer.from(name), details: { name, mimeType: 'text/plain' } }));
   const transact = database.transaction.bind(database);
   let first: string;
-  t.mock.method(database, 'transaction', run => transact(() => {
+  t.mock.method(database, 'transaction', (run: () => unknown) => transact(() => {
     run();
     unlinkSync(first);
     mkdirSync(first);

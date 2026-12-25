@@ -4,7 +4,7 @@ import { nativeKvPrecisions } from '../../../shared/inference/models/cache-profi
 import { modelObjects, type LoadOptions } from './resources/modelObjects';
 import { analysisView, artifactView, nativeLoadSettings, normalizeNativeLoad, nativeCacheProfile, numeric, record } from './nativeViews';
 import { cached, hardware, selectModel, invalidateNativeState } from './nativeState';
-import { startOperation } from './operations';
+import { operationList, startOperation } from './operations';
 import { apiConnectionRevision, assertApiConnection } from './client';
 
 export const inspect = (id: string, signal?: AbortSignal) =>
@@ -15,7 +15,7 @@ export async function modelArtifacts(refresh = false, includeComponents = false)
 }
 export async function checkpointAnalysis(id: string, signal?: AbortSignal): Promise<CheckpointAnalysis> {
   const [model, analysis, h] = await Promise.all([modelObjects.get(id, signal), inspect(id, signal), hardware()]);
-  return analysisView(model, record(analysis), h.backend === 'cuda') as CheckpointAnalysis;
+  return analysisView(model, record(analysis), h.backend === 'cuda');
 }
 export async function modelCacheProfile(id: string, signal?: AbortSignal, _includeRecurrent = false): Promise<ModelCacheProfile | null> {
   const [inspection, h] = await Promise.all([inspect(id, signal), hardware()]);
@@ -61,12 +61,12 @@ export async function modelLoadPlan(id: string, p: ModelLoadPlanQuery, signal?: 
   return { context_size: plan.contextSize, max_context: plan.maxContext ?? 32768, precision: plan.precision,
     precisions: plan.cacheMode === 'legacy' ? precisions : [8, 4], usable: plan.usable, reason: plan.reason as ModelLoadPlan['reason'] };
 }
-export type NativeModelLoadPolicy = {
+export interface NativeModelLoadPolicy {
   jev_weights?: 'stream' | 'vram'; pin?: boolean; idle_ttl_seconds?: number | null; device_ids?: string[];
   jev_priority?: 'primary' | 'jev'; continuous_batching?: number; kv_allocation?: 'safe' | 'streaming'; yarn_enabled?: boolean;
   context_management?: ModelLoadContextSettings; gguf_companions?: string[]; dflash2_artifact_id?: string | null; mtp_artifact_id?: string | null; replace_instance_id?: string;
   mtp_enabled?: boolean; load_native_mtp?: boolean; deterministic?: boolean;
-};
+}
 async function settingsForLoad(model: Awaited<ReturnType<typeof selectModel>>, contextSize: number | null | undefined, prefillChunkSize: number | 'auto', policy: NativeModelLoadPolicy) {
   const details = await loadMetadata(model.id);
   const options = nativeLoadSettings(model.settings, { ...policy, context_size: contextSize, prefill_chunk_size: prefillChunkSize }, details);
@@ -85,6 +85,8 @@ export async function loadModel(name: string, contextSize?: number | null, prefi
   const revision = apiConnectionRevision();
   const model = await selectModel(name), payload = { ...policy, model: model.name, context_size: contextSize, prefill_chunk_size: prefillChunkSize };
   assertApiConnection(revision);
+  const active = operationList().find(job => job.kind === 'model.load' && job.status === 'running' && job.payload.model === model.name);
+  if (active) return { operation_id: active.id, status: 'accepted' };
   const job = startOperation('model.load', payload, async () => {
     const settings = await settingsForLoad(model, contextSize, prefillChunkSize, policy);
     assertApiConnection(revision);

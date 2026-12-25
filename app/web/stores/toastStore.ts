@@ -2,22 +2,14 @@
 
 
 import { create } from 'zustand';
-import type { ToastType, ToastItemData } from '@shared/types/toast';
+import type { ToastOptions, ToastType, ToastItemData } from '@shared/types/toast';
 
 export type { ToastType, ToastItemData };
 
 
-export interface ShowToastOptions {
-
-  id?: string;
-
+export interface ShowToastOptions extends ToastOptions {
   type?: ToastType;
-
   message: string;
-
-  title?: string;
-
-  duration?: number;
 }
 
 interface ToastState {
@@ -50,7 +42,7 @@ export const useToastStore = create<ToastState>()((set) => ({
   showToast: (options) => {
     const id = options.id ?? `toast-${Date.now()}-${++toastIdCounter}`;
     const defaultDuration = options.type === 'error' ? 5000 : 3500;
-    const duration = options.duration !== undefined ? options.duration : defaultDuration;
+    const duration = options.duration ?? defaultDuration;
     const item: ToastItemData = {
       id,
       revision: ++toastRevisionCounter,
@@ -69,7 +61,7 @@ export const useToastStore = create<ToastState>()((set) => ({
       toasts: state.toasts.filter((t) => t.id !== id || (revision !== undefined && t.revision !== revision)),
     }));
   },
-  clearToasts: () => set({ toasts: [] }),
+  clearToasts: () => { set({ toasts: [] }); },
 }));
 
 
@@ -82,7 +74,7 @@ export const toast = {
 
 
 
-  error: (message: string, options?: { title?: string; duration?: number; id?: string }) =>
+  error: (message: string, options?: ToastOptions) =>
     useToastStore.getState().showToast({ ...options, type: 'error', message }),
 
 
@@ -91,7 +83,7 @@ export const toast = {
 
 
 
-  success: (message: string, options?: { title?: string; duration?: number; id?: string }) =>
+  success: (message: string, options?: ToastOptions) =>
     useToastStore.getState().showToast({ ...options, type: 'success', message }),
 
 
@@ -100,7 +92,7 @@ export const toast = {
 
 
 
-  info: (message: string, options?: { title?: string; duration?: number; id?: string }) =>
+  info: (message: string, options?: ToastOptions) =>
     useToastStore.getState().showToast({ ...options, type: 'info', message }),
 
 
@@ -109,7 +101,7 @@ export const toast = {
 
 
 
-  warning: (message: string, options?: { title?: string; duration?: number; id?: string }) =>
+  warning: (message: string, options?: ToastOptions) =>
     useToastStore.getState().showToast({ ...options, type: 'warning', message }),
 
 
@@ -124,8 +116,8 @@ export const toast = {
 
 
 
-  dismiss: (id: string) => useToastStore.getState().dismissToast(id),
+  dismiss: (id: string) => { useToastStore.getState().dismissToast(id); },
 
 
-  clear: () => useToastStore.getState().clearToasts(),
+  clear: () => { useToastStore.getState().clearToasts(); },
 };

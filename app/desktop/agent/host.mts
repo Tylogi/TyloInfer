@@ -52,7 +52,7 @@ $directory = $env:TYLOINFER_DSH_TEMP
   return temp;
 }
 
-export function startHost(runtime: string, home: string, workspace: string, baseEnv: NodeJS.ProcessEnv = process.env) {
+export function startHost(runtime: string, home: string, workspace: string, baseEnv = process.env) {
   mkdirSync(home, { recursive: true });
   const windows = process.platform === 'win32';
   const env = Object.fromEntries(Object.entries(baseEnv).filter(([key]) =>
@@ -76,9 +76,9 @@ export function startHost(runtime: string, home: string, workspace: string, base
   const stdin = child.stdin!;
   stdin.on('error', () => {});
   const lines = createInterface({ input: child.stdout! });
-  const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+  const closed = new Promise<void>(resolve => child.once('close', () => { resolve(); }));
   const ready = new Promise<HostReady>((resolve, reject) => {
-    const timeout = setTimeout(() => finish(new Error('The bundled DSH did not become ready. Check the Agent profile or reinstall the app.')), 30_000);
+    const timeout = setTimeout(() => { finish(new Error('The bundled DSH did not become ready. Check the Agent profile or reinstall the app.')); }, 30_000);
     function finish(result: Error | HostReady) {
       clearTimeout(timeout);
       lines.off('line', onLine);
@@ -90,8 +90,8 @@ export function startHost(runtime: string, home: string, workspace: string, base
       if (launch) finish(launch);
     }
     lines.on('line', onLine);
-    child.once('error', () => finish(new Error('Could not start the bundled DSH.')));
-    void closed.then(() => finish(new Error('The bundled DSH stopped before it became ready.')));
+    child.once('error', () => { finish(new Error('Could not start the bundled DSH.')); });
+    void closed.then(() => { finish(new Error('The bundled DSH stopped before it became ready.')); });
   });
 
   let stopping: Promise<void> | undefined;

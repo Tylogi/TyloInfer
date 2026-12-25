@@ -93,7 +93,7 @@ inline void verify_routed_required_residency(tyloi::Device device) {
         }, {});
     bool rejected = false;
     try { cache->require_resident(device); }
-    catch (const MfqResourceExhausted&) { rejected = true; }
+    catch (const ResourceExhausted&) { rejected = true; }
     if (!rejected || reads) throw std::runtime_error("incomplete residency was accepted or read from storage");
 
     cache->prime_sources(device, 0, {});

@@ -27,9 +27,25 @@ export interface ContextSettingsServices {
   useModelCacheProfiles: UseModelCacheProfiles;
 }
 export type ContextRuntimeState = SharedRuntimeContext;
-export function ModelContextSettingsView({ scope = 'all', modelName, runtimeState, jobs, services, writeBlocked = false, allowGlobalReload = true }: {
-  scope?: 'all' | 'global' | 'model'; modelName?: string; runtimeState: ContextRuntimeState; jobs: JobResource[]; services: ContextSettingsServices; writeBlocked?: boolean; allowGlobalReload?: boolean;
-}) {
+interface ModelContextSettingsViewProps {
+  scope?: 'all' | 'global' | 'model';
+  modelName?: string;
+  runtimeState: ContextRuntimeState;
+  jobs: JobResource[];
+  services: ContextSettingsServices;
+  writeBlocked?: boolean;
+  allowGlobalReload?: boolean;
+}
+
+export function ModelContextSettingsView({
+  scope = 'all',
+  modelName,
+  runtimeState,
+  jobs,
+  services,
+  writeBlocked = false,
+  allowGlobalReload = true,
+}: ModelContextSettingsViewProps) {
   const { instances, runtime, ready, connectionRevision, reloadingInstances, reloadModelContext, addJob } = runtimeState;
   const { connectionScope, runtimeApi, toast, useModelCacheProfiles } = services;
   const { tr,  } = useSharedDisplay();
@@ -141,7 +157,7 @@ export function ModelContextSettingsView({ scope = 'all', modelName, runtimeStat
   const savedMemory = policy?.model_kv_memory?.[name] ?? item?.kv_memory
     ?? { placement: 'auto', allocation: 'preallocated' } satisfies KvMemorySettings;
   const memory = memoryDrafts[name] ?? savedMemory;
-  const profile = cacheProfiles[name] ? quantizedCacheProfile(cacheProfiles[name]!, quantization) : cacheProfiles[name];
+  const profile = cacheProfiles[name] ? quantizedCacheProfile(cacheProfiles[name], quantization) : cacheProfiles[name];
   const estimate = profile ? contextCacheEstimate(profile, previewContext) : null;
   const storage = policy?.model_qsa_kv_offload?.[name] ?? item?.qsa_kv_offload;
   const streamEnabled = !item?.kv_memory_supported && item?.qsa_kv_offload_supported === true && (streamDrafts[name] ?? storage?.enabled ?? false);
@@ -168,7 +184,7 @@ export function ModelContextSettingsView({ scope = 'all', modelName, runtimeStat
     const current = connectionScope();
     const targetName = item.model;
     const exceeded = value !== '' && maximum != null && Number(value) > maximum;
-    const size = value === '' ? null : exceeded ? maximum! : Number(value);
+    const size = value === '' ? null : exceeded ? maximum : Number(value);
     const warning = exceeded ? yarnEnabled
       ? tr('超出YaRN扩展上下文上限', 'Exceeds the YaRN extended context limit')
       : tr('不能设置超出最大值的值', 'Cannot set a value above the native context limit') : '';
@@ -248,7 +264,7 @@ export function ModelContextSettingsView({ scope = 'all', modelName, runtimeStat
       </div><span>{models.length} {tr('个模型', 'models')}</span></div>
       <label className="model-context-selector"><span>{tr('模型', 'Model')}</span>
         <CompactSelect aria-label={tr('单模型上下文模型', 'Per-model context model')} value={name}
-          onChange={(event) => setSelected(event.target.value)}>
+          onChange={(event) => { setSelected(event.target.value); }}>
           {models.map((model) => <option value={model.model} key={model.model}>{model.model}</option>)}
         </CompactSelect>
       </label></>}
@@ -288,14 +304,14 @@ export function ModelContextSettingsView({ scope = 'all', modelName, runtimeStat
             setWarnings((draft) => ({ ...draft, [name]: '' }));
           }} /></div>
         <KvQuantizationPanel key={`quantization:${name}`} supported={item.kv_quantization_supported === true} disabled={busy || !policy}
-          settings={quantization} onChange={value => setQuantizationDrafts(draft => ({ ...draft, [name]: value }))} />
+          settings={quantization} onChange={value => { setQuantizationDrafts(draft => ({ ...draft, [name]: value })); }} />
         {item.kv_memory_supported && <>
           <SettingRow title={tr('KV 存储位置', 'KV placement')}
             detail={tr('原始 KV 按所选档位存储；自动档优先显存，其次内存。SSD 只在实际溢出时占用空间。', 'Raw KV follows this policy. Automatic placement uses VRAM first, then RAM. SSD space is used only when data spills.')}
             trailing={<CompactSelect aria-label={tr('KV 存储位置', 'KV placement')} value={memory.placement} disabled={busy || !policy}
-              onChange={event => setMemoryDrafts(draft => ({ ...draft, [name]: { ...memory,
+              onChange={event => { setMemoryDrafts(draft => ({ ...draft, [name]: { ...memory,
                 placement: event.target.value as KvMemorySettings['placement'],
-                allocation: ['ram', 'auto_ssd'].includes(event.target.value) ? 'preallocated' : memory.allocation } }))}>
+                allocation: ['ram', 'auto_ssd'].includes(event.target.value) ? 'preallocated' : memory.allocation } })); }}>
               <option value="auto">{tr('自动（不启用 SSD KV）', 'Automatic (without SSD KV)')}</option>
               <option value="auto_ssd">{tr('自动（启用 SSD KV）', 'Automatic (with SSD KV)')}</option>
               <option value="vram">{tr('全显存', 'VRAM only')}</option>
@@ -304,14 +320,14 @@ export function ModelContextSettingsView({ scope = 'all', modelName, runtimeStat
           <SettingRow title={tr('KV 分配方式', 'KV allocation')}
             detail={tr('预分配按最大上下文保留容量。实验性动态 KV 保留固定虚拟地址，按需增加显存；目前支持全显存和自动无 SSD 档。', 'Preallocation reserves capacity for the maximum context. Experimental dynamic KV keeps stable virtual addresses and maps VRAM as needed; currently available for VRAM and automatic without SSD.')}
             trailing={<CompactSelect aria-label={tr('KV 分配方式', 'KV allocation')} value={memory.allocation} disabled={busy || !policy}
-              onChange={event => setMemoryDrafts(draft => ({ ...draft, [name]: { ...memory, allocation: event.target.value as KvMemorySettings['allocation'] } }))}>
+              onChange={event => { setMemoryDrafts(draft => ({ ...draft, [name]: { ...memory, allocation: event.target.value as KvMemorySettings['allocation'] } })); }}>
               <option value="preallocated">{tr('预分配（默认）', 'Preallocated (default)')}</option>
               <option value="dynamic" disabled={['ram', 'auto_ssd'].includes(memory.placement)}>{tr('动态（实验性）', 'Dynamic (experimental)')}</option>
             </CompactSelect>} />
         </>}
         {!item.kv_memory_supported && <QsaKvOffloadPanel key={name} model={item} context={finalContext} enabled={streamEnabled} budget={budget} profile={profile}
           separateVram={separateVram} ramBudget={ramBudget}
-          onRamBudgetChange={(value) => setRamBudgetDrafts((draft) => ({ ...draft, [name]: value }))}
+          onRamBudgetChange={(value) => { setRamBudgetDrafts((draft) => ({ ...draft, [name]: value })); }}
           onBudgetBlur={() => { if (!Number.isSafeInteger(budgetBytes) || budgetBytes <= 0 || budgetBytes > 2 ** 50) {
             setBudgetDrafts(draft => ({ ...draft, [name]: savedBudget }));
             setModelErrors(draft => ({ ...draft, [name]: tr('请输入大于 0 的有效 KV 常驻预算，已恢复原值。', 'Enter a valid resident KV budget greater than zero. The previous value was restored.') }));
@@ -321,8 +337,8 @@ export function ModelContextSettingsView({ scope = 'all', modelName, runtimeStat
             setModelErrors(draft => ({ ...draft, [name]: tr('内存流式 KV 预算请输入有效的非负数，或留空使用自动设置，已恢复原值。', 'Enter a valid nonnegative RAM streaming KV budget, or leave empty for automatic sizing. The previous value was restored.') }));
           } }}
           metadataError={cacheErrors[name]} disabled={busy || !policy}
-          onEnabledChange={(enabled) => setStreamDrafts((draft) => ({ ...draft, [name]: enabled }))}
-          onBudgetChange={(value) => setBudgetDrafts((draft) => ({ ...draft, [name]: value }))} />}
+          onEnabledChange={(enabled) => { setStreamDrafts((draft) => ({ ...draft, [name]: enabled })); }}
+          onBudgetChange={(value) => { setBudgetDrafts((draft) => ({ ...draft, [name]: value })); }} />}
         {warnings[name] && <p role="alert">{warnings[name]} · {formatNumber(maximum)} tokens</p>}
         {modelErrors[name] && <p role="alert">{modelErrors[name]}</p>}
         {!valid && <p role="alert">{tr('请输入有效整数，或留空使用自动设置。', 'Enter a valid integer, or leave empty for automatic context.')}</p>}

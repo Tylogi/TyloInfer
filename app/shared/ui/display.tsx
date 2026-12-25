@@ -1,5 +1,5 @@
 
-import { ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { formatNumber } from '@shared/formatters';
 import tyloInferMark from '@shared/assets/tylogi-ai-lab-mark.svg';
 
@@ -51,7 +51,9 @@ export type IconName =
   | "waveform";
 
 
-export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
+interface IconProps { name: IconName; size?: number }
+
+export function Icon({ name, size = 16 }: IconProps) {
   return (
     <svg
       aria-hidden="true"
@@ -109,15 +111,17 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
 }
 
 
+interface ScreenHeaderProps {
+  title: string;
+  subtitle: string;
+  trailing?: ReactNode;
+}
+
 export function ScreenHeader({
   title,
   subtitle,
   trailing,
-}: {
-  title: string;
-  subtitle: string;
-  trailing?: ReactNode;
-}) {
+}: ScreenHeaderProps) {
   return (
     <header className="screen-header">
       <div>
@@ -130,7 +134,9 @@ export function ScreenHeader({
 }
 
 
-export function SectionLabel({ title, subtitle }: { title: string; subtitle?: string }) {
+interface SectionLabelProps { title: string; subtitle?: string }
+
+export function SectionLabel({ title, subtitle }: SectionLabelProps) {
   return (
     <div className="section-label">
       <strong>{title}</strong>
@@ -140,24 +146,28 @@ export function SectionLabel({ title, subtitle }: { title: string; subtitle?: st
 }
 
 
+interface TMPanelProps {
+  children: ReactNode;
+  className?: string;
+}
+
 export function TMPanel({
   children,
   className = "",
-}: {
-  children: ReactNode;
-  className?: string;
-}) {
+}: TMPanelProps) {
   return <section className={`tm-panel ${className}`.trim()}>{children}</section>;
 }
 
 
+interface ModelMonogramProps {
+  name: string;
+  state: ModelMonogramState;
+}
+
 export function ModelMonogram({
   name,
   state,
-}: {
-  name: string;
-  state: ModelMonogramState;
-}) {
+}: ModelMonogramProps) {
   const initial = Array.from(name.trim())[0]?.toLocaleUpperCase() || "E";
   return (
     <span aria-hidden="true" className={`model-monogram ${state}`}>
@@ -167,19 +177,21 @@ export function ModelMonogram({
 }
 
 
+interface MetricTileProps {
+  label: string;
+  value: string;
+  unit?: string;
+  detail: string;
+  icon: IconName;
+}
+
 export function MetricTile({
   label,
   value,
   unit,
   detail,
   icon,
-}: {
-  label: string;
-  value: string;
-  unit?: string;
-  detail: string;
-  icon: IconName;
-}) {
+}: MetricTileProps) {
   return (
     <TMPanel className="metric-tile">
       <div className="metric-tile-label"><Icon name={icon} size={14} /><span>{label}</span></div>
@@ -190,17 +202,19 @@ export function MetricTile({
 }
 
 
+interface SettingRowProps {
+  title: string;
+  titleHint?: string;
+  detail: string;
+  trailing: ReactNode;
+}
+
 export function SettingRow({
   title,
   titleHint,
   detail,
   trailing,
-}: {
-  title: string;
-  titleHint?: string;
-  detail: string;
-  trailing: ReactNode;
-}) {
+}: SettingRowProps) {
   return (
     <div className="setting-row">
       <div><strong title={titleHint}>{title}</strong><small>{detail}</small></div>
@@ -210,15 +224,17 @@ export function SettingRow({
 }
 
 
+interface UsageBarProps {
+  label: string;
+  used: number;
+  total: number;
+}
+
 export function UsageBar({
   label,
   used,
   total,
-}: {
-  label: string;
-  used: number;
-  total: number;
-}) {
+}: UsageBarProps) {
   const ratio = total > 0 ? Math.min(Math.max(used / total, 0), 1) : 0;
   return (
     <div className="usage-bar">
@@ -229,17 +245,19 @@ export function UsageBar({
 }
 
 
+interface EmptyPanelProps {
+  icon: IconName;
+  title: string;
+  message: string;
+  action?: ReactNode;
+}
+
 export function EmptyPanel({
   icon,
   title,
   message,
   action,
-}: {
-  icon: IconName;
-  title: string;
-  message: string;
-  action?: ReactNode;
-}) {
+}: EmptyPanelProps) {
   return (
     <TMPanel className="empty-panel">
       <Icon name={icon} size={30} />

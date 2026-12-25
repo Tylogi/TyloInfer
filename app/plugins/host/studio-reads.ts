@@ -23,6 +23,8 @@ export function resolveStudioRead(payload: any): RpcCall | null {
     maintenance: ['analysis', 'cache_profile'].includes(payload.resource), validResult: object };
 }
 
+interface StudioReadParams { model?: string; scope?: 'session' | 'alltime'; path?: string }
+
 export function studioReads(inference: InferenceService) {
   const startedAt = new Date().toISOString();
   const directories = new Directories(() => inference.models.options.roots);
@@ -73,38 +75,36 @@ export function studioReads(inference: InferenceService) {
     }));
     return states.filter(hasRuntime);
   };
-  return async (p: { resource: string; model?: string; scope?: 'session' | 'alltime'; path?: string }, signal?: AbortSignal) => {
-    signal?.throwIfAborted();
-    switch (p.resource) {
-      case 'hardware': return hardware();
-      case 'policy': return inference.models.policy.snapshot();
-      case 'memory_policy': return memoryPolicyView(inference.models.policy.snapshot(), await hardware(), await statuses(signal));
-      case 'status': {
-        const [models, h] = await Promise.all([statuses(signal), hardware()]);
-        const selected = selectRuntime(models, p.model);
-        return { ...statusView(selected, h), source: 'native-instances', active_requests: models.reduce((n, m) => n + m.activeRequests, 0), mtp_service_enabled: inference.models.policy.mtpEnabled };
-      }
-      case 'instances': return { data: (await statuses(signal)).map(instanceView) };
-      case 'resources': return resourceView(await hardware(), await monitor.sample());
-      case 'serving': return servingView(inference.models.metricTotals(p.scope === 'alltime' ? undefined : startedAt) ?? {}, (await statuses(signal)).filter(m => !p.model || m.id === p.model), p.scope ?? 'session', startedAt);
-      case 'catalog': return {
-        directory: inference.models.options.roots.at(-1) ?? '',
-        data: (await inference.models.list({ includeComponents: true }, signal)).filter(m => m.source === 'local').map(artifactView),
-      };
-      case 'analysis':
-      case 'cache_profile': {
-        const model = await inference.models.get(p.model!, signal);
-        const details = await inspection(model, signal, p.resource === 'analysis');
-        const cuda = (await hardware()).backend === 'cuda';
-        return p.resource === 'analysis' ? analysisView(model.describe(), details, cuda)
-          : { profile: nativeCacheProfile(details, cuda) };
-      }
-      case 'directory': {
-        const file = p.model ? record((await (await inference.models.get(p.model, signal)).files())[0]).path : undefined;
-        const path = typeof file === 'string' ? dirname(file) : p.path;
-        return directoryView(await directories.browse(path));
-      }
-      default: throw new Error('Unknown studio resource');
-    }
-  };
+  return {
+    hardware,
+    policy: () => inference.models.policy.snapshot(),
+    memory_policy: async (_p, signal) => memoryPolicyView(inference.models.policy.snapshot(), await hardware(), await statuses(signal)),
+    status: async (p, signal) => {
+      const [models, h] = await Promise.all([statuses(signal), hardware()]);
+      const selected = selectRuntime(models, p.model);
+      return { ...statusView(selected, h), source: 'native-instances' as const, active_requests: models.reduce((n, m) => n + m.activeRequests, 0), mtp_service_enabled: inference.models.policy.mtpEnabled };
+    },
+    instances: async (_p, signal) => ({ data: (await statuses(signal)).map(instanceView) }),
+    resources: async () => resourceView(await hardware(), await monitor.sample()),
+    serving: async (p, signal) => servingView(inference.models.metricTotals(p.scope === 'alltime' ? undefined : startedAt) ?? {}, (await statuses(signal)).filter(m => !p.model || m.id === p.model), p.scope ?? 'session', startedAt),
+    catalog: async (_p, signal) => ({
+      directory: inference.models.options.roots.at(-1) ?? '',
+      data: (await inference.models.list({ includeComponents: true }, signal)).filter(m => m.source === 'local').map(artifactView),
+    }),
+    analysis: async (p, signal) => {
+      const model = await inference.models.get(p.model!, signal);
+      const details = await inspection(model, signal, true);
+      return analysisView(model.describe(), details, (await hardware()).backend === 'cuda');
+    },
+    cache_profile: async (p, signal) => {
+      const model = await inference.models.get(p.model!, signal);
+      const details = await inspection(model, signal);
+      return { profile: nativeCacheProfile(details, (await hardware()).backend === 'cuda') };
+    },
+    directory: async (p, signal) => {
+      const file = p.model ? record((await (await inference.models.get(p.model, signal)).files())[0]).path : undefined;
+      const path = typeof file === 'string' ? dirname(file) : p.path;
+      return directoryView(await directories.browse(path));
+    },
+  } satisfies Record<string, (p: StudioReadParams, signal?: AbortSignal) => unknown>;
 }

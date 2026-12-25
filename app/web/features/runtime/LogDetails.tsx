@@ -8,7 +8,9 @@ import { useSettings } from '../settings/SettingsProvider';
 import { toast } from '../../stores/toastStore';
 import type { RequestLogRecord } from './useLogHistory';
 
-export function LogDetails({ value, children }: { value: unknown; children?: ReactNode }) {
+interface LogDetailsProps { value: unknown; children?: ReactNode }
+
+export function LogDetails({ value, children }: LogDetailsProps) {
   const { tr } = useSettings();
   const serialized = JSON.stringify(value, null, 2);
   async function copy() {
@@ -18,11 +20,20 @@ export function LogDetails({ value, children }: { value: unknown; children?: Rea
   return <LogDetailsView value={value} onCopy={() => void copy()}>{children}</LogDetailsView>;
 }
 
-export function RequestDetails({ record }: { record: RequestLogRecord }) {
+interface RequestDetailsProps { record: RequestLogRecord }
+
+export function RequestDetails({ record }: RequestDetailsProps) {
   return <LogDetails value={record}><RequestMetricsView request={record.request} /></LogDetails>;
 }
 
-export function JobDetails({ job, onRemove, busy, refreshAt }: { job: JobResource; onRemove: () => void; busy: boolean; refreshAt?: number | null }) {
+interface JobDetailsProps {
+  job: JobResource;
+  onRemove: () => void;
+  busy: boolean;
+  refreshAt?: number | null;
+}
+
+export function JobDetails({ job, onRemove, busy, refreshAt }: JobDetailsProps) {
   const { tr } = useSettings();
   const [logs, setLogs] = useState<RuntimeLogEntry[]>([]);
   const [error, setError] = useState('');

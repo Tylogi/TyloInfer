@@ -114,7 +114,7 @@ void Capture::step(GraphRequest request, bool needs_routed_restore, std::optiona
         try {
             budget_.reserve_graph(request.growth, request.measured, request.pinned_growth);
             *request.prepared = true;
-        } catch (const MfqResourceExhausted&) {
+        } catch (const ResourceExhausted&) {
         } catch (const InferenceInputError& error) {
             if (error.code != InferenceInputErrorCode::ContextLength) throw;
         }

@@ -20,13 +20,13 @@ export interface Hardware {
     commitLimitBytes?: number | null;
     commitAvailableBytes?: number | null;
   };
-  devices: Array<{
+  devices: {
     id: string;
     name: string;
     totalBytes: number | null;
     availableBytes: number | null;
     unified: boolean;
-  }>;
+  }[];
 }
 
 // The standalone HIP executable supports this query without loading a model.

@@ -11,12 +11,12 @@ export function useDownloadReuseView(payload: HubDownloadReuseRequest | null, re
   const serialized = payload ? JSON.stringify(payload) : '';
   const [focusRevision, setFocusRevision] = useState(0);
   const key = serialized ? JSON.stringify([serialized, refreshKey, focusRevision]) : '';
-  const [result, setResult] = useState({ key: '', reusableFiles: {} as Record<string, number> });
+  const [result, setResult] = useState({ key: '', reusableFiles: {} });
   useEffect(() => {
     if (!serialized || !watchFocus) return;
-    const refresh = () => setFocusRevision(value => value + 1);
+    const refresh = () => { setFocusRevision(value => value + 1); };
     window.addEventListener('focus', refresh);
-    return () => window.removeEventListener('focus', refresh);
+    return () => { window.removeEventListener('focus', refresh); };
   }, [serialized, watchFocus]);
   useEffect(() => {
     if (!serialized) return;
@@ -28,7 +28,7 @@ export function useDownloadReuseView(payload: HubDownloadReuseRequest | null, re
       .catch(() => {
         if (!controller.signal.aborted) setResult({ key, reusableFiles: {} });
       });
-    return () => controller.abort();
+    return () => { controller.abort(); };
   }, [key, serialized, read]);
   return { checking: !!key && result.key !== key,
     reusableFiles: result.key === key ? result.reusableFiles : {} };

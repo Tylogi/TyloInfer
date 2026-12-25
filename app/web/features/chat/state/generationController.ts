@@ -129,7 +129,7 @@ export class GenerationController {
 
   private publish(update: Partial<GenerationSnapshot>): void {
     this.snapshot = { ...this.snapshot, ...update };
-    this.listeners.forEach((listener) => listener());
+    this.listeners.forEach((listener) => { listener(); });
   }
 
   private flush(run: GenerationRun): void {
@@ -156,7 +156,7 @@ export class GenerationController {
         (run.output.tools[payload.index] ?? '') + payload.arguments_delta;
     } else return;
     if (this.snapshot.phase === 'submitting') this.publish({ phase: 'streaming' });
-    if (this.flushTimer === null) this.flushTimer = setTimeout(() => this.flush(run), 32);
+    this.flushTimer ??= setTimeout(() => { this.flush(run); }, 32);
   }
 
   private accept(run: GenerationRun): void {
@@ -196,9 +196,9 @@ export class GenerationController {
       await this.dependencies.stream(
         sessionId,
         request,
-        (frame) => this.receive(run, frame),
+        (frame) => { this.receive(run, frame); },
         run.controller.signal,
-        () => this.accept(run),
+        () => { this.accept(run); },
       );
     } catch (error) {
       if (!run.cancelled) run.error = describeError(error);
@@ -226,7 +226,7 @@ export class GenerationController {
       const controller = new AbortController();
       run.cancellation = controller;
       const timer = setTimeout(
-        () => controller.abort(new DOMException('Cancellation timed out', 'TimeoutError')),
+        () => { controller.abort(new DOMException('Cancellation timed out', 'TimeoutError')); },
         5000,
       );
       try {
@@ -249,7 +249,7 @@ export class GenerationController {
     const controller = new AbortController();
     run.synchronization = controller;
     const timer = setTimeout(
-      () => controller.abort(new DOMException('History synchronization timed out', 'TimeoutError')),
+      () => { controller.abort(new DOMException('History synchronization timed out', 'TimeoutError')); },
       10000,
     );
     try {

@@ -1,5 +1,5 @@
 import type { JobResource, JobEventResource, JobKindResource, RuntimeLogEntry } from '@shared/types/api';
-import type { Download, DownloadEvent } from '@shared/types/contracts/downloads';
+import type { DownloadEvent } from '@shared/types/contracts/downloads';
 import { downloadsApi } from './downloads';
 import { getOperation, operationList, removeOperation } from '../operations';
 import { apiConnectionRevision, assertApiConnection, request } from '../client';
@@ -16,7 +16,7 @@ export const jobsApi = {
     return local ?? downloadJob(await downloadsApi.get(id));
   },
   async jobs(limit = 100): Promise<JobResource[]> { return [...operationList(), ...(await downloadsApi.list()).map(downloadJob)].slice(-limit); },
-  async jobKinds(): Promise<JobKindResource[]> { return ['huggingface', 'modelscope'].map(provider => ({ kind: `download.${provider}`, payload_schema: {} } as JobKindResource)); },
+  async jobKinds(): Promise<JobKindResource[]> { return ['huggingface', 'modelscope'].map(provider => ({ kind: `download.${provider}`, payload_schema: {} })); },
   async createJob(kind: string, p: Record<string, unknown>): Promise<JobResource> {
     if (!/^download\.(huggingface|modelscope)$/.test(kind)) throw new Error('Unknown download source.');
     const provider = kind.slice(9) as 'huggingface' | 'modelscope';

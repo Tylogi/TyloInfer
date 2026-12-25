@@ -1,4 +1,4 @@
-import { memoryPolicyView, memoryPolicyFields } from '@shared/views/policyViews';
+import { memoryPolicyView, memoryPolicyPatch } from '@shared/views/policyViews';
 import type { RuntimeMemoryPolicy } from '@shared/types/runtime';
 import type { RuntimePolicy } from '../../../shared/inference/models/policy';
 import { request } from './client';
@@ -17,9 +17,7 @@ export async function memoryPolicy(): Promise<RuntimeMemoryPolicy> {
   return memoryPolicyView(policy, h, current);
 }
 export async function configureMemoryPolicy(value: Partial<RuntimeMemoryPolicy>) {
-  const fields = memoryPolicyFields;
-  const next: Partial<RuntimePolicy> = {};
-  for (const [field, target] of Object.entries(fields)) if (Object.hasOwn(value, field)) Object.assign(next, { [target]: value[field as keyof RuntimeMemoryPolicy] });
+  const next = memoryPolicyPatch(value);
   const job = startOperation('runtime.memory.configure', value, () => configureServerPolicy(next));
   return { operation_id: job.id };
 }

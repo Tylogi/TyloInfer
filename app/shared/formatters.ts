@@ -57,13 +57,14 @@ export function errorMessage(error: unknown, tr?: (chinese: string, english: str
         model_not_ready: ['模型尚未就绪，请等待加载完成。', 'The model is not ready. Wait for loading to finish.'],
         invalid_request: ['输入值不符合要求，请检查数值范围和格式。', 'Some input values are invalid. Check their ranges and format.'],
       };
-      if (error.code === 'listener_change_failed' && /address already in use|EADDRINUSE/i.test(error.message)) return tr(...messages.listener_port_in_use);
+      if (error.code === 'listener_change_failed' && /address already in use|EADDRINUSE/i.test(error.message)) return tr(...messages.listener_port_in_use!);
       if (error.code === 'invalid_request' && Array.isArray(error.details?.errors)) {
         const fields = error.details.errors.flatMap(value => value && typeof value === 'object' && Array.isArray(value.loc) ? value.loc : []);
         if (fields.includes('port')) return tr('端口必须为 1–65535 的整数。', 'Port must be an integer between 1 and 65535.');
         if (fields.includes('context_size') || fields.includes('max_context_size')) return tr('请输入不小于 512 的有效上下文整数，或留空使用自动设置。', 'Enter a valid context integer of at least 512, or leave empty for automatic sizing.');
       }
-      if (messages[error.code]) return tr(...messages[error.code]);
+      const message = messages[error.code];
+      if (message) return tr(...message);
     }
     return `${error.code}: ${error.message}`;
   }

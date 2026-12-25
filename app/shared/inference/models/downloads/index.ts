@@ -9,6 +9,7 @@ import type { HubFile } from '../hub-types.ts';
 import type { DownloadStatus, DownloadInput, DownloadFile, DownloadSnapshot, DownloadEvent, RecordData, DownloadsOptions } from './types.ts';
 export type { DownloadStatus, DownloadInput, DownloadSnapshot, DownloadEvent, DownloadsOptions } from './types.ts';
 
+interface DownloadListOptions { status?: DownloadStatus; limit?: number; offset?: number }
 export class Downloads {
   readonly database: Database;
   private root: string;
@@ -142,7 +143,7 @@ export class Downloads {
     return object;
   }
 
-  list(options: { status?: DownloadStatus; limit?: number; offset?: number } = {}): DownloadSnapshot[] {
+  list(options: DownloadListOptions = {}): DownloadSnapshot[] {
     const limit = options.limit ?? 100;
     const offset = options.offset ?? 0;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000 || !Number.isSafeInteger(offset) || offset < 0) throw new ServerError(400, 'download_pagination', 'Download pagination is invalid.');

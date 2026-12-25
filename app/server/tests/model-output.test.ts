@@ -60,13 +60,13 @@ for (const [architecture, markup] of Object.entries({
       assert.equal(prepared.reasoningFormat, architecture.startsWith('deepseek') ? 'none' : 'auto');
       const events: GenerationEvent[] = [];
       for (const char of '<think>想</think>ok' + markup + '!')
-        events.push(...(await prepared.transform!(delta(char))));
+        events.push(...(await prepared.transform(delta(char))));
       assert.equal(events.map((e) => e.delta?.reasoning_content).join(''), '想');
       assert.equal(events.map((e) => e.delta?.content).join(''), 'ok!');
       assert.ok(events.every((e) => !e.delta?.tool_calls));
-      const [calls, done] = await prepared.transform!(complete);
+      const [calls, done] = await prepared.transform(complete);
       assert.deepEqual(done, { ...complete, finish_reason: 'tool_calls' });
-      const callsList = calls!.delta!.tool_calls!;
+      const callsList = calls.delta!.tool_calls!;
       assert.deepEqual(
         callsList.map((call) => call.index),
         [0, 1],
@@ -74,9 +74,9 @@ for (const [architecture, markup] of Object.entries({
       assert.notEqual(callsList[0]?.id, callsList[1]?.id);
       for (const call of callsList) {
         assert.equal(call.function?.name, 'write');
-        assert.deepEqual(JSON.parse(call.function!.arguments!), { title: '1', count: 3 });
+        assert.deepEqual(JSON.parse(call.function.arguments!), { title: '1', count: 3 });
       }
-      if ('cleanup' in prepared) await prepared.cleanup();
+      if ('cleanup' in prepared && typeof prepared.cleanup === 'function') await prepared.cleanup();
     },
   );
 }

@@ -1,7 +1,7 @@
+import type { ChildrenProps } from '@shared/presentation';
 
 import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
-import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { modelsApi } from '../../shared/api/resources/models';
 import type { JobResource, ModelArtifact } from '@shared/types/api';
@@ -15,6 +15,7 @@ import { isStudio, selectLocalModelDirectory } from '../../studio';
 import { DEFAULT_LOAD_CONTEXT } from './loadContextDefaults';
 
 const state = vi.hoisted(() => ({
+  instances: [],
   ready: false,
   connectionRevision: 0,
   refreshRuntime: vi.fn(),
@@ -25,7 +26,6 @@ vi.mock('../../app/RuntimeProvider', () => ({
     ...state,
     runtime: null,
     models: [],
-    instances: [],
     jobs: [],
     studio: null,
     selectedModel: '',
@@ -52,7 +52,7 @@ const artifact: ModelArtifact = {
 };
 
 
-function Wrapper({ children }: { children: ReactNode }) {
+function Wrapper({ children }: ChildrenProps) {
   return (
     <MemoryRouter>
       <ToastContainer />
@@ -108,7 +108,7 @@ describe('useModelCatalog', () => {
     state.ready = true;
     const load = vi.spyOn(modelsApi, 'loadModel').mockResolvedValue({ operation_id: 'load', status: 'accepted' });
     const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
-    await waitFor(() => expect(result.current.artifacts).toHaveLength(1));
+    await waitFor(() => { expect(result.current.artifacts).toHaveLength(1); });
     await act(async () => result.current.loadArtifact(artifact.name, ['/models/engram']));
     expect(load).toHaveBeenCalledExactlyOnceWith(artifact.id, undefined, 'auto', expect.objectContaining({
       gguf_companions: ['/models/engram'],
@@ -123,9 +123,9 @@ describe('useModelCatalog', () => {
     state.ready = true;
     const load = vi.spyOn(modelsApi, 'loadModel').mockResolvedValue({ operation_id: 'load', status: 'accepted' });
     const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
-    await waitFor(() => expect(result.current.artifacts).toHaveLength(1));
-    act(() => result.current.openModelSettings(artifact.name));
-    act(() => result.current.setLoadDraftSelection(selection));
+    await waitFor(() => { expect(result.current.artifacts).toHaveLength(1); });
+    act(() => { result.current.openModelSettings(artifact.name); });
+    act(() => { result.current.setLoadDraftSelection(selection); });
     expect(load).not.toHaveBeenCalled();
     await act(async () => result.current.loadArtifact(artifact.name));
     expect(load).toHaveBeenCalledExactlyOnceWith(artifact.id, null, 'auto', expect.objectContaining({
@@ -155,11 +155,11 @@ describe('useModelCatalog', () => {
     vi.spyOn(modelsApi, 'modelDeletionPlan').mockResolvedValue(plan);
     const remove = vi.spyOn(modelsApi, 'deleteModel').mockResolvedValue({ files: 1, total_bytes: 128 });
     const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
-    await waitFor(() => expect(result.current.artifacts).toEqual([artifact]));
+    await waitFor(() => { expect(result.current.artifacts).toEqual([artifact]); });
     await act(async () => result.current.prepareModelDeletion(artifact.id));
     expect(result.current.modelDeletion).toEqual(plan);
     expect(remove).not.toHaveBeenCalled();
-    act(() => result.current.cancelModelDeletion());
+    act(() => { result.current.cancelModelDeletion(); });
     expect(result.current.modelDeletion).toBeNull();
     expect(remove).not.toHaveBeenCalled();
     await act(async () => result.current.prepareModelDeletion(artifact.id));
@@ -176,7 +176,7 @@ describe('useModelCatalog', () => {
     vi.spyOn(modelsApi, 'modelDeletionPlan').mockReturnValue(new Promise(done => { resolve = done; }));
     const remove = vi.spyOn(modelsApi, 'deleteModel');
     const { result, rerender } = renderHook(useModelCatalog, { wrapper: Wrapper });
-    await waitFor(() => expect(result.current.artifacts).toEqual([artifact]));
+    await waitFor(() => { expect(result.current.artifacts).toEqual([artifact]); });
     let pending!: Promise<void>;
     act(() => { pending = result.current.prepareModelDeletion(artifact.id); });
     setApiBaseUrl('http://other-server:8090');
@@ -197,7 +197,7 @@ describe('useModelCatalog', () => {
     vi.spyOn(modelsApi, 'modelDeletionPlan').mockResolvedValue(plan);
     vi.spyOn(modelsApi, 'deleteModel').mockRejectedValue(new Error('permission denied'));
     const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
-    await waitFor(() => expect(result.current.artifacts).toEqual([artifact]));
+    await waitFor(() => { expect(result.current.artifacts).toEqual([artifact]); });
     await act(async () => result.current.prepareModelDeletion(artifact.id));
     await act(async () => result.current.confirmModelDeletion());
     expect(result.current.modelDeletion).toEqual(plan);
@@ -215,7 +215,7 @@ describe('useModelCatalog', () => {
       act(() => {
         document.dispatchEvent(new Event('visibilitychange'));
         window.dispatchEvent(new Event('focus'));
-        useJobStore.getState().setJobs([{ id: 'load', kind: 'model.load', status: 'running', payload: { model: artifact.name } } as JobResource]);
+        useJobStore.getState().setJobs([{ id: 'load', kind: 'model.load', status: 'running', payload: { model: artifact.name }, progress: 0, cancel_requested: false, created_at: '', updated_at: '' }]);
       });
       await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
       expect(state.refreshRuntime).toHaveBeenCalledExactlyOnceWith(true);
@@ -235,11 +235,11 @@ describe('useModelCatalog', () => {
     vi.mocked(modelsApi.modelArtifacts).mockRejectedValueOnce(new Error('Access denied')).mockResolvedValue([]);
     const { result, rerender } = renderHook(useModelCatalog, { wrapper: Wrapper });
     expect(result.current.catalogReady).toBe(false);
-    await waitFor(() => expect(result.current.catalogError).toContain('Access denied'));
+    await waitFor(() => { expect(result.current.catalogError).toContain('Access denied'); });
     expect(result.current.catalogReady).toBe(false);
     state.connectionRevision++;
     rerender();
-    await waitFor(() => expect(result.current.catalogReady).toBe(true));
+    await waitFor(() => { expect(result.current.catalogReady).toBe(true); });
     expect(result.current.catalogError).toBeUndefined();
     expect(result.current.artifacts).toEqual([]);
   });
@@ -322,7 +322,7 @@ describe('useModelCatalog', () => {
     let resolve!: (value: Awaited<ReturnType<typeof modelsApi.loadModel>>) => void;
     vi.spyOn(modelsApi, 'loadModel').mockReturnValue(new Promise((done) => { resolve = done; }));
     const { result, unmount } = renderHook(useModelCatalog, { wrapper: Wrapper });
-    await waitFor(() => expect(result.current.artifacts).toHaveLength(1));
+    await waitFor(() => { expect(result.current.artifacts).toHaveLength(1); });
     state.refreshRuntime.mockClear();
     let pending!: Promise<void>;
     act(() => { pending = result.current.loadArtifact(artifact.name); });
@@ -339,7 +339,7 @@ describe('useModelCatalog', () => {
     let resolve!: () => void;
     state.refreshRuntime.mockReturnValue(new Promise<void>((done) => { resolve = done; }));
     const { result, rerender } = renderHook(useModelCatalog, { wrapper: Wrapper });
-    await waitFor(() => expect(result.current.artifacts).toHaveLength(1));
+    await waitFor(() => { expect(result.current.artifacts).toHaveLength(1); });
     let pending!: Promise<void>;
     await act(async () => { pending = result.current.loadArtifact(artifact.name); await Promise.resolve(); });
     expect(state.refreshRuntime).toHaveBeenCalledWith(false);
@@ -350,12 +350,24 @@ describe('useModelCatalog', () => {
     expect(state.setSelectedModel).not.toHaveBeenCalled();
   });
 
+  it('keeps a successful load locked until the instance list refreshes', () => {
+    const job: JobResource = { id: 'load', kind: 'model.load', status: 'running', payload: { model: artifact.name },
+      progress: 0, cancel_requested: false, created_at: '', updated_at: '' };
+    const { result, rerender } = renderHook(useModelCatalog, { wrapper: Wrapper });
+    act(() => { useJobStore.getState().setJobs([job]); });
+    act(() => { useJobStore.getState().updateJob(job.id, { status: 'succeeded' }); });
+    expect(result.current.finishingLoads).toEqual([artifact.name]);
+    state.instances = [];
+    rerender();
+    expect(result.current.finishingLoads).toEqual([]);
+  });
+
   it('tracks the requested model before an instance exists and clears it on failure', async () => {
     state.ready = true;
     let reject!: (error: Error) => void;
     vi.spyOn(modelsApi, 'loadModel').mockReturnValue(new Promise((_, fail) => { reject = fail; }));
     const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
-    await waitFor(() => expect(result.current.artifacts).toHaveLength(1));
+    await waitFor(() => { expect(result.current.artifacts).toHaveLength(1); });
     let pending!: Promise<void>;
     act(() => { pending = result.current.loadArtifact(artifact.name); });
     expect(result.current.pendingLoadId).toBe(artifact.id);
@@ -369,9 +381,9 @@ describe('useModelCatalog', () => {
     const response = new Promise<never>((_resolve, fail) => { reject = fail; });
     vi.spyOn(modelsApi, operation === 'load' ? 'loadModel' : 'unloadModel').mockReturnValue(response);
     const { result, unmount } = renderHook(useModelCatalog, { wrapper: Wrapper });
-    await waitFor(() => expect(result.current.artifacts).toHaveLength(1));
+    await waitFor(() => { expect(result.current.artifacts).toHaveLength(1); });
     state.refreshRuntime.mockClear();
-    let pending!: Promise<void>;
+    let pending!: Promise<void | boolean>;
     act(() => { pending = operation === 'load' ? result.current.loadArtifact(artifact.name) : result.current.unloadInstance('instance'); });
     unmount();
     await act(async () => { reject(new Error('old server error')); await pending; });
@@ -423,7 +435,7 @@ describe('useModelCatalog', () => {
     expect(result.current.modelFolderPath).toBe('/chosen/models');
     await act(async () => result.current.chooseModelDirectory());
     expect(browse).toHaveBeenCalledWith(null, '/chosen/models');
-    act(() => result.current.setModelBrowserOpen(false));
+    act(() => { result.current.setModelBrowserOpen(false); });
     expect(readModelDirectory()).toBe('/chosen/models');
   });
 
@@ -436,7 +448,7 @@ describe('useModelCatalog', () => {
     expect(browse).toHaveBeenCalledWith(null, '/');
     expect(result.current.modelBrowserOpen).toBe(true);
     expect(result.current.modelDirectoryPath).toBe('/');
-    act(() => result.current.setModelBrowserOpen(false));
+    act(() => { result.current.setModelBrowserOpen(false); });
     await act(async () => { resolve({ current_id: 'root', current_name: '/', current_path: '/', parent_id: null, model_file_count: 0, data: [] }); await pending; });
     expect(result.current.modelBrowserOpen).toBe(false);
     expect(result.current.busy).toBe(false);
@@ -479,10 +491,10 @@ describe('useModelCatalog', () => {
     expect(modelsApi.modelArtifacts).not.toHaveBeenCalled();
     state.ready = true;
     rerender();
-    await waitFor(() => expect(result.current.artifacts).toHaveLength(1));
-    act(() => result.current.setModelFilter('missing'));
+    await waitFor(() => { expect(result.current.artifacts).toHaveLength(1); });
+    act(() => { result.current.setModelFilter('missing'); });
     expect(result.current.filteredArtifacts).toHaveLength(0);
-    act(() => result.current.setModelFilter(' LOCAL '));
+    act(() => { result.current.setModelFilter(' LOCAL '); });
     expect(result.current.filteredArtifacts).toEqual([artifact]);
   });
 
@@ -492,8 +504,8 @@ describe('useModelCatalog', () => {
       .spyOn(modelsApi, 'loadModel')
       .mockResolvedValue({ operation_id: 'load-1', status: 'accepted' });
     const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
-    await waitFor(() => expect(result.current.artifacts).toHaveLength(1));
-    act(() => result.current.openModelSettings(artifact.name));
+    await waitFor(() => { expect(result.current.artifacts).toHaveLength(1); });
+    act(() => { result.current.openModelSettings(artifact.name); });
     act(() => {
       result.current.setLoadPinned(true);
       result.current.setLoadIdleTtl(300);
@@ -515,9 +527,9 @@ describe('useModelCatalog', () => {
     vi.spyOn(modelsApi, 'modelArtifacts').mockResolvedValue([{ ...artifact, structured_decisions: true }]);
     const load = vi.spyOn(modelsApi, 'loadModel').mockResolvedValue({ operation_id: 'load-jev', status: 'accepted' });
     const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
-    await waitFor(() => expect(result.current.artifacts).toHaveLength(1));
-    act(() => result.current.openModelSettings(artifact.name));
-    act(() => result.current.setLoadContext({ ...DEFAULT_LOAD_CONTEXT, jev_weights: 'vram' }));
+    await waitFor(() => { expect(result.current.artifacts).toHaveLength(1); });
+    act(() => { result.current.openModelSettings(artifact.name); });
+    act(() => { result.current.setLoadContext({ ...DEFAULT_LOAD_CONTEXT, jev_weights: 'vram' }); });
     await act(async () => result.current.loadArtifact(artifact.name));
     expect(load).toHaveBeenCalledWith(artifact.id, null, 'auto', expect.objectContaining({ jev_weights: 'vram' }));
     expect(load.mock.calls[0][3]).not.toHaveProperty('context_management');
@@ -530,14 +542,14 @@ describe('useModelCatalog', () => {
     ]);
     const load = vi.spyOn(modelsApi, 'loadModel').mockResolvedValue({ operation_id: 'load', status: 'accepted' });
     const { result, rerender } = renderHook(useModelCatalog, { wrapper: Wrapper });
-    await waitFor(() => expect(result.current.artifacts).toHaveLength(2));
-    act(() => result.current.openModelSettings('Model A'));
+    await waitFor(() => { expect(result.current.artifacts).toHaveLength(2); });
+    act(() => { result.current.openModelSettings('Model A'); });
     act(() => {
       result.current.setLoadPinned(true);
       result.current.setLoadDeviceIds(['2']);
       result.current.setLoadContext({ ...DEFAULT_LOAD_CONTEXT, automatic: false, context_size: 8192 });
     });
-    act(() => result.current.openModelSettings('Model B'));
+    act(() => { result.current.openModelSettings('Model B'); });
     expect(result.current.loadPinned).toBe(false);
     expect(result.current.loadDeviceIds).toEqual([]);
     expect(result.current.loadContext.context_size).toBeNull();
@@ -546,11 +558,11 @@ describe('useModelCatalog', () => {
     await act(async () => result.current.loadArtifact('Model A'));
     expect(load).toHaveBeenLastCalledWith('artifact-a', 8192, 'auto', expect.objectContaining({ pin: true, device_ids: ['2'],
       context_management: expect.objectContaining({ automatic: false, context_size: 8192 }) }));
-    act(() => result.current.openModelSettings('Model A'));
+    act(() => { result.current.openModelSettings('Model A'); });
     setApiBaseUrl('https://another.invalid'); state.connectionRevision++;
     rerender();
     expect(result.current.settingsModel).toBeNull();
-    act(() => result.current.openModelSettings('Model A'));
+    act(() => { result.current.openModelSettings('Model A'); });
     expect(result.current.loadContext.context_size).toBeNull();
   });
 
@@ -624,7 +636,7 @@ describe('useModelCatalog', () => {
 
     useJobStore.getState().setJobs([]);
     renderHook(useModelCatalog, { wrapper: Wrapper });
-    act(() => useJobStore.getState().setJobs([failedJob]));
+    act(() => { useJobStore.getState().setJobs([failedJob]); });
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
@@ -641,16 +653,16 @@ describe('useModelCatalog', () => {
     };
     const { unmount } = renderHook(useModelCatalog, { wrapper: Wrapper });
 
-    act(() => useJobStore.getState().setJobs([runningJob]));
+    act(() => { useJobStore.getState().setJobs([runningJob]); });
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
-    act(() => useJobStore.getState().updateJob(runningJob.id, {
+    act(() => { useJobStore.getState().updateJob(runningJob.id, {
       status: 'failed',
       error: { code: 'LOAD_FAILED', message: 'load failed', retryable: false, details: {} },
-    }));
+    }); });
     expect(screen.getByRole('alert')).toHaveTextContent('LOAD_FAILED: load failed');
 
-    act(() => useJobStore.getState().setJobs([{ ...useJobStore.getState().jobs[0] }]));
+    act(() => { useJobStore.getState().setJobs([{ ...useJobStore.getState().jobs[0] }]); });
     expect(screen.getAllByRole('alert')).toHaveLength(1);
 
     unmount();
@@ -664,10 +676,10 @@ describe('useModelCatalog', () => {
       cancel_requested: false, payload: { model: 'Local Model' },
       created_at: '2026-09-23T10:00:00Z', updated_at: '2026-09-23T10:00:01Z' } as JobResource;
     renderHook(useModelCatalog, { wrapper: Wrapper });
-    act(() => useJobStore.getState().setJobs([job]));
-    act(() => useJobStore.getState().updateJob(job.id, { status: 'interrupted' }));
+    act(() => { useJobStore.getState().setJobs([job]); });
+    act(() => { useJobStore.getState().updateJob(job.id, { status: 'interrupted' }); });
     expect(screen.getByRole('alert')).toHaveTextContent('Model loading was interrupted. Please load the model again.');
-    act(() => useJobStore.getState().setJobs([{ ...job, status: 'interrupted' }]));
+    act(() => { useJobStore.getState().setJobs([{ ...job, status: 'interrupted' }]); });
     expect(screen.getAllByRole('alert')).toHaveLength(1);
   });
 
@@ -676,12 +688,12 @@ describe('useModelCatalog', () => {
       cancel_requested: false, payload: { model: 'Local Model' },
       created_at: '2026-09-23T10:00:00Z', updated_at: '2026-09-23T10:00:01Z' } as JobResource;
     renderHook(useModelCatalog, { wrapper: Wrapper });
-    act(() => useJobStore.getState().setJobs([job]));
-    act(() => useJobStore.getState().updateJob(job.id, { status: 'failed' }));
+    act(() => { useJobStore.getState().setJobs([job]); });
+    act(() => { useJobStore.getState().updateJob(job.id, { status: 'failed' }); });
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    act(() => useJobStore.getState().updateJob(job.id, {
+    act(() => { useJobStore.getState().updateJob(job.id, {
       error: { code: 'LOAD_FAILED', message: 'load failed', retryable: false, details: {} },
-    }));
+    }); });
     expect(screen.getByRole('alert')).toHaveTextContent('LOAD_FAILED: load failed');
   });
 });

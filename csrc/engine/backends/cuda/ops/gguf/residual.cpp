@@ -59,7 +59,7 @@ namespace tyloi::cuda::gguf {
                         return output;
                     }
                 }
-            } catch(const MfqResourceExhausted&) {
+            } catch(const ResourceExhausted&) {
                 // All temporary owners have unwound before ordinary projection.
             }
         }

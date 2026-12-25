@@ -8,10 +8,17 @@ function cpuTime() {
     total: sum.total + Object.values(cpu.times).reduce((a, b) => a + b, 0) }), { idle: 0, total: 0 });
 }
 
+export interface ResourceSample {
+  sampledAt: number;
+  intervalMs: number;
+  cpuPercent: number | null;
+  gpuPercent: Record<string, number>;
+}
+
 export class ResourceMonitor {
   private previous = cpuTime();
   private lastAt = Date.now();
-  private pending?: Promise<{ sampledAt: number; intervalMs: number; cpuPercent: number | null; gpuPercent: Record<string, number> }>;
+  private pending?: Promise<ResourceSample>;
   private expires = 0;
 
   sample() {

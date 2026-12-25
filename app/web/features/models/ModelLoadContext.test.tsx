@@ -15,7 +15,9 @@ vi.mock('../settings/SettingsProvider', () => ({ useSettings: () => ({ tr: (zh: 
 beforeEach(() => { vi.restoreAllMocks(); localStorage.clear(); setApiBaseUrl('');
   vi.spyOn(runtimeApi, 'contextPolicy').mockResolvedValue({ max_context_size: null, model_overrides: {}, fallback_context_size: 32768 });
 });
-function Form({ models = [], runtime }: { models?: ModelArtifact[]; runtime?: RuntimeStatus } = {}) {
+interface FormProps { models?: ModelArtifact[]; runtime?: RuntimeStatus }
+
+function Form({ models = [], runtime }: FormProps = {}) {
   const [value, setValue] = useState(readLoadContext);
   return <ModelLoadContext models={models} runtime={runtime} value={value} onChange={next => { setValue(next); saveLoadContext(next); }} />;
 }
@@ -110,7 +112,7 @@ it('uses the selected model directly and updates estimates without loading or as
     gpu_devices: [{ id: '0', name: 'GPU', memory_available_bytes: 3 * GiB }] }} />);
   expect(screen.queryByRole('combobox', { name: '估算模型' })).not.toBeInTheDocument();
   expect(screen.getByText(/当前剩余/)).toHaveTextContent('15 GiB');
-  await waitFor(() => expect(screen.getByLabelText('预计总占用')).toHaveTextContent('11 GiB'));
+  await waitFor(() => { expect(screen.getByLabelText('预计总占用')).toHaveTextContent('11 GiB'); });
   expect(cache).toHaveBeenCalledWith(model.id, expect.any(AbortSignal), true);
   fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '65536' } });
   expect(screen.getByLabelText('预计总占用')).toHaveTextContent('10 GiB');
@@ -125,7 +127,7 @@ it('marks insufficient space and clears a stale estimate when the model disappea
   vi.spyOn(modelsApi, 'modelCacheProfile').mockResolvedValue(profile);
   const runtime: RuntimeStatus = { memory_architecture: 'unified', host_memory_available_bytes: 9 * GiB };
   const view = render(<Form models={[model]} runtime={runtime} />);
-  await waitFor(() => expect(screen.getByLabelText('预计总占用')).toHaveClass('model-load-memory-exceeded'));
+  await waitFor(() => { expect(screen.getByLabelText('预计总占用')).toHaveClass('model-load-memory-exceeded'); });
   view.rerender(<Form models={[]} runtime={runtime} />);
   expect(screen.getByRole('combobox', { name: '估算模型' })).toHaveValue('');
   expect(screen.getByLabelText('预计总占用')).toHaveTextContent('—');
@@ -134,13 +136,13 @@ it('marks insufficient space and clears a stale estimate when the model disappea
 it('does not report a partial total when cache metadata is unavailable', async () => {
   vi.spyOn(modelsApi, 'modelCacheProfile').mockResolvedValue(null);
   render(<Form models={[model]} />);
-  await waitFor(() => expect(screen.getByLabelText('预计总占用')).toHaveTextContent('暂无法估算'));
+  await waitFor(() => { expect(screen.getByLabelText('预计总占用')).toHaveTextContent('暂无法估算'); });
 });
 
 it('estimates the native default context instead of the maximum supported by the model', async () => {
   vi.spyOn(modelsApi, 'modelCacheProfile').mockResolvedValue(profile);
   render(<Form models={[{ ...model, sparse_attention: false }]} runtime={{ source: 'native-instances' }} />);
-  await waitFor(() => expect(screen.getByLabelText('预计总占用')).toHaveAttribute('title', expect.stringContaining('32,768 tokens')));
+  await waitFor(() => { expect(screen.getByLabelText('预计总占用')).toHaveAttribute('title', expect.stringContaining('32,768 tokens')); });
   expect(screen.getByLabelText('预计总占用')).toHaveTextContent('9.5 GiB');
 });
 
@@ -149,7 +151,7 @@ it('shows and estimates the sparse default from the core while preserving a manu
   render(<Form models={[{ ...model, sparse_attention: true, context_capacity: 1048576, default_context_size: 262144 }]}
     runtime={{ source: 'native-instances' }} />);
   expect(screen.getByRole('spinbutton', { name: '上下文长度' })).toHaveAttribute('placeholder', '默认 262144');
-  await waitFor(() => expect(screen.getByLabelText('预计总占用')).toHaveAttribute('title', expect.stringContaining('262,144 tokens')));
+  await waitFor(() => { expect(screen.getByLabelText('预计总占用')).toHaveAttribute('title', expect.stringContaining('262,144 tokens')); });
   fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '65536' } });
   expect(screen.getByLabelText('预计总占用')).toHaveAttribute('title', expect.stringContaining('65,536 tokens'));
 });
@@ -158,7 +160,7 @@ it('uses a configured native context limit when estimating the load', async () =
   vi.spyOn(modelsApi, 'modelCacheProfile').mockResolvedValue(profile);
   vi.mocked(runtimeApi.contextPolicy).mockResolvedValue({ max_context_size: 65536, model_overrides: {}, fallback_context_size: 32768 });
   render(<Form models={[model]} runtime={{ source: 'native-instances' }} />);
-  await waitFor(() => expect(screen.getByLabelText('预计总占用')).toHaveAttribute('title', expect.stringContaining('65,536 tokens')));
+  await waitFor(() => { expect(screen.getByLabelText('预计总占用')).toHaveAttribute('title', expect.stringContaining('65,536 tokens')); });
   expect(screen.getByLabelText('预计总占用')).toHaveTextContent('10 GiB');
 });
 
@@ -168,7 +170,7 @@ it('isolates stored defaults by server and tolerates blocked storage', () => {
   setApiBaseUrl('http://127.0.0.1:8092');
   expect(readLoadContext()).toEqual(DEFAULT_LOAD_CONTEXT);
   const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
-  expect(() => saveLoadContext(DEFAULT_LOAD_CONTEXT)).not.toThrow();
+  expect(() => { saveLoadContext(DEFAULT_LOAD_CONTEXT); }).not.toThrow();
   write.mockRestore();
   setApiBaseUrl('http://127.0.0.1:8090');
   expect(readLoadContext().context_size).toBe(8192);

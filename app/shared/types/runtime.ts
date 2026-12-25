@@ -16,6 +16,7 @@ export interface RuntimeMemoryPolicy {
 }
 
 export interface RuntimeAuthenticationPolicy {
+  environment?: boolean;
   enabled: boolean;
   has_key: boolean;
   token?: string;

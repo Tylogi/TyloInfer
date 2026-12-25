@@ -82,10 +82,10 @@ it('keeps browser connections usable when storage cannot be read or written', ()
   vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new DOMException('Blocked', 'SecurityError'); });
   expect(browserServiceUrl()).toBe('');
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError'); });
-  expect(() => setBrowserServiceUrl('http://127.0.0.1:8091')).not.toThrow();
+  expect(() => { setBrowserServiceUrl('http://127.0.0.1:8091'); }).not.toThrow();
   expect(browserServiceUrl()).toBe('http://127.0.0.1:8091');
   vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new DOMException('Blocked', 'SecurityError'); });
-  expect(() => setBrowserServiceUrl('')).not.toThrow();
+  expect(() => { setBrowserServiceUrl(''); }).not.toThrow();
   expect(browserServiceUrl()).toBe('');
 });
 

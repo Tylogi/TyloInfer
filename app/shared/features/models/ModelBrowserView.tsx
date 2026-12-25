@@ -1,3 +1,4 @@
+import type { Translate } from '@shared/presentation';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
@@ -37,7 +38,6 @@ import { RepositoryMetadata, repositoryKey } from '@shared/features/models/repos
 /** The download sources this build can submit jobs for; mirrors the server's submittable kinds. */
 const DOWNLOAD_PROVIDERS = ['huggingface', 'modelscope'] as const;
 
-type Translate = (chinese: string, english: string) => string;
 function attentionLabel(profile: ModelAttentionProfile | null | undefined, tr: Translate): string {
   if (!profile) return '--';
   return [profile.sparse ? tr('稀疏', 'Sparse') : tr('稠密', 'Dense'),
@@ -45,7 +45,7 @@ function attentionLabel(profile: ModelAttentionProfile | null | undefined, tr: T
     profile.hybrid ? tr('混合', 'Hybrid') : tr('非混合', 'Non-hybrid')].join('·');
 }
 export type ModelBrowserTab = 'official' | 'community' | 'downloads' | 'optimizations';
-export type DownloadOrigin = { x: number; y: number };
+export interface DownloadOrigin { x: number; y: number }
 
 export interface ModelBrowserProps {
   /** Limits optional browsing resources to those implemented by the connected service. */
@@ -92,14 +92,22 @@ function modalityLabels(values: string[], tr: Translate): string {
   return values.map((value) => labels[value] || value).join(' · ');
 }
 
-function ParameterValue({ parameters, label, tr }: { parameters?: ModelParameterBreakdown | null; label?: string | null; tr: Translate }) {
+interface ParameterValueProps {
+  parameters?: ModelParameterBreakdown | null;
+  label?: string | null;
+  tr: Translate;
+}
+
+function ParameterValue({ parameters, label, tr }: ParameterValueProps) {
   if (!parameters) return <>{label || '—'}</>;
   return <>{formatParameters(parameters.total)}{tr('（', ' (')}{formatParameters(parameters.dense)} {tr('稠密', 'dense')}
     {parameters.routed_experts > 0 && <> + {formatParameters(parameters.routed_experts)} {tr('路由专家', 'routed experts')}</>}
     {parameters.ple > 0 && <> + {formatParameters(parameters.ple)} PLE</>}{tr('）', ')')}</>;
 }
 
-function MtpSupport({ supported, tr }: { supported?: boolean | null; tr: Translate }) {
+interface MtpSupportProps { supported?: boolean | null; tr: Translate }
+
+function MtpSupport({ supported, tr }: MtpSupportProps) {
   return <div className="model-mtp-support">
     <dt>{tr('MTP支持', 'MTP support')}</dt>
     <dd>{supported == null ? tr('未确认', 'Unknown') : supported ? tr('是', 'Yes') : tr('否', 'No')}</dd>
@@ -117,7 +125,9 @@ function hardwareSummary(system: HubSystemProfile, tr: Translate): string {
   return [gpu, ram, system.cpu_name].filter(Boolean).join(' · ') || tr('硬件信息未上报', 'Hardware details unavailable');
 }
 
-function MemoryBudget({ system, tr }: { system: HubSystemProfile | undefined; tr: Translate }) {
+interface MemoryBudgetProps { system: HubSystemProfile | undefined; tr: Translate }
+
+function MemoryBudget({ system, tr }: MemoryBudgetProps) {
   const pools: HubMemoryPool[] = system?.memory_pools?.length ? system.memory_pools : system ? [{
     kind: /^Apple M\d+(?: (?:Pro|Max|Ultra))?$/.test(system.cpu_name || '') ? 'uma' : 'ram',
     capacity_bytes: system.physical_memory_bytes,
@@ -188,11 +198,18 @@ function repositoryDownloadPath(source: Pick<HubModelSummary, 'provider' | 'repo
   return `models/${source.provider}/${source.repo_id.split('/').map(safeSegment).join('/')}`;
 }
 
-function ConfigurationDetails({ status, planned = false, rows, tr }: { status: ModelConfigurationStatus; planned?: boolean; rows?: PressureRow[]; tr: Translate }) {
+interface ConfigurationDetailsProps {
+  status: ModelConfigurationStatus;
+  planned?: boolean;
+  rows?: PressureRow[];
+  tr: Translate;
+}
+
+function ConfigurationDetails({ status, planned = false, rows, tr }: ConfigurationDetailsProps) {
   if (status.reasons.includes('File-size estimate; tensor metadata is unavailable.')) {
     return <p className="model-estimate-note" title={tr('尚未扣除文件内的 SSD 流式表，不含运行缓冲区。', 'Embedded SSD-streamed tables have not been deducted; runtime buffers are excluded.')}>{tr('占比暂按权重文件大小估算。', 'Share estimated from weight file sizes.')}</p>;
   }
-  if (rows && rows.some(row => row.kind !== 'shared')) {
+  if (rows?.some(row => row.kind !== 'shared')) {
     return <div className="configuration-details">{rows.map(row => <div key={row.kind}>
       <span>{row.kind === 'combined' ? tr('最低档预计常驻 / 显存 + 内存容量', 'Smallest tier residency / VRAM + RAM capacity')
         : row.kind === 'vram' ? tr('最低档预计显存常驻 / 显存容量', 'Smallest tier VRAM residency / capacity')
@@ -219,6 +236,17 @@ function ConfigurationDetails({ status, planned = false, rows, tr }: { status: M
   );
 }
 
+interface VariantListProps {
+  disabled: boolean;
+  onDownload(variant: HubModelVariant, origin: DownloadOrigin): void;
+  tr: Translate;
+  variants: HubModelVariant[];
+  cacheBytes?: number;
+  system?: HubSystemProfile;
+  moe?: boolean;
+  reuse?: DownloadReuse;
+}
+
 function VariantList({
   disabled,
   onDownload,
@@ -228,16 +256,7 @@ function VariantList({
   system,
   moe = false,
   reuse,
-}: {
-  disabled: boolean;
-  onDownload(variant: HubModelVariant, origin: DownloadOrigin): void;
-  tr: Translate;
-  variants: HubModelVariant[];
-  cacheBytes?: number;
-  system?: HubSystemProfile;
-  moe?: boolean;
-  reuse?: DownloadReuse;
-}) {
+}: VariantListProps) {
   if (!variants.length) {
     return <div className="model-browser-empty compact">{tr("仓库暂未返回可下载权重。", "No downloadable weights were returned by this repository.")}</div>;
   }
@@ -280,7 +299,40 @@ function VariantList({
   );
 }
 
-export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated, tab, onTabChange, downloadQueue, optimizationDownloads, downloadDirectory, downloadDirectoryControl, tr, services, autoLoadCatalog = true, autoSearch = true, allowSourceProbe = true, allowRemoteImages = true, manualMetadataActions = false, actionRevision = 0, initialLocalStateReady = true }: ModelBrowserProps & { services: ModelBrowserServices; autoLoadCatalog?: boolean; autoSearch?: boolean; allowSourceProbe?: boolean; allowRemoteImages?: boolean; manualMetadataActions?: boolean; actionRevision?: number; initialLocalStateReady?: boolean }) {
+type ModelBrowserViewProps = ModelBrowserProps & {
+  services: ModelBrowserServices;
+  autoLoadCatalog?: boolean;
+  autoSearch?: boolean;
+  allowSourceProbe?: boolean;
+  allowRemoteImages?: boolean;
+  manualMetadataActions?: boolean;
+  actionRevision?: number;
+  initialLocalStateReady?: boolean;
+};
+
+interface DownloadSource { provider: HubModelSummary['provider']; repo_id: string; revision: string }
+
+export function ModelBrowserView({
+  capabilities,
+  jobKinds,
+  onError,
+  onJobCreated,
+  tab,
+  onTabChange,
+  downloadQueue,
+  optimizationDownloads,
+  downloadDirectory,
+  downloadDirectoryControl,
+  tr,
+  services,
+  autoLoadCatalog = true,
+  autoSearch = true,
+  allowSourceProbe = true,
+  allowRemoteImages = true,
+  manualMetadataActions = false,
+  actionRevision = 0,
+  initialLocalStateReady = true,
+}: ModelBrowserViewProps) {
   const { modelsApi, createJob, useDownloadReuse, openExternal: openStudioExternal } = services;
   const [official, setOfficial] = useState<OfficialModelList | null>(null);
   const [probeApproval, setProbeApproval] = useState('');
@@ -310,7 +362,7 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
   const repositoryController = useRef<AbortController | null>(null);
   const catalogModels = useMemo(() => recommendedCatalog(official?.data ?? []), [official]);
 
-  useEffect(() => () => repositoryCache.cancelPending(), [repositoryCache]);
+  useEffect(() => () => { repositoryCache.cancelPending(); }, [repositoryCache]);
   useEffect(() => {
     if (initialLocalStateReady && capabilities?.officialCatalog !== false)
       repositoryCache.preload(catalogModels.flatMap(model => model.sources));
@@ -348,7 +400,7 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
   const sourceInfoMatches = !!officialSourceInfo && officialSourceInfo.provider === selectedSource?.provider
     && officialSourceInfo?.repo_id === selectedSource?.repo_id
     && !!selectedSource && sourceInfoKey === repositoryKey(selectedSource);
-  const officialVariants = sourceInfoMatches ? officialSourceInfo!.variants
+  const officialVariants = sourceInfoMatches ? officialSourceInfo.variants
     : selectedSource?.provider === selectedOfficial?.selected_source.provider && selectedSource?.repo_id === selectedOfficial?.selected_source.repo_id
       ? selectedOfficial?.variants ?? [] : [];
   const selectedMetadata = sourceInfoMatches ? officialSourceInfo : selectedSource?.provider === selectedOfficial?.selected_source.provider
@@ -368,7 +420,7 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
   const communityContext = plannedContexts[communityPlanKey];
   const communityCacheBytes = communityModel?.cache_profile && communityContext != null
     ? estimateCacheBytes(communityModel.cache_profile, communityContext) : 0;
-  const applyPlan = (key: string, context: number | undefined) => setPlannedContexts((current) => ({ ...current, [key]: context }));
+  const applyPlan = (key: string, context: number | undefined) => { setPlannedContexts((current) => ({ ...current, [key]: context })); };
   const canDownload = (targetProvider: HubModelSummary["provider"]) =>
     (!downloadDirectoryControl || downloadDirectory !== undefined) && DOWNLOAD_PROVIDERS.includes(targetProvider)
       && (!jobKinds || jobKinds.some(item => item.kind === `download.${targetProvider}`));
@@ -498,7 +550,7 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
   }
 
   async function download(
-    source: { provider: HubModelSummary["provider"]; repo_id: string; revision: string },
+    source: DownloadSource,
     variant: HubModelVariant,
     origin: DownloadOrigin,
   ) {
@@ -530,7 +582,7 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
       <header className="model-browser-header">
         <h2>{tr("模型浏览器", "Model browser")}</h2>
         <label className="download-concurrency">{tr('最大并发下载上限', 'Maximum concurrent downloads')}
-          <select aria-label={tr('最大并发下载上限', 'Maximum concurrent downloads')} value={maxWorkers} onChange={(event) => setMaxWorkers(Number(event.target.value))}>
+          <select aria-label={tr('最大并发下载上限', 'Maximum concurrent downloads')} value={maxWorkers} onChange={(event) => { setMaxWorkers(Number(event.target.value)); }}>
             {[1, 2, 4, 8, 16].map((count) => <option key={count} value={count}>{count}</option>)}
           </select>
         </label>
@@ -539,10 +591,10 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
           {downloadDirectoryControl}
         </div>
         <div className="model-browser-tabs" role="tablist">
-          <button aria-selected={tab === "official"} onClick={() => onTabChange("official")} role="tab" type="button">{tr("推荐模型", "Recommended models")}</button>
-          <button aria-selected={tab === "community"} onClick={() => onTabChange("community")} role="tab" type="button">{tr("模型浏览器", "Model browser")}</button>
-          {optimizationDownloads && <button aria-selected={tab === 'optimizations'} onClick={() => onTabChange('optimizations')} role="tab" type="button">{tr('优化包', 'Optimization packages')}</button>}
-          <button aria-selected={tab === "downloads"} onClick={() => onTabChange("downloads")} role="tab" type="button">{tr("下载队列", "Download queue")}</button>
+          <button aria-selected={tab === "official"} onClick={() => { onTabChange("official"); }} role="tab" type="button">{tr("推荐模型", "Recommended models")}</button>
+          <button aria-selected={tab === "community"} onClick={() => { onTabChange("community"); }} role="tab" type="button">{tr("模型浏览器", "Model browser")}</button>
+          {optimizationDownloads && <button aria-selected={tab === 'optimizations'} onClick={() => { onTabChange('optimizations'); }} role="tab" type="button">{tr('优化包', 'Optimization packages')}</button>}
+          <button aria-selected={tab === "downloads"} onClick={() => { onTabChange("downloads"); }} role="tab" type="button">{tr("下载队列", "Download queue")}</button>
         </div>
       </header>
 
@@ -566,7 +618,7 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
                 {(selectedOfficial.description_zh || selectedOfficial.description) && <p>{tr(selectedOfficial.description_zh, selectedOfficial.description)}</p>}
                 <section className="recommended-model-info"><h4>{tr('模型信息', 'Model information')}</h4>
                 <dl className="model-metadata-grid">
-                  <div><dt>{tr("架构", "Architecture")}</dt><dd>{sourceInfoMatches ? officialSourceInfo!.architectures.join(', ') || '—' : selectedOfficial.architecture === 'unknown' ? '—' : selectedOfficial.architecture}</dd></div>
+                  <div><dt>{tr("架构", "Architecture")}</dt><dd>{sourceInfoMatches ? officialSourceInfo.architectures.join(', ') || '—' : selectedOfficial.architecture === 'unknown' ? '—' : selectedOfficial.architecture}</dd></div>
                   <div className="model-parameter-row"><dt>{tr("参数", "Parameters")}</dt><dd><ParameterValue parameters={parameters} label={sourceInfoMatches && officialSourceInfo?.parameter_count ? formatParameters(officialSourceInfo.parameter_count) : selectedOfficial.parameter_label} tr={tr} /></dd></div>
                   <div><dt>{tr("激活参数", "Active parameters")}</dt><dd title={tr("主干每 token 的逻辑激活参数，不含词嵌入、输出词表、视觉编码器与 PLE 查表。", "Logical backbone parameters active per token; excludes vocabulary embeddings/output, vision encoder and PLE lookups.")}>{parameters?.active != null ? formatParameters(parameters.active) : selectedOfficial.active_parameter_label || "—"}</dd></div>
                   <div><dt>{tr("模态", "Modalities")}</dt><dd>{modalityLabels(selectedMetadata?.modalities?.length ? selectedMetadata.modalities : selectedOfficial.modalities, tr)}</dd></div>
@@ -574,7 +626,7 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
                   <div><dt>{tr("注意力类型", "Attention type")}</dt><dd>{attentionLabel(selectedMetadata?.attention_profile, tr)}</dd></div>
                 </dl>
                 </section>
-                <KvCachePlanner key={`kv:${officialPlanKey}`} profile={selectedMetadata?.cache_profile} appliedContext={officialContext} onApply={(context) => applyPlan(officialPlanKey, context)} tr={tr} />
+                <KvCachePlanner key={`kv:${officialPlanKey}`} profile={selectedMetadata?.cache_profile} appliedContext={officialContext} onApply={(context) => { applyPlan(officialPlanKey, context); }} tr={tr} />
                 <div className="model-download-source-row">
                 <label className="model-source-picker"><span>{tr("下载来源", "Download source")}</span><select onChange={(event) => {
                   if (event.target.value === 'auto') { setOfficialSource(null); return; }
@@ -584,17 +636,17 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
                   {selectedOfficial.sources.map((source, index) => <option disabled={!source.available} key={`${source.provider}:${source.repo_id}`} value={index}>{source.provider === "huggingface" ? "Hugging Face" : "ModelScope"}{source.available ? "" : ` · ${tr("离线", "unavailable")}`}</option>)}</select></label>
                 {manualMetadataActions && ((allowSourceProbe && selectedOfficial.sources.filter(source => source.available).length > 1) || officialVariants.some(variant => variant.files.some(isSharedEngram))) && <div className="server-row-actions">
                   {allowSourceProbe && selectedOfficial.sources.filter(source => source.available).length > 1 && <button type="button" disabled={sourceProbing || officialLoading} onClick={() => { setOfficialSource(null); setProbeApproval(sourceProbeKey); setProbeVersion(value => value + 1); }}>{tr('检测下载来源速度', 'Test download sources')}</button>}
-                  {officialVariants.some(variant => variant.files.some(isSharedEngram)) && <button type="button" disabled={!directoryReady || officialReuse.checking} onClick={() => setReuseApproval(current => ({ key: officialReuseKey, version: current.version + 1 }))}>{tr('检查本地文件复用', 'Check local file reuse')}</button>}
+                  {officialVariants.some(variant => variant.files.some(isSharedEngram)) && <button type="button" disabled={!directoryReady || officialReuse.checking} onClick={() => { setReuseApproval(current => ({ key: officialReuseKey, version: current.version + 1 })); }}>{tr('检查本地文件复用', 'Check local file reuse')}</button>}
                 </div>}
                 </div>
-                <div className="repository-line"><button onClick={() => void openStudioExternal(selectedSource.url).catch((cause) => onError(cause instanceof Error ? cause.message : String(cause)))} type="button">{selectedSource.repo_id}</button><span>{officialVariants.length} {tr("个精度版本", "variants")}</span></div>
-                {(!officialLoading || officialVariants.length > 0) && (!repositoryError || officialVariants.length > 0) && <VariantList disabled={!selectedSource.available || !canDownload(selectedSource.provider) || downloading !== null} onDownload={(variant, origin) => void download({ provider: selectedSource.provider, repo_id: selectedSource.repo_id, revision: sourceInfoMatches ? officialSourceInfo!.revision : selectedSource.revision || selectedOfficial.revision }, variant, origin)} tr={tr} reuse={officialReuse} variants={plannedOfficialVariants} cacheBytes={officialCacheBytes} system={official?.system} moe={officialMoe} />}
-                {plannedOfficialVariants.some(variant => variant.resident_weight_bytes != null || variant.estimated_resident_weight_bytes != null || variant.configuration.required_memory_bytes != null) && <ConfigurationDetails status={officialConfiguration!} planned={officialCacheBytes > 0} tr={tr}
+                <div className="repository-line"><button onClick={() => void openStudioExternal(selectedSource.url).catch((cause) => { onError(cause instanceof Error ? cause.message : String(cause)); })} type="button">{selectedSource.repo_id}</button><span>{officialVariants.length} {tr("个精度版本", "variants")}</span></div>
+                {(!officialLoading || officialVariants.length > 0) && (!repositoryError || officialVariants.length > 0) && <VariantList disabled={!selectedSource.available || !canDownload(selectedSource.provider) || downloading !== null} onDownload={(variant, origin) => void download({ provider: selectedSource.provider, repo_id: selectedSource.repo_id, revision: sourceInfoMatches ? officialSourceInfo.revision : selectedSource.revision || selectedOfficial.revision }, variant, origin)} tr={tr} reuse={officialReuse} variants={plannedOfficialVariants} cacheBytes={officialCacheBytes} system={official?.system} moe={officialMoe} />}
+                {officialConfiguration && plannedOfficialVariants.some(variant => variant.resident_weight_bytes != null || variant.estimated_resident_weight_bytes != null || variant.configuration.required_memory_bytes != null) && <ConfigurationDetails status={officialConfiguration} planned={officialCacheBytes > 0} tr={tr}
                   rows={variantMemoryPressureRows(plannedOfficialVariants[0], official?.system, officialCacheBytes,
                     officialMoe)} />}
-                {sourceInfoMatches && <RepositoryFiles key={`${selectedSource.provider}:${selectedSource.repo_id}:${officialSourceInfo!.revision}`} expanded
-                  files={officialSourceInfo!.files} variants={officialSourceInfo!.variants} disabled={officialLoading || !canDownload(selectedSource.provider) || downloading !== null} tr={tr}
-                  onDownload={(files, label, origin) => void download(officialSourceInfo!, {
+                {sourceInfoMatches && <RepositoryFiles key={`${selectedSource.provider}:${selectedSource.repo_id}:${officialSourceInfo.revision}`} expanded
+                  files={officialSourceInfo.files} variants={officialSourceInfo.variants} disabled={officialLoading || !canDownload(selectedSource.provider) || downloading !== null} tr={tr}
+                  onDownload={(files, label, origin) => void download(officialSourceInfo, {
                     id: label, label, format: 'unknown', files: files.map((file) => file.name),
                     byte_size: files.reduce((sum, file) => sum + file.byte_size, 0), configuration: { status: 'unknown', recommendation: 'unknown', reasons: [] },
                   }, origin)} />}
@@ -619,10 +671,10 @@ export function ModelBrowserView({ capabilities, jobKinds, onError, onJobCreated
                   <div><dt>{tr("收藏", "Likes")}</dt><dd>{formatCount(communityModel.likes)}</dd></div>
                   <div><dt>{tr("发布时间", "Published")}</dt><dd>{formatDate(communityModel.published_at || communityModel.updated_at)}</dd></div>
                 </dl>
-                <KvCachePlanner key={`kv:${communityPlanKey}`} profile={communityModel.cache_profile} appliedContext={communityContext} onApply={(context) => applyPlan(communityPlanKey, context)} tr={tr} />
+                <KvCachePlanner key={`kv:${communityPlanKey}`} profile={communityModel.cache_profile} appliedContext={communityContext} onApply={(context) => { applyPlan(communityPlanKey, context); }} tr={tr} />
           </>}
           renderDownload={variant => communityModel && <>
-            {manualMetadataActions && communityModel.variants.some(item => item.files.some(isSharedEngram)) && <button type="button" disabled={!directoryReady || communityReuse.checking} onClick={() => setReuseApproval(current => ({ key: communityReuseKey, version: current.version + 1 }))}>{tr('检查本地文件复用', 'Check local file reuse')}</button>}
+            {manualMetadataActions && communityModel.variants.some(item => item.files.some(isSharedEngram)) && <button type="button" disabled={!directoryReady || communityReuse.checking} onClick={() => { setReuseApproval(current => ({ key: communityReuseKey, version: current.version + 1 })); }}>{tr('检查本地文件复用', 'Check local file reuse')}</button>}
             <VariantList disabled={!canDownload(communityModel.provider) || downloading !== null}
             onDownload={(selected, origin) => void download(communityModel, selected, origin)} tr={tr} reuse={communityReuse}
             variants={[variant]} cacheBytes={communityCacheBytes} system={official?.system} moe={(communityModel.parameter_breakdown?.routed_experts ?? 0) > 0} /></>}

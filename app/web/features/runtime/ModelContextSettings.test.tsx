@@ -53,7 +53,7 @@ it('defaults KV quantization to collapsed and off with TurboQuant 4 bit, then sa
   render(<ModelContextSettings />);
   const caret = await screen.findByRole('button', { name: 'KV quantization' });
   const toggle = screen.getByRole('checkbox', { name: 'Enable KV quantization' });
-  await waitFor(() => expect(toggle).toBeEnabled());
+  await waitFor(() => { expect(toggle).toBeEnabled(); });
   expect(caret).toHaveAttribute('aria-expanded', 'false');
   expect(toggle).not.toBeChecked();
   fireEvent.click(caret);
@@ -62,11 +62,11 @@ it('defaults KV quantization to collapsed and off with TurboQuant 4 bit, then sa
   expect(level.querySelectorAll('option')).toHaveLength(7);
   fireEvent.click(toggle);
   fireEvent.change(level, { target: { value: '2.5' } });
-  await waitFor(() => expect(screen.getByLabelText('Model A KV estimate')).toHaveTextContent('Raw KV 1.07 GiB · Indexer 0.41 GiB'));
+  await waitFor(() => { expect(screen.getByLabelText('Model A KV estimate')).toHaveTextContent('Raw KV 1.07 GiB · Indexer 0.41 GiB'); });
   expect(mocks.reload).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Save to this model' }));
-  await waitFor(() => expect(mocks.reload).toHaveBeenCalledExactlyOnceWith('a', null, false, undefined,
-    { enabled: true, bits: 2.5, algorithm: 'turboquant' }));
+  await waitFor(() => { expect(mocks.reload).toHaveBeenCalledExactlyOnceWith('a', null, false, undefined,
+    { enabled: true, bits: 2.5, algorithm: 'turboquant' }); });
 });
 
 it('does not enable KV quantization on an unsupported backend', async () => {
@@ -88,8 +88,8 @@ it('defaults CUDA KV to preallocated automatic without SSD and saves placement i
   expect(allocation).toHaveValue('preallocated');
   expect(screen.getByRole('option', { name: 'Dynamic (experimental)' })).toBeDisabled();
   fireEvent.click(save);
-  await waitFor(() => expect(mocks.reload).toHaveBeenCalledWith('a', null, false, undefined,
-    { enabled: false, bits: 4, algorithm: 'turboquant' }, { placement: 'auto_ssd', allocation: 'preallocated' }));
+  await waitFor(() => { expect(mocks.reload).toHaveBeenCalledWith('a', null, false, undefined,
+    { enabled: false, bits: 4, algorithm: 'turboquant' }, { placement: 'auto_ssd', allocation: 'preallocated' }); });
 });
 
 it('keeps independent KV quantization drafts while switching models', async () => {
@@ -97,7 +97,7 @@ it('keeps independent KV quantization drafts while switching models', async () =
   state.instances.push({ ...state.instances[0], id: 'b', model: 'Model B' });
   render(<ModelContextSettings />);
   const toggle = await screen.findByRole('checkbox', { name: 'Enable KV quantization' });
-  await waitFor(() => expect(toggle).toBeEnabled());
+  await waitFor(() => { expect(toggle).toBeEnabled(); });
   fireEvent.click(toggle);
   fireEvent.change(screen.getByRole('combobox', { name: 'KV quantization level' }), { target: { value: '3.5' } });
   const selector = screen.getByRole('combobox', { name: 'Per-model context model' });
@@ -112,14 +112,14 @@ it('keeps independent KV quantization drafts while switching models', async () =
 async function controls() {
   render(<ModelContextSettings />);
   const save = screen.getByRole('button', { name: 'Save to this model' });
-  await waitFor(() => expect(save).toBeEnabled());
+  await waitFor(() => { expect(save).toBeEnabled(); });
   return { save, input: screen.getByRole('spinbutton', { name: 'Model A maximum context' }),
     toggle: screen.getByRole('checkbox', { name: 'Model A YaRN context limit extension' }) };
 }
 
 it('keeps global policy separate without fetching per-model capabilities or cache metadata', async () => {
   render(<ModelContextSettings scope="global" />);
-  await waitFor(() => expect(mocks.policy).toHaveBeenCalledOnce());
+  await waitFor(() => { expect(mocks.policy).toHaveBeenCalledOnce(); });
   expect(screen.getByRole('spinbutton', { name: 'Global context cap' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Save to this model' })).not.toBeInTheDocument();
   expect(mocks.info).not.toHaveBeenCalled();
@@ -129,18 +129,18 @@ it('keeps global policy separate without fetching per-model capabilities or cach
 it('edits only the requested model without another model selector or global controls', async () => {
   state.instances.push({ ...state.instances[0], id: 'b', model: 'Model B' });
   render(<ModelContextSettings scope="model" modelName="Model B" />);
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Save to this model' })).toBeEnabled());
+  await waitFor(() => { expect(screen.getByRole('button', { name: 'Save to this model' })).toBeEnabled(); });
   expect(mocks.info).toHaveBeenCalledExactlyOnceWith('b');
   expect(screen.queryByRole('spinbutton', { name: 'Global context cap' })).not.toBeInTheDocument();
   expect(screen.queryByRole('combobox', { name: 'Per-model context model' })).not.toBeInTheDocument();
   fireEvent.change(screen.getByRole('spinbutton', { name: 'Model B maximum context' }), { target: { value: '8192' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save to this model' }));
-  await waitFor(() => expect(mocks.reload).toHaveBeenCalledWith('b', 8192, false, undefined, undefined));
+  await waitFor(() => { expect(mocks.reload).toHaveBeenCalledWith('b', 8192, false, undefined, undefined); });
 });
 
 it('never falls back to another loaded model when the requested model disappears', async () => {
   render(<ModelContextSettings scope="model" modelName="Removed model" />);
-  await waitFor(() => expect(mocks.policy).toHaveBeenCalledOnce());
+  await waitFor(() => { expect(mocks.policy).toHaveBeenCalledOnce(); });
   expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Save to this model' })).not.toBeInTheDocument();
   expect(mocks.reload).not.toHaveBeenCalled();
@@ -152,7 +152,7 @@ it('clamps native overflow on save instead of disabling the save button', async 
   fireEvent.change(input, { target: { value: '524288' } });
   expect(save).toBeEnabled();
   fireEvent.click(save);
-  await waitFor(() => expect(mocks.reload).toHaveBeenCalledWith('a', 262144, false, undefined, undefined));
+  await waitFor(() => { expect(mocks.reload).toHaveBeenCalledWith('a', 262144, false, undefined, undefined); });
   expect(input).toHaveValue(262144);
   expect(screen.getByRole('alert')).toHaveTextContent('Cannot set a value above the native context limit');
 });
@@ -164,7 +164,7 @@ it('saves extended values with YaRN and displays the multiplier and cap', async 
   fireEvent.change(input, { target: { value: '524288' } });
   expect(screen.getByLabelText('Model A final state')).toHaveTextContent('2.00×');
   fireEvent.click(save);
-  await waitFor(() => expect(mocks.reload).toHaveBeenCalledWith('a', 524288, true, undefined, undefined));
+  await waitFor(() => { expect(mocks.reload).toHaveBeenCalledWith('a', 524288, true, undefined, undefined); });
   expect(toggle).toBeChecked();
 });
 
@@ -173,7 +173,7 @@ it('clamps overflow to the YaRN maximum and exposes the specified error', async 
   fireEvent.click(toggle);
   fireEvent.change(input, { target: { value: '4294967296' } });
   fireEvent.click(save);
-  await waitFor(() => expect(mocks.reload).toHaveBeenCalledWith('a', 1048576, true, undefined, undefined));
+  await waitFor(() => { expect(mocks.reload).toHaveBeenCalledWith('a', 1048576, true, undefined, undefined); });
   expect(input).toHaveValue(1048576);
   expect(mocks.warning).toHaveBeenCalledWith('Exceeds the YaRN extended context limit');
 });
@@ -200,23 +200,23 @@ it('keeps automatic context and rejects invalid integers', async () => {
   expect(save).toBeDisabled();
   fireEvent.change(input, { target: { value: '' } });
   fireEvent.click(save);
-  await waitFor(() => expect(mocks.reload).toHaveBeenCalledWith('a', null, false, undefined, undefined));
+  await waitFor(() => { expect(mocks.reload).toHaveBeenCalledWith('a', null, false, undefined, undefined); });
 });
 
 it('uses the requested Chinese wording for both boundary warnings', async () => {
   state.language = 'zh-CN';
   render(<ModelContextSettings />);
   const save = screen.getByRole('button', { name: '保存到该模型' });
-  await waitFor(() => expect(save).toBeEnabled());
+  await waitFor(() => { expect(save).toBeEnabled(); });
   fireEvent.change(screen.getByRole('spinbutton', { name: 'Model A 最大上下文' }), { target: { value: '524288' } });
   fireEvent.click(save);
-  await waitFor(() => expect(mocks.warning).toHaveBeenCalledWith('不能设置超出最大值的值'));
+  await waitFor(() => { expect(mocks.warning).toHaveBeenCalledWith('不能设置超出最大值的值'); });
 });
 
 it('updates the full KV estimate from unsaved input, including beyond native capacity', async () => {
   const { input } = await controls();
   const output = screen.getByLabelText('Model A KV estimate');
-  await waitFor(() => expect(output).toHaveTextContent('KV 6.91 GiB'));
+  await waitFor(() => { expect(output).toHaveTextContent('KV 6.91 GiB'); });
   expect(output).toHaveTextContent('(Raw KV 6.50 GiB · Indexer 0.41 GiB)');
   fireEvent.change(input, { target: { value: '524288' } });
   expect(output).toHaveTextContent('KV 13.81 GiB');
@@ -234,7 +234,7 @@ it('uses the saved global cap for automatic context and displays Chinese breakdo
   mocks.policy.mockResolvedValue({ max_context_size: 131072, model_overrides: {} });
   render(<ModelContextSettings />);
   const output = screen.getByLabelText('Model A KV 估算');
-  await waitFor(() => expect(output).toHaveTextContent('KV 3.45 GiB'));
+  await waitFor(() => { expect(output).toHaveTextContent('KV 3.45 GiB'); });
   expect(output).toHaveTextContent('（原始KV 3.25 GiB · Indexer 0.20 GiB）');
   fireEvent.change(screen.getByRole('spinbutton', { name: '全局上下文上限' }), { target: { value: '65536' } });
   expect(output).toHaveTextContent('KV 3.45 GiB');
@@ -244,7 +244,7 @@ it('reports missing cache metadata without blocking context settings', async () 
   mocks.profile.mockRejectedValue(new Error('metadata read failed'));
   const { save } = await controls();
   const output = screen.getByLabelText('Model A KV estimate');
-  await waitFor(() => expect(output).toHaveTextContent('Unavailable'));
+  await waitFor(() => { expect(output).toHaveTextContent('Unavailable'); });
   expect(output).toHaveAttribute('title', 'metadata read failed');
   expect(save).toBeEnabled();
 });
@@ -254,7 +254,7 @@ it('keeps estimates and unsaved context drafts independent for multiple models',
   mocks.artifacts.mockResolvedValue([{ id: 'artifact-a', name: 'Model A' }, { id: 'artifact-b', name: 'Model B' }]);
   const { input } = await controls();
   const first = screen.getByLabelText('Model A KV estimate');
-  await waitFor(() => expect(first).toHaveTextContent('KV 6.91 GiB'));
+  await waitFor(() => { expect(first).toHaveTextContent('KV 6.91 GiB'); });
   expect(screen.queryByLabelText('Model B KV estimate')).not.toBeInTheDocument();
   fireEvent.change(input, { target: { value: '524288' } });
   expect(first).toHaveTextContent('KV 13.81 GiB');
@@ -286,13 +286,13 @@ it('saves context, YaRN and streaming in one request and shows SSD estimates onl
   expect(summary).toHaveTextContent('52 MiB');
   expect(mocks.reload).not.toHaveBeenCalled();
   fireEvent.click(save);
-  await waitFor(() => expect(mocks.reload).toHaveBeenCalledOnce());
+  await waitFor(() => { expect(mocks.reload).toHaveBeenCalledOnce(); });
   expect(mocks.reload).toHaveBeenCalledWith('a', 524288, true, { enabled: true, budget_bytes: 2 ** 29 }, undefined);
   expect(screen.queryByRole('button', { name: 'Apply settings' })).not.toBeInTheDocument();
 });
 
 it('saves discrete-device VRAM and RAM KV budgets together and shows the three tiers', async () => {
-  state.runtime = { state: 'ready', backend: 'cuda', memory_architecture: 'discrete' } as RuntimeStatus;
+  state.runtime = { state: 'ready', backend: 'cuda', memory_architecture: 'discrete' };
   state.instances[0].qsa_kv_offload_supported = true;
   const { save } = await controls();
   fireEvent.click(screen.getByRole('checkbox', { name: 'Enable streaming sparse attention' }));
@@ -300,17 +300,17 @@ it('saves discrete-device VRAM and RAM KV budgets together and shows the three t
   fireEvent.change(screen.getByRole('spinbutton', { name: 'RAM streaming KV budget' }), { target: { value: '3' } });
   expect(screen.getByLabelText('Model A final state')).toHaveTextContent('VRAM 512 MiB · RAM 3 GiB → SSD');
   fireEvent.click(save);
-  await waitFor(() => expect(mocks.reload).toHaveBeenCalledWith('a', null, false,
-    { enabled: true, budget_bytes: 2 ** 29, ram_budget_bytes: 3 * 2 ** 30 }, undefined));
+  await waitFor(() => { expect(mocks.reload).toHaveBeenCalledWith('a', null, false,
+    { enabled: true, budget_bytes: 2 ** 29, ram_budget_bytes: 3 * 2 ** 30 }, undefined); });
 });
 
 it('retains model settings and progress while its instance is being replaced', async () => {
   const view = render(<ModelContextSettings />);
   const save = screen.getByRole('button', { name: 'Save to this model' });
-  await waitFor(() => expect(save).toBeEnabled());
+  await waitFor(() => { expect(save).toBeEnabled(); });
   fireEvent.change(screen.getByRole('spinbutton', { name: 'Model A maximum context' }), { target: { value: '131072' } });
   fireEvent.click(save);
-  await waitFor(() => expect(mocks.reload).toHaveBeenCalledOnce());
+  await waitFor(() => { expect(mocks.reload).toHaveBeenCalledOnce(); });
   state.instances = [];
   view.rerender(<ModelContextSettings />);
   expect(screen.getByRole('spinbutton', { name: 'Model A maximum context' })).toHaveValue(131072);
@@ -323,7 +323,7 @@ it('keeps drafts and permits retry when submitting fails, without reporting save
   const { input, save } = await controls();
   fireEvent.change(input, { target: { value: '131072' } });
   fireEvent.click(save);
-  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('runtime busy'));
+  await waitFor(() => { expect(screen.getByRole('alert')).toHaveTextContent('runtime busy'); });
   expect(input).toHaveValue(131072);
   expect(save).toBeEnabled();
   expect(screen.queryByText('Saved to this model')).not.toBeInTheDocument();
@@ -359,9 +359,9 @@ it('restores saved model settings after an asynchronous context task rejects the
   const { input, save } = await controls();
   fireEvent.change(input, { target: { value: '16384' } });
   fireEvent.click(save);
-  await waitFor(() => expect(mocks.reload).toHaveBeenCalled());
+  await waitFor(() => { expect(mocks.reload).toHaveBeenCalled(); });
   useJobStore.getState().updateJob('ctx', { status: 'failed', error: { code: 'qsa_kv_configuration_invalid', message: 'invalid settings', retryable: false, details: {} } });
-  await waitFor(() => expect(input).toHaveValue(8192));
+  await waitFor(() => { expect(input).toHaveValue(8192); });
   expect(screen.getByRole('alert')).toHaveTextContent('Check the budget and maximum context');
 });
 
@@ -374,12 +374,12 @@ it('only saves the global cap for future loads; explicit reload is separate', as
   fireEvent.change(screen.getByLabelText('Global context cap'), { target: { value: '65536' } });
   expect(reload).toBeDisabled();
   fireEvent.click(screen.getByRole('button', { name: 'Save global context cap' }));
-  await waitFor(() => expect(reload).toBeEnabled());
+  await waitFor(() => { expect(reload).toBeEnabled(); });
   expect(mocks.reload).not.toHaveBeenCalled();
   expect(mocks.reloadGlobal).not.toHaveBeenCalled();
   expect(screen.getByText(/Reload immediately reloads all loaded models above/)).toBeInTheDocument();
   fireEvent.click(reload);
-  await waitFor(() => expect(mocks.reloadGlobal).toHaveBeenCalledOnce());
+  await waitFor(() => { expect(mocks.reloadGlobal).toHaveBeenCalledOnce(); });
   expect(mocks.addJob).toHaveBeenCalledWith(expect.objectContaining({ id: 'global-cap' }));
   expect(mocks.reload).not.toHaveBeenCalled();
 });

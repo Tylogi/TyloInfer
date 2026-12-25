@@ -1,7 +1,7 @@
 import type { HubModelInfo, HubModelVariant } from '@shared/types/api';
 
 type ModelFile = HubModelInfo['files'][number];
-type FileGroup = { id: string; label: string; files: ModelFile[]; expected?: number; missing: number };
+interface FileGroup { id: string; label: string; files: ModelFile[]; expected?: number; missing: number }
 
 export function downloadSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '—';

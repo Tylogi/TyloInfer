@@ -76,7 +76,7 @@ export function LoginPage() {
               placeholder={tr('输入 API Key', 'Enter API key')}
               onChange={event => { setKey(event.target.value); setError(null); }} />
             <button type="button" className="login-key-visibility" aria-label={visible ? tr('隐藏密钥', 'Hide key') : tr('显示密钥', 'Show key')}
-              aria-pressed={visible} onClick={() => setVisible(value => !value)}>
+              aria-pressed={visible} onClick={() => { setVisible(value => !value); }}>
               {visible ? <EyeSlashIcon size={18} /> : <EyeIcon size={18} />}
             </button>
           </div>

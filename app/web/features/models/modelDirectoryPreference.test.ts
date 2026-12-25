@@ -26,5 +26,5 @@ it('still permits selecting a folder when browser storage is unavailable', () =>
   vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
   expect(readModelDirectory()).toBe('/');
-  expect(() => saveModelDirectory('/models')).not.toThrow();
+  expect(() => { saveModelDirectory('/models'); }).not.toThrow();
 });

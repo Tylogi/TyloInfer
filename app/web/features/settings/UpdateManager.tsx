@@ -1,3 +1,4 @@
+import type { ChildrenProps, Translate } from '@shared/presentation';
 import {
   createContext,
   useCallback,
@@ -6,7 +7,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type ReactNode,
 } from 'react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
@@ -32,7 +32,6 @@ import {
   studioUpdateStatus,
 } from '../../shared/platform/studio';
 
-type Translate = (chinese: string, english: string) => string;
 
 function formatBytes(value: number): string {
   if (!value) return "—";
@@ -79,7 +78,7 @@ export function useStudioUpdates(onError: (message: string) => void) {
         .finally(() => { checking = false; });
     };
     check();
-    const timer = window.setInterval(() => check(), 6 * 60 * 60 * 1000);
+    const timer = window.setInterval(() => { check(); }, 6 * 60 * 60 * 1000);
     const online = () => {
       if (automaticCheck.current) { attempted.current.clear(); check(true); }
     };
@@ -220,7 +219,7 @@ const unavailableStudioUpdates: StudioUpdates = {
 
 const StudioUpdatesContext = createContext<StudioUpdates>(unavailableStudioUpdates);
 
-export function StudioUpdateProvider({ children }: { children: ReactNode }) {
+export function StudioUpdateProvider({ children }: ChildrenProps) {
   const reportError = useCallback((message: string) => {
     toast.error(message);
   }, []);
@@ -236,22 +235,36 @@ export function useStudioUpdateContext(): StudioUpdates {
   return useContext(StudioUpdatesContext);
 }
 
-function ReleaseNotes({ notes, tr }: { notes: string; tr: Translate }) {
+interface ReleaseNotesProps { notes: string; tr: Translate }
+
+function ReleaseNotes({ notes, tr }: ReleaseNotesProps) {
   const html = useMemo(() => DOMPurify.sanitize(marked.parse(notes, { async: false }), {
     FORBID_TAGS: ['img', 'style', 'iframe', 'form', 'input', 'button'],
     FORBID_ATTR: ['style', 'id', 'name'],
   }), [notes]);
-  return notes.trim() ? <div className="release-notes" onClick={event => {
+  // eslint-disable-next-line react-dom/no-dangerously-set-innerhtml -- DOMPurify sanitizes the rendered Markdown above.
+  return notes.trim() ? <div className="release-notes" dangerouslySetInnerHTML={{ __html: html }} onClick={event => {
     const link = (event.target as HTMLElement).closest('a');
     if (!link) return;
     event.preventDefault();
     void openStudioExternal(link.href).catch(cause => toast.error(String(cause)));
-  }} dangerouslySetInnerHTML={{ __html: html }} /> : <p className="version-note">{tr('该版本未提供说明。', 'No notes were published for this version.')}</p>;
+  }} /> : <p className="version-note">{tr('该版本未提供说明。', 'No notes were published for this version.')}</p>;
 }
 
+type UpdateManagerProps = StudioUpdates & { tr: Translate };
+
 export function UpdateManager({
-  busy, download, install, progress, refresh, remove, setAutomatic, setAutomaticDownload, status, tr,
-}: StudioUpdates & { tr: Translate }) {
+  busy,
+  download,
+  install,
+  progress,
+  refresh,
+  remove,
+  setAutomatic,
+  setAutomaticDownload,
+  status,
+  tr,
+}: UpdateManagerProps) {
   const installed = useMemo(
     () => new Set(status?.installed_versions.filter(item => item.ready && !item.prerelease).map(item => item.version) ?? []),
     [status],
@@ -310,7 +323,7 @@ export function UpdateManager({
                 {isStudio() && !current && (ready
                   ? <button disabled={busy !== null || !status?.platform_supported} onClick={() => void install(release.version, tr)} type="button">{active ? tr('准备中', 'Preparing') : olderThan(release.version, currentVersion) ? tr('回退', 'Roll back') : tr('安装并重启', 'Install & restart')}</button>
                   : release.asset ? <button disabled={busy !== null || !status?.platform_supported} onClick={() => void download(release.tag)} type="button"><Icon name="download" size={14} />{active ? progressButtonLabel(releaseProgress, tr) : tr('下载', 'Download')}</button> : <span className="version-note">{tr('暂无本平台安装包', 'No installer for this platform')}</span>)}
-                <button aria-label={tr('查看 v' + release.version + ' 正式版', 'View v' + release.version + ' Release')} className="version-link" onClick={() => open(release.page_url)} type="button"><Icon name="link" size={15} /></button>
+                <button aria-label={tr('查看 v' + release.version + ' 正式版', 'View v' + release.version + ' Release')} className="version-link" onClick={() => { open(release.page_url); }} type="button"><Icon name="link" size={15} /></button>
               </div>
               <p className="release-version-name">{release.name}{release.asset ? ' · ' + formatBytes(release.asset.byte_size) : ''}</p>
               {releaseProgress && <div className="version-download-progress"><span>{progressLabel(releaseProgress, tr)}</span><progress aria-label={tr('更新下载进度', 'Update download progress')} max={Math.max(1, releaseProgress.total_bytes)} value={releaseProgress.received_bytes} /></div>}
@@ -330,10 +343,10 @@ export function UpdateManager({
         <details className="experimental-versions"><summary>{tr('实验版本', 'Experimental versions')}</summary>
           <p className="version-note">{tr('非正式版需额外编译，不参与自动更新。', 'Non-Release versions require a separate build and do not participate in automatic updates.')}</p>
           {experimental.map(localRow)}
-          <button className="release-page-link" onClick={() => open('https://github.com/Tylogi/TyloInfer')} type="button">{tr('查看源码', 'View source')}<Icon name="link" size={14} /></button>
+          <button className="release-page-link" onClick={() => { open('https://github.com/Tylogi/TyloInfer'); }} type="button">{tr('查看源码', 'View source')}<Icon name="link" size={14} /></button>
         </details>
       </section>
     </div>
-    <button className="release-page-link" onClick={() => open(status?.releases_page || 'https://github.com/Tylogi/TyloInfer/releases')} type="button">{tr('查看全部正式版', 'View all Releases')}<Icon name="link" size={14} /></button>
+    <button className="release-page-link" onClick={() => { open(status?.releases_page || 'https://github.com/Tylogi/TyloInfer/releases'); }} type="button">{tr('查看全部正式版', 'View all Releases')}<Icon name="link" size={14} /></button>
   </section>;
 }

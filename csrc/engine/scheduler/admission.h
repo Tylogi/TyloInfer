@@ -4,12 +4,12 @@
 
 namespace tyloi::engine {
 
-class AdmissionError final : public MfqResourceExhausted {
+class AdmissionError final : public ResourceExhausted {
 public:
     enum class Reason { busy, too_large };
 
     AdmissionError(Reason reason, const char* message)
-        : MfqResourceExhausted(message), reason(reason) {}
+        : ResourceExhausted(message), reason(reason) {}
 
     const Reason reason;
 };

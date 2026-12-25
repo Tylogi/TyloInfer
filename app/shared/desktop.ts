@@ -2,8 +2,13 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { dataPaths } from './inference/data-dir.ts';
 
-type FileSystem = typeof import('node:fs');
-export type RuntimeLookup = { execPath: string; resourceDir: string; fs: FileSystem; platform: NodeJS.Platform; development?: boolean };
+export interface FileSystemAccess { fs: typeof import('node:fs') }
+export type RuntimeLookup = FileSystemAccess & {
+  execPath: string;
+  resourceDir: string;
+  platform: NodeJS.Platform;
+  development?: boolean;
+};
 
 export function configureDesktopData(app: Pick<import('electron').App, 'setPath'>, profile: 'studio' | 'agent') {
   const directory = join(dataPaths().root, profile);
@@ -17,7 +22,7 @@ function dirnameOf(value: string) {
   return index <= 0 ? value : value.slice(0, index);
 }
 
-export function usableProgram({ fs }: { fs: FileSystem }, candidate: string, execPath: string) {
+export function usableProgram({ fs }: FileSystemAccess, candidate: string, execPath: string) {
   let real;
   try {
     real = fs.realpathSync(candidate);
@@ -42,8 +47,13 @@ export function packagedRuntime({ fs, platform, execPath, resourceDir, developme
   return null;
 }
 
-export function engineEnvironment({ fs, platform, pathSeparator, baseEnv, resourceDir, execPath, runtimePath }:
-  RuntimeLookup & { pathSeparator: string; baseEnv: NodeJS.ProcessEnv; runtimePath: string | null }) {
+type EngineEnvironmentOptions = RuntimeLookup & {
+  pathSeparator: string;
+  baseEnv: NodeJS.ProcessEnv;
+  runtimePath: string | null;
+};
+
+export function engineEnvironment({ fs, platform, pathSeparator, baseEnv, resourceDir, execPath, runtimePath }: EngineEnvironmentOptions) {
   const env = { ...baseEnv };
   if (platform === 'win32' && runtimePath) {
     const dllDir = dirnameOf(runtimePath);

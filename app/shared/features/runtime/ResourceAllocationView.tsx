@@ -3,7 +3,23 @@ import { formatBytes } from '@shared/formatters';
 import { SectionLabel } from '@shared/ui/display';
 import { MemoryHierarchy } from '@shared/features/runtime/MemoryHierarchy';
 import { hasSeparateVram, residentMemoryCapacity, memoryPoolUsage, residentWeightsAndBuffers } from '@shared/features/runtime/memoryArchitecture';
-export function ResourceAllocationView({ runtime, instances, connectionRevision, refreshError, tr, samplingNote }: { runtime?: RuntimeStatus | null; instances: RuntimeInstance[]; connectionRevision?: number; refreshError?: string | null; tr(zh: string, en: string): string; samplingNote?: string }) {
+interface ResourceAllocationViewProps {
+  runtime?: RuntimeStatus | null;
+  instances: RuntimeInstance[];
+  connectionRevision?: number;
+  refreshError?: string | null;
+  tr(zh: string, en: string): string;
+  samplingNote?: string;
+}
+
+export function ResourceAllocationView({
+  runtime,
+  instances,
+  connectionRevision,
+  refreshError,
+  tr,
+  samplingNote,
+}: ResourceAllocationViewProps) {
   const bytes = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? '--'
     : value < 1024 ? `${value} B` : formatBytes(value).replace(/\b(KB|MB|GB|TB)\b/g, (unit) => `${unit[0]}iB`);
   const ceiling = residentMemoryCapacity(runtime);

@@ -19,7 +19,7 @@ beforeEach(() => {
 
 async function mount() {
   render(<ApiAuthenticationPanel />);
-  await waitFor(() => expect(screen.getByLabelText('Authentication')).toBeEnabled());
+  await waitFor(() => { expect(screen.getByLabelText('Authentication')).toBeEnabled(); });
 }
 
 it('defaults to no authentication without writing server settings', async () => {
@@ -37,7 +37,7 @@ it('enables authentication and follows the accepted credential without double su
   const applyButton = screen.getByRole('button', { name: 'Apply authentication' });
   fireEvent.keyDown(screen.getByLabelText('API Key'), { key: 'Enter' });
   fireEvent.click(applyButton);
-  await waitFor(() => expect(runtimeApi.configureAuthenticationPolicy).toHaveBeenCalledExactlyOnceWith(true));
+  await waitFor(() => { expect(runtimeApi.configureAuthenticationPolicy).toHaveBeenCalledExactlyOnceWith(true, undefined); });
   expect(getApiToken()).toBe('example-test-key');
   expect(saveStudioCredential).toHaveBeenCalledWith('example-test-key');
   expect(screen.getByLabelText('API Key')).toHaveValue('example-test-key');
@@ -53,8 +53,8 @@ it('disables authentication using the previous key and clears the client credent
   await mount();
   fireEvent.change(screen.getByLabelText('Authentication'), { target: { value: 'none' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply authentication' }));
-  await waitFor(() => expect(getApiToken()).toBe(''));
-  expect(runtimeApi.configureAuthenticationPolicy).toHaveBeenCalledWith(false);
+  await waitFor(() => { expect(getApiToken()).toBe(''); });
+  expect(runtimeApi.configureAuthenticationPolicy).toHaveBeenCalledWith(false, undefined);
   expect(saveStudioCredential).toHaveBeenCalledWith('');
 });
 
@@ -79,13 +79,39 @@ it('restores the client vault after the server rejects a change', async () => {
 });
 
 it('does not overwrite a different service after a delayed response', async () => {
-  let finish!: (value: { enabled: boolean; has_key: boolean }) => void;
-  vi.mocked(runtimeApi.configureAuthenticationPolicy).mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  const { promise, resolve: finish } = Promise.withResolvers<Awaited<ReturnType<typeof runtimeApi.configureAuthenticationPolicy>>>();
+  vi.mocked(runtimeApi.configureAuthenticationPolicy).mockReturnValue(promise);
   await mount();
   fireEvent.change(screen.getByLabelText('Authentication'), { target: { value: 'api-key' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply authentication' }));
-  await waitFor(() => expect(runtimeApi.configureAuthenticationPolicy).toHaveBeenCalled());
+  await waitFor(() => { expect(runtimeApi.configureAuthenticationPolicy).toHaveBeenCalled(); });
   setApiBaseUrl('https://other.invalid'); setApiToken('example-other-key');
   await act(async () => { finish({ enabled: true, has_key: true }); });
   expect(getApiToken()).toBe('example-other-key');
+});
+
+it('replaces a configured key using the current credential, then uses the replacement', async () => {
+  setApiToken('old-key');
+  vi.mocked(runtimeApi.authenticationPolicy).mockResolvedValue({ enabled: true, has_key: true });
+  vi.mocked(runtimeApi.configureAuthenticationPolicy).mockImplementation(async () => {
+    expect(getApiToken()).toBe('old-key');
+    return { enabled: true, has_key: true };
+  });
+  await mount();
+  const input = await screen.findByLabelText('API Key');
+  fireEvent.change(input, { target: { value: 'custom-key' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Apply authentication' }));
+  await waitFor(() => { expect(saveStudioCredential).toHaveBeenCalledWith('custom-key'); });
+  expect(runtimeApi.configureAuthenticationPolicy).toHaveBeenCalledExactlyOnceWith(true, 'custom-key');
+  expect(getApiToken()).toBe('custom-key');
+  expect(input).toHaveValue('');
+  expect(screen.getByRole('button', { name: 'Apply authentication' })).toBeDisabled();
+});
+
+it('locks authentication controlled by the server environment', async () => {
+  vi.mocked(runtimeApi.authenticationPolicy).mockResolvedValue({ enabled: true, has_key: true, environment: true });
+  render(<ApiAuthenticationPanel />);
+  expect(await screen.findByText(/server environment/)).toBeVisible();
+  expect(screen.getByLabelText('Authentication')).toBeDisabled();
+  expect(screen.queryByLabelText('API Key')).toBeNull();
 });

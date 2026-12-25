@@ -963,7 +963,7 @@ static cuda::gguf::GgufPrefillProduct prefill_product(const Tensor& weight, cons
         if (const auto* tq = weight.representation<encoding::TqTensor>())
             return cuda::tq::prefill_product(*tq, input, input_exponents);
         return {};
-    } catch (const MfqResourceExhausted&) {
+    } catch (const ResourceExhausted&) {
         return {};
     }
 }
@@ -1043,7 +1043,7 @@ std::optional<std::array<Tensor, 2>> linear_readout(const Tensor& attended, cons
         auto pair = cuda::gguf::gguf_prefill_acc_rms(product, skip.reshape({-1, skip.size(-1)}),
             dense(ffn_norm), eps, offset);
         return std::array<Tensor, 2>{owner(pair[0].reshape(skip.sizes())), owner(pair[1].reshape(skip.sizes()))};
-    } catch (const MfqResourceExhausted&) {
+    } catch (const ResourceExhausted&) {
         return std::nullopt;
     }
 }
@@ -1098,7 +1098,7 @@ std::vector<Tensor> project_group_rms(const Tensor& input, const Tensor& norm,
     try {
         scope = cuda::gguf::GgufPrefillInputScope::prepare_rms(x.reshape({rows, width}),
             scale, eps, offset, value);
-    } catch (const MfqResourceExhausted&) {
+    } catch (const ResourceExhausted&) {
         return {};
     }
     if (!scope) return {};
