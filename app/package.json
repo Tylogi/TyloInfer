@@ -26,7 +26,7 @@
     "test:plugins:built": "node --test plugins/host/tests/*.test.ts plugins/client/tests/*.test.ts",
     "build": "pnpm build:studio && pnpm build:plugins",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
-    "typecheck": "tsc --noEmit && pnpm typecheck:web",
+    "typecheck": "tsc --noEmit && pnpm typecheck:web && node plugins/check-client.ts",
     "test": "pnpm build:plugins && pnpm test:built",
     "test:built": "pnpm test:server && pnpm test:studio && pnpm test:plugins:built && pnpm test:electron",
     "build:node": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\" && tsc --noEmit false && node --input-type=module -e \"import { cpSync } from 'node:fs'; cpSync('shared/inference/voice', 'dist/shared/inference/voice', { recursive: true });\"",

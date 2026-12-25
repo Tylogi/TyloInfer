@@ -9,7 +9,7 @@ import { ModelUnloadDialogView } from '@shared/features/models/ModelUnloadDialog
 import { ModelLoadProgress } from '@shared/features/models/ModelLoadProgress';
 import { MtpAccelerationControls, flashNextDraft } from '@shared/features/models/MtpAccelerationControls';
 import { draftLoadOptions } from '@shared/features/models/draftSelection';
-import { nativeLoadPolicy, nativeLoadSettings, normalizeNativeLoad } from '@shared/views/nativeViews';
+import { loadOptions, nativeLoadPolicy, nativeLoadSettings, normalizeNativeLoad } from '@shared/views/nativeViews';
 import { instanceView } from '@shared/views/runtimeViews';
 import { loadContext } from './model-presentation.ts';
 import { CoreError } from './page-kit.tsx';

@@ -123,6 +123,20 @@ it('exposes API listener and authentication controls and reports accepted change
   expect(screen.getByLabelText('API Key')).toHaveAttribute('type', 'password');
 });
 
+it('applies residency to a loaded plugin instance without losing its context', async () => {
+  const loaded = { ...model, settings: { contextSize: 4096 } };
+  const configure = vi.fn().mockResolvedValue(loaded), refresh = vi.fn();
+  render(wrap(<ModelsContent state={{ models: [loaded] }} actions={{ configure }} api={{ cacheProfile: async () => null }}
+    write={{}} refresh={refresh} tr={tr} directoryOpen={false} onDirectoryChange={vi.fn()} values={values} />));
+  fireEvent.click(screen.getByRole('button', { name: 'Configure model: Sample-QSA' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Residency and device' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'Pin in memory' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+  await waitFor(() => expect(configure).toHaveBeenCalledExactlyOnceWith('sample',
+    { contextSize: 4096, pinned: true, idleTimeoutSeconds: 0 }));
+  expect(refresh).toHaveBeenCalled();
+});
+
 it('retains loading options when toggling the draft on a loaded model', async () => {
   const loaded = { ...model, settings: { contextSize: 262144, maxConcurrentRequests: 4, draftModelId: 'draft', draftEnabled: true } };
   const data = { ...values, catalog: { value: { data: [{ ...catalog.data[0], architecture: 'qwen4_exp' }] } },
