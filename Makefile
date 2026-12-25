@@ -18,7 +18,7 @@ else
 endif
 endif
 
-.PHONY: all help configure engine server ui dev build package serve test clean
+.PHONY: all help configure engine server ui dev build package serve test clean check lint format
 
 PARTS := engine server ui
 
@@ -31,6 +31,10 @@ help:
 	@echo "make serve agent                 start Agent Web on http://127.0.0.1:8092 (installs plugin once)"
 	@echo "make engine R=<target>           build one native target, e.g. a test binary"
 	@echo "make test engine                 build and run the native C++ tests (R=<target> for one)"
+	@echo "make check [ts|cpp]              typecheck and lint (DIFF_BASE=<ref> adds a Prettier check)"
+	@echo "make lint [ts|cpp]               run cached ESLint"
+	@echo "make format [ts|cpp]             run Prettier (CHECK=1 to check, DIFF_BASE=<ref> for changes)"
+	@echo "                                 default runs ts and reports the cpp TODO"
 	@echo "make dev                         build all three parts"
 	@echo "make package studio|agent        package one app (default: Studio)"
 	@echo "make package agent -- --clean    clean rebuild of Agent"
@@ -89,6 +93,40 @@ ifneq ($(R),)
 else
 	cmake --build $(BUILD_DIR) --parallel $(JOBS)
 	ctest --test-dir $(BUILD_DIR) --no-tests=error --output-on-failure
+endif
+
+# Only quality commands accept language selectors.
+ifneq ($(filter check lint format,$(MAKECMDGOALS)),)
+QUALITY_PARTS := $(or $(filter ts cpp,$(MAKECMDGOALS)),ts cpp)
+.PHONY: ts cpp check-ts lint-ts format-ts
+ts cpp:
+	@:
+
+check lint format: %: $(if $(filter ts,$(QUALITY_PARTS)),%-ts)
+ifneq ($(filter cpp,$(QUALITY_PARTS)),)
+	@echo "[TODO] cpp $@ is not implemented yet (see TyloInfer TODO)"
+endif
+
+check-ts lint-ts format-ts: app/node_modules/.modules.yaml
+lint-ts:
+	cd app && pnpm lint
+
+check-ts:
+	cd app && pnpm typecheck && pnpm lint
+ifneq ($(DIFF_BASE),)
+	$(call prettier_changed,check)
+endif
+
+format-ts:
+ifneq ($(DIFF_BASE),)
+	$(call prettier_changed,$(if $(filter 1,$(CHECK)),check,write))
+else
+	cd app && pnpm $(if $(filter 1,$(CHECK)),format:check,format)
+endif
+
+# NUL-delimit paths and propagate git failures even when no files reach Prettier.
+prettier_changed = cd app && bash -o pipefail -c 'git diff --relative --name-only -z --diff-filter=ACMR --end-of-options "$$DIFF_BASE" -- \
+	"*.ts" "*.tsx" "*.mts" "*.cts" "*.js" "*.jsx" "*.mjs" "*.cjs" | xargs -0 -r pnpm exec prettier --$(1) --'
 endif
 
 # App names select the package or Web entry point.
