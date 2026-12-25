@@ -1,5 +1,6 @@
 import type { RuntimeInstance, RuntimeMemoryResources, RuntimeStatus } from '@shared/types/api';
 import type { ModelStatus } from '../inference/models/types.ts';
+import { SharedRead } from '../inference/wait.ts';
 import type { Hardware } from '../inference/hardware';
 import { record, numeric, text } from './nativeViews.ts';
 
@@ -10,25 +11,28 @@ export function statusWithCapabilities(status: ModelStatus, capabilities: Record
 
 // A model can unload and restart between polls without ever being observed offline.
 export class RuntimeCapabilityCache {
-  private entries = new Map<string, { instance: string; until: number; value: Promise<Record<string, unknown>> }>();
+  private entries = new Map<string, { instance: string; until: number; value: SharedRead<Record<string, unknown>> }>();
 
   clear() { this.entries.clear(); }
 
-  async merge(status: ModelStatus, read: () => Promise<Record<string, unknown>>): Promise<ModelStatus> {
+  async merge(status: ModelStatus, read: (signal: AbortSignal) => Promise<Record<string, unknown>>, signal?: AbortSignal): Promise<ModelStatus> {
+    signal?.throwIfAborted();
     const now = Date.now();
-    for (const [id, entry] of this.entries) if (entry.until <= now) this.entries.delete(id);
+    for (const [id, entry] of this.entries) if (entry.value.settled && entry.until <= now) this.entries.delete(id);
     const instance = status.runtime?.instance_id;
     if (status.state !== 'loaded' || typeof instance !== 'string' || !instance) {
       this.entries.delete(status.id);
-      return status.state === 'loaded' ? statusWithCapabilities(status, await read()) : status;
+      return status.state === 'loaded' ? statusWithCapabilities(status, await new SharedRead(read, () => {}).wait(signal)) : status;
     }
     let cached = this.entries.get(status.id);
     if (cached?.instance !== instance) {
-      cached = { instance, until: now + 60_000, value: read() };
+      const value: SharedRead<Record<string, unknown>> = new SharedRead(read, () => {
+        if (this.entries.get(status.id)?.value === value) this.entries.delete(status.id);
+      });
+      cached = { instance, until: now + 60_000, value };
       this.entries.set(status.id, cached);
-      cached.value.catch(() => { if (this.entries.get(status.id) === cached) this.entries.delete(status.id); });
     }
-    return statusWithCapabilities(status, await cached.value);
+    return statusWithCapabilities(status, await cached.value.wait(signal));
   }
 }
 

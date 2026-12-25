@@ -1,4 +1,5 @@
 import { dirname } from 'node:path';
+import { SharedRead } from '../../shared/inference/wait.ts';
 import type { Model } from '../../shared/inference/models/model.ts';
 import type { InferenceService } from '../../shared/inference/service.ts';
 import { Directories } from '../../shared/inference/directories.ts';
@@ -28,19 +29,30 @@ export function studioReads(inference: InferenceService) {
   const monitor = new ResourceMonitor();
   // Share a scan between the analysis and profile panels. Do not retain every
   // checkpoint's tensor table and expert list for the lifetime of the plugin.
-  let recent: { id: string; signal?: AbortSignal; value: Promise<Record<string, unknown>> } | undefined;
+  const pending = new Map<string, SharedRead<Record<string, unknown>>>();
+  let recent: { id: string; details: Record<string, unknown> } | undefined;
   let expires: ReturnType<typeof setTimeout> | undefined;
   const inspection = (model: Model, signal?: AbortSignal, refresh = false) => {
-    // A pending inspection belongs to its caller's cancellation scope.
-    if (!refresh && recent?.id === model.id && (!recent.signal || recent.signal === signal)) return recent.value;
-    clearTimeout(expires);
-    const value = model.analysis(signal);
-    recent = { id: model.id, value, signal };
-    const release = () => { if (recent?.value === value) recent = undefined; };
-    expires = setTimeout(release, 60_000);
-    expires.unref();
-    void value.then(() => { if (recent?.value === value) recent.signal = undefined; }, release);
-    return value;
+    signal?.throwIfAborted();
+    const id = model.id;
+    if (!refresh && recent?.id === id) return recent.details;
+    let sample = pending.get(id);
+    if (!sample) {
+      if (recent?.id === id) recent = undefined;
+      const release = () => { if (pending.get(id) === sample) pending.delete(id); };
+      sample = new SharedRead(async shared => {
+        const details = await model.analysis(shared);
+        shared.throwIfAborted();
+        release();
+        recent = { id, details };
+        clearTimeout(expires);
+        expires = setTimeout(() => { recent = undefined; }, 60_000);
+        expires.unref();
+        return details;
+      }, release);
+      pending.set(id, sample);
+    }
+    return sample.wait(signal);
   };
   let hw: { until: number; value: ReturnType<InferenceService['hardware']> } | undefined;
   const hardware = () => {
@@ -57,7 +69,7 @@ export function studioReads(inference: InferenceService) {
     const list = await inference.models.list({}, signal);
     const states = await Promise.all(list.filter(hasRuntime).map(async m => {
       const model = await inference.models.get(m.id, signal);
-      return capabilities.merge(await model.status(signal), () => model.capabilities(signal));
+      return capabilities.merge(await model.status(signal), shared => model.capabilities(shared), signal);
     }));
     return states.filter(hasRuntime);
   };

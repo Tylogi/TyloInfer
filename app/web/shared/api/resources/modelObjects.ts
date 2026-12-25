@@ -124,8 +124,8 @@ export const modelObjects = {
   status(id: string, signal?: AbortSignal): Promise<ModelStatus> {
     return request(`${endpoint(id)}/status`, { signal });
   },
-  capabilities(id: string): Promise<NativeRuntimeStatus> {
-    return request(`${endpoint(id)}/capabilities`);
+  capabilities(id: string, signal?: AbortSignal): Promise<NativeRuntimeStatus> {
+    return request(`${endpoint(id)}/capabilities`, { signal });
   },
   load(id: string, options: LoadOptions = {}): Promise<ModelDescription> {
     return request(`${endpoint(id)}/load`, { method: 'POST', body: JSON.stringify(options) });

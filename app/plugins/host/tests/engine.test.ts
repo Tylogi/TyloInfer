@@ -113,9 +113,43 @@ test('aborting Studio analysis cancels the model inspection', async t => {
   const read = f.call('studio/read', { resource: 'analysis', model: f.model.id }, controller.signal);
   const signal = await started.promise;
   controller.abort();
-  assert.ok(signal.aborted);
   assert.equal((await read).ok, false);
+  assert.ok(signal.aborted);
 });
+
+for (const [first, second, method] of [
+  ['status', 'instances', 'capabilities'], ['analysis', 'cache_profile', 'analysis'],
+  ['cache_profile', 'analysis', 'analysis'],
+] as const) for (const cancelBoth of [false, true]) {
+  test('Studio shares ' + first + ' and ' + second + ' when cancelling ' + (cancelBoth ? 'both' : 'one'), { timeout: 5000 }, async t => {
+    const f = await fixture(t);
+    if (method === 'capabilities') {
+      await f.model.load({ contextSize: 256 });
+      t.mock.method(f.model, 'status', async () => ({ ...f.model.describe(), runtime: { instance_id: 'shared' } }));
+    }
+    const entered = Promise.withResolvers<AbortSignal>();
+    const result = Promise.withResolvers<Record<string, unknown>>();
+    const probe = t.mock.method(f.model, method, async (signal: AbortSignal) => {
+      entered.resolve(signal);
+      signal.addEventListener('abort', () => result.reject(signal.reason), { once: true });
+      return result.promise;
+    });
+    const a = new AbortController(), b = new AbortController();
+    const read = (resource: string, signal: AbortSignal) => f.call('studio/read', { resource, model: f.model.id }, signal);
+    const one = read(first, a.signal);
+    const shared = await entered.promise;
+    const two = read(second, b.signal);
+    await new Promise(resolve => setImmediate(resolve));
+    a.abort();
+    assert.equal((await one).ok, false);
+    assert.equal(shared.aborted, false);
+    if (cancelBoth) b.abort();
+    else result.resolve({ backend: 'cuda', config: {}, tensors: {} });
+    assert.equal((await two).ok, !cancelBoth);
+    assert.equal(shared.aborted, cancelBoth);
+    assert.equal(probe.mock.callCount(), 1);
+  });
+}
 
 test('Studio reads provide complete page data through the owner RPC', async t => {
   const f = await fixture(t); let inspections = 0;
