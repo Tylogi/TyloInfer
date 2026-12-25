@@ -10,9 +10,9 @@ interface AnalysisWorkspaceViewProps {
   loading: boolean;
   listing: boolean;
   error?: string | null;
-  onSelect(id: string): void;
-  onRefresh(): void;
-  tr(zh: string, en: string): string;
+  onSelect: (id: string) => void;
+  onRefresh: () => void;
+  tr: (zh: string, en: string) => string;
 }
 
 export function AnalysisWorkspaceView({

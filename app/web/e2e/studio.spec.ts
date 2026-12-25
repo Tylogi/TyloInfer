@@ -58,7 +58,7 @@ async function navigateClient(page: Page, path: string) {
   }, path);
 }
 
-test('服务页不再包含旧聊天设置和可执行文件入口', async ({ page }, testInfo) => {
+test('服务页不再包含旧聊天设置和可执行文件入口', async ({ page }) => {
   await mockStudioServer(page);
   await page.goto('/runtime');
   await expect(page.getByText('Runtime executable', { exact: true })).toHaveCount(0);

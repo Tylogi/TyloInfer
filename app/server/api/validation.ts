@@ -168,5 +168,5 @@ export function generationOptions(value: unknown): GenerationOptions {
     }
   if (input.responseFormat !== undefined) object(input.responseFormat);
   if (input.template !== undefined) object(input.template);
-  return input as GenerationOptions;
+  return input;
 }

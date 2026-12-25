@@ -5,7 +5,7 @@ import { ModelMonogram } from '@shared/ui/display';
 interface ModelUnloadDialogViewProps {
   model: string; force: boolean; onForceChange: (value: boolean) => void;
   disabled: boolean; pending: boolean; onClose: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void; triggerRef: RefObject<HTMLElement | null>;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void | Promise<void>; triggerRef: RefObject<HTMLElement | null>;
   tr: (zh: string, en: string) => string; children?: ReactNode;
 }
 
@@ -24,7 +24,7 @@ export function ModelUnloadDialogView({
   const { Dialog, Switch } = useSharedDisplay();
   return <Dialog open title={tr('确认卸载模型', 'Confirm model unload')} closeLabel={tr('关闭', 'Close')}
     className="model-unload-dialog" returnFocusRef={triggerRef} onOpenChange={open => { if (!open && !pending) onClose(); }}>
-    <form aria-label={tr('确认卸载模型', 'Confirm model unload')} onSubmit={onSubmit}>
+    <form aria-label={tr('确认卸载模型', 'Confirm model unload')} onSubmit={event => void onSubmit(event)}>
       <div className="model-unload-content">
         <div className="model-unload-identity">
           <ModelMonogram name={model} state="ready" />

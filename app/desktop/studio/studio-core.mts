@@ -4,10 +4,10 @@ import { join, toNamespacedPath } from 'node:path';
 import { Database } from '../../shared/inference/db/database.ts';
 import { clientOriginForListener, isLoopbackHost, normalizeHost } from '../../shared/net/listener.ts';
 import type { Abortable } from 'node:events';
-import type { ChildProcess } from 'node:child_process';
+import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { engineEnvironment, packagedRuntime, usableProgram, type FileSystemAccess, type RuntimeLookup } from '../../shared/desktop.ts';
 import type { Writable } from 'node:stream';
-import type { StudioConfig, StudioStatus } from '../../web/shared/platform/studio.ts';
+import type { StudioConfig, StudioStatus } from '../../shared/studio.ts';
 
 export type ServerIdentity = NonNullable<StudioStatus['server']>;
 type ServerRequest = RequestInit & { signal: AbortSignal };
@@ -26,7 +26,7 @@ interface StudioState {
 interface StatusDependencies { state: StudioState; fetchImpl: ServerFetch; expectedVersion: string }
 
 export interface CoreDependencies extends StatusDependencies, Omit<RuntimeLookup, keyof ResourcePaths> {
-  spawn(program: string, args: string[], options: import('node:child_process').SpawnOptions): ChildProcess;
+  spawn: (program: string, args: string[], options: SpawnOptions) => ChildProcess;
   paths: ResourcePaths & { dataDir: string; serverDir?: string };
   env: NodeJS.ProcessEnv;
   randomUUID(): string;
@@ -47,7 +47,7 @@ export function defaultConfig(): StudioConfig {
 export function normalizedHttpUrl(value: unknown, field: string) {
   const trimmed = String(value).trim().replace(/\/+$/, '');
   let parsed;
-  try { parsed = new URL(trimmed); } catch (error) { throw new Error(`invalid ${field}: ${error instanceof Error ? error.message : String(error)}`); }
+  try { parsed = new URL(trimmed); } catch (error) { throw new Error(`invalid ${field}: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`${field} must be an HTTP or HTTPS URL`);
   }
@@ -387,6 +387,10 @@ export async function startLocal(
   state.serverInput = { url, pid: child.pid, instanceId, stdin };
   stdin.on('error', () => { /* EPIPE once the server exits: stdin EOF is the stop signal */ });
   let failure: Error | undefined;
+  function checkStartup() {
+    signal?.throwIfAborted();
+    if (failure) throw failure;
+  }
   child.once('exit', code => {
     if (state.serverChild === child) state.serverExited = code ?? -1;
     failure = new Error(`TyloInfer Server could not start (exit ${code ?? -1}).`);
@@ -400,8 +404,7 @@ export async function startLocal(
     const deadline = Date.now() + STARTUP_TIMEOUT_MS;
     let announced = false;
     while (Date.now() < deadline) {
-      signal?.throwIfAborted();
-      if (failure) throw failure;
+      checkStartup();
       if (state.serverInput?.instanceId !== instanceId) throw new Error('TyloInfer Server stopped during startup.');
       if (!announced) {
         const origin = listening();
@@ -409,8 +412,7 @@ export async function startLocal(
       }
       // Older servers can be identified on the configured endpoint without a log event.
       const status = await statusFor(deps, config);
-      signal?.throwIfAborted();
-      if (failure) throw failure;
+      checkStartup();
       if (status.connection === 'managed') return status;
       if (announced && status.connection !== 'offline')
         throw new Error(status.connection_error ?? 'Studio could not confirm the new server identity.');

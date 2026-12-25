@@ -102,7 +102,7 @@ export class AudioDevices {
       try {
         source.stop();
       } catch {
-
+        // A source that never started can still be disconnected.
       }
       source.disconnect();
     }

@@ -14,9 +14,9 @@ export interface RemoteNodeServices {
 interface RemoteRoutingViewProps {
   ready: boolean;
   connectionRevision: number;
-  connectionScope(): () => boolean;
+  connectionScope: () => () => boolean;
   services: RemoteNodeServices;
-  reportError(message: string): void;
+  reportError: (message: string) => void;
   autoRefresh?: boolean;
   writeBlocked?: boolean;
 }

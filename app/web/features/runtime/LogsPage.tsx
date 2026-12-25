@@ -1,3 +1,4 @@
+import { text } from '@shared/views/nativeViews';
 import { useRef, useState } from 'react';
 import { LogUpdateControl } from '@shared/features/runtime/LogUpdateControl';
 import { jobsApi } from '../../shared/api/resources/jobs';
@@ -211,9 +212,9 @@ function LogConsole() {
         {tab === 'jobs' && jobs.map((job) => <div className="log-record log-job-record" key={job.id}>
           <button type="button" className="log-record-toggle" aria-expanded={selected === job.id} onClick={() => { toggle(job.id); }}>
             <time>{time(job.updated_at)}</time><span className={`log-job-state ${job.status}`}>{statusLabel(job.status)}</span>
-            <span className="log-record-copy"><strong>{jobLabel(job.kind)}</strong><small>{String(jobModelName(job)
+            <span className="log-record-copy"><strong>{jobLabel(job.kind)}</strong><small>{jobModelName(job)
               || (typeof job.payload.instance_id === 'string' && sourceNames.get(job.payload.instance_id))
-              || job.payload.repo_id || job.payload.repository || job.payload.dataset || job.id)}</small></span>
+              || text(job.payload.repo_id) || text(job.payload.repository) || text(job.payload.dataset) || job.id}</small></span>
             <span className="log-job-progress"><progress max={1} value={Math.max(0, Math.min(1, job.progress))} />{formatNumber(job.progress * 100)}%</span>
             <span className="log-record-chevron">›</span></button>
           {selected === job.id && <JobDetails job={job} onRemove={() => void cleanup(job.id)} busy={cleanupBusy} refreshAt={history.updatedAt} />}

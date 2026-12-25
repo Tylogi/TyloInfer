@@ -447,8 +447,8 @@ export class RealtimeAudioController {
     } else if (event.kind === "text") {
       const target = this.bufferForResponse(event);
       if (!target) return;
-      const text = String(event.text ?? "");
-      target.buffer.text += text;
+      if (typeof event.text !== "string") throw new Error("Invalid voice text frame");
+      target.buffer.text += event.text;
       if (target.late) {
         this.publishTurn(target.buffer);
       } else {
@@ -457,7 +457,8 @@ export class RealtimeAudioController {
     } else if (event.kind === "audio") {
       const target = this.bufferForResponse(event);
       if (!target) return;
-      const samples = base64ToFloat32(String(event.audio ?? ""));
+      if (typeof event.audio !== "string") throw new Error("Invalid voice audio frame");
+      const samples = base64ToFloat32(event.audio);
       const sampleRate = Number(event.sample_rate) || OUTPUT_RATE;
       target.buffer.audio.push(samples);
       target.buffer.audioRate = sampleRate;
@@ -564,7 +565,7 @@ export class RealtimeAudioController {
     const inputTurnId = this.responseTurnId(event);
     const stale =
       this.currentInputTurnId !== null && inputTurnId !== this.currentInputTurnId;
-    let buffer: BufferedVoiceTurn | null = null;
+    let buffer: BufferedVoiceTurn | null;
     if (stale) {
       const completedId = this.lastCompletedByInputTurn.get(inputTurnId);
       buffer = completedId ? this.completedTurns.get(completedId) ?? null : null;

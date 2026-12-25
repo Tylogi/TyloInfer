@@ -227,7 +227,7 @@ it('keeps the new server usable while discarding an old clear confirmation', asy
 
 it('aborts a pending prefix decode when the panel unmounts', async () => {
   api.text.mockImplementationOnce((_namespace, _block, _offset, signal) =>
-    new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason))));
+    new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))));
   const view = render(<PrefixCacheInventoryPanel />);
   fireEvent.click(await screen.findByRole('button', { name: 'Inspect' }));
   fireEvent.click(await screen.findByRole('button', { name: 'View text' }));
@@ -254,7 +254,7 @@ it('limits simultaneous cache scans, preserves pagination order and cancels sibl
     if (id === '0') throw new Error('scan failed');
     return new Promise<CacheInventory>((_, reject) => signal.addEventListener('abort', () => {
       cancelled++;
-      reject(signal.reason);
+      reject(new DOMException('Aborted', 'AbortError'));
     }));
   })).rejects.toThrow('scan failed');
   expect(cancelled).toBe(3);

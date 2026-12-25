@@ -7,7 +7,7 @@ import { useJobStore } from '../stores/jobStore';
 
 // The app roots mount the shared presentation; unit tests that mock
 // SettingsProvider install the same wiring here, with their own language.
-export function useStudioSharedPresentation(tr: Translate) {
+export function installStudioSharedPresentation(tr: Translate) {
   setSharedPresentationTestDefault({
     tr,
     useJobStore: (selector) => useJobStore(selector),

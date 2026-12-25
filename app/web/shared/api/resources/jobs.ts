@@ -5,10 +5,10 @@ import { getOperation, operationList, removeOperation } from '../operations';
 import { apiConnectionRevision, assertApiConnection, request } from '../client';
 import { hubApi } from './hub';
 
-import { downloadJob, selectDownloadFiles } from '@shared/catalog/downloadPresentation';
+import { downloadJob, downloadTarget, selectDownloadFiles } from '@shared/catalog/downloadPresentation';
 export { downloadJob, selectDownloadFiles } from '@shared/catalog/downloadPresentation';
 export const jobsApi = {
-  async getJob(id: string): Promise<JobResource> {
+  async getJob(this: void, id: string): Promise<JobResource> {
     const revision = apiConnectionRevision();
     const local = await getOperation(id);
     assertApiConnection(revision);
@@ -17,17 +17,17 @@ export const jobsApi = {
   },
   async jobs(limit = 100): Promise<JobResource[]> { return [...operationList(), ...(await downloadsApi.list()).map(downloadJob)].slice(-limit); },
   async jobKinds(): Promise<JobKindResource[]> { return ['huggingface', 'modelscope'].map(provider => ({ kind: `download.${provider}`, payload_schema: {} })); },
-  async createJob(kind: string, p: Record<string, unknown>): Promise<JobResource> {
+  async createJob(this: void, kind: string, p: Record<string, unknown>): Promise<JobResource> {
     if (!/^download\.(huggingface|modelscope)$/.test(kind)) throw new Error('Unknown download source.');
     const provider = kind.slice(9) as 'huggingface' | 'modelscope';
-    const repository = String(p.repo_id), revision = typeof p.revision === 'string' ? p.revision : undefined;
+    const { repository, directory, revision } = downloadTarget(p);
     let files: string[] | undefined;
     if (Array.isArray(p.include) && p.include.length) {
       const model = await hubApi.get(provider, repository, revision);
       files = selectDownloadFiles(model.files.map(file => file.path), p.include as string[]);
       if (!files.length) throw new Error('No matching files in this repository.');
     }
-    return downloadJob(await downloadsApi.create({ provider, repository, directory: String(p.destination ?? repository.replace('/', '--')), revision, files }));
+    return downloadJob(await downloadsApi.create({ provider, repository, directory, revision, files }));
   },
   async cancelJob(id: string) { return downloadJob(await downloadsApi.cancel(id)); },
   async retryJob(id: string) { return downloadJob(await downloadsApi.retry(id)); },

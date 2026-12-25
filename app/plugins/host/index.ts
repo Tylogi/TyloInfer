@@ -80,19 +80,20 @@ export async function apply(ctx: any, config: HostConfig) {
   function scheduleDiscovery(delay = 0) {
     if (lifetime.signal.aborted) return;
     clearTimeout(discoveryTimer);
-    discoveryTimer = setTimeout(async () => {
-      if (discoveryRunning) { discoveryRequested = true; return; }
-      discoveryRunning = true;
-      let nextDelay = 5000;
-      try { await syncProviderModels(); }
-      catch { nextDelay = 15000; }
-      finally {
-        discoveryRunning = false;
-        const delay = discoveryRequested ? 0 : nextDelay;
-        discoveryRequested = false;
-        scheduleDiscovery(delay);
-      }
-    }, delay);
+    discoveryTimer = setTimeout(() => void discover(), delay);
+  }
+  async function discover() {
+    if (discoveryRunning) { discoveryRequested = true; return; }
+    discoveryRunning = true;
+    let nextDelay = 5000;
+    try { await syncProviderModels(); }
+    catch { nextDelay = 15000; }
+    finally {
+      discoveryRunning = false;
+      const delay = discoveryRequested ? 0 : nextDelay;
+      discoveryRequested = false;
+      scheduleDiscovery(delay);
+    }
   }
   ctx.effect(() => () => { lifetime.abort(); clearTimeout(discoveryTimer); });
   void ctx.loader.await().then(() => { scheduleDiscovery(); }).catch((error: Error) => ctx.logger.error(error));

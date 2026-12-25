@@ -1,3 +1,4 @@
+import { text } from '@shared/views/nativeViews';
 import type { JobResource } from '@shared/types/api';
 import { Icon } from '@shared/ui/display';
 import { formatBytes, formatDuration, formatNumber } from '@shared/formatters';
@@ -21,11 +22,11 @@ interface DownloadQueueViewProps {
   jobs: JobResource[];
   busyId?: string | null;
   allowRetry?: boolean;
-  canRetry?(job: JobResource): boolean;
-  onAction?(job: JobResource, retry: boolean, origin: DownloadOrigin): void;
-  onRemove?(job: JobResource): void;
-  onTrack?(job: JobResource): void;
-  tr(zh: string, en: string): string;
+  canRetry?: (job: JobResource) => boolean;
+  onAction?: (job: JobResource, retry: boolean, origin: DownloadOrigin) => void;
+  onRemove?: (job: JobResource) => void;
+  onTrack?: (job: JobResource) => void;
+  tr: (zh: string, en: string) => string;
 }
 
 export function DownloadQueueView({
@@ -65,18 +66,19 @@ export function DownloadQueueView({
           : finishing ? tr('正在收尾', 'Finishing download') : tr('剩余时间估算中…', 'Estimating time remaining…');
         const retry = ['failed', 'cancelled', 'interrupted'].includes(job.status);
         const files = Array.isArray(job.payload.include)
-          ? Array.from(new Set(job.payload.include.filter((file): file is string => typeof file === 'string' && !!file && !/[?*\[]/.test(file))))
+          ? Array.from(new Set(job.payload.include.filter((file): file is string => typeof file === 'string' && !!file && !/[?*[]/.test(file))))
           : [];
-        const destination = String(job.payload.destination || '');
+        const destination = text(job.payload.destination);
+        const repository = text(job.payload.repo_id);
         const primary = Array.isArray(job.payload.include) ? job.payload.include.find(
           (file): file is string => typeof file === 'string' && /\.tq$/i.test(file) && !/(?:^|\/)Engram\//i.test(file)) : undefined;
-        const title = primary || files[0] || destination.split(/[\\/]/).filter(Boolean).pop() || String(job.payload.repo_id || job.kind);
+        const title = primary || files[0] || destination.split(/[\\/]/).filter(Boolean).pop() || repository || job.kind;
         return (
           <article className={`download-queue-item ${job.status}`} key={job.id} data-job-id={job.id}>
             <div className="download-item-icon"><Icon name={job.status === 'succeeded' ? 'check' : 'download'} size={20} /></div>
             <div className="download-item-body">
-              <div className="download-item-heading"><strong>{title}</strong><span className="model-identity-trailing">{statusLabels[job.status]}<ModelVendorMark name={String(job.payload.repo_id || '')} /></span></div>
-              <small><span>{String(job.payload.repo_id || job.kind)}</span> · {job.kind === 'download.huggingface' ? 'Hugging Face' : 'ModelScope'}</small>
+              <div className="download-item-heading"><strong>{title}</strong><span className="model-identity-trailing">{statusLabels[job.status]}<ModelVendorMark name={repository} /></span></div>
+              <small><span>{repository || job.kind}</span> · {job.kind === 'download.huggingface' ? 'Hugging Face' : 'ModelScope'}</small>
               {files.length > 1 && <details className="download-item-files">
                 <summary>{tr(`查看 ${files.length} 个文件`, `View ${files.length} files`)}</summary>
                 <ul>{files.map((file) => <li key={file}>{file}</li>)}</ul>

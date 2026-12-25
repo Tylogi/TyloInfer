@@ -2,8 +2,8 @@ import { PauseIcon, PlayIcon } from '@phosphor-icons/react';
 interface LogUpdateControlProps {
   paused: boolean;
   disabled?: boolean;
-  onChange(paused: boolean): void;
-  tr(zh: string, en: string): string;
+  onChange: (paused: boolean) => void;
+  tr: (zh: string, en: string) => string;
 }
 
 export function LogUpdateControl({ paused, disabled = false, onChange, tr }: LogUpdateControlProps) {

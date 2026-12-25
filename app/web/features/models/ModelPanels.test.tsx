@@ -1,5 +1,5 @@
 
-import { useStudioSharedPresentation } from '../../tests/shared-presentation';
+import { installStudioSharedPresentation } from '../../tests/shared-presentation';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import type { useModelCatalog } from './useModelCatalog';
@@ -11,7 +11,7 @@ import { DEFAULT_LOAD_CONTEXT } from './loadContextDefaults';
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (zh: string) => zh }),
 }));
-useStudioSharedPresentation((zh: string) => zh);
+installStudioSharedPresentation((zh: string) => zh);
 
 
 function catalog() {

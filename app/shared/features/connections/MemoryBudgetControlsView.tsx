@@ -20,9 +20,9 @@ export interface MemoryPolicyProps {
   runtime?: RuntimeStatus | null;
   jobs: JobResource[];
   services: MemoryPolicyServices;
-  connectionScope(): () => boolean;
-  addJob(job: JobResource): void;
-  notify(message: string): void;
+  connectionScope: () => () => boolean;
+  addJob: (job: JobResource) => void;
+  notify: (message: string) => void;
   externalError?: ReactNode;
   writeBlocked?: boolean;
 }

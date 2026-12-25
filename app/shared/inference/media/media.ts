@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, mkdirSync, realpathSync, renameSync, unlinkSync } from 'node:fs';
 import { lstat, open, unlink, type FileHandle } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { Database } from '../db/database.ts';
+import type { Database } from '../db/database.ts';
 import { ServerError } from '../errors.ts';
 import type { Message } from '../types.ts';
 import { Documents, type DocumentRecord } from './documents.ts';
@@ -83,7 +83,7 @@ export class Media {
 
   private async stage({ source, details }: Upload, signal?: AbortSignal): Promise<Staged> {
     signal?.throwIfAborted();
-    if (typeof details.name !== 'string' || !details.name.trim() || details.name.length > 1024 || /[\x00-\x1f\x7f]/.test(details.name)) {
+    if (typeof details.name !== 'string' || !details.name.trim() || details.name.length > 1024 || /[\p{ASCII}&&\p{Cc}]/v.test(details.name)) {
       throw new ServerError(400, 'invalid_media_name', 'A valid media name is required.');
     }
     if (typeof details.mimeType !== 'string' || !/^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/.test(details.mimeType)) {

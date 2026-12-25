@@ -61,7 +61,7 @@ export class ModelManager {
   watch = () => {
     this.watchers++;
     if (this.watchers === 1) {
-      const poll = async () => { if (!this.watchers || this.lifetime.signal.aborted) return; if (!this.state.pending) await this.refresh(); if (this.watchers && !this.lifetime.signal.aborted) this.timer = setTimeout(poll, 5000); };
+      const poll = async () => { if (!this.watchers || this.lifetime.signal.aborted) return; if (!this.state.pending) await this.refresh(); if (this.watchers && !this.lifetime.signal.aborted) this.timer = setTimeout(() => void poll(), 5000); };
       void poll();
     }
     return () => { this.watchers--; if (!this.watchers) { clearTimeout(this.timer); this.controller?.abort(); this.publish({ loading: false }); } };

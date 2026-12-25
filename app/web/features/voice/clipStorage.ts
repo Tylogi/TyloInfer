@@ -12,7 +12,7 @@ function audioDatabase(): Promise<IDBDatabase> {
       }
     };
     request.onsuccess = () => { resolve(request.result); };
-    request.onerror = () => { reject(request.error); };
+    request.onerror = () => { reject(request.error ?? new Error("Audio storage request failed")); };
   });
 }
 
@@ -23,7 +23,7 @@ export async function saveVoiceClip(id: string, blob: Blob): Promise<void> {
     const transaction = database.transaction(AUDIO_STORE, "readwrite");
     transaction.objectStore(AUDIO_STORE).put(blob, id);
     transaction.oncomplete = () => { resolve(); };
-    transaction.onerror = () => { reject(transaction.error); };
+    transaction.onerror = () => { reject(transaction.error ?? new Error("Could not save voice clip")); };
   });
 }
 
@@ -33,6 +33,6 @@ export async function loadVoiceClip(id: string): Promise<Blob | null> {
   return new Promise((resolve, reject) => {
     const request = database.transaction(AUDIO_STORE).objectStore(AUDIO_STORE).get(id);
     request.onsuccess = () => { resolve((request.result as Blob | undefined) ?? null); };
-    request.onerror = () => { reject(request.error); };
+    request.onerror = () => { reject(request.error ?? new Error("Audio storage request failed")); };
   });
 }

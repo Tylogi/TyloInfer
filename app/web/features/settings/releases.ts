@@ -44,7 +44,7 @@ export function cachedBrowserStatus(): StudioUpdateStatus {
   try {
     cache = JSON.parse(localStorage.getItem(cacheKey) || 'null');
     automatic = localStorage.getItem(preferenceKey) !== 'false';
-  } catch {}
+  } catch { /* Use defaults for inaccessible or corrupt browser storage. */ }
   const releases = Array.isArray(cache?.releases) ? cache.releases.filter(item => item && typeof item.tag === 'string' && typeof item.notes === 'string' && !item.prerelease && isReleaseTag(item.tag)) : [];
   const latest = releases[0] || null;
   return { current_version: studioBuild.version, current_release: studioBuild.release,
@@ -63,7 +63,7 @@ export async function browserUpdateStatus(force: boolean): Promise<StudioUpdateS
     if (!response.ok) throw new Error(`GitHub Release: HTTP ${response.status}`);
     const releases = releaseCatalog(await response.json());
     const checked = Math.floor(Date.now() / 1000);
-    try { localStorage.setItem(cacheKey, JSON.stringify({ checked, releases })); } catch {}
+    try { localStorage.setItem(cacheKey, JSON.stringify({ checked, releases })); } catch { /* The current session can still use the in-memory status. */ }
     return { ...cached, releases, latest: releases[0] || null, checked_at_epoch_seconds: checked,
       update_available: Boolean(releases[0] && compareVersions(releases[0].version, studioBuild.version) > 0) };
   } catch (cause) {
@@ -72,6 +72,6 @@ export async function browserUpdateStatus(force: boolean): Promise<StudioUpdateS
 }
 
 export function setBrowserAutomatic(enabled: boolean): StudioUpdateStatus {
-  try { localStorage.setItem(preferenceKey, String(enabled)); } catch {}
+  try { localStorage.setItem(preferenceKey, String(enabled)); } catch { /* The current session can still use the in-memory status. */ }
   return { ...cachedBrowserStatus(), automatic_check: enabled };
 }

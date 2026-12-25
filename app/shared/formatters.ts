@@ -5,7 +5,7 @@ import { ApiError } from '@shared/types/ApiError';
 export function errorMessage(error: unknown, tr?: (chinese: string, english: string) => string): string {
   if (error instanceof ApiError) {
     if (tr) {
-      const port = Number.isInteger(error.details?.port) ? ` ${error.details.port}` : '';
+      const port = typeof error.details?.port === 'number' && Number.isInteger(error.details.port) ? ` ${error.details.port}` : '';
       const messages: Record<string, [string, string]> = {
         listener_port_conflict: ['OpenAI 和 Anthropic 不能使用同一个端口，请为它们设置不同的端口。', 'OpenAI and Anthropic cannot share a port. Choose a different port for each API.'],
         listener_port_in_use: [`端口${port}已被其它服务占用，请选择另一个端口。`, `Port${port} is already in use. Choose another port.`],

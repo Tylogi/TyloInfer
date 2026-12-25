@@ -183,9 +183,7 @@ describe('test_studio_fetches_protected_message_media_and_documents（行为）'
     vi.useFakeTimers();
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(['document']) });
     vi.stubGlobal('fetch', fetchMock);
-    let anchor: HTMLAnchorElement | undefined;
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
-      anchor = this;
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
       expect(document.body.contains(this)).toBe(true);
       expect(this.download).toBe('notes.md');
       expect(this.href).toBe('blob:protected');
@@ -197,8 +195,8 @@ describe('test_studio_fetches_protected_message_media_and_documents（行为）'
     await act(async () => { await Promise.resolve(); });
     expect(itemAt(fetchMock.mock.calls, 0)[0]).toBe('https://studio.example/api/media/protected-media');
     expect(itemAt(fetchMock.mock.calls, 0)[1].headers.get('Authorization')).toBe('Bearer private-token');
-    expect(anchor).toBeDefined();
-    expect(document.body.contains(anchor!)).toBe(false);
+    expect(click).toHaveBeenCalledOnce();
+    expect(itemAt(click.mock.contexts, 0)).not.toBeInTheDocument();
     expect(button).toBeEnabled();
     expect(revokeObjectURL).not.toHaveBeenCalled();
     await act(() => vi.advanceTimersByTimeAsync(1000));

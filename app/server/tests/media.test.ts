@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { text } from 'node:stream/consumers';
 import { mkdirSync, unlinkSync } from 'node:fs';
 import { mkdtemp, readdir, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -125,9 +126,7 @@ test('uploads are content addressed, streamed, and bounded', async (t) => {
   assert.equal(record.size, 11);
   assert.equal(record.id, 'b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9');
   assert.equal((await media.read(record.id)).toString(), 'hello world');
-  let streamed = '';
-  for await (const chunk of media.stream(record.id)) streamed += chunk;
-  assert.equal(streamed, 'hello world');
+  assert.equal(await text(media.stream(record.id)), 'hello world');
   assert.equal((await media.put(Buffer.from('hello world'), { name: 'same.txt', mimeType: 'text/plain' })).id, record.id);
   async function* tooLarge() { const chunk = Buffer.alloc(8 * 1024 * 1024); for (let i = 0; i < 65; i++) yield chunk; }
   await assert.rejects(media.put(tooLarge(), { name: 'large.bin', mimeType: 'application/octet-stream' }), { code: 'media_too_large' });

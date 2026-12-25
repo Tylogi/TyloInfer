@@ -337,8 +337,8 @@ class HostSession {
         result.reject(
           new ServerError(
             Number(error?.status_code ?? 502),
-            String(error?.code ?? 'runtime_error'),
-            String(error?.message ?? 'Host request failed'),
+            typeof error?.code === 'string' ? error.code : 'runtime_error',
+            typeof error?.message === 'string' ? error.message : 'Host request failed',
           ),
         ); return;
       }

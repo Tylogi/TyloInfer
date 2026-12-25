@@ -8,7 +8,7 @@ import { ApiAuthenticationControls } from './ApiAuthenticationControls';
 interface HostProps {
   listener: { host: string; configuredHost?: string; hostOverride?: string };
   disabled: boolean;
-  changeHost(host: string): void;
+  changeHost: (host: string) => void;
   tr: Translate;
 }
 
@@ -36,9 +36,9 @@ interface ApiListenerControlsProps {
     authentication: { enabled: boolean; environment?: boolean };
   };
   disabled: boolean;
-  configureListener(change: ListenerChange): Promise<unknown>;
-  configureAuthentication(enabled: boolean, apiKey?: string): Promise<{ enabled: boolean; token?: string } | null>;
-  tr(zh: string, en: string): string;
+  configureListener: (change: ListenerChange) => Promise<unknown>;
+  configureAuthentication: (enabled: boolean, apiKey?: string) => Promise<{ enabled: boolean; token?: string } | null>;
+  tr: Translate;
 }
 
 export function ApiListenerControls({
@@ -60,7 +60,7 @@ export function ApiListenerControls({
     finally { setBusy(false); }
   }
   function applyHost(host: string) {
-    return apply({ host }, host === value?.host ? tr('已保留当前监听地址。', 'The current address is retained.') : undefined);
+    void apply({ host }, host === value?.host ? tr('已保留当前监听地址。', 'The current address is retained.') : undefined);
   }
   function applyPort(next: number) {
     if (!valid || next === saved) return;

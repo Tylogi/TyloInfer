@@ -11,7 +11,6 @@ import { isIP, type Socket } from "node:net";
 import type { Database } from "../../shared/inference/db/database.ts";
 import { ServerError, storageFailure } from "../../shared/inference/errors.ts";
 import type { Models } from "../../shared/inference/models/models.ts";
-import type { LoadOptions } from "../../shared/inference/models/model.ts";
 import type { Downloads } from "../../shared/inference/models/downloads/index.ts";
 import type { Hub, HubProvider } from "../../shared/inference/models/hub.ts";
 import type { Sessions } from "../sessions/sessions.ts";
@@ -19,7 +18,6 @@ import type { SessionArchive } from "../sessions/types.ts";
 import type { Media } from "../../shared/inference/media/media.ts";
 import type { Voice } from "../../shared/inference/voice.ts";
 import type { Hardware } from "../../shared/inference/hardware.ts";
-import type { CacheQuery } from "../../shared/inference/models/types.ts";
 import { Auth } from "./auth.ts";
 import { HttpRequest } from "./http.ts";
 import { GenerationController, restoreToolInputs } from "./generation.ts";
@@ -177,7 +175,7 @@ export class Api {
       bodyLimit: 8 * 1024 * 1024,
       routerOptions: { maxParamLength: 4096, ignoreTrailingSlash: true },
       frameworkErrors: (_error, request, reply) =>
-        this.fail(new ServerError(400, "invalid_path", "Invalid URL path"), request, reply),
+        void this.fail(new ServerError(400, "invalid_path", "Invalid URL path"), request, reply),
     });
     // Include sockets still reading headers and upgraded connections on old ports.
     server.server.on("connection", socket => {
@@ -268,7 +266,7 @@ export class Api {
     return origin;
   }
 
-  private async handshake(request: FastifyRequest) {
+  private async handshake(this: void, request: FastifyRequest) {
     if (!request.ws || request.http.url.search)
       throw new ServerError(404, "not_found", "Realtime route not found");
     const protocols = (request.headers["sec-websocket-protocol"] ?? "")
@@ -315,7 +313,7 @@ export class Api {
         .then(async () => {
           try {
             if (disconnect.signal.aborted) return;
-            const value = object(JSON.parse(data.toString()));
+            const value = object(JSON.parse(new TextDecoder().decode(Array.isArray(data) ? Buffer.concat(data) : data)));
             const connection = await ready;
             if (!disconnect.signal.aborted) await connection.send(value);
           } finally {
@@ -624,7 +622,7 @@ export class Api {
     app.post<Id>("/api/models/:id/load", write, async ({ params: { id }, body: input }) => {
       const model = await models.get(id);
       const options = object(input);
-      await model.load(options as LoadOptions);
+      await model.load(options);
       return model.describe();
     });
     app.post<Id>("/api/models/:id/unload", write, async ({ params: { id }, body: input }) => {
@@ -636,12 +634,12 @@ export class Api {
           "invalid_force",
           "force must be boolean",
         );
-      await model.unload({ force: body.force as boolean | undefined });
+      await model.unload({ force: body.force });
       return model.describe();
     });
     app.put<Id>("/api/models/:id/configuration", write, async ({ params: { id }, body: input }) => {
       const model = await models.get(id);
-      return model.configure(object(input) as LoadOptions);
+      return model.configure(object(input));
     });
     app.get<Id>("/api/models/:id/analysis", read, async ({ params: { id }, http }) => {
       const model = await models.get(id, http.signal);
@@ -649,7 +647,7 @@ export class Api {
     });
     app.post<Id>("/api/models/:id/load-plan", write, async ({ params: { id }, body: input, http }) => {
       const model = await models.get(id, http.signal);
-      return this.track(model.loadPlan(object(input) as LoadOptions, undefined, http.signal));
+      return this.track(model.loadPlan(object(input), undefined, http.signal));
     });
     app.get<Id>("/api/models/:id/files", read, async ({ params: { id } }) => {
       const model = await models.get(id);
@@ -708,7 +706,7 @@ export class Api {
       for (const key of ["offset", "limit"])
         if (query[key] !== undefined)
           query[key] = this.queryInt(http, key, 0);
-      return this.track(model.cacheEntries(query as CacheQuery, http.signal));
+      return this.track(model.cacheEntries(query, http.signal));
     });
     app.delete<Id>("/api/models/:id/cache/entries", write, async ({ params: { id }, http }) => {
       const model = await models.get(id);
@@ -865,7 +863,7 @@ export class Api {
       >[0]);
     });
     app.delete<Id>("/api/nodes/:id", admin, async ({ params: { id } }) => {
-      await models.removeNode(id);
+      models.removeNode(id);
       return { deleted: id };
     });
     app.get("/api/resources/monitor", read, async () => this.#monitor.sample());
@@ -1080,7 +1078,7 @@ export class Api {
       ({ directory: downloads.directory() }));
     app.put("/api/downloads/directory", async ({ body: input }) => {
       const body = object(input, ["path"]);
-      await downloads.setDirectory(string(body.path, "path"));
+      downloads.setDirectory(string(body.path, "path"));
       return { directory: downloads.directory() };
     });
     app.get<Id>("/api/downloads/:id", async ({ params: { id } }) =>
@@ -1201,7 +1199,7 @@ export class Api {
       id,
       name: string(body.name, "name"),
       modelId: string(body.modelId, "modelId"),
-      options: object(body.options) as LoadOptions,
+      options: object(body.options),
     });
     return { id: profileId };
   }

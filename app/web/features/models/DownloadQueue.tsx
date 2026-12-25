@@ -12,7 +12,7 @@ import { useConnectionScope } from '../../app/useConnectionScope';
 export { isModelDownload, isActiveDownload, downloadProgress, downloadEtaSeconds } from '@shared/features/models/DownloadQueueView';
 interface DownloadQueueProps {
   jobs: JobResource[];
-  onJobCreated(job: JobResource, origin: DownloadOrigin): void;
+  onJobCreated: (job: JobResource, origin: DownloadOrigin) => void;
 }
 
 export function DownloadQueue({ jobs, onJobCreated }: DownloadQueueProps) {

@@ -14,8 +14,8 @@ export function RuntimeHero() {
   const jobs = useJobStore((state) => state.jobs);
   const { tr } = useSettings();
   const navigate = useNavigate();
-  const openStudioPage = (localCheckpoints = false) => navigate(`${STUDIO_PATHS.models}${localCheckpoints ? '#local-checkpoints' : ''}`);
+  const openStudioPage = (localCheckpoints = false) => void navigate(`${STUDIO_PATHS.models}${localCheckpoints ? '#local-checkpoints' : ''}`);
   const modelHero = useMemo(() => resolveRuntimeHero(runtime, instances, jobs), [runtime, instances, jobs]);
   return <RuntimeHeroView runtime={runtime} modelHero={modelHero}
-    endpoint={openAIEndpoint(studio?.service_url || getApiBaseUrl() || window.location.origin)} onModels={openStudioPage} onConversation={() => navigate('/chat')} tr={tr} />;
+    endpoint={openAIEndpoint(studio?.service_url || getApiBaseUrl() || window.location.origin)} onModels={openStudioPage} onConversation={() => void navigate('/chat')} tr={tr} />;
 }

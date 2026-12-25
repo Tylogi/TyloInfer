@@ -164,7 +164,7 @@ export function RuntimeProvider({ children }: ChildrenProps) {
     for (;;) {
       const refreshed = await pending;
       if (connection !== initializationVersion.current) return false;
-      if (pending === latestRefresh.current || !latestRefresh.current) return refreshed;
+      if (pending === latestRefresh.current || latestRefresh.current === null) return refreshed;
       pending = latestRefresh.current;
     }
   }, [refreshOnce]);

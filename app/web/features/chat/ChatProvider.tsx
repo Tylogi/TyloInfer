@@ -47,13 +47,12 @@ function useChatDomain() {
     activeIdRef,
     setSessions,
     setMessages,
-    setResponses,
     setError,
     setActiveId,
   } = conversation;
-  const { settings, tr } = useSettings();
+  const { tr } = useSettings();
   const runtimeContext = useRuntime();
-  const { connectionRevision, ready, refreshRuntime, voiceComponent } = runtimeContext;
+  const { connectionRevision, refreshRuntime, voiceComponent } = runtimeContext;
   const inference = useChatInference(active?.mode ?? 'text');
   const voice = useVoiceConversation(activeId, connectionRevision, setError, inference.selectedModel);
   useEffect(() => {

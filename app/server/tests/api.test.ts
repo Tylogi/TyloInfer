@@ -1091,8 +1091,10 @@ test("a media request can be cancelled during decoding without attaching the rej
   const generate: typeof model.generate = async function* (_messages, { signal } = {}) {
     assert.ok(signal);
     started.resolve();
-    if (!signal.aborted) await once(signal, "abort");
     signal.throwIfAborted();
+    yield new Promise<never>((_, reject) => {
+      signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+    });
   };
   t.mock.method(model, "generate", generate);
   const base = "/api/sessions/" + session.id;
@@ -2012,7 +2014,7 @@ test("realtime WebSocket checks origin, query and scope before upgrade", async t
   }));
   const received = await new Promise<unknown>((resolve, reject) => {
     const socket = new WebSocket(base + path, auth);
-    socket.once("message", data => { resolve(JSON.parse(data.toString())); });
+    socket.once("message", data => { resolve(JSON.parse(new TextDecoder().decode(Array.isArray(data) ? Buffer.concat(data) : data))); });
     socket.once("error", reject);
   });
   assert.deepEqual(received, { type: "ready" });

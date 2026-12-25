@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { InferenceService } from '../../shared/inference/service.ts';
-import { executable, native } from './fixtures/native-host.ts';
+import { executable, native, nativeCleanup } from './fixtures/native-host.ts';
 
 function uint(value: number, bytes = 4) {
   const buffer = Buffer.alloc(bytes);
@@ -47,14 +47,11 @@ function checkpoint() {
 
 test('Host reads legacy config and per-row TQ precision without Python or a worker', native, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-analysis-'));
-  let runtime: InferenceService | undefined;
-  t.after(async () => {
-    try { await runtime?.close(); }
-    finally { await rm(root, { recursive: true, force: true }); }
-  });
+  const cleanup = nativeCleanup(t, root);
   const path = join(root, 'fixture.tq');
   await writeFile(path, checkpoint());
-  runtime = await InferenceService.open({ directory: root, executable });
+  const runtime = await InferenceService.open({ directory: root, executable });
+  cleanup.defer(() => runtime.close());
   const model = await runtime.models.register(path);
   const result = await model.analysis();
   assert.equal((result.config as { model_type: string }).model_type, 'qwen3_5');

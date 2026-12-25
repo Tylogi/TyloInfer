@@ -12,7 +12,7 @@ import {
   startLocal, statusFor, stopOwnedServer, studioFetchJson, trustedExternalUrl, type CoreDependencies,
 } from './studio-core.mts';
 import { studioUpdateHandlers } from './updates.mts';
-import type { ConfigureStudioArgs, ConnectStudioArgs, SelectDirectoryArgs, ConfirmArgs, CredentialArgs, OpenExternalArgs, StudioConfig } from '../../web/shared/platform/studio.ts';
+import type { ConfigureStudioArgs, ConnectStudioArgs, SelectDirectoryArgs, ConfirmArgs, CredentialArgs, OpenExternalArgs, StudioConfig } from '../../shared/studio.ts';
 
 const APP_IDENTIFIER = 'com.tylogi.tyloinfer';
 const STUDIO_PAGE = 'tyloinfer://studio/';

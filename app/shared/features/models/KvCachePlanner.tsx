@@ -53,7 +53,7 @@ function CacheRows({ items, depth = 0, tr }: CacheRowsProps) {
 interface KvCachePlannerProps {
   profile?: ModelCacheProfile | null;
   appliedContext?: number;
-  onApply?(context: number | undefined): void;
+  onApply?: (context: number | undefined) => void;
   tr: Translate;
 }
 

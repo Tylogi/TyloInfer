@@ -21,7 +21,7 @@ vi.mock('../features/settings/SettingsProvider', () => ({
 vi.mock('./StudioSidebar', () => ({ StudioSidebar: () => <nav>Studio navigation</nav> }));
 
 let enabled: boolean;
-let fetchMock: ReturnType<typeof vi.fn>;
+let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
 const validKey = 'fixture-login-key';
 
 function response(body: unknown, status = 200) {

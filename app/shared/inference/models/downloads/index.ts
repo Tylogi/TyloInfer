@@ -2,7 +2,7 @@ import { constants, lstatSync, mkdirSync, realpathSync, statfsSync } from 'node:
 import { link, lstat, open, unlink } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { Database } from '../../db/database.ts';
+import type { Database } from '../../db/database.ts';
 import { ServerError, errorMessage } from '../../errors.ts';
 import type { HubFile } from '../hub-types.ts';
 
@@ -277,7 +277,7 @@ export class Downloads {
   }
 
   private relativePath(path: string): string {
-    if (typeof path !== 'string' || !path || path.length > 2000 || isAbsolute(path) || /[\\\x00-\x1f\x7f:]/.test(path) || path.split('/').some(part => !part || part === '.' || part === '..' || part.endsWith('.') || part.endsWith(' '))) throw new ServerError(400, 'download_path', 'Use a relative download path without traversal or special characters.');
+    if (typeof path !== 'string' || !path || path.length > 2000 || isAbsolute(path) || /[\\:[\p{ASCII}&&\p{Cc}]]/v.test(path) || path.split('/').some(part => !part || part === '.' || part === '..' || part.endsWith('.') || part.endsWith(' '))) throw new ServerError(400, 'download_path', 'Use a relative download path without traversal or special characters.');
     return path;
   }
 

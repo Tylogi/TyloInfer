@@ -25,7 +25,7 @@ test('Hub resolves supported repository URLs and rejects credentials and foreign
 test('Hugging Face metadata pins file downloads to a commit and includes checksums', async () => {
   const urls: string[] = [];
   const hub = new Hub({ fetch: async input => {
-    urls.push(String(input));
+    urls.push(input instanceof Request ? input.url : input.toString());
     return response({ sha: commit, siblings: [{ rfilename: 'quant/model.gguf', size: 42, lfs: { sha256: sha } }, { rfilename: 'config.json', size: 10 }], tags: ['gguf'], downloads: 22 });
   } });
   const model = await hub.get('huggingface', 'owner/model', 'branch/name');
@@ -43,7 +43,7 @@ test('Hub rejects unsafe paths provided by a repository', async () => {
 test('ModelScope metadata and files use their current provider endpoints', async () => {
   const urls: URL[] = [];
   const hub = new Hub({ fetch: async input => {
-    const url = new URL(String(input));
+    const url = new URL(input instanceof Request ? input.url : input.toString());
     urls.push(url);
     return url.pathname.includes('/repo/files') ? response({ Code: 200, Data: { Files: [{ Type: 'tree', Path: 'directory' }, { Type: 'blob', Path: 'directory/model.gguf', Size: 128, Sha256: sha }] } }) : response({ data: { description: 'Model card', tags: ['gguf'] } });
   } });
@@ -60,7 +60,7 @@ test('ModelScope metadata and files use their current provider endpoints', async
 test('search returns safe cursors without following provider-supplied pagination URLs', async () => {
   let requestUrl: URL | undefined;
   const hub = new Hub({ fetch: async input => {
-    requestUrl = new URL(String(input));
+    requestUrl = new URL(input instanceof Request ? input.url : input.toString());
     return response([{ id: 'owner/model', downloads: 5 }], 200, { link: '<https://huggingface.co/api/models?cursor=next-page>; rel="next"' });
   } });
   const page = await hub.search('huggingface', 'model', { limit: 5, cursor: 'previous-page' });
@@ -102,7 +102,7 @@ test('source probing reads headers and reports file availability', async () => {
 test('official catalog caches successful providers and preserves a failed provider snapshot', async () => {
   const database = new Database(':memory:'); let calls = 0; let failModelscope = false;
   const request: typeof fetch = async input => {
-    calls++; const url = new URL(String(input));
+    calls++; const url = new URL(input instanceof Request ? input.url : input.toString());
     if (url.hostname === 'huggingface.co') { assert.equal(url.searchParams.get('author'), 'Tylogi'); return response([{ id: 'Tylogi/New-TQ', downloads: 10 }, { id: 'other/NotOfficial-TQ' }, { id: 'Tylogi/NotQuantized' }]); }
     assert.equal(url.searchParams.get('owner'), 'Tylogi');
     if (failModelscope) return response({ error: 'Unavailable' }, 503);

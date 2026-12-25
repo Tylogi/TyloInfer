@@ -55,7 +55,7 @@ export function messageParts(value: unknown): asserts value is MessagePart[] {
       object(reference, 'Media URL');
       fields(reference, part.type === 'image_url' ? ['url', 'detail'] : ['url'], 'Media URL');
       if (typeof reference.url !== 'string' || !/^data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/]*={0,2}$/.test(reference.url)) throw new ServerError(400, 'invalid_media_url', 'Media URLs must contain inline base64 data.');
-      if (reference.detail !== undefined && !['auto', 'low', 'high'].includes(String(reference.detail))) throw new ServerError(400, 'invalid_message', 'Image detail must be auto, low, or high.');
+      if (reference.detail !== undefined && (typeof reference.detail !== 'string' || !['auto', 'low', 'high'].includes(reference.detail))) throw new ServerError(400, 'invalid_message', 'Image detail must be auto, low, or high.');
     } else if (part.type === 'input_audio') {
       fields(part, ['type', 'input_audio'], 'Audio part');
       object(part.input_audio, 'Audio input');

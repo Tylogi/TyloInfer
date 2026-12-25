@@ -3,7 +3,6 @@ import { useState, type Dispatch, type SetStateAction } from 'react';
 import type { JobResource, RuntimeLogEntry } from '@shared/types/api';
 import { jobsApi } from '../../shared/api/resources/jobs';
 import { errorMessage } from '@shared/formatters';
-import { useSettings } from '../settings/SettingsProvider';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useJobStore } from '../../stores/jobStore';
 import { toast } from '../../stores/toastStore';
@@ -18,7 +17,6 @@ export function useJobRecordActions(
   setBusy: Dispatch<SetStateAction<boolean>>,
   setJobLogs: Dispatch<SetStateAction<RuntimeLogEntry[]>>,
 ) {
-  const { tr } = useSettings();
   const { refreshRuntime } = useRuntime();
   const addJob = useJobStore((state) => state.addJob);
   const [jobCleanupBusy, setJobCleanupBusy] = useState(false);

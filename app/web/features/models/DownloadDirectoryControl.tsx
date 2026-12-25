@@ -11,7 +11,7 @@ import { ModelDirectoryDialog } from '@shared/features/models/ModelDirectoryDial
 import { serverCapabilities } from '../../app/serverCapabilities';
 
 /** Browse the server's download folder and expose cache reclamation only when supported. */
-interface DownloadDirectoryControlProps { onDirectoryChange(path: string | undefined): void }
+interface DownloadDirectoryControlProps { onDirectoryChange: (path: string | undefined) => void }
 
 export function DownloadDirectoryControl({ onDirectoryChange }: DownloadDirectoryControlProps) {
   const { tr } = useSettings();

@@ -6,7 +6,7 @@ interface ModelLibrarySummaryProps {
   artifacts: ModelArtifact[];
   instances: RuntimeInstance[];
   folderPath?: string | null;
-  tr(zh: string, en: string): string;
+  tr: (zh: string, en: string) => string;
   onChooseFolder?: (event: MouseEvent<HTMLButtonElement>) => void;
   busy?: boolean;
 }

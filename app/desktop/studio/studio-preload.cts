@@ -1,7 +1,10 @@
 // Sandboxed renderer bridge: one named function per studio_* IPC command.
 // The main process verifies the sender frame before handling each command.
-type StudioBridge = import('../../web/shared/platform/studio.ts').StudioBridge;
-const { contextBridge, ipcRenderer } = require('electron') as typeof import('electron');
+import type * as Electron from 'electron';
+import type { StudioBridge } from '../../shared/studio.ts';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- Electron sandbox preloads use the injected CommonJS require.
+const { contextBridge, ipcRenderer } = require('electron') as typeof Electron;
 
 function call<Args, Result>(channel: string): (args?: Args) => Promise<Result> {
   return args => ipcRenderer.invoke(channel, args ?? {}) as Promise<Result>;
@@ -31,7 +34,7 @@ contextBridge.exposeInMainWorld('tyloinferStudio', {
   windowClose: call('window_close'),
   windowSetTheme: call('window_set_theme'),
   onWindowMaximizedChanged(listener) {
-    const handler = (_event: import('electron').IpcRendererEvent, maximized: boolean) => { listener(maximized); };
+    const handler = (_event: Electron.IpcRendererEvent, maximized: boolean) => { listener(maximized); };
     ipcRenderer.on('window-maximized-changed', handler);
     return () => ipcRenderer.removeListener('window-maximized-changed', handler);
   },

@@ -1,10 +1,10 @@
 import type { ContentPart, Message, Session, ResponseResource, GenerationPresetResource } from '@shared/types/api';
 import type { SessionSummary, StoredMessage, GenerationRecord, Preset } from '../../../server/sessions/types';
 import type { Message as NativeMessage, MessagePart } from '../../../shared/inference/types';
-import { record } from './nativeViews';
+import { record, text } from './nativeViews';
 import { samplingView } from './nativeSampling';
 export function sessionView(s: SessionSummary): Session {
-  return { id: s.id, title: s.title, revision: s.revision, model: String(s.metadata.model ?? ''), mode: s.metadata.mode as Session['mode'] ?? 'text',
+  return { id: s.id, title: s.title, revision: s.revision, model: text(s.metadata.model), mode: s.metadata.mode as Session['mode'] ?? 'text',
     state: 'idle', runtime_instance_id: null, metadata: s.metadata, created_at: s.createdAt, updated_at: s.updatedAt };
 }
 function attachment(part: Extract<ContentPart, { media: unknown }>): MessagePart {
@@ -69,7 +69,7 @@ export function messageView(m: StoredMessage, parent: string | null = null): Mes
     });
   }
   for (const call of m.tool_calls ?? []) {
-    let args: Record<string, unknown> = {}; try { args = JSON.parse(call.function.arguments); } catch { args = { arguments: call.function.arguments }; }
+    let args: Record<string, unknown>; try { args = JSON.parse(call.function.arguments); } catch { args = { arguments: call.function.arguments }; }
     const raw = call.function.arguments;
     parts.push({ type: 'tool_call', call_id: call.id, name: call.function.name, arguments: args,
       ...(JSON.stringify(args) !== raw ? { arguments_json: raw } : {}) });

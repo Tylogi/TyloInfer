@@ -51,10 +51,10 @@ export interface ModelBrowserProps {
   /** Limits optional browsing resources to those implemented by the connected service. */
   capabilities?: ServerCapabilities;
   jobKinds?: { kind: string }[];
-  onError(message: string): void;
-  onJobCreated(job: JobResource, origin: DownloadOrigin): void;
+  onError: (message: string) => void;
+  onJobCreated: (job: JobResource, origin: DownloadOrigin) => void;
   tab: ModelBrowserTab;
-  onTabChange(tab: ModelBrowserTab): void;
+  onTabChange: (tab: ModelBrowserTab) => void;
   downloadQueue?: ReactNode;
   optimizationDownloads?: ReactNode;
   downloadDirectory?: string;
@@ -238,7 +238,7 @@ function ConfigurationDetails({ status, planned = false, rows, tr }: Configurati
 
 interface VariantListProps {
   disabled: boolean;
-  onDownload(variant: HubModelVariant, origin: DownloadOrigin): void;
+  onDownload: (variant: HubModelVariant, origin: DownloadOrigin) => void;
   tr: Translate;
   variants: HubModelVariant[];
   cacheBytes?: number;

@@ -64,7 +64,8 @@ export class KvBudget {
   mode(settings: LoadOptions, cuda = true): KvTierBudget['cacheMode'] {
     const config = this.object(this.inspection.config);
     const text = this.object(config.text_config ?? config);
-    const kind = String(text.model_type ?? config.model_type ?? '');
+    const modelType = text.model_type ?? config.model_type;
+    const kind = typeof modelType === 'string' ? modelType : '';
     const requested = settings.qsaMode;
     if (requested === 'legacy') return requested;
     // CUDA defaults to fixed Affine8. The explicit "auto" setting is adaptive.

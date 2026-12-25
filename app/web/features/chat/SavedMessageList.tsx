@@ -30,7 +30,7 @@ interface SavedMessageListProps {
 type MessageRowsProps = Omit<SavedMessageListProps, 'actions'> & MessageActions;
 
 
-const MessageRows = memo(function MessageRows({ messages, responses, busy, tr, editDraft, setEditDraft, saveEdit, copyMessage, regenerate }: MessageRowsProps) {
+const MessageRows = memo(function MessageRows({ messages, responses, tr, editDraft, setEditDraft, saveEdit, copyMessage, regenerate }: MessageRowsProps) {
   return <>{messages.map((message) => {
                   const parts = textParts(message);
                   const editing = editDraft?.messageId === message.id;

@@ -158,7 +158,7 @@ describe('Markdown', () => {
       },
     });
 
-    const view = render(<Markdown text={'```ts\nconst greeting = "hello";\n```'} />);
+    render(<Markdown text={'```ts\nconst greeting = "hello";\n```'} />);
     const copyButton = screen.getByRole('button', { name: 'Copy' });
     expect(copyButton).toBeInTheDocument();
 

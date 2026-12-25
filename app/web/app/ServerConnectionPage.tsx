@@ -22,7 +22,7 @@ export function ServerConnectionPage() {
           {!incompatible && <button className="failure-page-primary" disabled={loading}
             onClick={() => void connectExistingServer()} type="button">{tr('连接已有服务', 'Connect to existing server')}</button>}
           <button disabled={loading} onClick={() => void reloadService()} type="button">{tr('重新检测', 'Check again')}</button>
-          <button onClick={() => navigate('/runtime')} type="button">{tr('连接设置', 'Connection settings')}</button>
+          <button onClick={() => void navigate('/runtime')} type="button">{tr('连接设置', 'Connection settings')}</button>
         </div>
         {error && <p role="alert">{error}</p>}
       </div>

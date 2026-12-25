@@ -16,7 +16,15 @@ async function fixture(t: TestContext) {
   const database = new Database(join(directory, 'server.sqlite'));
   const media = new Media(database, join(directory, 'media'));
   const sessions = new Sessions(database, media);
-  t.after(async () => { try { sessions.close(); database.close(); } catch {} await rm(directory, { recursive: true, force: true }); });
+  t.after(async () => {
+    try {
+      // The restart test closes SQLite while a request is still running.
+      if (database.connection.isOpen) {
+        try { sessions.close(); }
+        finally { database.close(); }
+      }
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
   return { directory, database, media, sessions };
 }
 

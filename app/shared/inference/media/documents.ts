@@ -2,7 +2,7 @@ import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { unzipSync } from 'fflate';
 import { SaxesParser } from 'saxes';
-import { Database } from '../db/database.ts';
+import type { Database } from '../db/database.ts';
 import { ServerError } from '../errors.ts';
 import type { Media } from './media.ts';
 

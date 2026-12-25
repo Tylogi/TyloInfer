@@ -81,7 +81,7 @@ export function FailurePage({ kind, detail, onRetry }: FailurePageProps) {
       detailLabel={tr('查看错误详情', 'View error details')}
       kind={kind}
       leaveLabel={connection ? tr('连接设置', 'Connection settings') : tr('返回工作台', 'Back to workspace')}
-      onLeave={() => navigate(connection ? '/runtime' : '/')}
+      onLeave={() => void navigate(connection ? '/runtime' : '/')}
       onRetry={onRetry}
       retryLabel={connection ? tr('重新连接', 'Reconnect') : tr('重试页面', 'Retry page')}
       title={connection ? tr('服务暂时无法连接', 'Service unavailable') : tr('页面暂时无法显示', 'Page unavailable')}

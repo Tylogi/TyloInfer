@@ -5,7 +5,7 @@ import { readEventStream } from './eventStream';
 import { validateResponseFrame, type ResponseFrame } from './responseProtocol';
 import { selectModel } from './nativeState';
 import { inputMessage } from './sessionViews';
-import { record } from './nativeViews';
+import { record, text } from './nativeViews';
 import { generationOptions } from './nativeSampling';
 
 
@@ -32,8 +32,7 @@ export async function streamResponse(
   });
   if (!response.ok) throw await errorFromResponse(response);
   onAccepted?.();
-  let streamError: ApiError | null = null;
-  let terminal = false;
+  const stream: { error?: ApiError; terminal: boolean } = { terminal: false };
   let sequence = -1;
   let responseId: string | null = null;
   await readEventStream<unknown>(
@@ -49,10 +48,10 @@ export async function streamResponse(
       const frames: ResponseFrame['payload'][] = [];
       if (event.error) {
         const error = record(event.error);
-        frames.push({ type: 'error', error: { code: String(error.code ?? 'generation_failed'), message: String(error.message ?? 'Generation failed'), retryable: false, details: {} } });
+        frames.push({ type: 'error', error: { code: text(error.code, 'generation_failed'), message: text(error.message, 'Generation failed'), retryable: false, details: {} } });
       } else if (record(event.request).state) {
         const result = record(event.result), request = record(event.request);
-        if (request.state === 'completed') frames.push({ type: 'response.completed', response_id: body.request_id, finish_reason: String(result.finishReason ?? 'stop') });
+        if (request.state === 'completed') frames.push({ type: 'response.completed', response_id: body.request_id, finish_reason: text(result.finishReason, 'stop') });
         else frames.push({ type: 'response.interrupted', response_id: body.request_id, reason: String(request.state) });
       } else if (event.session && typeof record(event.session).revision === 'number') {
         frames.push({ type: 'session.state', state: 'processing', revision: Number(record(event.session).revision) });
@@ -61,7 +60,7 @@ export async function streamResponse(
       if (typeof delta.content === 'string') frames.push({ type: 'response.text.delta', response_id: body.request_id, delta: delta.content });
       if (Array.isArray(delta.tool_calls)) for (const raw of delta.tool_calls) {
         const call = record(raw);
-        frames.push({ type: 'response.tool_call.delta', response_id: body.request_id, index: Number(call.index), arguments_delta: String(record(call.function).arguments ?? '') });
+        frames.push({ type: 'response.tool_call.delta', response_id: body.request_id, index: Number(call.index), arguments_delta: text(record(call.function).arguments) });
       }
       for (const payload of frames) {
       const frame = validateResponseFrame({ session_id: sessionId, sequence: sequence + 1, timestamp: new Date().toISOString(), payload }, sessionId);
@@ -73,22 +72,22 @@ export async function streamResponse(
           throw new Error('TyloInfer Server mixed response identifiers');
         responseId = frame.payload.response_id;
       }
-      if (terminal && frame.payload.type.startsWith('response.'))
+      if (stream.terminal && frame.payload.type.startsWith('response.'))
         throw new Error('TyloInfer Server returned response data after completion');
       onFrame(frame);
       if (frame.payload.type === 'error') {
-        streamError = new ApiError(502, { error: frame.payload.error });
-        terminal = true;
+        stream.error = new ApiError(502, { error: frame.payload.error });
+        stream.terminal = true;
       }
       if (
         frame.payload.type === 'response.completed' ||
         frame.payload.type === 'response.interrupted'
       )
-        terminal = true;
+        stream.terminal = true;
       }
     },
     signal,
   );
-  if (streamError) throw streamError;
-  if (!terminal) throw new Error('TyloInfer Server stream ended before response completion');
+  if (stream.error) throw stream.error;
+  if (!stream.terminal) throw new Error('TyloInfer Server stream ended before response completion');
 }

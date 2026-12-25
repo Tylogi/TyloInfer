@@ -10,7 +10,7 @@ interface OverviewModelsProps {
   runtime?: RuntimeStatus | null;
   selectedModel: string;
   busy: boolean;
-  selectModel(name: string): void;
+  selectModel: (name: string) => void;
   tr: Translate;
 }
 
@@ -47,7 +47,7 @@ export function OverviewModels({
 }
 interface OverviewEndpointsProps {
   endpoints: { id: string; name: string; label: string; url: string | null }[];
-  copied: string | null; copyEndpoint(id: string, url: string): void; tr: Translate;
+  copied: string | null; copyEndpoint: (id: string, url: string) => void; tr: Translate;
 }
 
 export function OverviewEndpoints({ endpoints, copied, copyEndpoint, tr }: OverviewEndpointsProps) {

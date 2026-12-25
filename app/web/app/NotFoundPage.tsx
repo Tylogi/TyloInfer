@@ -20,7 +20,7 @@ export function NotFoundPage() {
           {tr('这个地址没有对应的页面。请检查网址，或返回工作台继续使用。', 'There is no page at this address. Check the URL or return to the Agent workspace.')}
         </p>
         <div className="failure-page-actions">
-          <button className="failure-page-primary" onClick={() => navigate('/')} type="button">
+          <button className="failure-page-primary" onClick={() => void navigate('/')} type="button">
             <HouseIcon size={16} />
             {tr('返回工作台', 'Back to workspace')}
           </button>

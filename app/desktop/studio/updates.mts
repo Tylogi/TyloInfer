@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import type { App } from 'electron';
 import type {
   UpdateStatusArgs, UpdatePreferenceArgs, DownloadVersionArgs, InstalledVersionArgs, InstalledStudioVersion, StudioRelease, StudioReleaseAsset, StudioUpdateProgress, StudioUpdateStatus,
-} from '../../web/shared/platform/studio.ts';
+} from '../../shared/studio.ts';
 
 type GitHubRelease = {
   tag_name: string;

@@ -510,6 +510,7 @@ test('protocol failure and process exit reject active streams', async () => {
       await assert.rejects(
         async () => {
           for await (const _ of engine.stream('generate', params(text))) {
+            // Drain partial events until the expected stream failure.
           }
         },
         (error: unknown) =>
@@ -1440,6 +1441,7 @@ test('a missing complete frame is not recorded as a successful generation', asyn
     const model = await f.models.get('fixture');
     await assert.rejects(async () => {
       for await (const _ of model.generate([{ role: 'user', content: 'no_complete' }])) {
+        // Missing completion is detected only at the end of the stream.
       }
     }, /completion event/);
     assert.equal(f.models.metrics().length, 0);

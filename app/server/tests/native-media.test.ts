@@ -117,7 +117,9 @@ test('media is local, validated and removed after generation', native, async (t)
   const input = await prepare(png);
   const path = (input.media.binary_file as { path: string }).path;
   try {
-    assert.match(String(itemAt(input.messages, 0).content), /^describe<\|vision_start\|>/);
+    const prompt = itemAt(input.messages, 0).content;
+    assert.ok(typeof prompt === 'string');
+    assert.match(prompt, /^describe<\|vision_start\|>/);
     if (process.platform !== 'win32') assert.equal((await stat(path)).mode & 0o777, 0o600);
   } finally {
     await input.cleanup();
@@ -193,7 +195,8 @@ test('native processors prepare the same video with their own frame and token la
     const media = input.media;
     const path = (media.binary_file as { path: string }).path;
     try {
-      const prompt = String(itemAt(input.messages, 0).content);
+      const prompt = itemAt(input.messages, 0).content;
+      assert.ok(typeof prompt === 'string');
       assert.ok(prompt.startsWith('before') && prompt.endsWith('after'));
       assert.equal(media.audio_features, undefined);
       const shape = (media.pixel_values as { shape: number[] }).shape;
@@ -227,7 +230,7 @@ test('native processors prepare the same video with their own frame and token la
         ] }]);
         t.after(changed.cleanup);
         assert.equal(changed.usedReferences, false);
-        assert.deepEqual((changed.media!.pixel_values as { shape: number[] }).shape, shape);
+        assert.deepEqual((changed.media.pixel_values as { shape: number[] }).shape, shape);
         assert.equal(cache.videos.size, 1);
         changed.rememberVideos?.();
         assert.equal(cache.videos.size, 2);

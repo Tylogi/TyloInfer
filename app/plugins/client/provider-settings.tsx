@@ -2,7 +2,8 @@ import type { ProviderCardExtrasOwnerProps } from '@deepseek-ai/dsh-client-ui-se
 import type { ModelCatalogModel } from '@deepseek-ai/dsh-api-session-controller';
 import type { Translate } from '@shared/presentation';
 import type { SlotProps } from './client';
-import React, { useEffect, useState } from 'react';
+import type React from 'react';
+import { useEffect, useState } from 'react';
 
 type ModelParametersProps = SlotProps<'provider'> & {
   model: ModelCatalogModel;
@@ -40,7 +41,7 @@ function ModelParameters({ model, useSettings, form, tr }: ModelParametersProps)
       setResult(saved ? 'saved' : 'failed');
     } catch { setResult('failed'); }
   }
-  return <form onSubmit={save} onChange={() => { setEditRevision(editRevision ?? settings.revision); setResult(''); }}>
+  return <form onSubmit={event => void save(event)} onChange={() => { setEditRevision(editRevision ?? settings.revision); setResult(''); }}>
     <fieldset disabled={!settings.writable || result === 'saving'}>
       {model.reasoning && <label>Thinking
         <select name="reasoningEffort" defaultValue={defaults.reasoningEffort ?? model.reasoning.defaultEffort ?? ''}>

@@ -51,7 +51,8 @@ export function LogsContent({ tr, api, refreshKey, models, logsPaused, history, 
     if (target !== 'all' && !history.jobs.some(job => job.id === target.id && terminalStates.has(job.status))) { setArchiveTarget(null); return; }
     setArchiveTarget(null);
     const result = await write.run(async (signal?: AbortSignal) => {
-      target !== 'all' ? await api.archiveJob(target, signal) : await api.clearCompletedJobs(signal);
+      if (target !== 'all') await api.archiveJob(target, signal);
+      else await api.clearCompletedJobs(signal);
 
       return { archived: true };
     });

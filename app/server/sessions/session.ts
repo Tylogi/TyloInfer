@@ -1,4 +1,5 @@
-import { validateMediaCapabilities, visionInputs } from '../../shared/inference/media/capabilities.ts';
+import type { visionInputs } from '../../shared/inference/media/capabilities.ts';
+import { validateMediaCapabilities } from '../../shared/inference/media/capabilities.ts';
 import { validateMediaInput } from '../../shared/inference/media/validation.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { ServerError, errorMessage, storageFailure } from '../../shared/inference/errors.ts';

@@ -1,5 +1,5 @@
 import { hubSummary, hubInfo, officialCatalog } from '@shared/catalog/presentation';
-import { downloadJob, selectDownloadFiles } from '@shared/catalog/downloadPresentation';
+import { downloadJob, downloadTarget, selectDownloadFiles } from '@shared/catalog/downloadPresentation';
 import { useDownloadReuseView } from '@shared/features/models/useDownloadReuseView';
 import { RepositoryMetadata } from '@shared/features/models/repositoryMetadata';
 import type { ModelBrowserServices } from '@shared/features/models/modelBrowserServices';
@@ -57,13 +57,13 @@ export function downloadServices(api: PageApi, create: (request: DownloadRequest
     createJob: async (kind, payload) => {
       if (!/^download\.(huggingface|modelscope)$/.test(kind)) throw new Error('Unknown download source.');
       const provider = kind.slice(9) as DownloadRequest['provider'];
-      const repository = String(payload.repo_id), revision = typeof payload.revision === 'string' ? payload.revision : undefined;
+      const { repository, directory, revision } = downloadTarget(payload);
       const model = await info(provider, repository, revision);
       const files = Array.isArray(payload.include) && payload.include.length
         ? selectDownloadFiles(model.files.map(file => file.path), payload.include as string[]) : undefined;
       if (files && !files.length) throw new Error('No matching files in this repository.');
       const result = await create({ provider, repository, ...(revision ? { revision } : {}),
-        directory: String(payload.destination ?? repository.replace('/', '--')), ...(files ? { files } : {}) });
+        directory, ...(files ? { files } : {}) });
       return result ? downloadJob(result) : null;
     },
     useDownloadReuse: (payload, refreshKey) => useDownloadReuseView(payload, refreshKey, reuse),

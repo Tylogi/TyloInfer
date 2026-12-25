@@ -2,14 +2,13 @@ import { randomUUID } from "node:crypto";
 import { ToolCallBatch, toolValue } from "../../shared/inference/model-output.ts";
 import type {
   GenerationEvent,
-  GenerationOptions,
   Message,
   Usage,
 } from "../../shared/inference/types.ts";
 import type { Models } from "../../shared/inference/models/models.ts";
 import type { BeginGeneration } from "../sessions/types.ts";
 import type { Sessions } from "../sessions/sessions.ts";
-import { HttpRequest } from "./http.ts";
+import type { HttpRequest } from "./http.ts";
 import {
   decision,
   generationOptions,
@@ -55,7 +54,7 @@ export function restoreToolInputs(body: unknown, source: string): void {
 }
 
 export class GenerationResult {
-  readonly message: Message = { role: "assistant", content: "" };
+  readonly message: Message & { content: string } = { role: "assistant", content: "" };
   finishReason = "stop";
   usage: Usage | undefined;
   metrics: Record<string, unknown> | undefined;
@@ -67,7 +66,7 @@ export class GenerationResult {
     if (event.event === "complete" && event.finish_reason === "cancelled")
       throw new ServerError(499, "generation_cancelled", "Generation was cancelled");
     if (event.delta?.content)
-      this.message.content = String(this.message.content) + event.delta.content;
+      this.message.content += event.delta.content;
     if (event.delta?.reasoning_content)
       this.message.reasoning_content =
         (this.message.reasoning_content ?? "") + event.delta.reasoning_content;
@@ -528,8 +527,9 @@ export class GenerationController {
           const image = object(block.source, ["type", "media_type", "data"]);
           if (
             image.type !== "base64" ||
+            typeof image.media_type !== "string" ||
             !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(
-              String(image.media_type),
+              image.media_type,
             )
           )
             throw new ServerError(

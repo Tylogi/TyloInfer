@@ -8,7 +8,7 @@ const genericFamilies = new Set([
 
 export function normalizeFontFamily(value: string): string {
   return value.split(',')
-    .map((name) => name.replace(/["'\\<>\u0000-\u001f\u007f]/gu, '').replace(/\s+/gu, ' ').trim())
+    .map((name) => name.replace(/["'\\<>]|(?=\p{ASCII})\p{Cc}/gu, '').replace(/\s+/gu, ' ').trim())
     .filter((name) => name !== '')
     .map((name) => genericFamilies.has(name.toLowerCase()) ? name : `"${name}"`)
     .join(', ');

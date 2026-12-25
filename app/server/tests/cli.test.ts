@@ -40,7 +40,7 @@ async function start(directory: string) {
       try {
         resolve(JSON.parse(line));
       } catch (e) {
-        reject(e);
+        reject(new Error("Invalid server startup message", { cause: e }));
       }
     });
   });

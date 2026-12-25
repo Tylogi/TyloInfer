@@ -25,7 +25,7 @@ interface ConfirmationProps extends Omit<SharedDialogProps, 'onOpenChange' | 'cl
   tr: Translate;
   confirmLabel: string;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: () => void | Promise<void>;
   disabled?: boolean;
   danger?: boolean;
 }
@@ -37,7 +37,7 @@ export function ConfirmationDialog({
   return <Dialog open={open} title={title} description={description} closeLabel={tr('关闭', 'Close')}
     className="tylo-action-dialog" returnFocusRef={returnFocusRef} initialFocusRef={cancel}
     onOpenChange={value => { if (!value) onCancel(); }}>
-    <form onSubmit={event => { event.preventDefault(); if (!disabled) onConfirm(); }}>
+    <form onSubmit={event => { event.preventDefault(); if (!disabled) void onConfirm(); }}>
       {children && <div className="tylo-action-body">{children}</div>}
       <footer>
         <button ref={cancel} type="button" onClick={onCancel}>{tr('取消', 'Cancel')}</button>

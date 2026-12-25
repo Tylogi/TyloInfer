@@ -1,6 +1,14 @@
 import type { JobResource } from '../types/api';
 import type { Download } from '../types/contracts/downloads';
 
+export function downloadTarget(payload: Record<string, unknown>) {
+  const { repo_id: repository, destination, revision } = payload;
+  if (typeof repository !== 'string' || !repository) throw new Error('Missing download repository.');
+  if (destination != null && typeof destination !== 'string') throw new Error('Invalid download directory.');
+  return { repository, directory: destination ?? repository.replace('/', '--'),
+    revision: typeof revision === 'string' ? revision : undefined };
+}
+
 export function selectDownloadFiles(paths: string[], patterns: string[]): string[] {
   const expressions = patterns.map(pattern => new RegExp('^' + [...pattern].map(char =>
     char === '*' ? '.*' : char === '?' ? '.' : char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('') + '$'));

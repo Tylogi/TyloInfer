@@ -1,3 +1,4 @@
+import { text } from '@shared/views/nativeViews';
 import { useSharedDisplay } from '../../presentation';
 import { useEffect, useRef, useState } from 'react';
 import type { SharedRuntimeContext } from '../../types/services';
@@ -81,7 +82,7 @@ export function ModelContextSettingsView({
   for (const item of loaded) seenInstances.current[item.id] = item;
   const models = [...loaded];
   for (const job of contextJobs.filter((job) => ['queued', 'running', 'cancelling'].includes(job.status))) {
-    const previous = seenInstances.current[String(job.payload.instance_id)];
+    const previous = seenInstances.current[text(job.payload.instance_id)];
     if (previous && !models.some((item) => item.model === previous.model)) models.push(previous);
   }
   const item = scope === 'global' ? undefined : scope === 'model'
@@ -105,7 +106,7 @@ export function ModelContextSettingsView({
       setPolicy(value); setError('');
       const rejected = contextJobs.filter(job => job.status === 'failed' && !handledFailures.current.has(job.id)
         && ['invalid_request', 'qsa_kv_configuration_invalid', 'qsa_kv_offload_unsupported', 'yarn_unsupported', 'resident_budget_exhausted', 'kv_memory_insufficient', 'kv_vram_insufficient', 'kv_dynamic_unavailable', 'kv_memory_unsupported'].includes(job.error?.code || ''));
-      const names = new Set(rejected.map(job => seenInstances.current[String(job.payload.instance_id)]?.model || String(job.result?.model || '')));
+      const names = new Set(rejected.map(job => seenInstances.current[text(job.payload.instance_id)]?.model || text(job.result?.model)));
       function withoutRejected<T>(draft: Record<string, T>): Record<string, T> {
         return Object.fromEntries(Object.entries(draft).filter(([name]) => !names.has(name)));
       }

@@ -88,7 +88,7 @@ export function useChatAttachments(
           }
           const metadata = await mediaMetadata(attachment.file, attachment.kind);
           const resource = await mediaApi.uploadMedia(attachment.file);
-          return { type: attachment.kind, media: resource.media, ...metadata } as ContentPart;
+          return { type: attachment.kind, media: resource.media, ...metadata };
         }),
       ),
     [],

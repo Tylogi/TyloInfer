@@ -37,7 +37,8 @@ export function architectureSchedule(analysis: CheckpointAnalysis): string {
 
 export function architectureViews(analysis: CheckpointAnalysis, tr: Translate): ArchitectureView[] {
   const qwenGr = analysis.architecture === 'qwen4_exp';
-  const hasMhc = Number(analysis.graph.hc_count) > 1;
+  const streams = Number(analysis.graph.hc_count);
+  const hasMhc = streams > 1;
   const residual = hasMhc ? qwenGr ? 'GR' : 'mHC' : tr('残差', 'Residual');
   const ff = analysis.expert_count ? 'MoE' : 'FFN';
   const ffnActivation = analysis.advanced?.ffn_activation ? activationLabel(analysis.advanced.ffn_activation) : tr('激活函数', 'Activation');
@@ -62,7 +63,7 @@ export function architectureViews(analysis: CheckpointAnalysis, tr: Translate): 
   const nodes = [
     node('ids', 8, 'Token IDs'),
     node('embedding', 66, optional?.vision ? tr('词嵌入 + 视觉特征', 'Embedding + vision features') : tr('词嵌入', 'Token embedding'), `d = ${hidden}`),
-    node('streams', 138, hasMhc ? `${analysis.graph.hc_count} ${tr('路残差流', 'residual streams')}` : tr('隐藏状态', 'Hidden states')),
+    node('streams', 138, hasMhc ? `${streams} ${tr('路残差流', 'residual streams')}` : tr('隐藏状态', 'Hidden states')),
     ...(hasPle ? [node('ple', 224, 'N-gram / PLE', pleLayers.map(layer => `L${layer}`).join(' · ') || tr('指定层注入', 'Selected layers only'), 'ple')] : []),
     node('read-attn', 224 + offset, read, undefined, hasMhc ? 'residual' : undefined),
     node('write-attn', 370 + offset, write, undefined, hasMhc ? 'residual' : undefined),
@@ -167,12 +168,12 @@ export function architectureViews(analysis: CheckpointAnalysis, tr: Translate): 
     id: 'residual', title: residual, height: 626,
     description: qwenGr ? tr('GR 在每个 Attention / MoE 子层前读取多路残差流，子层后按写入门控注入；最终单独合流。', 'GR reads the residual streams before each Attention/MoE sublayer and injects gated writes afterward; final readout merges the streams.')
       : tr('mHC 对多路残差进行读取、混合与写回，包裹注意力及前馈子层。', 'mHC reads, mixes and writes multiple residual streams around attention and feed-forward sublayers.'),
-    nodes: [node('in', 10, tr('多路残差状态', 'Residual streams'), `${analysis.graph.hc_count} × ${hidden}`),
+    nodes: [node('in', 10, tr('多路残差状态', 'Residual streams'), `${streams} × ${hidden}`),
       node('gate', 104, qwenGr ? 'Down → SiLU → Up' : tr('残差混合与门控', 'Residual mix & gates'), qwenGr ? 'Grouped RMSNorm' : tr('根据隐藏状态生成门控', 'Data-dependent gates')),
       node('read', 208, qwenGr ? tr('逐元素读门控 · 合流', 'Read gate · stream reduction') : 'Pre gate · stream reduction', qwenGr ? 'Sigmoid' : undefined),
       node('branch', 300, 'Attention / MoE / FFN', tr('执行当前子层', 'Current sublayer')),
       node('write', 400, qwenGr ? tr('逐路写门控 · 注入', 'Per-stream write gate') : 'Post gate · injection', qwenGr ? '2 × Sigmoid' : undefined),
-      node('out', 508, tr('新残差状态', 'Updated residual streams'), `${analysis.graph.hc_count} × ${hidden}`)],
+      node('out', 508, tr('新残差状态', 'Updated residual streams'), `${streams} × ${hidden}`)],
     edges: [edge('in', 'gate'), edge('gate', 'read'), edge('read', 'branch'), edge('branch', 'write'), edge('write', 'out'),
       edge('in', 'out', 'M60 35H12V533H60', true), edge('gate', 'write', 'M300 129H348V418H300')],
   });

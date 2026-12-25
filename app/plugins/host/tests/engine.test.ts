@@ -457,7 +457,7 @@ test('engine adapter preserves reasoning, tool fragments, token usage and tool h
   assert.deepEqual(truncated.at(-1).reason, { kind: 'max-tokens' });
   await assert.rejects(collect(adapter.stream(request(f.model.id, 'fixture:canceled'))), { name: 'AbortError' });
   f.generate.mockImplementationOnce(async function* () {
-    throw new ServerError(499, 'generation_cancelled', 'Remote generation was cancelled');
+    yield Promise.reject(new ServerError(499, 'generation_cancelled', 'Remote generation was cancelled'));
   });
   await assert.rejects(collect(adapter.stream(request(f.model.id, 'remote'))), { name: 'AbortError' });
 });

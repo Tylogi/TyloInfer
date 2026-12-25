@@ -10,7 +10,7 @@ export const hubApi = {
     if (options.sort) params.set('sort', options.sort);
     return request(`/api/hub/${provider}?${params}`, { signal: options.signal });
   },
-  get(provider: HubProvider, repository: string, revision?: string, signal?: AbortSignal): Promise<HubModel> {
+  get(this: void, provider: HubProvider, repository: string, revision?: string, signal?: AbortSignal): Promise<HubModel> {
     return request(`/api/hub/${provider}/${encodeURIComponent(repository)}${revision ? `?revision=${encodeURIComponent(revision)}` : ''}`, { signal });
   },
   async readme(model: HubReference, signal?: AbortSignal): Promise<string | null> {

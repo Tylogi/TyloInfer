@@ -1,3 +1,5 @@
+import type * as recommendedModelsModule from '@shared/features/models/recommendedModels';
+import type * as jobsModule from '../shared/api/resources/jobs';
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -11,14 +13,14 @@ import { modelsApi } from '../shared/api/resources/models';
 import { jobsApi } from '../shared/api/resources/jobs';
 import { PanelDeck, PANEL_COLLAPSED_KEY } from '../app/PanelDeck';
 vi.mock('@shared/features/models/recommendedModels', async importOriginal => ({
-  ...await importOriginal<typeof import('@shared/features/models/recommendedModels')>(),
+  ...await importOriginal<typeof recommendedModelsModule>(),
   recommendedCatalog: (models: unknown[]) => models,
 }));
 
 const { addJob } = vi.hoisted(() => ({ addJob: vi.fn() }));
 vi.mock('../app/RuntimeProvider', () => ({ useRuntime: () => ({ addJob }) }));
 vi.mock('../shared/api/resources/jobs', async (importOriginal) => {
-  const { jobsApi } = await importOriginal<typeof import('../shared/api/resources/jobs')>();
+  const { jobsApi } = await importOriginal<typeof jobsModule>();
   return { jobsApi: { ...jobsApi, createJob: vi.fn() } };
 });
 vi.mock('../features/settings/SettingsProvider', () => ({

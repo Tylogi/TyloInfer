@@ -6,7 +6,7 @@ import { ModelLoadMemoryEstimate } from './ModelLoadMemoryEstimate';
 import { ModelLoadContextView } from '@shared/features/models/ModelLoadContextView';
 
 interface ModelLoadContextProps {
-  value: LoadContextDefaults; onChange(value: LoadContextDefaults): void; disabled?: boolean;
+  value: LoadContextDefaults; onChange: (value: LoadContextDefaults) => void; disabled?: boolean;
   models?: ModelArtifact[]; runtime?: RuntimeStatus | null; deviceIds?: string[];
   onReadyChange?: (ready: boolean) => void;
 }

@@ -51,7 +51,9 @@ if (process.argv[2] === 'launch') {
     patchFiles: [privacyPatch],
   });
   // Cordis exposes ACTIVE as a compile-time enum, with value 2.
-  const active = [...ctx.get('loader')!.entries()].some(entry => entry.options.id === 'tyloinfer-host' && entry.fiber?.state === 2);
+  const plugins = [...ctx.get('loader')!.entries()];
+  const activeState: NonNullable<(typeof plugins)[number]['fiber']>['state'] = 2;
+  const active = plugins.some(entry => entry.options.id === 'tyloinfer-host' && entry.fiber?.state === activeState);
   if (!active) {
     process.stderr.write('The TyloInfer engine plugin did not start. Check the data directory and the plugin errors above.\n');
     await shutdown.shutdown(1);

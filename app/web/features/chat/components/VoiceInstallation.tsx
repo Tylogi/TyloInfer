@@ -49,7 +49,7 @@ export function VoiceInstallation() {
     {error && <p role="alert">{error}</p>}
     {status?.error && <p role="alert">{status.error}</p>}
     {status && <p>{tr('全双工语音需要语音输出组件。', 'Full duplex voice requires the voice output component.')} {formatBytes(status.totalBytes)}</p>}
-    {status?.downloadId && <button type="button" onClick={() => navigate('/model-hub?tab=downloads')}>{tr('查看语音下载', 'View voice download')}</button>}
+    {status?.downloadId && <button type="button" onClick={() => void navigate('/model-hub?tab=downloads')}>{tr('查看语音下载', 'View voice download')}</button>}
     {status && (!status.downloadId || status.state === 'failed') && <button type="button" disabled={busy} onClick={() => void install()}>{busy ? tr('正在提交…', 'Submitting…') : status.state === 'failed' ? tr('重试语音下载', 'Retry voice download') : tr('安装语音输出', 'Install voice output')}</button>}
     {!status && (error ? <button type="button" onClick={() => { setRetry(value => value + 1); }}>{tr('重试', 'Retry')}</button> : <p role="status">{tr('正在检查语音组件…', 'Checking voice component…')}</p>)}
   </aside>;

@@ -8,7 +8,7 @@ interface ResourceAllocationViewProps {
   instances: RuntimeInstance[];
   connectionRevision?: number;
   refreshError?: string | null;
-  tr(zh: string, en: string): string;
+  tr: (zh: string, en: string) => string;
   samplingNote?: string;
 }
 

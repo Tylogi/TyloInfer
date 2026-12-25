@@ -8,7 +8,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { Optimizations } from './optimizations.ts';
 import { RequestLifetime, waitWithSignal } from '../wait.ts';
-import { Database } from '../db/database.ts';
+import type { Database } from '../db/database.ts';
 import { errorMessage, ServerError } from '../errors.ts';
 import { Model, mergeLoadSettings, type LoadOptions, type ModelDescription } from './model.ts';
 import { validateLoadOptions } from './load-options.ts';
@@ -477,14 +477,14 @@ export class Models {
     };
     const digest = (files: FileEntry[]) => createHash('sha256').update(JSON.stringify(files)).digest('hex');
     let signature = digest(manifest);
-    let unavailablePart: unknown;
+    let unavailablePart: Error | undefined;
     if (format === 'tq' && previous?.tqParts) {
       try { signature = digest(await tqManifest(manifest[0]!, previous.tqParts)); }
       catch (error) {
         skipUnavailable(error);
         // Inspection can locate a moved shared table. Preserve the last complete
         // manifest if it cannot resolve all parts this time.
-        unavailablePart = error;
+        unavailablePart = error instanceof Error ? error : new Error('Model part unavailable', { cause: error });
       }
     }
     const modelName = name?.trim() || previous?.name || defaultName;
@@ -1255,7 +1255,7 @@ export class Models {
         row.startedAt = previous.startedAt;
     }
     if (!this.database.connection.isTransaction) this.metricWindows[key] = { ...row, since };
-    const { lastId, ttftCount, ttftSum, ...totals } = row;
+    const { lastId: _lastId, ttftCount, ttftSum, ...totals } = row;
     return { ...totals, ttftMs: ttftCount ? ttftSum / ttftCount : null };
   }
 

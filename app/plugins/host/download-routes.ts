@@ -1,12 +1,9 @@
-import { validPayload } from './validation.js';
+import { fields, object, text, validPayload } from './validation.js';
 import type { RpcCall } from './types.js';
 
-const object = (value: any): value is Record<string, any> => value !== null && typeof value === 'object' && !Array.isArray(value);
-const fields = (value: any, allowed: string[], required: string[] = []) => object(value) && required.every(key => Object.hasOwn(value, key)) && Object.keys(value).every(key => allowed.includes(key));
-const text = (value: any, maximum = 2048) => typeof value === 'string' && value.length > 0 && value.length <= maximum && !/[\x00-\x1f\x7f]/.test(value);
 const provider = (value: any) => value === 'huggingface' || value === 'modelscope';
 const repository = (value: any) => text(value, 255) && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value) && value.split('/').every((part: string) => part !== '.' && part !== '..');
-const path = (value: any) => text(value) && !/[\\:]/.test(value) && !value.startsWith('/') && value.split('/').every((part: string) => part && part !== '.' && part !== '..');
+const path = (value: any) => text(value, 2048) && !/[\\:]/.test(value) && !value.startsWith('/') && value.split('/').every((part: string) => part && part !== '.' && part !== '..');
 const id = (value: any) => typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
 const reference = (value: any) => provider(value.provider) && repository(value.repository) && (value.revision === undefined || text(value.revision, 256));
 const downloadInput = (value: any) => fields(value, ['provider', 'repository', 'revision', 'directory', 'files'], ['provider', 'repository', 'directory']) && reference(value) && path(value.directory) && (value.files === undefined || Array.isArray(value.files) && value.files.length > 0 && value.files.length <= 20000 && value.files.every(path));
@@ -41,7 +38,7 @@ export function resolveDownloadCall(endpoint: string, payload: any): RpcCall | n
     return { kind: 'read', validResult: value => object(value) && Array.isArray(value.models) && Array.isArray(value.errors) };
   }
   if (endpoint === 'hub/resolve') {
-    if (!fields(payload, ['reference', 'provider'], ['reference', 'provider']) || !text(payload.reference) || !provider(payload.provider)) return null;
+    if (!fields(payload, ['reference', 'provider'], ['reference', 'provider']) || !text(payload.reference, 2048) || !provider(payload.provider)) return null;
     return { kind: 'query', validResult: value => object(value) && reference(value) };
   }
   if (endpoint === 'hub/probe-sources') {

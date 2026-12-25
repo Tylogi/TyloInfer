@@ -12,7 +12,7 @@ interface ResourceMonitorViewProps {
   runtime?: RuntimeStatus | null;
   error?: string;
   samplingNote?: string;
-  tr(zh: string, en: string): string;
+  tr: (zh: string, en: string) => string;
 }
 
 export function ResourceMonitorView({

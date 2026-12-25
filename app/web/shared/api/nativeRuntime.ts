@@ -7,7 +7,7 @@ import { request, apiConnectionRevision, assertApiConnection } from './client';
 import { hardware, nativeModels, nativeStatus, selectModel, invalidateNativeState } from './nativeState';
 import { modelObjects } from './resources/modelObjects';
 import { hasRuntime, instanceView, selectRuntime, statusView } from './runtimeViews';
-import { record, numeric } from './nativeViews';
+import { record, text } from './nativeViews';
 import { serverPolicy } from './nativePolicy';
 
 export async function runtimeInstances(): Promise<RuntimeInstance[]> {
@@ -27,7 +27,7 @@ export async function runtimeCapabilities(id?: string | null): Promise<RuntimeCa
   const c = model ? await modelObjects.capabilities(model.id) : {};
   const capability = record(c.model_capabilities);
   const { image_input, video_input, interleaved_vision } = visionInputs(c);
-  return { ...c, model: model?.name ?? '', model_type: String(c.model_type ?? ''),
+  return { ...c, model: model?.name ?? '', model_type: text(c.model_type),
     vision_available: image_input, mtp_available: !!c.mtp_available, duplex_available: !!c.duplex_available,
     model_capabilities: { architecture_family: '', source: '', ...capability, features: { text: true,
       audio_input: !!c.duplex_available, audio_output: !!c.duplex_available, full_duplex: !!c.duplex_available, mtp: !!c.mtp_available,

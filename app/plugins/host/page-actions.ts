@@ -24,7 +24,7 @@ export function resolvePageAction(endpoint: string, payload: any): RpcCall | nul
   }
   if (endpoint === 'profiles/save') {
     if (!fields(payload, ['id', 'name', 'modelId', 'options'], ['name', 'modelId', 'options']) || payload.id !== undefined && !id(payload.id) || !text(payload.name, 128) || !id(payload.modelId) || !loadOptions(payload.options)) return null;
-    const { id: profileId, ...value } = payload; const encoded = validPayload(value); if (!encoded) return null;
+    const { id: _id, ...value } = payload; const encoded = validPayload(value); if (!encoded) return null;
     return { kind: 'write', validResult: value => object(value) && id(value.id) };
   }
   if (['nodes/delete', 'profiles/delete'].includes(endpoint)) {

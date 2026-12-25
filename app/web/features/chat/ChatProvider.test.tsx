@@ -1,3 +1,4 @@
+import type * as sessionsModule from '../../shared/api/resources/sessions';
 import type { ChildrenProps } from '@shared/presentation';
 
 
@@ -66,7 +67,7 @@ vi.mock('../settings/SettingsProvider', () => ({
 }));
 
 vi.mock('../../shared/api/resources/sessions', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../shared/api/resources/sessions')>();
+  const actual = await importOriginal<typeof sessionsModule>();
   return {
     ...actual,
     sessionsApi: {

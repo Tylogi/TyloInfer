@@ -69,7 +69,7 @@ export function ModelDirectoryDialog({
       className="model-browser-dialog"
       returnFocusRef={modelBrowserTriggerRef}
     >
-      <form className="model-browser-location" onSubmit={jumpToModelDirectory}>
+      <form className="model-browser-location" onSubmit={event => void jumpToModelDirectory(event)}>
         <div className="model-browser-navigation">
           <button disabled={busy || (atRoot && !modelBrowserError)}
             onClick={() => void openModelDirectory(null)} type="button">

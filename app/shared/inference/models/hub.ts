@@ -317,12 +317,12 @@ export class Hub {
   }
 
   private revision(value: string): string {
-    if (!value || value.length > 256 || /[\x00-\x1f\x7f]/.test(value)) throw new ServerError(400, 'invalid_revision', 'The repository revision is invalid.');
+    if (!value || value.length > 256 || /[\p{ASCII}&&\p{Cc}]/v.test(value)) throw new ServerError(400, 'invalid_revision', 'The repository revision is invalid.');
     return value;
   }
 
   private filePath(value: unknown): string {
-    if (typeof value !== 'string' || !value || value.startsWith('/') || /[\\\x00-\x1f\x7f:]/.test(value) || value.split('/').some(part => !part || part === '.' || part === '..')) throw new ServerError(502, 'hub_file_path', 'The model source returned an unsafe file path.');
+    if (typeof value !== 'string' || !value || value.startsWith('/') || /[\\:[\p{ASCII}&&\p{Cc}]]/v.test(value) || value.split('/').some(part => !part || part === '.' || part === '..')) throw new ServerError(502, 'hub_file_path', 'The model source returned an unsafe file path.');
     return value;
   }
 

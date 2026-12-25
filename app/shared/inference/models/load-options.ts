@@ -4,8 +4,9 @@ import type { LoadOptions } from './types.ts';
 // A form can remove saved manual fields. JSON omits undefined, so load must
 // also discard those fields before merging the request with its saved row.
 export function withoutManualKv(saved: LoadOptions): LoadOptions {
-  const { kvPlacement, kvRamPreallocated, kvVramPreallocated, reservePercent, kvAllocation,
-    qsaMode, kvQuantizationBits, ...rest } = saved;
+  const rest = { ...saved };
+  for (const field of ['kvPlacement', 'kvRamPreallocated', 'kvVramPreallocated', 'reservePercent',
+    'kvAllocation', 'qsaMode', 'kvQuantizationBits'] as const) delete rest[field];
   return rest;
 }
 
@@ -136,7 +137,7 @@ export function validateLoadOptions(options: LoadOptions, modelId?: string): voi
         value.length > 64 ||
         !value.every(
           (path) => typeof path === 'string' && path.length <= 4096 &&
-            !/[\x00-\x1f\x7f]/.test(path) && /^(?:\/(?!\/)|[A-Za-z]:[\\/])/.test(path),
+            !/[\p{ASCII}&&\p{Cc}]/v.test(path) && /^(?:\/(?!\/)|[A-Za-z]:[\\/])/.test(path),
         ))
     )
       throw new ServerError(

@@ -3,7 +3,7 @@ import type { ServingStatistics } from '../../types/contracts/runtime';
 
 export type ServingReader = (scope: ServingStatistics['scope'], model: string | undefined, signal: AbortSignal) => Promise<ServingStatistics>;
 
-export function useServingFeed(read: ServingReader, scope: ServingStatistics['scope'], model?: string, revision: unknown = 0) {
+export function useServingFeed(read: ServingReader, scope: ServingStatistics['scope'], model?: string, revision = 0) {
   const [snapshot, setSnapshot] = useState<{ data: ServingStatistics | null; error: string | null; key: string }>({ data: null, error: null, key: '' });
   const key = `${scope}:${model ?? ''}:${revision}`;
   useEffect(() => {

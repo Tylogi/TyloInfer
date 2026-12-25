@@ -376,7 +376,7 @@ export class Model {
         ...this.models.options.runtimeEnvironment,
       };
       if (settings.deviceIds?.length) environment.CUDA_VISIBLE_DEVICES = settings.deviceIds.join(',');
-      const variables: Record<string, unknown> = {
+      const variables = {
         TYLOINFER_DETERMINISTIC: settings.deterministic === undefined ? undefined : settings.deterministic ? 1 : 0,
         TYLOINFER_LOAD_NATIVE_MTP: settings.loadNativeMtp === undefined ? undefined : settings.loadNativeMtp ? 1 : 0,
         TYLOINFER_KV_TURBOQUANT_BITS: relative ? 0 : settings.kvQuantizationBits,
@@ -485,7 +485,7 @@ export class Model {
       try {
         await this.engine?.close();
       } catch (cleanupError) {
-        if (this.engine?.alive) throw new AggregateError([error, cleanupError], this.error);
+        if (this.engine?.alive) throw new AggregateError([error, cleanupError], this.error, { cause: cleanupError });
       }
       this.engine = undefined;
       this.models.release(this.id);
@@ -1007,7 +1007,7 @@ export class Model {
                 throw new ServerError(499, 'generation_cancelled', 'Remote generation was cancelled');
               throw new ServerError(502, 'remote_generation_failed', 'Remote generation failed');
             }
-            const event = generationEvent(value as Record<string, unknown>);
+            const event = generationEvent(value);
             if (eventName !== event.event)
               throw new ServerError(
                 502,
@@ -1552,8 +1552,8 @@ function generationEvent(raw: Record<string, unknown>): GenerationEvent {
   }
   return {
     event: raw.event as GenerationEvent['event'],
-    ...(raw.delta ? { delta: raw.delta as GenerationEvent['delta'] } : {}),
-    ...(raw.finish_reason ? { finish_reason: String(raw.finish_reason) } : {}),
+    ...(raw.delta ? { delta: raw.delta } : {}),
+    ...(typeof raw.finish_reason === 'string' ? { finish_reason: raw.finish_reason } : {}),
     ...(usage ? { usage } : {}),
     ...(metrics ? { metrics } : {}),
     ...(typeof raw.request_id === 'string' ? { request_id: raw.request_id } : {}),

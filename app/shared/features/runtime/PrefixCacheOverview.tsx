@@ -7,8 +7,8 @@ import { hasSeparateVram } from '@shared/features/runtime/memoryArchitecture';
 interface PrefixCacheOverviewProps {
   runtime?: RuntimeStatus | null;
   busy?: boolean;
-  onClear?(): void;
-  onTrim?(): void;
+  onClear?: () => void;
+  onTrim?: () => void;
 }
 
 export function PrefixCacheOverview({

@@ -49,7 +49,7 @@ export function useLogHistory(api: PageApi, models: ModelDescription[], paused: 
         updatedAt: Date.now(),
         refreshKey,
       }));
-      timer = setTimeout(read, 4000);
+      timer = setTimeout(() => void read(), 4000);
     }
     void read(); return () => { controller.abort(); clearTimeout(timer); };
   }, [api, ids, paused, refreshKey]);

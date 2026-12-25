@@ -11,8 +11,8 @@ interface RepositoryFilesProps {
   files: HubModelFile[];
   variants?: HubModelVariant[];
   disabled: boolean;
-  onDownload(files: HubModelFile[], label: string, origin: DownloadOrigin): void;
-  tr(zh: string, en: string): string;
+  onDownload: (files: HubModelFile[], label: string, origin: DownloadOrigin) => void;
+  tr: (zh: string, en: string) => string;
   expanded?: boolean;
 }
 

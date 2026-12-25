@@ -55,10 +55,11 @@ function CacheInventory() {
       pending = true;
       try { await refresh(controller.signal); } finally { pending = false; }
     }
-    void update();
-    const timer = window.setInterval(() => void update(), 5000);
-    document.addEventListener('visibilitychange', update);
-    return () => { controller.abort(); detailRequest.current?.abort(); clearTimeout(searchTimer.current); window.clearInterval(timer); document.removeEventListener('visibilitychange', update); sequence.current += 1; };
+    const poll = () => void update();
+    poll();
+    const timer = window.setInterval(poll, 5000);
+    document.addEventListener('visibilitychange', poll);
+    return () => { controller.abort(); detailRequest.current?.abort(); clearTimeout(searchTimer.current); window.clearInterval(timer); document.removeEventListener('visibilitychange', poll); sequence.current += 1; };
   }, [refresh]);
   async function inspect(namespace: string, offset = 0, nextFilters = namespace === selected ? filters : defaultFilters) {
     clearTimeout(searchTimer.current);

@@ -6,9 +6,9 @@ import type { RuntimeStatus } from '@shared/types/api';
 import type { resolveRuntimeHero } from './runtimeHeroState';
 
 export function RuntimeHeroView({ runtime, modelHero, endpoint, onModels, onConversation, artifactNames, tr }: {
-  artifactNames?: Record<string, string>; onConversation?(): void;
+  artifactNames?: Record<string, string>; onConversation?: () => void;
   runtime?: RuntimeStatus | null; modelHero: ReturnType<typeof resolveRuntimeHero>;
-  endpoint?: string | null; onModels(localCheckpoints?: boolean): void; tr(zh: string, en: string): string;
+  endpoint?: string | null; onModels: (localCheckpoints?: boolean) => void; tr: (zh: string, en: string) => string;
 }) {
   const modelHeroStatus =
     modelHero.state === 'unloading' ? tr('卸载中', 'Unloading') :

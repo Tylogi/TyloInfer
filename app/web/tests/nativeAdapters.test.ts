@@ -24,7 +24,7 @@ const model: ModelDescription = { id: 'model-a', name: 'Sample', format: 'gguf',
 const inspection = { architecture: 'example', config: { model_type: 'qwen4_exp', num_hidden_layers: 1 },
   qsa_cache_layout: { tokens_per_block: 4 }, sparse_attention: true, tensors: {}, experts: [], graph: {} };
 const calls: { path: string; method: string; body: any }[] = [];
-let handler: (path: string, method: string, body: any) => unknown | Promise<unknown>;
+let handler: (path: string, method: string, body: any) => unknown;
 beforeEach(() => {
   vi.restoreAllMocks(); calls.length = 0;
   setApiBaseUrl(''); setApiToken(''); setApiServerInstance(''); invalidateNativeState();
@@ -37,7 +37,8 @@ beforeEach(() => {
     throw new Error(`Unexpected API route: ${path}`);
   };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
-    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    if (init.body != null && typeof init.body !== 'string') throw new Error('Expected a JSON request');
+    const body = init.body ? JSON.parse(init.body) : undefined;
     calls.push({ path: url, method: init.method ?? 'GET', body });
     const result = await handler(url, init.method ?? 'GET', body);
     return result instanceof Response ? result : new Response(JSON.stringify(result), { headers: { 'Content-Type': 'application/json' } });
@@ -505,8 +506,9 @@ it('keeps shared analysis alive until the last caller leaves and allows an immed
   const observers: AbortSignal[] = [];
   const spy = vi.spyOn(modelObjects, 'analysis').mockImplementation((_id, signal) =>
     new Promise((_resolve, reject) => {
-      observers.push(signal!);
-      signal!.addEventListener('abort', () => reject(signal!.reason), { once: true });
+      if (!signal) throw new Error('Expected a cancellation signal');
+      observers.push(signal);
+      signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
     }));
   const first = new AbortController();
   const last = new AbortController();
@@ -601,4 +603,17 @@ it('prefers exact runtime IDs even when another loaded model uses the ID as a na
   expect(capabilities).toHaveBeenCalledWith(model.id);
   expect(selectRuntime(list, model.id)).toBe(exact);
   expect(selectRuntime([collision, model], model.id)).toBeUndefined();
+});
+
+it('rejects an append response without a stored message', async () => {
+  handler = () => ({ messages: [] });
+  await expect(sessionsApi.appendMessage('s', 1, 'user', [{ type: 'text', text: 'hi' }]))
+    .rejects.toThrow('omitted the appended message');
+});
+
+it('rejects invalid download targets before contacting a repository', async () => {
+  await expect(jobsApi.createJob('download.modelscope', {})).rejects.toThrow('Missing download repository');
+  await expect(jobsApi.createJob('download.modelscope', { repo_id: 'owner/model', destination: {} }))
+    .rejects.toThrow('Invalid download directory');
+  expect(calls).toHaveLength(0);
 });

@@ -1,10 +1,11 @@
+import type { SharedSwitchProps } from '../../presentation';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import type { OptimizationServices } from '../../types/contracts/optimizations';
 import { OptimizationPackagesView } from './OptimizationPackagesView';
 
 vi.mock('../../presentation', () => ({ useSharedDisplay: () => ({
-  Switch: ({label, checked, disabled, onCheckedChange}: import('../../presentation').SharedSwitchProps) =>
+  Switch: ({label, checked, disabled, onCheckedChange}: SharedSwitchProps) =>
     <button role="switch" aria-label={label} aria-checked={checked} disabled={disabled} onClick={() => { onCheckedChange(!checked); }} />,
 }) }));
 const tr = (zh: string) => zh;

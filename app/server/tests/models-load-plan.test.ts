@@ -338,15 +338,15 @@ test('packed latent KV keeps device state out of host spill and aligns partial G
   assert.equal(plan.settings.kvQuantizationBits, 8);
   assert.equal(plan.settings.kvGpuBudgetBytes, index);
   assert.equal(plan.ramRequiredBytes, 2 * context * stream(8));
-  assert.equal(plan.kvBytes, fixed + index + plan.ramRequiredBytes!);
+  assert.equal(plan.kvBytes, fixed + index + plan.ramRequiredBytes);
   assert.equal(plan.residentBytes, 2 ** 30 + 100 + fixed + index);
   const native = new LoadPlanner({ ...inspection, config, sparse_attention: true }, profile,
     { ...hardware, cudaWorkspace: { managedKvBytes: 4 * 2 ** 30, stagingBytes: 2 ** 30 } }, true, null, {});
   assert.equal(native.plan(input).residentBytes, 4 * 2 ** 30 + 100 + fixed + index);
   assert.equal(plan.components.reduce((sum, item) => sum + item.bytes, 0), plan.kvBytes);
   const multi = planner.plan({ ...input, kvAllocation: 'safe', maxConcurrentRequests: 3 });
-  assert.equal(multi.ramRequiredBytes, plan.ramRequiredBytes! * 3);
-  assert.equal(multi.kvBytes, plan.kvBytes! * 3);
+  assert.equal(multi.ramRequiredBytes, plan.ramRequiredBytes * 3);
+  assert.equal(multi.kvBytes, plan.kvBytes * 3);
   const partial = planner.plan({ ...input, kvPlacement: 'auto', kvQuantizationBits: 4,
     kvGpuBudgetBytes: index + 5 * stream(4) });
   assert.equal(partial.ramRequiredBytes, (2 * context - 4) * stream(4));

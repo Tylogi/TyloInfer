@@ -349,7 +349,8 @@ export class Engine {
           }, this.options.controlTimeoutMs ?? 30_000);
           this.process.stdin.write(encoded, (error) => {
             clearTimeout(timer);
-            error ? reject(error) : resolve();
+            if (error) reject(error);
+            else resolve();
           });
         }),
     );
@@ -656,7 +657,7 @@ export class Realtime {
           throw new ServerError(
             502,
             'realtime_error',
-            String(frame.error?.message ?? 'Realtime request failed'),
+            typeof frame.error?.message === 'string' ? frame.error.message : 'Realtime request failed',
           );
         if (frame.type !== 'event') throw new ServerError(502, 'runtime_protocol', 'Invalid realtime event');
         const value = typeof frame.data === 'string' ? JSON.parse(frame.data) : frame.data;

@@ -6,5 +6,5 @@ interface OptimizationPackagesProps { mode?: 'manage' | 'download' }
 
 export function OptimizationPackages({ mode = 'manage' }: OptimizationPackagesProps) {
  const { tr } = useSettings(); const navigate = useNavigate();
- return <OptimizationPackagesView services={optimizationApi} tr={tr} mode={mode} onDownload={() => navigate('/model-hub?tab=optimizations')} />;
+ return <OptimizationPackagesView services={optimizationApi} tr={tr} mode={mode} onDownload={() => void navigate('/model-hub?tab=optimizations')} />;
 }

@@ -12,8 +12,8 @@ interface ModelAliasMappingViewProps {
       aliases: Record<string, string>,
     ): Promise<{ aliases: Record<string, string> } | null>;
   };
-  connectionScope(): () => boolean;
-  notify(message: string): void;
+  connectionScope: () => () => boolean;
+  notify: (message: string) => void;
   writeBlocked?: boolean;
   externalError?: ReactNode;
 }

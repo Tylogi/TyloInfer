@@ -23,7 +23,7 @@ export function ModelActivity({ id, read, loading = false }: ModelActivityProps)
       } catch (cause) {
         if (!controller.signal.aborted) setError(String(cause));
       }
-      if (!controller.signal.aborted) timer = setTimeout(poll, 500);
+      if (!controller.signal.aborted) timer = setTimeout(() => void poll(), 500);
     }
     void poll();
     return () => { clearTimeout(timer); controller.abort(); };

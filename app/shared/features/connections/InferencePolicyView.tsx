@@ -1,8 +1,8 @@
 import { useSharedDisplay } from '@shared/presentation';
 import { SectionLabel, SettingRow, TMPanel } from '@shared/ui/display';
 interface InferencePolicyViewProps {
-  enabled?: boolean; busy: boolean; ready: boolean; changeMtp(next: boolean): void;
-  visionEnabled?: boolean; changeVision?(next: boolean): void; tr(zh: string, en: string): string;
+  enabled?: boolean; busy: boolean; ready: boolean; changeMtp: (next: boolean) => void;
+  visionEnabled?: boolean; changeVision?: (next: boolean) => void; tr: (zh: string, en: string) => string;
 }
 
 export function InferencePolicyView({

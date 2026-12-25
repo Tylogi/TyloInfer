@@ -6,7 +6,7 @@ import type { Translate } from '@shared/presentation';
 interface Props {
   policy?: { enabled: boolean; environment?: boolean } | null;
   disabled?: boolean;
-  configure(enabled: boolean, apiKey?: string): Promise<{ enabled: boolean; token?: string } | null>;
+  configure: (enabled: boolean, apiKey?: string) => Promise<{ enabled: boolean; token?: string } | null>;
   tr: Translate;
 }
 

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Api } from '../api/server.ts';
 import { Sessions } from '../sessions/sessions.ts';
-import { executable, native } from './fixtures/native-host.ts';
+import { executable, native, nativeCleanup } from './fixtures/native-host.ts';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -265,14 +265,11 @@ test('replacement at the same path keeps the live identity until an explicit rel
 
 test('native configuration reload preserves the worker weight budget and still generates', native, async t => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-reload-'));
-  let runtime: InferenceService | undefined;
-  t.after(async () => {
-    try { await runtime?.close(); }
-    finally { await rm(root, { recursive: true, force: true }); }
-  });
+  const cleanup = nativeCleanup(t, root);
   const path = join(root, 'checkpoint');
   await checkpoint(path);
-  runtime = await InferenceService.open({ directory: root, executable, maxInstances: 1 });
+  const runtime = await InferenceService.open({ directory: root, executable, maxInstances: 1 });
+  cleanup.defer(() => runtime.close());
   const model = await runtime.models.register(path);
   await model.load({ contextSize: 128 });
   const capabilities = (await model.status()).runtime;
@@ -308,18 +305,15 @@ test(
   native,
   async (t) => {
     const root = await mkdtemp(join(tmpdir(), 'tylo-host-'));
-    let runtime: InferenceService | undefined;
-    t.after(async () => {
-      try { await runtime?.close(); }
-      finally { await rm(root, { recursive: true, force: true }); }
-    });
+    const cleanup = nativeCleanup(t, root);
     const path = join(root, '小模型');
     await checkpoint(path);
-    runtime = await InferenceService.open({
+    const runtime = await InferenceService.open({
       directory: root,
       executable,
       maxRequests: 2,
     });
+    cleanup.defer(() => runtime.close());
     const model = await runtime.models.register(path);
     const metadata = await runtime.models.inspect(model['record']);
     const cli = JSON.parse(
@@ -366,7 +360,7 @@ test(
     assert.equal((await model.status()).runtime?.instance_id, first.instance_id);
     const beforeUnload = await runtime.hardware();
     await model.unload();
-    const snapshots = await Promise.all(Array.from({ length: 8 }, () => runtime!.hardware()));
+    const snapshots = await Promise.all(Array.from({ length: 8 }, () => runtime.hardware()));
     for (const sample of snapshots) {
       assert.equal(sample.engines, 0);
       assert.equal(sample.stale, false);
@@ -412,14 +406,11 @@ test('a one-token cold batch leaves the deferred predictor usable by the next re
 
 test('batch cancellation leaves sibling streams, subsequent requests and graph replay intact', native, async t => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-batch-'));
-  let runtime: InferenceService | undefined;
-  t.after(async () => {
-    try { await runtime?.close(); }
-    finally { await rm(root, { recursive: true, force: true }); }
-  });
+  const cleanup = nativeCleanup(t, root);
   const path = join(root, 'tiny');
   await checkpoint(path);
-  runtime = await InferenceService.open({ directory: root, executable, maxRequests: 3 });
+  const runtime = await InferenceService.open({ directory: root, executable, maxRequests: 3 });
+  cleanup.defer(() => runtime.close());
   const model = await runtime.models.register(path);
   await model.load({ contextSize: 512, maxConcurrentRequests: 3 });
   const generate = async (index: number, cancel = false) => {
@@ -466,14 +457,11 @@ test('batch cancellation leaves sibling streams, subsequent requests and graph r
 
 test('replacing automatic load settings forgets old overrides before the first reload', native, async t => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-replan-'));
-  let runtime: InferenceService | undefined;
-  t.after(async () => {
-    try { await runtime?.close(); }
-    finally { await rm(root, { recursive: true, force: true }); }
-  });
+  const cleanup = nativeCleanup(t, root);
   const path = join(root, 'checkpoint');
   await checkpoint(path);
-  runtime = await InferenceService.open({ directory: root, executable, maxInstances: 1, maxRequests: 2 });
+  const runtime = await InferenceService.open({ directory: root, executable, maxInstances: 1, maxRequests: 2 });
+  cleanup.defer(() => runtime.close());
   const model = await runtime.models.register(path);
   const prefixRamBytes = 32 * 1024 * 1024;
   await runtime.models.policy.configure({ prefixRamBytes });
@@ -512,14 +500,11 @@ test('replacing automatic load settings forgets old overrides before the first r
 test('manual and automatic context use compatible default INT8 prefixes on CUDA', native, async t => {
   if (process.platform === 'darwin') return t.skip('requires CUDA packed KV');
   const root = await mkdtemp(join(tmpdir(), 'tylo-kv-identity-'));
-  let runtime: InferenceService | undefined;
-  t.after(async () => {
-    try { await runtime?.close(); }
-    finally { await rm(root, { recursive: true, force: true }); }
-  });
+  const cleanup = nativeCleanup(t, root);
   const path = join(root, 'checkpoint');
   await checkpoint(path);
-  runtime = await InferenceService.open({ directory: root, executable });
+  const runtime = await InferenceService.open({ directory: root, executable });
+  cleanup.defer(() => runtime.close());
   const model = await runtime.models.register(path);
   const spec = { maxContextSize: 512, kvPlacement: 'vram' as const, prefixCache: true,
     prefixCacheRamBytes: 0, prefixCacheDiskBytes: 16 * 1024 ** 2 };
@@ -547,14 +532,11 @@ test('manual and automatic context use compatible default INT8 prefixes on CUDA'
 
 test('named and anonymous requests honor cache opt-out across model reloads', native, async t => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-cache-policy-'));
-  let runtime: InferenceService | undefined;
-  t.after(async () => {
-    try { await runtime?.close(); }
-    finally { await rm(root, { recursive: true, force: true }); }
-  });
+  const cleanup = nativeCleanup(t, root);
   const path = join(root, 'checkpoint');
   await checkpoint(path);
-  runtime = await InferenceService.open({ directory: root, executable });
+  const runtime = await InferenceService.open({ directory: root, executable });
+  cleanup.defer(() => runtime.close());
   const model = await runtime.models.register(path);
   const ask = async (sessionId?: string, prefixCache?: boolean) => {
     const events = await Array.fromAsync(model.generate(
@@ -620,11 +602,7 @@ test('deep Unicode model and service directories survive restart with disk prefi
 
 test('directory checkpoints reuse disk prefixes across KV growth and isolate config changes', native, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-cache-growth-'));
-  let runtime: InferenceService | undefined;
-  t.after(async () => {
-    try { await runtime?.close(); }
-    finally { await rm(directory, { recursive: true, force: true }); }
-  });
+  const cleanup = nativeCleanup(t, directory);
   const path = join(directory, 'checkpoint');
   await checkpoint(path);
   const config = join(path, 'config.json');
@@ -636,7 +614,8 @@ test('directory checkpoints reuse disk prefixes across KV growth and isolate con
     await utimes(config, 1700000000, 1700000000);
   };
   await update(1e-6);
-  runtime = await InferenceService.open({ directory, executable });
+  const runtime = await InferenceService.open({ directory, executable });
+  cleanup.defer(() => runtime.close());
   const model = await runtime.models.register(path);
   const settings = { contextSize: 4096, prefixCache: true, prefixCacheDiskBytes: 64 << 20, prefixCacheRamBytes: 0 };
   const ask = async (length: number) => {
@@ -930,22 +909,16 @@ test(
 
 test('chat draft controls reach native sampling and both response modes return inference counters', native, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-controls-'));
-  let runtime: InferenceService | undefined;
-  let api: Api | undefined;
-  t.after(async () => {
-    try { await api?.close(); }
-    finally {
-      try { await runtime?.close(); }
-      finally { await rm(directory, { recursive: true, force: true }); }
-    }
-  });
+  const cleanup = nativeCleanup(t, directory);
   const path = join(directory, 'tiny');
   await checkpoint(path);
-  runtime = await InferenceService.open({ directory, executable });
+  const runtime = await InferenceService.open({ directory, executable });
+  cleanup.defer(() => runtime.close());
   const { database, models, media, downloads, hub } = runtime;
   const model = await models.register(path);
   await model.load({ contextSize: 128 });
-  api = new Api({ database, models, media, downloads, hub, sessions: new Sessions(database, media) });
+  const api = new Api({ database, models, media, downloads, hub, sessions: new Sessions(database, media) });
+  cleanup.defer(() => api.close());
   const { port } = await api.listen('127.0.0.1', 0);
   for (const stream of [false, true]) {
     const response = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
@@ -971,21 +944,15 @@ test('chat draft controls reach native sampling and both response modes return i
 
 test('live acceptance checks the Server and unloads only the model it started', native, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-live-'));
-  let runtime: InferenceService | undefined;
-  let api: Api | undefined;
-  t.after(async () => {
-    try { await api?.close(); }
-    finally {
-      try { await runtime?.close(); }
-      finally { await rm(directory, { recursive: true, force: true }); }
-    }
-  });
+  const cleanup = nativeCleanup(t, directory);
   const path = join(directory, 'tiny');
   await checkpoint(path);
-  runtime = await InferenceService.open({ directory, executable });
+  const runtime = await InferenceService.open({ directory, executable });
+  cleanup.defer(() => runtime.close());
   const model = await runtime.models.register(path);
   const { database, models, media, downloads, hub } = runtime;
-  api = new Api({ database, models, media, downloads, hub, sessions: new Sessions(database, media) });
+  const api = new Api({ database, models, media, downloads, hub, sessions: new Sessions(database, media) });
+  cleanup.defer(() => api.close());
   const { port } = await api.listen('127.0.0.1', 0);
   const script = fileURLToPath(new URL('../../../bench/live_api_test.mjs', import.meta.url));
   const args = [script, '--url', 'http://127.0.0.1:' + port, '--model', model.id, '--load',
@@ -1287,15 +1254,12 @@ for (const family of ['D1', 'D3'] as const) {
 for (const family of ['qwen4', 'qwen4_exp'] as const) {
   test(family + ' loads and decodes single and batched inputs through the shared runtime', native, async t => {
     const directory = await mkdtemp(join(tmpdir(), 'tylo-family-'));
-    let runtime: InferenceService | undefined;
-    t.after(async () => {
-      try { await runtime?.close(); }
-      finally { await rm(directory, { recursive: true, force: true }); }
-    });
+    const cleanup = nativeCleanup(t, directory);
     const path = join(directory, 'tiny');
     await checkpoint(path, family);
-    runtime = await InferenceService.open({ directory, executable, maxRequests: 2,
+    const runtime = await InferenceService.open({ directory, executable, maxRequests: 2,
       runtimeEnvironment: { TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB: '0.125' } });
+    cleanup.defer(() => runtime.close());
     const model = await runtime.models.register(path);
     await model.load({ contextSize: 128, maxConcurrentRequests: 2, prefixCache: false });
     const health = await model.capabilities();

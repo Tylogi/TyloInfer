@@ -27,7 +27,8 @@ describe('native session generation', () => {
     expect(fetch).toHaveBeenCalledOnce();
     const [url, init] = itemAt(vi.mocked(fetch).mock.calls, 0);
     expect(url).toContain('/api/sessions/session-1/generate');
-    expect(JSON.parse(String(init?.body))).toMatchObject({ model: 'model-a', requestId: 'request-1', expectedRevision: 0,
+    if (typeof init?.body !== 'string') throw new Error('Expected a JSON request');
+    expect(JSON.parse(init.body)).toMatchObject({ model: 'model-a', requestId: 'request-1', expectedRevision: 0,
       options: { maxTokens: 128, enableMtp: false }, messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }] });
   });
   it('preserves reasoning and tool argument deltas', async () => {

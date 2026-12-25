@@ -42,7 +42,7 @@ export function OptimizationPackagesView({
   useEffect(() => {
     if (!job || terminal.has(job.status) || !lifetime.current) return;
     const signal = lifetime.current.signal;
-    const timer = setTimeout(async () => {
+    const refreshJob = async () => {
       try {
         const updated = await services.optimizationJob(job.id, signal);
         if (signal.aborted) return;
@@ -54,7 +54,8 @@ export function OptimizationPackagesView({
       } catch (cause) {
         if (!signal.aborted) { setError(cause instanceof Error ? cause.message : String(cause)); setJob({ ...job }); }
       }
-    }, 1000);
+    };
+    const timer = setTimeout(() => void refreshJob(), 1000);
     return () => { clearTimeout(timer); };
   }, [job, services, tr]);
 

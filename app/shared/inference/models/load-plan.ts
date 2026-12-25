@@ -319,8 +319,8 @@ export class LoadPlanner {
         planned.kvGpuBudgetBytes = tier.gpuBudgetBytes;
       if (mode === 'legacy' || safe || settings.kvRamBudgetBytes !== undefined)
         planned.kvRamBudgetBytes = Math.min(
-          settings.kvRamBudgetBytes ?? values!.ramResident,
-          values!.ramCap,
+          settings.kvRamBudgetBytes ?? values.ramResident,
+          values.ramCap,
         );
       if (settings.qsaMode !== undefined) planned.qsaMode = mode;
     }
@@ -334,16 +334,16 @@ export class LoadPlanner {
       kvBytes: tier
         ? mode === 'legacy'
           ? fixed + tier.indexerBytes + tier.rawBytes
-          : fixed + tier.gpuBudgetBytes + tier.ramRequiredBytes + values!.ssdCapacity
+          : fixed + tier.gpuBudgetBytes + tier.ramRequiredBytes + values.ssdCapacity
         : null,
       gpuBudgetBytes: tier?.gpuBudgetBytes ?? null,
       ramRequiredBytes: tier?.ramRequiredBytes ?? null,
       ramWorkingSetBytes: tier
         ? mode === 'legacy'
-          ? values!.ramResident
+          ? values.ramResident
           : tier.ramWorkingSetBytes
         : null,
-      ramBudgetBytes: tier ? (planned.kvRamBudgetBytes ?? values!.ramResident) : null,
+      ramBudgetBytes: tier ? (planned.kvRamBudgetBytes ?? values.ramResident) : null,
       ssdCapacityBytes: values?.ssdCapacity ?? null,
       ssdRequiredBytes: values?.ssdRequired ?? null,
       ssdAvailableBytes: this.ssdAvailable,
@@ -360,7 +360,7 @@ export class LoadPlanner {
               { name: 'Fixed state', bytes: fixed },
               { name: 'QSA GPU', bytes: tier.gpuBudgetBytes },
               { name: 'QSA RAM', bytes: tier.ramRequiredBytes },
-              { name: 'QSA SSD', bytes: values!.ssdCapacity },
+              { name: 'QSA SSD', bytes: values.ssdCapacity },
             ],
       settings: planned,
     };

@@ -1,5 +1,5 @@
-import {useStudioSharedPresentation} from '../../tests/shared-presentation';
-useStudioSharedPresentation((zh: string) => zh);
+import {installStudioSharedPresentation} from '../../tests/shared-presentation';
+installStudioSharedPresentation((zh: string) => zh);
 import { useState } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';

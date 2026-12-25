@@ -90,11 +90,11 @@ function ModelCard({ model, tr, services, allowRemoteImages }: ModelCardProps) {
 
 interface CommunityModelBrowserViewProps {
   model: HubModelInfo | null;
-  onSelect(model: HubModelInfo | null): void;
+  onSelect: (model: HubModelInfo | null) => void;
   variants: HubModelVariant[];
   details: ReactNode;
   files: ReactNode;
-  renderDownload(variant: HubModelVariant): ReactNode;
+  renderDownload: (variant: HubModelVariant) => ReactNode;
   tr: Translate;
   backend?: string;
   /** Enables keyword browsing and automatic search; explicit repository resolution remains available. */

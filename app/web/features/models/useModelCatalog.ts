@@ -86,7 +86,7 @@ export function useModelCatalog() {
   const modelBrowserTriggerRef = useRef<HTMLElement | null>(null);
   const canUseNativeModelPicker = isStudio() && studio?.config.mode !== 'remote';
   const openStudioPage = (_view: string, page: 'models') =>
-    navigate(labPath(page));
+    void navigate(labPath(page));
   function setModelBrowserOpen(open: boolean) {
     if (!open) {
       directoryRequest.current += 1;

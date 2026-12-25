@@ -1,3 +1,4 @@
+import type * as recommendedModelsModule from '@shared/features/models/recommendedModels';
 import { itemAt } from '../../../shared/tests/itemAt.ts';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -11,7 +12,7 @@ import { serverCapabilities } from '../../app/serverCapabilities';
 // Curated repository selection has separate coverage. These tests supply
 // synthetic repositories to exercise downloads, metadata and cache reuse.
 vi.mock('@shared/features/models/recommendedModels', async (original) => ({
-  ...await original<typeof import('@shared/features/models/recommendedModels')>(),
+  ...await original<typeof recommendedModelsModule>(),
   recommendedCatalog: (models: OfficialModelList['data']) => models,
 }));
 

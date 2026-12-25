@@ -2,7 +2,7 @@ import { validateLoadOptions } from '../../shared/inference/models/load-options.
 
 export const object = (value: any): value is Record<string, any> => value !== null && typeof value === 'object' && !Array.isArray(value);
 export const fields = (value: any, allowed: string[], required: string[] = []) => object(value) && required.every(key => Object.hasOwn(value, key)) && Object.keys(value).every(key => allowed.includes(key));
-export const text = (value: any, maximum = 4096): value is string => typeof value === 'string' && value.length > 0 && value.length <= maximum && !/[\x00-\x1f\x7f]/.test(value);
+export const text = (value: any, maximum = 4096): value is string => typeof value === 'string' && value.length > 0 && value.length <= maximum && !/[\p{ASCII}&&\p{Cc}]/v.test(value);
 export const id = (value: any): value is string => text(value, 255) && !/[\\/]/.test(value) && value !== '.' && value !== '..';
 export const integer = (value: any, min = 0, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= min && value <= max;
 export const model = (value: any) => object(value) && id(value.id) && text(value.name) && ['local', 'remote'].includes(value.source) && ['unloaded', 'loading', 'loaded', 'unloading', 'failed', 'deleted'].includes(value.state) && integer(value.bytes) && integer(value.activeRequests) && object(value.settings);

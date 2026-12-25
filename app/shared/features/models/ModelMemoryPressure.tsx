@@ -3,7 +3,7 @@ import { type MemoryPressureOptions, memoryPressureRows } from '@shared/features
 type ModelPressureBarsProps = MemoryPressureOptions & {
   showDetails?: boolean;
   label: string;
-  tr(chinese: string, english: string): string;
+  tr: (chinese: string, english: string) => string;
 };
 
 export function ModelPressureBars({

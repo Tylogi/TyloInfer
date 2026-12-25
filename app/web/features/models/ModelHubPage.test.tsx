@@ -1,3 +1,4 @@
+import type * as recommendedModelsModule from '@shared/features/models/recommendedModels';
 import { itemAt } from '../../../shared/tests/itemAt.ts';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
@@ -15,7 +16,7 @@ vi.mock('../../shared/api/resources/jobs', () => ({ jobsApi: { createJob: vi.fn(
 vi.mock('../../app/RuntimeProvider', () => ({ useRuntime: () => ({ addJob: (job: JobResource) => { useJobStore.getState().addJob(job); } }) }));
 vi.mock('../settings/SettingsProvider', () => ({ useSettings: () => ({ tr: (_zh: string, en: string) => en }) }));
 vi.mock('@shared/features/models/recommendedModels', async importOriginal => ({
-  ...await importOriginal<typeof import('@shared/features/models/recommendedModels')>(),
+  ...await importOriginal<typeof recommendedModelsModule>(),
   recommendedCatalog: (models: OfficialModelList['data']) => models,
 }));
 

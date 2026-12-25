@@ -1,8 +1,10 @@
+import type { App } from 'electron';
+import type * as fs from 'node:fs';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { dataPaths } from './inference/data-dir.ts';
 
-export interface FileSystemAccess { fs: typeof import('node:fs') }
+export interface FileSystemAccess { fs: typeof fs }
 export type RuntimeLookup = FileSystemAccess & {
   execPath: string;
   resourceDir: string;
@@ -10,7 +12,7 @@ export type RuntimeLookup = FileSystemAccess & {
   development?: boolean;
 };
 
-export function configureDesktopData(app: Pick<import('electron').App, 'setPath'>, profile: 'studio' | 'agent') {
+export function configureDesktopData(app: Pick<App, 'setPath'>, profile: 'studio' | 'agent') {
   const directory = join(dataPaths().root, profile);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   app.setPath('userData', directory);

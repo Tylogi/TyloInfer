@@ -25,6 +25,7 @@ test('stopping a stream cancels the submitted request and restores the composer'
     await page.getByRole('button', { name: /Stop/ }).click();
     await expect.poll(() => state.cancellations).toBe(1);
     const request = state.writes.find(w => w.path.endsWith('/generate'))!;
+    if (typeof request.body.requestId !== 'string') throw new Error('Missing request id');
     expect(state.requests).toContain('POST /api/sessions/session-1/requests/' + request.body.requestId + '/cancel');
     await expect(input).toBeEnabled();
     await expect(page.getByText('formatted content', { exact: true })).toHaveCount(0);

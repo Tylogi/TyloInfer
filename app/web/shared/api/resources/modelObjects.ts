@@ -37,7 +37,7 @@ export const modelObjects = {
     if (refresh) query.set('refresh', 'true');
     if (includeComponents) query.set('components', 'true');
     return (
-      await request<{ models: ModelDescription[] }>(`/api/models${query.size ? '?' + query : ''}`)
+      await request<{ models: ModelDescription[] }>(`/api/models${query.size ? '?' + query.toString() : ''}`)
     ).models;
   },
   get(id: string, signal?: AbortSignal): Promise<ModelDescription> {

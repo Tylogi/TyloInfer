@@ -32,7 +32,7 @@ export function useVoiceConversation(
     try {
       localStorage.setItem(VOICE_HISTORY_KEY, JSON.stringify(stable.slice(-200)));
     } catch {
-
+      // Keep the live conversation when local storage is unavailable.
     }
   }, [voiceMessages]);
   useEffect(() => {

@@ -24,7 +24,7 @@ test('production Studio uses the real TS Server routes and security headers', as
       const timeout = setTimeout(() => { reject(new Error(`Server startup timed out: ${diagnostics}`)); }, 10000);
       child.once('error', reject);
       child.once('close', code => { clearTimeout(timeout); reject(new Error(`Server exited ${code}: ${diagnostics}`)); });
-      lines.once('line', line => { clearTimeout(timeout); try { resolve(JSON.parse(line)); } catch (error) { reject(error); } });
+      lines.once('line', line => { clearTimeout(timeout); try { resolve(JSON.parse(line)); } catch (error) { reject(new Error('Invalid server startup message', { cause: error })); } });
     });
     const origin = `http://${address.host}:${address.port}`;
     // Keep external repository traffic deterministic while exercising the local server.

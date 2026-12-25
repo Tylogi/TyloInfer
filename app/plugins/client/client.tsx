@@ -9,7 +9,9 @@ import type { ModelDescription } from './model-api';
 import type { RpcPayload } from './types';
 import type { PageView } from './page-api';
 import type { ModelBrowserTab } from '@shared/features/models/ModelBrowserView';
-import React, { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import type React from 'react';
+import type { createPortal } from 'react-dom';
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import stylesheet from './studio.css?inline';
 import settingsStyles from './settings.css?inline';
 import pagesStyles from './pages.css?inline';
@@ -32,6 +34,8 @@ import { AnalysisContent } from './analysis-page.tsx';
 import { DownloadsContent } from './download-page.tsx';
 import { BrandMark, BrandName, HomeMark, ProductTitle, applyProductIcon, productName, productVersion } from './branding.tsx';
 
+declare const createDSBotPortal: typeof createPortal;
+
 const namespace = 'tyloinfer.studio';
 const messages = {
   en: { languageCode: 'en', engine: 'Inference engine', settings: 'Settings', overview: 'Overview', models: 'Models', service: 'Service', resources: 'Resources', downloads: 'Downloads', analysis: 'Analysis', logs: 'Logs', refresh: 'Refresh', loading: 'Loading model settings…', disconnected: 'Inference core unavailable', back: 'Back to chat', light: 'Light', dark: 'Dark', system: 'Automatic appearance', unknownVersion: 'unknown version' },
@@ -46,7 +50,7 @@ function createBindings(ctx: RpcPayload) {
   let view: PageView = 'overview';
   const selection = { getSnapshot: () => view, subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); } };
   const showInference = (next: PageView) => { view = next; listeners.forEach((listener) => { listener(); }); ctx.layout.selectPanel(mainKey); };
-  let reviewStorage; try { reviewStorage = window.sessionStorage; } catch {}
+  let reviewStorage; try { reviewStorage = window.sessionStorage; } catch { /* Storage is optional in embedded clients. */ }
   const modelManager = createModelManager(ctx.connection, reviewStorage);
   const pageApi = createPageApi(ctx.connection);
   const openProductSettings = __TYLOINFER_DSBOT__ ? undefined : () => document.querySelector<HTMLElement>('.tylo-studio-settings')?.click();
@@ -134,7 +138,7 @@ function useInferencePage({ t, useSelection, useModelState, watchModels, modelAc
     async function poll() {
       if (!state.pending) return;
       try { const value = await pageApi.modelStatus(state.pending, controller.signal); if (!controller.signal.aborted) setLoadProgress(value); }
-      catch {} finally { if (!controller.signal.aborted) timer = setTimeout(poll, 500); }
+      catch { /* Keep the last snapshot and retry on the next poll. */ } finally { if (!controller.signal.aborted) timer = setTimeout(() => void poll(), 500); }
     }
     void poll(); return () => { controller.abort(); clearTimeout(timer); };
   }, [state.pending, pageApi]);
@@ -196,7 +200,7 @@ function InferencePanel(panel: SlotProps<'panel'>) {
 
 function ThemeControls({ t, theme, subscribeTheme, setTheme, panelInfo }: SlotProps<'theme'>) {
   const snapshot = useSyncExternalStore(subscribeTheme, theme.getTheme.bind(theme));
-  const panel = useSyncExternalStore(panelInfo.subscribe, panelInfo.getSnapshot);
+  const panel = useSyncExternalStore(listener => panelInfo.subscribe(listener), () => panelInfo.getSnapshot());
   if (panel.activePanelId !== null) return null;
   return <div className="tylo-studio-theme" role="group" aria-label={t('settings')}>
     {['light', 'dark', 'system'].map((value) => <button type="button" key={value} aria-label={t(value)}

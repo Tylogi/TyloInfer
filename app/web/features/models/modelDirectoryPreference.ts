@@ -17,6 +17,6 @@ export function saveModelDirectory(path: string): void {
   try {
     localStorage.setItem(storageKey(), path);
   } catch {
-
+    // The picker still works when persistence is blocked.
   }
 }

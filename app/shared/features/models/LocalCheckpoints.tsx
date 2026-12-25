@@ -115,9 +115,6 @@ export function LocalCheckpoints({
               const component = isComponent(item);
               const companion = companions[item.id]?.trim();
               const isCompanionId = artifacts.some(candidate => candidate.id === companion);
-              const validCompanion = Boolean(companion && (companionMode === 'path'
-                || (companionMode === 'both' && /^(?:\/(?!\/)|[A-Za-z]:[\\/])/.test(companion))
-                || artifacts.some(candidate => candidate.id === companion && candidate.id !== item.id && candidate.format === 'gguf' && candidate.complete === true && isCompanionId)));
               const linked = component && group.artifacts.some(model => model.projector_id === item.id || model.mtp_ids?.includes(item.id));
               const componentLabel = item.asset_kind === 'mmproj' ? tr('视觉投影', 'Vision projector')
                 : item.asset_kind === 'mtp' ? tr('外置 MTP 头', 'External MTP head')

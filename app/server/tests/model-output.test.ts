@@ -25,8 +25,8 @@ test('normal completion flushes partial reasoning tags while truncation hides th
   for (const suffix of ['<th', '<think', '</think']) {
     for (const reason of ['stop', 'length']) {
       const output = modelOutput(outputDialect('qwen4')!, {});
-      const events = [...await output.transform!(delta('</think>visible' + suffix)),
-        ...await output.transform!({ ...complete, finish_reason: reason })];
+      const events = [...await output.transform(delta('</think>visible' + suffix)),
+        ...await output.transform({ ...complete, finish_reason: reason })];
       assert.equal(events.map(e => e.delta?.content).join(''), 'visible' + (reason === 'stop' ? suffix : ''));
     }
   }
@@ -246,7 +246,7 @@ test('streaming tool values keep indentation, empty lines and trailing spaces', 
         const events = await parser.transform(complete);
         const call = events[0]?.delta?.tool_calls?.[0];
         assert.equal(call?.function?.name, 'write');
-        const args = JSON.parse(call!.function!.arguments!);
+        const args = JSON.parse(call.function.arguments!);
         assert.equal(args.title, value);
         assert.equal(args.count, 3);
       }

@@ -8,7 +8,7 @@ function readBlob(blob: Blob): Promise<ArrayBuffer> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => { resolve(reader.result as ArrayBuffer); };
-    reader.onerror = () => { reject(reader.error); };
+    reader.onerror = () => { reject(reader.error ?? new Error("Failed to read audio")); };
     reader.readAsArrayBuffer(blob);
   });
 }
