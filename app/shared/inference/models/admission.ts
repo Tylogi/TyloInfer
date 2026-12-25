@@ -32,7 +32,10 @@ export class InputBudget {
       throw new ServerError(429, 'runtime_busy', 'Too many simultaneous input uploads');
     const release = this.reserve(bytes);
     this.reading++;
+    let released = false;
     return () => {
+      if (released) return;
+      released = true;
       this.reading--;
       release();
     };
@@ -44,7 +47,12 @@ export class InputBudget {
     if (this.used + bytes > maxInputBytes)
       throw new ServerError(429, 'runtime_busy', 'Too much input is already in flight');
     this.used += bytes;
-    return () => { this.used -= bytes; };
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.used -= bytes;
+    };
   }
 }
 

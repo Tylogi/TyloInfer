@@ -21,6 +21,17 @@ const complete: GenerationEvent = {
   metrics: { elapsed: 4 },
 };
 const delta = (content: string): GenerationEvent => ({ event: 'delta', delta: { content } });
+test('normal completion flushes partial reasoning tags while truncation hides them', async () => {
+  for (const suffix of ['<th', '<think', '</think']) {
+    for (const reason of ['stop', 'length']) {
+      const output = modelOutput(outputDialect('qwen4')!, {});
+      const events = [...await output.transform!(delta('</think>visible' + suffix)),
+        ...await output.transform!({ ...complete, finish_reason: reason })];
+      assert.equal(events.map(e => e.delta?.content).join(''), 'visible' + (reason === 'stop' ? suffix : ''));
+    }
+  }
+});
+
 const qwen =
   '<tool_call><function=write><parameter=title>1</parameter><parameter=count>3</parameter></function></tool_call>';
 const glm =
@@ -132,7 +143,7 @@ test('request state is isolated and honours cancellation and disabled parsing', 
   ]);
   assert.deepEqual(await second.transform(delta(qwen)), [delta(qwen)]);
   assert.deepEqual(await first.transform(delta('nk>yes<thi')), [delta('yes')]);
-  assert.deepEqual(await first.transform(complete), [complete]);
+  assert.deepEqual(await first.transform(complete), [delta('<thi'), complete]);
   controller.abort();
   await assert.rejects(first.transform(delta('late')), { name: 'AbortError' });
 });

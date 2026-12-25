@@ -328,7 +328,7 @@ export function modelOutput(dialect: Dialect, options: GenerationOptions) {
     if (reasoning) tagged = false;
     if (tagged) {
       const source = pending + content;
-      const keep = complete && source.length <= 2 ? 0
+      const keep = complete && (!truncated || source.length <= 2) ? 0
         : Math.max(partial(source, '<think>'), partial(source, '</think>'));
       pending = source.slice(source.length - keep);
       text = '';

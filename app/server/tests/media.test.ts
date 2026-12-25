@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, unlinkSync } from 'node:fs';
 import { mkdtemp, readdir, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -71,6 +72,48 @@ test('history limits count repeated references and inline bytes together', () =>
     { code: 'media_too_large' });
   assert.throws(() => validateMediaInput([{ role: 'user', content: Array(65).fill(inline) }]),
     { code: 'too_many_media' });
+});
+
+test('failed temporary cleanup leaves the original error and cleans later files', async t => {
+  const { media } = await fixture(t);
+  const warn = t.mock.method(console, 'warn', () => {});
+  const failure = new Error('failed commit');
+  const uploads = ['a', 'b'].map(name => ({ source: Buffer.from(name), details: { name, mimeType: 'text/plain' } }));
+  const stage = media.stage.bind(media);
+  const temporary: string[] = [];
+  t.mock.method(media, 'stage', async (...args) => {
+    const item = await stage(...args);
+    temporary.push(item.temporary);
+    return item;
+  });
+  await assert.rejects(media.putBatch(uploads, () => {
+    // A directory in the first file's place makes unlink fail even as root.
+    unlinkSync(temporary[0]!);
+    mkdirSync(temporary[0]!);
+    throw failure;
+  }), error => error === failure);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.equal((await readdir(media.directory)).length, 1);
+});
+
+test('rollback continues when a published file cannot be removed', async t => {
+  const { media, database } = await fixture(t);
+  const warn = t.mock.method(console, 'warn', () => {});
+  const failure = new Error('commit failed');
+  const uploads = ['a', 'b'].map(name => ({ source: Buffer.from(name), details: { name, mimeType: 'text/plain' } }));
+  const transact = database.transaction.bind(database);
+  let first: string;
+  t.mock.method(database, 'transaction', run => transact(() => {
+    run();
+    unlinkSync(first);
+    mkdirSync(first);
+    throw failure;
+  }));
+  await assert.rejects(media.putBatch(uploads, records => {
+    first = join(media.directory, records[0]!.id);
+  }), error => error === failure);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.equal((await readdir(media.directory)).length, 1);
 });
 
 test('uploads are content addressed, streamed, and bounded', async (t) => {

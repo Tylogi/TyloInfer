@@ -465,15 +465,21 @@ export class Api {
     const limit = request.routeOptions.bodyLimit;
     const bytes = Number(request.headers["content-length"] ?? limit);
     // Fastify rejects oversized declared lengths before buffering the body.
-    if (bytes > limit) return payload;
+    const finished = () => payload.destroyed || payload.readableEnded || reply.raw.destroyed || reply.raw.closed;
+    if (bytes > limit || finished()) return payload;
     const release = this.#options.models.inputBudget.reserveBody(bytes);
     const done = () => {
       payload.off("end", done);
+      payload.off("close", done);
+      payload.off("error", done);
       reply.raw.off("close", done);
       release();
     };
     payload.once("end", done);
+    payload.once("close", done);
+    payload.once("error", done);
     reply.raw.once("close", done);
+    if (finished()) done();
     return payload;
   };
 

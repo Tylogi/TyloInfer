@@ -409,7 +409,7 @@ export class Engine {
     const probe = op === 'health' || op === 'status' || op === 'engine.status';
     const abort = () => {
       if (probe || reply.release) reply.fail(new ServerError(499, 'cancelled', 'Request was cancelled'));
-      if (!probe) void this.cancel(reply);
+      if (!probe) void this.cancel(reply).catch(() => {});
     };
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();

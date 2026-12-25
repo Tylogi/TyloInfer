@@ -1785,6 +1785,38 @@ test("inference routes reserve input before JSON parsing, after authentication",
   f.models.inputBudget.reserve(1024 ** 3)();
 });
 
+test("disconnect during onRequest never consumes an upload slot or bytes", { timeout: 10000 }, async t => {
+  const entered = Promise.withResolvers<void>(), disconnected = Promise.withResolvers<void>();
+  const begin = Api.prototype.begin;
+  t.mock.method(Api.prototype, "begin", async function (this: Api, request, reply) {
+    await begin.call(this, request, reply);
+    entered.resolve();
+    await new Promise(resolve => reply.raw.once("close", resolve));
+    disconnected.resolve();
+  });
+  const f = await fixture();
+  t.after(() => f.close());
+  const budget = f.models.inputBudget;
+  const reserve = t.mock.method(budget, "reserveBody");
+  const request = httpRequest(f.url + "/v1/decisions", {
+    method: "POST", headers: { "content-type": "application/json", "content-length": 4096 },
+  });
+  request.on("error", () => {});
+  request.write("{");
+  await entered.promise;
+  request.destroy();
+  await disconnected.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reserve.mock.callCount(), 0);
+  for (const release of [budget.reserveBody(1), budget.reserve(1)]) { release(); release(); }
+  const full = budget.reserve(1024 ** 3);
+  assert.throws(() => budget.reserve(1), { status: 429 });
+  full();
+  const readers = Array.from({ length: maxInFlightRequests }, () => budget.reserveBody(1));
+  assert.throws(() => budget.reserveBody(1), { status: 429 });
+  readers.forEach(release => release());
+});
+
 test("aborted chunked input releases the full route reservation", { timeout: 10000 }, async t => {
   const f = await fixture();
   t.after(() => f.close());

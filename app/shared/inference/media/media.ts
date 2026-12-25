@@ -25,6 +25,10 @@ type Upload = {
 };
 type Staged = MediaRecord & { temporary: string };
 
+function cleanupError(error: unknown) {
+  if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('Media cleanup failed', error);
+}
+
 export class Media {
   readonly directory: string;
   readonly documents: Documents;
@@ -68,10 +72,12 @@ export class Media {
         return result;
       });
     } catch (error) {
-      for (const destination of created) unlinkSync(destination);
+      for (const destination of created) {
+        try { unlinkSync(destination); } catch (failure) { cleanupError(failure); }
+      }
       throw error;
     } finally {
-      for (const item of staged) if (item.temporary) await unlink(item.temporary);
+      for (const item of staged) if (item.temporary) await unlink(item.temporary).catch(cleanupError);
     }
   }
 
@@ -112,7 +118,7 @@ export class Media {
       };
     } catch (error) {
       await handle.close().catch(() => {});
-      await unlink(temporary).catch((failure: NodeJS.ErrnoException) => { if (failure.code !== 'ENOENT') throw failure; });
+      await unlink(temporary).catch(cleanupError);
       throw error;
     }
   }
