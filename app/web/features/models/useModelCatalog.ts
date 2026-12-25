@@ -259,8 +259,8 @@ export function useModelCatalog() {
         ),
       );
     }
-    if (registered.length === 1) {
-      const artifact = registered[0];
+    const artifact = registered.length === 1 ? registered[0] : undefined;
+    if (artifact) {
       if (!artifact.loadable) {
         throw new Error(
           artifact.error ||
@@ -280,7 +280,7 @@ export function useModelCatalog() {
     navigate(STUDIO_PATHS.models);
     await refreshRuntime(false);
     if (!current()) return;
-    if (registered.length === 1 && !registered[0].gguf_companion_required) setSelectedModel(registered[0].name);
+    if (artifact && !artifact.gguf_companion_required) setSelectedModel(artifact.name);
   }
 
   async function openModelDirectory(directoryId?: string | null, path?: string | null) {

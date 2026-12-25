@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import type { Listing } from '../../shared/views/directories.ts';
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -281,7 +282,7 @@ test("System One uses the selected model, generate scope and shared decision med
   }, key.token);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { model: input.model, answers });
-  const [body, options] = decide.mock.calls[0].arguments;
+  const [body, options] = itemAt(decide.mock.calls, 0).arguments;
   assert.deepEqual(body, {
     ...input, state: "", media: [
       { type: "image_url", image_url: { url: image } },
@@ -290,7 +291,7 @@ test("System One uses the selected model, generate scope and shared decision med
   });
   assert.ok(options?.signal instanceof AbortSignal);
   assert.equal((await f.call("/v1/decisions", "POST", input, key.token)).status, 200);
-  assert.deepEqual(decide.mock.calls[1].arguments[0], input);
+  assert.deepEqual(itemAt(decide.mock.calls, 1).arguments[0], input);
 });
 
 test("public model IDs and pagination use names while native IDs stay stable", async t => {
@@ -540,7 +541,7 @@ test("unknown session models leave the request ID, history and revision availabl
   assert.equal(session.snapshot().revision, 0);
   assert.deepEqual(session.messages(), []);
   assert.deepEqual(session.requests(), []);
-  assert.equal((await send((await f.models.list())[0].id)).status, 200);
+  assert.equal((await send(itemAt(await f.models.list(), 0).id)).status, 200);
   assert.equal(session.messages().length, 2);
 });
 
@@ -548,7 +549,7 @@ test("unsupported media on first use does not break the next text turn", async t
   const f = await fixture();
   t.after(() => f.close());
   const session = f.sessions.create({});
-  const model = (await f.models.list())[0].id;
+  const model = itemAt(await f.models.list(), 0).id;
   const send = (content: unknown) => f.call(`/api/sessions/${session.id}/generate`, "POST", {
     requestId: "retry", expectedRevision: 0, model,
     messages: [{ role: "user", content }],
@@ -1085,7 +1086,7 @@ test("a media request can be cancelled during decoding without attaching the rej
   const f = await fixture();
   t.after(() => f.close());
   const session = f.sessions.create({});
-  const model = await f.models.get((await f.models.list())[0].id);
+  const model = await f.models.get(itemAt(await f.models.list(), 0).id);
   const started = Promise.withResolvers<void>();
   const generate: typeof model.generate = async function* (_messages, { signal } = {}) {
     assert.ok(signal);
@@ -1158,7 +1159,7 @@ test("server close waits for session generation cleanup before releasing the dat
   const f = await fixture();
   t.after(() => f.close());
   const session = f.sessions.create({});
-  const model = await f.models.get((await f.models.list())[0].id);
+  const model = await f.models.get(itemAt(await f.models.list(), 0).id);
   let cleaned = false;
   const generate: typeof model.generate = async function* (_messages, { signal } = {}) {
     yield { event: "delta", delta: { content: "partial" } };
@@ -1186,7 +1187,7 @@ test("server close waits for session generation cleanup before releasing the dat
 test("session generation commits messages and replays without a model lookup", async () => {
   const f = await fixture();
   try {
-    const model = (await f.models.list())[0];
+    const model = itemAt(await f.models.list(), 0);
     const session = await (
       await f.call("/api/sessions", "POST", { title: "test" })
     ).json();
@@ -1287,7 +1288,7 @@ for (const action of ["forced unload", "cancel", "disconnect"]) {
 test("cancel reaches the running engine and never persists a partial assistant message", async () => {
   const f = await fixture();
   try {
-    const model = (await f.models.list())[0];
+    const model = itemAt(await f.models.list(), 0);
     const session = f.sessions.create({ title: "cancel" });
     const response = await f.call(
       `/api/sessions/${session.id}/generate`,
@@ -1337,7 +1338,7 @@ test("removed routes and old option names are rejected, even with a web UI", asy
       "/api/realtime",
     ])
       assert.equal((await f.call(route)).status, 404, route);
-    const model = (await f.models.list())[0];
+    const model = itemAt(await f.models.list(), 0);
     assert.equal(
       (
         await f.call(`/api/models/${model.id}/generate`, "POST", {
@@ -1851,7 +1852,7 @@ test("OpenAI reasoning_effort reaches the model template and rejects conflicting
 test("output budget overrides client defaults and rejects invalid limits", async () => {
   const f = await fixture();
   try {
-    const [model] = await f.models.list();
+    const model = itemAt(await f.models.list(), 0);
     for (const [budget, expected] of [["default", 200], ["1024", 200], ["0", 400], ["2147483648", 400], ["12x", 400]] as const) {
       const response = await fetch(f.url + "/v1/chat/completions", {
         method: "POST", headers: { "content-type": "application/json", "x-tyloinfer-output-budget": budget },

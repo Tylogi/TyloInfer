@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, writeFile, rm, stat, symlink, realpath, rename } from 'node:fs/promises';
@@ -660,7 +661,7 @@ test('Models reuses object identities and getting a model does not load it', asy
   try {
     const list = await f.models.list();
     assert.equal(list.length, 1);
-    const model = await f.models.get(list[0].id);
+    const model = await f.models.get(itemAt(list, 0).id);
     await f.models.setAlias('chat', model.id);
     const [a, b] = await Promise.all([f.models.get('chat'), f.models.get(model.id)]);
     assert.equal(a, b);
@@ -703,7 +704,7 @@ test('directory discovery persists roots without inventing directory identities'
   try {
     const discovered = await f.models.discover(f.directory);
     assert.equal(discovered.length, 1);
-    assert.equal(discovered[0].name, 'fixture');
+    assert.equal(itemAt(discovered, 0).name, 'fixture');
     const second = new Models(f.database, { roots: [] });
     try {
       assert.equal((await second.list()).length, 1);
@@ -729,7 +730,7 @@ test('discovery keeps independent checkpoints beside safetensors even during a p
   await writeFile(join(folder, 'incomplete-00001-of-00002.gguf'), 'incomplete');
   const models = await f.models.list({ refresh: true });
   assert.deepEqual(models.map(m => m.name), ['fixture', 'mixed', 'other']);
-  assert.equal(models[1].bytes, 2 + 5 + 2 + 7);
+  assert.equal(itemAt(models, 1).bytes, 2 + 5 + 2 + 7);
   const model = await f.models.get('mixed');
   const files = await model.files() as { path: string; bytes: number }[];
   assert.equal(files.reduce((sum, file) => sum + file.bytes, 0), model.describe().bytes);
@@ -870,7 +871,7 @@ test('registering any GGUF shard imports one complete checkpoint without a shard
     assert.deepEqual(files.filter(file => file.path.endsWith('.gguf')).map(file => file.path), [first, second]);
     const discovered = (await f.models.discover(f.directory)).filter(model => model.format === 'gguf');
     assert.equal(discovered.length, 1);
-    assert.equal(discovered[0].id, selectedFirst.id);
+    assert.equal(itemAt(discovered, 0).id, selectedFirst.id);
     const reads = t.mock.method(f.models, 'inspect');
     const custom = await f.models.register(second, 'Custom model name');
     assert.equal(custom.describe().name, 'Custom model name');
@@ -885,7 +886,7 @@ test('raw GGUF parts register and refresh as one checkpoint, including unpadded 
   const last = await f.models.register(join(f.directory, 'Example.gguf.part-10-of-10'));
   const discovered = (await f.models.discover(f.directory)).filter(model => model.format === 'gguf');
   assert.equal(discovered.length, 1);
-  assert.equal(discovered[0].id, last.id);
+  assert.equal(itemAt(discovered, 0).id, last.id);
   assert.equal(last.describe().name, 'Example');
   assert.equal(last.describe().bytes, 20);
   assert.equal(last.describe().gguf?.shards, 10);
@@ -951,8 +952,8 @@ test('Model generates tool events and preserves independent concurrent inputs', 
         return events;
       }),
     );
-    assert.equal(results[0][0].delta!.tool_calls![0].function!.name, 'weather');
-    assert.equal(results[1][0].delta!.content, '你好');
+    assert.equal(results[0]?.[0]?.delta?.tool_calls?.[0]?.function?.name, 'weather');
+    assert.equal(results[1]?.[0]?.delta?.content, '你好');
     assert.equal(model.describe().activeRequests, 0);
     assert.equal(f.models.metrics().length, 2);
     await model.unload();
@@ -1463,7 +1464,7 @@ test('native input preparation and output transformation are request scoped and 
     const events: GenerationEvent[] = [];
     for await (const event of model.generate([{ role: 'user', content: 'input' }]))
       events.push(event);
-    assert.equal(events[0].delta!.content, 'adapted');
+    assert.equal(itemAt(events, 0).delta!.content, 'adapted');
     assert.equal(cleanup, 1);
   } finally {
     await f.close();
@@ -1888,14 +1889,14 @@ test('new remote API requires a completed SSE stream and preserves remote identi
       ],
     };
     assert.deepEqual(await model.decide(decision), decision);
-    const largeDecision = { ...decision, media: [video, video, decision.media[0]] };
+    const largeDecision = { ...decision, media: [video, video, itemAt(decision.media, 0)] };
     assert.deepEqual(await model.decide(largeDecision), largeDecision);
     assert.equal(uploaded, largeBytes);
     uploadStatus = 502;
     await assert.rejects(model.decide(largeDecision), { code: 'remote_media_upload_failed', status: 502 });
     const events: GenerationEvent[] = [];
     for await (const event of model.generate([{ role: 'user', content: 'hi' }])) events.push(event);
-    assert.equal(events[0].delta!.content, 'remote');
+    assert.equal(itemAt(events, 0).delta!.content, 'remote');
     assert.equal(f.models.resources().loadedModels, 0);
     await assert.rejects(model.load(), /local load/);
   } finally {
@@ -2244,18 +2245,18 @@ test('registration persists only the header summary and refreshes it after file 
   assert.deepEqual(summary.weights, { dense: 16, experts: 128, embedding: 32 });
   assert.equal(summary.pleBytes, 256);
   assert.deepEqual(summary.dtypes, ['Q8', 'F16']);
-  assert.equal(inspect.mock.calls[0].arguments[1], false);
+  assert.equal(itemAt(inspect.mock.calls, 0).arguments[1], false);
   assert.doesNotMatch(JSON.stringify(f.database.connection.prepare('SELECT record FROM models').all()), /model\.block|tensors/);
 
   const reopened = new Models(f.database, f.models.options);
   try {
     const reads = t.mock.method(reopened, 'inspect');
-    assert.deepEqual((await reopened.list())[0].summary?.weights, summary.weights);
+    assert.deepEqual(itemAt(await reopened.list(), 0).summary?.weights, summary.weights);
     await writeFile(f.path, 'replacement weights');
-    assert.equal((await reopened.list())[0].summary?.pleBytes, 256);
+    assert.equal(itemAt(await reopened.list(), 0).summary?.pleBytes, 256);
     assert.equal(reads.mock.callCount(), 0);
     await reopened.refresh();
-    assert.equal((await reopened.list())[0].summary?.weights?.dense, 4);
+    assert.equal(itemAt(await reopened.list(), 0).summary?.weights?.dense, 4);
     assert.equal(reads.mock.callCount(), 1);
   } finally {
     await reopened.close();
@@ -2290,8 +2291,9 @@ test('an unreadable header is retried on refresh, never on a catalog read', asyn
   await writeFile(f.executable, 'process.exit(1)');
   await f.models.refresh();
   await writeFile(f.executable, fakeEngine);
-  assert.equal((await f.models.list())[0].inspectionError, 'Model metadata could not be read');
+  assert.equal(itemAt(await f.models.list(), 0).inspectionError, 'Model metadata could not be read');
   const [model] = await f.models.list({ refresh: true });
+  assert.ok(model);
   assert.equal(model.inspectionError, undefined);
   assert.equal(model.summary?.architecture, 'fixture');
 });

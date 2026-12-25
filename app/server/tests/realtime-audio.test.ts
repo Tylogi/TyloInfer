@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { realtimeAudio } from '../../shared/inference/realtime-audio.ts';
@@ -67,6 +68,7 @@ test('session.init reports the merged duplex config and the reference Mel featur
     'the custom reference waveform is decoded and handed to the renderer',
   );
   assert.equal(calls.mel[0], 1600);
+  assert.ok(frame);
   const payload = frame.payload as Record<string, any>;
   assert.equal(frame.type, 'session.init');
   assert.deepEqual(Object.keys(frame).sort(), ['payload', 'type']);
@@ -157,7 +159,7 @@ test('audio appends emit exact streaming Mel frames with bounded history', async
   const { renderer, calls } = recorder();
   const { channel } = await initialize({ duplex_sampling_defaults: { force_listen_count: 1 } }, renderer);
   calls.mel.length = 0;
-  const first = (await channel.input({ type: 'input.append', input: { audio: audio(RATE) } }))[0]
+  const first = itemAt(await channel.input({ type: 'input.append', input: { audio: audio(RATE) } }), 0)
     .input as Record<string, any>;
   assert.equal(calls.mel.at(-1), 16_480, 'the first chunk consumes 16480 samples after padding');
   assert.equal(first.audio_frames, 102);
@@ -168,12 +170,12 @@ test('audio appends emit exact streaming Mel frames with bounded history', async
   assert.equal(first.max_new_speak_tokens, 20);
   assert.equal(Buffer.from(first.audio_features, 'base64').length / 4, 102 * CHANNELS);
 
-  const second = (
+  const second = itemAt(
     await channel.input({
       type: 'input.append',
       input: { audio: audio(RATE), force_listen: true, max_new_speak_tokens: 8 },
     })
-  )[0].input as Record<string, any>;
+  , 0).input as Record<string, any>;
   assert.equal(calls.mel.at(-1), 17_280, 'only eight overlapping frames are retained');
   assert.equal(second.audio_frames, 104, 'two frames overlap the previous chunk');
   assert.equal(second.audio_prefix_extra_frames, 2);
@@ -210,7 +212,7 @@ test('non-finite audio samples are rejected', async () => {
 test('output events carry the session config and rendered audio', async () => {
   const { renderer, calls } = recorder();
   const { channel } = await initialize({ tts_sampling_defaults: { token2wav_steps: 4 } }, renderer);
-  const created = (await channel.output({ type: 'session.created' }))[0];
+  const created = itemAt(await channel.output({ type: 'session.created' }), 0);
   assert.equal(created.token2wav_steps, 4);
   assert.equal((created.config as Record<string, unknown>).force_listen_count, 0);
 
@@ -224,6 +226,7 @@ test('output events carry the session config and rendered audio', async () => {
     metrics: { prefill_ms: 12 },
   });
   assert.deepEqual(calls.push.at(-1), [[7, 8], true, true, 4]);
+  assert.ok(spoken);
   assert.equal(spoken.kind, 'audio');
   assert.equal(spoken.sample_rate, 24_000);
   assert.ok(typeof spoken.audio === 'string');

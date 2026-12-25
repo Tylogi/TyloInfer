@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -20,7 +21,7 @@ function insideRoot(path: string, directory: string): boolean {
 // 方向规则看解析后的目标，所以拼接多级 ../ 的相对路径不能绕过检查。
 function importTargets(file: string): string[] {
   return [...readFileSync(file, 'utf8').matchAll(/(?:from|import)\s*['"](\.[^'"]+)['"]/g)]
-    .map((match) => resolve(dirname(file), match[1]));
+    .map((match) => resolve(dirname(file), itemAt(match, 1)));
 }
 
 function directionViolations(directory: string, forbidden: string[]): string[] {

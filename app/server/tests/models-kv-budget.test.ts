@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -75,7 +76,7 @@ function compare(input: OracleCase, expected: OracleResult): void {
       (error: unknown) => {
         assert.ok(error instanceof Error, label);
         const code = expected.error.split(':', 1)[0];
-        if (/^(qsa_|kv_)/.test(code))
+        if (code && /^(qsa_|kv_)/.test(code))
           assert.equal((error as Error & { code?: string }).code, code, label);
         return true;
       },
@@ -208,7 +209,7 @@ test('KV interpolation matches the Python curve at anchors, boundaries and inter
   const expected = await oracle(contexts.map((context) => ({ operation: 'fraction', context })));
   const budget = new KvBudget({}, null);
   contexts.forEach((context, index) => {
-    const result = expected[index];
+    const result = itemAt(expected, index);
     assert.equal(result.error, undefined);
     assert.ok(
       Math.abs(budget.tier(context, 0, 0).fraction - (result.value as number)) <=
@@ -368,7 +369,7 @@ test('QSA fails for absent layout, unsupported geometry and a GPU budget below s
     mode: 'tq4',
     inspection: inspection(),
   };
-  const expected = (await oracle([baseline]))[0];
+  const expected = itemAt(await oracle([baseline]), 0);
   assert.equal(expected.error, undefined);
   const required = (expected.value as Budget).gpuBudgetBytes;
   await compareCases(
@@ -404,7 +405,7 @@ test('checkpoint KV capacity matches Python for placement, fractional quantizati
 
 test('checkpoint budgets reject unsupported dynamic placement, missing profiles and insufficient GPU capacity', async () => {
   const missingGeometry = structuredClone(profile);
-  delete missingGeometry.components[0].head_dimension;
+  delete itemAt(missingGeometry.components, 0).head_dimension;
   const cases: OracleCase[] = [
     { operation: 'checkpoint', context: 4096, profile: null },
     {
@@ -445,7 +446,7 @@ test('checkpoint budgets reject unsupported dynamic placement, missing profiles 
     profile,
     settings: { kvPlacement: 'vram' },
   };
-  const expected = (await oracle([baseline]))[0];
+  const expected = itemAt(await oracle([baseline]), 0);
   assert.equal(expected.error, undefined);
   const { indexerBytes, rawBytes } = expected.value as Budget;
   await compareCases([

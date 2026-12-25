@@ -1,3 +1,4 @@
+import { itemAt } from '../../tests/itemAt.ts';
 import { expect, it } from 'vitest';
 import { analysisFixture } from '../../tests/fixtures/checkpointAnalysis';
 import { cacheBreakdown, cacheUsageBytes, estimateCacheBytes, kvOnlyProfile } from '@shared/features/models/cacheData';
@@ -8,11 +9,11 @@ it('keeps QSA raw, indexer and total amounts consistent at every context', () =>
     const groups = cacheBreakdown(profile, context);
     expect(groups.reduce((sum, item) => sum + item.usage, 0)).toBe(cacheUsageBytes(profile, context));
     expect(groups.reduce((sum, item) => sum + item.budget, 0)).toBe(estimateCacheBytes(profile, context));
-    const qsa = groups[0];
+    const qsa = itemAt(groups, 0);
     expect(qsa.name).toBe('QSA');
     expect(qsa.layers).toBe(3);
     expect(qsa.children.map(item => item.name)).toEqual(['raw_kv', 'indexer']);
-    for (const item of [qsa, qsa.children[1]]) {
+    for (const item of [qsa, itemAt(qsa.children, 1)]) {
       expect(item.children.reduce((sum, child) => sum + child.usage, 0)).toBe(item.usage);
       expect(item.children.reduce((sum, child) => sum + child.budget, 0)).toBe(item.budget);
     }
@@ -21,7 +22,11 @@ it('keeps QSA raw, indexer and total amounts consistent at every context', () =>
 
 it('respects the QSA pooling threshold, complete blocks, reserved rows and maximum capacity', () => {
   const profile = analysisFixture().cache_profile!;
-  const pooled = (context: number) => cacheBreakdown(profile, context)[0].children[1].children[1];
+  const pooled = (context: number, cache = profile) => {
+    const qsa = itemAt(cacheBreakdown(cache, context), 0);
+    const indexer = itemAt(qsa.children, 1);
+    return itemAt(indexer.children, 1);
+  };
   expect(pooled(2048).usage).toBe(0);
   expect(pooled(2048).budget).toBe(16 * 1536);
   expect(pooled(2049).usage).toBe(512 * 1536);
@@ -29,7 +34,7 @@ it('respects the QSA pooling threshold, complete blocks, reserved rows and maxim
   expect(pooled(4097).budget).toBe(1024 * 1536);
   expect(pooled(4100).budget).toBe(2048 * 1536);
   const limited = { ...profile, max_context: 4101 };
-  expect(cacheBreakdown(limited, 9000)[0].children[1].children[1].budget).toBe(1026 * 1536);
+  expect(pooled(9000, limited).budget).toBe(1026 * 1536);
 });
 
 it('excludes GDN and PLE states from KV without losing them from the full runtime budget', () => {

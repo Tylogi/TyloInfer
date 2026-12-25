@@ -66,6 +66,7 @@ for (const [architecture, markup] of Object.entries({
       assert.ok(events.every((e) => !e.delta?.tool_calls));
       const [calls, done] = await prepared.transform(complete);
       assert.deepEqual(done, { ...complete, finish_reason: 'tool_calls' });
+      assert.ok(calls);
       const callsList = calls.delta!.tool_calls!;
       assert.deepEqual(
         callsList.map((call) => call.index),

@@ -1,3 +1,4 @@
+import { itemAt } from '../../../shared/tests/itemAt.ts';
 import { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -78,7 +79,7 @@ it('ignores a stale model detail response after another result is selected', asy
   render(<Harness />);
   const results = await screen.findByRole('region', { name: 'Model search results' });
   await waitFor(() => { expect(modelsApi.hubModelInfo).toHaveBeenCalledOnce(); });
-  const signal = vi.mocked(modelsApi.hubModelInfo).mock.calls[0][3];
+  const signal = itemAt(vi.mocked(modelsApi.hubModelInfo).mock.calls, 0)[3];
   fireEvent.click(within(results).getByRole('button', { name: /Gemma-GGUF/ }));
   await screen.findByRole('heading', { name: 'Gemma-GGUF' });
   await act(async () => { first.resolve(info('Qwen-GGUF')); });
@@ -231,7 +232,7 @@ it.each([
   [0, '—'], [-1, '—'], [Number.NaN, '—'], [Number.POSITIVE_INFINITY, '—'],
 ])('formats a %s-byte download without rounding small files to zero GiB', async (bytes, expected) => {
   const data = info('Qwen-GGUF');
-  data.variants = [{ ...data.variants[0], byte_size: bytes }];
+  data.variants = [{ ...itemAt(data.variants, 0), byte_size: bytes }];
   vi.mocked(modelsApi.hubModelInfo).mockResolvedValueOnce(data);
   const view = render(<Harness />);
   await screen.findByRole('button', { name: 'Download Q3_K_M' });

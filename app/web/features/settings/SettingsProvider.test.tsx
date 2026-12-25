@@ -1,3 +1,4 @@
+import { itemAt } from '../../../shared/tests/itemAt.ts';
 
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
@@ -61,7 +62,7 @@ describe('SettingsProvider', () => {
         <SettingsConsumer />
       </SettingsProvider>,
     );
-    fireEvent.click(screen.getAllByText('context')[0]);
+    fireEvent.click(itemAt(screen.getAllByText('context'), 0));
     expect(screen.getAllByLabelText('context').map((element) => element.textContent)).toEqual([
       '8192',
       '8192',

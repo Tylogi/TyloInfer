@@ -1,3 +1,4 @@
+import { itemAt } from '../../tests/itemAt.ts';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { RepositoryFiles } from '@shared/features/models/RepositoryFiles';
@@ -10,11 +11,11 @@ it('downloads a shard folder as one request and allows multiple file selections'
   fireEvent.click(screen.getByText(/Files and folders/));
   fireEvent.click(screen.getByRole('button', { name: 'Open folder S4-L' }));
   fireEvent.click(screen.getByRole('button', { name: 'Download folder' }));
-  expect(onDownload.mock.calls[0][0]).toEqual(files);
+  expect(itemAt(onDownload.mock.calls, 0)[0]).toEqual(files);
   fireEvent.click(screen.getByRole('checkbox', { name: /model-1/ }));
   fireEvent.click(screen.getByRole('checkbox', { name: /model-3/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Download 2 selected files' }));
-  expect(onDownload.mock.calls[1][0]).toEqual([files[0], files[2]]);
+  expect(itemAt(onDownload.mock.calls, 1)[0]).toEqual([files[0], files[2]]);
 });
 
 const tr = (_zh: string, en: string) => en;
@@ -41,7 +42,7 @@ it('groups raw GGUF parts and reports an incomplete set', () => {
   expect(screen.getByText('2/3 shards · Incomplete')).toBeVisible();
   fireEvent.click(screen.getByRole('checkbox', { name: /model.gguf/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Download 2 selected files' }));
-  expect(onDownload.mock.calls[0][0]).toEqual(files);
+  expect(itemAt(onDownload.mock.calls, 0)[0]).toEqual(files);
 });
 
 it('downloads a folder directly, preserving nested files and excluding sibling precisions', () => {
@@ -68,7 +69,7 @@ it('keeps shared Engram dependencies in a native shard group without marking it 
   expect(screen.getByText('3/3 shards')).toBeVisible();
   fireEvent.click(screen.getByRole('checkbox', { name: /model.tq/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Download 3 selected files' }));
-  expect(onDownload.mock.calls[0][0]).toEqual(files);
+  expect(itemAt(onDownload.mock.calls, 0)[0]).toEqual(files);
   fireEvent.click(screen.getByRole('button', { name: 'Up' }));
   fireEvent.click(screen.getByRole('button', { name: 'Open folder Engram' }));
   expect(screen.getAllByRole('checkbox')).toHaveLength(1);

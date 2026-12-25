@@ -1,3 +1,4 @@
+import { itemAt } from '../../../shared/tests/itemAt.ts';
 import { fireEvent, render as baseRender, screen } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -162,8 +163,8 @@ it.each([false, true])('groups the same resource tiers into RAM and SSD on unifi
   expect(container.querySelector('.overview-memory-heading > div > p')).toHaveTextContent('capacity available to TyloInfer after system and other process usage');
   expect(container.querySelector('.overview-memory-heading > div > p')).not.toHaveTextContent('RAM holds');
   for (const heading of container.querySelectorAll('.memory-tier-group-heading')) {
-    expect(heading.children[0].tagName).toBe('H3');
-    expect(heading.children[1].tagName).toBe('I');
+    expect(itemAt(heading.children, 0).tagName).toBe('H3');
+    expect(itemAt(heading.children, 1).tagName).toBe('I');
     expect(heading.children[1]).toHaveAttribute('aria-hidden', 'true');
   }
   const helpButton = screen.getByRole('button', { name: 'Memory tier details' });

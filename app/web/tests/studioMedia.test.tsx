@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -57,7 +58,7 @@ describe('test_studio_loads_message_media_through_authenticated_blob_urls（行�
     const view = render(<MediaPartView part={{ type: 'image', media }} />);
     expect(screen.getByLabelText('Loading media')).toBeInTheDocument();
     const image = await screen.findByAltText('Attached image');
-    const [url, options] = fetchMock.mock.calls[0];
+    const [url, options] = itemAt(fetchMock.mock.calls, 0);
     expect(url).toBe('https://studio.example/api/media/protected-media');
     expect(options.headers.get('Authorization')).toBe('Bearer private-token');
     expect(options.signal.aborted).toBe(false);
@@ -74,7 +75,7 @@ describe('test_studio_loads_message_media_through_authenticated_blob_urls（行�
     const view = render(<MediaPartView part={{ type: 'image', media }} />);
     view.unmount();
     await act(async () => { resolveBlob(new Blob(['late'])); });
-    expect(fetchMedia.mock.calls[0][1]?.aborted).toBe(true);
+    expect(itemAt(fetchMedia.mock.calls, 0)[1]?.aborted).toBe(true);
     expect(createObjectURL).not.toHaveBeenCalled();
   });
 });
@@ -194,8 +195,8 @@ describe('test_studio_fetches_protected_message_media_and_documents（行为）'
     fireEvent.click(button);
     expect(button).toBeDisabled();
     await act(async () => { await Promise.resolve(); });
-    expect(fetchMock.mock.calls[0][0]).toBe('https://studio.example/api/media/protected-media');
-    expect(fetchMock.mock.calls[0][1].headers.get('Authorization')).toBe('Bearer private-token');
+    expect(itemAt(fetchMock.mock.calls, 0)[0]).toBe('https://studio.example/api/media/protected-media');
+    expect(itemAt(fetchMock.mock.calls, 0)[1].headers.get('Authorization')).toBe('Bearer private-token');
     expect(anchor).toBeDefined();
     expect(document.body.contains(anchor!)).toBe(false);
     expect(button).toBeEnabled();

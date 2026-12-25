@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -47,19 +48,19 @@ it('仅距尾部 80px 内跟随，内容增长合帧，向上阅读时不抢滚�
   render(<ScrollSurface />);
   const scroller = screen.getByTestId('scroller');
   Object.defineProperties(scroller, { scrollHeight: { configurable: true, value: 1000 }, clientHeight: { value: 200 } });
-  expect(observers[0].observe.mock.calls).toEqual([[scroller], [scroller.firstElementChild]]);
+  expect(itemAt(observers, 0).observe.mock.calls).toEqual([[scroller], [scroller.firstElementChild]]);
   flushFrames();
   expect(scroller.scrollTop).toBe(1000);
   scroller.scrollTop = 719;
   fireEvent.scroll(scroller);
-  act(() => { observers[0].resize(); });
+  act(() => { itemAt(observers, 0).resize(); });
   expect(scroll.following).toBe(false);
   expect(frames.size).toBe(0);
   expect(scroller.scrollTop).toBe(719);
   scroller.scrollTop = 720;
   fireEvent.scroll(scroller);
   expect(scroll.following).toBe(true);
-  act(() => { observers[0].resize(); observers[0].resize(); });
+  act(() => { itemAt(observers, 0).resize(); itemAt(observers, 0).resize(); });
   expect(frames.size).toBe(1);
   flushFrames();
   expect(scroller.scrollTop).toBe(1000);
@@ -77,7 +78,7 @@ it('待执行帧尊重用户暂停，回到底部恢复后续跟随', () => {
   expect(scroll.following).toBe(true);
   expect(scroller.scrollTop).toBe(1000);
   Object.defineProperty(scroller, 'scrollHeight', { value: 1200 });
-  act(() => { observers[0].resize(); });
+  act(() => { itemAt(observers, 0).resize(); });
   flushFrames();
   expect(scroller.scrollTop).toBe(1200);
 });
@@ -88,16 +89,16 @@ it('切会话、禁用和卸载断开观察并取消待执行帧，重新启用�
   view.rerender(<ScrollSurface />);
   expect(frames.size).toBe(1);
   view.rerender(<ScrollSurface sessionId="b" />);
-  expect(observers[0].disconnect).toHaveBeenCalledOnce();
+  expect(itemAt(observers, 0).disconnect).toHaveBeenCalledOnce();
   expect(cancelAnimationFrame).toHaveBeenCalledWith(1);
   expect(frames.size).toBe(1);
   view.rerender(<ScrollSurface sessionId="b" enabled={false} />);
-  expect(observers[1].disconnect).toHaveBeenCalledOnce();
+  expect(itemAt(observers, 1).disconnect).toHaveBeenCalledOnce();
   expect(frames.size).toBe(0);
   view.rerender(<ScrollSurface sessionId="b" />);
   expect(scroll.following).toBe(true);
   view.unmount();
-  expect(observers[2].disconnect).toHaveBeenCalledOnce();
+  expect(itemAt(observers, 2).disconnect).toHaveBeenCalledOnce();
   expect(frames.size).toBe(0);
 });
 

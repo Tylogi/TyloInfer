@@ -1,3 +1,4 @@
+import { itemAt } from '../../tests/itemAt.ts';
 import { expect, it } from 'vitest';
 import type { AnalysisExpert, AnalysisTensor } from '@shared/types/api';
 import { analysisCategoryLabel, averageBpw, categoryLabel, expertPoints, ffnPrecisionSeries, layerBudgetSeries, otherProjectionSeries, PRECISION_BPW_MIN, PRECISION_BPW_MAX, precisionColor, projectionSeries, routerWeightLabel, specialTensorBudgets } from '@shared/features/analysis/analysisData';
@@ -10,7 +11,7 @@ it('labels attention projections by their concrete architecture and their actual
   expect(analysisCategoryLabel(mini, 'attention', 'query')).toBe('GQA');
   const sparse = analysisFixture();
   expect(analysisCategoryLabel(sparse, 'attention', 'query')).toBe('QSA');
-  sparse.layers[3].attention_type = 'MLA';
+  itemAt(sparse.layers, 3).attention_type = 'MLA';
   sparse.attention_distribution = { MLA: [3], QSA: [7, 11] };
   expect(analysisCategoryLabel(sparse, 'attention', 'query')).toBe('MLA / QSA');
   expect(analysisCategoryLabel(sparse, 'gdn')).toBe('GDN');
@@ -66,9 +67,9 @@ it('weights Dense FFN totals by parameters and keeps Shared precision separate',
     { name: 'shared_router', shape: [10, 10], category: 'shared_expert', projection: 'router', layer: 0, parameters: 100, stored_bytes: 200, bpw: 16, format: 'BF16' },
   ];
   expect(ffnPrecisionSeries(analysis)[0]).toEqual({ layer: 0, parameters: 300, bytes: 175, bpw: 175 * 8 / 300, formats: ['NVQ2', 'NINTv2'] });
-  expect(ffnPrecisionSeries(analysis, 'gate')[0].bpw).toBe(2);
-  expect(ffnPrecisionSeries(analysis, undefined, true)[0].bpw).toBe(8);
-  expect(ffnPrecisionSeries(analysis, 'down')[0].bpw).toBeNull();
+  expect(itemAt(ffnPrecisionSeries(analysis, 'gate'), 0).bpw).toBe(2);
+  expect(itemAt(ffnPrecisionSeries(analysis, undefined, true), 0).bpw).toBe(8);
+  expect(itemAt(ffnPrecisionSeries(analysis, 'down'), 0).bpw).toBeNull();
 });
 
 it('All includes routers and every non-FFN layer tensor but excludes dense, routed and shared FFN weights', () => {
@@ -84,9 +85,9 @@ it('All includes routers and every non-FFN layer tensor but excludes dense, rout
     { ...tensor('embedding', 1000, 2000), layer: null },
   ];
   expect(otherProjectionSeries(analysis)[0]).toEqual({ layer: 0, parameters: 1500, bytes: 1475, bpw: 1475 * 8 / 1500, formats: ['NINTv2'] });
-  expect(otherProjectionSeries(analysis, 'attention', 'query')[0].bpw).toBe(2);
-  expect(otherProjectionSeries(analysis, 'ffn')[0].bpw).toBeNull();
-  expect(otherProjectionSeries(analysis)[1].bpw).toBeNull();
+  expect(itemAt(otherProjectionSeries(analysis, 'attention', 'query'), 0).bpw).toBe(2);
+  expect(itemAt(otherProjectionSeries(analysis, 'ffn'), 0).bpw).toBeNull();
+  expect(itemAt(otherProjectionSeries(analysis), 1).bpw).toBeNull();
 });
 
 it('focuses absolute contrast on 1–8 bpw and saturates every 8-bit or higher precision', () => {
@@ -106,7 +107,7 @@ it('uses a clamped grayscale precision scale that darkens with bpw', () => {
   colors.forEach((color, index) => {
     expect(color[0]).toBe(color[1]);
     expect(color[1]).toBe(color[2]);
-    if (index) color.forEach((channel, i) => { expect(channel).toBeLessThan(colors[index - 1][i]); });
+    if (index) color.forEach((channel, i) => { expect(channel).toBeLessThan(itemAt(itemAt(colors, index - 1), i)); });
   });
   expect(precisionColor(-1)).toBe(precisionColor(1));
   expect(precisionColor(33)).toBe(precisionColor(8));
@@ -122,7 +123,9 @@ it('separates FFN and Attention budgets and excludes PLE from every layer total'
     tensor('ple', 1000, 1000), tensor('ple_projection', 40, 80), tensor('embedding', 20, 40, null),
     { ...tensor('attention', 0, 8, 1), bpw: null },
   ];
-  const [first, second] = layerBudgetSeries(analysis);
+  const layers = layerBudgetSeries(analysis);
+  const first = itemAt(layers, 0);
+  const second = itemAt(layers, 1);
   expect(first.ffn).toEqual({ parameters: 150, storedBytes: 100, bpw: 100 * 8 / 150 });
   expect(first.attention).toEqual({ parameters: 400, storedBytes: 250, bpw: 5 });
   expect(first.total.parameters).toBe(580);

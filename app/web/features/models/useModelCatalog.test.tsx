@@ -1,3 +1,4 @@
+import { itemAt } from '../../../shared/tests/itemAt.ts';
 import type { ChildrenProps } from '@shared/presentation';
 
 import { act, renderHook, screen, waitFor } from '@testing-library/react';
@@ -547,7 +548,7 @@ describe('useModelCatalog', () => {
     act(() => { result.current.setLoadContext({ ...DEFAULT_LOAD_CONTEXT, jev_weights: 'vram' }); });
     await act(async () => result.current.loadArtifact(artifact.id));
     expect(load).toHaveBeenCalledWith(artifact.id, null, 'auto', expect.objectContaining({ jev_weights: 'vram' }));
-    expect(load.mock.calls[0][3]).not.toHaveProperty('context_management');
+    expect(itemAt(load.mock.calls, 0)[3]).not.toHaveProperty('context_management');
   });
 
   it('isolates context, devices and residency choices by model ID and connection even for duplicate names', async () => {
@@ -677,7 +678,7 @@ describe('useModelCatalog', () => {
     }); });
     expect(screen.getByRole('alert')).toHaveTextContent('LOAD_FAILED: load failed');
 
-    act(() => { useJobStore.getState().setJobs([{ ...useJobStore.getState().jobs[0] }]); });
+    act(() => { useJobStore.getState().setJobs([{ ...itemAt(useJobStore.getState().jobs, 0) }]); });
     expect(screen.getAllByRole('alert')).toHaveLength(1);
 
     unmount();

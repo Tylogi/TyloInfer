@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Database } from '../../shared/inference/db/database.ts';
@@ -28,8 +29,8 @@ test('Hugging Face metadata pins file downloads to a commit and includes checksu
     return response({ sha: commit, siblings: [{ rfilename: 'quant/model.gguf', size: 42, lfs: { sha256: sha } }, { rfilename: 'config.json', size: 10 }], tags: ['gguf'], downloads: 22 });
   } });
   const model = await hub.get('huggingface', 'owner/model', 'branch/name');
-  assert.equal(new URL(urls[0]).pathname, '/api/models/owner/model/revision/branch%2Fname');
-  assert.equal(new URL(urls[0]).searchParams.get('blobs'), 'true');
+  assert.equal(new URL(itemAt(urls, 0)).pathname, '/api/models/owner/model/revision/branch%2Fname');
+  assert.equal(new URL(itemAt(urls, 0)).searchParams.get('blobs'), 'true');
   assert.equal(model.revision, commit);
   assert.deepEqual(model.files[0], { path: 'quant/model.gguf', url: `https://huggingface.co/owner/model/resolve/${commit}/quant/model.gguf`, size: 42, sha256: sha });
 });
@@ -47,13 +48,13 @@ test('ModelScope metadata and files use their current provider endpoints', async
     return url.pathname.includes('/repo/files') ? response({ Code: 200, Data: { Files: [{ Type: 'tree', Path: 'directory' }, { Type: 'blob', Path: 'directory/model.gguf', Size: 128, Sha256: sha }] } }) : response({ data: { description: 'Model card', tags: ['gguf'] } });
   } });
   const model = await hub.get('modelscope', 'owner/model');
-  assert.equal(urls[0].pathname, '/openapi/v1/models/owner/model');
-  assert.equal(urls[1].searchParams.get('Revision'), 'master');
+  assert.equal(itemAt(urls, 0).pathname, '/openapi/v1/models/owner/model');
+  assert.equal(itemAt(urls, 1).searchParams.get('Revision'), 'master');
   assert.equal(model.files.length, 1);
-  const url = new URL(model.files[0].url);
+  const url = new URL(itemAt(model.files, 0).url);
   assert.equal(url.pathname, '/api/v1/models/owner/model/repo');
   assert.equal(url.searchParams.get('FilePath'), 'directory/model.gguf');
-  assert.equal(model.files[0].sha256, sha);
+  assert.equal(itemAt(model.files, 0).sha256, sha);
 });
 
 test('search returns safe cursors without following provider-supplied pagination URLs', async () => {
@@ -64,7 +65,7 @@ test('search returns safe cursors without following provider-supplied pagination
   } });
   const page = await hub.search('huggingface', 'model', { limit: 5, cursor: 'previous-page' });
   assert.equal(page.next, 'next-page');
-  assert.equal(page.models[0].repository, 'owner/model');
+  assert.equal(itemAt(page.models, 0).repository, 'owner/model');
   assert.equal(requestUrl!.searchParams.get('cursor'), 'previous-page');
   const foreign = new Hub({ fetch: async () => response([], 200, { link: '<https://attacker.invalid/models?cursor=secret>; rel="next"' }) });
   assert.equal((await foreign.search('huggingface', '')).next, null);

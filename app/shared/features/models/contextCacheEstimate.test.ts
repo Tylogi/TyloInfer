@@ -1,3 +1,4 @@
+import { itemAt } from '../../tests/itemAt.ts';
 import { expect, it } from 'vitest';
 import type { ModelCacheProfile } from '@shared/types/api';
 import { contextCacheEstimate, streamingCacheEstimate, quantizedCacheProfile } from '@shared/features/models/cacheData';
@@ -58,7 +59,7 @@ it('keeps allocation rounding and pooling rules without counting recurrent state
   const odd = contextCacheEstimate(profile, 4101)!;
   expect(odd.raw).toBe(4101 * 26624);
   expect(odd.indexer).toBe(29978 + 1026 * 6656);
-  const gqa = contextCacheEstimate({ ...profile, fixed_bytes: 0, fixed_components: [], components: [profile.components[0]] }, 4096)!;
+  const gqa = contextCacheEstimate({ ...profile, fixed_bytes: 0, fixed_components: [], components: [itemAt(profile.components, 0)] }, 4096)!;
   expect(gqa.indexer).toBe(0);
   expect(gqa.total).toBe(gqa.raw);
 });
@@ -107,15 +108,15 @@ it('uses each QSA selection limit and already-summed row bytes, independent of t
     }
   }
   const mixed = { ...profile, components: [...profile.components,
-    { ...profile.components[0], layers: 2, bytes_per_row: 1024, max_read_rows_per_token: 4096 },
-    { ...profile.components[0], group: 'GQA', bytes_per_row: 65536 },
+    { ...itemAt(profile.components, 0), layers: 2, bytes_per_row: 1024, max_read_rows_per_token: 4096 },
+    { ...itemAt(profile.components, 0), group: 'GQA', bytes_per_row: 65536 },
   ] };
   expect(streamingCacheEstimate(mixed, 678920, 2 ** 31)!.rawReadPerToken).toBe(56 * 2 ** 20);
 });
 
 it('does not fabricate a raw read maximum when selection metadata is absent or invalid', () => {
   for (const rows of [undefined, null, 0, -1, NaN, .5]) {
-    const missing = { ...profile, components: [{ ...profile.components[0], max_read_rows_per_token: rows }, profile.components[1]] };
+    const missing = { ...profile, components: [{ ...itemAt(profile.components, 0), max_read_rows_per_token: rows }, itemAt(profile.components, 1)] };
     expect(streamingCacheEstimate(missing, 678920, 2 ** 31)!.rawReadPerToken).toBeNull();
   }
   expect(streamingCacheEstimate({ ...profile, components: [] }, 678920, 2 ** 31)!.rawReadPerToken).toBeNull();

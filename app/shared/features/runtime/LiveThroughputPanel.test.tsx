@@ -1,3 +1,4 @@
+import { itemAt } from '../../tests/itemAt.ts';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import type { ServingStatistics, ServingRequestActivity } from '../../types/contracts/serving';
@@ -52,13 +53,13 @@ it('retains a concurrent run total and its curve after the requests complete sep
   rerender(<LiveThroughputPanel data={next} />);
   const remaining = snapshot([request('two', 50)]);
   remaining.sampled_at = 12;
-  remaining.activity[0].last_request = { ...request('one', 40), phase: 'completed', average_decode_tps: 40 };
+  itemAt(remaining.activity, 0).last_request = { ...request('one', 40), phase: 'completed', average_decode_tps: 40 };
   rerender(<LiveThroughputPanel data={remaining} />);
   expect(screen.getByLabelText('Decode speed')).toHaveTextContent('50');
   expect(screen.getAllByLabelText('Request speed')).toHaveLength(2);
   const done = snapshot([]);
   done.sampled_at = 13;
-  done.activity[0].last_request = { ...request('two', 50), phase: 'completed', average_decode_tps: 50 };
+  itemAt(done.activity, 0).last_request = { ...request('two', 50), phase: 'completed', average_decode_tps: 50 };
   rerender(<LiveThroughputPanel data={done} />);
   expect(container.querySelector('.throughput-status')).toBeNull();
   expect(screen.getByLabelText('Decode speed')).toHaveTextContent('76.7');
@@ -80,8 +81,8 @@ it('keeps all three request rates as concurrent requests finish and clears them 
   for (let completed = 1; completed <= 3; completed++) {
     const data = snapshot(streams.slice(completed));
     data.sampled_at = 10 + completed;
-    const finished = streams[completed - 1];
-    data.activity[0].last_request = { ...finished, phase: 'completed', average_decode_tps: finished.decode_tps };
+    const finished = itemAt(streams, completed - 1);
+    itemAt(data.activity, 0).last_request = { ...finished, phase: 'completed', average_decode_tps: finished.decode_tps };
     rerender(<LiveThroughputPanel data={data} />);
     expect(screen.getAllByLabelText('Request speed').map(output => output.textContent)).toEqual(['40', '50', '60']);
     expect(container.querySelectorAll('[title="Finished · Average speed"]')).toHaveLength(completed);
@@ -100,7 +101,7 @@ it('does not join the total curve across stale samples', () => {
   for (let at = 11; at <= 15; ++at) {
     const next = structuredClone(initial);
     next.sampled_at = at;
-    if (at === 13) next.activity[0].sample_age_seconds = 4;
+    if (at === 13) itemAt(next.activity, 0).sample_age_seconds = 4;
     rerender(<LiveThroughputPanel data={next} />);
     if (at === 13) expect(screen.getAllByLabelText('Request speed')[0]).toHaveTextContent('--');
   }
@@ -118,7 +119,7 @@ it('keeps current, peak and last-request averages distinct as rates fall', () =>
   expect(screen.getByLabelText('Peak speed')).toHaveTextContent('80');
   const finished = snapshot([]);
   finished.sampled_at = 12;
-  finished.activity[0].last_request = { ...request('one', 75, 80), phase: 'completed' };
+  itemAt(finished.activity, 0).last_request = { ...request('one', 75, 80), phase: 'completed' };
   rerender(<LiveThroughputPanel data={finished} />);
   expect(screen.getByText('Last request')).toBeInTheDocument();
   expect(screen.getByLabelText('Decode speed')).toHaveTextContent('75');
@@ -127,7 +128,7 @@ it('keeps current, peak and last-request averages distinct as rates fall', () =>
 
 it('suppresses stale live rates and includes reused tokens in prefill progress', () => {
   const data = snapshot();
-  data.activity[0].sample_age_seconds = 4;
+  itemAt(data.activity, 0).sample_age_seconds = 4;
   expect(liveThroughput(data).current).toBeNull();
   const { rerender } = render(<LiveThroughputPanel data={data} />);
   expect(screen.getByLabelText('Decode speed')).toHaveTextContent('--');
@@ -147,7 +148,7 @@ it('filters live requests and clears an unrelated model peak', () => {
 
 it('renders reported expert heat and actual residency, with keyboard inspection', () => {
   const data = snapshot();
-  data.activity[0].experts = [
+  itemAt(data.activity, 0).experts = [
     { id: 'layer', layer: 3, device: 0, sampled: true, heat: [10, 20, 0], resident: [255, 0, 128] },
     { id: 'predictor', layer: -1, device: 0, sampled: true, heat: [99], resident: [255] },
   ];
@@ -166,7 +167,7 @@ it('renders reported expert heat and actual residency, with keyboard inspection'
 
 it('samples every layer at stable positions and exposes every expert in a selected layer', () => {
   const data = snapshot();
-  data.activity[0].experts = Array.from({ length: 40 }, (_, layer) => ({ id: String(layer), layer, device: 0,
+  itemAt(data.activity, 0).experts = Array.from({ length: 40 }, (_, layer) => ({ id: String(layer), layer, device: 0,
     sampled: true, heat: Array.from({ length: 256 }, (_, expert) => expert), resident: Array(256).fill(255) }));
   const rows = expertRows(data);
   const cells = expertCells(rows);
@@ -174,31 +175,31 @@ it('samples every layer at stable positions and exposes every expert in a select
   expect(new Set(cells.map(cell => cell.row.layer)).size).toBe(40);
   expect(new Set(cells.map(cell => cell.key)).size).toBe(640);
   const changed = structuredClone(data);
-  changed.activity[0].experts![0].heat[0] = 1000;
+  itemAt(itemAt(changed.activity, 0).experts!, 0).heat[0] = 1000;
   expect(expertCells(expertRows(changed)).map(cell => cell.key)).toEqual(cells.map(cell => cell.key));
   render(<ExpertHeatmap data={data} model="model" />);
-  fireEvent.change(screen.getByRole('combobox', { name: 'Inspect layer' }), { target: { value: rows[3].key } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Inspect layer' }), { target: { value: itemAt(rows, 3).key } });
   expect(screen.getByText('L3 · 256 experts')).toBeInTheDocument();
   expect(screen.getByRole('img').querySelectorAll('rect')).toHaveLength(256);
 });
 
 it('does not redraw the mosaic for speed-only updates or pointer inspection', async () => {
   const data = snapshot();
-  data.activity[0].experts = [{ id: 'layer', layer: 0, device: 0, sampled: true, heat: [1, 2], resident: [255, 0] }];
+  itemAt(data.activity, 0).experts = [{ id: 'layer', layer: 0, device: 0, sampled: true, heat: [1, 2], resident: [255, 0] }];
   const { rerender } = render(<ExpertHeatmap data={data} />);
   const mosaic = screen.getByRole('img');
   const mutations: MutationRecord[] = [];
   const observer = new MutationObserver(records => mutations.push(...records));
   observer.observe(mosaic, { attributes: true, childList: true, subtree: true });
   const speed = structuredClone(data);
-  speed.activity[0].requests[0].decode_tps = 120;
+  itemAt(itemAt(speed.activity, 0).requests, 0).decode_tps = 120;
   expect(sameExperts(data, speed)).toBe(true);
   rerender(<ExpertHeatmap data={speed} />);
   fireEvent.pointerMove(mosaic.querySelector('rect')!);
   await Promise.resolve();
   expect(mutations).toHaveLength(0);
   observer.disconnect();
-  speed.activity[0].experts![0].resident[1] = 255;
+  itemAt(itemAt(speed.activity, 0).experts!, 0).resident[1] = 255;
   expect(sameExperts(data, speed)).toBe(false);
 });
 

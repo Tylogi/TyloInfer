@@ -1,3 +1,4 @@
+import { itemAt } from '../../../shared/tests/itemAt.ts';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { HubDownloadReuseResponse, HubModelInfo, HubSystemProfile, OfficialModelList } from '@shared/types/api';
@@ -64,7 +65,7 @@ it.each([3, 60])('downloads all shared Engram dependencies into one repository d
   const data = catalog(false, true);
   const table = 'Engram/model-EW-Engram-MXFP8-00002-of-00060.tq';
   const first = data.data[0];
-  first.variants[0] = { ...first.variants[0], label: 'Q3/model-EW-Q3',
+  first.variants[0] = { ...itemAt(first.variants, 0), label: 'Q3/model-EW-Q3',
     files: [table, ...Array.from({ length: count }, (_, index) => `Q3/model-EW-Q3-${String(index + 1).padStart(5, '0')}-of-00060.tq`)] };
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
   vi.mocked(jobsApi.createJob).mockResolvedValue({ id: 'engram-download', kind: 'download.modelscope',
@@ -77,7 +78,7 @@ it.each([3, 60])('downloads all shared Engram dependencies into one repository d
   await waitFor(() => { expect(jobsApi.createJob).toHaveBeenCalledWith('download.modelscope',
     expect.objectContaining({ destination: 'models/modelscope/owner/first',
       include: expect.arrayContaining([table]) })); });
-  const include = vi.mocked(jobsApi.createJob).mock.calls[0][1].include as string[];
+  const include = itemAt(vi.mocked(jobsApi.createJob).mock.calls, 0)[1].include as string[];
   expect(include[0]).toMatch(/^Q3\//);
 });
 
@@ -90,7 +91,7 @@ it('uses one combined MoE pressure bar and includes applied KV in its total', as
   first.capabilities = ['MoE'];
   first.cache_profile = { max_context: 32768, fixed_bytes: 0,
     components: [{ bytes_per_row: 2 ** 20, tokens_per_row: 1, minimum_rows: 0, allocation: 'exact' }] };
-  first.variants[0] = { ...first.variants[0], estimated_resident_weight_bytes: 83 * GiB,
+  first.variants[0] = { ...itemAt(first.variants, 0), estimated_resident_weight_bytes: 83 * GiB,
     estimated_weight_bytes_by_role: { dense: 2 * GiB, experts: 80 * GiB, embedding: GiB } };
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
   render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
@@ -105,25 +106,28 @@ it('uses one combined MoE pressure bar and includes applied KV in its total', as
   expect(screen.getByRole('progressbar', { name: 'VRAM + RAM pressure: 94.3%' })).toBeInTheDocument();
 });
 
-function catalog(refreshing: boolean, available: boolean): OfficialModelList {
+type CatalogModel = OfficialModelList['data'][number];
+
+function catalog(refreshing: boolean, available: boolean): OfficialModelList & { data: [CatalogModel, CatalogModel] } {
+  function model(id: string): CatalogModel {
+    const source = {
+      provider: 'modelscope' as const, repo_id: `owner/${id}`,
+      revision: 'master', url: `https://modelscope.cn/models/owner/${id}`, available,
+    };
+    return {
+      id, name: id, family: 'Test', architecture: 'test', description: '', description_zh: '',
+      modalities: [], capabilities: [], precision_options: [], supports_ssd_streaming: false,
+      sources: [source], selected_source: source, revision: 'master', downloads: 0, likes: 0,
+      configuration, variants: available ? [{
+        id: 'S4', label: `${id}-S4`, format: 'tq' as const, files: ['S4.tq'],
+        byte_size: 42, configuration,
+      }] : [],
+    };
+  }
   return {
     refreshing,
     system: { platform: 'test', machine: 'test', backend: 'unknown' },
-    data: ['first', 'second'].map((id) => {
-      const source = {
-        provider: 'modelscope' as const, repo_id: `owner/${id}`,
-        revision: 'master', url: `https://modelscope.cn/models/owner/${id}`, available,
-      };
-      return {
-        id, name: id, family: 'Test', architecture: 'test', description: '', description_zh: '',
-        modalities: [], capabilities: [], precision_options: [], supports_ssd_streaming: false,
-        sources: [source], selected_source: source, revision: 'master', downloads: 0, likes: 0,
-        configuration, variants: available ? [{
-          id: 'S4', label: `${id}-S4`, format: 'tq' as const, files: ['S4.tq'],
-          byte_size: 42, configuration,
-        }] : [],
-      };
-    }),
+    data: [model('first'), model('second')],
   };
 }
 
@@ -141,7 +145,7 @@ const tableB = 'Engram/model-EW-Engram-MXFP8-00003-of-00003.tq';
 const primary = 'Q3/model-EW-Q3-00001-of-00003.tq';
 function engramCatalog() {
   const data = catalog(false, true);
-  data.data[0].variants[0] = { ...data.data[0].variants[0], files: [primary, tableA, tableB],
+  data.data[0].variants[0] = { ...itemAt(data.data[0].variants, 0), files: [primary, tableA, tableB],
     byte_size: 70 * 2 ** 30, ssd_ple_bytes: 50 * 2 ** 30 };
   return data;
 }
@@ -188,8 +192,8 @@ it('refreshes reuse after a download completes and marks complete tiers download
 it('automatically selects the faster measured source without overriding a manual choice', async () => {
   const data = catalog(false, true);
   const first = data.data[0];
-  const hf = { ...first.sources[0], provider: 'huggingface' as const, url: 'https://huggingface.co/owner/first' };
-  first.sources = [hf, first.sources[0]];
+  const hf = { ...itemAt(first.sources, 0), provider: 'huggingface' as const, url: 'https://huggingface.co/owner/first' };
+  first.sources = [hf, itemAt(first.sources, 0)];
   first.selected_source = hf;
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
   vi.mocked(modelsApi.probeDownloadSources).mockResolvedValue({ data: [
@@ -211,7 +215,7 @@ it('automatically selects the faster measured source without overriding a manual
 
 it.each(['zh', 'en'])('shows file minus PLE as resident weights rather than runtime estimates: %s', async (language) => {
   const data = catalog(false, true);
-  const variant = data.data[0].variants[0];
+  const variant = itemAt(data.data[0].variants, 0);
   variant.byte_size = 110 * 2 ** 30;
   variant.resident_weight_bytes = 84 * 2 ** 30;
   variant.estimated_resident_weight_bytes = 88 * 2 ** 30;
@@ -233,9 +237,10 @@ it.each(['zh', 'en'])('shows file minus PLE as resident weights rather than runt
 
 it.each([undefined, null, 0])('does not repeat resident size when no PLE is streamed: %s', async (ple) => {
   const data = catalog(false, true);
-  data.data[0].variants[0].resident_weight_bytes = 80 * 2 ** 30;
-  data.data[0].variants[0].ssd_ple_bytes = ple;
-  data.data[0].variants[0].configuration.required_memory_bytes = 80 * 2 ** 30;
+  const variant = itemAt(data.data[0].variants, 0);
+  variant.resident_weight_bytes = 80 * 2 ** 30;
+  variant.ssd_ple_bytes = ple;
+  variant.configuration.required_memory_bytes = 80 * 2 ** 30;
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
   render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   expect(await screen.findByText('first-S4')).toBeInTheDocument();
@@ -247,8 +252,9 @@ it.each([undefined, null, 0])('does not repeat resident size when no PLE is stre
 
 it('does not show negative resident weights for inconsistent PLE metadata', async () => {
   const data = catalog(false, true);
-  data.data[0].variants[0].byte_size = 10 * 2 ** 30;
-  data.data[0].variants[0].ssd_ple_bytes = 12 * 2 ** 30;
+  const variant = itemAt(data.data[0].variants, 0);
+  variant.byte_size = 10 * 2 ** 30;
+  variant.ssd_ple_bytes = 12 * 2 ** 30;
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
   render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   expect(await screen.findByText('TQ · file 10.0 GiB · resident — · SSD PLE 12.0 GiB')).toBeInTheDocument();
@@ -351,11 +357,11 @@ it('applies KV planning to every precision tier and recommendations without chan
   const first = data.data[0];
   first.cache_profile = { max_context: 32768, fixed_bytes: 0,
     components: [{ bytes_per_row: 2 ** 20, tokens_per_row: 1, minimum_rows: 0, allocation: 'exact' }] };
-  first.variants = [8, 9].map((gib) => ({ ...first.variants[0], id: String(gib), label: `S${gib}`,
+  first.variants = [8, 9].map((gib) => ({ ...itemAt(first.variants, 0), id: String(gib), label: `S${gib}`,
     estimated_resident_weight_bytes: gib * 2 ** 30,
     configuration: { status: 'recommended', recommendation: 'three_stars', reasons: [],
       required_memory_bytes: gib * 2 ** 30, available_memory_bytes: 10 * 2 ** 30 } }));
-  first.configuration = first.variants[0].configuration;
+  first.configuration = itemAt(first.variants, 0).configuration;
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
   render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   await screen.findByText('S8');
@@ -429,7 +435,7 @@ it('cancels catalog requests and polling on unmount', async () => {
   const onError = vi.fn();
   const view = render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={onError} onJobCreated={vi.fn()} tr={(_, en) => en} />);
   await act(async () => {});
-  const signal = vi.mocked(modelsApi.officialHubModels).mock.calls[0][1]!;
+  const signal = itemAt(vi.mocked(modelsApi.officialHubModels).mock.calls, 0)[1]!;
   view.unmount();
   expect(signal.aborted).toBe(true);
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
@@ -460,7 +466,7 @@ it('does not discard a source detail request when the catalog is updated', async
       provider: 'huggingface', repo_id: alternate.repo_id, revision: alternate.revision,
       downloads: 0, likes: 0, total_bytes: 42, files: [], tags: [], architectures: [],
       modalities: [], gated: false,
-      variants: [{ ...initial.data[0].variants[0], label: 'Alternate S4' }],
+      variants: [{ ...itemAt(initial.data[0].variants, 0), label: 'Alternate S4' }],
     });
   });
   expect(screen.getByRole('combobox', { name: 'Download source' })).toHaveValue('1');
@@ -492,12 +498,12 @@ it.each([
   data.system = { ...data.system, memory_pools: pools, runtime_memory_budget_bytes: 96 * 2 ** 30 };
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
   render(<ModelBrowser tab="official" onTabChange={vi.fn()} onError={vi.fn()} onJobCreated={vi.fn()} tr={(_, en) => en} />);
-  await screen.findByText(capacities[0]);
+  await screen.findByText(itemAt(capacities, 0));
   const rows = document.querySelectorAll('.detected-memory-pool');
   expect(rows).toHaveLength(capacities.length);
   rows.forEach((row, index) => {
-    expect(row.querySelector('strong')).toHaveTextContent(capacities[index]);
-    expect(row.querySelector('small')).toHaveTextContent(bandwidths[index]);
+    expect(row.querySelector('strong')).toHaveTextContent(itemAt(capacities, index));
+    expect(row.querySelector('small')).toHaveTextContent(itemAt(bandwidths, index));
   });
   expect(screen.queryByText('96.0 GiB')).not.toBeInTheDocument();
   expect(screen.queryByText('614 GiB/s')).not.toBeInTheDocument();

@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import { expect, test } from '@playwright/test';
 import { analysisModels, nativeAnalysis } from './catalogFixtures';
 import { mockStudioServer } from './mockServer';
@@ -7,7 +8,7 @@ for (const mode of ['light', 'dark', 'system-light', 'system-dark'] as const) {
   test(`layer budget uses red FFN, blue Attention and purple Total (${mode})`, async ({ page }, testInfo) => {
     const dark = mode.endsWith('dark');
     const theme = mode.startsWith('system') ? 'system' : mode;
-    await mockStudioServer(page, { models: [analysisModels()[1]], analysis: nativeAnalysis(analysisFixture(true)) });
+    await mockStudioServer(page, { models: [itemAt(analysisModels(), 1)], analysis: nativeAnalysis(analysisFixture(true)) });
     await page.emulateMedia({ colorScheme: dark ? 'dark' : 'light' });
     await page.addInitScript(value => { localStorage.setItem('tyloinfer.studio.generation.v1', JSON.stringify({ language: 'en', theme: value })); }, theme);
     await page.goto('/analysis');
@@ -18,7 +19,7 @@ for (const mode of ['light', 'dark', 'system-light', 'system-dark'] as const) {
       ['ffn', dark ? 'rgb(223, 138, 135)' : 'rgb(189, 85, 85)'],
       ['attention', dark ? 'rgb(120, 171, 223)' : 'rgb(57, 121, 186)'],
       ['total', dark ? 'rgb(185, 155, 224)' : 'rgb(134, 96, 176)'],
-    ]) {
+    ] as const) {
       await expect(chart.locator(`.budget-series-${kind} .budget-line`)).toHaveCSS('stroke', color);
       await expect(chart.locator(`.budget-series-${kind} .budget-dot`).first()).toHaveCSS('fill', color);
       await expect(chart.locator(`.budget-legend .budget-series-${kind} i`)).toHaveCSS('background-color', color);

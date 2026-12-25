@@ -1,3 +1,4 @@
+import { itemAt } from '../../../shared/tests/itemAt.ts';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { PrefixCacheInventoryPanel } from './PrefixCacheInventoryPanel';
@@ -152,8 +153,8 @@ it('keeps other cache groups inspectable when clearing cancels an in-flight prev
     .mockReturnValueOnce(new Promise((done) => { resolve = done; }));
   render(<PrefixCacheInventoryPanel />);
   await screen.findByText('Qwen-Test');
-  fireEvent.click(screen.getAllByRole('button', { name: 'Inspect' })[0]);
-  fireEvent.click(screen.getAllByRole('button', { name: 'Clear' })[0]);
+  fireEvent.click(itemAt(screen.getAllByRole('button', { name: 'Inspect' }), 0));
+  fireEvent.click(itemAt(screen.getAllByRole('button', { name: 'Clear' }), 0));
   await waitFor(() => { expect(api.refresh).toHaveBeenCalledWith(false); });
   await waitFor(() => { expect(screen.queryByText('Qwen-Test')).not.toBeInTheDocument(); });
   expect(screen.getByRole('button', { name: 'Inspect' })).toBeEnabled();
@@ -164,7 +165,7 @@ it('keeps other cache groups inspectable when clearing cancels an in-flight prev
 it('replaces the inventory and aborts old polling when changing servers', async () => {
   const view = render(<PrefixCacheInventoryPanel />);
   await screen.findByText('Qwen-Test');
-  const signal = api.entries.mock.calls[0][2] as AbortSignal;
+  const signal = itemAt(api.entries.mock.calls, 0)[2] as AbortSignal;
   api.entries.mockResolvedValue({ ...inventory, directory: '/new/prefix',
     data: [{ ...inventory.data[0], id: 'new', model_name: 'New model' }] });
   state.connectionRevision = 1;
@@ -231,7 +232,7 @@ it('aborts a pending prefix decode when the panel unmounts', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Inspect' }));
   fireEvent.click(await screen.findByRole('button', { name: 'View text' }));
   await waitFor(() => expect(api.text).toHaveBeenCalledTimes(1));
-  const signal = api.text.mock.calls[0][3];
+  const signal = itemAt(api.text.mock.calls, 0)[3];
   view.unmount();
   expect(signal.aborted).toBe(true);
   expect(toast.error).not.toHaveBeenCalled();
@@ -247,7 +248,7 @@ it('limits simultaneous cache scans, preserves pagination order and cancels sibl
     return { matched: 2, entries: [{ id: id + '-' + (query.offset ?? 0) }] } as CacheInventory;
   });
   expect(peak).toBeLessThanOrEqual(4);
-  expect(pages.map(p => p.entries[1].id)).toEqual(models.map(m => m.id + '-1'));
+  expect(pages.map(p => itemAt(p.entries, 1).id)).toEqual(models.map(m => m.id + '-1'));
   let cancelled = 0;
   await expect(readPrefixPages(models, undefined, undefined, async (id, _, signal) => {
     if (id === '0') throw new Error('scan failed');

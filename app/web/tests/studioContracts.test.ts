@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -24,7 +25,7 @@ function readSources(...paths: string[]): string {
 
 function readStyles(path = join(sourceRoot, 'styles.css')): string {
   return readFileSync(path, 'utf8').replace(/@import\s+['"]([^'"]+)['"];/g, (_match, target: string) =>
-    readStyles(target.startsWith('@shared/') ? resolve(otherRoots[0], target.slice(8)) : resolve(dirname(path), target)),
+    readStyles(target.startsWith('@shared/') ? resolve(itemAt(otherRoots, 0), target.slice(8)) : resolve(dirname(path), target)),
   );
 }
 
@@ -266,7 +267,7 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
       ['PrefixCacheSettingsPanel', 'features/connections/PrefixCacheSettingsPanel.tsx', 'Persistent prefix cache'],
       ['InferencePolicyPanel', 'features/connections/InferencePolicyView.tsx', 'Inference controls'],
       ['RemoteRoutingPanel', 'features/connections/RemoteRoutingView.tsx', 'Remote routing'],
-    ]) {
+    ] as const) {
       expect(connection).toContain(`<${component} />`);
       expect(readSources(path)).toContain(label);
     }

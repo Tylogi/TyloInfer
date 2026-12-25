@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeInspection } from '../../shared/inference/models/analysis.ts';
@@ -47,8 +48,8 @@ test('non-TQ tensors keep the Python analysis behavior', () => {
       granularity: 'tensor',
     },
   );
-  assert.equal(result.experts[1].projection, 'up');
-  assert.equal(result.experts[1].expert, 0);
+  assert.equal(itemAt(result.experts, 1).projection, 'up');
+  assert.equal(itemAt(result.experts, 1).expert, 0);
 });
 
 test('native TQ tensors prefer expertBytes and granularity and strip internal fields', () => {
@@ -86,7 +87,7 @@ test('native TQ tensors prefer expertBytes and granularity and strip internal fi
       [1, 'up', 40],
     ],
   );
-  const gate = result.experts[0];
+  const gate = itemAt(result.experts, 0);
   assert.equal(gate.parameters, 4 * 16);
   assert.equal(gate.bitsPerWeight, (8 * 10) / 64);
   assert.equal(gate.granularity, 'row');

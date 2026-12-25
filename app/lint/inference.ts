@@ -1,7 +1,7 @@
 import { ESLintUtils } from '@typescript-eslint/utils';
 import ts from 'typescript';
 
-function annotation(node: ts.Node) {
+function annotation(node: ts.Node): [number, number] | undefined {
   if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
     const args = node.typeArguments;
     if (!args?.length || !node.arguments) return;
@@ -60,7 +60,7 @@ function probe(program: ts.Program) {
     if (!file || file.isDeclarationFile) continue;
     const nodes = new Map<number, ts.Node>();
     const parts: string[] = [];
-    const edits = new Map<ts.Node, number[]>();
+    const edits = new Map<ts.Node, [number, number]>();
     let end = 0;
     function collect(node: ts.Node) {
       const range = annotation(node);
@@ -97,7 +97,7 @@ function probe(program: ts.Program) {
     const file = inferred.getSourceFile(name);
     if (!nodes || !file || inferred.getSyntacticDiagnostics(file).length) return [];
     const errors = inferred.getSemanticDiagnostics(file);
-    const ranges: number[][] = [];
+    const ranges: [number, number][] = [];
     const compare = (node: ts.Node) => {
       const original = nodes.get(key(node));
       if (

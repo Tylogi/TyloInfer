@@ -1,3 +1,4 @@
+import { itemAt } from '../../tests/itemAt.ts';
 import { expect, it } from 'vitest';
 import { analysisFixture } from '../../tests/fixtures/checkpointAnalysis';
 import { architectureReference, architectureSchedule, architectureViews } from '@shared/features/analysis/architectureData';
@@ -37,7 +38,7 @@ it('does not add PLE, GR, MTP or shared experts to a dense checkpoint without th
   expect(views.find(view => view.id === 'gdn')?.nodes.find(node => node.id === 'norm')?.title).toBe('GroupedRMSNorm');
   expect(views.find(view => view.id === 'gdn')?.nodes.find(node => node.id === 'norm')?.detail).toBe('⊙ SiLU(Gate)');
   expect(views.find(view => view.id === 'attention')?.nodes.find(node => node.id === 'cache')?.detail).toBe('GroupedRMSNorm · KV Cache');
-  expect(views[0].edges.filter(edge => edge.residual).map(edge => [edge.from, edge.to])).toEqual([
+  expect(itemAt(views, 0).edges.filter(edge => edge.residual).map(edge => [edge.from, edge.to])).toEqual([
     ['streams', 'write-attn'], ['write-attn', 'write-ffn'],
   ]);
   expect(architectureReference(analysis)).toBeNull();
@@ -45,11 +46,11 @@ it('does not add PLE, GR, MTP or shared experts to a dense checkpoint without th
 
 it('keeps non-periodic layer distributions and PLE injection layer IDs', () => {
   const analysis = analysisFixture();
-  analysis.layers[0].attention_type = 'QSA';
+  itemAt(analysis.layers, 0).attention_type = 'QSA';
   expect(architectureSchedule(analysis)).toBe('GDN × 9 · QSA × 3');
   analysis.tensors.push({ name: 'ple', layer: 1, category: 'ple', projection: 'ngram', shape: [2, 8], parameters: 16, stored_bytes: 8, bpw: 4, format: 'NINTv2' });
   const views = architectureViews(analysis, tr);
-  expect(views[0].nodes.find(node => node.id === 'ple')?.detail).toBe('L1');
+  expect(itemAt(views, 0).nodes.find(node => node.id === 'ple')?.detail).toBe('L1');
   expect(views.find(view => view.id === 'ple')?.nodes.find(node => node.id === 'sum')?.detail).toBe('L1');
 });
 

@@ -107,7 +107,7 @@ export const typeShapes = ESLintUtils.RuleCreator.withoutDocs({
         const ref = nodes.get(node);
         const name = ref.typeName.getText();
         if (single.has(ref)) context.report({ node, messageId: 'single', data: { name } });
-        if (!ref.typeArguments?.length || !['Pick', 'Omit', 'ReturnType'].includes(name)) return;
+        if (!ref.typeArguments?.[0] || !['Pick', 'Omit', 'ReturnType'].includes(name)) return;
         const symbol = checker.getSymbolAtLocation(ref.typeName);
         if (
           !symbol?.declarations?.some((d) => program.isSourceFileDefaultLibrary(d.getSourceFile()))
@@ -117,7 +117,7 @@ export const typeShapes = ESLintUtils.RuleCreator.withoutDocs({
         const result = checker.getTypeFromTypeNode(ref);
         if (name === 'ReturnType') {
           const signatures = source.getCallSignatures();
-          if (signatures.length !== 1 || !signatures[0].declaration) return;
+          if (signatures.length !== 1 || !signatures[0]?.declaration) return;
           const declared = signatures[0].getDeclaration().type;
           if (
             !declared ||

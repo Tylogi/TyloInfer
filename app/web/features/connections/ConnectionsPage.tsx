@@ -224,6 +224,13 @@ export function ConnectionsPage() {
   }
 
 
+  const sections: [string, string][] = [
+    ['general', tr('常用', 'General')],
+    ['cache', tr('缓存', 'Cache')],
+    ['optimizations', tr('优化包', 'Optimizations')],
+  ];
+  if (capabilities.remoteRouting) sections.push(['advanced', tr('高级', 'Advanced')]);
+
   return (
     <section className="dashboard-view service-view">
       <ScreenHeader
@@ -234,10 +241,7 @@ export function ConnectionsPage() {
         )}
       />
       <div className="configuration-tabs" role="tablist" aria-label={tr('服务设置分类', 'Service settings sections')}>
-        {[
-          ['general', tr('常用', 'General')], ['cache', tr('缓存', 'Cache')], ['optimizations', tr('优化包', 'Optimizations')],
-          ...(capabilities.remoteRouting ? [['advanced', tr('高级', 'Advanced')]] : []),
-        ].map(([value, label], index, sections) => <button key={value} type="button" role="tab"
+        {sections.map(([value, label], index) => <button key={value} type="button" role="tab"
           id={`service-tab-${value}`} aria-selected={section === value} aria-controls={`service-section-${value}`}
           tabIndex={section === value ? 0 : -1}
           onClick={() => { setSection(value); setVisited(current => current.includes(value) ? current : [...current, value]); }}
@@ -247,7 +251,8 @@ export function ConnectionsPage() {
                 : event.key === 'Home' ? 0 : event.key === 'End' ? sections.length - 1 : null;
             if (next == null) return;
             event.preventDefault();
-            const target = sections[next][0];
+            const target = sections[next]?.[0];
+            if (!target) return;
             setSection(target); setVisited(current => current.includes(target) ? current : [...current, target]);
             document.getElementById(`service-tab-${target}`)?.focus();
           }}>{label}</button>)}

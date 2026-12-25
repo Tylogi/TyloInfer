@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useEffect } from 'react';
@@ -70,7 +71,7 @@ it('tracks maximize and focus changes and releases its listener', async () => {
   native.onWindowMaximizedChanged.mockReturnValue(unsubscribe);
   const view = mount();
   await waitFor(() => { expect(native.onWindowMaximizedChanged).toHaveBeenCalledOnce(); });
-  act(() => { native.onWindowMaximizedChanged.mock.calls[0][0](true); });
+  act(() => { itemAt(native.onWindowMaximizedChanged.mock.calls, 0)[0](true); });
   await screen.findByRole('button', { name: 'Restore window' });
   act(() => { window.dispatchEvent(new Event('blur')); });
   expect(view.container.querySelector('.desktop-window')).toHaveAttribute('data-window-focused', 'false');

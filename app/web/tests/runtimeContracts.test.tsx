@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import type { JobState } from '../stores/jobStore';
 
 import { act, render, renderHook, screen } from '@testing-library/react';
@@ -177,7 +178,7 @@ describe('useChatInference', () => {
     runtime.selectedModel = 'unloaded';
     rerender();
     expect(result.current.attachmentAccept).not.toContain('video/*');
-    history[0].parts.push({ type: 'generated_audio', channels: 1, sample_rate_hz: 16000,
+    itemAt(history, 0).parts.push({ type: 'generated_audio', channels: 1, sample_rate_hz: 16000,
       media: { id: 'b', sha256: 'b', mime_type: 'audio/wav', byte_size: 1 } });
     expect(result.current.mediaCombinationError(history, pending)).toContain('text or images');
   });

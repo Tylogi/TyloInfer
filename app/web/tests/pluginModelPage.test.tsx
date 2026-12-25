@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import * as fixture from '../../plugins/client/tests/page-fixtures';
 import type { PageView, PageValues } from '../../plugins/client/page-api';
 import { artifactView } from '@shared/views/nativeViews';
@@ -95,7 +96,7 @@ it('ignores a late response after switching models', async () => {
   const { result, rerender } = renderHook((model) => usePageRead(api, 'overview', 0, model), {
     initialProps: 'first',
   });
-  const signal = page.mock.calls[0][2];
+  const signal = itemAt(page.mock.calls, 0)[2];
   await act(async () => { rerender('second'); });
   expect(signal?.aborted).toBe(true);
   expect(page).toHaveBeenLastCalledWith(

@@ -1,3 +1,4 @@
+import { itemAt } from '../../../shared/tests/itemAt.ts';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { LogsPage } from './LogsPage';
@@ -43,7 +44,7 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 it('keeps a known model name when subsequent request snapshots omit it', () => {
-  const first = requestRecords([snapshot(1)])[0];
+  const first = itemAt(requestRecords([snapshot(1)]), 0);
   const next = { ...first, model: null, request: { id: first.request.id, finish_reason: 'stop' } };
   expect(mergeRequestRecords([first, next])[0]).toMatchObject({ model: 'Qwen3.8',
     request: { decode_tps: 60, finish_reason: 'stop' } });
@@ -95,7 +96,7 @@ it('expands raw fields and copies the actual selected event', async () => {
   expect(screen.getByText('Raw record')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
   await waitFor(() => { expect(copy).toHaveBeenCalled(); });
-  expect(JSON.parse(copy.mock.calls[0][0])).toMatchObject({ sequence: 3, level: 'error', message: 'PLE failed' });
+  expect(JSON.parse(itemAt(copy.mock.calls, 0)[0])).toMatchObject({ sequence: 3, level: 'error', message: 'PLE failed' });
 });
 
 it('deduplicates request snapshots per instance and keeps the latest measurements', () => {
@@ -110,10 +111,10 @@ it('preserves native measurements when a later request snapshot is partial', () 
   latest.values.last_request = { id: 'request-one', finish_reason: 'stop' };
   const combined = requestRecords([latest, old]);
   expect(combined).toHaveLength(1);
-  expect(combined[0].request).toMatchObject({ decode_tps: 60, completion_tokens: 128, finish_reason: 'stop' });
+  expect(itemAt(combined, 0).request).toMatchObject({ decode_tps: 60, completion_tokens: 128, finish_reason: 'stop' });
   const previous = requestRecords([old]);
   const next = requestRecords([latest]);
-  expect(mergeRequestRecords([...previous, ...next])[0].request).toMatchObject({ decode_tps: 60, finish_reason: 'stop' });
+  expect(itemAt(mergeRequestRecords([...previous, ...next]), 0).request).toMatchObject({ decode_tps: 60, finish_reason: 'stop' });
 });
 
 it('keeps the precise completion time when a later native status rounds it down to seconds', () => {
@@ -124,8 +125,8 @@ it('keeps the precise completion time when a later native status rounds it down 
   const status = snapshot(3);
   status.values.last_request = { id: 'newer', completed_at: 100, decode_tps: 60 };
   const records = requestRecords([older, latest, status]);
-  expect(records[0].request).toMatchObject({ id: 'newer', completed_at: 100.9, decode_tps: 60 });
-  expect(mergeRequestRecords([...requestRecords([older, latest]), ...requestRecords([status])])[0].request.id).toBe('newer');
+  expect(itemAt(records, 0).request).toMatchObject({ id: 'newer', completed_at: 100.9, decode_tps: 60 });
+  expect(itemAt(mergeRequestRecords([...requestRecords([older, latest]), ...requestRecords([status])]), 0).request.id).toBe('newer');
 });
 
 it('does not infer a non-streaming request from unavailable transport metadata', async () => {
@@ -198,7 +199,7 @@ it('stops polling on navigation and aborts owned requests', async () => {
   vi.useFakeTimers();
   const view = render(<LogsPage />);
   await act(async () => {});
-  const signal = vi.mocked(runtimeApi.runtimeLogs).mock.calls[0][1];
+  const signal = itemAt(vi.mocked(runtimeApi.runtimeLogs).mock.calls, 0)[1];
   expect(signal?.aborted).toBe(false);
   view.unmount();
   expect(signal?.aborted).toBe(true);
@@ -458,8 +459,8 @@ it('fetches only new records after the initial window and merges them without du
   vi.mocked(runtimeApi.runtimeLogs).mockResolvedValue([event(4, 'info', 'New event')]);
   vi.mocked(runtimeApi.runtimeMetrics).mockResolvedValue([snapshot(3, 'b')]);
   await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
-  expect(vi.mocked(runtimeApi.runtimeLogs).mock.calls[1][2]).toBe(3);
-  expect(vi.mocked(runtimeApi.runtimeMetrics).mock.calls[1][2]).toEqual(expect.any(String));
+  expect(itemAt(vi.mocked(runtimeApi.runtimeLogs).mock.calls, 1)[2]).toBe(3);
+  expect(itemAt(vi.mocked(runtimeApi.runtimeMetrics).mock.calls, 1)[2]).toEqual(expect.any(String));
   expect(screen.getByText('Model loaded')).toBeInTheDocument();
   expect(screen.getByText('New event')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('tab', { name: /Requests/ }));
@@ -474,12 +475,12 @@ it('catches up to the latest window when more than 500 events accumulate between
     .mockResolvedValueOnce(Array.from({ length: 500 }, (_, i) => event(i + 4, 'info', `backlog-${i + 4}`)))
     .mockResolvedValueOnce(Array.from({ length: 500 }, (_, i) => event(i + 504, 'info', `latest-${i + 504}`)));
   await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
-  expect(vi.mocked(runtimeApi.runtimeLogs).mock.calls[2][2]).toBeUndefined();
+  expect(itemAt(vi.mocked(runtimeApi.runtimeLogs).mock.calls, 2)[2]).toBeUndefined();
   expect(view.container.querySelectorAll('.log-event-record')).toHaveLength(500);
   expect(view.container.querySelector('.log-record')).toHaveTextContent('latest-1003');
   expect(screen.queryByText('backlog-503')).not.toBeInTheDocument();
   await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
-  expect(vi.mocked(runtimeApi.runtimeLogs).mock.calls[3][2]).toBe(1003);
+  expect(itemAt(vi.mocked(runtimeApi.runtimeLogs).mock.calls, 3)[2]).toBe(1003);
 });
 
 it('does not move the last retrieved timestamp when both history queries fail', async () => {

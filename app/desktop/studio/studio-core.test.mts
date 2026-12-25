@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import { Database } from '../../shared/inference/db/database.ts';
 import { clientOriginForListener, isLoopbackHost, normalizeHost } from '../../shared/net/listener.ts';
 import { packagedRuntime, engineEnvironment, type RuntimeLookup } from '../../shared/desktop.ts';
@@ -250,7 +251,7 @@ test('Studio starts and stops its bundled Server', async t => {
   assert.equal(status.connection, 'managed');
   assert.equal(status.managed_pid, 4242);
   assert.equal(spawn.mock.callCount(), 1);
-  const [program, args, options] = spawn.mock.calls[0].arguments;
+  const [program, args, options] = itemAt(spawn.mock.calls, 0).arguments;
   assert.equal(args.includes('--origin'), true);
   assert.equal(args.includes('--host'), false);
   assert.equal(program, bundled.program);

@@ -22,6 +22,8 @@ const profile: CacheProfile = {
     },
   ],
 };
+const [rawKv] = profile.components;
+assert.ok(rawKv);
 const inspection = {
   config: { max_position_embeddings: 65536 },
   tensors: { weight: { nbytes: 100 } },
@@ -41,6 +43,8 @@ const hardware: Hardware = {
     },
   ],
 };
+const [gpu] = hardware.devices;
+assert.ok(gpu);
 
 test('an expired device sample cannot determine the next model size', () => {
   const planner = new LoadPlanner(inspection, profile, { ...hardware, stale: true }, true, null);
@@ -233,7 +237,7 @@ test('legacy automatic context finds the later feasible region of the nonmonoton
   const large = { ...profile, max_context: 300000 };
   const memory = {
     ...hardware,
-    devices: [{ ...hardware.devices[0], availableBytes: 2 ** 30 + 100 + 80000 }],
+    devices: [{ ...gpu, availableBytes: 2 ** 30 + 100 + 80000 }],
   };
   const planner = new LoadPlanner(inspection, large, memory, true);
   const plan = planner.plan({ automaticContext: true, reservePercent: 0 });
@@ -257,7 +261,7 @@ test('curved-budget interval pruning allows cold RAM to spill to SSD', () => {
   const memory = {
     ...hardware,
     host: { totalBytes: 0, availableBytes: 0 },
-    devices: [{ ...hardware.devices[0], availableBytes: 2 ** 30 + 100 + 80000 }],
+    devices: [{ ...gpu, availableBytes: 2 ** 30 + 100 + 80000 }],
   };
   const planner = new LoadPlanner(inspection, large, memory, true, 1000000);
   const plan = planner.plan({ automaticContext: true, kvPlacement: 'auto_ssd', reservePercent: 0 });
@@ -283,7 +287,7 @@ test('safe CUDA budgets all contexts without duplicating weights or streamed tab
 });
 
 test('automatic context only selects TurboQuant for GQA, leaving QSA precision to the QSA cache', () => {
-  const component = { ...profile.components[0], group: 'GQA', layers: 1, kv_heads: 2,
+  const component = { ...rawKv, group: 'GQA', layers: 1, kv_heads: 2,
     head_dimension: 256, bytes_per_row: 2048 };
   const gqa = new LoadPlanner(inspection, { ...profile, components: [component] }, hardware, true);
   assert.equal(gqa.plan({ automaticContext: true }).settings.kvQuantizationBits, 8);
@@ -358,7 +362,7 @@ test('MoE counts GPU experts once and streams only checkpoint-backed overflow', 
   const memory = {
     ...hardware,
     host: { totalBytes: 32 * GiB, availableBytes: 32 * GiB },
-    devices: [{ ...hardware.devices[0], totalBytes: 24 * GiB, availableBytes: 24 * GiB }],
+    devices: [{ ...gpu, totalBytes: 24 * GiB, availableBytes: 24 * GiB }],
   };
   const model = { ...inspection, tensors: {
     weight: { nbytes: 4 * GiB }, 'layer.mlp.experts.up': { nbytes: 40 * GiB },
@@ -395,7 +399,7 @@ test('discrete MoE plans reserve offloaded experts before fitting KV and prefix 
     'model.block.0.mlp.experts.up.weight': { nbytes: 48 * GiB },
   } };
   const memory = { ...hardware, host: { totalBytes: 48 * GiB, availableBytes: 48 * GiB } };
-  const cache = { ...profile, components: [{ ...profile.components[0], bytes_per_row: 512 * 1024 }] };
+  const cache = { ...profile, components: [{ ...rawKv, bytes_per_row: 512 * 1024 }] };
   const planner = new LoadPlanner(model, cache, memory, true);
   const settings = { kvPlacement: 'ram' as const, reservePercent: 0 };
   const plan = planner.plan(settings);
@@ -428,7 +432,7 @@ test('discrete MoE plans reserve offloaded experts before fitting KV and prefix 
 });
 
 test('explicit CUDA workspace reserves are respected without changing planner defaults', () => {
-  const small = { ...hardware, devices: [{ ...hardware.devices[0]!, availableBytes: 512 * 1024 ** 2 }] };
+  const small = { ...hardware, devices: [{ ...gpu, availableBytes: 512 * 1024 ** 2 }] };
   const plan = (reserve?: string) => new LoadPlanner(inspection, profile, small, true, null, {
     TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB: reserve,
   }).plan({ contextSize: 128, kvPlacement: 'vram' });

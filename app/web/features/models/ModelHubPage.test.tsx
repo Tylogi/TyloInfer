@@ -1,3 +1,4 @@
+import { itemAt } from '../../../shared/tests/itemAt.ts';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import type { JobResource, OfficialModelList } from '@shared/types/api';
@@ -55,7 +56,7 @@ it('keeps a submitted download on this page, animates into the circle and opens 
   expect(header.children[0]).toBe(screen.getByRole('heading', { name: 'Model browser' }));
   expect(header.children[1]).toHaveClass('download-concurrency');
   expect(header.children[2]).toHaveClass('model-browser-description');
-  expect(header.children[2].querySelector('.download-directory-control')).toBeInTheDocument();
+  expect(itemAt(header.children, 2).querySelector('.download-directory-control')).toBeInTheDocument();
   expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Recommended models', 'Model browser', 'Optimization packages', 'Download queue']);
   const button = await screen.findByRole('button', { name: 'Download' });
   await waitFor(() => { expect(button).toBeEnabled(); });

@@ -1,3 +1,4 @@
+import { itemAt } from '../../../shared/tests/itemAt.ts';
 import { useStudioSharedPresentation } from '../../tests/shared-presentation';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -42,7 +43,7 @@ beforeEach(() => {
 });
 
 it('defaults KV quantization to collapsed and off with TurboQuant 4 bit, then saves the whole state once', async () => {
-  state.instances[0].kv_quantization_supported = true;
+  itemAt(state.instances, 0).kv_quantization_supported = true;
   mocks.profile.mockResolvedValue({ max_context: 262144, fixed_bytes: 29978,
     fixed_components: [{ group: 'QSA', name: 'indexer_tail', bytes: 29978 }], components: [
       { group: 'QSA', name: 'raw_kv', layers: 13, head_dimension: 256, kv_heads: 2, bytes_per_row: 26624,
@@ -75,8 +76,8 @@ it('does not enable KV quantization on an unsupported backend', async () => {
 });
 
 it('defaults CUDA KV to preallocated automatic without SSD and saves placement independently of quantization', async () => {
-  state.instances[0].kv_memory_supported = true;
-  state.instances[0].kv_quantization_supported = true;
+  itemAt(state.instances, 0).kv_memory_supported = true;
+  itemAt(state.instances, 0).kv_quantization_supported = true;
   const { save } = await controls();
   const placement = screen.getByRole('combobox', { name: 'KV placement' });
   const allocation = screen.getByRole('combobox', { name: 'KV allocation' });
@@ -93,8 +94,8 @@ it('defaults CUDA KV to preallocated automatic without SSD and saves placement i
 });
 
 it('keeps independent KV quantization drafts while switching models', async () => {
-  state.instances[0].kv_quantization_supported = true;
-  state.instances.push({ ...state.instances[0], id: 'b', model: 'Model B' });
+  itemAt(state.instances, 0).kv_quantization_supported = true;
+  state.instances.push({ ...itemAt(state.instances, 0), id: 'b', model: 'Model B' });
   render(<ModelContextSettings />);
   const toggle = await screen.findByRole('checkbox', { name: 'Enable KV quantization' });
   await waitFor(() => { expect(toggle).toBeEnabled(); });
@@ -127,7 +128,7 @@ it('keeps global policy separate without fetching per-model capabilities or cach
 });
 
 it('edits only the requested model without another model selector or global controls', async () => {
-  state.instances.push({ ...state.instances[0], id: 'b', model: 'Model B' });
+  state.instances.push({ ...itemAt(state.instances, 0), id: 'b', model: 'Model B' });
   render(<ModelContextSettings scope="model" modelName="Model B" />);
   await waitFor(() => { expect(screen.getByRole('button', { name: 'Save to this model' })).toBeEnabled(); });
   expect(mocks.info).toHaveBeenCalledExactlyOnceWith('b');
@@ -270,7 +271,7 @@ it('keeps estimates and unsaved context drafts independent for multiple models',
 });
 
 it('saves context, YaRN and streaming in one request and shows SSD estimates only when enabled', async () => {
-  state.instances[0].qsa_kv_offload_supported = true;
+  itemAt(state.instances, 0).qsa_kv_offload_supported = true;
   const { input, toggle, save } = await controls();
   const summary = screen.getByLabelText('Model A final state');
   expect(summary).not.toHaveTextContent('SSD');
@@ -293,7 +294,7 @@ it('saves context, YaRN and streaming in one request and shows SSD estimates onl
 
 it('saves discrete-device VRAM and RAM KV budgets together and shows the three tiers', async () => {
   state.runtime = { state: 'ready', backend: 'cuda', memory_architecture: 'discrete' };
-  state.instances[0].qsa_kv_offload_supported = true;
+  itemAt(state.instances, 0).qsa_kv_offload_supported = true;
   const { save } = await controls();
   fireEvent.click(screen.getByRole('checkbox', { name: 'Enable streaming sparse attention' }));
   fireEvent.change(screen.getByRole('spinbutton', { name: 'Resident VRAM KV budget' }), { target: { value: '0.5' } });

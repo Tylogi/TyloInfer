@@ -1,3 +1,4 @@
+import { itemAt } from '../../tests/itemAt.ts';
 import { expect, it } from 'vitest';
 import type { ModelArtifact } from '@shared/types/api';
 import { checkpointModelName, groupCheckpoints } from '@shared/features/models/checkpointGroups';
@@ -36,9 +37,9 @@ it('groups architecture families and base models across precision formats withou
   ];
   const groups = groupCheckpoints(items);
   expect(groups.map(group => group.name)).toEqual(['Qwen', 'DeepSeek']);
-  expect(groups[0].models.map(group => group.name)).toEqual(['Qwen3.8-Flash-Next', 'Qwen3.8-27B']);
-  expect(groups[0].models[0].artifacts).toEqual([items[0], items[3], items[5]]);
-  expect(groups[0].models[1].artifacts).toEqual([items[2], items[4]]);
+  expect(itemAt(groups, 0).models.map(group => group.name)).toEqual(['Qwen3.8-Flash-Next', 'Qwen3.8-27B']);
+  expect(itemAt(itemAt(groups, 0).models, 0).artifacts).toEqual([items[0], items[3], items[5]]);
+  expect(itemAt(itemAt(groups, 0).models, 1).artifacts).toEqual([items[2], items[4]]);
   expect(groups.map(group => group.count)).toEqual([5, 1]);
 });
 
@@ -48,7 +49,7 @@ it('never infers parameter size from file bytes or combines different generation
     artifact('Qwen3.5-27B-Q4_K_M'), artifact('Qwen3.8-27B-Instruct-Q4_K_M'),
     artifact('Qwen3.8-27B-DFlash2-Q8_0'),
   ]);
-  expect(groups[0].models).toHaveLength(5);
+  expect(itemAt(groups, 0).models).toHaveLength(5);
 });
 
 it('uses architecture before names and preserves unrecognized model names in safe fallback groups', () => {
@@ -58,13 +59,13 @@ it('uses architecture before names and preserves unrecognized model names in saf
     artifact('Unidentified A', ''), artifact('Unidentified B', 'unknown'),
   ]);
   expect(groups.map(group => group.name)).toEqual(['DeepSeek', 'llama', 'Gemma', null]);
-  expect(groups[0].models).toHaveLength(2);
-  expect(groups[3].models).toHaveLength(2);
+  expect(itemAt(groups, 0).models).toHaveLength(2);
+  expect(itemAt(groups, 3).models).toHaveLength(2);
 });
 
 it('keeps the caller’s sorting order inside each group, including incomplete models', () => {
   const items = [artifact('Qwen3.8-27B-Q8'), { ...artifact('Qwen3.8-27B-Q4'), complete: false, missing_shards: 1 }];
-  expect(groupCheckpoints(items)[0].models[0].artifacts).toEqual(items);
+  expect(itemAt(itemAt(groupCheckpoints(items), 0).models, 0).artifacts).toEqual(items);
   expect(groupCheckpoints([])).toEqual([]);
 });
 
@@ -74,9 +75,9 @@ it('places independently usable tables under the same base model as its quantize
     { ...artifact('Qwen3.8-Flash-Next-Engram-MXFP8'), asset_kind: 'engram' as const }];
   const groups = groupCheckpoints(items);
   expect(groups).toHaveLength(1);
-  expect(groups[0].models).toHaveLength(1);
-  expect(groups[0].models[0].name).toBe('Qwen3.8-Flash-Next');
-  expect(groups[0].models[0].artifacts).toEqual(items);
+  expect(itemAt(groups, 0).models).toHaveLength(1);
+  expect(itemAt(itemAt(groups, 0).models, 0).name).toBe('Qwen3.8-Flash-Next');
+  expect(itemAt(itemAt(groups, 0).models, 0).artifacts).toEqual(items);
 });
 
 it('groups DFlash2 assets with their declared target, even when the draft directory is renamed', () => {
@@ -90,8 +91,8 @@ it('groups DFlash2 assets with their declared target, even when the draft direct
   const unknown = draft('unknown-draft');
   const groups = groupCheckpoints([flashDraft, flash, dense, denseDraft, unknown]);
   expect(groups.map(group => group.name)).toEqual(['Qwen', 'dflash2']);
-  expect(groups[0].models.map(group => [group.name, group.artifacts])).toEqual([
+  expect(itemAt(groups, 0).models.map(group => [group.name, group.artifacts])).toEqual([
     ['Qwen3.8-Flash-Next', [flashDraft, flash]], ['Qwen3.8-27B', [dense, denseDraft]],
   ]);
-  expect(groups[1].models[0].artifacts).toEqual([unknown]);
+  expect(itemAt(itemAt(groups, 1).models, 0).artifacts).toEqual([unknown]);
 });

@@ -4,7 +4,7 @@ for (const language of ['zh-CN', 'en'] as const) {
   test(`service and download numeric controls keep the system font and fit their panels (${language})`, async ({ page }) => {
     await mockStudioServer(page, { language });
     for (const [path, selector] of [['/runtime', 'input[type="number"]'], ['/model-hub', '.download-concurrency select'],
-      ['/models', '.model-library-summary strong'], ['/resources', '.resource-monitor-metric strong']]) {
+      ['/models', '.model-library-summary strong'], ['/resources', '.resource-monitor-metric strong']] as const) {
       await page.goto(path);
       const numeric = page.locator(selector).first();
       await expect(numeric).toBeVisible();

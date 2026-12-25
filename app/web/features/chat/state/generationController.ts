@@ -108,11 +108,13 @@ export class GenerationController {
   private active: GenerationRun | null = null;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(
-    private callbacks: GenerationCallbacks,
-    private dependencies: GenerationServices = services,
-  ) {}
+  private callbacks: GenerationCallbacks;
+  private dependencies: GenerationServices;
 
+  constructor(callbacks: GenerationCallbacks, dependencies: GenerationServices = services) {
+    this.callbacks = callbacks;
+    this.dependencies = dependencies;
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);

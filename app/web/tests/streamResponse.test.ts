@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../shared/api/client';
 import { streamResponse } from '../shared/api/responses';
@@ -24,7 +25,7 @@ describe('native session generation', () => {
     expect(onAccepted).toHaveBeenCalledOnce();
     expect(frames.mock.calls.map(([f]) => f.payload.type)).toEqual(['session.state', 'response.text.delta', 'response.completed']);
     expect(fetch).toHaveBeenCalledOnce();
-    const [url, init] = vi.mocked(fetch).mock.calls[0];
+    const [url, init] = itemAt(vi.mocked(fetch).mock.calls, 0);
     expect(url).toContain('/api/sessions/session-1/generate');
     expect(JSON.parse(String(init?.body))).toMatchObject({ model: 'model-a', requestId: 'request-1', expectedRevision: 0,
       options: { maxTokens: 128, enableMtp: false }, messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }] });
@@ -34,13 +35,13 @@ describe('native session generation', () => {
     const frames = vi.fn();
     await streamResponse('session-1', request, frames, new AbortController().signal);
     expect(frames.mock.calls.map(([f]) => f.payload.type)).toContain('response.tool_call.delta');
-    expect(frames.mock.calls[1][0].payload.delta).toBe('Thinking');
+    expect(itemAt(frames.mock.calls, 1)[0].payload.delta).toBe('Thinking');
   });
   it('handles interruption as a terminal state', async () => {
     respondWith([{ ...completed, request: { requestId: 'request-1', state: 'interrupted' } }]);
     const frames = vi.fn();
     await streamResponse('session-1', request, frames, new AbortController().signal);
-    expect(frames.mock.calls[0][0].payload.type).toBe('response.interrupted');
+    expect(itemAt(frames.mock.calls, 0)[0].payload.type).toBe('response.interrupted');
   });
   it('does not accept or retry an HTTP rejection', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: 'busy', message: 'model busy' } }), { status: 503 })));

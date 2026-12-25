@@ -43,6 +43,7 @@ export async function mockTransfer(page: Page, job: DownloadSnapshot) {
 export async function mockRepository(page: Page, names: string[]) {
   await page.route(/\/api\/hub\/(huggingface|modelscope)\/[^/?]+(?:\?.*)?$/, route => {
     const [, , , provider, encoded] = new URL(route.request().url()).pathname.split('/');
+    if (!encoded) throw new Error('Missing repository in mock request');
     const repository = decodeURIComponent(encoded);
     return route.fulfill({ json: { provider, repository, revision: 'main', tags: ['gguf'], downloads: 1,
       likes: 1, description: 'Repository fixture', files: names.map(path => ({

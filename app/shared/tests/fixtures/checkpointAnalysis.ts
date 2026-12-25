@@ -1,6 +1,6 @@
 import type { AnalysisExpert, AnalysisTensor, CheckpointAnalysis, ModelArtifact } from '@shared/types/api';
 
-export const analysisArtifacts: ModelArtifact[] = [
+export const analysisArtifacts: [ModelArtifact, ModelArtifact, ModelArtifact] = [
   { id: 'a'.repeat(32), name: 'Qwen3.8-Flash-Next-EWQ-MFQ-S4-L', architecture: 'qwen4_exp', format: 'tq', shard_count: 6,
     total_bytes: 110e9, tensor_count: 1342, record_count: 1348, dtypes: ['MFE', 'NINT'], complete: true, loadable: true, modified_at: '2026-10-01T00:00:00Z' },
   { id: 'b'.repeat(32), name: 'Dense checkpoint', architecture: 'qwen3_5', format: 'tq', shard_count: 1,

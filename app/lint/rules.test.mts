@@ -109,6 +109,7 @@ await test('app rules use the project, preserve inference boundaries and flag in
       overrideConfig: { languageOptions: { parserOptions: { tsconfigRootDir: cwd } } },
     });
     const [result] = await eslint.lintFiles([path]);
+    assert.ok(result);
     return result;
   }
   const result = await lint('../eslint.config.mjs');

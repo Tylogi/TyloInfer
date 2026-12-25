@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import type { ChildrenProps } from '@shared/presentation';
 
 import { act, renderHook, waitFor } from '@testing-library/react';
@@ -102,11 +103,11 @@ it.each([
   let sending!: Promise<void>;
   act(() => { sending = result.current.chat.send('hello', accepted); });
   await waitFor(() => { expect(mocks.start).toHaveBeenCalledOnce(); });
-  expect(mocks.start.mock.calls[0][1].include_reasoning_history).toBe(!excludeReasoning);
+  expect(itemAt(mocks.start.mock.calls, 0)[1].include_reasoning_history).toBe(!excludeReasoning);
   expect(mocks.start).toHaveBeenCalledWith(session.id, expect.objectContaining({ expected_revision: 7, system_prompt: prompt.trim(), sampling: expect.objectContaining({ max_tokens: 65536 }), input: [{ type: 'text', text: 'hello' }] }), expect.any(Function));
   expect(useConversationStore.getState().messages).toEqual([previous, expect.objectContaining({ role: 'user', parent_id: previous.id, parts: [{ type: 'text', text: 'hello' }] })]);
   expect(accepted).not.toHaveBeenCalled();
-  await act(async () => { mocks.start.mock.calls[0][2](); pending.resolve(); await sending; });
+  await act(async () => { itemAt(mocks.start.mock.calls, 0)[2](); pending.resolve(); await sending; });
   expect(accepted).toHaveBeenCalledOnce();
 });
 
@@ -125,9 +126,9 @@ it('图片预览上传后以带尺寸的类型化片段发送，接受后释放�
   await act(async () => result.current.chat.send('describe', vi.fn()));
   expect(mediaApi.uploadMedia).toHaveBeenCalledExactlyOnceWith(file);
   expect(close).toHaveBeenCalledOnce();
-  expect(mocks.start.mock.calls[0][1].input).toEqual([{ type: 'image', media, width: 32, height: 24 }, { type: 'text', text: 'describe' }]);
+  expect(itemAt(mocks.start.mock.calls, 0)[1].input).toEqual([{ type: 'image', media, width: 32, height: 24 }, { type: 'text', text: 'describe' }]);
   expect(result.current.attachments.getAttachments()).toHaveLength(1);
-  act(() => mocks.start.mock.calls[0][2]());
+  act(() => itemAt(mocks.start.mock.calls, 0)[2]());
   expect(result.current.attachments.getAttachments()).toEqual([]);
   expect(revoke).toHaveBeenCalledWith('blob:preview');
 });

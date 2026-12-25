@@ -1,3 +1,4 @@
+import { itemAt } from '../../../../shared/tests/itemAt.ts';
 
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -241,7 +242,7 @@ it('批量删除覆盖第200条之后的会话，先取完分页再删除', asyn
   expect(sessionsApi.listSessions).toHaveBeenNthCalledWith(3, 200);
   expect(sessionsApi.deleteSession).toHaveBeenCalledTimes(201);
   expect(sessionsApi.deleteSession).toHaveBeenLastCalledWith('older-chat');
-  expect(vi.mocked(sessionsApi.listSessions).mock.invocationCallOrder[2]).toBeLessThan(vi.mocked(sessionsApi.deleteSession).mock.invocationCallOrder[0]);
+  expect(vi.mocked(sessionsApi.listSessions).mock.invocationCallOrder[2]).toBeLessThan(itemAt(vi.mocked(sessionsApi.deleteSession).mock.invocationCallOrder, 0));
   expect(result.current.sessions).toEqual([]);
 });
 

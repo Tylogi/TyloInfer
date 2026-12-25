@@ -1,3 +1,4 @@
+import { itemAt } from '../../../shared/tests/itemAt.ts';
 
 import { useRef, useState } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -170,7 +171,7 @@ describe('Toast', () => {
     const closeButtons = screen.getAllByRole('button', { name: '关闭通知' });
     expect(closeButtons).toHaveLength(2);
 
-    await user.click(closeButtons[0]);
+    await user.click(itemAt(closeButtons, 0));
     await waitFor(() => { expect(screen.queryByRole('alert')).not.toBeInTheDocument(); });
     expect(screen.getByRole('status')).toHaveTextContent('配置已保存');
   });
@@ -199,13 +200,13 @@ describe('Toast', () => {
     act(() => {
       toast.info('旧提示', { id: 'replaceable', duration: 1000 });
     });
-    const oldRevision = useToastStore.getState().toasts[0].revision;
+    const oldRevision = itemAt(useToastStore.getState().toasts, 0).revision;
     act(() => vi.advanceTimersByTime(900));
 
     act(() => {
       toast.info('新提示', { id: 'replaceable', duration: 1000 });
     });
-    expect(useToastStore.getState().toasts[0].revision).not.toBe(oldRevision);
+    expect(itemAt(useToastStore.getState().toasts, 0).revision).not.toBe(oldRevision);
 
     act(() => {
       vi.advanceTimersByTime(200);

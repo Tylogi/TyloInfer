@@ -81,7 +81,7 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
     const services = ESLintUtils.getParserServices(context);
     const root = context.languageOptions.parserOptions.tsconfigRootDir;
     if (typeof root !== 'string') return {};
-    const layer = (file: string) => relative(root, file).split(sep)[0];
+    const layer = (file: string) => relative(root, file).split(sep)[0] ?? '';
     const from = layer(context.filename);
     const forbidden =
       from === 'shared' ? ['web', 'plugins'] : from === 'web' ? ['plugins'] : ['web'];

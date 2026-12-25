@@ -11,7 +11,10 @@ const preferenceKey = 'tyloinfer-release-check';
 const cacheSeconds = 6 * 60 * 60;
 
 export function compareVersions(left: string, right: string): number {
-  const parts = (value: string) => (/\d+\.\d+\.\d+/.exec(value))?.[0].split('.').map(Number) || [0, 0, 0];
+  const parts = (value: string) => {
+    const [, major, minor, patch] = /(\d+)\.(\d+)\.(\d+)/.exec(value) ?? [];
+    return [Number(major ?? 0), Number(minor ?? 0), Number(patch ?? 0)] as const;
+  };
   const a = parts(left), b = parts(right);
   return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 }
@@ -32,7 +35,7 @@ export function releaseCatalog(payload: unknown): StudioRelease[] {
       page_url: `${releasesPage}/tag/${encodeURIComponent(item.tag_name)}`, prerelease: false, asset: null });
   }
   return values.sort((a, b) => compareVersions(b.version, a.version))
-    .filter((item, index, all) => !index || all[index - 1].version !== item.version);
+    .filter((item, index, all) => all[index - 1]?.version !== item.version);
 }
 
 export function cachedBrowserStatus(): StudioUpdateStatus {

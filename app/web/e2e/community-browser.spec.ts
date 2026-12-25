@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import { expect, test } from '@playwright/test';
 import { download } from './catalogFixtures';
 import { mockStudioServer } from './mockServer';
@@ -109,7 +110,7 @@ test('downloads a complete model folder as one task without sibling weights', as
   await inspector.getByRole('button', { name: 'Download folder 4bit', exact: true }).click();
   await expect.poll(() => downloads.length).toBe(1);
   expect(downloads[0]).toMatchObject({ provider: 'huggingface', repository: 'community/Qwen-MLX', revision: 'main', files: expect.arrayContaining(names) });
-  expect(downloads[0].files).toHaveLength(names.length);
+  expect(itemAt(downloads, 0).files).toHaveLength(names.length);
   await expect(page.locator('.download-circle-count')).toHaveText('1');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

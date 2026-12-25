@@ -55,12 +55,15 @@ export class RealtimeAudioController {
   private speechAboveSamples = 0;
   private speechSilenceSamples = 0;
 
-  constructor(
-    private readonly callbacks: RealtimeCallbacks,
-    private playbackEnabled: boolean,
-    private fullDuplexEnabled: boolean,
-  ) {}
+  private readonly callbacks: RealtimeCallbacks;
+  private playbackEnabled: boolean;
+  private fullDuplexEnabled: boolean;
 
+  constructor(callbacks: RealtimeCallbacks, playbackEnabled: boolean, fullDuplexEnabled: boolean) {
+    this.callbacks = callbacks;
+    this.playbackEnabled = playbackEnabled;
+    this.fullDuplexEnabled = fullDuplexEnabled;
+  }
 
   get active(): boolean {
     return Boolean(this.audio.capturing || this.awaitingHalfDuplexResponse || this.socket);
@@ -347,6 +350,7 @@ export class RealtimeAudioController {
     let offset = 0;
     while (offset < CHUNK_SAMPLES) {
       const head = this.pending[0];
+      if (!head) throw new Error('Audio queue ran out before the chunk was complete');
       const count = Math.min(head.length, CHUNK_SAMPLES - offset);
       chunk.set(head.subarray(0, count), offset);
       offset += count;

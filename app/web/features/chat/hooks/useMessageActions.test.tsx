@@ -1,3 +1,4 @@
+import { itemAt } from '../../../../shared/tests/itemAt.ts';
 
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -33,8 +34,8 @@ it('编辑保留媒体和文档，截断后续历史并使用回退版本继续�
   const parts = [{ type: 'text', text: 'revised' }, media, document];
   expect(sessionsApi.rewindSession).toHaveBeenCalledExactlyOnceWith(session.id, session.revision, edited.id, false);
   expect(setMessages).toHaveBeenCalledExactlyOnceWith([previous, { ...edited, parts }]);
-  expect(setSessions.mock.calls[0][0]([session])).toEqual([rewound]);
-  expect(setResponses.mock.calls[0][0]({ previous: 'keep', later: 'drop' })).toEqual({ previous: 'keep' });
+  expect(itemAt(setSessions.mock.calls, 0)[0]([session])).toEqual([rewound]);
+  expect(itemAt(setResponses.mock.calls, 0)[0]({ previous: 'keep', later: 'drop' })).toEqual({ previous: 'keep' });
   expect(generate).toHaveBeenCalledExactlyOnceWith(rewound, parts, false);
 });
 

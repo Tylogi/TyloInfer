@@ -46,7 +46,9 @@ export const sessionsApi = {
   },
   async appendMessage(id: string, expectedRevision: number, role: MessageRole, parts: ContentPart[]): Promise<{ session: Session; message: Message }> {
     const r = await request<{ session: SessionSummary; messages: StoredMessage[] }>(`${endpoint(id)}/messages`, { method: 'POST', body: JSON.stringify({ expectedRevision, messages: [inputMessage(role, parts)] }) });
-    return { session: sessionView(r.session), message: messageView(r.messages[0]) };
+    const [message] = r.messages;
+    if (!message) throw new Error('Session response omitted the appended message');
+    return { session: sessionView(r.session), message: messageView(message) };
   },
   async forkSession(id: string, atMessageId: string | null, includeMessage = true, title?: string | null, model?: string): Promise<Session> {
     const [before, list] = await Promise.all([sessionsApi.getSession(id), sessionsApi.listMessages(id)]);

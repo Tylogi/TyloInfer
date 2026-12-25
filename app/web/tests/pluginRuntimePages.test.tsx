@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import { ApiListenerControls } from '@shared/features/connections/ApiListenerControls';
 import * as fixture from '../../plugins/client/tests/page-fixtures';
 import type { JobProgress, ModelArtifact } from '@shared/types/api';
@@ -30,7 +31,8 @@ const hardware: Hardware = { cpuName: 'CPU', cpuCores: 8, memoryArchitecture: 'd
 const status = { ...statusView(native, hardware), source: 'native-instances' as const, active_requests: 0, mtp_service_enabled: true };
 const inspection = { config: { model_type: 'qwen4', num_hidden_layers: 2, hidden_size: 256, num_attention_heads: 4, num_key_value_heads: 2, max_position_embeddings: 262144 }, sparse_attention: true,
   tensors: { 'layers.0.self_attn.q_proj.weight': { shape: [256, 256], nbytes: 32768, dtype: 'Q4_K', category: 'attention', projection: 'q', layer: 0 } }, paths: ['sample.gguf'] };
-const catalog = { directory: "", data: [artifactView({ ...model, summary: summarizeInspection(inspection) })] };
+const catalogModel = artifactView({ ...model, summary: summarizeInspection(inspection) });
+const catalog = { directory: "", data: [catalogModel] };
 const values = { status: { value: status }, instances: { value: { data: [instanceView(native)] } }, catalog: { value: catalog }, resources: { value: resourceView(hardware, { sampledAt: Date.now(), intervalMs: 1000, cpuPercent: 18, gpuPercent: { '0': 42 } }) } };
 const wrap = (child: React.ReactNode, jobs: JobProgress[] = []) => <SharedPresenters tr={tr} jobs={jobs}>{child}</SharedPresenters>;
 function LogPanel(props: PageProps) {
@@ -146,7 +148,7 @@ it('exposes API listener and authentication controls and reports accepted change
 it('clears manual context and KV overrides when the plugin returns to automatic', async () => {
   const unloaded: ModelDescription = { ...model, state: 'unloaded', settings: { contextSize: 4096, kvPlacement: 'vram',
     kvRamPreallocated: true, kvVramPreallocated: true, kvAllocation: 'safe', reservePercent: 20, kvQuantizationBits: 4 } };
-  const artifact = { ...catalog.data[0], architecture: 'llama', manual_kv_settings: true,
+  const artifact = { ...catalogModel, architecture: 'llama', manual_kv_settings: true,
     qsa_cache_supported: false, sparse_attention: false };
   const configure = vi.fn().mockResolvedValue(true);
   render(wrap(<ModelsContent {...fixture.page} state={{ ...fixture.state, models: [unloaded] }} actions={{ ...fixture.actions, configure }} api={{ ...fixture.api, cacheProfile: async () => null }}
@@ -157,7 +159,7 @@ it('clears manual context and KV overrides when the plugin returns to automatic'
   fireEvent.change(screen.getByRole('combobox', { name: 'KV precision' }), { target: { value: 'automatic' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
   await waitFor(() => expect(configure).toHaveBeenCalledTimes(1));
-  const settings = configure.mock.calls[0][1];
+  const settings = itemAt(configure.mock.calls, 0)[1];
   expect(settings).toMatchObject({ automaticContext: true, kvQuantizationBits: 8 });
   for (const key of ['contextSize', 'kvPlacement', 'kvRamPreallocated', 'kvVramPreallocated', 'kvAllocation', 'reservePercent'])
     expect(settings).not.toHaveProperty(key);
@@ -179,7 +181,7 @@ it('applies residency to a loaded plugin instance without losing its context', a
 
 it('retains loading options when toggling the draft on a loaded model', async () => {
   const loaded = { ...model, settings: { contextSize: 262144, maxConcurrentRequests: 4, draftModelId: 'draft', draftEnabled: true } };
-  const data = { ...values, catalog: { value: { directory: '', data: [{ ...catalog.data[0], architecture: 'qwen4_exp' }] } },
+  const data = { ...values, catalog: { value: { directory: '', data: [{ ...catalogModel, architecture: 'qwen4_exp' }] } },
     instances: { value: { data: [instanceView({ ...native, ...loaded, runtime: { ...native.runtime, mtp_available: true } })] } } };
   const configure = vi.fn().mockResolvedValue(loaded);
   render(wrap(<ModelsContent {...fixture.page} state={{ ...fixture.state, models: [loaded] }} actions={{ ...fixture.actions, configure }} api={{ ...fixture.api, cacheProfile: async () => null }}
@@ -194,7 +196,7 @@ it('retains loading options when toggling the draft on a loaded model', async ()
 
 it.each([false, true])('only sends decision-model streaming settings when supported (%s)', async structured => {
   const unloaded: ModelDescription = { ...model, state: 'unloaded' };
-  const artifact = { ...catalog.data[0], structured_decisions: structured, jev_weight_policy: structured,
+  const artifact = { ...catalogModel, structured_decisions: structured, jev_weight_policy: structured,
     qsa_cache_supported: true };
   const load = vi.fn().mockResolvedValue(true);
   render(wrap(<ModelsContent {...fixture.page} state={{ ...fixture.state, models: [unloaded] }} actions={{ ...fixture.actions, load }} api={{ ...fixture.api, cacheProfile: async () => null }}
@@ -204,7 +206,7 @@ it.each([false, true])('only sends decision-model streaming settings when suppor
   else fireEvent.click(screen.getByRole('tab', { name: 'Context and KV' }));
   fireEvent.click(screen.getByRole('button', { name: 'Load model' }));
   await waitFor(() => { expect(load).toHaveBeenCalledTimes(1); });
-  const [id, settings] = load.mock.calls[0];
+  const [id, settings] = itemAt(load.mock.calls, 0);
   expect(id).toBe('sample');
   if (structured) expect(settings.streamLayerWeights).toBe(true);
   else {
@@ -222,7 +224,7 @@ it('classifies separate native MTP heads and loads them without retaining a prev
   const unloaded: ModelDescription = { ...model, state: 'unloaded', settings: { draftModelId: 'old-draft', draftEnabled: false } };
   const load = vi.fn().mockResolvedValue(true);
   render(wrap(<ModelsContent {...fixture.page} state={{ ...fixture.state, models: [unloaded, headModel] }} actions={{ ...fixture.actions, load }} api={{ ...fixture.api, cacheProfile: async () => null }}
-    values={{ ...values, catalog: { value: { directory: '', data: [catalog.data[0], head] } }, instances: { value: { data: [] } } }} />));
+    values={{ ...values, catalog: { value: { directory: '', data: [catalogModel, head] } }, instances: { value: { data: [] } } }} />));
   fireEvent.click(screen.getByRole('button', { name: 'Configure model: Sample-QSA' }));
   fireEvent.change(screen.getByRole('combobox', { name: 'Draft head' }), { target: { value: 'mtp:mtp-head' } });
   expect(load).not.toHaveBeenCalled();
@@ -254,7 +256,7 @@ it.each([false, true])('closes immediately while loading and preserves the next 
 
 it('switches from native MTP to an external draft and submits once from the dialog footer', async () => {
   const unloaded: ModelDescription = { ...model, state: 'unloaded', settings: { mtpModelId: 'mtp-head' } };
-  const main = { ...catalog.data[0], architecture: 'qwen4_exp_text' };
+  const main = { ...catalogModel, architecture: 'qwen4_exp_text' };
   const draft: ModelArtifact = { ...main, id: 'external-head', name: 'Draft', asset_kind: 'dflash2', dflash2_target: 'Qwen3.8-Flash-Next', loadable: false };
   const head: ModelArtifact = { ...main, id: 'mtp-head', name: 'Native head', asset_kind: 'mtp', loadable: false };
   const load = vi.fn().mockResolvedValue(true);
@@ -304,7 +306,7 @@ it.each(['save', 'load'])('submits no draft head through the %s button beside th
 
 it('queues DFlash2 and opens the downloads progress tab', async () => {
   const downloadDraft = vi.fn().mockResolvedValue({ id: 'queued' }), go = vi.fn();
-  const main = { ...catalog.data[0], architecture: 'qwen4_exp_text' };
+  const main = { ...catalogModel, architecture: 'qwen4_exp_text' };
   render(wrap(<ModelsContent {...fixture.page} state={{ ...fixture.state, models: [{ ...model, state: 'unloaded' }] }} api={{ ...fixture.api, downloadDraft, cacheProfile: async () => null }}
     go={go}
     values={{ ...values, catalog: { value: { directory: '', data: [main] } }, instances: { value: { data: [] } } }} />));

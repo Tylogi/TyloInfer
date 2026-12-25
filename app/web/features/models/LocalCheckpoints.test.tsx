@@ -1,3 +1,4 @@
+import { itemAt } from '../../../shared/tests/itemAt.ts';
 import { act, render, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import type { JobResource, ModelArtifact } from '@shared/types/api';
@@ -135,21 +136,21 @@ it('uses the instance list for unload, reload and deletion while the summary is 
   catalog.instances = [{ id: 'instance', artifact_id: artifact.id, model: 'Model', state: 'loading' } as typeof catalog.instances[number]];
   view.rerender(<LocalCheckpoints catalog={catalog} />);
   expect(screen.queryByRole('progressbar')).toBeNull();
-  catalog.instances[0].state = 'ready';
+  itemAt(catalog.instances, 0).state = 'ready';
   view.rerender(<LocalCheckpoints catalog={catalog} />);
   expect(screen.queryByRole('progressbar')).toBeNull();
   expect(screen.getByRole('button', { name: 'Delete model: Model' })).toBeDisabled();
   await userEvent.click(screen.getByRole('button', { name: 'Unload' }));
   expect(catalog.unloadInstance).toHaveBeenCalledExactlyOnceWith('instance');
 
-  catalog.instances[0].state = 'busy';
+  itemAt(catalog.instances, 0).state = 'busy';
   view.rerender(<LocalCheckpoints catalog={catalog} />);
   expect(screen.getByRole('button', { name: 'Unload' })).toBeEnabled();
   await userEvent.click(screen.getByRole('button', { name: 'Unload' }));
   expect(catalog.unloadInstance).toHaveBeenCalledTimes(2);
 
   expect(screen.queryByRole('progressbar')).toBeNull();
-  catalog.instances[0].state = 'unloading';
+  itemAt(catalog.instances, 0).state = 'unloading';
   view.rerender(<LocalCheckpoints catalog={catalog} />);
   expect(screen.queryByRole('progressbar')).toBeNull();
   catalog.instances = [];
@@ -274,7 +275,7 @@ it('keeps incomplete-shard and streaming notices in the same slot before memory,
   expect(notices).toHaveLength(2);
   expect(notices[0]).toHaveTextContent('Insufficient remaining memory.');
   expect(notices[1]).toHaveTextContent('Incomplete shards');
-  const incomplete = view.container.querySelectorAll('.model-row')[1];
+  const incomplete = itemAt(view.container.querySelectorAll('.model-row'), 1);
   const load = incomplete.querySelector<HTMLButtonElement>('.model-load-action')!;
   expect(load).toHaveTextContent('Load');
   expect(load).toBeDisabled();

@@ -1,3 +1,4 @@
+import { itemAt } from '../../../shared/tests/itemAt.ts';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -31,7 +32,7 @@ it('inspects an unloaded checkpoint with four expert heatmaps and projection det
   expect(screen.getAllByRole('img').filter(item => item.tagName === 'CANVAS')).toHaveLength(4);
   const experts = analysisFixture().experts;
   for (const projection of [undefined, 'gate', 'up', 'down']) {
-    const title = projection ? projection[0].toUpperCase() + projection.slice(1) : 'FFN precision';
+    const title = projection ? itemAt(projection, 0).toUpperCase() + projection.slice(1) : 'FFN precision';
     const section = screen.getByRole('heading', { name: title }).closest('section')!;
     expect(section.querySelector('.precision-chart-average')).toHaveTextContent(`Average ${averageBpw(expertPoints(experts, projection).values())!.toFixed(3)} bpw`);
   }
@@ -278,7 +279,7 @@ it('ignores a late response from the previously selected checkpoint', async () =
     ? new Promise(resolve => { complete = resolve; }) : Promise.resolve(analysisFixture(true)));
   render(<MemoryRouter><AnalysisPage /></MemoryRouter>);
   await waitFor(() => { expect(modelsApi.checkpointAnalysis).toHaveBeenCalledTimes(1); });
-  const signal = vi.mocked(modelsApi.checkpointAnalysis).mock.calls[0][1];
+  const signal = itemAt(vi.mocked(modelsApi.checkpointAnalysis).mock.calls, 0)[1];
   fireEvent.change(screen.getByRole('combobox', { name: 'Select model' }), { target: { value: analysisArtifacts[1].id } });
   await screen.findByText('Model structure');
   expect(signal?.aborted).toBe(true);

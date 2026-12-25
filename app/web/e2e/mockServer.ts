@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 
 import type { Page } from '@playwright/test';
 import { summarizeInspection } from '../../shared/inference/models/analysis';
@@ -92,7 +93,7 @@ export async function mockStudioServer(page: Page, options: MockOptions = {}) {
     if (path === '/api/models') return json({ models });
     const match = /^\/api\/models\/([^/]+)(?:\/(.*))?$/.exec(path);
     if (match) {
-      const item = models.find(m => m.id === decodeURIComponent(match[1]));
+      const item = models.find(m => m.id === decodeURIComponent(itemAt(match, 1)));
       const op = match[2];
       if (op === 'load-plan') {
         const settings = req.postDataJSON();

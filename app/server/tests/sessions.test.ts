@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
@@ -275,9 +276,9 @@ test('forks share historical messages while rewind and delete preserve other ses
   const { sessions } = await fixture(t);
   const original = sessions.create();
   const added = original.append([{ role: 'user', content: 'one' }, { role: 'assistant', content: 'two' }], 0).messages;
-  const fork = original.fork(added[1].id, { title: 'Branch', expectedRevision: 1 });
+  const fork = original.fork(itemAt(added, 1).id, { title: 'Branch', expectedRevision: 1 });
   assert.deepEqual(fork.messages().map((message) => message.id), added.map((message) => message.id));
-  original.rewind(added[0].id, 1);
+  original.rewind(itemAt(added, 0).id, 1);
   assert.deepEqual(original.messages().map((message) => message.content), ['one']);
   assert.deepEqual(fork.messages().map((message) => message.content), ['one', 'two']);
   original.delete();
@@ -285,7 +286,7 @@ test('forks share historical messages while rewind and delete preserve other ses
   assert.equal(fork.messages().length, 2);
   fork.archive();
   assert.throws(() => fork.append([{ role: 'user', content: 'blocked' }], 2), { code: 'session_archived' });
-  assert.equal(sessions.list({ archived: true })[0].id, fork.id);
+  assert.equal(itemAt(sessions.list({ archived: true }), 0).id, fork.id);
   fork.archive(false);
   fork.append([{ role: 'user', content: 'three' }], fork.snapshot().revision);
   assert.equal(fork.messages().length, 3);
@@ -302,10 +303,10 @@ test('exports and imports referenced media with a new session identity', async (
   const imported = await sessions.import(archive);
   assert.notEqual(imported.id, original.id);
   assert.deepEqual(imported.snapshot().metadata, { topic: 'test' });
-  assert.deepEqual(imported.messages()[0].content, original.messages()[0].content);
-  assert.notEqual(imported.messages()[0].id, original.messages()[0].id);
+  assert.deepEqual(itemAt(imported.messages(), 0).content, itemAt(original.messages(), 0).content);
+  assert.notEqual(itemAt(imported.messages(), 0).id, itemAt(original.messages(), 0).id);
   await assert.rejects(sessions.import({ ...archive, media: [] }), { code: 'invalid_archive' });
-  await assert.rejects(sessions.import({ ...archive, media: [{ ...archive.media[0], data: Buffer.from('tampered').toString('base64') }] }), { code: 'invalid_archive' });
+  await assert.rejects(sessions.import({ ...archive, media: [{ ...itemAt(archive.media, 0), data: Buffer.from('tampered').toString('base64') }] }), { code: 'invalid_archive' });
   assert.equal(sessions.list().length, 2);
 });
 
@@ -351,6 +352,7 @@ test('visual history is checked before a new turn and preserved across replay, i
   assert.equal(session.begin(input, () => assert.fail('replay consulted the model')).started, false);
   const imported = await sessions.import(await session.export());
   assert.deepEqual(imported.messages().map(m => m.content), [[video], [video], 'same video']);
+  assert.ok(first);
   session.rewind(first.id, session.snapshot().revision);
   assert.deepEqual(session.messages().map(m => m.content), [[video]]);
 });
@@ -397,7 +399,7 @@ test('presets persist and validation rejects unknown media and invalid data', as
   const preset = sessions.presets.create({ name: 'Careful', model: 'example', options: { temperature: 0.2 } });
   assert.equal(sessions.presets.get(preset.id).options.temperature, 0.2);
   sessions.presets.update(preset.id, { name: 'Quick', options: { temperature: 0.8 } });
-  assert.equal(sessions.presets.list()[0].name, 'Quick');
+  assert.equal(itemAt(sessions.presets.list(), 0).name, 'Quick');
   sessions.presets.delete(preset.id);
   assert.throws(() => sessions.presets.get(preset.id), { code: 'preset_not_found' });
   const session = sessions.create();

@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import { applyModelAliases } from '@shared/views/modelAliases';
 import { selectRuntime } from '@shared/views/runtimeViews';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -129,8 +130,8 @@ it('reuses the message snapshot for the response list and preserves tool result 
   const messages = sessionsApi.listMessages('session-a');
   const responses = await sessionsApi.listResponses('session-a', undefined, messages);
   expect(calls.map(c => c.path).sort()).toEqual(['/api/sessions/session-a/messages', '/api/sessions/session-a/requests']);
-  expect(responses[0].output_message_id).toBe('first');
-  expect((await messages)[1].parts).toEqual([{ type: 'tool_result', call_id: 'right', result: 'ok', is_error: false }]);
+  expect(itemAt(responses, 0).output_message_id).toBe('first');
+  expect(itemAt(await messages, 1).parts).toEqual([{ type: 'tool_result', call_id: 'right', result: 'ok', is_error: false }]);
 });
 
 it('restores inline attachments and exact tool arguments without requesting empty media IDs', async () => {
@@ -154,12 +155,12 @@ it('restores inline attachments and exact tool arguments without requesting empt
     throw new Error('Unexpected metadata request');
   };
   const messages = await sessionsApi.listMessages('s');
-  expect(messages[0].parts.map(p => p.type)).toEqual(['image', 'video', 'audio']);
-  expect(messages[0].parts.map(p => 'media' in p && p.media.byte_size)).toEqual([1, 2, 3]);
+  expect(itemAt(messages, 0).parts.map(p => p.type)).toEqual(['image', 'video', 'audio']);
+  expect(itemAt(messages, 0).parts.map(p => 'media' in p && p.media.byte_size)).toEqual([1, 2, 3]);
   for (const m of messages) await sessionsApi.appendMessage('s', 1, m.role, m.parts);
-  expect(calls[1].body.messages[0].content).toEqual(content);
-  expect(calls[2].body.messages[0].tool_calls[0].function.arguments).toBe(args);
-  expect(calls[3].body.messages[0].tool_call_id).toBe('read');
+  expect(itemAt(calls, 1).body.messages[0].content).toEqual(content);
+  expect(itemAt(calls, 2).body.messages[0].tool_calls[0].function.arguments).toBe(args);
+  expect(itemAt(calls, 3).body.messages[0].tool_call_id).toBe('read');
 });
 
 it('renders the registered summaries without scanning the directory or requesting analysis', async () => {
@@ -305,8 +306,8 @@ it.each(['save', 'load'])('preserves no-head selection for %s without restoring 
   }
   const writes = calls.filter(c => c.method !== 'GET');
   expect(writes).toHaveLength(1);
-  expect(writes[0].path).toBe(`/api/models/model-a/${action === 'save' ? 'configuration' : 'load'}`);
-  expect(writes[0].body).toMatchObject({ mtpModelId: null, draftModelId: null, draftEnabled: false, loadNativeMtp: false });
+  expect(itemAt(writes, 0).path).toBe(`/api/models/model-a/${action === 'save' ? 'configuration' : 'load'}`);
+  expect(itemAt(writes, 0).body).toMatchObject({ mtpModelId: null, draftModelId: null, draftEnabled: false, loadNativeMtp: false });
 });
 
 it('shows native loading progress and preserves a rejected load without retrying it', async () => {
@@ -376,7 +377,7 @@ it('keeps ordinary KV quantization on the ordinary native option', async () => {
   const { signal } = new AbortController();
   await modelsApi.modelLoadPlan('model-a', { precision: 8, preallocate: false, reserve: 10, streamed_jev: false }, signal);
   expect(modelObjects.loadPlan).toHaveBeenCalledWith('model-a', expect.objectContaining({ kvQuantizationBits: 8 }), signal);
-  expect(vi.mocked(modelObjects.loadPlan).mock.calls[0][1]).not.toHaveProperty('qsaMode');
+  expect(itemAt(vi.mocked(modelObjects.loadPlan).mock.calls, 0)[1]).not.toHaveProperty('qsaMode');
 });
 
 it.each([[true, 262144], [false, 32768]])('uses the displayed default context for sparse=%s', async (sparse, contextSize) => {
@@ -458,7 +459,7 @@ it('preserves session model selection and multimodal references in the native sc
   handler = (_path, _method, body) => ({ id: 'session', title: 'Chat', revision: 0, metadata: body.metadata, createdAt: '', updatedAt: '' });
   const session = await sessionsApi.createSession('Sample', 'text', 'Chat');
   expect(session.model).toBe('Sample');
-  expect(calls[0].body).toEqual({ title: 'Chat', metadata: { model: 'Sample', mode: 'text' } });
+  expect(itemAt(calls, 0).body).toEqual({ title: 'Chat', metadata: { model: 'Sample', mode: 'text' } });
 });
 
 it('converts saved sampling presets both ways without losing MTP or zero temperature', async () => {
@@ -466,8 +467,8 @@ it('converts saved sampling presets both ways without losing MTP or zero tempera
   const preset = await presetsApi.createGenerationPreset({ name: 'Test', model: 'Sample', mode: 'text', metadata: {}, context_size: null,
     settings: { sampling: { max_tokens: 256, temperature: 0, top_p: 1, top_k: 0, presence_penalty: 0, frequency_penalty: 0,
       repetition_penalty: 1, enable_thinking: true, enable_vision: false, enable_mtp: true }, system_prompt: null, include_reasoning_history: false } } as any);
-  expect(calls[0].body.options).toMatchObject({ enableMtp: true, temperature: 0, maxTokens: 256 });
-  expect(calls[0].body.options).not.toHaveProperty('max_tokens');
+  expect(itemAt(calls, 0).body.options).toMatchObject({ enableMtp: true, temperature: 0, maxTokens: 256 });
+  expect(itemAt(calls, 0).body.options).not.toHaveProperty('max_tokens');
   expect(preset.settings.sampling).toMatchObject({ enable_mtp: true, temperature: 0, max_tokens: 256 });
 });
 
@@ -513,10 +514,10 @@ it('keeps shared analysis alive until the last caller leaves and allows an immed
   expect(observers).toHaveLength(1);
   first.abort();
   await expect(readers[0]).rejects.toMatchObject({ name: 'AbortError' });
-  expect(observers[0].aborted).toBe(false);
+  expect(itemAt(observers, 0).aborted).toBe(false);
   last.abort();
   await expect(readers[1]).rejects.toMatchObject({ name: 'AbortError' });
-  expect(observers[0].aborted).toBe(true);
+  expect(itemAt(observers, 0).aborted).toBe(true);
   spy.mockRestore();
   expect(await inspect(model.id)).toEqual(inspection);
 });

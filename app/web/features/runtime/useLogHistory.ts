@@ -59,7 +59,7 @@ export function useLogHistory(paused: boolean) {
             .sort((a, b) => b.sequence - a.sequence).slice(0, 500));
         }
         if (metrics.status === 'fulfilled' && metrics.value.length) {
-          cursor.current.metrics = [...metrics.value].sort((a, b) => b.sequence - a.sequence)[0].captured_at;
+          cursor.current.metrics = metrics.value.reduce((a, b) => a.sequence >= b.sequence ? a : b).captured_at;
           const next = requestRecords(metrics.value);
           setRequests((previous) => mergeRequestRecords([...previous, ...next]).slice(0, 500));
         }

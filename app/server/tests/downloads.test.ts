@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -159,7 +160,7 @@ test('path traversal, duplicate paths and symbolic-link directories are rejected
   const { downloads, url, root } = await fixture(t);
   assert.throws(() => downloads.create({ ...input(url), directory: '../escape' }), /relative/);
   assert.throws(() => downloads.create(input(url, 'x/../../escape')), /relative/);
-  assert.throws(() => downloads.create({ ...input(url), files: [input(url).files[0], input(url).files[0]] }), /unique/);
+  assert.throws(() => downloads.create({ ...input(url), files: [itemAt(input(url).files, 0), itemAt(input(url).files, 0)] }), /unique/);
   await symlink(root, join(root, 'models/link'), process.platform === 'win32' ? 'junction' : 'dir');
   const download = downloads.create({ ...input(url), directory: 'link/escape' });
   downloads.start();

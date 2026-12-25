@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -116,7 +117,7 @@ test('media is local, validated and removed after generation', native, async (t)
   const input = await prepare(png);
   const path = (input.media.binary_file as { path: string }).path;
   try {
-    assert.match(String(input.messages[0].content), /^describe<\|vision_start\|>/);
+    assert.match(String(itemAt(input.messages, 0).content), /^describe<\|vision_start\|>/);
     if (process.platform !== 'win32') assert.equal((await stat(path)).mode & 0o777, 0o600);
   } finally {
     await input.cleanup();
@@ -139,6 +140,7 @@ test(
     });
     t.after(() => rt.close());
     const [init] = await rt.input({ type: 'session.init', payload: {} });
+    assert.ok(init);
     assert.ok((init.payload as { reference_audio_frames: number }).reference_audio_frames > 0);
     const frames = await rt.input({
       type: 'input.append',
@@ -153,6 +155,7 @@ test(
       audio_tokens: Array(25).fill(123),
       end_of_turn: true,
     });
+    assert.ok(out);
     assert.equal(out.sample_rate, 24000);
     const pcm = Buffer.from(out.audio as string, 'base64');
     assert.ok(pcm.length > 0);
@@ -190,7 +193,7 @@ test('native processors prepare the same video with their own frame and token la
     const media = input.media;
     const path = (media.binary_file as { path: string }).path;
     try {
-      const prompt = String(input.messages[0].content);
+      const prompt = String(itemAt(input.messages, 0).content);
       assert.ok(prompt.startsWith('before') && prompt.endsWith('after'));
       assert.equal(media.audio_features, undefined);
       const shape = (media.pixel_values as { shape: number[] }).shape;
@@ -280,7 +283,7 @@ test('Qwen grids match the official video processor for odd frames and the full 
     return {
       grid: [0, 4, 8].map(i => gridBytes.readInt32LE(i)),
       pixels: bytes ? bytes.subarray(data_offset, data_offset + data_length) : Buffer.alloc(0),
-      prompt: (result.placeholders as string[])[0],
+      prompt: itemAt(result.placeholders as string[], 0),
       videoHashes: result.video_hashes,
     };
   };
@@ -292,7 +295,7 @@ test('Qwen grids match the official video processor for odd frames and the full 
   // CPU Qwen3VLVideoProcessor with the checkpoint configuration, RGB24 input and sampling disabled.
   assert.equal(createHash('sha256').update(odd.pixels).digest('hex'),
     '9435fa7f5a9b5b3e44426dfd979168a8df122d1e2edf0eba33ef9d1a36cc5f49');
-  for (const [processor, marker] of [['d3', '<|video_pad|>'], ['d1', '<|video|>']]) {
+  for (const [processor, marker] of [['d3', '<|video_pad|>'], ['d1', '<|video|>']] as const) {
     const prepared = await prepare(processor, 178, 92, 10, [0, 6, 12, 18, 24]);
     assert.deepEqual(prepared.grid, [3, 6, 12], processor);
     assert.deepEqual(prepared.prompt.match(/<[\d.]+ seconds>/g),

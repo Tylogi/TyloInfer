@@ -25,11 +25,13 @@ export class StreamingLinearResampler {
 
   private position = 0;
 
-  constructor(
-    private readonly sourceRate: number,
-    private readonly targetRate: number,
-  ) {}
+  private readonly sourceRate: number;
+  private readonly targetRate: number;
 
+  constructor(sourceRate: number, targetRate: number) {
+    this.sourceRate = sourceRate;
+    this.targetRate = targetRate;
+  }
 
   push(input: Float32Array): Float32Array {
     if (!input.length) return new Float32Array(0);
@@ -48,7 +50,9 @@ export class StreamingLinearResampler {
     for (let index = 0; index < count; index += 1) {
       const left = Math.floor(this.position / this.targetRate);
       const mix = (this.position % this.targetRate) / this.targetRate;
-      output[index] = joined[left] * (1 - mix) + joined[left + 1] * mix;
+      const a = joined[left], b = joined[left + 1];
+      if (a === undefined || b === undefined) throw new RangeError('Missing resampler input sample');
+      output[index] = a * (1 - mix) + b * mix;
       this.position += this.sourceRate;
     }
 

@@ -1,3 +1,4 @@
+import { itemAt } from '../../../../shared/tests/itemAt.ts';
 
 import { beforeEach, expect, it } from 'vitest';
 import type { Message, ResponseResource, Session } from '@shared/types/api';
@@ -64,7 +65,7 @@ it('同步更新仅替换目标会话，并只为当前会话写入消息与响�
   const store = useConversationStore.getState();
   store.loadSessions(store.epoch, [first, second]);
   store.applySynchronized({ ...second, revision: 2 }, [message], [response]);
-  expect(useConversationStore.getState().sessions[1].revision).toBe(2);
+  expect(itemAt(useConversationStore.getState().sessions, 1).revision).toBe(2);
   expect(useConversationStore.getState().messages).toEqual([]);
   store.applySynchronized({ ...first, revision: 3 }, [message], [response]);
   expect(useConversationStore.getState()).toMatchObject({

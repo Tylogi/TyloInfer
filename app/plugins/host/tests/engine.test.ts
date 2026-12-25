@@ -1,3 +1,4 @@
+import { itemAt } from '../../../shared/tests/itemAt.ts';
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import { SessionId } from '@deepseek-ai/dsh-session/types';
 import { createHash } from 'node:crypto';
@@ -636,7 +637,7 @@ test('RPC preserves uncertain writes and runtime locks survive until cleanup', a
     if (!result.ok) assert.deepEqual(result.error.details, { mayHaveBeenApplied: true, retryable: false });
     assert.equal(method.mock.callCount(), 1);
   } finally { clearTimeout(keepAlive); release(); }
-  await method.mock.calls[0].result;
+  await itemAt(method.mock.calls, 0).result;
   await f.runtime.close();
   await f.runtime.close();
   const reopened = await InferenceService.open(f.options);

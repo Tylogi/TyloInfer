@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -331,10 +332,10 @@ describe('RuntimeProvider 故障状态', () => {
     await waitFor(() => { expect(stream).toHaveBeenCalledTimes(1); });
     vi.mocked(jobsApi.jobs).mockResolvedValue([{ ...job, progress: 0.7, updated_at: '2026-10-03T00:00:05Z' }]);
     fireEvent(window, new Event('focus'));
-    await waitFor(() => { expect(useJobStore.getState().jobs[0].progress).toBe(0.7); });
+    await waitFor(() => { expect(itemAt(useJobStore.getState().jobs, 0).progress).toBe(0.7); });
     await waitFor(() => { expect(stream).toHaveBeenCalledTimes(2); });
     const calls = stream.mock.calls;
-    expect(calls[0][2].aborted).toBe(true);
-    expect(calls[1][2].aborted).toBe(false);
+    expect(itemAt(calls, 0)[2].aborted).toBe(true);
+    expect(itemAt(calls, 1)[2].aborted).toBe(false);
   });
 });

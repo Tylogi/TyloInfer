@@ -18,7 +18,7 @@ const { fileNames, options, errors } = ts.parseJsonConfigFileContent(
   },
   ts.sys,
   process.cwd(),
-  { noEmit: false, declaration: true, rewriteRelativeImportExtensions: true },
+  { noEmit: false, rootDir: '.', declaration: true, rewriteRelativeImportExtensions: true },
 );
 const program = ts.createProgram(fileNames, options);
 const diagnostics = [...errors, ...ts.getPreEmitDiagnostics(program)];

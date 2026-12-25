@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
@@ -93,7 +94,7 @@ test('TQ shards and a shared Engram table register as one model with only privat
   await mkdir(join(directory, 'Engram'));
   const parts = [shard(0, 'model.embedding.weight'), shard(1, 'model.block.1.associative_memory.embedding.weight'),
     shard(2, 'model.block.0.attention.key.weight')];
-  await Promise.all([first, table, last].map((path, i) => writeFile(path, parts[i])));
+  await Promise.all([first, table, last].map((path, i) => writeFile(path, itemAt(parts, i))));
   service = await InferenceService.open({ directory: root, executable });
   for (const [id, path] of [['old-table', table], ['old-shard', last]] as const) {
     service.database.connection.prepare('INSERT INTO models(id,record) VALUES(?,?)').run(id,
@@ -116,7 +117,7 @@ test('TQ shards and a shared Engram table register as one model with only privat
   await service.models.refresh();
   await assert.rejects(model.files(), { code: 'model_shard_missing' });
   await assert.rejects(model.load(), { code: 'model_shard_missing' });
-  await writeFile(table, parts[1]);
+  await writeFile(table, itemAt(parts, 1));
   assert.equal((await model.files()).length, 3);
   await service.models.refresh();
   const reads = t.mock.method(service.models, 'inspect');
