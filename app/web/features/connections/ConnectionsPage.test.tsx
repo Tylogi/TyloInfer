@@ -169,20 +169,43 @@ it.each(['offline', 'incompatible', 'external', 'confirmation_required'] as cons
   await waitFor(() => expect(reloadService).toHaveBeenCalledOnce());
 });
 
-it('retries the same failed remote endpoint on Enter and blur', async () => {
+it('retries the same failed remote endpoint on Enter and blur even after studio transitions offline', async () => {
   connection.desktop = true;
   connection.studio = { config: { mode: 'remote', local_service_port: 8090, remote_url: 'https://old.example' },
-    service_url: 'https://old.example', reachable: false, connection: 'offline', managed_pid: null };
-  vi.mocked(configureStudio).mockResolvedValue(connection.studio);
-  reloadService.mockResolvedValueOnce(false);
-  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+    service_url: 'https://old.example', reachable: true, connection: 'external', managed_pid: null };
+  vi.mocked(configureStudio).mockImplementation(async next => ({
+    config: next, service_url: next.remote_url, reachable: false, connection: 'offline', managed_pid: null,
+  }));
+  const view = render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  reloadService.mockImplementationOnce(async () => {
+    connection.studio = { config: { mode: 'remote', local_service_port: 8090, remote_url: 'https://new.example' },
+      service_url: 'https://new.example', reachable: false, connection: 'offline', managed_pid: null };
+    return false;
+  });
   const address = screen.getByLabelText('Remote endpoint');
   fireEvent.change(address, { target: { value: 'https://new.example' } });
   fireEvent.keyDown(address, { key: 'Enter' });
   expect(await screen.findByText(/reconnection failed/)).toBeVisible();
+  view.rerender(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
   fireEvent.blur(address);
   expect(await screen.findByText(/Applied without reloading/)).toBeVisible();
   expect(reloadService).toHaveBeenCalledTimes(2);
+});
+
+it('surfaces incompatible local server errors instead of falsely succeeding when switching from remote to local', async () => {
+  connection.desktop = true;
+  const previous = { mode: 'remote' as const, local_service_port: 8090, remote_url: 'https://remote.example' };
+  connection.studio = { config: previous, service_url: 'https://remote.example', reachable: true, connection: 'external', managed_pid: null };
+  vi.mocked(configureStudio).mockResolvedValue({
+    config: previous, service_url: 'http://127.0.0.1:8090', reachable: false,
+    connection: 'incompatible', managed_pid: null, connection_error: 'Incompatible local server',
+  });
+  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  const mode = screen.getByLabelText('Service connection');
+  fireEvent.change(mode, { target: { value: 'local' } });
+  expect(await screen.findByText('Incompatible local server')).toBeVisible();
+  expect(reloadService).not.toHaveBeenCalled();
+  expect(mode).toHaveValue('remote');
 });
 
 it.each(['replacement', 'incompatible'])('uses the new identity and error after port recovery with a %s server', async outcome => {

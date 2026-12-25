@@ -64,13 +64,18 @@ export function ConnectionsPage() {
   const [visited, setVisited] = useState(['general']);
   const applying = useRef(false);
   const applied = useRef(draft);
+  const reconnectFailed = useRef(false);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
   useEffect(() => {
-    if (studio && !applying.current) { setDraft(studio.config); applied.current = studio.config; }
+    if (studio && !applying.current) {
+      setDraft(studio.config);
+      applied.current = studio.config;
+      if (studio.reachable) reconnectFailed.current = false;
+    }
     let active = true;
     setListener(undefined);
     void runtimeApi.runtimeListener().then(listener => {
@@ -105,7 +110,7 @@ export function ConnectionsPage() {
   /** Apply connection settings through the launcher or native listener API. */
   async function apply(draft: StudioConfig, host?: string) {
     if (applying.current) return;
-    if (!host && JSON.stringify(draft) === JSON.stringify(applied.current) && !credentialWritable) return;
+    if (!host && JSON.stringify(draft) === JSON.stringify(applied.current) && !credentialWritable && !reconnectFailed.current) return;
     const endpoint = getApiBaseUrl();
     let credential = getApiToken();
     const current = () => getApiBaseUrl() === endpoint && getApiToken() === credential;
@@ -154,8 +159,16 @@ export function ConnectionsPage() {
         return;
       }
       if (isStudio()) {
-        await configureStudio(draft);
+        const status = await configureStudio(draft);
         if (!current()) return;
+        if (status.connection === 'incompatible' || status.config.mode !== draft.mode) {
+          setStudio(status);
+          applied.current = status.config;
+          setDraft(status.config);
+          reconnectFailed.current = false;
+          setApplyState(status.connection_error ? { error: true, text: status.connection_error } : null);
+          return;
+        }
         if (credentialWritable) {
           await saveStudioCredential(token);
           if (!current()) return;
@@ -192,9 +205,11 @@ export function ConnectionsPage() {
       const reconnected = await reloadService();
       if (mounted.current && reconnected) {
         applied.current = draft;
+        reconnectFailed.current = false;
         setCredentialWritable(false);
         setApplyState({ error: false, text: tr('已应用，无需重载模型', 'Applied without reloading models') });
       } else if (mounted.current) {
+        reconnectFailed.current = true;
         setApplyState({ error: true, text: tr('设置已应用，但连接失败，请检查地址和凭据', 'Settings applied, but reconnection failed. Check the address and credentials.') });
       }
     } catch (cause) {
