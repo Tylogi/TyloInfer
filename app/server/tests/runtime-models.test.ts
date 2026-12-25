@@ -293,7 +293,8 @@ test('an import keeps the latest checkpoint when a slower scan publishes first',
   assert.equal(model.describe().summary?.architecture, 'fixture');
 });
 
-test('projector replacement before the worker is alive invalidates the load', async t => {
+for (const operation of ['load', 'loadPlan', 'analysis'] as const)
+test('projector replacement during companion resolution invalidates ' + operation, async t => {
   const f = await fixture();
   t.after(() => f.close());
   const model = await f.models.get('fixture');
@@ -301,9 +302,9 @@ test('projector replacement before the worker is alive invalidates the load', as
   const record = JSON.parse(row.record);
   t.mock.method(f.models, 'companionArguments', async () => {
     model.updateRecord({ ...record, projector: { signature: 'changed', summary: record.summary } });
-    return { args: [] };
+    return { args: [], paths: [] };
   });
-  await assert.rejects(model.load(), { code: 'model_changed' });
+  await assert.rejects(model[operation](), { status: 409, code: 'model_changed' });
   assert.notEqual(model.describe().state, 'loaded');
 });
 
@@ -1943,6 +1944,21 @@ test('force unloading during document extraction frees the slot without waiting 
   assert.equal(next.filter(event => event.event === 'complete').length, 1);
 });
 
+for (const backend of ['cpu', 'hip'] as const) {
+  test(backend + ' rejects a direct relative INT8 load before reserving a worker', async t => {
+    const f = await fixture({ async hardware() {
+      return { backend, cpuName: null, cpuCores: 1, memoryArchitecture: 'discrete',
+        host: { totalBytes: null, availableBytes: null }, devices: [] };
+    } });
+    t.after(() => f.close());
+    await writeFile(f.executable, fakeEngine.replaceAll("model_type:'fixture'", "model_type:'inkling2_loop'"));
+    const model = await f.models.get('fixture');
+    const reserve = t.mock.method(f.models, 'reserve');
+    await assert.rejects(model.load({ kvQuantizationBits: 8 }), { status: 422, code: 'kv_quantization_unavailable' });
+    assert.equal(reserve.mock.callCount(), 0);
+  });
+}
+
 test('Metal relative attention plans unquantized KV with automatic context', async t => {
   const bytes = 4 * 2 ** 30;
   const f = await fixture({
@@ -2313,6 +2329,22 @@ test('GGUF discovery groups auxiliary tensors without counting or loading them a
   assert.equal(args[args.indexOf('--gguf-companion') + 1], await realpath(camera));
   await main.unload();
   await rename(camera, camera + '.offline');
+  const weights = join(f.directory, 'Q8_0');
+  await rename(weights, weights + '.offline');
+  await assert.rejects(main.load(), { status: 404, code: 'model_file_missing' });
+  const row = f.database.connection.prepare('SELECT record FROM models WHERE id=?').get(main.id);
+  const saved = JSON.parse(row.record);
+  assert.equal(saved.gguf.projectorId, projector.id);
+  assert.ok(saved.projector.signature);
+  await rename(weights + '.offline', weights);
+  for (const read of [() => main.loadPlan(), () => main.analysis()]) {
+    await read();
+    assert.equal(main.describe().gguf?.projectorId, undefined);
+    await rename(camera + '.offline', camera);
+    await f.models.refresh();
+    assert.equal(main.describe().gguf?.projectorId, projector.id);
+    await rename(camera, camera + '.offline');
+  }
   await assert.rejects(main.loadPlan({ companionPaths: [camera] }), { status: 404, code: 'companion_missing' });
   await assert.rejects(main.load({ companionPaths: [camera] }), { code: 'companion_missing' });
   await main.load();

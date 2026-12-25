@@ -723,6 +723,7 @@ export class Models {
     analysis = false,
     settings = this.effectiveSettings(record.id),
     cancel?: AbortSignal,
+    resolved?: Awaited<ReturnType<Models['companionArguments']>>,
   ): Promise<Record<string, unknown>> {
     if (!record.path)
       throw new ServerError(409, 'remote_model', 'File analysis is available for local models');
@@ -734,15 +735,15 @@ export class Models {
     if (!executable)
       throw new ServerError(503, 'engine_unconfigured', 'Configure a native engine executable for model analysis');
     try {
+      const companions = resolved ?? await this.companionArguments(record, settings, signal);
       if (host) {
         const config = args.indexOf('--config');
         return await host.request('model.inspect', {
           path: record.path, include_tensors: true, analysis,
-          companions: (await this.companionPaths(record, settings, signal)).paths,
+          companions: companions.paths,
           config: config >= 0 ? args[config + 1] : undefined,
         }, undefined, undefined, signal);
       }
-      const companions = await this.companionArguments(record, settings, signal);
       const { stdout } = await execute(executable, [...args, '--model', record.path, '--inspect-model-json', ...companions.args], {
         env: { ...process.env, ...runtimeEnvironment },
         maxBuffer: 16 * 1024 * 1024,
@@ -763,7 +764,7 @@ export class Models {
 
   async companionArguments(record: ModelRecord, settings: LoadOptions, signal?: AbortSignal) {
     const { paths, detached } = await this.companionPaths(record, settings, signal);
-    return { args: paths.flatMap(path => ['--gguf-companion', path]), detached };
+    return { paths, args: paths.flatMap(path => ['--gguf-companion', path]), detached };
   }
 
   private async companionPaths(record: ModelRecord, settings: LoadOptions, signal?: AbortSignal) {
@@ -797,7 +798,15 @@ export class Models {
         if (!storageUnavailable(error)) throw error;
         if (!projector)
           throw new ServerError(404, 'companion_missing', 'Selected model companion is unavailable');
-        // A previously auto-matched projector is optional for text inference.
+        // Do not unlink a projector when the entire checkpoint volume disappeared.
+        if (record.path) {
+          try { await stat(record.path); }
+          catch (cause) {
+            if (!storageUnavailable(cause)) throw cause;
+            throw new ServerError(404, 'model_file_missing', 'Model storage is unavailable');
+          }
+        }
+        signal?.throwIfAborted();
         const current = this.record(record.id);
         if (current?.gguf?.projectorId === projector.id && current.signature === record.signature &&
             current.projector?.signature === record.projector?.signature) {
