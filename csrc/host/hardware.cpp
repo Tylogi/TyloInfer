@@ -284,8 +284,15 @@ json hardware() {
     }
     return {
 #if TYLOINFER_CLI_CUDA
+            {"backend", "cuda"},
             {"cudaWorkspace", {{"managedKvBytes", cuda::workspace::managed_kv_bytes},
                                {"stagingBytes", cuda::workspace::staging_bytes}}},
+#elif TYLOINFER_CLI_METAL
+            {"backend", "metal"},
+#elif TYLOINFER_CLI_HIP
+            {"backend", "hip"},
+#else
+            {"backend", "cpu"},
 #endif
             {"cpuName", cpu.name},
             {"cpuCores", cpu.cores},

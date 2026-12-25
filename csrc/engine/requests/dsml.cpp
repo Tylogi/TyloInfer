@@ -396,7 +396,8 @@ SelectedTools select_tools(const json& options, const std::string& label) {
             throw std::runtime_error("tool_choice='required' requires at least one tool");
         selected.instructions.push_back(REQUIRED_TOOL_INSTRUCTION);
     }
-    if (!selected.tools.empty() && !options.value("parallelToolCalls", true))
+    if (!selected.tools.empty() && options.contains("parallelToolCalls") &&
+        !options.at("parallelToolCalls").is_null() && !options.at("parallelToolCalls").get<bool>())
         selected.instructions.emplace_back("Call at most one tool in this response.");
     return selected;
 }

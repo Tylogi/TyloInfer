@@ -141,6 +141,7 @@ tyloi::engine::CountTokens parse_token_count_request(const json& body);
 json token_count_json(const tyloi::engine::TokenCount& result);
 tyloi::engine::ScoreText parse_score_request(const json& body);
 json likelihood_result_json(const tyloi::engine::LikelihoodResult& result);
+uint64_t parse_seed(const json& body);
 RequestInput parse_input(
     const json & body,
     bool chat,

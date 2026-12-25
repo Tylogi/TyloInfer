@@ -32,6 +32,7 @@
 #include <exception>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -58,7 +59,8 @@ nlohmann::json inspect(const ModelSource& source, const std::string& config_path
         result["vision_resident"] = true;
     }
     const auto& text = config.contains("text_config") ? config.at("text_config") : config;
-    const auto kind = text.value("model_type", std::string{});
+    const auto type = text.find("model_type");
+    const auto kind = type != text.end() && type->is_string() ? type->get<std::string>() : std::string{};
     if (kind == "qwen4" || kind == "qwen4_text" || kind == "qwen4_moe" ||
         kind == "qwen4_moe_text" || kind.starts_with("qwen4_exp")) {
         result["qsa_cache_layout"] = cuda::qsa_cache_layout();
@@ -274,14 +276,11 @@ std::string read_runtime_asset_text(
 }
 
 int run_transport_runtime(RuntimeOptions& options) {
-#if TYLOINFER_CLI_CUDA
-    if (options.deterministic) cuda::env_set(cuda::deterministic_option, "1");
-#endif
     if (!options.config_path.empty()) {
         throw std::runtime_error(
             "model runtime does not accept an external model config");
     }
-    const auto model_path = path_from_utf8(options.model_path);
+    const auto model_path = native_path(path_from_utf8(options.model_path));
     bool d1 = false;
 #if TYLOINFER_CLI_CUDA
     if (options.device.is_cuda())
@@ -373,14 +372,21 @@ int run_transport_runtime(RuntimeOptions& options) {
     return transport->run(*engine);
 }
 
-int execute_runtime(RuntimeOptions options) {
+int execute_runtime(RuntimeOptions options, bool managed) {
     return with_command_errors([&]() -> int {
         if (options.inspect_model_json) {
             const auto result = host::inspect(*open_model_source(path_from_utf8(options.model_path), options.gguf_companions), options.config_path);
             std::cout << result.dump() << '\n';
             return 0;
         }
-        if (options.stdio_mode) prepare_mfq_stdio_transport();
+#if TYLOINFER_CLI_CUDA
+        cuda::deterministic_requested = options.deterministic;
+#elif TYLOINFER_CLI_METAL
+        if (managed) metal::initialize();
+#endif
+        std::optional<MfqIpcSession> ipc;
+        if (managed) ipc.emplace();
+        else if (options.stdio_mode) prepare_mfq_stdio_transport();
         return run_transport_runtime(options);
     });
 }
@@ -410,8 +416,7 @@ int run_runtime(int argc, char** argv, bool managed) {
         }
 #endif
         ArgCursor args(argc, argv);
-        auto options = parse_runtime(args, managed);
-        return execute_runtime(std::move(options));
+        return execute_runtime(parse_runtime(args, managed), managed);
     } catch (const HelpRequested&) {
         return 0;
     } catch (const UsageError& error) {

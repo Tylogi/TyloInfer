@@ -3,6 +3,7 @@
 #include "decision.h"
 #include "transport.h"
 #include "components/error.h"
+#include "engine/plugins/loader.h"
 
 #include "httplib.h"
 
@@ -12,7 +13,6 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
-#include <random>
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
@@ -296,15 +296,7 @@ int run_mfq_http_transport(
                         parameters.tts_repetition_penalty = number_field(
                             generation, "tts_repetition_penalty",
                             config.runtime_profile.tts.repetition_penalty.value_or(1.05));
-                        if (generation.contains("seed")) {
-                            parameters.seed = static_cast<uint64_t>(
-                                integer_field(generation, "seed", 0));
-                        } else {
-                            std::random_device random;
-                            parameters.seed =
-                                (static_cast<uint64_t>(random()) << 32) ^
-                                static_cast<uint64_t>(random());
-                        }
+                        parameters.seed = parse_seed(generation);
 
                         try {
                             (void)engine.control(parameters);
@@ -545,6 +537,7 @@ int run_mfq_http_transport(
 
     server.Get("/runtime/health", [&](const httplib::Request &, httplib::Response & res) {
         json health = {
+            {"optimization_packages", tyloi::plugins::loaded_packages()},
             {"status", reloading.load() ? "loading" : (engine.snapshot().status.healthy ? "ok" : "unhealthy")},
             {"model", config.model_name},
             {"model_type", config.model_type},
@@ -629,7 +622,8 @@ int run_mfq_http_transport(
         }
     });
 
-    server.Post("/runtime/cache/refresh", [&](const httplib::Request&, httplib::Response& res) {
+    server.Post("/runtime/cache/refresh", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!authorized(req, res, config.api_key)) return;
         try {
             json result = {{"status", "ok"},
                 {"removed_blocks", engine.session({tyloi::engine::SessionCommand::Kind::refresh}).count}};
@@ -907,6 +901,7 @@ int run_mfq_http_transport(
             if (!completion->streaming()) {
                 auto next_progress = std::chrono::steady_clock::time_point{};
                 while (completion->next()) {
+                    if (req.is_connection_closed()) { completion->cancel(); return; }
                     const auto now = std::chrono::steady_clock::now();
                     if (now >= next_progress) {
                         active_request->progress(id, completion->progress());
@@ -946,6 +941,7 @@ int run_mfq_http_transport(
                     try {
                         auto next_progress = std::chrono::steady_clock::time_point{};
                         while (auto diffs = completion->next()) {
+                            if (!sink.is_writable()) { completion->cancel(); return false; }
                             const auto now = std::chrono::steady_clock::now();
                             if (now >= next_progress) {
                                 active_request->progress(id, completion->progress());

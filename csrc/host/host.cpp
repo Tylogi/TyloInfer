@@ -104,10 +104,10 @@ struct Instance {
     void shutdown() {
         // Queue orderly shutdown behind the last inference command. The unload
         // watchdog can still terminate a stalled worker independently.
-        inference->send({{"op", "shutdown"}});
+        if (!inference->send({{"op", "shutdown"}})) child->kill();
     }
     json snapshot;
-    Clock::time_point captured, loaded;
+    Clock::time_point captured;
     uint64_t sequence = 0;
     Instance(const json& params, const std::string& request)
         : id("e-" + request), model(params.at("model")), load(request),
@@ -136,18 +136,17 @@ class Host {
     Clock::time_point sampled;
     uint64_t sample_sequence = 0;
     std::condition_variable sample_wakeup;
-    Clock::time_point memory_changed{};
+    uint64_t memory_epoch = 0, sampled_epoch = 0;
     bool refresh_requested = false;
-    std::vector<std::string> sample_waiters;
-    Clock::time_point sample_deadline{};
+    std::deque<std::pair<std::string, Clock::time_point>> sample_waiters;
 
     void memory_change() {
-        memory_changed = Clock::now();
+        ++memory_epoch;
         refresh_requested = true;
         sample_wakeup.notify_one();
     }
     bool stale_sample() const {
-        return sampled < memory_changed || Clock::now() - sampled > 1s;
+        return sampled_epoch != memory_epoch || Clock::now() - sampled > 1s;
     }
     void hardware_reply(const std::string& id) {
         auto result = machine;
@@ -158,10 +157,11 @@ class Host {
         result["engines"] = instances.size();
         reply(id, std::move(result));
     }
-    void flush_samples() {
-        for (const auto& id : sample_waiters)
-            hardware_reply(id);
-        sample_waiters.clear();
+    void flush_samples(Clock::time_point until = Clock::time_point::max()) {
+        while (!sample_waiters.empty() && sample_waiters.front().second <= until) {
+            hardware_reply(sample_waiters.front().first);
+            sample_waiters.pop_front();
+        }
     }
 
     void reply(const std::string& id, json data) {
@@ -227,7 +227,6 @@ class Host {
                     ++w->sequence;
                     if (!w->ready && !w->stopping) {
                         w->ready = true;
-                        w->loaded = Clock::now();
                         memory_change();
                         reply(w->load, {{"instance_id", w->id}, {"pid", w->child->pid}});
                     }
@@ -256,7 +255,10 @@ class Host {
         } catch (const std::exception& e) {
             std::cerr << e.what() << '\n';
         }
-        w->child->kill();
+        // A draining worker closes its pipes on normal exit. The unload watchdog
+        // still owns the deadline if teardown stalls.
+        std::lock_guard lock(mutex);
+        if (!w->stopping || !w->ready) w->child->kill();
     }
     void publish_reservations() {
         auto data = json::object();
@@ -354,7 +356,7 @@ class Host {
                     return true;
                 auto free = available.get<uint64_t>();
                 for (auto& [key, w] : instances) {
-                    if (w->ready && w->loaded < sampled)
+                    if (w->ready)
                         continue;
                     if (!device.empty() && !w->devices.empty() &&
                         std::find(w->devices.begin(), w->devices.end(), device) == w->devices.end())
@@ -486,21 +488,19 @@ class Host {
         if (stopping)
             return;
         if (commands && op == "hardware.status") {
-            if (sampled >= memory_changed)
+            if (sampled_epoch == memory_epoch)
                 return hardware_reply(id);
             // Wait for a post-transition sample without blocking control traffic.
             if (sample_waiters.size() >= 256)
                 return error(id, "runtime_busy", "Hardware query queue full", 503);
-            if (sample_waiters.empty())
-                sample_deadline = Clock::now() + 1s;
-            sample_waiters.push_back(id);
+            sample_waiters.emplace_back(id, Clock::now() + 1s);
             return;
         }
         if (commands && op == "engine.load")
             return load(id, params);
         if (commands && op == "engine.abort_load") {
             for (auto& [key, w] : instances) {
-                if (w->load == params.at("target_id").get<std::string>()) {
+                if (!w->ready && !w->stopping && w->unload.empty() && w->load == params.at("target_id").get<std::string>()) {
                     w->stopping = true;
                     w->unload = id;
                     if (w->child)
@@ -616,8 +616,7 @@ public:
                 std::this_thread::sleep_for(250ms);
                 std::lock_guard lock(mutex);
                 const auto now = Clock::now();
-                if (!sample_waiters.empty() && now >= sample_deadline)
-                    flush_samples();
+                flush_samples(now);
                 for (auto& [key, w] : instances) {
                     if (w->stopping && now >= w->unload_deadline) {
                         w->child->kill();
@@ -641,6 +640,7 @@ public:
             for (;;) {
                 sample_wakeup.wait_for(lock, 500ms, [this] { return refresh_requested; });
                 refresh_requested = false;
+                const auto epoch = memory_epoch;
                 const auto started = Clock::now();
                 lock.unlock();
                 json next;
@@ -652,9 +652,10 @@ public:
                 }
                 lock.lock();
                 // A worker can finish loading or exiting during a driver query.
-                if (started < memory_changed)
+                if (epoch != memory_epoch)
                     continue;
                 machine = std::move(next);
+                sampled_epoch = epoch;
                 sampled = started;
                 ++sample_sequence;
                 flush_samples();

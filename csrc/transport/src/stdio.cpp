@@ -14,7 +14,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <random>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -46,6 +46,23 @@ struct WorkerChannels {
     std::function<void(const json&)> dispatch;
     tyloi::ipc::Writer output{stdio_protocol_fd, [] { std::_Exit(1); }};
 
+    tyloi::ipc::Reader control_input{0}, inference_input{stdio_protocol_fd};
+    std::atomic<bool> stopping{false};
+    std::thread listener{[this] {
+        try { listen(); }
+        catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            std::_Exit(1);
+        }
+    }};
+
+    ~WorkerChannels() {
+        stopping = true;
+        control_input.interrupt();
+        listener.join();
+        output.stop();
+    }
+
     void send(const json& frame) {
         std::lock_guard lock(control);
         if (!tyloi::ipc::write_line(0, frame.dump())) std::_Exit(1);
@@ -54,18 +71,33 @@ struct WorkerChannels {
         send({{"id",id},{"type","event"},{"data",{{"event",event}}}});
     }
     void listen() {
-        tyloi::ipc::Reader reader(0);
         std::string line;
-        while (reader.next(line)) {
+        while (!stopping && control_input.next(line)) {
             const auto frame = json::parse(line);
-            if (frame.at("op") == "shutdown") std::_Exit(0);
+            if (frame.at("op") == "shutdown") {
+                stopping = true;
+                inference_input.interrupt();
+                return;
+            }
             std::lock_guard lock(dispatch_gate);
             if (dispatch) dispatch(frame);
         }
-        std::_Exit(1);
+        if (!stopping) std::_Exit(1);
     }
 };
-WorkerChannels* worker = nullptr;
+std::optional<WorkerChannels> worker;
+
+struct DispatchGuard {
+    ~DispatchGuard() {
+        if (!worker) return;
+        {
+            std::lock_guard lock(worker->dispatch_gate);
+            worker->dispatch = {};
+        }
+        worker->output.flush();
+        worker.reset();
+    }
+};
 
 struct Registration {
     std::string id;
@@ -369,6 +401,7 @@ public:
             return send_event(channel_id, event.dump());
         };
 
+        DispatchGuard dispatch_guard;
         if (worker) {
             std::lock_guard lock(worker->dispatch_gate);
             worker->dispatch = [&](const json& frame) {
@@ -411,17 +444,13 @@ public:
         else send({{"type", "ready"}});
         bool running = true;
         std::string line;
-        tyloi::ipc::Reader input_channel(stdio_protocol_fd);
-        while (running && (worker ? input_channel.next(line) : bool(std::getline(std::cin, line)))) {
+        tyloi::ipc::Reader stdin_channel(0);
+        auto& input_channel = worker ? worker->inference_input : stdin_channel;
+        while (running && (!worker || !worker->stopping) && input_channel.next(line)) {
             reap_tasks(false);
             std::string id;
             std::shared_ptr<Registration> registration;
             try {
-                if (line.size() > 64ULL * 1024ULL * 1024ULL) {
-                    throw ApiError(
-                        413, "request_too_large",
-                        "stdio frame exceeds 64 MiB");
-                }
                 const json request = json::parse(line);
                 if (!request.is_object()) {
                     throw ApiError(
@@ -801,15 +830,7 @@ public:
                         parameters.tts_repetition_penalty = number_field(
                             generation_config, "tts_repetition_penalty",
                             config_.runtime_profile.tts.repetition_penalty.value_or(1.05));
-                        if (generation_config.contains("seed")) {
-                            parameters.seed = static_cast<uint64_t>(
-                                integer_field(generation_config, "seed", 0));
-                        } else {
-                            std::random_device random;
-                            parameters.seed =
-                                (static_cast<uint64_t>(random()) << 32) ^
-                                static_cast<uint64_t>(random());
-                        }
+                        parameters.seed = parse_seed(generation_config);
                         const std::string session_id = request_id("sess-");
                         {
                             std::lock_guard<std::mutex> lock(realtime_gate);
@@ -1120,13 +1141,7 @@ public:
             }
         }
 
-        if (worker) {
-            if (running) std::_Exit(1);
-            // Retire callbacks before their captures go out of scope. Returning
-            // normally lets the session cache persist its deferred SSD pages.
-            std::lock_guard lock(worker->dispatch_gate);
-            worker->dispatch = {};
-        }
+        if (worker && running && !worker->stopping) std::_Exit(1);
         for(const auto& task:tasks)task.submitted->wait(false,std::memory_order_acquire);
         if (jev_) jev_->cancel_all();
         engine.cancel_all();
@@ -1142,16 +1157,14 @@ private:
 
 } // namespace
 
-void prepare_mfq_ipc_transport() {
+MfqIpcSession::MfqIpcSession() {
     prepare_mfq_stdio_transport();
-    worker = new WorkerChannels;
-    std::thread([] {
-        try { worker->listen(); }
-        catch (const std::exception& error) {
-            std::cerr << error.what() << '\n';
-            std::_Exit(1);
-        }
-    }).detach();
+    worker.emplace();
+}
+
+MfqIpcSession::~MfqIpcSession() {
+    // Loading can fail before run() installs the dispatch guard.
+    worker.reset();
 }
 
 void report_stdio_expert_progress(std::size_t completed_bytes, std::size_t total_bytes) {

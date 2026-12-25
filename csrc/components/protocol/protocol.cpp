@@ -448,7 +448,7 @@ json runtime_generate_body(const json & params, const std::string & model_type) 
         if (params.contains("template")) options["template"] = params["template"];
         if (params.contains("tools")) options["tools"] = params["tools"];
         if (params.contains("tool_choice")) options["toolChoice"] = params["tool_choice"];
-        if (params.contains("parallel_tool_calls"))
+        if (params.contains("parallel_tool_calls") && !params["parallel_tool_calls"].is_null())
             options["parallelToolCalls"] = boolean_field(params, "parallel_tool_calls", false);
         if (params.contains("response_format")) options["responseFormat"] = params["response_format"];
         body["mfq_preformatted_prompt"] = engine::render_dsml(model_type, input["messages"], options);
@@ -515,6 +515,19 @@ json runtime_generate_body(const json & params, const std::string & model_type) 
     }
     if (params.contains("media")) body["mfq_multimodal"] = params["media"];
     return body;
+}
+
+uint64_t parse_seed(const json& body) {
+    if (body.contains("seed") && !body["seed"].is_null()) {
+        const auto& seed = body.at("seed");
+        if (!seed.is_number_integer() || (!seed.is_number_unsigned() && seed.get<int64_t>() < 0)) {
+            throw ApiError(400, "invalid_request_error", "seed must be a non-negative integer", "seed");
+        }
+        return seed.get<uint64_t>();
+    } else {
+        std::random_device device;
+        return (static_cast<uint64_t>(device()) << 32) ^ device();
+    }
 }
 
 RequestInput parse_input(
@@ -620,16 +633,7 @@ RequestInput parse_input(
     if (work.sampling.repetition_penalty <= 0.0 || work.sampling.repetition_penalty > 10.0) {
         throw ApiError(400, "invalid_request_error", "repetition_penalty must be in (0, 10]", "repetition_penalty");
     }
-    if (body.contains("seed") && !body["seed"].is_null()) {
-        const auto& seed = body.at("seed");
-        if (!seed.is_number_integer() || (!seed.is_number_unsigned() && seed.get<int64_t>() < 0)) {
-            throw ApiError(400, "invalid_request_error", "seed must be a non-negative integer", "seed");
-        }
-        work.sampling.seed = seed.get<uint64_t>();
-    } else {
-        std::random_device device;
-        work.sampling.seed = (static_cast<uint64_t>(device()) << 32) ^ device();
-    }
+    work.sampling.seed = parse_seed(body);
 
     if (chat) {
         work.chat_input = parse_chat_input(

@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 export interface Hardware {
+  backend?: "cuda" | "metal" | "hip" | "cpu";
   sample_age_ms?: number;
   sequence?: number;
   stale?: boolean;

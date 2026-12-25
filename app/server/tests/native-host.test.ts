@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Api } from '../api/server.ts';
@@ -7,7 +7,9 @@ import { Sessions } from '../sessions/sessions.ts';
 import { executable, native } from './fixtures/native-host.ts';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { createServer } from 'node:net';
+import { once } from 'node:events';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { InferenceService } from '../../shared/inference/service.ts';
@@ -153,6 +155,63 @@ async function checkpoint(path: string, videoModel?: 'qwen4' | 'qwen4_exp' | 'qw
   await writeFile(join(path, 'model.safetensors'), Buffer.concat([length, header, Buffer.alloc(size)]));
 }
 
+test('worker drains pending replies and the shutdown acknowledgement before exit', {
+  ...native, skip: native.skip || process.platform === 'win32',
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tylo-drain-'));
+  const path = join(root, 'checkpoint');
+  await checkpoint(path);
+  const child = spawn(join(dirname(executable), 'tyloi-engine'), ['--worker', '--model', path, '--ctx-size', '128']);
+  t.after(async () => { child.kill(); await rm(root, { recursive: true, force: true }); });
+  const closed = once(child, 'close');
+  let errors = '';
+  child.stderr.on('data', chunk => errors += chunk);
+  // POSIX child stdio uses duplex socket pairs. Delay reads until the output queue backs up.
+  const requests = Array.from({ length: 512 }, (_, i) =>
+    ({ id: String(i).padStart(1024, '0'), op: 'count_tokens', params: { prompt: 'ab' } }));
+  const frames = [...requests, { id: 'last', op: 'shutdown' }];
+  await new Promise<void>((resolve, reject) => {
+    (child.stdout as unknown as NodeJS.WritableStream).write(frames.map(frame => JSON.stringify(frame) + '\n').join(''),
+      error => error ? reject(error) : resolve());
+  });
+  let output = '';
+  for await (const chunk of child.stdout) output += chunk;
+  assert.equal((await closed)[0], 0, errors);
+  const replies = output.trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(replies.length, frames.length);
+  assert.deepEqual(replies.filter(frame => frame.type === 'result').map(frame => frame.id).sort(),
+    frames.map(frame => frame.id).sort());
+});
+
+test('native cache refresh requires the configured key and health reports packages', native, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tylo-http-'));
+  const path = join(root, 'checkpoint');
+  await checkpoint(path);
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const address = probe.address();
+  assert.ok(address && typeof address !== 'string');
+  await new Promise<void>(resolve => probe.close(() => resolve()));
+  const child = spawn(executable, ['--transport', 'http', '--model', path, '--ctx-size', '128',
+    '--api-key', 'fixture', '--port', String(address.port)]);
+  const closed = once(child, 'close');
+  t.after(async () => { child.kill(); await closed; await rm(root, { recursive: true, force: true }); });
+  let errors = '';
+  child.stderr.on('data', chunk => errors += chunk);
+  let output = '';
+  for await (const chunk of child.stdout) {
+    output += chunk;
+    if (output.includes('HTTP runtime transport ready')) break;
+  }
+  assert.match(output, /HTTP runtime transport ready/, errors);
+  const url = 'http://127.0.0.1:' + address.port + '/runtime/';
+  const health = await (await fetch(url + 'health')).json();
+  assert.ok(Array.isArray(health.optimization_packages));
+  const refresh = (key: string) => fetch(url + 'cache/refresh', { method: 'POST', headers: { Authorization: 'Bearer ' + key } });
+  assert.equal((await refresh('wrong')).status, 401);
+  assert.equal((await refresh('fixture')).status, 200);
+});
+
 test('replacement at the same path keeps the live identity until an explicit reload', native, async t => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-replace-'));
   const path = join(root, 'checkpoint');
@@ -254,6 +313,8 @@ test(
     assert.equal((analysis.graph as { topology: { text_layers: number } }).topology.text_layers, 1);
     const machine = await runtime.hardware();
     assert.equal(machine.engines, 0);
+    const info = JSON.parse(execFileSync(executable, ['--runtime-info-json'], { encoding: 'utf8' }));
+    assert.equal(machine.backend, info.backend);
     assert.equal(typeof machine.sample_age_ms, 'number');
     await model.load({ contextSize: 128 });
     const loaded = await runtime.hardware();
@@ -717,6 +778,13 @@ test(
         startupTimeoutMs: 15000,
       });
     await assert.rejects(worker('bad', join(root, 'missing')).start(), { code: 'runtime_start_failed' });
+    const ready = await host.request('engine.load', { model: 'ready', maxModels: 1, environment: {},
+      args: ['--model', path, '--model-name', 'ready', '--ctx-size', '128'] });
+    const instance_id = String(ready.instance_id);
+    const lateAbort = await host.request('engine.abort_load', { target_id: instance_id.slice(2) });
+    assert.equal(lateAbort.status, 'gone');
+    assert.equal((await host.request('health', { instance_id })).status, 'ok');
+    await host.request('engine.unload', { instance_id });
     const other = worker('other');
     const engine = worker('first');
     await Promise.all([engine.start(), assert.rejects(other.start(), { code: 'model_memory_budget' })]);
