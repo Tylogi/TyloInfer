@@ -380,7 +380,7 @@ int execute_runtime(RuntimeOptions options, bool managed) {
             return 0;
         }
 #if TYLOINFER_CLI_CUDA
-        cuda::deterministic_requested = options.deterministic;
+        cuda::deterministic_requested.store(options.deterministic, std::memory_order_relaxed);
 #elif TYLOINFER_CLI_METAL
         if (managed) metal::initialize();
 #endif

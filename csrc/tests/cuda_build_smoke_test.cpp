@@ -60,10 +60,10 @@ void check_deterministic_mode() {
     cuda::env_set(cuda::deterministic_option, "0");
     if (cuda::options::ram_pcie_fraction() != 0.5 || policy(3)->fixed_depth() != 0)
         throw std::runtime_error("disabling deterministic mode must restore normal scheduling");
-    cuda::deterministic_requested = true;
+    cuda::deterministic_requested.store(true, std::memory_order_relaxed);
     if (policy(2)->fixed_depth() != 2 || cuda::env_value(cuda::deterministic_option) != "0")
         throw std::runtime_error("CLI deterministic override mutated environment or was ignored");
-    cuda::deterministic_requested = false;
+    cuda::deterministic_requested.store(false, std::memory_order_relaxed);
     cuda::env_clear(cuda::deterministic_option);
     cuda::env_clear("TYLOINFER_MOE_RAM_PCIE_FRACTION");
 }
@@ -71,7 +71,21 @@ void check_probes() {
     using namespace tyloi;
     const auto dir = std::filesystem::temp_directory_path() /
         ("tyloi-d1-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    std::filesystem::create_directory(dir);
+    struct ProbeGuard {
+        const std::filesystem::path& dir;
+        std::optional<std::string> mode;
+        ~ProbeGuard() {
+            std::error_code error;
+            std::filesystem::remove_all(dir, error);
+            try {
+                if (mode) cuda::env_set("TYLOINFER_QSA_CACHE_MODE", mode->c_str());
+                else cuda::env_clear("TYLOINFER_QSA_CACHE_MODE");
+            } catch (const std::exception& e) { std::cerr << e.what() << '\n'; }
+        }
+    };
+    const auto* mode = cuda::env_lookup("TYLOINFER_QSA_CACHE_MODE");
+    if (!std::filesystem::create_directory(dir)) throw std::runtime_error("D1 probe directory already exists");
+    ProbeGuard guard{dir, mode ? std::optional<std::string>(mode) : std::nullopt};
     const auto cfg = dir / "config.json";
     const auto other = dir / "other.mfq";
     std::ofstream(other) << "MFQ";
@@ -87,10 +101,8 @@ void check_probes() {
     std::ofstream(cfg) << valid;
     if (!models::lfm3::d1::has_model_config(dir) || models::lfm3::d1::has_model_config(other))
         throw std::runtime_error("D1 probe ignored checkpoint identity");
-    std::filesystem::remove_all(dir);
     cuda::env_set("TYLOINFER_QSA_CACHE_MODE", "");
     if (cuda::qsa_fixed_cache_precision(8)) throw std::runtime_error("empty QSA mode forced precision");
-    cuda::env_clear("TYLOINFER_QSA_CACHE_MODE");
     const std::int64_t layers[]{1};
     const auto plan = models::qwen4::target_tap_plan;
     models::TargetTaps taps(layers, plan.streams(4), Device(kCPU));
