@@ -480,12 +480,23 @@ private:
 };
 } // namespace
 
-bool has_model_config(const fs::path& path) {
-    if (!fs::is_regular_file(assets(path) / "config.json") || !matches_model_config(model_config(path))) return false;
-    if (fs::is_directory(path)) return true;
-    if (!is_gguf_file(path)) return false;
-    const gguf::Shard header(path);
-    return matches_gguf(header.scalar("general.architecture"), header.scalar("lfm3.decision.type"));
+bool has_model_config(const fs::path& requested) {
+    try {
+        const auto path = native_path(requested);
+        std::error_code error;
+        const bool directory = fs::is_directory(path, error);
+        if (error) return false;
+        if (!directory) {
+            if (!is_gguf_file(path)) return false;
+            const gguf::Shard header(path);
+            if (!matches_gguf(header.scalar("general.architecture"), header.scalar("lfm3.decision.type"))) return false;
+        }
+        const auto config = (directory ? path : path.parent_path()) / "config.json";
+        if (!fs::is_regular_file(config, error) || fs::file_size(config, error) > (1u << 20) || error) return false;
+        return matches_model_config(read_json(config, 1u << 20));
+    } catch (const std::exception&) {
+        return false;
+    }
 }
 
 std::unique_ptr<engine::Engine> load_decision_engine(const fs::path& path, std::int64_t context, bool streamed, int device) {

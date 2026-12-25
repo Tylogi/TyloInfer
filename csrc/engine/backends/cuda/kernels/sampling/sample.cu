@@ -480,7 +480,7 @@ __global__ void sample_softmax_kernel(
     __syncthreads();
     for (int stride = SAMPLE_BD / 2; stride > 0; stride >>= 1) {
         if (threadIdx.x < stride) {
-            red[threadIdx.x] = fmaxf(red[threadIdx.x], red[threadIdx.x + stride]);
+            red[threadIdx.x] = fmax(red[threadIdx.x], red[threadIdx.x + stride]);
         }
         __syncthreads();
     }
@@ -508,7 +508,7 @@ __global__ void sample_softmax_kernel(
         const float u = fminf(fmaxf(random[row], 0.0f), 0.99999994f);
         const double target = double(u) * red[0];
         double cdf = 0.0;
-        int chosen = -1;
+        int chosen = 0;
         for (int i = 0; i < V; ++i) {
             const float v = sample_load(logits, (size_t)row * V + i);
             const float mass = expf((v - row_max) / temperature);

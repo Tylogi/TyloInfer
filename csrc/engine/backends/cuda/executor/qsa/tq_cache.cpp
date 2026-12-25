@@ -148,7 +148,8 @@ std::optional<int> qsa_tq_cache_bits() {
 }
 
 bool qsa_fixed_cache_precision(std::optional<int> bits) {
-    return bits.value_or(0)>0 && env_lookup("TYLOINFER_QSA_CACHE_MODE");
+    const auto* mode = env_lookup("TYLOINFER_QSA_CACHE_MODE");
+    return bits.value_or(0)>0 && mode && *mode;
 }
 
 struct QsaTqCache::Impl {

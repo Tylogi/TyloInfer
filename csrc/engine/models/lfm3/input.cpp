@@ -61,9 +61,10 @@ struct Input::Impl {
     std::filesystem::path path;
     ~Impl() { if (gguf) gguf_free(gguf); if (tensors) ggml_free(tensors); }
 };
-Input::Input(const std::filesystem::path& assets, const std::filesystem::path& weights)
+Input::Input(const std::filesystem::path& assets, const std::filesystem::path& requested)
     : impl_(std::make_unique<Impl>()) {
-    std::ifstream cfg(assets / "config.json");
+    const auto weights = native_path(requested);
+    std::ifstream cfg(native_path(assets / "config.json"));
     if (!cfg) throw std::runtime_error("cannot open d1 config");
     nlohmann::json document; cfg >> document; config = models::lfm3::Config::parse(document);
     if (weights.extension() != ".gguf") {
@@ -72,7 +73,7 @@ Input::Input(const std::filesystem::path& assets, const std::filesystem::path& w
         format = "hf-bf16";
         return;
     }
-    impl_->gguf = gguf_init_from_file(weights.string().c_str(), {true, &impl_->tensors});
+    impl_->gguf = gguf_init_from_file(path_to_utf8(weights).c_str(), {true, &impl_->tensors});
     if (!impl_->gguf) throw std::runtime_error("cannot read GGUF metadata");
     const auto string = [&](const char* key) {
         const auto i = gguf_find_key(impl_->gguf, key);

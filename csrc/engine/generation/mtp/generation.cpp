@@ -293,7 +293,7 @@ std::unique_ptr<mtp::DepthPolicy> mtp::make_depth_policy(const models::Mtp& pred
 #if TYLOINFER_HAS_CUDA
     if (cuda::deterministic()) {
         // Use the request's effective limit, including model and sampling constraints.
-        const int fixed = cuda::env_int("TYLOINFER_MTP_FIXED_DRAFT_DEPTH", 0, 0, maximum);
+        const int fixed = fixed_draft_depth(maximum);
         return std::make_unique<AdaptivePolicy>(maximum, &state, false, false,
             fixed ? fixed : maximum, predictor.blockwise_drafting(), false);
     }

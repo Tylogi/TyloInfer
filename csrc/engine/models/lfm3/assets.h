@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/io/path.h"
 #include <nlohmann/json.hpp>
 #include <cstdint>
 #include <filesystem>
@@ -9,7 +10,8 @@
 
 namespace tyloi::models::lfm3::d1 {
 inline std::filesystem::path assets(const std::filesystem::path& path) {
-    return std::filesystem::is_directory(path) ? path : path.parent_path();
+    const auto root = native_path(path);
+    return std::filesystem::is_directory(root) ? root : root.parent_path();
 }
 
 inline nlohmann::json read_json(const std::filesystem::path& path, std::uintmax_t limit) {
@@ -28,9 +30,15 @@ inline bool matches_gguf(const nlohmann::json& architecture, const nlohmann::jso
 }
 
 inline bool matches_model_config(const nlohmann::json& config) {
-    return config.is_object() && config.value("architectures", nlohmann::json::array()) == nlohmann::json::array({"D1Model"}) &&
-        config.value("model_type", std::string{}) == "lfm3_vl" && config.contains("text_config") &&
-        config.at("text_config").is_object() && config.at("text_config").value("model_type", std::string{}) == "lfm3";
+    if (!config.is_object()) return false;
+    const auto architectures = config.find("architectures");
+    const auto type = config.find("model_type");
+    const auto text = config.find("text_config");
+    if (architectures == config.end() || !architectures->is_array() || architectures->size() != 1 ||
+        architectures->front() != "D1Model" || type == config.end() || !type->is_string() ||
+        *type != "lfm3_vl" || text == config.end() || !text->is_object()) return false;
+    const auto nested = text->find("model_type");
+    return nested != text->end() && nested->is_string() && *nested == "lfm3";
 }
 
 } // namespace tyloi::models::lfm3::d1
