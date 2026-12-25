@@ -1,6 +1,14 @@
 #include "engine/scheduler/scheduler.h"
 #include "engine/scheduler/admission.h"
 #include "engine/generation/step.h"
+#include "engine/generation/batch/draft.h"
+#include "engine/ops/ops.h"
+#include "transport/include/transport.h"
+#include <iostream>
+#include <sstream>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #include "components/error.h"
 #include "components/protocol/protocol.h"
 #include "transport/src/media.h"
@@ -81,6 +89,8 @@ void expect_api_error(Function&& function) {
 }
 
 struct FakeEngine final : Engine {
+    using Engine::start;
+    std::function<void()> batch_check;
     struct Work { EngineRequest request; int steps = 0; };
     std::map<std::string, Work> active;
     std::array<std::atomic<int>, 16> advances{};
@@ -107,6 +117,7 @@ protected:
     }
     void execute(const std::vector<RequestId>& eligible) override {
         check_thread();
+        if (batch_check && active.size() == 2) std::exchange(batch_check, {})();
         for (const auto& id : eligible) {
             const auto& work = active.at(id);
             if (work.request.token_ids == std::vector<int64_t>{58} && work.steps == 2)
@@ -473,7 +484,87 @@ void test_live_decode_rate() {
     assert(value.decode_tps == 0 && value.peak_decode_tps == 0);
 }
 
+void test_draft_isolation() {
+    using namespace tyloi;
+    FakeEngine engine;
+    bool checked = false;
+    engine.batch_check = [&] {
+        const auto cpu = Device(kCPU);
+        const auto nan = std::numeric_limits<float>::quiet_NaN();
+        const auto edges = ops::reshape(ops::tensor(std::array<std::int64_t, 3>{0, 0,
+            std::int64_t(std::bit_cast<std::uint32_t>(nan)) << 32}, cpu), {3, 1});
+        for (bool conditional : {false, true}) {
+            MfqSamplingParams params{.temperature=.8, .top_k=conditional ? 2 : 0, .top_p=1};
+            BatchDraft bad, peer;
+            bad.predictor_base = 7;
+            bad.drafts = {1};
+            bad.proposals = {{0, 1}};
+            int depth = 3, healthy_depth = 3;
+            std::int64_t position = 9;
+            const auto draw = [&] {
+                if (conditional)
+                    mtp::draw_conditional_block(edges, 3, 2, params, [] { return .25; },
+                        bad.drafts, bad.compact_proposals);
+                else bad.proposals.push_back(mtp::probabilities(ops::tensor(
+                    std::array<float, 2>{nan, -std::numeric_limits<float>::infinity()}, cpu), params));
+            };
+            assert(!bad.sample_draft(depth, 1, draw, [&](auto base) { position = base; }));
+            assert(position == 7 && depth == 1 && bad.drafts.empty() &&
+                bad.proposals.empty() && bad.compact_proposals.empty());
+            assert(peer.sample_draft(healthy_depth, 0, [&] {
+                auto proposal = mtp::probabilities(ops::tensor(std::array<float, 2>{0, 10}, cpu), params);
+                peer.drafts.push_back(mtp::sample(proposal, .5));
+            }, [](auto) { assert(false); }));
+            assert(healthy_depth == 3 && peer.drafts == std::vector<std::int32_t>{1});
+        }
+        checked = true;
+    };
+    TestScheduler scheduler(engine, {8, 4096});
+    auto first = scheduler.submit(request(0, 32));
+    auto peer = scheduler.submit(request(1));
+    drain(peer);
+    drain(first);
+    assert(checked && scheduler.status().healthy);
+}
+
+#ifndef _WIN32
+void test_dsml_transport() {
+    auto* output = std::tmpfile();
+    assert(output);
+    const auto original = dup(STDOUT_FILENO);
+    assert(dup2(fileno(output), STDOUT_FILENO) >= 0);
+    prepare_mfq_stdio_transport();
+    assert(dup2(original, STDOUT_FILENO) >= 0);
+    close(original);
+    for (const auto* architecture : {"deepseek_v4", "deepseek_v41"}) {
+        FakeEngine engine;
+        engine.start();
+        std::istringstream input(R"({"id":"bad","op":"generate","params":{"input":{"messages":[{"role":"user","content":"hello"}]},"template":{"reasoning_effort":"minimal"}}})" "\n");
+        auto* saved = std::cin.rdbuf(input.rdbuf());
+        assert(make_mfq_stdio_transport({.model_type=architecture})->run(engine) == 0);
+        std::cin.rdbuf(saved);
+        engine.shutdown();
+    }
+    std::rewind(output);
+    int rejected = 0;
+    char line[4096];
+    while (std::fgets(line, sizeof line, output)) {
+        const auto event = json::parse(line);
+        if (event.value("id", "") != "bad") continue;
+        assert(event.at("error").at("status_code") == 400);
+        assert(event.at("error").at("code") == "invalid_request_error");
+        ++rejected;
+    }
+    assert(rejected == 2);
+    std::fclose(output);
+}
+#endif
+
 int main() {
+    test_draft_isolation();
+#ifndef _WIN32
+    test_dsml_transport();
+#endif
     test_live_decode_rate();
     test_live_request_metrics();
     test_probability_contract();

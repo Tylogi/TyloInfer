@@ -1,6 +1,9 @@
 // Local graph-shell contract: synthetic identity embeddings/head, no transformer
 // blocks or checkpoint/model loader. Exercises the actual production batch owner.
 #include "execution_fixture.h"
+#include "components/error.h"
+#include "engine/models/qwen35/batch.h"
+#include "paged_quantized_attention_rows_test.h"
 #include "engine/models/qwen4/components.h"
 #include "engine/models/qwen4/cuda.h"
 #include "engine/models/qwen4/predictor.h"
@@ -18,6 +21,95 @@ using namespace tyloi;
 namespace tb=tyloi::cuda;
 std::string phase;
 void require(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
+void refuse_raw(TestExecution& ex, const GraphRequest& request, std::size_t bytes) {
+    require(request.phase == GraphPhase::admit && request.growth == models::BatchGrowth{{ex.device, bytes}},
+        "missing independent raw buffer admission");
+    const auto limit = tb::default_context(ex.device.index)->memory_stats().limit;
+    auto growth = request.growth;
+    growth.emplace_back(ex.device, limit);
+    try { ex.budget.reserve_graph(growth, true); }
+    catch (const engine::InferenceInputError& error) {
+        require(error.code == engine::InferenceInputErrorCode::ContextLength, "unexpected graph refusal");
+        return;
+    }
+    throw std::runtime_error("admitted output beyond remaining budget");
+}
+
+void pinned_admission(TestExecution& ex) {
+    const auto bytes = std::size_t{1} << 60;
+    try {
+        ex.budget.reserve_host_pinning(ex.device, bytes);
+        throw std::runtime_error("oversized pin admitted");
+    } catch (const GraphMemoryBudgetExceeded&) { throw; }
+      catch (const ResourceExhausted&) {
+        try { ex.budget.reserve_graph({}, false, models::BatchGrowth{{ex.device, bytes}}); }
+        catch (const GraphMemoryBudgetExceeded& error) {
+            require(std::string(error.what()).find(std::to_string(bytes)) != std::string::npos,
+                "lost pinning diagnostic");
+            return;
+        }
+    }
+    throw std::runtime_error("graph accepted oversized pin");
+}
+
+void qwen35_retention(TestExecution& ex) {
+    phase = "qwen35 retention";
+    namespace fixture = paged_quantized_attention_rows_test;
+    models::qwen35::Model model;
+    model.device = ex.device;
+    model.metadata.max_position_embeddings = 96;
+    model.metadata.hidden_size = model.metadata.vocab_size = 32;
+    model.embed = model.lm_head = fixture::data({32, 32}, 9, ex.device, kFloat16);
+    models::qwen35::Full layer;
+    layer.attention = fixture::attention(ex.device);
+    layer.attention.no_rope = true;
+    model.output_norm = layer.ffn_norm = layer.attention.attn_norm;
+    auto& mlp = std::get<models::Mlp>(layer.ffn);
+    mlp.gate_up() = {model.embed, model.embed};
+    mlp.down() = model.embed;
+    model.layers.push_back({std::move(layer), ex.device, {}});
+    auto batch = model.make_batch({.slots=2, .preallocate=true, .graph=true});
+    batch->initialize();
+    auto a = batch->make_state(1), b = batch->make_state(1);
+    a->initialize();
+    b->initialize();
+    Tensor left, right;
+    const auto run = [&](int token, bool refuse) {
+        const auto pos = a->position();
+        models::BatchRow rows[]{{a.get(),token,pos,32,true,false,&left},
+                               {b.get(),token+1,pos,32,true,false,&right}};
+        batch->prepare_decode(rows);
+        auto planning = batch->plan(rows, false);
+        std::unique_ptr<models::Batch::Plan> plan;
+        while (auto step = planning.next()) if (step.value) plan = std::move(*step.value);
+        require(plan && plan->rebuild == !pos, "Qwen3.5 replay missed graph");
+        ex.budget.reserve_graph(plan->growth, false, plan->pinned_growth);
+        Tensor host;
+        auto job = batch->capture(rows, host, false, *plan);
+        bool admitted = false;
+        while (auto step = job.next()) if (step.graph) {
+            if (step.graph->phase == GraphPhase::admit) {
+                require(a->position() == pos && b->position() == pos, "late raw admission");
+                if (refuse) {
+                    refuse_raw(ex, *step.graph, left.nbytes() + right.nbytes());
+                    return;
+                }
+                admitted = true;
+            }
+            ex.budget.reserve_graph(step.graph->growth, step.graph->measured, step.graph->pinned_growth);
+        }
+        require(!refuse && admitted && left && right && a->position() == pos+1 && b->position() == pos+1,
+            "missing Qwen3.5 retained output");
+    };
+    run(1, false);
+    const auto peer = right, saved = ops::clone(right);
+    run(3, true);
+    require(a->position() == 1 && b->position() == 1, "refusal advanced Qwen3.5 state");
+    run(3, false);
+    fixture::exact(peer, saved, "Qwen3.5 peer history overwritten by replay");
+    require(ops::read_floats(peer) != ops::read_floats(right), "replay did not change Qwen3.5 output");
+}
+
 template<class Model,class State,class Graph,class Predictor> void contract(const char* name,TestExecution& ex){
  phase=std::string(name)+":initialize";Model model;model.device=ex.device;model.activation_type=kFloat32;model.config={};
  model.config.maximum=8192;model.config.hidden=32;model.config.vocab=32;
@@ -101,6 +193,26 @@ template<class Model,class State,class Graph,class Predictor> void contract(cons
   retain_raw = width == 0;
   const auto saved = execute({&first, &second}, false, width, 19, width != 0).raw;
   const auto snapshot = saved.dense().cpu().contiguous();
+  {
+   const auto before_left = first.cache_pos, before_right = second.cache_pos;
+   std::vector<State*> rows{&first, &second};
+   auto replay = plan(rows, false, width);
+   require(!replay.rebuild, "expected cached plan");
+   Tensor input = tb::tensor(std::vector<int64_t>{4, 7}).reshape({2,1});
+   auto job = graph.run(rows, input, false, replay, false);
+   bool refused = false;
+   while (auto step = job.next()) {
+    require(step.graph.has_value(), "cached replay skipped output admission");
+    if (step.graph->growth == models::BatchGrowth{{ex.device, saved.nbytes()}}) {
+     refuse_raw(ex, *step.graph, saved.nbytes());
+     refused = true;
+     break;
+    }
+    handle(*step.graph);
+   }
+   require(refused, "missing raw admission");
+   require(first.cache_pos == before_left && second.cache_pos == before_right, "raw refusal advanced state");
+  }
   execute({&first, &second}, false, width, 20, false);
   const auto after = saved.dense().cpu().contiguous();
   require(snapshot.numel() == 64 && !std::memcmp(snapshot.data_ptr(), after.data_ptr(), snapshot.nbytes()),
@@ -113,6 +225,8 @@ int main()try{
  int devices=0;
  if(cudaGetDeviceCount(&devices)!=cudaSuccess || !devices || !mfq_cuda_graph_capture_supported())return 77;
  const MfqCudaGuard guard(0);TestExecution ex;tb::default_context(0)->set_memory_limit(28ULL<<30);
+ pinned_admission(ex);
+ qwen35_retention(ex);
  contract<models::qwen4::Model,models::qwen4::State,models::qwen4::Qwen4BatchDecodeGraph,models::qwen4::Predictor>("qwen4",ex);
  contract<models::qwen4_exp::Model,models::qwen4_exp::State,models::qwen4_exp::Qwen4BatchDecodeGraph,models::qwen4_exp::Predictor>("qwen4_exp",ex);
  return 0;

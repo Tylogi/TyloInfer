@@ -130,7 +130,7 @@ inline std::vector<float> distribution(std::span<const float> logits,
         masses[i] = std::exp((double(value(order[i])) - maximum) / temperature);
         total += masses[i];
     }
-    if (!(total > 0.) || !std::isfinite(total)) throw std::runtime_error("invalid MTP softmax mass");
+    if (!(total > 0.) || !std::isfinite(total)) throw InvalidLogits("invalid MTP softmax mass");
     int keep = selected;
     double kept_mass = total;
     if (top_p < 1.) {

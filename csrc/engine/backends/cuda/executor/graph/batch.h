@@ -5,6 +5,8 @@
 #include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/generation/sequence.h"
+#include "engine/ops/ops.h"
+#include "components/error.h"
 #include <algorithm>
 #include <cstdio>
 #include <exception>
@@ -17,13 +19,14 @@ namespace tyloi::cuda {
 
 struct BatchGraphOutput {
     Tensor logits, raw;
-
-    BatchGraphOutput(const DenseTensor& readout, const DenseTensor& hidden, bool retain_raw)
-        : logits(readout) {
-        // History replay for the first row can overwrite shared graph scratch for the whole batch.
-        if (retain_raw) raw = hidden.clone();
-    }
 };
+
+// Called outside recording, after admission and before any row advances.
+inline Tensor allocate_graph_output(const Tensor& source) try {
+    return ::tyloi::ops::empty(source.dense().sizes(), source.options());
+} catch (const ResourceExhausted& error) {
+    throw GraphMemoryBudgetExceeded(error.what());
+}
 
 class BatchTokenLayout {
 public:

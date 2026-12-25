@@ -100,6 +100,19 @@ static ::tyloi::DenseTensor join_request_outputs(
         return outputs.front();
     return ::tyloi::cuda::cat(outputs,axis);
 }
+static BatchGrowth batch_position_growth(const auto& graph, const auto& requests, bool buffered) {
+    BatchGrowth growth;
+    for (std::size_t row = 0; row < requests.size(); ++row) {
+        const auto& current = graph.positions[row];
+        const auto& history = requests[row]->positions;
+        const auto count = buffered ? ::tyloi::cuda::position_history_growth(
+            history ? history.dense() : DenseTensor{}, current, graph.position_storage[row],
+            graph.model.max_position_embeddings()) : current.numel() + (history ? history.numel() : 0);
+        if (count) ::tyloi::cuda::add_graph_growth(growth, current.device(), count, sizeof(std::int64_t));
+    }
+    return growth;
+}
+
 static ::tyloi::DenseTensor append_decode_positions(
         const ::tyloi::DenseTensor& previous,const ::tyloi::DenseTensor& current,
         ::tyloi::DenseTensor& storage,int64_t maximum,

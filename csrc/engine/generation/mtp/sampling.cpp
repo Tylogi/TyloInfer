@@ -55,7 +55,7 @@ void draw_conditional_block(const Tensor& edges, int depth, std::int64_t vocabul
             scores[i] = std::bit_cast<float>(std::uint32_t(word >> 32));
             ids[i] = std::uint32_t(word);
             if (ids[i] >= vocabulary || !std::isfinite(scores[i]))
-                throw std::runtime_error("invalid conditional draft candidate");
+                throw InvalidLogits("invalid conditional draft candidate");
         }
         std::iota(order.begin(), order.end(), 0);
         std::partial_sort(order.begin(), order.begin() + keep, order.end(), [&](int a, int b) {

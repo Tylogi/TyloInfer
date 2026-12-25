@@ -393,12 +393,31 @@ StepSequence<CudaBatch::Output> CudaBatch::execute(std::vector<State*> states, s
             throw;
         }
     }
+    // Keep graph scratch in the cell. A peer can replay it while consuming these rows.
+    auto output = cell.output;
+    const bool verify = readout == Readout::verification;
+    BatchGrowth retained;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const auto& raw = verify ? cell.output.lanes[i].raw : cell.raw[i];
+        if (rows[i].raw_output || (verify && raw)) add(retained, raw.device(), raw.nbytes());
+    }
+    std::vector<Tensor> owned;
+    if (!retained.empty()) {
+        scope.reset();
+        co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(retained)};
+        owned.resize(rows.size());
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const auto& raw = verify ? cell.output.lanes[i].raw : cell.raw[i];
+            if (rows[i].raw_output || (verify && raw)) owned[i] = cuda::allocate_graph_output(raw);
+        }
+        scope = stream_->enter();
+    }
     cell.window->replay_to(*stream_, consumer);
     ++replays_;
     if (readout == Readout::verification) {
         ++verification_replays_;
         verification_tokens_ += index;
-        for (auto& lane : cell.output.lanes) lane.initialized = rebuild;
+        for (auto& lane : output.lanes) lane.initialized = rebuild;
         for (const auto& row : rows) if (row.ids.size() > 1) {
             row.state->speculative_start = row.state->cache_pos;
             row.state->speculative_confirmed = 1;
@@ -412,13 +431,14 @@ StepSequence<CudaBatch::Output> CudaBatch::execute(std::vector<State*> states, s
             ++linear.speculative_ffn_batches;
         }
     }
-    for (std::size_t i = 0; i < rows.size(); ++i) {
-        const auto& row = rows[i];
-        row.state->advance(row.ids.size());
-        if (row.raw_output) *row.raw_output = cell.raw[i];
-    }
+    for (const auto& row : rows) row.state->advance(row.ids.size());
     scope.reset();
-    co_yield cell.output;
+    for (std::size_t i = 0; i < owned.size(); ++i) if (owned[i]) {
+        ops::copy_into(owned[i], verify ? cell.output.lanes[i].raw : cell.raw[i]);
+        if (verify) output.lanes[i].raw = std::move(owned[i]);
+        else *rows[i].raw_output = std::move(owned[i]);
+    }
+    co_yield std::move(output);
 }
 
 } // namespace

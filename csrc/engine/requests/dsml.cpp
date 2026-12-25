@@ -331,7 +331,9 @@ std::string v41_text_content(const json& content) {
 // Mirrors ToolDefinition.model_dump(mode="json", by_alias=True): fixed key
 // order with pydantic defaults filled in.
 json dump_tool(const json& tool) {
-    const json& function = tool.at("function");
+    const auto& function = field(tool, "function");
+    if (!field(function, "name").is_string())
+        throw std::invalid_argument("tool requires a function name");
     json dumped = json::object();
     dumped["name"] = function.at("name");
     dumped["description"] = function.contains("description") ? field(function, "description") : json(nullptr);
@@ -355,6 +357,8 @@ struct SelectedTools {
 
 SelectedTools select_tools(const json& options, const std::string& label) {
     SelectedTools selected;
+    if (!field(options, "tools").is_null() && !options["tools"].is_array())
+        throw std::invalid_argument("tools must be an array");
     if (options.contains("tools") && options["tools"].is_array())
         for (const auto& tool : options["tools"])
             selected.tools.push_back(dump_tool(tool));
@@ -372,12 +376,14 @@ SelectedTools select_tools(const json& options, const std::string& label) {
             else if (value == "required")
                 kind = Kind::Required;
             else
-                throw std::runtime_error("unsupported " + label + " tool choice '" + value + "'");
+                throw std::invalid_argument("unsupported " + label + " tool choice '" + value + "'");
         } else if (choice.is_object()) {
             kind = Kind::Named;
-            named = choice.at("function").at("name").get<std::string>();
+            const auto& name = field(field(choice, "function"), "name");
+            if (!name.is_string()) throw std::invalid_argument("tool choice requires a function name");
+            named = name.get<std::string>();
         } else {
-            throw std::runtime_error("unsupported " + label + " tool choice");
+            throw std::invalid_argument("unsupported " + label + " tool choice");
         }
     }
 
@@ -387,13 +393,13 @@ SelectedTools select_tools(const json& options, const std::string& label) {
             if (field(tool, "function")["name"] == named)
                 filtered.push_back(tool);
         if (filtered.empty())
-            throw std::runtime_error("unknown " + label + " tool '" + named + "'");
+            throw std::invalid_argument("unknown " + label + " tool '" + named + "'");
         selected.tools = std::move(filtered);
         selected.instructions.push_back("You MUST call the function \"" + named +
                                         "\" before giving your response.");
     } else if (kind == Kind::Required) {
         if (selected.tools.empty())
-            throw std::runtime_error("tool_choice='required' requires at least one tool");
+            throw std::invalid_argument("tool_choice='required' requires at least one tool");
         selected.instructions.push_back(REQUIRED_TOOL_INSTRUCTION);
     }
     if (!selected.tools.empty() && options.contains("parallelToolCalls") &&
@@ -418,10 +424,11 @@ bool response_schema(const json& options, json& schema) {
         return true;
     }
     if (type == "json_schema") {
-        schema = field(format, "json_schema").at("schema");
+        schema = field(field(format, "json_schema"), "schema");
+        if (!schema.is_object()) throw std::invalid_argument("json_schema requires a schema object");
         return true;
     }
-    throw std::runtime_error("unsupported response format: " + type);
+    throw std::invalid_argument("unsupported response format: " + type);
 }
 
 bool thinking_enabled(const json& options) {
@@ -436,7 +443,7 @@ std::optional<std::string> reasoning_effort_field(const json& options) {
     if (effort.is_null())
         return std::nullopt;
     if (!effort.is_string())
-        return std::nullopt; // unreachable in practice
+        throw std::invalid_argument("reasoning_effort must be a string");
     return effort.get<std::string>();
 }
 
@@ -503,7 +510,7 @@ std::string encode_arguments_dsml(const json& raw_arguments) {
         }
     }
     if (!arguments.is_object())
-        throw std::runtime_error("tool call arguments must decode to an object");
+        throw std::invalid_argument("tool call arguments must decode to an object");
     std::vector<std::string> params;
     for (const auto& [key, value] : arguments.items()) {
         const bool is_string = value.is_string();
@@ -634,13 +641,17 @@ std::string render_message_v4(std::size_t index, const std::vector<json>& messag
 
     std::vector<json> tool_functions;
     if (message.contains("tools") && py_truthy(field(message, "tools")))
-        for (const auto& tool : message["tools"])
-            tool_functions.push_back(tool.at("function"));
+        for (const auto& tool : message["tools"]) {
+            const auto& function = field(tool, "function");
+            if (!field(function, "name").is_string()) throw std::invalid_argument("tool requires a function name");
+            tool_functions.push_back(function);
+        }
     std::vector<const json*> tool_calls;
     if (message.contains("tool_calls") && py_truthy(field(message, "tool_calls")))
         for (const auto& call : message["tool_calls"]) {
-            call.at("function").at("name");
-            call.at("function").at("arguments");
+            const auto& function = field(call, "function");
+            if (!field(function, "name").is_string() || !function.contains("arguments"))
+                throw std::invalid_argument("DeepSeek-V4 assistant tool call is malformed");
             tool_calls.push_back(&call);
         }
 
@@ -658,7 +669,7 @@ std::string render_message_v4(std::size_t index, const std::vector<json>& messag
     } else if (role == "developer") {
         const json& content = field(message, "content");
         if (!py_truthy(content))
-            throw std::runtime_error("Invalid message for role `developer`");
+            throw std::invalid_argument("Invalid message for role `developer`");
         std::string text = std::string(USER_SP) + py_str(content);
         if (!tool_functions.empty())
             text += "\n\n" + render_tools_v4(tool_functions);
@@ -718,7 +729,7 @@ std::string render_message_v4(std::size_t index, const std::vector<json>& messag
         prompt += thinking_part + py_truthy_str(field(message, "content")) + tool_call_text +
                   (wo_eos ? "" : EOS_TOKEN);
     } else {
-        throw std::runtime_error("Unknown role: " + role);
+        throw std::invalid_argument("Unknown role: " + role);
     }
 
     const bool has_next = index + 1 < messages.size();
@@ -736,7 +747,7 @@ std::string render_message_v4(std::size_t index, const std::vector<json>& messag
         const auto task = py_str(field(message, "task"));
         const auto token = task_tokens.find(task);
         if (token == task_tokens.end())
-            throw std::runtime_error("Invalid task: '" + task + "'");
+            throw std::invalid_argument("Invalid task: '" + task + "'");
         if (task != "action") {
             prompt += token->second;
         } else {
@@ -789,7 +800,7 @@ std::string render_deepseek_v4(std::vector<json> messages, const json& options) 
         } else if (*raw == "high" || *raw == "max") {
             effort = raw;
         } else {
-            throw std::runtime_error("DeepSeek-V4 reasoning_effort must be low, high, or max");
+            throw std::invalid_argument("DeepSeek-V4 reasoning_effort must be low, high, or max");
         }
     }
 
@@ -880,10 +891,10 @@ std::string render_tool_calls_v41(const json& calls) {
     std::vector<std::string> rendered;
     for (const auto& call : calls) {
         if (!call.is_object() || !call.contains("function") || !call["function"].is_object())
-            throw std::runtime_error("DeepSeek-V4.1 assistant tool call is malformed");
+            throw std::invalid_argument("DeepSeek-V4.1 assistant tool call is malformed");
         const json& function = call["function"];
         if (!function.contains("name") || !py_truthy(function["name"]))
-            throw std::runtime_error("DeepSeek-V4.1 assistant tool call is malformed");
+            throw std::invalid_argument("DeepSeek-V4.1 assistant tool call is malformed");
         const json& arguments = function.contains("arguments") ? function["arguments"] : json::object();
         rendered.push_back("<｜DSML｜ invoke name=\"" + py_str(function["name"]) + "\">\n" +
                            render_arguments_v41(arguments) + "\n</｜DSML｜ invoke>");
@@ -904,7 +915,7 @@ int v41_reasoning_budget(const json& options) {
         return 75;
     if (value == "xhigh" || value == "max" || value == "maximum")
         return 100;
-    throw std::runtime_error("DeepSeek-V4.1 reasoning_effort must be low, medium, high, or max");
+    throw std::invalid_argument("DeepSeek-V4.1 reasoning_effort must be low, medium, high, or max");
 }
 
 std::string render_deepseek_v41(std::vector<json> messages, const json& options) {
@@ -957,7 +968,7 @@ std::string render_deepseek_v41(std::vector<json> messages, const json& options)
         prepared.push_back(std::move(source));
     }
     if (prepared.empty())
-        throw std::runtime_error("DeepSeek-V4.1 prompt requires at least one message");
+        throw std::invalid_argument("DeepSeek-V4.1 prompt requires at least one message");
 
     int last_user = -1;
     for (std::size_t i = 0; i < prepared.size(); ++i) {
@@ -1013,7 +1024,7 @@ std::string render_deepseek_v41(std::vector<json> messages, const json& options)
             if (!wo_eos)
                 prompt += EOS_TOKEN;
         } else {
-            throw std::runtime_error("unsupported DeepSeek-V4.1 message role '" + role + "'");
+            throw std::invalid_argument("unsupported DeepSeek-V4.1 message role '" + role + "'");
         }
 
         const bool has_next = i + 1 < prepared.size();
@@ -1052,10 +1063,12 @@ std::string normalize_architecture(const std::string& value) {
 std::string render_dsml(const std::string& architecture, const nlohmann::ordered_json& messages,
                         const nlohmann::ordered_json& options) {
     if (!messages.is_array())
-        throw std::runtime_error("messages must be a JSON array");
+        throw std::invalid_argument("messages must be a JSON array");
     std::vector<json> message_list;
-    for (const auto& message : messages)
+    for (const auto& message : messages) {
+        if (!field(message, "role").is_string()) throw std::invalid_argument("message requires a role");
         message_list.push_back(message);
+    }
 
     const std::string identity = normalize_architecture(architecture);
     const bool v41 = identity.rfind("deepseek_v41", 0) == 0 || identity.rfind("deepseekv41", 0) == 0;
@@ -1063,6 +1076,8 @@ std::string render_dsml(const std::string& architecture, const nlohmann::ordered
     if (!v41 && !v4)
         throw std::runtime_error("unsupported architecture for DSML rendering: " + architecture);
 
+    if (!field(options, "template").is_null() && !options["template"].is_object())
+        throw std::invalid_argument("template must be an object");
     const json option_object = options.is_object() ? options : json::object();
     return v41 ? render_deepseek_v41(std::move(message_list), option_object)
                : render_deepseek_v4(std::move(message_list), option_object);

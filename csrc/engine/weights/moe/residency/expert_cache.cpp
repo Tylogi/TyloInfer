@@ -1234,8 +1234,7 @@ std::size_t MoeExpertCache::begin_prefill_loan(std::size_t workspace_bytes) {
                     try {
                         backup=::tyloi::cuda::empty(tail.sizes(),options.pinned_memory(true));
                         backup_budget-=tail.nbytes();
-                    } catch(const tyloi::cuda::Error& error) {
-                        if(!std::string_view(error.what()).starts_with("CUDA pinned allocation failed:"))throw;
+                    } catch(const tyloi::ResourceExhausted&) {
                         backup_budget=0;
                     }
                 }

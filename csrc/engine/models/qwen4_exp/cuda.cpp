@@ -347,7 +347,7 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
             }
             if (layer.gdn && batch > 1 && ::tyloi::cuda::options::batch_attention_projections() &&
                     ::tyloi::cuda::options::gdn_independent_batch()) {
-                add_growth(fixed, device, std::size_t(batch) * sizeof(int64_t), 3);
+                add_growth(fixed, layer.device, std::size_t(batch) * sizeof(int64_t), 3);
                 add_growth(fixed, Device(kCPU), std::size_t(batch) * sizeof(int64_t), 3);
             }
             if (checkpoints && layer.gdn && batch>1 && layout.axis()==0 &&
@@ -438,7 +438,13 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
     std::vector<PleReplay> next_ple_contexts;
     std::vector<DenseTensor> next_positions;
     const bool position_history = graph.inputs.writes_position_history();
-    if (position_history) next_positions.reserve(requests.size());
+    next_positions.reserve(requests.size());
+    auto positions_growth = batch_position_growth(graph, requests, position_history);
+    if (!positions_growth.empty()) {
+        stream_scope.reset();
+        co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(positions_growth)};
+        stream_scope = graph.stream.enter();
+    }
     std::int64_t packet_index = 0;
     for (int64_t row = 0; row < batch; ++row) {
         auto& state = *requests[row];
@@ -455,6 +461,13 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
             next_positions.push_back(graph.inputs.append_positions(first,
                 state.positions ? state.positions.dense() : DenseTensor{}, graph.positions[row],
                 graph.position_storage[row], model.max_position_embeddings()));
+        else {
+            const auto& positions = graph.positions[row];
+            const auto count = state.positions ? state.positions.numel() : 0;
+            auto next = cuda::empty({count + width}, positions.options());
+            if (count) next.narrow(0, 0, count).copy_(state.positions.dense());
+            next_positions.push_back(std::move(next));
+        }
         for (std::size_t i = 0; i < state.layers.size(); ++i) {
             const auto& weights = *model.layers[i];
             auto& layer = *state.layers[i];
@@ -590,13 +603,7 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
             if (graph.raw.defined()) graph.window->retain_result(graph.raw);
             graph.window->retain(plan.attention->storage(), graph.storage(requests));
         }
-        catch(const std::exception& error) {
-            const std::string message=error.what();
-            if(!dynamic_cast<const ResourceExhausted*>(&error) &&
-               !message.starts_with("CUDA process VRAM limit exceeded:") &&
-               !message.starts_with("CUDA VRAM limit exceeded:") &&
-               !message.starts_with("CUDA allocation failed:") &&
-               !message.starts_with("CUDA pinned allocation failed:"))throw;
+        catch (const ResourceExhausted&) {
             // Capture has not accepted a token. Retire its consumers before
             // restoring state, then let admission reject only the newest row.
             graph.clear();
@@ -609,6 +616,14 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
         if (cuda::options::layer_timings())
             std::cerr << "runtime_batch_graph_capture rows=" << requests.size()
                 << " count=" << graph.captures << " ms=" << graph.window->capture_ms() << '\n';
+    }
+    Tensor raw_output;
+    if (plan.retain_raw) {
+        stream_scope.reset();
+        BatchGrowth growth{{device, graph.raw.nbytes()}};
+        co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(growth)};
+        raw_output = allocate_graph_output(graph.raw);
+        stream_scope = graph.stream.enter();
     }
     if (plan.rebuild) {
         std::vector<std::pair<Device, std::size_t>> pending;
@@ -644,9 +659,9 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
                     checkpoint.gdn_state, state.cache_pos + confirmed);
             }
         }
-        state.positions = position_history ? std::move(next_positions[row]) :
-            append_decode_positions(state.positions ? state.positions.dense() : DenseTensor{},
-                graph.positions[row], graph.position_storage[row], model.max_position_embeddings());
+        if (!position_history)
+            next_positions[row].narrow(0, next_positions[row].numel() - width, width).copy_(graph.positions[row]);
+        state.positions = std::move(next_positions[row]);
         state.cache_pos += width;
     }
     if (pending_device_work) graph.stream.publish_to(consumer);
@@ -658,7 +673,8 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
     stream_scope.reset();
     // Keep the owning tensors in a named object across coroutine suspension.
     // GCC can mismanage aggregate temporaries passed directly to co_yield.
-    Output output{graph.greedy_host.defined() ? graph.greedy_host : graph.logits, graph.raw, plan.retain_raw};
+    if (raw_output) ::tyloi::ops::copy_into(raw_output, graph.raw);
+    Output output{graph.greedy_host.defined() ? graph.greedy_host : graph.logits, std::move(raw_output)};
     co_yield std::move(output);
 }
 
