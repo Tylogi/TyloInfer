@@ -558,7 +558,7 @@ tyloi::StepSequence<Qwen4BatchDecodeGraph::Output> Qwen4BatchDecodeGraph::run(
                 graph.window->mark(static_cast<int>(i),"ffn_pre_end");
                 auto ffn_output=tyloi::models::qwen4_exp::feed_forward(block,ffn_mix.mixed).dense();
                 bool defer=false;
-                if(chain_post && i+1<model.layers.size() && !taps.contains(i)) {
+                if(chain_post && i+1<model.layers.size() && !target_tap_plan.needs_output(taps, i)) {
                     const auto& next=*model.layers[i+1];
                     defer=!next.ple && next.attention_gr.can_chain(ffn_mix.residual);
                 }

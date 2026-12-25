@@ -4,10 +4,14 @@
 #include <cuda_fp16.h>
 #include <cstdint>
 #include <algorithm>
+#include <map>
 namespace tyloi::optimizations::qwen4 {
 static_assert(sizeof(TrellisIndexedWideProjectionJob)==200 && alignof(TrellisIndexedWideProjectionJob)==8);
 static_assert(offsetof(TrellisIndexedWideProjectionJob,input_offsets)==64 && offsetof(TrellisIndexedWideProjectionJob,output_offsets)==128 && offsetof(TrellisIndexedWideProjectionJob,count)==192);
 namespace {
+constexpr bool supports_indexed_down(int major, int ptx) { return major >= 8 && ptx >= 80; }
+static_assert(!supports_indexed_down(9, 75) && !supports_indexed_down(7, 80) && supports_indexed_down(8, 80));
+
 // Full column-scaled K512 matrices and aligned FP16 offsets are checked
 // before launch. Gaussian rounding and all 32 MMA K16 steps match Core.
 __device__ __forceinline__ uint32_t fast_mma_pair(TrellisProjectionView m,uint64_t d,int col,float scale) {
@@ -90,6 +94,19 @@ bool tq_indexed_down_cuda(const void* host_jobs,const void* device_jobs,std::uin
     if(!host_jobs || !device_jobs || !input || !output || input==output ||
         job_size!=sizeof(TrellisIndexedWideProjectionJob) || count<1 || rows!=2048 ||
         (reinterpret_cast<std::uintptr_t>(input)&3))return false;
+    // A pre-SM80 PTX image lacks the MMA instruction even on newer devices.
+    static thread_local std::map<int, bool> devices;
+    int device = 0;
+    if (cudaGetDevice(&device) != cudaSuccess) return false;
+    auto cached = devices.find(device);
+    if (cached == devices.end()) {
+        int major = 0;
+        cudaFuncAttributes image{};
+        if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device) != cudaSuccess ||
+            cudaFuncGetAttributes(&image, candidate_down<1>) != cudaSuccess) return false;
+        cached = devices.emplace(device, supports_indexed_down(major, image.ptxVersion)).first;
+    }
+    if (!cached->second) return false;
     const auto* jobs=static_cast<const TrellisIndexedWideProjectionJob*>(host_jobs);
     for(int i=0;i<count;++i) {
         const auto& j=jobs[i];const auto& m=j.weight;

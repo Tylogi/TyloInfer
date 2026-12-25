@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/ops/ops.h"
+#include "target_tap_plan.h"
 
 #include <stdexcept>
 #include <algorithm>
@@ -13,20 +14,24 @@ namespace tyloi::models {
 
 class TargetTaps {
 public:
-    TargetTaps(std::span<const std::int64_t> layers, std::int64_t streams, Device device)
+    TargetTaps(std::span<const std::int64_t> layers, TargetTapStreams streams, Device device)
         : layers_(layers), streams_(streams), device_(device), values_(layers.size()) {}
 
     explicit operator bool() const noexcept { return !layers_.empty(); }
 
-    bool contains(std::int64_t layer) const {
+    bool contains(std::int64_t layer, TargetTapSource source = TargetTapSource::layer_output) const {
+        return source == streams_.source && selected(layer);
+    }
+
+    bool selected(std::int64_t layer) const {
         return std::binary_search(layers_.begin(), layers_.end(), layer);
     }
 
     void capture(std::int64_t layer, const Tensor& hidden) {
-        if (!contains(layer)) return;
+        if (!selected(layer)) return;
         const auto slot = std::lower_bound(layers_.begin(), layers_.end(), layer) - layers_.begin();
         ops::DeviceScope scope(device_);
-        values_[slot] = ops::contiguous(ops::mean_groups(ops::copy(hidden, device_), streams_));
+        values_[slot] = ops::contiguous(ops::mean_groups(ops::copy(hidden, device_), streams_.count));
         ops::schedule(values_[slot]);
     }
 
@@ -41,7 +46,7 @@ public:
 
 private:
     std::span<const std::int64_t> layers_;
-    std::int64_t streams_;
+    TargetTapStreams streams_;
     Device device_;
     std::vector<Tensor> values_;
 };
@@ -50,7 +55,7 @@ private:
 // retains every candidate until the accepted prefix is known.
 class PackedTargetTaps {
 public:
-    PackedTargetTaps(std::span<const std::int64_t> layers, std::int64_t streams, Device device,
+    PackedTargetTaps(std::span<const std::int64_t> layers, TargetTapStreams streams, Device device,
             std::span<const std::int64_t> offsets, std::int64_t tail,
             std::span<const std::uint8_t> selected = {})
         : taps_(layers, streams, device), source_(offsets) {
@@ -68,10 +73,12 @@ public:
     }
 
     explicit operator bool() const noexcept { return bool(taps_); }
-    bool contains(std::int64_t layer) const { return taps_.contains(layer); }
+    bool contains(std::int64_t layer, TargetTapSource source = TargetTapSource::layer_output) const {
+        return taps_.contains(layer, source);
+    }
 
     void capture(std::int64_t layer, const Tensor& hidden) {
-        if (!contains(layer)) return;
+        if (!taps_.selected(layer)) return;
         if (offsets_.empty()) {
             taps_.capture(layer, hidden);
             return;

@@ -1886,8 +1886,11 @@ int main(int argc, char** argv) try {
     bool rejected = false;
     try { make_model(Device(kCUDA, 0)); }
     catch (const std::invalid_argument&) { rejected = true; }
-    require(rejected == optimization_package_available(),
-        "an absent package changed legacy option handling");
+    require(rejected, "invalid Qwen4 optimization selection ignored");
+    rejected = false;
+    try { models::qwen4_exp::make_model(Device(kCUDA, 0)); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    require(rejected, "invalid Flash-Next selection ignored before format detection");
     selection.set("auto");
 
     cuda::Executor executor({}, 0);

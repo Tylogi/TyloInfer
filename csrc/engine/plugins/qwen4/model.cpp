@@ -435,10 +435,6 @@ bool project_tq_indexed_down(const void* host_jobs,const void* device_jobs,std::
         !input.is_contiguous() || !output.is_contiguous() || count>INT_MAX || rows<1 || rows>INT_MAX ||
         job_size!=sizeof(TrellisIndexedWideProjectionJob))return false;
     const MfqCudaGuard guard(input.device());
-    // The indexed down kernel emits mma.sync.m16n8k16 only for SM 8.0 and newer.
-    int major = 0;
-    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, input.get_device()));
-    if (major < 8) return false;
     const auto current=mfq_get_current_cuda_stream(input.get_device());
     if(reinterpret_cast<std::uintptr_t>(current.stream())!=stream)return false;
     const bool used=tq_indexed_down_cuda(host_jobs,device_jobs,std::uint32_t(job_size),input.data_ptr(),
@@ -579,14 +575,18 @@ auto factory_for(Format format) -> std::unique_ptr<Base> (*)() {
 }
 } // namespace
 
-bool select_package(Device target) {
+bool optimizations_enabled() {
     const auto selection = plugins::cuda_selection();
-    if (!target.is_cuda() || selection == "off") return false;
-    const MfqCudaGuard guard(target);
-    if (!available()) return false;
+    if (selection == "off") return false;
     if (selection != "auto")
         throw std::invalid_argument("TYLOINFER_MODEL_OPTIMIZATIONS must be auto or off");
     return true;
+}
+
+bool select_package(Device target) {
+    if (!target.is_cuda() || !optimizations_enabled()) return false;
+    const MfqCudaGuard guard(target);
+    return available();
 }
 
 models::qwen4::LayerFactory Model::layer_factory() const {
