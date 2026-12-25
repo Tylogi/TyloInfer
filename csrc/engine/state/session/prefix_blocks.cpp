@@ -2244,7 +2244,8 @@ private:
             scan_replacements_->clear();
             lock.unlock();
             for (const auto& path : stale) {
-                std::filesystem::remove(path);
+                std::error_code remove_error;
+                std::filesystem::remove(path, remove_error);
                 remove_text(path);
             }
             lock.lock();
