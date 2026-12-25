@@ -13,6 +13,8 @@ import { Media } from '../../shared/inference/media/media.ts';
 import { NativeHost } from '../../shared/inference/native-host.ts';
 import { ServerError } from '../../shared/inference/errors.ts';
 import { cacheProfile } from '../../shared/inference/models/cache-profile.ts';
+import { nativeCacheOptions } from '../../shared/views/nativeViews.ts';
+import { profileFor } from '../../shared/inference/models/launch.ts';
 import { KvBudget } from '../../shared/inference/models/kv-budget.ts';
 import type { GenerationEvent } from '../../shared/inference/types.ts';
 
@@ -151,6 +153,23 @@ for (const cancelFirst of [true, false]) {
   });
 }
 
+test('refresh waits through consecutive abandoned scans', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();
+  const scope = { signal: AbortSignal.abort() };
+  const models = f.models as any;
+  models.refreshJob = { pending: first.promise, scope, readers: 0 };
+  const live = f.models.refresh();
+  models.refreshJob = { pending: second.promise, scope, readers: 0 };
+  first.resolve();
+  await delay(0);
+  models.refreshJob = undefined;
+  second.resolve();
+  await live;
+  assert.equal(f.database.connection.prepare('SELECT COUNT(*) AS n FROM models').get().n, 1);
+});
+
 test('the last catalog reader cancels a stalled inspection and a new refresh can retry', { timeout: 5000 }, async t => {
   const f = await fixture();
   t.after(() => f.close());
@@ -272,6 +291,20 @@ test('an import keeps the latest checkpoint when a slower scan publishes first',
   assert.equal(model.describe().name, 'new name');
   assert.equal(model.describe().bytes, (await stat(f.path)).size);
   assert.equal(model.describe().summary?.architecture, 'fixture');
+});
+
+test('projector replacement before the worker is alive invalidates the load', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  const row = f.database.connection.prepare('SELECT record FROM models WHERE id=?').get(model.id);
+  const record = JSON.parse(row.record);
+  t.mock.method(f.models, 'companionArguments', async () => {
+    model.updateRecord({ ...record, projector: { signature: 'changed', summary: record.summary } });
+    return { args: [] };
+  });
+  await assert.rejects(model.load(), { code: 'model_changed' });
+  assert.notEqual(model.describe().state, 'loaded');
 });
 
 test('a checkpoint replaced during worker startup cannot become ready', { timeout: 8000 }, async t => {
@@ -1908,6 +1941,29 @@ test('force unloading during document extraction frees the slot without waiting 
   assert.equal(model.describe().state, 'unloaded');
   const next = await Array.fromAsync(model.generate([{ role: 'user', content: 'retry' }]));
   assert.equal(next.filter(event => event.event === 'complete').length, 1);
+});
+
+test('Metal relative attention plans unquantized KV with automatic context', async t => {
+  const bytes = 4 * 2 ** 30;
+  const f = await fixture({
+    profile: profileFor,
+    async hardware() {
+      return { backend: 'metal', cpuName: null, cpuCores: 1, memoryArchitecture: 'unified',
+        host: { totalBytes: bytes, availableBytes: bytes }, devices: [] };
+    },
+  });
+  t.after(() => f.close());
+  const config = { model_type: 'inkling2_loop', max_position_embeddings: 1024, num_hidden_layers: 1,
+    num_key_value_heads: 2, head_dim: 64, layer_types: ['full_attention'] };
+  t.mock.method(f.models, 'inspect', async () => ({ config, tensors: { weight: { nbytes: 4 } } }));
+  const model = await f.models.get('fixture');
+  const settings = nativeCacheOptions({ automaticContext: true, kvQuantizationBits: 8 }, false, config.model_type, false, false);
+  for (const options of [settings, { automaticContext: true }]) {
+    const plan = await model.loadPlan(options);
+    assert.equal(plan.usable, true);
+    assert.equal(plan.precision, 16);
+  }
+  await assert.rejects(model.loadPlan({ kvQuantizationBits: 8 }), { code: 'kv_quantization_unavailable' });
 });
 
 test('relative INT8 uses the native store for manual and automatic context and checks activation', async t => {

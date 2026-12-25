@@ -9,6 +9,7 @@ import { RequestLifetime, waitWithSignal } from '../wait.ts';
 import { Database } from '../db/database.ts';
 import { errorMessage, ServerError } from '../errors.ts';
 import { Model, mergeLoadSettings, type LoadOptions, type ModelDescription } from './model.ts';
+import { validateLoadOptions } from './load-options.ts';
 import { InputBudget } from './admission.ts';
 import { ModelPolicy } from './policy.ts';
 import type {
@@ -34,7 +35,7 @@ export interface RealtimeAdapter {
 
 export interface ModelsOptions {
   roots: string[];
-  profile?(record: ModelRecord, inspection: Record<string, unknown>): Promise<CacheProfile | null>;
+  profile?(record: ModelRecord, inspection: Record<string, unknown>, cuda: boolean): Promise<CacheProfile | null>;
   realtime?(status: NativeRuntimeStatus): Promise<RealtimeAdapter>;
   media?: {
     get(id: string): { mimeType: string; size: number };
@@ -266,7 +267,7 @@ export class Models {
   async refresh(signal?: AbortSignal): Promise<void> {
     this.assertOpen();
     signal?.throwIfAborted();
-    if (this.refreshJob?.scope.signal.aborted) {
+    while (this.refreshJob?.scope.signal.aborted) {
       // Let the abandoned scan finish its current write before retrying.
       await waitWithSignal(this.refreshJob.pending.catch(() => {}), signal);
       this.assertOpen();
@@ -394,7 +395,7 @@ export class Models {
 
   register(path: string, name?: string): Promise<Model> {
     return this.catalogWrite(async () => {
-      const model = await this.registerFile(path, name, this.lifetime.signal, true);
+      const model = await this.registerFile(path, name, this.lifetime.signal);
       await this.linkCompanions();
       return model;
     });
@@ -404,7 +405,7 @@ export class Models {
     return !!this.options.executable && !Object.hasOwn(summary, 'yarn') && supportsYarnArchitecture(summary.architecture);
   }
 
-  private async registerFile(path: string, name?: string, signal = this.lifetime.signal, retryOnConflict = false): Promise<Model> {
+  private async registerFile(path: string, name?: string, signal = this.lifetime.signal, retryOnConflict = true): Promise<Model> {
     signal.throwIfAborted();
     const { path: canonical, name: defaultName, format, manifest, selectedPart } = await checkpoint(path);
     const id = localModelId(canonical);
@@ -421,10 +422,10 @@ export class Models {
       const current = this.record(id);
       if (JSON.stringify(current) !== before) {
         if (!current) throw new ServerError(409, 'catalog_entry_removed', 'Model was removed during inspection');
-        // An older scan can finish first. Re-read the actual files once for
-        // an explicit import rather than guessing which signature is newer.
-        if (retryOnConflict && current.signature !== record.signature)
-          return this.registerFile(path, current.name === (previous?.name ?? defaultName) ? name : undefined, signal);
+        // Reinspect a conflicting revision once. Companion-only updates belong to the current row.
+        if (retryOnConflict && (current.signature !== record.signature ||
+            JSON.stringify(current.summary) !== JSON.stringify(record.summary)))
+          return this.registerFile(path, current.name === (previous?.name ?? defaultName) ? name : undefined, signal, false);
         checkSelection(current);
         // A scan may have registered this same revision while the explicit
         // import was reading it. Preserve a concurrent manual rename.
@@ -618,9 +619,7 @@ export class Models {
         'invalid_configuration',
         'Defaults must be a model settings object',
       );
-    new Model(this, { id: '', name: '', source: 'local', bytes: 0 }).validateSettings(
-      next.defaults,
-    );
+    validateLoadOptions(next.defaults);
     for (const key of ['maxModels', 'maxRequests'] as const)
       if (!Number.isSafeInteger(next[key]) || next[key] < 1 || next[key] > (key === 'maxRequests' ? 32 : 1024))
         throw new ServerError(400, 'invalid_configuration', `${key} must be 1–${key === 'maxRequests' ? 32 : 1024}`);
@@ -739,12 +738,12 @@ export class Models {
         const config = args.indexOf('--config');
         return await host.request('model.inspect', {
           path: record.path, include_tensors: true, analysis,
-          companions: await this.companionPaths(record, settings, signal),
+          companions: (await this.companionPaths(record, settings, signal)).paths,
           config: config >= 0 ? args[config + 1] : undefined,
         }, undefined, undefined, signal);
       }
       const companions = await this.companionArguments(record, settings, signal);
-      const { stdout } = await execute(executable, [...args, '--model', record.path, '--inspect-model-json', ...companions], {
+      const { stdout } = await execute(executable, [...args, '--model', record.path, '--inspect-model-json', ...companions.args], {
         env: { ...process.env, ...runtimeEnvironment },
         maxBuffer: 16 * 1024 * 1024,
         signal,
@@ -762,16 +761,17 @@ export class Models {
     }
   }
 
-  async companionArguments(record: ModelRecord, settings: LoadOptions, signal?: AbortSignal): Promise<string[]> {
-    const paths = await this.companionPaths(record, settings, signal);
-    return paths.flatMap(path => ['--gguf-companion', path]);
+  async companionArguments(record: ModelRecord, settings: LoadOptions, signal?: AbortSignal) {
+    const { paths, detached } = await this.companionPaths(record, settings, signal);
+    return { args: paths.flatMap(path => ['--gguf-companion', path]), detached };
   }
 
-  private async companionPaths(record: ModelRecord, settings: LoadOptions, signal?: AbortSignal): Promise<string[]> {
+  private async companionPaths(record: ModelRecord, settings: LoadOptions, signal?: AbortSignal) {
+    let detached: ModelRecord | undefined;
     const projector = record.gguf?.projectorId && settings.companionPaths === undefined
       ? this.record(record.gguf.projectorId) : undefined;
     const companions = settings.companionPaths ?? (projector?.path ? [projector.path] : []);
-    if (!companions.length && !settings.mtpModelId) return [];
+    if (!companions.length && !settings.mtpModelId) return { paths: [], detached };
     if (record.format !== 'gguf')
       throw new ServerError(422, 'companion_unsupported', 'External GGUF companions require a GGUF model');
     const paths = new Set<string>();
@@ -799,7 +799,9 @@ export class Models {
           throw new ServerError(404, 'companion_missing', 'Selected model companion is unavailable');
         // A previously auto-matched projector is optional for text inference.
         const current = this.record(record.id);
-        if (current?.gguf?.projectorId === projector.id) {
+        if (current?.gguf?.projectorId === projector.id && current.signature === record.signature &&
+            current.projector?.signature === record.projector?.signature) {
+          detached = current;
           delete current.gguf.projectorId;
           delete current.projector;
           this.saveRecord(current);
@@ -823,7 +825,7 @@ export class Models {
         throw new ServerError(400, 'invalid_companion', 'Select a GGUF table, TQ shard, or table folder');
       paths.add(canonical);
     }
-    return [...paths];
+    return { paths: [...paths], detached };
   }
 
   async files(path: string, removable = false) {

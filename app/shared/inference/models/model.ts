@@ -17,6 +17,7 @@ import { prepareMedia, type VideoCache } from '../media/prepare.ts';
 import { modelOutput, outputDialect } from '../model-output.ts';
 import { ModelCache } from './cache.ts';
 import { validateKvSettings } from './kv-budget.ts';
+import { validateLoadOptions } from './load-options.ts';
 import { LoadPlanner } from './load-plan.ts';
 import { storageUnavailable } from './model-files.ts';
 
@@ -89,7 +90,7 @@ export class Model {
   updateRecord(record: ModelRecord): void {
     const changed = this.checkpointChanged(record);
     // Paths identify catalog entries, not the weights owned by a running worker.
-    if (changed && (this.engine?.alive || (this.loadController && record.signature !== this.record.signature))) {
+    if (changed && (this.engine?.alive || this.loadController)) {
       this.replacement = record;
       return;
     }
@@ -150,142 +151,7 @@ export class Model {
   }
 
   validateSettings(options: LoadOptions): void {
-    const allowed = new Set([
-      'contextSize',
-      'maxConcurrentRequests',
-      'prefillChunkSize',
-      'yarn',
-      'deviceIds',
-      'moeGpuCacheGb',
-      'kvQuantizationBits',
-      'kvPlacement',
-      'kvGpuBudgetBytes',
-      'kvRamBudgetBytes',
-      'prefixCache',
-      'prefixCacheRamBytes',
-      'prefixCacheDiskBytes',
-      'qsaKvBudgetBytes',
-      'qsaKvRamBudgetBytes',
-      'draftModelId',
-      'mtpModelId',
-      'draftEnabled',
-      'loadNativeMtp',
-      'deterministic',
-      'jevModelId',
-      'jevPriority',
-      'pinned',
-      'idleTimeoutSeconds',
-      'residentMemoryBytes',
-      'kvAllocation',
-      'kvRamPreallocated',
-      'qsaMode',
-      'automaticContext',
-      'maxContextSize',
-      'reservePercent',
-      'kvVramPreallocated',
-      'companionPaths',
-      'streamLayerWeights',
-    ]);
-    for (const [key, value] of Object.entries(options)) {
-      if (!allowed.has(key))
-        throw new ServerError(400, 'unknown_model_setting', `Unknown model setting: ${key}`);
-      if (value === undefined) continue;
-      if (
-        ['contextSize', 'prefillChunkSize', 'maxContextSize', 'residentMemoryBytes'].includes(
-          key,
-        ) &&
-        (!Number.isSafeInteger(value) || (value as number) < 1)
-      )
-        throw new ServerError(400, 'invalid_model_setting', `${key} must be a positive integer`);
-      if (key === 'prefillChunkSize' && (value as number) > 8192)
-        throw new ServerError(400, 'invalid_model_setting', 'Prefill chunk size must be 1-8192');
-      if (
-        key === 'reservePercent' &&
-        (!Number.isSafeInteger(value) || (value as number) < 0 || (value as number) > 90)
-      )
-        throw new ServerError(400, 'invalid_model_setting', 'Memory reserve must be 0–90 percent');
-      if (key.endsWith('Bytes') || key === 'idleTimeoutSeconds') {
-        if (!Number.isSafeInteger(value) || (value as number) < 0)
-          throw new ServerError(
-            400,
-            'invalid_model_setting',
-            `${key} must be a non-negative integer`,
-          );
-      }
-      if (
-        [
-          'yarn',
-          'prefixCache',
-          'pinned',
-          'kvRamPreallocated',
-          'kvVramPreallocated',
-          'automaticContext',
-          'draftEnabled',
-          'loadNativeMtp',
-          'deterministic',
-          'streamLayerWeights',
-        ].includes(key) &&
-        typeof value !== 'boolean'
-      )
-        throw new ServerError(400, 'invalid_model_setting', `${key} must be boolean`);
-      if (
-        key === 'moeGpuCacheGb' &&
-        (typeof value !== 'number' || !Number.isFinite(value) || value < 0)
-      )
-        throw new ServerError(400, 'invalid_model_setting', 'moeGpuCacheGb must be non-negative');
-      if (key === 'kvQuantizationBits' && ![0, 2, 2.5, 3, 3.5, 4, 6, 8].includes(value as number))
-        throw new ServerError(
-          400,
-          'invalid_model_setting',
-          'Unsupported KV quantization precision',
-        );
-      if (key === 'maxConcurrentRequests' && (!Number.isSafeInteger(value) || (value as number) < 1 || (value as number) > 32))
-        throw new ServerError(400, 'invalid_model_setting', 'Concurrent request limit must be 1–32');
-      if (key === 'kvAllocation' && !['dynamic', 'preallocated', 'safe', 'streaming'].includes(value as string))
-        throw new ServerError(400, 'invalid_model_setting', 'Invalid KV allocation');
-      if (
-        key === 'qsaMode' &&
-        !['auto', 'legacy', 'fp16', 'affine8', 'tq4'].includes(value as string)
-      )
-        throw new ServerError(400, 'invalid_model_setting', 'Invalid QSA mode');
-      if (key === 'kvPlacement' && !['auto', 'vram', 'ram', 'auto_ssd'].includes(value as string))
-        throw new ServerError(400, 'invalid_model_setting', 'Invalid KV placement');
-      if (
-        key === 'deviceIds' &&
-        (!Array.isArray(value) ||
-          new Set(value).size !== value.length ||
-          !value.every((id) => typeof id === 'string' && /^[A-Za-z0-9_-]+$/.test(id)))
-      )
-        throw new ServerError(
-          400,
-          'invalid_model_setting',
-          'deviceIds must contain distinct device identifiers',
-        );
-      if (key === 'jevModelId' && (typeof value !== 'string' || !value || value === this.id))
-        throw new ServerError(400, 'invalid_model_setting', 'Jev requires another local model');
-      if (key === 'jevPriority' && (value !== 'primary' && value !== 'jev' || !options.jevModelId))
-        throw new ServerError(400, 'invalid_model_setting', 'Jev priority requires a paired model and primary or jev');
-      if (['draftModelId', 'mtpModelId'].includes(key) && value !== null &&
-          (typeof value !== 'string' || !value || value === this.id))
-        throw new ServerError(400, 'invalid_model_setting', `${key} requires another registered model`);
-      if (
-        key === 'companionPaths' &&
-        (!Array.isArray(value) ||
-          value.length > 64 ||
-          !value.every(
-            (path) => typeof path === 'string' && path.length > 0 && path.length <= 4096,
-          ))
-      )
-        throw new ServerError(
-          400,
-          'invalid_model_setting',
-          'Companions must be at most 64 server paths',
-        );
-    }
-    if (options.mtpModelId && options.draftModelId)
-      throw new ServerError(400, 'conflicting_drafts', 'Select either native MTP or an external draft model');
-    if (options.mtpModelId && options.loadNativeMtp === false)
-      throw new ServerError(400, 'conflicting_drafts', 'A native MTP head requires native MTP loading');
+    validateLoadOptions(options, this.id);
   }
 
   private assertStandalone() {
@@ -386,7 +252,18 @@ export class Model {
     this.progress = undefined;
     this.error = undefined;
     try {
-      await this.startEngine(savedSettings, controller.signal);
+      // Resolve optional GGUF projectors before snapshotting the weights for planning and launch.
+      let companions: string[] | undefined;
+      if (this.record.gguf?.projectorId) {
+        const settings = this.models.effectiveSettings(this.id, savedSettings);
+        if (settings.companionPaths === undefined) {
+          this.validateSettings(settings);
+          const resolved = await this.models.companionArguments(this.record, settings, controller.signal);
+          if (resolved.detached && resolved.detached === this.replacement) this.adoptReplacement();
+          companions = resolved.args;
+        }
+      }
+      await this.startEngine(savedSettings, controller.signal, companions);
     } finally {
       // Planning can reject before the worker and its reservation exist.
       if (this.state === 'loading') this.state = previous;
@@ -395,14 +272,15 @@ export class Model {
     }
   }
 
-  private async startEngine(savedSettings: LoadOptions, signal: AbortSignal): Promise<void> {
+  private async startEngine(savedSettings: LoadOptions, signal: AbortSignal, companions?: string[]): Promise<void> {
     this.models.assertOpen();
+    const record = this.record;
     if (this.unloading) throw new ServerError(409, 'model_busy', 'Model is unloading');
-    if (!this.record.path)
+    if (!record.path)
       throw new ServerError(404, 'model_file_missing', 'Local model path is missing');
     try {
-      if (this.record.format === 'safetensors') await stat(this.record.path);
-      else await this.models.files(this.record.path);
+      if (record.format === 'safetensors') await stat(record.path);
+      else await this.models.files(record.path);
     } catch (error) {
       if (!storageUnavailable(error)) throw error;
       throw new ServerError(404, 'model_file_missing', 'Model storage is unavailable. Reconnect the drive or check the model path.');
@@ -429,15 +307,15 @@ export class Model {
       if (jev.yarn) jevArgs.push('--jev-yarn-context-extension');
     }
     signal.throwIfAborted();
-    this.assertCurrentCheckpoint();
+    this.assertCurrentCheckpoint(record);
     const command = this.models.options.executable;
-    const relative = validateKvSettings(this.record.summary?.architecture ?? this.record.architecture,
-      settings, /cuda|hip/i.test(command) || process.platform !== 'darwin', this.record.summary?.structuredDecisions);
+    const relative = validateKvSettings(record.summary?.architecture ?? record.architecture,
+      settings, /cuda|hip/i.test(command) || process.platform !== 'darwin', record.summary?.structuredDecisions);
     const reservation = this.models.reserve(this.id, settings.residentMemoryBytes);
     const args = [
       ...(this.models.options.runtimeArguments ?? []),
       '--model',
-      this.record.path,
+      record.path,
       ...(this.models.options.host ? [] : ['--transport', 'stdio']),
       '--model-name',
       this.id,
@@ -455,7 +333,7 @@ export class Model {
     if (settings.moeGpuCacheGb !== undefined)
       args.push('--moe-gpu-cache-gb', String(settings.moeGpuCacheGb));
     try {
-      args.push(...(await this.models.companionArguments(this.record, settings, signal)));
+      args.push(...(companions ?? (await this.models.companionArguments(record, settings, signal)).args));
       if (settings.draftModelId) {
         const draft = await this.models.get(settings.draftModelId);
         if (!draft.record.path || draft.id === this.id)
@@ -466,7 +344,7 @@ export class Model {
           );
         args.push('--dflash2-draft', draft.record.path);
       }
-      const prepared = await launchOptions(this.record, command);
+      const prepared = await launchOptions(record, command);
       if (prepared?.arguments) args.push(...prepared.arguments);
       const environment: NodeJS.ProcessEnv = {
         ...this.models.policy.environment(),
@@ -512,6 +390,7 @@ export class Model {
       for (const [key, value] of Object.entries(variables))
         if (value !== undefined) environment[key] = String(value);
       this.models.assertOpen();
+      this.assertCurrentCheckpoint(record);
       if (this.unloading) throw new ServerError(409, 'model_busy', 'Model is unloading');
       const host = this.models.options.host;
       const policy = this.models.configuration();
@@ -570,7 +449,7 @@ export class Model {
       if (typeof architecture === 'string') this.record = { ...this.record, architecture };
       await this.models.policy.applyWeightBudget(engine, signal);
       signal.throwIfAborted();
-      this.assertCurrentCheckpoint();
+      this.assertCurrentCheckpoint(record);
       if (!engine.alive) throw new ServerError(503, 'runtime_closed', 'Native engine exited during model load');
       // A failed settings write must not prevent reloading the last committed configuration.
       if (!isDeepStrictEqual(savedSettings, this.models.settings(this.id)))
@@ -1373,11 +1252,11 @@ export class Model {
     const inspection = await this.models.inspect(record, false, settings, signal);
     const probes = this.models.options;
     signal?.throwIfAborted();
-    const profile = probes.profile ? await waitWithSignal(probes.profile(record, inspection), signal) : null;
-    signal?.throwIfAborted();
     const hardware = probes.hardware ? await waitWithSignal(probes.hardware(), signal) : undefined;
-    const cuda =
+    const cuda = hardware?.backend ? hardware.backend === 'cuda' :
       /cuda|hip/i.test(this.models.options.executable ?? '') || process.platform !== 'darwin';
+    signal?.throwIfAborted();
+    const profile = probes.profile ? await waitWithSignal(probes.profile(record, inspection, cuda), signal) : null;
     let ssdAvailable: number | null = null;
     if (settings.kvPlacement === 'auto_ssd' && this.models.options.cacheDirectory) {
       let directory = resolve(this.models.options.cacheDirectory);

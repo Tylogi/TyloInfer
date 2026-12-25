@@ -1,7 +1,8 @@
 ﻿import type { ModelDescription, LoadOptions } from '../inference/models/types';
 
-import { nativeKvPrecisions } from '../inference/models/cache-profile.ts';
+import { cacheProfile, nativeKvPrecisions } from '../inference/models/cache-profile.ts';
 import { storedTensors } from '../inference/models/analysis.ts';
+import type { LoadContextDefaults } from '../types/load-context.ts';
 import type { ModelArtifact } from '../types/contracts/models.ts';
 
 export type ObjectValue = Record<string, unknown>;
@@ -42,11 +43,11 @@ export function loadOptions(body: ObjectValue): LoadOptions {
   return result;
 }
 
-export function nativeCacheOptions(options: LoadOptions, qsa: boolean, architecture: unknown, decision = false): LoadOptions {
+export function nativeCacheOptions(options: LoadOptions, qsa: boolean, architecture: unknown, decision = false, cuda = false): LoadOptions {
   const result = { ...options };
   if (!qsa || result.kvPlacement === 'vram' || result.kvAllocation === 'dynamic') {
     delete result.qsaMode;
-    const precisions = nativeKvPrecisions(architecture, decision);
+    const precisions = nativeKvPrecisions(architecture, decision, cuda);
     if (!precisions.length) {
       result.kvQuantizationBits = 0;
       result.kvPlacement = 'auto';
@@ -64,7 +65,46 @@ export function nativeCacheOptions(options: LoadOptions, qsa: boolean, architect
   return result;
 }
 
-export function analysisView(model: ModelDescription, value: ObjectValue) {
+export function nativeLoadPolicy(context: LoadContextDefaults, decision = false) {
+  return {
+    ...(decision ? { jev_weights: context.jev_weights, jev_priority: context.jev_priority } : {}),
+    ...(!context.automatic ? { context_management: context } : {}),
+    ...(context.deterministic !== undefined ? { deterministic: context.deterministic } : {}),
+    ...(context.continuous_batching !== undefined ? { continuous_batching: context.continuous_batching } : {}),
+    ...(context.kv_allocation ? { kv_allocation: context.kv_allocation } : {}),
+    ...(context.yarn_enabled !== undefined ? { yarn_enabled: context.yarn_enabled } : {}),
+  };
+}
+
+export function nativeLoadSettings(saved: LoadOptions, body: ObjectValue, model: {
+  default_context_size?: number | null; context_capacity?: number | null; sparse_attention?: boolean;
+}): LoadOptions {
+  const options = { ...saved, qsaMode: undefined, kvQuantizationBits: 8, ...loadOptions(body) };
+  if (body.mtp_enabled === undefined && (body.dflash2_artifact_id || Object.hasOwn(body, 'mtp_artifact_id')))
+    options.draftEnabled = true;
+  if (body.context_size == null) options.contextSize = saved.contextSize ??
+    Math.min(model.default_context_size ?? (model.sparse_attention ? 262144 : 32768), model.context_capacity || Infinity);
+  if (model.sparse_attention && !body.context_management) options.kvPlacement = 'auto_ssd';
+  return options;
+}
+
+export async function normalizeNativeLoad(options: LoadOptions, model: {
+  architecture?: unknown; qsa_cache_supported?: boolean; structured_decisions?: boolean;
+}, cuda: boolean, list: () => Promise<readonly { id: string }[]>, files: (id: string) => Promise<readonly { path: string }[]>) {
+  const result = nativeCacheOptions(options, !!model.qsa_cache_supported, model.architecture, model.structured_decisions, cuda);
+  if (result.companionPaths?.length) {
+    const models = await list();
+    result.companionPaths = (await Promise.all(result.companionPaths.map(async path =>
+      models.some(model => model.id === path) ? (await files(path)).map(file => file.path) : path))).flat();
+  }
+  return result;
+}
+
+export function nativeCacheProfile(value: ObjectValue, cuda: boolean) {
+  return cacheProfile(value.config, Object.keys(record(value.tensors)), cuda);
+}
+
+export function analysisView(model: ModelDescription, value: ObjectValue, cuda = false) {
   const config = record(value.config), c = record(config.text_config ?? config);
   const tensors = storedTensors(value).map(([name, raw]) => {
     const t = record(raw), shape = Array.isArray(t.shape) ? t.shape as number[] : [];
@@ -97,7 +137,7 @@ export function analysisView(model: ModelDescription, value: ObjectValue) {
     layer: numeric(e.layer), expert: numeric(e.expert), projection: text(e.projection), parameters: numeric(e.parameters),
     granularity: text(e.granularity), stored_bytes: numeric(e.storedBytes), bpw: numeric(e.bitsPerWeight), format: text(record(record(value.tensors)[text(e.tensor)]).dtype),
   }; });
-  return { model_id: model.id, name: model.name, architecture: text(c.model_type ?? value.architecture), format: model.format ?? '',
+  return { cache_profile: nativeCacheProfile(value, cuda), model_id: model.id, name: model.name, architecture: text(c.model_type ?? value.architecture), format: model.format ?? '',
     complete: true, layer_count: numeric(c.num_hidden_layers, layers.size), hidden_size: c.hidden_size ?? null,
     attention_heads: c.num_attention_heads ?? null, kv_heads: c.num_key_value_heads ?? null, head_dim: c.head_dim ?? null,
     linear_key_heads: c.linear_num_key_heads ?? null, linear_value_heads: c.linear_num_value_heads ?? null,

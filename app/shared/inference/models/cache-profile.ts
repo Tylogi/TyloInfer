@@ -15,9 +15,9 @@ export function usesRelativeKv(kind: unknown) {
   return kind === 'inkling2_loop';
 }
 
-export function nativeKvPrecisions(kind: unknown, decision = false) {
+export function nativeKvPrecisions(kind: unknown, decision = false, cuda = false) {
   if (decision && (kind === 'lfm3' || kind === 'lfm3_d1')) return [];
-  if (usesRelativeKv(kind)) return [8];
+  if (usesRelativeKv(kind)) return cuda ? [8] : [];
   return usesLatentKv(kind) ? [8, 6, 4, 3, 2] : [8, 6, 4, 3.5, 3, 2.5, 2];
 }
 

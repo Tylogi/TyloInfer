@@ -7,7 +7,7 @@ export function validateKvSettings(kind: unknown, settings: LoadOptions, cuda: b
   if (cuda && settings.kvAllocation === 'dynamic' &&
       (settings.kvPlacement === 'ram' || settings.kvPlacement === 'auto_ssd' || (usesLatentKv(kind) && bits)))
     throw new ServerError(422, 'kv_dynamic_unavailable', 'Dynamic KV requires a GPU-resident, non-streamed cache');
-  if (cuda && bits && !nativeKvPrecisions(kind, decision).includes(bits))
+  if (cuda && bits && !nativeKvPrecisions(kind, decision, cuda).includes(bits))
     throw new ServerError(422, 'kv_quantization_unavailable', 'The model does not support the requested KV precision');
   if (!usesRelativeKv(kind) || bits === undefined) return false;
   if (bits && (!cuda || bits !== 8))

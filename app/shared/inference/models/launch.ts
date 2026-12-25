@@ -81,6 +81,7 @@ async function directoryConfig(path: string) {
 export async function profileFor(
   record: ModelRecord,
   inspection: Record<string, unknown>,
+  cuda = process.platform !== 'darwin',
 ): Promise<CacheProfile | null> {
   let { config } = inspection;
   if (
@@ -94,7 +95,7 @@ export async function profileFor(
   const profile = cacheProfile(
     config,
     Object.keys(inspection.tensors ?? {}),
-    process.platform !== 'darwin',
+    cuda,
   );
   if (profile && inspection.structured_decisions) {
     const memory = decisionWeightMemory(config, inspection);

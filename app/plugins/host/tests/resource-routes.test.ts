@@ -10,6 +10,14 @@ test('model requests require one model and supported settings', () => {
   assert.equal(resolveModelAction('models/configure', { id: 'model', options: { prefixCache: true } })?.kind, 'write');
   for (const payload of [{ id: '../escape', options: {} }, { id: 'model', options: { instance_id: 'other' } }, { id: 'model', options: { contextSize: NaN } }, { id: 'model', options: {}, url: 'http://evil.invalid' }]) assert.equal(resolveModelAction('models/load', payload), null);
 });
+test('load and preview share native chunk and companion limits', () => {
+  for (const action of ['load', 'load-plan']) {
+    const request = (options: object) => resolveModelAction('models/' + action, { id: 'model', options });
+    assert.ok(request({ prefillChunkSize: 8192, companionPaths: Array(64).fill('/models/head.gguf') }));
+    for (const options of [{ prefillChunkSize: 0 }, { prefillChunkSize: 8193 }, { companionPaths: ['relative'] },
+      { companionPaths: Array(65).fill('/models/head.gguf') }]) assert.equal(request(options), null);
+  }
+});
 test('resource reads reject server controls and bound query parameters', () => {
   for (const resource of ['engine', 'models', 'resources', 'aliases', 'profiles', 'nodes', 'metrics', 'downloads', 'download_directory']) assert.ok(resolveCoreRead({ resource }));
   for (const resource of ['server', 'keys', 'jobs', 'instances', '__proto__', '/api/models']) assert.equal(resolveCoreRead({ resource }), null);
@@ -35,7 +43,7 @@ test('aliases nodes and profiles validate identity and results', () => {
   assert.equal(resolvePageAction('nodes/delete', { id: 'node' }), null);
 });
 test('global configuration and memory plans validate settings directly', () => {
-  assert.equal(resolveModelAction('models/load', { id: 'model', options: { draftEnabled: true, streamLayerWeights: true, jevPriority: 'primary' } })?.kind, 'write');
+  assert.equal(resolveModelAction('models/load', { id: 'model', options: { draftEnabled: true, streamLayerWeights: true, jevModelId: 'paired', jevPriority: 'primary' } })?.kind, 'write');
   const config = resolveModelAction('models/configuration-set', { defaults: { kvQuantizationBits: 2.5, automaticContext: true, kvAllocation: 'preallocated' }, maxModels: 2 });
   assert.equal(config?.kind, 'write');
   assert.equal(resolveModelAction('models/configuration-set', { defaults: { context_size: 2048 } }), null);

@@ -1,5 +1,6 @@
 import { freemem, totalmem } from 'node:os';
 import { ServerError } from '../errors.ts';
+import { nativeKvPrecisions } from './cache-profile.ts';
 import { checkpointFile } from './model-files.ts';
 import type { Hardware } from '../hardware.ts';
 import { fixedKvBytes, KvBudget, rawKvRowBytes, validateKvSettings, type KvTierBudget } from './kv-budget.ts';
@@ -72,12 +73,14 @@ export class LoadPlanner {
     const rawKv = profile?.components.filter(item => item.name === 'raw_kv');
     const packed = rawKv?.length && rawKv.every(item =>
       item.group === 'GQA' && item.head_dimension && item.kv_heads && item.layers);
+    const kind = text.model_type ?? config.model_type;
+    const decision = this.inspection.structured_decisions === true;
     if (mode === 'legacy' && settings.kvQuantizationBits === undefined &&
+        nativeKvPrecisions(kind, decision, this.cuda).includes(8) &&
         (!settings.qsaMode || settings.qsaMode === 'legacy') &&
         ((settings.automaticContext && profile?.packed_kv_group) || ((settings.automaticContext || this.rawInt8) && packed)))
       settings = { ...settings, kvQuantizationBits: 8 };
-    validateKvSettings(text.model_type ?? config.model_type, settings, this.cuda,
-      this.inspection.structured_decisions === true);
+    validateKvSettings(kind, settings, this.cuda, decision);
     if (!this.cuda && mode !== 'legacy')
       throw new ServerError(
         422,
