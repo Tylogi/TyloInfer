@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 
 import {
-  configure, connectExisting, createStudioState, loadConfig, releaseServer, saveConfig,
+  configure, connectExisting, createStudioState, loadConfig, releaseServer, saveLocalPort,
   startLocal, statusFor, stopOwnedServer, studioFetchJson, trustedExternalUrl, type CoreDependencies,
 } from './studio-core.mts';
 import { studioUpdateHandlers } from './updates.mts';
@@ -155,7 +155,7 @@ function registerIpcHandlers() {
   handle('studio_start_local', () => state.lock.use(async () => {
     const config: StudioConfig = { ...loadConfig(configStore()), mode: 'local' };
     const status = await startLocal(deps, config);
-    saveConfig(configStore(), config);
+    saveLocalPort(deps, config, status.service_url);
     return status;
   }));
   handle('studio_connect_existing', async ({ serverId, pid }: ConnectStudioArgs) => {

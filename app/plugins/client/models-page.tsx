@@ -38,17 +38,17 @@ export function ModelsContent({ state, actions, api, write, refresh, tr, directo
   const instances = values.instances?.value?.data ?? state.models.filter(m => !['unloaded', 'deleted'].includes(m.state)).map(instanceView);
   const runtime = values.status?.value ?? null;
   const blocked = Boolean(state.pending || state.uncertainty || write.busy || write.unknown);
-  const selected = state.models.find(model => model.name === selection);
-  const artifact = artifacts.find(model => model.name === selection);
+  const selected = state.models.find(model => model.id === selection);
+  const artifact = artifacts.find(model => model.id === selection);
   const loaded = selected?.state === 'loaded';
   const rememberTrigger = () => { trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; };
-  function select(name: string, companionPaths: string[] = [], draftId?: string) {
-    const model = state.models.find(item => item.name === name); if (!model) return;
+  function select(id: string, companionPaths: string[] = [], draftId?: string) {
+    const model = state.models.find(item => item.id === id); if (!model) return;
     rememberTrigger(); setError(null); setContext(loadContext(model.settings)); setReady(true);
     setPinned(model.settings.pinned ?? false); setTtl(model.settings.idleTimeoutSeconds || null); setDevices(model.settings.deviceIds ?? []);
     setCompanions(companionPaths.length ? companionPaths : model.settings.companionPaths ?? []);
     setDraftSelection({ draftId: draftId ?? model.settings.draftModelId ?? null, mtpId: draftId ? null : model.settings.mtpModelId ?? null,
-      enabled: Boolean(draftId || model.settings.draftModelId) || model.settings.loadNativeMtp !== false }); setDraftChanged(Boolean(draftId)); setSelection(name);
+      enabled: Boolean(draftId || model.settings.draftModelId) || model.settings.loadNativeMtp !== false }); setDraftChanged(Boolean(draftId)); setSelection(id);
   }
   async function browse(directory?: string | null, model?: string) {
     const revision = ++browseRevision.current; setBrowsing(true); setBrowserError('');
@@ -88,9 +88,9 @@ export function ModelsContent({ state, actions, api, write, refresh, tr, directo
     modelFilter: query, setModelFilter: setQuery,
     filteredArtifacts: artifacts.filter(m => m.name.toLowerCase().includes(query.toLowerCase())),
     loadPinned: pinned, setLoadPinned: setPinned, loadIdleTtl: ttl, setLoadIdleTtl: setTtl,
-    loadContext: context, setLoadContext: setContext, loadContextForModel: name => loadContext(state.models.find(m => m.name === name)?.settings),
+    loadContext: context, setLoadContext: setContext, loadContextForModel: model => loadContext(state.models.find(m => m.id === model.id)?.settings),
     loadDeviceIds: devices, setLoadDeviceIds: setDevices, settingsModel: selection, setSettingsModel: setSelection, modelSettingsTriggerRef: trigger,
-    openModelSettings: select, loadArtifact: async (name, paths, draftId) => { select(name, paths, draftId); },
+    openModelSettings: select, loadArtifact: async (id, paths, draftId) => { select(id, paths, draftId); },
     unloadInstance: async id => { rememberTrigger(); setUnload(state.models.find(m => m.id === id) ?? null); setForce(false); },
     chooseModelDirectory: async () => { rememberTrigger(); setFilesMode(false); onDirectoryChange(true); await browse(); },
     openModelFiles: async id => { rememberTrigger(); setFilesMode(true); onDirectoryChange(true); await browse(undefined, id); },
@@ -108,7 +108,7 @@ export function ModelsContent({ state, actions, api, write, refresh, tr, directo
       runtime={runtime} onReadyChange={setReady} renderEstimate={(value, valid, onSparseChange) =>
         <ModelLoadMemoryEstimateView models={artifact ? [artifact] : []} runtime={runtime} deviceIds={devices} value={value} valid={valid}
           disabled={blocked} readProfile={readProfile} onSparseChange={onSparseChange} />} />
-    <ModelLoadProgress model={selection || ''} artifactId={selected?.id} />
+    <ModelLoadProgress model={selected?.name ?? ''} artifactId={selected?.id} />
     {loaded && <div className="model-settings-actions"><button disabled={blocked || !ready || selected.activeRequests > 0}
       onClick={() => { setConfirmReload(true); }}>{tr('应用并重载', 'Apply and reload')}</button></div>}
   </>;

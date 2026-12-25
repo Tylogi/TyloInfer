@@ -1,3 +1,5 @@
+import { Database } from '../../shared/inference/db/database.ts';
+import { clientOriginForListener, isLoopbackHost, normalizeHost } from '../../shared/net/listener.ts';
 import { packagedRuntime, engineEnvironment, type RuntimeLookup } from '../../shared/desktop.ts';
 import assert from 'node:assert/strict';
 import { ChildProcess } from 'node:child_process';
@@ -224,13 +226,14 @@ test('Studio starts and stops its bundled Server', async t => {
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(resourceDir, { recursive: true });
   const bundled = bundleServer(resourceDir);
-  const fakeChild = Object.assign(new ChildProcess(), { pid: 4242, stdin: new PassThrough() });
+  const fakeChild = Object.assign(new ChildProcess(), { pid: 4242, stdin: new PassThrough(), stdout: new PassThrough() });
   const spawn = t.mock.fn<CoreDependencies['spawn']>(() => {
-    setTimeout(() => fakeChild.emit('exit', 0), 1000); // keep it alive during the probe
+    fakeChild.stdout.end(JSON.stringify({ event: 'listening', server: identity().server, host: '127.0.0.1', port: 18811 }) + '\n');
+    fakeChild.stdin.once('finish', () => fakeChild.emit('exit', 0));
     return fakeChild;
   });
   const deps: CoreDependencies = {
-    fs, state: createStudioState(), startupPollMs: 5,
+    fs, state: createStudioState(),
     env: { PATH: '/usr/bin' }, randomUUID: () => '22f0c4a2-9a5e-4c73-b3a8-8f0a1f6e1c11',
     paths: { dataDir, execPath: path.join(directory, 'TyloInfer'), resourceDir },
     platform: 'linux', expectedVersion: VERSION, origin: 'tyloinfer://studio',
@@ -292,13 +295,13 @@ test('startLocal reports a fast server death with only this-launch logs', async 
   fs.mkdirSync(resourceDir, { recursive: true });
   bundleServer(resourceDir);
   fs.writeFileSync(path.join(dataDir, LOG_FILE), 'old launch text\n');
-  const fakeChild = Object.assign(new ChildProcess(), { pid: 7, stdin: new PassThrough() });
+  const fakeChild = Object.assign(new ChildProcess(), { pid: 7, stdin: new PassThrough(), stdout: new PassThrough() });
   const deps: CoreDependencies = {
-    fs, state: createStudioState(), startupPollMs: 5, env: { PATH: '/usr/bin' },
+    fs, state: createStudioState(), env: { PATH: '/usr/bin' },
     randomUUID: () => '22f0c4a2-9a5e-4c73-b3a8-8f0a1f6e1c11',
     paths: { dataDir, execPath: `${directory}/TyloInfer`, resourceDir },
     platform: 'linux', expectedVersion: VERSION,
-    spawn: () => { setTimeout(() => fakeChild.emit('exit', 1), 0); return fakeChild; },
+    spawn: () => { fakeChild.stdout.end(); setTimeout(() => fakeChild.emit('exit', 1), 0); return fakeChild; },
     fetchImpl: async () => { throw new TypeError('connection refused'); },
   };
   await assert.rejects(
@@ -315,7 +318,7 @@ test('startLocal refuses to double-start or hijack a foreign server', async () =
   const dataDir = path.join(directory, 'data');
   fs.mkdirSync(dataDir, { recursive: true });
   const deps: CoreDependencies = {
-    fs, state: createStudioState(), startupPollMs: 5, env: { PATH: '/usr/bin' },
+    fs, state: createStudioState(), env: { PATH: '/usr/bin' },
     randomUUID: () => '22f0c4a2-9a5e-4c73-b3a8-8f0a1f6e1c11',
     paths: { dataDir, execPath: `${directory}/TyloInfer`, resourceDir: directory },
     platform: 'linux', expectedVersion: VERSION,
@@ -430,8 +433,80 @@ test('configure saves the next port and keeps using the owned server until resta
   assert.equal(status.connection, 'managed');
   const saved = loadConfig({ fs, dataDir });
   assert.equal(saved.local_service_port, port);
+  const database = new Database(path.join(dataDir, 'server.sqlite'));
+  assert.deepEqual(database.getSetting('listener', null), { host: '127.0.0.1', port });
+  database.close();
   assert.equal((await statusFor(deps, saved)).service_url, status.service_url);
   releaseServer(state, server.pid);
   const restarted = await statusFor({ ...deps, fetchImpl: async () => jsonResponse(server) }, saved);
   assert.equal(restarted.service_url, `http://127.0.0.1:${port}`);
+});
+
+test('listener origins distinguish wildcard, loopback and network addresses', () => {
+  assert.equal(normalizeHost(' [::1] '), '::1');
+  for (const [host, target, loopback] of [
+    ['localhost', 'localhost', true], ['127.0.0.1', '127.0.0.1', true], ['127.8.9.10', '127.8.9.10', true],
+    ['0.0.0.0', '127.0.0.1', false], ['::', '[::1]', false], ['::1', '[::1]', true], ['[::1]', '[::1]', true],
+    ['192.168.1.2', '192.168.1.2', false], ['2001:db8::2', '[2001:db8::2]', false], ['gpu.example', 'gpu.example', false],
+  ] as const) {
+    assert.equal(clientOriginForListener(host, 8090), `http://${target}:8090`);
+    assert.equal(isLoopbackHost(host), loopback);
+  }
+  for (const invalid of ['127.999.1.1', '127.0.0.1.example', '[localhost]', '127.0.00.1'])
+    assert.equal(isLoopbackHost(invalid), false);
+});
+
+for (const [previous, host, url] of [
+  ['offline', '::1', 'http://[::1]:9123'],
+  ['incompatible', '192.168.1.42', 'http://192.168.1.42:9123'],
+] as const) test(`recover from ${previous} and follow the managed listening event for ${host}`, { timeout: 3000 }, async t => {
+  const dataDir = tempDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  bundleServer(dataDir);
+  const serverDir = path.join(dataDir, 'catalog');
+  const database = new Database(path.join(serverDir, 'server.sqlite'));
+  t.after(() => database.close());
+  database.setSetting('listener', { host: '127.0.0.2', port: 8090 });
+  const child = Object.assign(new ChildProcess(), { pid: 4242, stdin: new PassThrough(), stdout: new PassThrough() });
+  const probes: string[] = [];
+  const deps: CoreDependencies = {
+    ...localDeps(dataDir), platform: 'linux', paths: { ...localDeps(dataDir).paths, serverDir },
+    state: createStudioState(), randomUUID: () => identity().server,
+    fetchImpl: async address => {
+      probes.push(address);
+      if (address === url + '/health') return jsonResponse(identity());
+      if (previous === 'incompatible' && address.endsWith(':8090/health')) return jsonResponse(identity({ version: 'old' }));
+      throw new TypeError('offline');
+    },
+    spawn: (_, args, options) => {
+      assert.equal(args[args.indexOf('--port') + 1], '9100');
+      assert.equal(options.stdio?.[1], 'pipe');
+      const event = JSON.stringify({ event: 'listening', server: identity().server, host, port: 9123 });
+      child.stdout.write('booting\n' + event.slice(0, 15));
+      child.stdout.end(event.slice(15) + '\n');
+      return child;
+    },
+  };
+  const status = await configure(deps, { ...defaultConfig(), local_service_port: 9100 });
+  assert.equal(probes[0], 'http://127.0.0.2:8090/health');
+  assert.ok(probes.includes('http://127.0.0.2:9100/health'));
+  assert.equal(status.connection, 'managed');
+  assert.equal(status.service_url, url);
+  assert.equal(loadConfig({ fs, dataDir }).local_service_port, 9100);
+  assert.deepEqual(database.getSetting('listener', null), { host: '127.0.0.2', port: 9100 });
+  child.emit('exit', 0);
+  await stopOwnedServer(deps.state);
+  await t.waitFor(() => assert.match(fs.readFileSync(path.join(serverDir, LOG_FILE), 'utf8'), /booting\n.*listening/));
+});
+
+test('external and unconfirmed listeners reject local port edits', async t => {
+  const dataDir = tempDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const deps = { ...localDeps(dataDir), state: createStudioState(), fetchImpl: async () => jsonResponse(identity()) };
+  for (const connection of ['confirmation_required', 'external']) {
+    assert.equal((await statusFor(deps, defaultConfig())).connection, connection);
+    await assert.rejects(configure(deps, { ...defaultConfig(), local_service_port: 9100 }), /managed outside/);
+    assert.equal(loadConfig({ fs, dataDir }).local_service_port, 8090);
+    await connectExisting(deps, identity().server, identity().pid);
+  }
 });

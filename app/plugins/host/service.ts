@@ -1,3 +1,4 @@
+import { clientOriginForListener } from '../../shared/net/listener.ts';
 import { Api } from '../../server/api/server.ts';
 import { Sessions } from '../../server/sessions/sessions.ts';
 import type { InferenceService } from '../../shared/inference/service.ts';
@@ -22,7 +23,7 @@ export class PluginService {
   snapshot() {
     const { host, port } = this.api.address;
     const configured = this.api.configuredAddress;
-    const base = `http://127.0.0.1:${port}/v1`;
+    const base = `${clientOriginForListener(host, port)}/v1`;
     return { host, port, configuredHost: configured.host, configuredPort: configured.port, configurable: true, openai_base_url: base, anthropic_base_url: base,
       authentication: { enabled: this.api.auth.enabled, has_key: this.api.auth.enabled, environment: this.api.auth.environment } };
   }

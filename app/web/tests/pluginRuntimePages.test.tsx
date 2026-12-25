@@ -1,3 +1,4 @@
+import { ApiListenerControls } from '@shared/features/connections/ApiListenerControls';
 import * as fixture from '../../plugins/client/tests/page-fixtures';
 import type { JobProgress, ModelArtifact } from '@shared/types/api';
 import type { Operation } from '../../plugins/host/operations';
@@ -328,4 +329,21 @@ it('retains job history, time filters, export confirmation and archive actions',
   fireEvent.click(screen.getByRole('button', { name: 'Archive record' }));
   fireEvent.click(screen.getByRole('button', { name: 'Confirm archive' }));
   await waitFor(() => { expect(archiveJob).toHaveBeenCalledWith(job, undefined); });
+});
+
+it('restores authoritative authentication on a handled failure and reports a retained port', async () => {
+  const configure = vi.fn().mockResolvedValue(null);
+  const listener = vi.fn().mockResolvedValue(true);
+  render(wrap(<ApiListenerControls tr={tr} disabled={false} configureAuthentication={configure}
+    configureListener={listener} value={{ host: '::1', configuredHost: '::1', port: 8090, configuredPort: 8100,
+      openai_base_url: 'http://[::1]:8090/v1', authentication: { enabled: true } }} />));
+  const authentication = screen.getByLabelText('Authentication');
+  fireEvent.change(authentication, { target: { value: 'none' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Apply authentication' }));
+  await waitFor(() => expect(authentication).toHaveValue('api-key'));
+  expect(configure).toHaveBeenCalledWith(false, undefined);
+  fireEvent.change(screen.getByLabelText('OpenAI port'), { target: { value: '8090' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText(/current port is retained/)).toBeVisible();
+  expect(listener).toHaveBeenCalledWith(8090);
 });

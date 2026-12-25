@@ -54,10 +54,10 @@ export function ModelSettingsDialogView({
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
-  const name = catalog.settingsModel;
-  const artifact = catalog.artifacts.find(model => model.name === name);
+  const artifact = catalog.artifacts.find(model => model.id === catalog.settingsModel);
+  const name = artifact?.name;
   const defaultSection = artifact?.structured_decisions ? 'residency' : 'context';
-  const instance = catalog.instances?.find(model => model.model === name && model.state !== 'failed');
+  const instance = catalog.instances?.find(model => (model.artifact_id ?? model.id) === artifact?.id && model.state !== 'failed');
   const jobs = useSharedJobStore(state => state.jobs);
   const load = artifact && modelLoadState(jobs, catalog, artifact, instance);
   const loaded = instance?.state === 'ready' || instance?.state === 'busy';
@@ -66,7 +66,7 @@ export function ModelSettingsDialogView({
   useEffect(() => {
     setSection(defaultSection); setSaving(false); setSaved(false); setError('');
     setPinned(instance?.pinned ?? false); setTtl(instance?.idle_ttl_seconds ?? null);
-  }, [name, instance?.id, catalog.connectionRevision, defaultSection]);
+  }, [artifact?.id, instance?.id, catalog.connectionRevision, defaultSection]);
   if (!name) return null;
 
   /** Apply residency changes only when the connected service supports instance mutation. */
@@ -144,7 +144,7 @@ export function ModelSettingsDialogView({
           onClick={() => void onSave()}>{tr('保存设置', 'Save settings')}</button>}
         <button type="button" className="primary" disabled={disabled || catalog.busy || !loadReady || !artifact.loadable || Boolean(instance) || load?.loading}
           onClick={() => {
-            void (onLoad ? onLoad() : catalog.loadArtifact(name));
+            void (onLoad ? onLoad() : catalog.loadArtifact(artifact.id));
             catalog.setSettingsModel(null);
           }}>{load?.preparing ? tr('准备中', 'Preparing') : load?.loading ? tr('加载中', 'Loading') : tr('加载模型', 'Load model')}</button>
       </div>}

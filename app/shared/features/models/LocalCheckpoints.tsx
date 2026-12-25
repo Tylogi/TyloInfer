@@ -19,7 +19,7 @@ function countLabel(count: number, noun: string) {
   return `${count} ${noun}${count === 1 ? '' : 's'}`;
 }
 
-/** Render catalog artifacts and connect lifecycle actions to their human-readable names. */
+/** Render catalog artifacts and identify lifecycle actions by artifact ID. */
 interface LocalCheckpointsProps {
   catalog: ModelCatalog;
   capabilities?: {
@@ -52,10 +52,10 @@ export function LocalCheckpoints({
   const components = artifacts.filter(isComponent).length;
   const modelCount = artifacts.length - components;
   useEffect(() => { setCompanions({}); }, [catalog.connectionRevision]);
-  const activeInstances = new Map(instances.filter(item => item.state !== 'failed').map(item => [item.model, item]));
+  const activeInstances = new Map(instances.filter(item => item.state !== 'failed').map(item => [item.artifact_id ?? item.id, item]));
   const visibleArtifacts = filteredArtifacts.filter(item =>
     (architecture === 'all' || item.architecture === architecture) && (format === 'all' || item.format === format) &&
-    (status === 'all' || status === 'loaded' && activeInstances.has(item.name) || status === 'loadable' && item.loadable ||
+    (status === 'all' || status === 'loaded' && activeInstances.has(item.id) || status === 'loadable' && item.loadable ||
       status === 'incomplete' && !item.complete || status === 'components' && isComponent(item) || status === 'unavailable' && !item.loadable && !isComponent(item)))
     .sort((a, b) => sort === 'name' ? a.name.localeCompare(b.name) : sort === 'size'
       ? b.total_bytes - a.total_bytes : (Date.parse(b.modified_at) || 0) - (Date.parse(a.modified_at) || 0));
@@ -126,13 +126,13 @@ export function LocalCheckpoints({
                   : item.architecture === 'dspark' ? tr('DSpark 草稿', 'DSpark draft')
                   : item.dflash2_target ? tr('DFlash2 草稿', 'DFlash2 draft')
                   : tr('DFlash2 草稿 · 目标未知', 'DFlash2 draft · Target unknown') : tr('可独立使用的PLE', 'Independently usable PLE');
-              const instance = activeInstances.get(item.name);
+              const instance = activeInstances.get(item.id);
               const loaded = Boolean(instance);
               const { loadJob, loading, preparing } = modelLoadState(jobs, catalog, item, instance);
               const showMemory = !loaded && !loading;
               const placement = instance?.memory?.ram_weight_bytes != null
                 ? instance.memory.ram_weight_bytes > 0 ? 'stream' : 'vram'
-                : (catalog.loadContextForModel?.(item.name) ?? readLoadContext(item.name)).jev_weights ?? 'stream';
+                : (catalog.loadContextForModel?.(item) ?? readLoadContext(item.name)).jev_weights ?? 'stream';
               const memory = estimateModelWeights(item, placement);
               const streamsExperts = showMemory && item.loadable && (item.estimated_weight_bytes_by_role?.experts ?? 0) > 0
                 && loadMemory != null && item.estimated_resident_weight_bytes != null && item.estimated_resident_weight_bytes > loadMemory;
@@ -196,7 +196,7 @@ export function LocalCheckpoints({
                   {!component && <>
                   {capabilities.settings !== false && <button className="model-settings-action" aria-label={tr(`配置模型：${item.name}`, `Configure model: ${item.name}`)}
                     title={tr('模型设置', 'Model settings')} disabled={busy || !item.loadable && !loaded}
-                    onClick={() => { catalog.openModelSettings(item.name); }} type="button"><Icon name="settings" size={14} /></button>}
+                    onClick={() => { catalog.openModelSettings(item.id); }} type="button"><Icon name="settings" size={14} /></button>}
                   {loading ? (
                     <button className="model-load-action" disabled type="button" aria-live="polite">
                       {preparing ? tr('准备中', 'Preparing') : tr('加载中', 'Loading')}
@@ -210,7 +210,7 @@ export function LocalCheckpoints({
                     <button className="model-load-action" disabled={busy || !item.loadable || (item.gguf_companion_required && !companions[item.id]?.trim())} title={!item.loadable ? item.support_error || item.error || unavailableLabel : undefined}
                       aria-describedby={!item.loadable ? `checkpoint-unavailable-${item.id}` : streamsExperts ? `expert-streaming-${item.id}` : undefined}
                       onClick={() => void (companions[item.id]?.trim()
-                        ? loadArtifact(item.name, [companions[item.id]!.trim()]) : loadArtifact(item.name))} type="button">
+                        ? loadArtifact(item.id, [companions[item.id]!.trim()]) : loadArtifact(item.id))} type="button">
                       {tr('加载', 'Load')}
                     </button>
                   )}<button className="model-delete-action" aria-label={tr(`删除模型：${item.name}`, `Delete model: ${item.name}`)}

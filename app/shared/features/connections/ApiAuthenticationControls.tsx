@@ -30,14 +30,14 @@ export function ApiAuthenticationControls({ policy, disabled, configure, tr }: P
     setSaving(true); setError(''); setMessage('');
     try {
       const result = await configure(enabled, enabled && key ? key : undefined);
-      if (!result) return;
+      if (!result) { setSelection(undefined); return; }
       setSelection(result.enabled);
       setKey(result.token ?? ''); setIssued(result.token ?? ''); setVisible(false);
       setMessage(result.token
         ? tr('密钥已生成，离开页面前请显示并保存密钥。', 'Key generated. Reveal and save it before leaving this page.')
         : tr('鉴权已应用，无需重载模型。', 'Authentication applied without reloading models.'));
     } catch (cause) {
-      if (!enabled) setSelection(undefined);
+      setSelection(undefined);
       setError(errorMessage(cause, tr));
     } finally {
       pending.current = false;

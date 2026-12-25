@@ -7,7 +7,7 @@ import type { ModelCatalogProps } from '@shared/types/catalog';
 export function ModelLoadPolicy({ catalog }: ModelCatalogProps) {
   const { tr, Switch } = useSharedDisplay();
   const { loadPinned, setLoadPinned, loadIdleTtl, setLoadIdleTtl } = catalog;
-  const artifact = catalog.artifacts.find(item => item.name === catalog.settingsModel);
+  const artifact = catalog.artifacts.find(item => item.id === catalog.settingsModel);
   return (
     <TMPanel className="model-catalog-panel model-load-policy">
       <div className="panel-heading">

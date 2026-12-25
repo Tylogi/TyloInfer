@@ -66,7 +66,7 @@ it('saves a managed port through the launcher without reloading Studio', async (
 it('keeps the live browser address and can undo a pending port change', async () => {
   vi.mocked(runtimeApi.runtimeListener).mockResolvedValue({ host: '127.0.0.1', configuredHost: '127.0.0.1', hostOverride: undefined, port: 8090, configuredPort: 8092,
     configurable: true, anthropic_port: 8090, shared_protocol_port: true });
-  const save = vi.spyOn(runtimeApi, 'configureRuntimeListener').mockResolvedValue(await runtimeApi.runtimeListener());
+  const save = vi.spyOn(runtimeApi, 'configureRuntimeListener').mockResolvedValue({ host: '127.0.0.1', port: 8090 });
   render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
   const port = screen.getByRole('spinbutton', { name: 'OpenAI port' });
   await waitFor(() => { expect(port).toHaveValue(8092); });
@@ -74,10 +74,24 @@ it('keeps the live browser address and can undo a pending port change', async ()
   fireEvent.change(port, { target: { value: '8090' } });
   fireEvent.keyDown(port, { key: 'Enter' });
   expect(await screen.findByText(/current port is retained/)).toBeVisible();
+  fireEvent.blur(port);
+  expect(port).toHaveValue(8090);
   expect(save).toHaveBeenCalledExactlyOnceWith(8090);
   expect(reloadService).not.toHaveBeenCalled();
   expect(localStorage.getItem('tyloinfer.studio.service-url')).toBeNull();
 });
+it('uses the port confirmed by the browser listener when saving', async () => {
+  const save = vi.spyOn(runtimeApi, 'configureRuntimeListener').mockResolvedValue({ host: '127.0.0.1', port: 8093 });
+  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  const port = screen.getByRole('spinbutton', { name: 'OpenAI port' });
+  await waitFor(() => expect(port).toBeEnabled());
+  fireEvent.change(port, { target: { value: '8092' } });
+  fireEvent.blur(port);
+  await waitFor(() => expect(port).toHaveValue(8093));
+  fireEvent.blur(port);
+  expect(save).toHaveBeenCalledExactlyOnceWith(8092);
+});
+
 afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); setApiBaseUrl(''); });
 
 it('rejects an invalid OpenAI port without restarting the managed service', async () => {
@@ -128,5 +142,28 @@ it('shows a saved network listener on reload and keeps it on failed undo', async
   expect(screen.getByText(/Listening on 127.0.0.1. Saved 0.0.0.0/)).toBeVisible();
   fireEvent.click(toggle);
   expect(await screen.findByRole('alert')).toHaveTextContent('save failed');
+  const port = screen.getByRole('spinbutton', { name: 'OpenAI port' });
+  fireEvent.focus(port);
+  fireEvent.blur(port);
+  expect(screen.getByRole('alert')).toHaveTextContent('save failed');
   expect(toggle).toBeChecked();
+});
+
+it.each(['offline', 'incompatible', 'external', 'confirmation_required'] as const)('handles port recovery while %s', async connectionType => {
+  connection.desktop = true;
+  connection.studio = { config: { mode: 'local', local_service_port: 8090, remote_url: 'http://127.0.0.1:8090' },
+    service_url: 'http://[::1]:8090', reachable: false, connection: connectionType, managed_pid: null };
+  vi.mocked(runtimeApi.runtimeListener).mockRejectedValue(new Error('offline'));
+  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  const port = screen.getByRole('spinbutton', { name: 'OpenAI port' });
+  if (connectionType === 'external' || connectionType === 'confirmation_required') {
+    expect(port).toBeDisabled();
+    return;
+  }
+  expect(port).toBeEnabled();
+  vi.mocked(configureStudio).mockResolvedValue({ ...connection.studio, connection: 'managed', reachable: true,
+    service_url: 'http://[::1]:8092', config: { ...connection.studio.config, local_service_port: 8092 } });
+  fireEvent.change(port, { target: { value: '8092' } });
+  fireEvent.blur(port);
+  await waitFor(() => expect(reloadService).toHaveBeenCalledOnce());
 });

@@ -15,7 +15,7 @@ import { isStudio, selectLocalModelDirectory } from '../../studio';
 import { DEFAULT_LOAD_CONTEXT } from './loadContextDefaults';
 
 const state = vi.hoisted(() => ({
-  instances: [],
+  instances: [] as { id: string; model: string }[],
   ready: false,
   connectionRevision: 0,
   refreshRuntime: vi.fn(),
@@ -65,6 +65,7 @@ beforeEach(() => {
   vi.restoreAllMocks();
   useJobStore.getState().setJobs([]);
   useToastStore.getState().clearToasts();
+  state.instances = [];
   state.ready = false;
   state.connectionRevision = 0;
   setApiBaseUrl('');
@@ -90,7 +91,7 @@ describe('useModelCatalog', () => {
     expect(result.current.modelBrowserOpen).toBe(false);
     expect(load).not.toHaveBeenCalled();
     expect(state.setSelectedModel).not.toHaveBeenCalled();
-    await act(async () => result.current.loadArtifact(component.name));
+    await act(async () => result.current.loadArtifact(component.id));
     expect(load).not.toHaveBeenCalled();
     expect(screen.getByText('Companion assets cannot be loaded as standalone models.')).toBeInTheDocument();
   });
@@ -100,7 +101,7 @@ describe('useModelCatalog', () => {
     const load = vi.spyOn(modelsApi, 'loadModel').mockResolvedValue({ operation_id: 'load', status: 'accepted' });
     const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
     await waitFor(() => expect(result.current.artifacts).toHaveLength(1));
-    await act(async () => result.current.loadArtifact(artifact.name));
+    await act(async () => result.current.loadArtifact(artifact.id));
     expect(load).toHaveBeenCalledExactlyOnceWith(artifact.id, undefined, 'auto', {});
   });
 
@@ -109,7 +110,7 @@ describe('useModelCatalog', () => {
     const load = vi.spyOn(modelsApi, 'loadModel').mockResolvedValue({ operation_id: 'load', status: 'accepted' });
     const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
     await waitFor(() => { expect(result.current.artifacts).toHaveLength(1); });
-    await act(async () => result.current.loadArtifact(artifact.name, ['/models/engram']));
+    await act(async () => result.current.loadArtifact(artifact.id, ['/models/engram']));
     expect(load).toHaveBeenCalledExactlyOnceWith(artifact.id, undefined, 'auto', expect.objectContaining({
       gguf_companions: ['/models/engram'],
     }));
@@ -124,10 +125,10 @@ describe('useModelCatalog', () => {
     const load = vi.spyOn(modelsApi, 'loadModel').mockResolvedValue({ operation_id: 'load', status: 'accepted' });
     const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
     await waitFor(() => { expect(result.current.artifacts).toHaveLength(1); });
-    act(() => { result.current.openModelSettings(artifact.name); });
+    act(() => { result.current.openModelSettings(artifact.id); });
     act(() => { result.current.setLoadDraftSelection(selection); });
     expect(load).not.toHaveBeenCalled();
-    await act(async () => result.current.loadArtifact(artifact.name));
+    await act(async () => result.current.loadArtifact(artifact.id));
     expect(load).toHaveBeenCalledExactlyOnceWith(artifact.id, null, 'auto', expect.objectContaining({
       mtp_artifact_id: selection.mtpId, dflash2_artifact_id: selection.draftId,
     }));
@@ -325,7 +326,7 @@ describe('useModelCatalog', () => {
     await waitFor(() => { expect(result.current.artifacts).toHaveLength(1); });
     state.refreshRuntime.mockClear();
     let pending!: Promise<void>;
-    act(() => { pending = result.current.loadArtifact(artifact.name); });
+    act(() => { pending = result.current.loadArtifact(artifact.id); });
     unmount();
     await act(async () => { resolve({ operation_id: 'load', status: 'accepted' }); await pending; });
     expect(state.setSelectedModel).not.toHaveBeenCalled();
@@ -341,7 +342,7 @@ describe('useModelCatalog', () => {
     const { result, rerender } = renderHook(useModelCatalog, { wrapper: Wrapper });
     await waitFor(() => { expect(result.current.artifacts).toHaveLength(1); });
     let pending!: Promise<void>;
-    await act(async () => { pending = result.current.loadArtifact(artifact.name); await Promise.resolve(); });
+    await act(async () => { pending = result.current.loadArtifact(artifact.id); await Promise.resolve(); });
     expect(state.refreshRuntime).toHaveBeenCalledWith(false);
     setApiBaseUrl('http://other-server:8090');
     state.connectionRevision++;
@@ -350,16 +351,29 @@ describe('useModelCatalog', () => {
     expect(state.setSelectedModel).not.toHaveBeenCalled();
   });
 
-  it('keeps a successful load locked until the instance list refreshes', () => {
-    const job: JobResource = { id: 'load', kind: 'model.load', status: 'running', payload: { model: artifact.name },
+  it.each(['matching instance', 'failed refresh', 'completed refresh'])('clears a finishing load on %s', async outcome => {
+    const refresh = Promise.withResolvers<void>();
+    state.refreshRuntime.mockReturnValue(refresh.promise);
+    const job: JobResource = { id: 'load', kind: 'model.load', status: 'running', payload: { model: artifact.name, model_id: artifact.id },
       progress: 0, cancel_requested: false, created_at: '', updated_at: '' };
     const { result, rerender } = renderHook(useModelCatalog, { wrapper: Wrapper });
     act(() => { useJobStore.getState().setJobs([job]); });
     act(() => { useJobStore.getState().updateJob(job.id, { status: 'succeeded' }); });
-    expect(result.current.finishingLoads).toEqual([artifact.name]);
-    state.instances = [];
+    expect(result.current.finishingLoads.has(artifact.id)).toBe(true);
+    state.instances = [{ id: 'other', model: artifact.name }];
     rerender();
-    expect(result.current.finishingLoads).toEqual([]);
+    expect(result.current.finishingLoads.has(artifact.id)).toBe(true);
+    expect(state.refreshRuntime).toHaveBeenCalledOnce();
+    if (outcome === 'matching instance') {
+      state.instances = [{ id: artifact.id, model: artifact.name }];
+      rerender();
+      expect(result.current.finishingLoads.size).toBe(0);
+    }
+    await act(async () => {
+      if (outcome === 'failed refresh') refresh.reject(new Error('offline'));
+      else refresh.resolve();
+    });
+    expect(result.current.finishingLoads.size).toBe(0);
   });
 
   it('tracks the requested model before an instance exists and clears it on failure', async () => {
@@ -369,7 +383,7 @@ describe('useModelCatalog', () => {
     const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
     await waitFor(() => { expect(result.current.artifacts).toHaveLength(1); });
     let pending!: Promise<void>;
-    act(() => { pending = result.current.loadArtifact(artifact.name); });
+    act(() => { pending = result.current.loadArtifact(artifact.id); });
     expect(result.current.pendingLoadId).toBe(artifact.id);
     await act(async () => { reject(new Error('load failed')); await pending; });
     expect(result.current.pendingLoadId).toBeNull();
@@ -384,7 +398,7 @@ describe('useModelCatalog', () => {
     await waitFor(() => { expect(result.current.artifacts).toHaveLength(1); });
     state.refreshRuntime.mockClear();
     let pending!: Promise<void | boolean>;
-    act(() => { pending = operation === 'load' ? result.current.loadArtifact(artifact.name) : result.current.unloadInstance('instance'); });
+    act(() => { pending = operation === 'load' ? result.current.loadArtifact(artifact.id) : result.current.unloadInstance('instance'); });
     unmount();
     await act(async () => { reject(new Error('old server error')); await pending; });
     expect(useToastStore.getState().toasts).toEqual([]);
@@ -505,13 +519,13 @@ describe('useModelCatalog', () => {
       .mockResolvedValue({ operation_id: 'load-1', status: 'accepted' });
     const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
     await waitFor(() => { expect(result.current.artifacts).toHaveLength(1); });
-    act(() => { result.current.openModelSettings(artifact.name); });
+    act(() => { result.current.openModelSettings(artifact.id); });
     act(() => {
       result.current.setLoadPinned(true);
       result.current.setLoadIdleTtl(300);
       result.current.setLoadDeviceIds(['2']);
     });
-    await act(async () => result.current.loadArtifact(artifact.name));
+    await act(async () => result.current.loadArtifact(artifact.id));
     expect(load).toHaveBeenCalledWith(artifact.id, null, 'auto', {
       pin: true,
       idle_ttl_seconds: 300,
@@ -528,41 +542,41 @@ describe('useModelCatalog', () => {
     const load = vi.spyOn(modelsApi, 'loadModel').mockResolvedValue({ operation_id: 'load-jev', status: 'accepted' });
     const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
     await waitFor(() => { expect(result.current.artifacts).toHaveLength(1); });
-    act(() => { result.current.openModelSettings(artifact.name); });
+    act(() => { result.current.openModelSettings(artifact.id); });
     act(() => { result.current.setLoadContext({ ...DEFAULT_LOAD_CONTEXT, jev_weights: 'vram' }); });
-    await act(async () => result.current.loadArtifact(artifact.name));
+    await act(async () => result.current.loadArtifact(artifact.id));
     expect(load).toHaveBeenCalledWith(artifact.id, null, 'auto', expect.objectContaining({ jev_weights: 'vram' }));
     expect(load.mock.calls[0][3]).not.toHaveProperty('context_management');
   });
 
-  it('isolates context, devices and residency choices by model and connection', async () => {
+  it('isolates context, devices and residency choices by model ID and connection even for duplicate names', async () => {
     state.ready = true;
     vi.mocked(modelsApi.modelArtifacts).mockResolvedValue([
-      { ...artifact, name: 'Model A', id: 'artifact-a' }, { ...artifact, name: 'Model B', id: 'artifact-b' },
+      { ...artifact, name: 'Model A', id: 'artifact-a' }, { ...artifact, name: 'Model A', id: 'artifact-b' },
     ]);
     const load = vi.spyOn(modelsApi, 'loadModel').mockResolvedValue({ operation_id: 'load', status: 'accepted' });
     const { result, rerender } = renderHook(useModelCatalog, { wrapper: Wrapper });
     await waitFor(() => { expect(result.current.artifacts).toHaveLength(2); });
-    act(() => { result.current.openModelSettings('Model A'); });
+    act(() => { result.current.openModelSettings('artifact-a'); });
     act(() => {
       result.current.setLoadPinned(true);
       result.current.setLoadDeviceIds(['2']);
       result.current.setLoadContext({ ...DEFAULT_LOAD_CONTEXT, automatic: false, context_size: 8192 });
     });
-    act(() => { result.current.openModelSettings('Model B'); });
+    act(() => { result.current.openModelSettings('artifact-b'); });
     expect(result.current.loadPinned).toBe(false);
     expect(result.current.loadDeviceIds).toEqual([]);
     expect(result.current.loadContext.context_size).toBeNull();
-    await act(async () => result.current.loadArtifact('Model B'));
+    await act(async () => result.current.loadArtifact('artifact-b'));
     expect(load).toHaveBeenLastCalledWith('artifact-b', null, 'auto', { pin: false, device_ids: [], idle_ttl_seconds: null });
-    await act(async () => result.current.loadArtifact('Model A'));
+    await act(async () => result.current.loadArtifact('artifact-a'));
     expect(load).toHaveBeenLastCalledWith('artifact-a', 8192, 'auto', expect.objectContaining({ pin: true, device_ids: ['2'],
       context_management: expect.objectContaining({ automatic: false, context_size: 8192 }) }));
-    act(() => { result.current.openModelSettings('Model A'); });
+    act(() => { result.current.openModelSettings('artifact-a'); });
     setApiBaseUrl('https://another.invalid'); state.connectionRevision++;
     rerender();
     expect(result.current.settingsModel).toBeNull();
-    act(() => { result.current.openModelSettings('Model A'); });
+    act(() => { result.current.openModelSettings('artifact-a'); });
     expect(result.current.loadContext.context_size).toBeNull();
   });
 

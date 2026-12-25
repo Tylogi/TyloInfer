@@ -12,14 +12,14 @@ export interface ModelCatalog {
     artifacts: ModelArtifact[];
     busy: boolean;
     pendingLoadId: string | null;
-    finishingLoads?: string[];
+    finishingLoads?: ReadonlyMap<string, string>;
     instances: RuntimeInstance[];
     modelFilter: string;
     setModelFilter: Dispatch<SetStateAction<string>>;
     filteredArtifacts: ModelArtifact[];
     loadPinned: boolean;
     loadContext: LoadContextDefaults;
-    loadContextForModel: (name: string) => LoadContextDefaults;
+    loadContextForModel: (model: ModelArtifact) => LoadContextDefaults;
     setLoadContext: (value: LoadContextDefaults) => void;
     loadDeviceIds: string[];
     setLoadDeviceIds: (deviceIds: string[]) => void;
@@ -44,7 +44,7 @@ export interface ModelCatalog {
     openCurrentDirectory: () => Promise<void>;
     registerCurrentModelDirectory: () => Promise<void>;
     unloadInstance: (id: string) => Promise<boolean | void>;
-    loadArtifact: (name: string, companions?: string[], draftId?: string, mtpId?: string | null) => Promise<void>;
+    loadArtifact: (id: string, companions?: string[], draftId?: string, mtpId?: string | null) => Promise<void>;
     modelDeletion: ModelDeletionPlan | null;
     deletionTriggerRef: RefObject<HTMLElement | null>;
     prepareModelDeletion: (modelId: string) => Promise<void>;
@@ -52,7 +52,7 @@ export interface ModelCatalog {
     confirmModelDeletion: () => Promise<void>;
     settingsModel: string | null;
     setSettingsModel: Dispatch<SetStateAction<string | null>>;
-    openModelSettings: (name: string) => void;
+    openModelSettings: (id: string) => void;
     modelSettingsTriggerRef: RefObject<HTMLElement | null>;
 
 }

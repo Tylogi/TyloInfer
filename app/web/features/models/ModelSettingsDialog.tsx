@@ -19,8 +19,8 @@ interface ModelSettingsDialogProps { catalog: ReturnType<typeof useModelCatalog>
 export function ModelSettingsDialog({ catalog }: ModelSettingsDialogProps) {
   const { refreshRuntime, studio } = useRuntime();
   const connectionScope = useConnectionScope();
-  const artifact = catalog.artifacts.find(model => model.name === catalog.settingsModel);
-  const instance = catalog.instances.find(item => item.model === artifact?.name && item.state !== 'failed');
+  const artifact = catalog.artifacts.find(model => model.id === catalog.settingsModel);
+  const instance = catalog.instances.find(item => (item.artifact_id ?? item.id) === artifact?.id && item.state !== 'failed');
   const { tr } = useSettings();
   const addJob = useJobStore(state => state.addJob);
   const downloadPending = useJobStore(state => state.jobs.some(job => job.kind === 'download.huggingface'
@@ -46,5 +46,5 @@ export function ModelSettingsDialog({ catalog }: ModelSettingsDialogProps) {
         return updated;
       } : undefined} />}
     renderContext={name => <ModelContextSettings scope="model" modelName={name} />}
-    renderLoadContext={() => <ModelLoadContext value={catalog.loadContext} onChange={catalog.setLoadContext} onReadyChange={setLoadReady} disabled={catalog.busy || !!catalog.instances?.find(item => item.model === catalog.settingsModel && item.state !== 'failed')} models={artifact ? [artifact] : []} runtime={catalog.runtime} deviceIds={catalog.loadDeviceIds} />} />;
+    renderLoadContext={() => <ModelLoadContext value={catalog.loadContext} onChange={catalog.setLoadContext} onReadyChange={setLoadReady} disabled={catalog.busy || !!instance} models={artifact ? [artifact] : []} runtime={catalog.runtime} deviceIds={catalog.loadDeviceIds} />} />;
 }

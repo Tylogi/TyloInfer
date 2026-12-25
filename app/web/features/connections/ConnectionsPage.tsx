@@ -1,3 +1,4 @@
+import { clientOriginForListener, isLoopbackHost } from '@shared/net/listener';
 import { useEffect, useRef, useState } from 'react';
 import { Icon, ScreenHeader, SectionLabel, SettingRow, TMPanel } from '@shared/ui/display';
 import type { RuntimeListener } from '@shared/types/api';
@@ -30,7 +31,7 @@ function browserConfig(): StudioConfig {
   const address = getApiBaseUrl() || window.location.origin;
   const url = new URL(address);
   return {
-    mode: ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ? 'local' : 'remote',
+    mode: isLoopbackHost(url.hostname) ? 'local' : 'remote',
     remote_url: address, local_service_port: Number(url.port) || (url.protocol === 'https:' ? 443 : 80),
   };
 }
@@ -49,11 +50,12 @@ export function ConnectionsPage() {
     reloadService,
   } = useRuntime();
   const capabilities = serverCapabilities();
-  const managedLocal = isStudio() && studio?.connection === 'managed' && studio.config.mode === 'local';
+  const localEditable = isStudio() && studio?.config.mode === 'local' &&
+    studio.connection !== 'external' && studio.connection !== 'confirmation_required';
   const [draft, setDraft] = useState<StudioConfig>(() => studio?.config ?? browserConfig());
   const [listener, setListener] = useState<RuntimeListener>();
   const listeningPort = listener?.port;
-  const [configurable, setConfigurable] = useState(managedLocal);
+  const configurable = studio ? localEditable : listener?.configurable;
   const [token, setToken] = useState('');
   const [credentialWritable, setCredentialWritable] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -74,14 +76,13 @@ export function ConnectionsPage() {
     void runtimeApi.runtimeListener().then(listener => {
       if (!active) return;
       setListener(listener);
-      setConfigurable(studio ? managedLocal : listener.configurable);
       if (!studio && applied.current.mode === 'local') {
         applied.current = { ...applied.current, local_service_port: listener.configuredPort };
         setDraft(applied.current);
       }
-    }).catch(() => { if (active) setConfigurable(managedLocal); });
+    }).catch(() => { if (active) setListener(undefined); });
     return () => { active = false; };
-  }, [managedLocal, connectionRevision]);
+  }, [studio?.connection, connectionRevision]);
   useEffect(() => {
     let disposed = false;
     void studioCredential()
@@ -104,7 +105,7 @@ export function ConnectionsPage() {
   /** Apply connection settings through the launcher or native listener API. */
   async function apply(draft: StudioConfig, host?: string) {
     if (applying.current) return;
-    if (!host && JSON.stringify(draft) === JSON.stringify(applied.current) && !credentialWritable && !applyState?.error) return;
+    if (!host && JSON.stringify(draft) === JSON.stringify(applied.current) && !credentialWritable) return;
     const endpoint = getApiBaseUrl();
     let credential = getApiToken();
     const current = () => getApiBaseUrl() === endpoint && getApiToken() === credential;
@@ -130,9 +131,19 @@ export function ConnectionsPage() {
             const status = await configureStudio(draft);
             if (!current()) return;
             setStudio(status);
+            if (studio?.connection !== 'managed') {
+              applied.current = status.config;
+              setDraft(status.config);
+              setApplyState(null);
+              if (status.reachable) await reloadService();
+              return;
+            }
           } else {
-            await runtimeApi.configureRuntimeListener(draft.local_service_port);
+            const saved = await runtimeApi.configureRuntimeListener(draft.local_service_port);
             if (!current()) return;
+            setListener(previous => previous && { ...previous, configuredPort: saved.port });
+            draft = { ...draft, local_service_port: saved.port };
+            setDraft(draft);
           }
         }
         applied.current = draft;
@@ -151,7 +162,7 @@ export function ConnectionsPage() {
       } else {
         let address = draft.remote_url.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
         if (draft.mode === 'local') {
-          address = `http://127.0.0.1:${draft.local_service_port}`;
+          address = clientOriginForListener('127.0.0.1', draft.local_service_port);
         } else {
           let parsed: URL;
           try { parsed = new URL(address); }
@@ -333,8 +344,8 @@ export function ConnectionsPage() {
               <>
               <SettingRow
                 title={tr('OpenAI 端口', 'OpenAI port')}
-                detail={listeningPort == null ? tr('OpenAI 兼容 HTTP 服务端口。', 'OpenAI-compatible HTTP server port.')
-                  : `http://127.0.0.1:${listeningPort}/v1`}
+                detail={!listener ? tr('OpenAI 兼容 HTTP 服务端口。', 'OpenAI-compatible HTTP server port.')
+                  : `${clientOriginForListener(listener.host, listener.port)}/v1`}
                 trailing={
                   <input
                     aria-label={tr('OpenAI 端口', 'OpenAI port')}

@@ -6,7 +6,9 @@ import type { ModelCatalog } from '@shared/types/catalog';
 
 export function findModelLoadJob(jobs: JobProgress[], model: string, artifactId?: string, artifactNames?: Record<string, string>) {
   return jobs.find(item => item.kind === 'model.load'
-    && (modelLoadJobName(item, artifactNames) === model || artifactId != null && item.payload.artifact_id === artifactId)
+    && (artifactId && (item.payload.model_id ?? item.payload.artifact_id)
+      ? (item.payload.model_id ?? item.payload.artifact_id) === artifactId
+      : modelLoadJobName(item, artifactNames) === model)
     && ['queued', 'running', 'cancelling'].includes(item.status));
 }
 
@@ -14,7 +16,7 @@ export function modelLoadState(jobs: JobProgress[], catalog: ModelCatalog, artif
   const loadJob = findModelLoadJob(jobs, artifact.name, artifact.id);
   const pending = catalog.pendingLoadId === artifact.id;
   const loading = pending || !!loadJob || instance?.state === 'loading'
-    || !instance && !!catalog.finishingLoads?.includes(artifact.name);
+    || !instance && !!catalog.finishingLoads?.has(artifact.id);
   const preparing = loadJob
     ? loadJob.status === 'running' && !loadJob.progress_data?.phase && modelLoadMetrics(loadJob).progress == null
     : pending;

@@ -1,3 +1,7 @@
+import { createInterface } from 'node:readline';
+import { join } from 'node:path';
+import { Database } from '../../shared/inference/db/database.ts';
+import { clientOriginForListener, isLoopbackHost, normalizeHost } from '../../shared/net/listener.ts';
 import type { Abortable } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { engineEnvironment, packagedRuntime, usableProgram, type FileSystemAccess, type RuntimeLookup } from '../../shared/desktop.ts';
@@ -16,7 +20,6 @@ interface StudioState {
   serverInput: { url: string; pid: number | undefined; instanceId: string; stdin: Writable } | null;
   serverExited: number | null;
   externalServer: { url: string; identity: ServerIdentity } | null;
-  startupError?: string | null;
 }
 
 interface StatusDependencies { state: StudioState; fetchImpl: ServerFetch; expectedVersion: string }
@@ -28,15 +31,13 @@ export interface CoreDependencies extends StatusDependencies, Omit<RuntimeLookup
   randomUUID(): string;
   origin?: string;
   pathSeparator?: string;
-  startupPollMs?: number;
 }
 
 export const CONFIG_FILE = 'studio.json';
 export const LOG_FILE = 'tyloinfer-server.log';
 export const LOG_ROTATE_BYTES = 16 * 1024 * 1024;
 
-const STARTUP_POLL_ATTEMPTS = 3600;
-const STARTUP_POLL_MS = 500;
+const STARTUP_TIMEOUT_MS = 30 * 60 * 1000;
 
 export function defaultConfig(): StudioConfig {
   return { mode: 'local', remote_url: 'http://127.0.0.1:8090', local_service_port: 8090 };
@@ -65,22 +66,41 @@ export function validateConfig(config: StudioConfig) {
   return next;
 }
 
-export function localServiceUrl(config: Pick<StudioConfig, 'local_service_port'>) {
-  return `http://127.0.0.1:${config.local_service_port}`;
+type ConnectionDependencies = StatusDependencies & FileSystemAccess & {
+  paths: { dataDir: string; serverDir?: string };
+};
+
+function catalogPath({ paths }: ConnectionDependencies) {
+  return join(paths.serverDir ?? paths.dataDir, 'server.sqlite');
 }
 
-export function serviceUrl(config: StudioConfig, state?: StudioState) {
-  return config.mode === 'remote' ? config.remote_url : state?.serverInput?.url ?? localServiceUrl(config);
+function serviceUrl(deps: ConnectionDependencies, config: StudioConfig) {
+  if (config.mode === 'remote') return config.remote_url;
+  if (deps.state.serverInput) return deps.state.serverInput.url;
+  const path = catalogPath(deps);
+  let host = '127.0.0.1';
+  if (deps.fs.existsSync(path)) {
+    const database = new Database(path);
+    try { host = database.getSetting('listener', { host }).host; }
+    finally { database.close(); }
+  }
+  return clientOriginForListener(host, config.local_service_port);
+}
+
+export function saveLocalPort(deps: ConnectionDependencies, config: StudioConfig, liveUrl: string) {
+  const database = new Database(catalogPath(deps));
+  try {
+    database.transaction(() => {
+      const { host } = database.getSetting('listener', { host: normalizeHost(new URL(liveUrl).hostname) });
+      database.setSetting('listener', { host, port: config.local_service_port });
+      saveConfig({ fs: deps.fs, dataDir: deps.paths.dataDir }, config);
+    });
+  } finally { database.close(); }
 }
 
 export function isLoopbackService(value: string) {
-  let url;
-  try { url = new URL(value); } catch { return false; }
-  const host = url.hostname.toLowerCase();
-  if (host === 'localhost') return true;
-  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-  if (host === '[::1]' || host === '::1') return true;
-  return false;
+  const url = URL.parse(value);
+  return !!url && isLoopbackHost(url.hostname);
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -218,10 +238,10 @@ export function reapExitedServer(state: StudioState) {
   }
 }
 
-export async function statusFor(deps: StatusDependencies, config: StudioConfig): Promise<StudioStatus> {
+export async function statusFor(deps: ConnectionDependencies, config: StudioConfig): Promise<StudioStatus> {
   const { state, fetchImpl, expectedVersion } = deps;
   reapExitedServer(state);
-  const url = serviceUrl(config, state);
+  const url = serviceUrl(deps, config);
   let server: ServerIdentity | null = null;
   let connectionError: string | null = null;
   try { server = await probeServer(fetchImpl, url, { timeoutMs: 2000, expectedVersion }); }
@@ -280,7 +300,7 @@ export async function startLocal(
 ): Promise<StudioStatus> {
   const { fs, state, spawn, fetchImpl, expectedVersion, paths, platform } = deps;
   reapExitedServer(state);
-  const url = state.serverInput?.url ?? localServiceUrl(config);
+  const url = serviceUrl(deps, config);
   signal?.throwIfAborted();
   const existing = await probeServer(fetchImpl, url, { timeoutMs: 500, expectedVersion });
   if (existing) {
@@ -299,8 +319,6 @@ export async function startLocal(
   });
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const logPath = `${dataDir}/${LOG_FILE}`;
-  const logFd = openLog({ fs }, logPath);
-  const logOffset = fs.fstatSync(logFd).size;
   const instanceId = deps.randomUUID();
   const args = [entry,
     '--exit-on-stdin-close', '--id', instanceId,
@@ -315,52 +333,80 @@ export async function startLocal(
     resourceDir: paths.resourceDir, execPath: paths.execPath, runtimePath: runtime,
   });
 
-  const child = spawn(program, args, {
-    cwd: dataDir, env,
-    stdio: ['pipe', logFd, logFd],
-    detached: true, // keep the server alive across Studio restarts; stdin EOF stops it
-    windowsHide: true,
-  });
+  const logFd = openLog({ fs }, logPath);
+  const logOffset = fs.fstatSync(logFd).size;
+  let child: ChildProcess;
+  try {
+    child = spawn(program, args, {
+      cwd: dataDir, env,
+      stdio: ['pipe', 'pipe', logFd],
+      detached: true, // keep the server alive across Studio restarts; stdin EOF stops it
+      windowsHide: true,
+    });
+  } catch (error) {
+    fs.closeSync(logFd);
+    throw error;
+  }
   state.serverChild = child;
   state.serverExited = null;
   const stdin = child.stdin!;
   state.serverInput = { url, pid: child.pid, instanceId, stdin };
   stdin.on('error', () => { /* EPIPE once the server exits: stdin EOF is the stop signal */ });
-  // serverExited stays sticky until statusFor/start reap it, so the startup
-  // poll below can see an early death.
-  child.on('exit', code => { state.serverExited = code ?? -1; });
-  child.on('error', error => {
-    if (state.serverChild === child && state.serverExited === null) {
-      state.serverExited = -1;
-      state.startupError = `failed to start TyloInfer Server: ${error.message}`;
+  const log = fs.createWriteStream(logPath, { fd: logFd });
+  const ready = Promise.withResolvers<string>();
+  const stdout = child.stdout!;
+  stdout.on('error', error => { log.end(); ready.reject(error); });
+  stdout.pipe(log);
+  const lines = createInterface({ input: stdout });
+  const listening = (line: string) => {
+    let message;
+    try { message = JSON.parse(line); } catch { return; } // ordinary log line
+    if (message?.event !== 'listening' || message.server !== instanceId) return;
+    if (typeof message.host !== 'string' || !message.host || !Number.isInteger(message.port) ||
+        message.port < 1 || message.port > 65535) {
+      ready.reject(new Error('Invalid server listening address'));
+      return;
     }
+    ready.resolve(clientOriginForListener(message.host, message.port));
+  };
+  lines.on('line', listening);
+  log.on('error', error => {
+    stdout.resume();
+    ready.reject(error);
+    console.error('Failed to write server log', error);
   });
-
-  const pollMs = deps.startupPollMs ?? STARTUP_POLL_MS;
+  child.once('exit', code => {
+    if (state.serverChild === child) state.serverExited = code ?? -1;
+    ready.reject(new Error(`TyloInfer Server could not start (exit ${code ?? -1}).`));
+  });
+  child.on('error', error => {
+    if (state.serverChild === child) state.serverExited = -1;
+    ready.reject(new Error(`failed to start TyloInfer Server: ${error.message}`));
+  });
+  const timer = setTimeout(() => ready.reject(new Error('TyloInfer Server did not become ready within 30 minutes.')), STARTUP_TIMEOUT_MS);
+  const abort = () => ready.reject(signal?.reason);
+  signal?.addEventListener('abort', abort, { once: true });
   try {
-    for (let attempt = 0; attempt < STARTUP_POLL_ATTEMPTS; attempt += 1) {
-      await sleep(pollMs);
-      signal?.throwIfAborted();
-      if (state.startupError) throw new Error(state.startupError);
-      if (state.serverExited !== null) {
-        throw new Error(startupFailure({ fs }, logPath, logOffset, `TyloInfer Server could not start (exit ${state.serverExited}).`));
-      }
-      const server = await probeServer(fetchImpl, url, { timeoutMs: 500, expectedVersion });
-      if (server) {
-        if (!ownsServer(state, server)) {
-          throw new Error('Another server appeared on the port during startup. Studio did not connect to it.');
-        }
-        return statusFor(deps, config);
-      }
-    }
-    throw new Error(startupFailure({ fs }, logPath, logOffset, `TyloInfer Server did not become ready within 30 minutes.`));
+    signal?.throwIfAborted();
+    const origin = await ready.promise;
+    if (!state.serverInput || state.serverInput.instanceId !== instanceId || state.serverExited !== null)
+      throw new Error('TyloInfer Server stopped during startup.');
+    state.serverInput.url = origin;
+    const status = await statusFor(deps, config);
+    signal?.throwIfAborted();
+    if (status.connection !== 'managed')
+      throw new Error(status.connection_error ?? 'Studio could not confirm the new server identity.');
+    return status;
   } catch (error) {
     releaseServer(state, child.pid);
     if (state.serverChild === child) { state.serverChild = null; state.serverExited = null; }
-    throw error;
+    if (signal?.aborted || !(error instanceof Error)) throw error;
+    throw new Error(startupFailure({ fs }, logPath, logOffset, error.message), { cause: error });
   } finally {
-    state.startupError = null;
-    try { fs.closeSync(logFd); } catch { /* spawn inherited the descriptor */ }
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+    lines.close();
+    stdout.resume();
   }
 }
 
@@ -382,14 +428,11 @@ export async function stopOwnedServer(state: StudioState, { timeoutMs = 30000 } 
   state.serverExited = null;
 }
 
-type ConnectionDependencies = StatusDependencies &
-  FileSystemAccess & { paths: { dataDir: string } };
-
 export async function connectExisting(deps: ConnectionDependencies, serverId: string, pid: number) {
   const { fs, state, fetchImpl, expectedVersion } = deps;
   await state.lock.use(async () => {
     const config = loadConfig({ fs, dataDir: deps.paths.dataDir });
-    const url = serviceUrl(config, state);
+    const url = serviceUrl(deps, config);
     const server = await probeServer(fetchImpl, url, { timeoutMs: 2000, expectedVersion });
     if (!server) throw new Error('The server stopped before connecting. Refresh and try again.');
     if (server.server !== serverId || server.pid !== pid) {
@@ -407,14 +450,19 @@ export async function configure(deps: CoreDependencies, rawConfig: StudioConfig)
     const previous = loadConfig(store);
     if (config.mode === 'local' && previous.mode === 'local' && previous.local_service_port !== config.local_service_port) {
       const status = await statusFor(deps, previous);
-      if (status.connection !== 'managed')
+      if (status.connection === 'external' || status.connection === 'confirmation_required')
         throw new Error('This server is managed outside Studio. Change its port through its own service settings.');
+      if (status.connection === 'managed') {
+        saveLocalPort(deps, config, status.service_url);
+        return { ...status, config };
+      }
+      if (state.serverChild) await stopOwnedServer(state);
       saveConfig(store, config);
-      return { ...status, config };
     }
     let status = await statusFor(deps, config);
     if (config.mode === 'local' && status.connection === 'offline') status = await startLocal(deps, config);
-    saveConfig(store, config);
+    if (status.connection === 'managed') saveLocalPort(deps, config, status.service_url);
+    else saveConfig(store, config);
     return status;
   });
 }
@@ -433,8 +481,4 @@ export function trustedExternalUrl(value: string) {
     throw new Error('external links are limited to trusted TyloInfer model and release hosts');
   }
   return parsed.toString();
-}
-
-function sleep(ms: number) {
-  return new Promise(resolve => setTimeout(resolve, ms));
 }

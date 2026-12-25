@@ -13,9 +13,9 @@ function key(model?: string) {
   return `tyloinfer.studio.load-context.v1:${getApiBaseUrl() || window.location.origin}${model ? `:model:${model}` : ''}`;
 }
 
-export function readLoadContext(model?: string): LoadContextDefaults {
+export function readLoadContext(model?: string, legacyName?: string): LoadContextDefaults {
   try {
-    const value = JSON.parse(localStorage.getItem(key(model)) || '{}');
+    const value = JSON.parse(localStorage.getItem(key(model)) ?? (legacyName && localStorage.getItem(key(legacyName))) ?? '{}');
     if (!value || typeof value !== 'object' || Array.isArray(value)) return structuredClone(DEFAULT_LOAD_CONTEXT);
     const result = structuredClone(DEFAULT_LOAD_CONTEXT);
     if (Number.isSafeInteger(value.context_size) && value.context_size >= 512 && value.context_size <= 2147483647)

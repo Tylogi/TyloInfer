@@ -1,3 +1,4 @@
+import { isLoopbackHost, normalizeHost } from "../../shared/net/listener.ts";
 import manifest from "#manifest" with { type: "json" };
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest, type preParsingAsyncHookHandler } from "fastify";
 import websocket, { type WebSocket } from "@fastify/websocket";
@@ -26,7 +27,7 @@ import { integer, messages, object, string } from "./validation.ts";
 import { Directories } from "../directories.ts";
 import { ResourceMonitor } from "../monitor.ts";
 
-const loopbackHosts = ["127.0.0.1", "::1", "localhost"];
+
 
 function openAIModel(name: string) {
   return { id: name, object: "model", created: 0, owned_by: "tyloinfer" };
@@ -114,7 +115,7 @@ export class Api {
     if (body.port === undefined && body.host === undefined)
       throw new ServerError(400, "invalid_field", "Provide a host or port");
     const port = body.port === undefined ? saved.port : integer(body.port, "port", 1, 65535);
-    const host = body.host === undefined ? saved.host : string(body.host, "host", 255);
+    const host = normalizeHost(body.host === undefined ? saved.host : string(body.host, "host", 255));
     if (!isIP(host) && (!/[a-z]/i.test(host) || !host.replace(/\.$/, "").split(".").every(
       label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label),
     ))) throw new ServerError(400, "invalid_host", "Expected an IP address or hostname");
@@ -124,8 +125,8 @@ export class Api {
   }
 
   configureAuthentication(enabled: boolean, apiKey?: unknown) {
-    if (!enabled && (this.#binding || !loopbackHosts.includes(this.#host) ||
-        !loopbackHosts.includes(this.configuredAddress.host)))
+    if (!enabled && (this.#binding || !isLoopbackHost(this.#host) ||
+        !isLoopbackHost(this.configuredAddress.host)))
       throw new ServerError(409, "authentication_required", "Authentication must remain enabled outside loopback");
     return this.auth.configure(enabled, apiKey);
   }
@@ -139,6 +140,7 @@ export class Api {
       throw new ServerError(503, "server_closing", "The server is shutting down");
     if (this.#binding)
       throw new ServerError(409, "listener_changing", "The listening address is already changing");
+    host = normalizeHost(host);
     if (this.#server && host === this.#host && port === this.#port) {
       if (persist) this.#options.database.setSetting("listener", this.address);
       return this.address;
@@ -152,7 +154,7 @@ export class Api {
   }
 
   private validateHost(host: string) {
-    if (!loopbackHosts.includes(host) && !this.auth.enabled)
+    if (!isLoopbackHost(host) && !this.auth.enabled)
       throw new ServerError(
         400,
         "authentication_required",
@@ -239,8 +241,8 @@ export class Api {
   private checkOrigin(request: FastifyRequest) {
     const host = URL.parse(`http://${request.headers.host ?? ""}`)?.hostname ?? "";
     if (
-      loopbackHosts.includes(this.#host) &&
-      !["127.0.0.1", "localhost", "[::1]"].includes(host)
+      isLoopbackHost(this.#host) &&
+      !isLoopbackHost(host)
     )
       throw new ServerError(
         403,

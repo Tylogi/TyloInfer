@@ -19,7 +19,7 @@ import { readModelDirectory, saveModelDirectory } from './modelDirectoryPreferen
 import { readLoadContext, saveLoadContext, type LoadContextDefaults } from './loadContextDefaults';
 
 interface LoadPreferences { context: LoadContextDefaults; pinned: boolean; deviceIds: string[]; idleTtl: number | null; draft?: ModelDraftSelection }
-const defaultPreferences = (name: string): LoadPreferences => ({ context: readLoadContext(name), pinned: false, deviceIds: [], idleTtl: null });
+const defaultPreferences = (model?: ModelArtifact): LoadPreferences => ({ context: readLoadContext(model?.id, model?.name), pinned: false, deviceIds: [], idleTtl: null });
 
 export function useModelCatalog() {
   const {
@@ -43,7 +43,7 @@ export function useModelCatalog() {
   const [pendingLoadId, setPendingLoadId] = useState<string | null>(null);
   const [modelDeletion, setModelDeletion] = useState<ModelDeletionPlan | null>(null);
   const deletionTriggerRef = useRef<HTMLElement | null>(null);
-  const [finishingLoads, setFinishingLoads] = useState<string[]>([]);
+  const [finishingLoads, setFinishingLoads] = useState(new Map<string, string>());
   const observedActiveLoadJobIds = useRef(new Set<string>());
   const reportedFailedJobIds = useRef(new Set<string>());
   const reportError = (cause: unknown) => {
@@ -53,14 +53,14 @@ export function useModelCatalog() {
   const [settingsModel, setSettingsModel] = useState<string | null>(null);
   const [loadPreferences, setLoadPreferences] = useState<Record<string, LoadPreferences>>({});
   const modelSettingsTriggerRef = useRef<HTMLElement | null>(null);
-  const preferences = settingsModel ? loadPreferences[settingsModel] ?? defaultPreferences(settingsModel) : defaultPreferences('');
+  const selectedArtifact = artifacts.find(model => model.id === settingsModel);
+  const preferences = (settingsModel && loadPreferences[settingsModel]) || defaultPreferences(selectedArtifact);
   const { pinned: loadPinned, deviceIds: loadDeviceIds, idleTtl: loadIdleTtl, context: loadContext } = preferences;
-  const selectedArtifact = artifacts.find(model => model.name === settingsModel);
   const loadDraftSelection = preferences.draft ?? { mtpId: selectedArtifact?.native_mtp_draft ?? null, draftId: selectedArtifact?.dflash2_draft ?? null,
     enabled: Boolean(selectedArtifact?.dflash2_draft) || selectedArtifact?.native_mtp_loading !== false };
-  const loadContextForModel = (name: string) => loadPreferences[name]?.context ?? readLoadContext(name);
+  const loadContextForModel = (model: ModelArtifact) => loadPreferences[model.id]?.context ?? readLoadContext(model.id, model.name);
   function changePreferences(change: Partial<LoadPreferences>) {
-    if (settingsModel) setLoadPreferences(current => ({ ...current, [settingsModel]: { ...current[settingsModel] ?? defaultPreferences(settingsModel), ...change } }));
+    if (settingsModel) setLoadPreferences(current => ({ ...current, [settingsModel]: { ...current[settingsModel] ?? defaultPreferences(selectedArtifact), ...change } }));
   }
   const setLoadPinned = (pinned: boolean) => { changePreferences({ pinned }); };
   const setLoadDeviceIds = (deviceIds: string[]) => { changePreferences({ deviceIds }); };
@@ -70,9 +70,9 @@ export function useModelCatalog() {
     changePreferences({ context: value });
     if (settingsModel) saveLoadContext(value, settingsModel);
   }
-  function openModelSettings(name: string) {
+  function openModelSettings(id: string) {
     modelSettingsTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setSettingsModel(name);
+    setSettingsModel(id);
   }
   const [modelBrowser, setModelBrowser] = useState<ModelDirectoryList | null>(null);
   const [modelBrowserOpen, updateModelBrowserOpen] = useState(false);
@@ -132,10 +132,19 @@ export function useModelCatalog() {
     void readArtifacts();
     return () => { ++artifactRequest.current; };
   }, [ready, connectionRevision, refreshRuntime]);
-  // A successful job can arrive a frame before the refreshed instance list.
   useLayoutEffect(() => {
-    setFinishingLoads(previous => previous.length ? [] : previous);
-  }, [instances, connectionRevision]);
+    observedActiveLoadJobIds.current.clear();
+    setFinishingLoads(new Map());
+  }, [connectionRevision]);
+  useLayoutEffect(() => {
+    setFinishingLoads(pending => {
+      const ids = instances.map(item => item.artifact_id ?? item.id);
+      if (!ids.some(id => pending.has(id))) return pending;
+      const next = new Map(pending);
+      for (const id of ids) next.delete(id);
+      return next;
+    });
+  }, [instances]);
   useLayoutEffect(() => {
     for (const job of jobs) {
       if (job.kind !== 'model.load') continue;
@@ -145,9 +154,19 @@ export function useModelCatalog() {
       }
       if (job.status === 'failed' && !job.error?.message) continue;
       const wasActive = observedActiveLoadJobIds.current.delete(job.id);
-      const model = job.payload.model;
-      if (wasActive && job.status === 'succeeded' && typeof model === 'string') {
-        setFinishingLoads(previous => [...previous, model]);
+      const id = job.payload.model_id;
+      if (wasActive && job.status === 'succeeded' && typeof id === 'string' &&
+          !instances.some(item => (item.artifact_id ?? item.id) === id)) {
+        const current = connectionScope();
+        setFinishingLoads(previous => new Map(previous).set(id, job.id));
+        void refreshRuntime().catch(cause => { if (current()) reportError(cause); }).finally(() => {
+          if (current()) setFinishingLoads(previous => {
+            if (previous.get(id) !== job.id) return previous;
+            const next = new Map(previous);
+            next.delete(id);
+            return next;
+          });
+        });
       }
       if (wasActive && (job.status === 'failed' || job.status === 'interrupted') && !reportedFailedJobIds.current.has(job.id)) {
         reportedFailedJobIds.current.add(job.id);
@@ -156,7 +175,7 @@ export function useModelCatalog() {
           : errorMessage(new ApiError(400, { error: job.error! }), tr));
       }
     }
-  }, [jobs]);
+  }, [jobs, instances, refreshRuntime, connectionScope]);
   const filteredArtifacts = useMemo(
     () =>
       artifacts.filter((item) =>
@@ -164,12 +183,12 @@ export function useModelCatalog() {
       ),
     [artifacts, modelFilter],
   );
-  async function loadArtifact(name: string, companions?: string[], draftId?: string, mtpId?: string | null) {
+  async function loadArtifact(id: string, companions?: string[], draftId?: string, mtpId?: string | null) {
     const current = connectionScope();
     if (busy) return;
     setBusy(true);
     try {
-      const artifact = artifacts.find(item => item.name === name);
+      const artifact = artifacts.find(item => item.id === id);
       if (!artifact) throw new Error(tr('无法找到模型文件。', 'The model artifact is unavailable.'));
       if (artifact.asset_kind && artifact.asset_kind !== 'model') {
         throw new Error(tr('配套资产不能单独作为模型加载。', 'Companion assets cannot be loaded as standalone models.'));
@@ -195,7 +214,7 @@ export function useModelCatalog() {
     };
   }
   async function requestLoad(artifact: ModelArtifact, current: () => boolean, companions?: string[], draftId?: string, mtpId?: string | null) {
-    const options = loadPreferences[artifact.name] ?? (settingsModel === artifact.name ? defaultPreferences(artifact.name) : undefined);
+    const options = loadPreferences[artifact.id] ?? (settingsModel === artifact.id ? preferences : undefined);
     setPendingLoadId(artifact.id);
     try {
       const { operation_id } = await modelsApi.loadModel(artifact.id, options?.context.context_size, 'auto', loadPolicy(artifact, options, companions, draftId, mtpId));
@@ -213,9 +232,9 @@ export function useModelCatalog() {
   async function saveModelSettings() {
     if (busy || !settingsModel) return;
     const current = connectionScope();
-    const artifact = artifacts.find(item => item.name === settingsModel);
+    const artifact = selectedArtifact;
     if (!artifact) return;
-    const options = loadPreferences[settingsModel] ?? defaultPreferences(settingsModel);
+    const options = preferences;
     setBusy(true);
     try {
       await modelsApi.saveModelSettings(artifact.id, options.context.context_size, loadPolicy(artifact, options));
@@ -251,8 +270,7 @@ export function useModelCatalog() {
         );
       }
       const loaded =
-        instances.some((item) => item.model === artifact.name && item.state !== 'failed') ||
-        runtime?.model === artifact.name;
+        instances.some(item => (item.artifact_id ?? item.id) === artifact.id && item.state !== 'failed');
       if (!loaded && !artifact.gguf_companion_required) {
         return requestLoad(artifact, current);
       }

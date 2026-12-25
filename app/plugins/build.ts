@@ -54,7 +54,7 @@ const manifest = {
   private: true,
   license: 'Apache-2.0',
   engines: { dsh: app.dependencies['@deepseek-ai/dsh'], node: app.engines.node },
-  dependencies: scanPluginDependencies(['plugins/host/**/*.js', 'shared/inference/**/*.js', 'shared/views/**/*.js', 'server/**/*.js']),
+  dependencies: scanPluginDependencies(['plugins/host/**/*.js', 'shared/inference/**/*.js', 'shared/views/**/*.js', 'shared/net/**/*.js', 'server/**/*.js']),
   imports: { '#manifest': './package.json' },
   exports: {
     '.': { types: './lib/host/index.d.ts', default: './lib/host/index.js' },
@@ -194,6 +194,7 @@ await writeFile(
 
 await cp(new URL('../dist/plugins/host/', import.meta.url), new URL('lib/host/', output), { recursive: true });
 await cp(new URL('../dist/shared/inference/', import.meta.url), new URL('shared/inference/', output), { recursive: true, filter: isRuntimeJsOrAsset });
+await cp(new URL('../dist/shared/net/', import.meta.url), new URL('shared/net/', output), { recursive: true, filter: isRuntimeJsOrAsset });
 await cp(new URL('../dist/shared/views/', import.meta.url), new URL('shared/views/', output), { recursive: true, filter: isRuntimeJsOrAsset });
 await cp(new URL('../dist/server/', import.meta.url), new URL('server/', output), { recursive: true, filter: isPackagedServerSource });
 await cp(new URL('./host/locale/', import.meta.url), new URL('host/locale/', output), { recursive: true });
