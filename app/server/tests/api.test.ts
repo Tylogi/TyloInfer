@@ -306,11 +306,6 @@ test("public model IDs and pagination use names while native IDs stay stable", a
   assert.match(model.id, /^[a-f0-9]{24}$/);
   const list = await (await f.call("/v1/models")).json();
   assert.deepEqual(list.data, names.map(id => ({ id, object: "model", created: 0, owned_by: "tyloinfer" })));
-  await f.models.setAlias("chat", model.id);
-  for (const key of ["fixture", "chat"]) {
-    const detail = await (await f.call("/v1/models/" + key)).json();
-    assert.deepEqual(detail, list.data[0]);
-  }
   const anthropic = async (suffix: string) => (await fetch(f.url + "/v1/models" + suffix, {
     headers: { "anthropic-version": "2023-06-01" },
   })).json();
@@ -324,11 +319,74 @@ test("public model IDs and pagination use names while native IDs stay stable", a
   assert.equal(next.data[0].display_name, names[1]);
   assert.deepEqual((await anthropic("?before_id=" + next.first_id)).data, first.data);
 
-  await f.models.register(path, model.name);
+  await f.models.setAlias("chat", model.id);
+  for (const key of ["fixture", "chat"]) {
+    const detail = await (await f.call("/v1/models/" + key)).json();
+    assert.deepEqual(detail, list.data[0]);
+  }
+  await assert.rejects(f.models.register(path, model.name), { code: "model_name_conflict" });
+  const folder = join(f.directory, "copies");
+  await mkdir(folder);
+  await writeFile(join(folder, "fixture.gguf"), "GGUFweights");
+  await f.models.discover(folder);
+  const publicNames = (await (await f.call("/v1/models")).json()).data.map((item: {id: string}) => item.id);
+  assert.deepEqual(publicNames, ["chat", second.name]);
+  const walked: string[] = [];
+  let page = await anthropic("?limit=1");
+  for (;;) {
+    assert.equal(page.data.length, 1);
+    assert.equal(page.data[0].id, page.last_id);
+    assert.equal((await f.call("/v1/models/" + page.last_id)).status, 200);
+    walked.push(page.last_id);
+    if (!page.has_more) break;
+    assert.ok(walked.length < publicNames.length);
+    page = await anthropic("?limit=1&after_id=" + encodeURIComponent(page.last_id));
+  }
+  assert.deepEqual(walked, publicNames);
   assert.equal((await f.call("/v1/models/fixture")).status, 409);
   assert.equal((await f.call("/v1/models/chat")).status, 200);
   const ambiguous = await anthropic("?after_id=fixture");
   assert.equal(ambiguous.error.type, "invalid_request_error");
+});
+
+test("explicit writes reject collisions, discovered conflicts never route by alias", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const alpha = await f.models.get("fixture");
+  await f.models.setAlias("Beta", alpha.id);
+  const path = join(f.directory, "Beta.gguf");
+  await writeFile(path, "GGUFweights");
+  assert.equal((await f.call("/api/models", "POST", { path })).status, 409);
+  await assert.rejects(f.models.register(path, alpha.id), { code: "model_name_conflict" });
+  await f.models.refresh();
+  const detail = await f.call("/v1/models/Beta");
+  const chat = await f.call("/v1/chat/completions", "POST",
+    { model: "Beta", messages: [{ role: "user", content: "hello" }] });
+  for (const response of [detail, chat]) {
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).error.code, "ambiguous_model");
+  }
+  assert.equal(alpha.describe().state, "unloaded");
+  assert.deepEqual(await f.models.listPublicNames(), ["fixture"]);
+  await writeFile(join(f.directory, alpha.id + ".gguf"), "GGUFweights");
+  await f.models.refresh();
+  assert.equal((await f.call("/v1/models/" + alpha.id)).status, 404);
+  assert.deepEqual(await f.models.listPublicNames(), ["fixture"]);
+});
+
+test("component and secondary shard names cannot shadow public models", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get("fixture");
+  const insert = f.database.connection.prepare("INSERT INTO models(id,record) VALUES (?,?)");
+  for (const record of [
+    { id: "projector", format: "gguf", gguf: { component: "mmproj" } },
+    { id: "head", format: "gguf", gguf: { component: "mtp" } },
+    { id: "shard", format: "tq", path: "fixture-00002-of-00002.tq" },
+  ]) insert.run(record.id, JSON.stringify({ ...record, name: model.name, source: "local", bytes: 1 }));
+  f.database.connection.prepare("INSERT INTO model_aliases(alias,model_id) VALUES (?,?)").run("fixture", "head");
+  assert.equal((await f.call("/v1/models/fixture")).status, 200);
+  assert.deepEqual(await f.models.listPublicNames(), ["fixture"]);
 });
 
 test("public endpoints reject native model IDs before inference", async t => {

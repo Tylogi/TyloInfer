@@ -218,6 +218,41 @@ it('shares one load operation for simultaneous requests for the same model', asy
   expect(load).toHaveBeenCalledTimes(1);
 });
 
+it('separates equal display names and rejects conflicting options on the same model ID', async () => {
+  const other = { ...model, id: 'model-b' };
+  vi.spyOn(modelObjects, 'list').mockResolvedValue([model, other]);
+  const base = handler;
+  handler = (path, method, body) => path.endsWith('/analysis') ? inspection : base(path, method, body);
+  const pending = Promise.withResolvers<ModelDescription>();
+  const load = vi.spyOn(modelObjects, 'load').mockReturnValue(pending.promise);
+  try {
+    const first = await modelsApi.loadModel(model.id, 4096);
+    expect(await modelsApi.loadModel(model.id, 4096)).toEqual(first);
+    await expect(modelsApi.loadModel(model.id, 8192)).rejects.toMatchObject({ status: 409, code: 'load_conflict' });
+    const second = await modelsApi.loadModel(other.id, 4096);
+    expect(first.operation_id).not.toBe(second.operation_id);
+    expect(load.mock.calls.map(([id]) => id)).toEqual([model.id, other.id]);
+  } finally { pending.resolve(model); }
+});
+
+it('round trips model name to alias and deletes the old alias by its public key', async () => {
+  const aliases = new Map<string, string>();
+  handler = (path, method, body) => {
+    if (path === '/api/models') return { models: [model] };
+    if (path === '/api/aliases') return { aliases: [...aliases].map(([alias, modelId]) => ({ alias, modelId })) };
+    if (!path.startsWith('/api/aliases/')) throw new Error(path);
+    const alias = decodeURIComponent(path.slice('/api/aliases/'.length));
+    if (method === 'PUT') aliases.set(alias, body.model);
+    if (method === 'DELETE') aliases.delete(alias);
+    return {};
+  };
+  for (const alias of ['chat', 'new/name', '']) {
+    await runtimeApi.configureModelAliases({ Sample: alias });
+    expect([...aliases]).toEqual(alias ? [[alias, model.id]] : []);
+    expect(await runtimeApi.modelAliases()).toEqual({ aliases: alias ? { Sample: alias } : {} });
+  }
+});
+
 it('uses the same encoded QSA precision for the load preview and actual loading', async () => {
   const base = handler;
   handler = (path, method, body) => {
@@ -490,7 +525,6 @@ it('keeps the current model if replacement inspection fails', async () => {
     if (path.endsWith('/analysis')) throw new Error('Invalid checkpoint');
     return original(path, method, body);
   };
-  const { operation_id } = await modelsApi.loadModel('Sample', null, 'auto', { replace_instance_id: 'old' });
-  await vi.waitFor(async () => expect((await getOperation(operation_id))?.status).toBe('failed'));
+  await expect(modelsApi.loadModel('Sample', null, 'auto', { replace_instance_id: 'old' })).rejects.toThrow('Invalid checkpoint');
   expect(calls.filter(c => c.path.endsWith('/unload'))).toHaveLength(0);
 });

@@ -103,6 +103,10 @@ function secondaryShard(record: ModelRecord) {
   return record.format === 'tq' && !!record.path && !checkpointEntry(basename(record.path));
 }
 
+function isPublicRecord(record: ModelRecord) {
+  return !secondaryShard(record) && !record.gguf?.component;
+}
+
 // A partial download or unreadable folder must not prevent startup.
 function skipUnavailable(error: unknown) {
   if (storageUnavailable(error)) return;
@@ -194,9 +198,32 @@ export class Models {
     if (!this.initialized || options.refresh) await this.refresh(signal);
     signal?.throwIfAborted();
     return this.records()
-      .filter(record => !secondaryShard(record) && (options.includeComponents === true || !record.gguf?.component))
+      .filter(record => options.includeComponents ? !secondaryShard(record) : isPublicRecord(record))
       .map((record) => this.object(record).describe())
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  }
+
+  private publicCatalog() {
+    const records = new Map(this.records().map(record => [record.id, record]));
+    // Null marks a selector claimed by different targets, including legacy or discovered records.
+    const names = new Map<string, ModelRecord | null>();
+    const add = (name: string, record?: ModelRecord) => {
+      if (!record || records.has(name) || !isPublicRecord(record)) return;
+      const existing = names.get(name);
+      names.set(name, existing === undefined || existing?.id === record.id ? record : null);
+    };
+    for (const record of records.values()) add(record.name, record);
+    for (const { alias, modelId } of this.aliases()) add(alias, records.get(modelId));
+    return names;
+  }
+
+  async listPublicNames(signal?: AbortSignal): Promise<string[]> {
+    this.assertOpen();
+    signal?.throwIfAborted();
+    if (!this.initialized) await this.refresh(signal);
+    signal?.throwIfAborted();
+    return [...this.publicCatalog()].flatMap(([name, record]) => record ? [name] : [])
+      .sort((a, b) => a.localeCompare(b) || (a < b ? -1 : a > b ? 1 : 0));
   }
 
   assertOpen(): void {
@@ -208,21 +235,22 @@ export class Models {
     signal?.throwIfAborted();
     if (!this.initialized) await this.refresh(signal);
     signal?.throwIfAborted();
-    let record = scope === 'internal' ? this.record(selector) : undefined;
-    if (!record) {
-      const alias = this.database.connection
-        .prepare('SELECT model_id FROM model_aliases WHERE alias=?')
-        .get(selector) as { model_id: string } | undefined;
-      if (alias) record = this.record(alias.model_id);
+    let record: ModelRecord | null | undefined;
+    if (scope === 'public') record = this.publicCatalog().get(selector);
+    else {
+      record = this.record(selector);
+      if (!record) {
+        const alias = this.database.connection.prepare('SELECT model_id FROM model_aliases WHERE alias=?')
+          .get(selector) as { model_id: string } | undefined;
+        if (alias) record = this.record(alias.model_id);
+      }
+      if (!record) {
+        const matches = this.records().filter(item => item.name === selector);
+        record = matches.length > 1 ? null : matches[0];
+      }
     }
-    if (!record) {
-      const matches = this.records().filter(item => item.name === selector);
-      if (matches.length > 1)
-        throw new ServerError(409, 'ambiguous_model', 'Use a unique model name or alias');
-      record = matches[0];
-    }
-    if (!record || (scope === 'public' && (record.id === selector || record.gguf?.component || secondaryShard(record))))
-      throw new ServerError(404, 'model_not_found', `Unknown model: ${selector}`);
+    if (record === null) throw new ServerError(409, 'ambiguous_model', 'Use a unique model name or alias');
+    if (!record) throw new ServerError(404, 'model_not_found', `Unknown model: ${selector}`);
     if (secondaryShard(record))
       throw new ServerError(422, 'model_component', 'Load the main checkpoint for this TQ shard');
     return this.object(record);
@@ -406,7 +434,7 @@ export class Models {
 
   register(path: string, name?: string): Promise<Model> {
     return this.catalogWrite(async () => {
-      const model = await this.registerFile(path, name, this.lifetime.signal);
+      const model = await this.registerFile(path, name, this.lifetime.signal, { explicit: true });
       await this.linkCompanions();
       return model;
     });
@@ -416,7 +444,8 @@ export class Models {
     return !!this.options.executable && !Object.hasOwn(summary, 'yarn') && supportsYarnArchitecture(summary.architecture);
   }
 
-  private async registerFile(path: string, name?: string, signal = this.lifetime.signal, retryOnConflict = true): Promise<Model> {
+  private async registerFile(path: string, name: string | undefined, signal: AbortSignal,
+    { explicit = false, retry = true }: { explicit?: boolean; retry?: boolean } = {}): Promise<Model> {
     signal.throwIfAborted();
     const { path: canonical, name: defaultName, format, manifest, selectedPart } = await checkpoint(path);
     const id = localModelId(canonical);
@@ -429,25 +458,31 @@ export class Models {
     // Compare and publish synchronously on the catalog owner, without holding
     // a transaction across filesystem or worker calls.
     const before = JSON.stringify(previous);
+    const checkName = (record: ModelRecord) => {
+      if (explicit && isPublicRecord(record) && (!previous || name?.trim()))
+        this.checkIdentity(record.name, record.id, 'model_name_conflict');
+    };
     const publish = (record: ModelRecord, save = true) => {
       const current = this.record(id);
       if (JSON.stringify(current) !== before) {
         if (!current) throw new ServerError(409, 'catalog_entry_removed', 'Model was removed during inspection');
         // Reinspect a conflicting revision once. Companion-only updates belong to the current row.
-        if (retryOnConflict && (current.signature !== record.signature ||
+        if (retry && (current.signature !== record.signature ||
             JSON.stringify(current.summary) !== JSON.stringify(record.summary)))
-          return this.registerFile(path, current.name === (previous?.name ?? defaultName) ? name : undefined, signal, false);
+          return this.registerFile(path, current.name === (previous?.name ?? defaultName) ? name : undefined, signal, { explicit, retry: false });
         checkSelection(current);
         // A scan may have registered this same revision while the explicit
         // import was reading it. Preserve a concurrent manual rename.
         if (name?.trim() && current.signature === record.signature &&
             current.name === (previous?.name ?? defaultName) && current.name !== name.trim()) {
           current.name = name.trim();
+          checkName(current);
           this.saveRecord(current);
         }
         return this.object(current);
       }
       checkSelection(record);
+      checkName(record);
       if (save) this.saveRecord(record);
       return this.object(record);
     };
@@ -542,6 +577,13 @@ export class Models {
       .all() as { alias: string; modelId: string }[];
   }
 
+  private checkIdentity(name: string, id: string, code: string) {
+    if (name === id || this.records().some(item => item.id === name ||
+        (isPublicRecord(item) && item.name === name && item.id !== id)) ||
+        this.aliases().some(item => item.alias === name && item.modelId !== id))
+      throw new ServerError(409, code, 'Name or alias conflicts with a model identity');
+  }
+
   async setAlias(alias: string, id: string): Promise<void> {
     if (!/^[\w][\w./:-]{0,127}$/.test(alias))
       throw new ServerError(
@@ -550,16 +592,7 @@ export class Models {
         'Alias must contain 1–128 letters, numbers, _, ., /, :, or -',
       );
     const model = await this.get(id);
-    const conflict = this.records().find(
-      (item) => item.id === alias || (item.name === alias && item.id !== model.id),
-    );
-    if (conflict)
-      throw new ServerError(409, 'alias_conflict', 'Alias conflicts with a model identity');
-    const current = this.database.connection
-      .prepare('SELECT model_id FROM model_aliases WHERE alias=?')
-      .get(alias) as { model_id: string } | undefined;
-    if (current && current.model_id !== model.id)
-      throw new ServerError(409, 'alias_conflict', 'Alias already belongs to another model');
+    this.checkIdentity(alias, model.id, 'alias_conflict');
     this.database.connection
       .prepare(
         'INSERT INTO model_aliases(alias,model_id) VALUES(?,?) ON CONFLICT(alias) DO UPDATE SET model_id=excluded.model_id',

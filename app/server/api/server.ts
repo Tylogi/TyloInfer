@@ -543,14 +543,14 @@ export class Api {
     for (const path of ["/v1/systemone", "/v1/decisions"])
       app.post(path, decisions, ({ http }) => this.track(this.#generation.decide(http)));
     app.get("/v1/models", read, async ({ http, headers }) => {
-      let names = (await models.list({}, http.signal)).map(model => model.name);
+      let names = await models.listPublicNames(http.signal);
       if (headers["anthropic-version"] || headers["x-api-key"]) {
         const limit = integer(this.queryInt(http, "limit", 20), "limit", 1, 1000);
         for (const key of ["after_id", "before_id"]) {
           const id = http.url.searchParams.get(key);
           if (!id) continue;
           const index = names.indexOf(id);
-          if (index < 0 || index !== names.lastIndexOf(id))
+          if (index < 0)
             throw new ServerError(400, "model_cursor", "Unknown or ambiguous model cursor");
           names = key === "after_id" ? names.slice(index + 1) : names.slice(0, index);
         }
@@ -579,9 +579,10 @@ export class Api {
       };
     });
     app.post("/api/models", write, async ({ body: input }, reply) => {
-      const body = object(input, ["path"]);
+      const body = object(input, ["path", "name"]);
       reply.code(201);
-      return (await models.register(string(body.path, "path"))).describe();
+      return (await models.register(string(body.path, "path"),
+        body.name === undefined ? undefined : string(body.name, "name", 512))).describe();
     });
     app.post("/api/models/discover", write, async ({ body: input }) => {
       const body = object(input, ["directory"]);

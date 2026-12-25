@@ -5,7 +5,7 @@ import { modelObjects, type LoadOptions } from './resources/modelObjects';
 import { analysisView, artifactView, nativeLoadSettings, normalizeNativeLoad, nativeCacheProfile, numeric, record } from './nativeViews';
 import { cached, hardware, selectModel, invalidateNativeState } from './nativeState';
 import { operationList, startOperation } from './operations';
-import { apiConnectionRevision, assertApiConnection } from './client';
+import { ApiError, apiConnectionRevision, assertApiConnection } from './client';
 
 export const inspect = (id: string, signal?: AbortSignal) =>
   cached(`analysis:${id}`, token => modelObjects.analysis(id, token), 60000, signal);
@@ -83,12 +83,21 @@ export async function saveModelSettings(name: string, contextSize: number | null
 }
 export async function loadModel(name: string, contextSize?: number | null, prefillChunkSize: number | 'auto' = 'auto', policy: NativeModelLoadPolicy = {}): Promise<{ operation_id: string; status: 'accepted' }> {
   const revision = apiConnectionRevision();
-  const model = await selectModel(name), payload = { ...policy, model: model.name, context_size: contextSize, prefill_chunk_size: prefillChunkSize };
+  const model = await selectModel(name);
   assertApiConnection(revision);
-  const active = operationList().find(job => job.kind === 'model.load' && job.status === 'running' && job.payload.model === model.name);
-  if (active) return { operation_id: active.id, status: 'accepted' };
+  const settings = await settingsForLoad(model, contextSize, prefillChunkSize, policy);
+  assertApiConnection(revision);
+  const effective = { ...settings, replace_instance_id: policy.replace_instance_id };
+  const options = JSON.stringify(effective, Object.keys(effective).sort());
+  const active = operationList().find(job => job.kind === 'model.load' && job.status === 'running' && job.payload.model_id === model.id);
+  if (active) {
+    if (active.payload.load_options !== options)
+      throw new ApiError(409, { error: { code: 'load_conflict', message: 'This model is already loading with different settings.', retryable: false, details: {} } });
+    return { operation_id: active.id, status: 'accepted' };
+  }
+  const payload = { ...policy, model: model.name, model_id: model.id, load_options: options,
+    context_size: contextSize, prefill_chunk_size: prefillChunkSize };
   const job = startOperation('model.load', payload, async () => {
-    const settings = await settingsForLoad(model, contextSize, prefillChunkSize, policy);
     assertApiConnection(revision);
     if (policy.replace_instance_id) await modelObjects.unload(policy.replace_instance_id);
     assertApiConnection(revision);

@@ -1,3 +1,4 @@
+import { modelAliasChanges, modelAliasMap } from '@shared/views/modelAliases';
 import type { PageProps } from './client';
 import type { JobResource } from '@shared/types/api';
 import { useId, useMemo, useRef, useState, useEffect } from 'react';
@@ -20,12 +21,11 @@ export function ServiceContent({ values, models, api, write, tr, openSettings, g
   const blocked = write.busy || write.unknown;
   const runtime = values.status?.value;
   const aliasServices = useMemo(() => ({
-    modelAliases: async () => { const result = await api.read('aliases'); return { aliases: Object.fromEntries(result.aliases.flatMap(item => {
-      const model = models.find(m => m.id === item.modelId); return model ? [[model.name, item.alias]] : []; })) }; },
+    modelAliases: async () => ({ aliases: modelAliasMap(models, (await api.read('aliases')).aliases) }),
     configureModelAliases: async (aliases: Record<string, string>) => write.run(async () => {
-      const previous = (await api.read('aliases')).aliases;
-      for (const [name, alias] of Object.entries(aliases)) { const model = models.find(m => m.name === name); if (model && alias && alias !== name) await api.setAlias(alias, model.id); }
-      for (const old of previous) { const model = models.find(m => m.id === old.modelId); if (model && aliases[model.name] !== old.alias) await api.deleteAlias(old.alias); }
+      const changes = modelAliasChanges(models, (await api.read('aliases')).aliases, aliases);
+      for (const { alias, modelId } of changes.set) await api.setAlias(alias, modelId);
+      for (const alias of changes.remove) await api.deleteAlias(alias);
       return { aliases };
     }),
   }), [api, models, write.run]);

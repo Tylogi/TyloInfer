@@ -1,3 +1,4 @@
+import { modelAliasChanges, modelAliasMap } from '@shared/views/modelAliases';
 import type { InstancePolicy, ListenerChange } from '@shared/types/runtime-api';
 import { visionInputs } from '@shared/inference/media/capabilities';
 import { servingView, resourceView } from '@shared/views/telemetry';
@@ -50,21 +51,21 @@ export async function configureRuntimeListener(change: ListenerChange, _protocol
 }
 export async function modelAliases() {
   const [aliases, models] = await Promise.all([modelObjects.aliases(), nativeModels()]);
-  return { aliases: Object.fromEntries(aliases.map(a => [a.alias, models.find(m => m.id === a.modelId)?.name ?? a.modelId])) };
+  return { aliases: modelAliasMap(models, aliases) };
 }
 export async function configureModelAliases(aliases: Record<string, string>) {
   const revision = apiConnectionRevision();
-  const before = await modelObjects.aliases();
-  const targets = await Promise.all(Object.entries(aliases).map(async ([name, id]) =>
-    [name, (await selectModel(id)).id] as const));
-  for (const [name, id] of targets) {
+  const [before, models] = await Promise.all([modelObjects.aliases(), nativeModels()]);
+  const changes = modelAliasChanges(models, before, aliases);
+  for (const { alias, modelId } of changes.set) {
     assertApiConnection(revision);
-    await modelObjects.setAlias(name, id);
+    await modelObjects.setAlias(alias, modelId);
   }
-  for (const a of before) if (!Object.hasOwn(aliases, a.alias)) {
+  for (const alias of changes.remove) {
     assertApiConnection(revision);
-    await modelObjects.removeAlias(a.alias);
+    await modelObjects.removeAlias(alias);
   }
+  assertApiConnection(revision);
   return modelAliases();
 }
 export async function configureInstance(id: string, p: InstancePolicy) {

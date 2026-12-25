@@ -36,7 +36,11 @@ export const nativeStatus = (id: string): Promise<ModelStatus> => cached(`status
 export function invalidateNativeState() { samples.clear(); capabilities.clear(); }
 export async function selectModel(id?: string | null): Promise<ModelDescription> {
   const list = await nativeModels();
-  const model = id ? list.find(m => m.id === id || m.name === id) : list.find(m => m.state === 'loaded');
+  const exact = id && list.find(m => m.id === id);
+  if (exact) return exact;
+  const matches = id ? list.filter(m => m.name === id) : list.filter(m => m.state === 'loaded');
+  if (id && matches.length > 1) throw new Error('Select a model by ID. Multiple models have this name.');
+  const model = matches[0];
   if (!model) throw new Error('Select a loaded model.');
   return model;
 }
