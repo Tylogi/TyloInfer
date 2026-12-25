@@ -1,6 +1,6 @@
 import type { CheckpointAnalysis, ModelArtifact, ModelCacheProfile, ModelDeletionPlan } from '@shared/types/api';
 import type { ModelLoadPlan, ModelLoadPlanQuery, ModelLoadContextSettings } from '@shared/types/models';
-import { usesRelativeKv, nativeKvPrecisions } from '../../../shared/inference/models/cache-profile';
+import { nativeKvPrecisions } from '../../../shared/inference/models/cache-profile';
 import { modelObjects, type LoadOptions } from './resources/modelObjects';
 import { analysisView, artifactView, nativeLoadSettings, normalizeNativeLoad, nativeCacheProfile, numeric, record } from './nativeViews';
 import { cached, hardware, selectModel, invalidateNativeState } from './nativeState';
@@ -42,7 +42,7 @@ async function loadMetadata(id: string, signal?: AbortSignal) {
     qsa_cache_supported: record(inspection.qsa_cache_layout).tokens_per_block === 4,
     sparse_attention: inspection.sparse_attention === true, context_capacity: numeric(text.max_position_embeddings),
     default_context_size: typeof inspection.default_context_size === 'number' ? inspection.default_context_size : undefined,
-    cuda: usesRelativeKv(architecture) && (await hardware()).backend === 'cuda' };
+    cuda: (await hardware()).backend === 'cuda' };
 }
 
 export async function nativeLoadOptions(id: string, options: LoadOptions, metadata?: Awaited<ReturnType<typeof loadMetadata>>): Promise<LoadOptions> {
@@ -67,7 +67,7 @@ export type NativeModelLoadPolicy = {
   context_management?: ModelLoadContextSettings; gguf_companions?: string[]; dflash2_artifact_id?: string | null; mtp_artifact_id?: string | null; replace_instance_id?: string;
   mtp_enabled?: boolean; load_native_mtp?: boolean; deterministic?: boolean;
 };
-async function settingsForLoad(model: Awaited<ReturnType<typeof selectModel>>, contextSize: number | null, prefillChunkSize: number | 'auto', policy: NativeModelLoadPolicy) {
+async function settingsForLoad(model: Awaited<ReturnType<typeof selectModel>>, contextSize: number | null | undefined, prefillChunkSize: number | 'auto', policy: NativeModelLoadPolicy) {
   const details = await loadMetadata(model.id);
   const options = nativeLoadSettings(model.settings, { ...policy, context_size: contextSize, prefill_chunk_size: prefillChunkSize }, details);
   return nativeLoadOptions(model.id, options, details);
@@ -81,7 +81,7 @@ export async function saveModelSettings(name: string, contextSize: number | null
   invalidateNativeState();
   return result;
 }
-export async function loadModel(name: string, contextSize: number | null = null, prefillChunkSize: number | 'auto' = 'auto', policy: NativeModelLoadPolicy = {}): Promise<{ operation_id: string; status: 'accepted' }> {
+export async function loadModel(name: string, contextSize?: number | null, prefillChunkSize: number | 'auto' = 'auto', policy: NativeModelLoadPolicy = {}): Promise<{ operation_id: string; status: 'accepted' }> {
   const revision = apiConnectionRevision();
   const model = await selectModel(name), payload = { ...policy, model: model.name, context_size: contextSize, prefill_chunk_size: prefillChunkSize };
   assertApiConnection(revision);

@@ -1,5 +1,6 @@
 ﻿import type { ModelDescription, LoadOptions } from '../inference/models/types';
 
+import { withoutManualKv } from '../inference/models/load-options.ts';
 import { cacheProfile, nativeKvPrecisions } from '../inference/models/cache-profile.ts';
 import { storedTensors } from '../inference/models/analysis.ts';
 import type { LoadContextDefaults } from '../types/load-context.ts';
@@ -30,7 +31,7 @@ export function loadOptions(body: ObjectValue): LoadOptions {
   assign('maxConcurrentRequests', body.continuous_batching);
   assign('jevPriority', body.jev_priority);
   if (body.jev_weights !== undefined) assign('streamLayerWeights', body.jev_weights === 'stream');
-  if (Object.hasOwn(body, 'context_size')) assign('automaticContext', body.context_size == null);
+  if (body.context_size !== undefined) assign('automaticContext', body.context_size === null);
   assign('reservePercent', context.reserve_percent);
   assign('kvRamPreallocated', context.ram_preallocated ?? memory.ram_preallocated);
   assign('kvVramPreallocated', context.vram_preallocated);
@@ -79,12 +80,21 @@ export function nativeLoadPolicy(context: LoadContextDefaults, decision = false)
 export function nativeLoadSettings(saved: LoadOptions, body: ObjectValue, model: {
   default_context_size?: number | null; context_capacity?: number | null; sparse_attention?: boolean;
 }): LoadOptions {
-  const options = { ...saved, qsaMode: undefined, kvQuantizationBits: 8, ...loadOptions(body) };
+  const quick = body.context_size === undefined && !body.context_management;
+  const resetKv = !quick && !body.context_management;
+  const options: LoadOptions = quick ? { ...saved } :
+    { ...(resetKv ? withoutManualKv(saved) : saved), qsaMode: undefined, kvQuantizationBits: 8 };
+  if (resetKv) options.resetKv = true;
+  if (!options.qsaMode) options.kvQuantizationBits ??= 8;
+  Object.assign(options, loadOptions(body));
   if (body.mtp_enabled === undefined && (body.dflash2_artifact_id || Object.hasOwn(body, 'mtp_artifact_id')))
     options.draftEnabled = true;
-  if (body.context_size == null) options.contextSize = saved.contextSize ??
-    Math.min(model.default_context_size ?? (model.sparse_attention ? 262144 : 32768), model.context_capacity || Infinity);
-  if (model.sparse_attention && !body.context_management) options.kvPlacement = 'auto_ssd';
+  if (body.context_size === null) delete options.contextSize;
+  if (body.context_size == null && saved.contextSize === undefined && !saved.automaticContext) {
+    options.contextSize = Math.min(model.default_context_size ?? (model.sparse_attention ? 262144 : 32768), model.context_capacity || Infinity);
+    options.automaticContext = true;
+  }
+  if (model.sparse_attention && !body.context_management) options.kvPlacement ??= 'auto_ssd';
   return options;
 }
 

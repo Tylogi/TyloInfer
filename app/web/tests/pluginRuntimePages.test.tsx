@@ -123,6 +123,26 @@ it('exposes API listener and authentication controls and reports accepted change
   expect(screen.getByLabelText('API Key')).toHaveAttribute('type', 'password');
 });
 
+it('clears manual context and KV overrides when the plugin returns to automatic', async () => {
+  const unloaded = { ...model, state: 'unloaded', settings: { contextSize: 4096, kvPlacement: 'vram',
+    kvRamPreallocated: true, kvVramPreallocated: true, kvAllocation: 'safe', reservePercent: 20, kvQuantizationBits: 4 } };
+  const artifact = { ...catalog.data[0], architecture: 'llama', manual_kv_settings: true,
+    qsa_cache_supported: false, sparse_attention: false };
+  const configure = vi.fn().mockResolvedValue(true);
+  render(wrap(<ModelsContent state={{ models: [unloaded] }} actions={{ configure }} api={{ cacheProfile: async () => null }}
+    write={{}} refresh={vi.fn()} tr={tr} directoryOpen={false} onDirectoryChange={vi.fn()}
+    values={{ ...values, catalog: { value: { data: [artifact] } }, instances: { value: { data: [] } } }} />));
+  fireEvent.click(screen.getByRole('button', { name: 'Configure model: Sample-QSA' }));
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'Context length' }), { target: { value: '' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'KV precision' }), { target: { value: 'automatic' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+  await waitFor(() => expect(configure).toHaveBeenCalledTimes(1));
+  const settings = configure.mock.calls[0][1];
+  expect(settings).toMatchObject({ automaticContext: true, kvQuantizationBits: 8 });
+  for (const key of ['contextSize', 'kvPlacement', 'kvRamPreallocated', 'kvVramPreallocated', 'kvAllocation', 'reservePercent'])
+    expect(settings).not.toHaveProperty(key);
+});
+
 it('applies residency to a loaded plugin instance without losing its context', async () => {
   const loaded = { ...model, settings: { contextSize: 4096 } };
   const configure = vi.fn().mockResolvedValue(loaded), refresh = vi.fn();

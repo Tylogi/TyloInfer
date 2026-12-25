@@ -28,6 +28,7 @@ export interface LoadOptions {
   kvRamPreallocated?: boolean;
   qsaMode?: 'auto' | 'legacy' | 'fp16' | 'affine8' | 'tq4';
   automaticContext?: boolean;
+  resetKv?: boolean;
   maxContextSize?: number;
   reservePercent?: number;
   kvVramPreallocated?: boolean;

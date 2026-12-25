@@ -95,13 +95,22 @@ describe('useModelCatalog', () => {
     expect(screen.getByText('Companion assets cannot be loaded as standalone models.')).toBeInTheDocument();
   });
 
+  it('quick loads without submitting the default settings form', async () => {
+    state.ready = true;
+    const load = vi.spyOn(modelsApi, 'loadModel').mockResolvedValue({ operation_id: 'load', status: 'accepted' });
+    const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
+    await waitFor(() => expect(result.current.artifacts).toHaveLength(1));
+    await act(async () => result.current.loadArtifact(artifact.name));
+    expect(load).toHaveBeenCalledExactlyOnceWith(artifact.id, undefined, 'auto', {});
+  });
+
   it('forwards explicitly selected GGUF companions with the model load request', async () => {
     state.ready = true;
     const load = vi.spyOn(modelsApi, 'loadModel').mockResolvedValue({ operation_id: 'load', status: 'accepted' });
     const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
     await waitFor(() => expect(result.current.artifacts).toHaveLength(1));
     await act(async () => result.current.loadArtifact(artifact.name, ['/models/engram']));
-    expect(load).toHaveBeenCalledExactlyOnceWith(artifact.id, null, 'auto', expect.objectContaining({
+    expect(load).toHaveBeenCalledExactlyOnceWith(artifact.id, undefined, 'auto', expect.objectContaining({
       gguf_companions: ['/models/engram'],
     }));
   });

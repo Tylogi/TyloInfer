@@ -1308,6 +1308,16 @@ test('a settings write failure restores the previous worker without rewriting th
   assert.equal(model.describe().settings.contextSize, 256);
 });
 
+test('a load can reset saved manual KV without storing the reset flag', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await model.configure({ contextSize: 4096, kvPlacement: 'vram', kvAllocation: 'safe',
+    kvRamPreallocated: true, kvVramPreallocated: true, reservePercent: 20 });
+  await model.load({ resetKv: true, contextSize: 512 });
+  assert.deepEqual(f.models.settings(model.id), { contextSize: 512 });
+});
+
 test('a rejected initial weight budget does not persist a failed load configuration', async t => {
   const f = await fixture();
   t.after(() => f.close());

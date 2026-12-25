@@ -18,7 +18,7 @@ import { prepareMedia, type VideoCache } from '../media/prepare.ts';
 import { modelOutput, outputDialect } from '../model-output.ts';
 import { ModelCache } from './cache.ts';
 import { validateKvSettings } from './kv-budget.ts';
-import { validateLoadOptions } from './load-options.ts';
+import { validateLoadOptions, withoutManualKv } from './load-options.ts';
 import { LoadPlanner } from './load-plan.ts';
 import { storageUnavailable } from './model-files.ts';
 
@@ -37,7 +37,8 @@ type PreparedInput = {
 };
 
 export function mergeLoadSettings(saved: LoadOptions, options: LoadOptions): LoadOptions {
-  const settings = { ...saved, ...options };
+  const { resetKv, ...overrides } = options;
+  const settings = { ...(resetKv ? withoutManualKv(saved) : saved), ...overrides };
   if (options.automaticContext === true && options.contextSize === undefined)
     delete settings.contextSize;
   // A newly selected codec supersedes the other codec saved by an earlier load.
@@ -538,6 +539,7 @@ export class Model {
     this.validateSettings(options);
     this.models.policy.assertIdle();
     const previous = this.models.settings(this.id);
+    options = mergeLoadSettings({}, options);
     const operational = new Set(['pinned', 'idleTimeoutSeconds', 'draftEnabled']);
     const reload = [...new Set([...Object.keys(previous), ...Object.keys(options)])]
       .some(key => !operational.has(key) && JSON.stringify(previous[key as keyof LoadOptions]) !== JSON.stringify(options[key as keyof LoadOptions]));

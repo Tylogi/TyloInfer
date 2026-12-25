@@ -171,12 +171,12 @@ export function useModelCatalog() {
     }
   }
 
-  function loadPolicy(artifact: ModelArtifact, options: LoadPreferences, companions?: string[], draftId?: string, mtpId?: string | null) {
+  function loadPolicy(artifact: ModelArtifact, options: LoadPreferences | undefined, companions?: string[], draftId?: string, mtpId?: string | null) {
     return {
-      ...nativeLoadPolicy(options.context, artifact.structured_decisions),
-      pin: options.pinned, device_ids: options.deviceIds, idle_ttl_seconds: options.idleTtl,
+      ...(options && { ...nativeLoadPolicy(options.context, artifact.structured_decisions),
+        pin: options.pinned, device_ids: options.deviceIds, idle_ttl_seconds: options.idleTtl }),
       ...(companions?.length ? { gguf_companions: companions } : {}),
-      ...(options.draft ? { mtp_artifact_id: options.draft.enabled === false ? null : options.draft.mtpId,
+      ...(options?.draft ? { mtp_artifact_id: options.draft.enabled === false ? null : options.draft.mtpId,
         dflash2_artifact_id: options.draft.enabled === false ? null : options.draft.draftId,
         mtp_enabled: options.draft.enabled !== false, load_native_mtp: options.draft.enabled !== false && !options.draft.draftId } : {}),
       ...(draftId ? { dflash2_artifact_id: draftId, mtp_artifact_id: null } : {}),
@@ -184,10 +184,10 @@ export function useModelCatalog() {
     };
   }
   async function requestLoad(artifact: ModelArtifact, current: () => boolean, companions?: string[], draftId?: string, mtpId?: string | null) {
-    const options = loadPreferences[artifact.name] ?? defaultPreferences(artifact.name);
+    const options = loadPreferences[artifact.name] ?? (settingsModel === artifact.name ? defaultPreferences(artifact.name) : undefined);
     setPendingLoadId(artifact.id);
     try {
-      await modelsApi.loadModel(artifact.id, options.context.context_size, 'auto', loadPolicy(artifact, options, companions, draftId, mtpId));
+      await modelsApi.loadModel(artifact.id, options?.context.context_size, 'auto', loadPolicy(artifact, options, companions, draftId, mtpId));
       if (!current()) return;
       setModelBrowserOpen(false);
       navigate(STUDIO_PATHS.models);

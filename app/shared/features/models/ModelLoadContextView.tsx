@@ -62,7 +62,8 @@ export function ModelLoadContextView({ value, onChange, disabled = false, models
           onChange={event => {
             const selected = event.target.value;
             if (selected === 'automatic') {
-              patch({ automatic: native && sparse ? value.automatic : true, qsa_mode: qsa ? 'affine8' : undefined,
+              patch({ automatic: native && sparse ? value.automatic : true,
+                kv_allocation: native && sparse ? value.kv_allocation : undefined, qsa_mode: qsa ? 'affine8' : undefined,
                 kv_quantization: { enabled: true, bits: 8, algorithm: 'turboquant' } }); return;
             }
             patch({ automatic: false, ssd_kv: value.automatic ? Boolean(native && sparse) : value.ssd_kv,

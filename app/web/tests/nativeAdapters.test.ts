@@ -26,6 +26,7 @@ beforeEach(() => {
   vi.restoreAllMocks(); calls.length = 0;
   setApiBaseUrl(''); setApiToken(''); setApiServerInstance(''); invalidateNativeState();
   handler = path => {
+    if (path === '/api/hardware') return { backend: 'cuda', host: {}, devices: [] };
     if (path === '/api/models' || path === '/api/models?refresh=true') return { models: [model] };
     if (path === '/api/models/model-a') return model;
     if (path === '/api/models/model-a/analysis') return inspection;
@@ -280,7 +281,7 @@ it('shows native loading progress and preserves a rejected load without retrying
   expect(calls.filter(c => c.path.endsWith('/load'))).toHaveLength(1);
 });
 
-it('preserves a configured context default and uses INT8 when no precision is selected', async () => {
+it('clears an explicit null context and uses INT8 when no precision is selected', async () => {
   const saved = { ...model, settings: { contextSize: 4096, kvQuantizationBits: 4 } };
   const base = handler;
   handler = (path, method, body) => {
@@ -297,9 +298,31 @@ it('preserves a configured context default and uses INT8 when no precision is se
   expect(writes).toHaveLength(2);
   for (const { body } of writes) {
     expect(body).toMatchObject({ automaticContext: true, qsaMode: 'affine8', streamLayerWeights: true });
-    if (body.contextSize !== undefined) expect(body.contextSize).toBe(4096);
+    expect(body).not.toHaveProperty('contextSize');
     expect(body).not.toHaveProperty('kvQuantizationBits');
   }
+});
+
+it.each([true, false])('preserves quick load but clears manual context and KV on save for sparse=%s', async sparse => {
+  const settings = { contextSize: 4096, kvPlacement: 'vram', kvRamPreallocated: true,
+    kvVramPreallocated: true, reservePercent: 20, kvAllocation: 'safe', kvQuantizationBits: 4 };
+  const saved = { ...model, settings };
+  const base = handler;
+  handler = (path, method, body) => {
+    if (path === '/api/models') return { models: [saved] };
+    if (path.endsWith('/analysis')) return { config: { model_type: 'llama' }, sparse_attention: sparse };
+    if (path.endsWith('/load') || path.endsWith('/configuration')) return saved;
+    return base(path, method, body);
+  };
+  const job = await modelsApi.loadModel(model.id);
+  await vi.waitFor(async () => expect((await jobsApi.getJob(job.operation_id)).status).toBe('succeeded'));
+  expect(calls.find(c => c.path.endsWith('/load'))?.body).toMatchObject(settings);
+  await modelsApi.saveModelSettings(model.id, null, {});
+  const body = calls.find(c => c.path.endsWith('/configuration'))?.body;
+  expect(body).toMatchObject({ automaticContext: true, kvQuantizationBits: 8 });
+  expect(body.kvPlacement).toBe(sparse ? 'auto_ssd' : undefined);
+  for (const key of ['contextSize', 'kvRamPreallocated', 'kvVramPreallocated', 'kvAllocation', 'reservePercent'])
+    expect(body).not.toHaveProperty(key);
 });
 
 it('keeps ordinary KV quantization on the ordinary native option', async () => {
