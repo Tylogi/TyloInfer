@@ -1475,6 +1475,7 @@ static void test_tq_indexed_down(ops::ExpertIndexedDown function) {
         if(!available) {
             require(!function(jobs.data(),metadata.data_ptr(),sizeof(jobs[0]),input,actual,jobs.size(),2048,address),
                 "unsupported indexed Down arithmetic admitted");
+            require(cudaPeekAtLastError() == cudaSuccess, "unsupported indexed Down left a CUDA error");
             continue;
         }
         const auto candidate=[&]{require(function(jobs.data(),metadata.data_ptr(),sizeof(jobs[0]),input,actual,jobs.size(),2048,address),"indexed Down declined supported jobs");};

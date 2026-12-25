@@ -464,7 +464,7 @@ struct Qwen4DecodeGraph final : DecodeGraph {
                         bool defer=false;
                         if(chain_post && size_t(layer+1)<model.layers.size()) {
                             auto& next=*model.layers[layer+1];
-                            defer=!taps.contains(layer) && !next.ple && next.attention_gr.can_chain(pending_residual?pending_residual->residual:hidden);
+                            defer=!target_tap_plan.needs_output(taps, layer) && !next.ple && next.attention_gr.can_chain(pending_residual?pending_residual->residual:hidden);
                         }
                         {
                             auto& layer_state=*request.layers[layer];

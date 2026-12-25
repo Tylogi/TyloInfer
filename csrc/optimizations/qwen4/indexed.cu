@@ -9,8 +9,15 @@ namespace tyloi::optimizations::qwen4 {
 static_assert(sizeof(TrellisIndexedWideProjectionJob)==200 && alignof(TrellisIndexedWideProjectionJob)==8);
 static_assert(offsetof(TrellisIndexedWideProjectionJob,input_offsets)==64 && offsetof(TrellisIndexedWideProjectionJob,output_offsets)==128 && offsetof(TrellisIndexedWideProjectionJob,count)==192);
 namespace {
-constexpr bool supports_indexed_down(int major, int ptx) { return major >= 8 && ptx >= 80; }
-static_assert(!supports_indexed_down(9, 75) && !supports_indexed_down(7, 80) && supports_indexed_down(8, 80));
+template<class ReadPtx>
+constexpr bool supports_indexed_down(int major, ReadPtx read_ptx) {
+    return major >= 8 && read_ptx() >= 80;
+}
+static_assert([] {
+    bool queried = false;
+    return !supports_indexed_down(7, [&] { queried = true; return 80; }) && !queried &&
+        !supports_indexed_down(9, [] { return 75; }) && supports_indexed_down(8, [] { return 80; });
+}());
 
 // Full column-scaled K512 matrices and aligned FP16 offsets are checked
 // before launch. Gaussian rounding and all 32 MMA K16 steps match Core.
@@ -101,10 +108,19 @@ bool tq_indexed_down_cuda(const void* host_jobs,const void* device_jobs,std::uin
     auto cached = devices.find(device);
     if (cached == devices.end()) {
         int major = 0;
-        cudaFuncAttributes image{};
-        if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device) != cudaSuccess ||
-            cudaFuncGetAttributes(&image, candidate_down<1>) != cudaSuccess) return false;
-        cached = devices.emplace(device, supports_indexed_down(major, image.ptxVersion)).first;
+        if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device) != cudaSuccess) {
+            (void)cudaGetLastError();
+            return false;
+        }
+        const bool supported = supports_indexed_down(major, [] {
+            cudaFuncAttributes image{};
+            if (cudaFuncGetAttributes(&image, candidate_down<1>) != cudaSuccess) {
+                (void)cudaGetLastError();
+                return 0;
+            }
+            return image.ptxVersion;
+        });
+        cached = devices.emplace(device, supported).first;
     }
     if (!cached->second) return false;
     const auto* jobs=static_cast<const TrellisIndexedWideProjectionJob*>(host_jobs);
