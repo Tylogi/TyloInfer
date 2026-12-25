@@ -62,7 +62,7 @@ export function ModelLoadContextView({ value, onChange, disabled = false, models
           onChange={event => {
             const selected = event.target.value;
             if (selected === 'automatic') {
-              patch({ automatic: qsa ? value.automatic : true, qsa_mode: qsa ? 'affine8' : undefined,
+              patch({ automatic: native && sparse ? value.automatic : true, qsa_mode: qsa ? 'affine8' : undefined,
                 kv_quantization: { enabled: true, bits: 8, algorithm: 'turboquant' } }); return;
             }
             patch({ automatic: false, ssd_kv: value.automatic ? Boolean(native && sparse) : value.ssd_kv,
@@ -73,7 +73,7 @@ export function ModelLoadContextView({ value, onChange, disabled = false, models
           <option value="automatic">{tr('默认 · INT8', 'Default · INT8')}</option>
           {qsa ? <><option value="affine8">INT8</option><option value="tq4">TQ4</option>
             <option value="adaptive">{tr('自适应精度', 'Adaptive precision')}</option></>
-            : nativeKvPrecisions(native ? model?.architecture : undefined).map(bits => <option key={bits} value={bits}>{bits} bit</option>)}
+            : nativeKvPrecisions(native ? model?.architecture : undefined, false, runtime?.backend === 'cuda').map(bits => <option key={bits} value={bits}>{bits} bit</option>)}
         </select>} />}
       {manual && native && sparse && <SettingRow title={tr('允许使用 SSD', 'Allow SSD spill')}
         detail={tr('内存不足时，将冷 KV 保存到 SSD。', 'Store cold KV on SSD when memory is full.')}

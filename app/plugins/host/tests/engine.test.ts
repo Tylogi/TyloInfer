@@ -58,7 +58,7 @@ test('plugin startup uses an available port when the saved port is occupied', as
 });
 
 const owner = { principal: { kind: 'owner' } };
-const hardware = async () => ({ cpuName: 'fixture', cpuCores: 1, memoryArchitecture: 'unknown' as const, host: { totalBytes: 2 ** 30, availableBytes: 2 ** 30 }, devices: [] });
+const hardware = async () => ({ backend: 'cuda' as const, cpuName: 'fixture', cpuCores: 1, memoryArchitecture: 'unknown' as const, host: { totalBytes: 2 ** 30, availableBytes: 2 ** 30 }, devices: [] });
 async function fixture(t: any, ...args: string[]) {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-plugin-'));
   let cleaned = 0;
@@ -101,11 +101,29 @@ test('the plugin tracks expert bytes and waits while loading advances', { timeou
   assert.equal(loaded.value.state, 'loaded');
 });
 
+test('aborting Studio analysis cancels the model inspection', async t => {
+  const f = await fixture(t);
+  const controller = new AbortController();
+  const started = Promise.withResolvers<AbortSignal>();
+  t.mock.method(f.model, 'analysis', async signal => {
+    started.resolve(signal);
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    signal.throwIfAborted();
+  });
+  const read = f.call('studio/read', { resource: 'analysis', model: f.model.id }, controller.signal);
+  const signal = await started.promise;
+  controller.abort();
+  assert.ok(signal.aborted);
+  assert.equal((await read).ok, false);
+});
+
 test('Studio reads provide complete page data through the owner RPC', async t => {
   const f = await fixture(t); let inspections = 0;
-  t.mock.method(f.model, 'analysis', async () => { inspections++; return { config: { model_type: 'qwen4', num_hidden_layers: 2, hidden_size: 256, num_attention_heads: 4, num_key_value_heads: 2, max_position_embeddings: 32768 },
+  t.mock.method(f.model, 'analysis', async () => { inspections++; return { config: { model_type: 'qwen3', num_hidden_layers: 2, hidden_size: 256, num_attention_heads: 4, num_key_value_heads: 2, max_position_embeddings: 32768 },
     paths: [f.path], tensors: { 'layers.0.q_proj.weight': { shape: [256, 256], nbytes: 32768, dtype: 'Q4_K', category: 'attention', projection: 'q', layer: 0 } } }; });
   t.mock.method(f.model, 'capabilities', async () => ({ backend: 'cuda', mtp_available: true }));
+  const idle = await f.call('studio/read', { resource: 'status' });
+  assert.equal(idle.ok && idle.value.backend, 'cuda');
   const catalog = await f.call('studio/read', { resource: 'catalog' });
   assert.equal(catalog.ok, true); if (!catalog.ok) return;
   assert.equal(catalog.value.data[0].id, f.model.id); assert.equal(catalog.value.data[0].tensor_count, 1);
@@ -117,7 +135,7 @@ test('Studio reads provide complete page data through the owner RPC', async t =>
     assert.equal(result.ok, true, resource); if (!result.ok) continue;
     if (resource === 'status') { assert.equal(result.value.backend, 'cuda'); assert.equal(result.value.instance_id, f.model.id); }
     if (resource === 'instances') { assert.equal(result.value.data[0].state, 'ready'); assert.equal(result.value.data[0].model, f.model.describe().name); }
-    if (resource === 'analysis') { assert.equal(result.value.layer_count, 2); assert.equal(result.value.tensors[0].format, 'Q4_K'); }
+    if (resource === 'analysis') { assert.equal(result.value.cache_profile.max_context, 32768); assert.equal(result.value.layer_count, 2); assert.equal(result.value.tensors[0].format, 'Q4_K'); }
     if (resource === 'serving') assert.equal(result.value.activity[0].model, f.model.describe().name);
   }
   const folder = await f.call('studio/read', { resource: 'directory', path: f.options.directory });

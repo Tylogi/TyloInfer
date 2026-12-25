@@ -1,8 +1,8 @@
 import type { CheckpointAnalysis, ModelArtifact, ModelCacheProfile, ModelDeletionPlan } from '@shared/types/api';
 import type { ModelLoadPlan, ModelLoadPlanQuery, ModelLoadContextSettings } from '@shared/types/models';
-import { cacheProfile, nativeKvPrecisions } from '../../../shared/inference/models/cache-profile';
+import { usesRelativeKv, nativeKvPrecisions } from '../../../shared/inference/models/cache-profile';
 import { modelObjects, type LoadOptions } from './resources/modelObjects';
-import { analysisView, artifactView, loadOptions, nativeCacheOptions, record } from './nativeViews';
+import { analysisView, artifactView, nativeLoadSettings, normalizeNativeLoad, nativeCacheProfile, numeric, record } from './nativeViews';
 import { cached, hardware, selectModel, invalidateNativeState } from './nativeState';
 import { startOperation } from './operations';
 import { apiConnectionRevision, assertApiConnection } from './client';
@@ -14,15 +14,12 @@ export async function modelArtifacts(refresh = false, includeComponents = false)
   return (await modelObjects.list(refresh, includeComponents)).filter(m => m.source === 'local').map(artifactView);
 }
 export async function checkpointAnalysis(id: string, signal?: AbortSignal): Promise<CheckpointAnalysis> {
-  const [model, analysis, profile] = await Promise.all([
-    modelObjects.get(id, signal), inspect(id, signal), modelCacheProfile(id, signal),
-  ]);
-  return { ...analysisView(model, analysis as unknown as Record<string, unknown>),
-    cache_profile: profile } as CheckpointAnalysis;
+  const [model, analysis, h] = await Promise.all([modelObjects.get(id, signal), inspect(id, signal), hardware()]);
+  return analysisView(model, record(analysis), h.backend === 'cuda') as CheckpointAnalysis;
 }
 export async function modelCacheProfile(id: string, signal?: AbortSignal, _includeRecurrent = false): Promise<ModelCacheProfile | null> {
   const [inspection, h] = await Promise.all([inspect(id, signal), hardware()]);
-  return cacheProfile(inspection.config, Object.keys(inspection.tensors), h.memoryArchitecture !== 'unified');
+  return nativeCacheProfile(record(inspection), h.backend === 'cuda');
 }
 export async function modelDeletionPlan(id: string): Promise<ModelDeletionPlan> {
   const [model, plan] = await Promise.all([modelObjects.get(id), modelObjects.deletion(id)]);
@@ -37,16 +34,20 @@ export async function registerModelDirectory(directoryId: string) {
   const registered = await modelObjects.discover(directoryId);
   return registered.map(artifactView);
 }
-export async function nativeLoadOptions(id: string, options: LoadOptions, metadata?: unknown): Promise<LoadOptions> {
-  const inspection = record(metadata ?? await inspect(id)), config = record(inspection.config);
-  const result = nativeCacheOptions(options, record(inspection.qsa_cache_layout).tokens_per_block === 4,
-    record(config.text_config ?? config).model_type ?? inspection.architecture, inspection.structured_decisions === true);
-  if (result.companionPaths?.length) {
-    const models = await modelObjects.list(false, true);
-    result.companionPaths = (await Promise.all(result.companionPaths.map(async path =>
-      models.some(model => model.id === path) ? (await modelObjects.files(path)).map(file => file.path) : [path]))).flat();
-  }
-  return result;
+async function loadMetadata(id: string, signal?: AbortSignal) {
+  const inspection = record(await inspect(id, signal)), config = record(inspection.config);
+  const text = record(config.text_config ?? config);
+  const architecture = text.model_type ?? inspection.architecture;
+  return { architecture, structured_decisions: inspection.structured_decisions === true,
+    qsa_cache_supported: record(inspection.qsa_cache_layout).tokens_per_block === 4,
+    sparse_attention: inspection.sparse_attention === true, context_capacity: numeric(text.max_position_embeddings),
+    default_context_size: typeof inspection.default_context_size === 'number' ? inspection.default_context_size : undefined,
+    cuda: usesRelativeKv(architecture) && (await hardware()).backend === 'cuda' };
+}
+
+export async function nativeLoadOptions(id: string, options: LoadOptions, metadata?: Awaited<ReturnType<typeof loadMetadata>>): Promise<LoadOptions> {
+  const details = metadata ?? await loadMetadata(id);
+  return normalizeNativeLoad(options, details, details.cuda, () => modelObjects.list(false, true), id => modelObjects.files(id));
 }
 export async function modelLoadPlan(id: string, p: ModelLoadPlanQuery, signal?: AbortSignal): Promise<ModelLoadPlan> {
   const options: LoadOptions = { automaticContext: p.context_size === undefined, reservePercent: p.reserve,
@@ -54,10 +55,9 @@ export async function modelLoadPlan(id: string, p: ModelLoadPlanQuery, signal?: 
     ...(p.context_size !== undefined ? { contextSize: p.context_size } : {}), kvQuantizationBits: p.precision ?? 8,
     ...(p.streamed_jev !== undefined ? { streamLayerWeights: p.streamed_jev } : {}),
     ...(p.device ? { deviceIds: [p.device] } : {}) };
-  const inspection = record(await inspect(id, signal)), config = record(inspection.config);
-  const plan = await modelObjects.loadPlan(id, await nativeLoadOptions(id, options, inspection), signal);
-  const precisions = nativeKvPrecisions(record(config.text_config ?? config).model_type ?? inspection.architecture,
-    inspection.structured_decisions === true);
+  const details = await loadMetadata(id, signal);
+  const plan = await modelObjects.loadPlan(id, await nativeLoadOptions(id, options, details), signal);
+  const precisions = nativeKvPrecisions(details.architecture, details.structured_decisions, details.cuda);
   return { context_size: plan.contextSize, max_context: plan.maxContext ?? 32768, precision: plan.precision,
     precisions: plan.cacheMode === 'legacy' ? precisions : [8, 4], usable: plan.usable, reason: plan.reason as ModelLoadPlan['reason'] };
 }
@@ -68,17 +68,9 @@ export type NativeModelLoadPolicy = {
   mtp_enabled?: boolean; load_native_mtp?: boolean; deterministic?: boolean;
 };
 async function settingsForLoad(model: Awaited<ReturnType<typeof selectModel>>, contextSize: number | null, prefillChunkSize: number | 'auto', policy: NativeModelLoadPolicy) {
-  const inspection = await inspect(model.id), details = record(inspection), config = record(inspection.config);
-  const maximum = record(config.text_config ?? config).max_position_embeddings;
-  const defaults = details.default_context_size ?? (details.sparse_attention ? 262144 : 32768);
-  const defaultContext = typeof defaults === 'number' ? defaults : 32768;
-  const options = { ...model.settings, qsaMode: undefined, kvQuantizationBits: 8,
-    ...loadOptions({ ...policy, context_size: contextSize, prefill_chunk_size: prefillChunkSize }),
-    draftEnabled: policy.mtp_enabled ?? (policy.dflash2_artifact_id || Object.hasOwn(policy, 'mtp_artifact_id') ? true : model.settings.draftEnabled) };
-  if (contextSize === null) options.contextSize = model.settings.contextSize
-    ?? Math.min(defaultContext, typeof maximum === 'number' ? maximum : defaultContext);
-  if (details.sparse_attention && !policy.context_management) options.kvPlacement = 'auto_ssd';
-  return nativeLoadOptions(model.id, options, inspection);
+  const details = await loadMetadata(model.id);
+  const options = nativeLoadSettings(model.settings, { ...policy, context_size: contextSize, prefill_chunk_size: prefillChunkSize }, details);
+  return nativeLoadOptions(model.id, options, details);
 }
 export async function saveModelSettings(name: string, contextSize: number | null, policy: NativeModelLoadPolicy) {
   const revision = apiConnectionRevision();

@@ -9,7 +9,7 @@ import { ModelUnloadDialogView } from '@shared/features/models/ModelUnloadDialog
 import { ModelLoadProgress } from '@shared/features/models/ModelLoadProgress';
 import { MtpAccelerationControls, flashNextDraft } from '@shared/features/models/MtpAccelerationControls';
 import { draftLoadOptions } from '@shared/features/models/draftSelection';
-import { loadOptions, nativeCacheOptions } from '@shared/views/nativeViews';
+import { nativeLoadPolicy, nativeLoadSettings, normalizeNativeLoad } from '@shared/views/nativeViews';
 import { instanceView } from '@shared/views/runtimeViews';
 import { loadContext } from './model-presentation.ts';
 import { CoreError } from './page-kit.tsx';
@@ -61,17 +61,13 @@ export function ModelsContent({ state, actions, api, write, refresh, tr, directo
     if (result) { setFolder(directory); onDirectoryChange(false); }
   }
   async function options() {
-    const managed = { ...context, ssd_kv: context.automatic ? Boolean(artifact?.sparse_attention) : context.ssd_kv,
-      kv_quantization: context.automatic ? { enabled: true, bits: 8, algorithm: 'turboquant' } : context.kv_quantization };
-    const result = { ...selected.settings, qsaMode: undefined, ...loadOptions({ ...context,
-      jev_weights: artifact?.structured_decisions ? context.jev_weights : undefined,
-      jev_priority: artifact?.structured_decisions ? context.jev_priority : undefined,
-      context_management: managed, pin: pinned, idle_ttl_seconds: pinned ? null : ttl, device_ids: devices,
-      gguf_companions: companions.length ? companions : undefined }), ...(draftChanged ? draftLoadOptions(draftSelection) : {}) };
-    if (context.context_size == null) result.contextSize = Math.min(artifact?.default_context_size ?? 32768, artifact?.context_capacity || Infinity);
-    if (result.companionPaths?.length) result.companionPaths = (await Promise.all(result.companionPaths.map(async path =>
-      state.models.some(model => model.id === path) ? (await api.files(path)).files.map(file => file.path) : [path]))).flat();
-    return nativeCacheOptions(result, artifact?.qsa_cache_supported === true, artifact?.architecture, artifact?.structured_decisions);
+    const result = nativeLoadSettings(selected.settings, {
+      ...nativeLoadPolicy(context, artifact?.structured_decisions), context_size: context.context_size,
+      pin: pinned, idle_ttl_seconds: pinned ? null : ttl, device_ids: devices,
+      gguf_companions: companions.length ? companions : undefined }, artifact ?? {});
+    if (draftChanged) Object.assign(result, draftLoadOptions(draftSelection));
+    return normalizeNativeLoad(result, artifact ?? {}, runtime?.backend === 'cuda',
+      async () => state.models, async id => (await api.files(id)).files);
   }
   async function submit(load) {
     if (!selected || blocked || !ready) return;

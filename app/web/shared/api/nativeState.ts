@@ -15,7 +15,7 @@ export async function cached<T>(key: string, read: (signal: AbortSignal) => Prom
   const now = Date.now();
   // Analysis includes full tensor tables. Retain only the selected checkpoint.
   for (const [id, sample] of samples)
-    if (sample.until <= now || (key.startsWith('analysis:') && id.startsWith('analysis:') && id !== key))
+    if (sample.settled && (sample.until <= now || (key.startsWith('analysis:') && id.startsWith('analysis:') && id !== key)))
       samples.delete(id);
   let sample = samples.get(key);
   if (!sample) {

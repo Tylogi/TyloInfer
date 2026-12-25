@@ -86,7 +86,7 @@ export function MediaPartView({ part }: { part: Extract<ContentPart, { media: un
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [part.media.id, part.media.inline, part.media.mime_type]);
+  }, [part.media.id, part.media.inline?.data, part.media.mime_type]);
 
   if (loadFailed) {
     return <span className="message-media-status" role="alert">Unable to load attachment</span>;

@@ -61,6 +61,13 @@ it('only offers single precisions for packed latent KV', () => {
     qsa_cache_supported: false, manual_kv_settings: true }]} runtime={{ source: 'native-instances', backend: 'cuda' }} />);
   expect(screen.getAllByRole('option').map(item => item.getAttribute('value')))
     .toEqual(['automatic', '8', '6', '4', '3', '2']);
+  const spill = screen.getByRole('switch', { name: '允许使用 SSD' });
+  fireEvent.click(spill);
+  const precision = screen.getByRole('combobox', { name: 'KV 精度' });
+  fireEvent.change(precision, { target: { value: '4' } });
+  fireEvent.change(precision, { target: { value: 'automatic' } });
+  expect(spill).not.toBeChecked();
+  expect(readLoadContext()).toMatchObject({ automatic: false, ssd_kv: false, kv_quantization: { bits: 8 } });
 });
 
 it('does not offer unsupported lower precisions for relative attention', () => {

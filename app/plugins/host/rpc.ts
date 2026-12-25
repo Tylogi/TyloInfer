@@ -30,7 +30,7 @@ export function createRpcHandler(inference: InferenceService, version: string, t
       if (endpoint === 'service/listen') return service.configure(payload.port);
       if (endpoint === 'service/authentication') return service.api.auth.configure(payload.enabled);
     }
-    if (endpoint === 'studio/read') return studio(payload);
+    if (endpoint === 'studio/read') return studio(payload, signal);
     if (endpoint === 'core/read') {
       const params = payload.params ?? {};
       switch (payload.resource) {

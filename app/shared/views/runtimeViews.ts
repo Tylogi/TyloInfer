@@ -85,7 +85,7 @@ export function statusView(m: ModelStatus | undefined, hw: Hardware): RuntimeSta
   const s = m?.runtime ?? {};
   const state = m?.state === 'loaded' ? (m.activeRequests ? 'busy' : 'ready') : m?.state ?? 'idle';
   return { ...s, source: 'native-instances', instance_id: m?.id, model: m?.name, runtime_state: state, reloading: state === 'loading',
-    backend: text(s.backend, 'unknown'), memory_architecture: hw.memoryArchitecture, unified_memory: hw.memoryArchitecture === 'unified',
+    backend: text(s.backend, hw.backend ?? 'unknown'), memory_architecture: hw.memoryArchitecture, unified_memory: hw.memoryArchitecture === 'unified',
     host_memory_total_bytes: hw.host.totalBytes, host_memory_available_bytes: hw.host.availableBytes,
     device_memory_total_bytes: hw.devices.reduce((n, d) => n + (d.totalBytes ?? 0), 0),
     gpu_devices: hw.devices.map(d => ({ id: d.id, name: d.name, memory_total_bytes: d.totalBytes, memory_available_bytes: d.availableBytes, unified_memory: d.unified })) } as RuntimeStatus;

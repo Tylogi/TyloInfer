@@ -1,6 +1,6 @@
 import type { ModelArtifact, ModelCacheProfile, RuntimeStatus } from '@shared/types/api';
 import { availableResidentMemory, hasSeparateVram } from '@shared/features/runtime/memoryArchitecture';
-import { estimateCacheBytes, quantizedCacheProfile } from '@shared/features/models/cacheData';
+import { estimateCacheBytes, quantizableKv, quantizedCacheProfile } from '@shared/features/models/cacheData';
 import type { LoadContextDefaults } from '@shared/types/load-context';
 
 function measured(value: number | null | undefined): value is number {
@@ -41,14 +41,15 @@ export function estimateLoadMemory(model: ModelArtifact, profile: ModelCacheProf
   const weights = estimateModelWeights(model, settings.jev_weights)?.total;
   if (!measured(weights)) return null;
   const requested = settings.context_size ?? 32768;
-  const context = Math.min(requested, model.context_capacity ?? profile.max_context, profile.max_context);
+  const maximum = settings.yarn_enabled && model.yarn_context_capacity
+    ? model.yarn_context_capacity : Math.min(model.context_capacity ?? profile.max_context, profile.max_context);
+  const context = Math.min(requested, maximum);
   if (!Number.isSafeInteger(context) || context < 1) return null;
-  const quantization = settings.automatic && profile.components.some(item => item.group === 'QSA' || item.group === 'GQA')
+  const quantization = settings.automatic
     ? { enabled: true, bits: 8 as const, algorithm: 'turboquant' as const } : settings.kv_quantization;
-  const quantized = quantization.enabled
-    && profile.components.some(item => item.name === 'raw_kv' && (item.group === 'QSA' || item.group === 'GQA'))
+  const quantized = quantization.enabled && profile.components.some(quantizableKv)
     ? quantizedCacheProfile(profile, quantization) : profile;
   if (!quantized) return null;
-  const caches = estimateCacheBytes(quantized, context);
+  const caches = estimateCacheBytes({ ...quantized, max_context: maximum }, context);
   return { total: weights + caches, weights, caches, context };
 }

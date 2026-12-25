@@ -4,10 +4,12 @@ import type {KvQuantizationSettings} from '@shared/types/runtime';
 
 type Component = ModelCacheProfile['components'][number];
 
+export const quantizableKv = (item: Component) => item.name === 'latent_kv' ||
+  (item.name === 'raw_kv' && (item.group === 'QSA' || item.group === 'GQA'));
+
 export function quantizedCacheProfile(profile: ModelCacheProfile, settings: KvQuantizationSettings): ModelCacheProfile | null {
   if (!settings.enabled) return profile;
-  const raw = profile.components.filter(item => item.name === 'latent_kv' ||
-    (item.name === 'raw_kv' && (item.group === 'QSA' || item.group === 'GQA')));
+  const raw = profile.components.filter(quantizableKv);
   if (!raw.length || raw.some(item => !item.head_dimension || !item.layers ||
     (item.name !== 'latent_kv' && !item.kv_heads))) return null;
   const fixed = profile.fixed_components?.map(item => ({ ...item, bytes: fixedKvBytes(item, settings.bits) }));

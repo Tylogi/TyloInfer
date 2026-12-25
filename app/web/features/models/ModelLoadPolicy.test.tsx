@@ -8,7 +8,7 @@ vi.mock('../settings/SettingsProvider', () => ({ useSettings: () => ({ tr: (_zh:
 
 it('offers explicit full VRAM placement for Jev and keeps ordinary model settings unchanged', () => {
   const setLoadContext = vi.fn();
-  const catalog = { runtime: { backend: 'cuda' }, artifacts: [{ name: 'decision', structured_decisions: true }],
+  const catalog = { runtime: { backend: 'cuda', runtime_state: 'idle' }, artifacts: [{ name: 'decision', structured_decisions: true }],
     settingsModel: 'decision', loadContext: DEFAULT_LOAD_CONTEXT, setLoadContext,
     loadPinned: false, setLoadPinned: vi.fn(), loadIdleTtl: null, setLoadIdleTtl: vi.fn(),
   } as unknown as ReturnType<typeof useModelCatalog>;
@@ -21,4 +21,6 @@ it('offers explicit full VRAM placement for Jev and keeps ordinary model setting
   expect(screen.getByRole('switch', { name: 'Load all Jev weights into VRAM' })).toBeChecked();
   rerender(<ModelLoadPolicy catalog={{ ...catalog, settingsModel: 'ordinary' }} />);
   expect(screen.queryByRole('switch', { name: 'Load all Jev weights into VRAM' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('switch', { name: 'Deterministic mode' }));
+  expect(setLoadContext).toHaveBeenCalledWith({ ...DEFAULT_LOAD_CONTEXT, deterministic: true });
 });

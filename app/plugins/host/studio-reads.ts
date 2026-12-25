@@ -1,9 +1,9 @@
 import { dirname } from 'node:path';
+import type { Model } from '../../shared/inference/models/model.ts';
 import type { InferenceService } from '../../shared/inference/service.ts';
 import { Directories } from '../../shared/inference/directories.ts';
 import { ResourceMonitor } from '../../shared/inference/monitor.ts';
-import { cacheProfile } from '../../shared/inference/models/cache-profile.ts';
-import { analysisView, artifactView, record } from '../../shared/views/nativeViews.ts';
+import { analysisView, artifactView, nativeCacheProfile, record } from '../../shared/views/nativeViews.ts';
 import { hasRuntime, instanceView, selectRuntime, statusView, RuntimeCapabilityCache } from '../../shared/views/runtimeViews.ts';
 import { servingView, resourceView } from '../../shared/views/telemetry.ts';
 import { directoryView } from '../../shared/views/directories.ts';
@@ -28,17 +28,18 @@ export function studioReads(inference: InferenceService) {
   const monitor = new ResourceMonitor();
   // Share a scan between the analysis and profile panels. Do not retain every
   // checkpoint's tensor table and expert list for the lifetime of the plugin.
-  let recent: { id: string; value: Promise<Record<string, unknown>> } | undefined;
+  let recent: { id: string; signal?: AbortSignal; value: Promise<Record<string, unknown>> } | undefined;
   let expires: ReturnType<typeof setTimeout> | undefined;
-  const inspection = (id: string, refresh = false) => {
-    if (!refresh && recent?.id === id) return recent.value;
+  const inspection = (model: Model, signal?: AbortSignal, refresh = false) => {
+    // A pending inspection belongs to its caller's cancellation scope.
+    if (!refresh && recent?.id === model.id && (!recent.signal || recent.signal === signal)) return recent.value;
     clearTimeout(expires);
-    const value = inference.models.get(id).then(model => model.analysis());
-    recent = { id, value };
+    const value = model.analysis(signal);
+    recent = { id: model.id, value, signal };
     const release = () => { if (recent?.value === value) recent = undefined; };
     expires = setTimeout(release, 60_000);
     expires.unref();
-    value.catch(release);
+    void value.then(() => { if (recent?.value === value) recent.signal = undefined; }, release);
     return value;
   };
   let hw: { until: number; value: ReturnType<InferenceService['hardware']> } | undefined;
@@ -52,41 +53,42 @@ export function studioReads(inference: InferenceService) {
     return hw.value;
   };
   const capabilities = new RuntimeCapabilityCache();
-  const statuses = async () => {
-    const list = await inference.models.list();
+  const statuses = async (signal?: AbortSignal) => {
+    const list = await inference.models.list({}, signal);
     const states = await Promise.all(list.filter(hasRuntime).map(async m => {
-      const model = await inference.models.get(m.id);
-      return capabilities.merge(await model.status(), () => model.capabilities());
+      const model = await inference.models.get(m.id, signal);
+      return capabilities.merge(await model.status(signal), () => model.capabilities(signal));
     }));
     return states.filter(hasRuntime);
   };
-  return async (p: { resource: string; model?: string; scope?: 'session' | 'alltime'; path?: string }) => {
+  return async (p: { resource: string; model?: string; scope?: 'session' | 'alltime'; path?: string }, signal?: AbortSignal) => {
+    signal?.throwIfAborted();
     switch (p.resource) {
       case 'hardware': return hardware();
       case 'policy': return inference.models.policy.snapshot();
-      case 'memory_policy': return memoryPolicyView(inference.models.policy.snapshot(), await hardware(), await statuses());
+      case 'memory_policy': return memoryPolicyView(inference.models.policy.snapshot(), await hardware(), await statuses(signal));
       case 'status': {
-        const [models, h] = await Promise.all([statuses(), hardware()]);
+        const [models, h] = await Promise.all([statuses(signal), hardware()]);
         const selected = selectRuntime(models, p.model);
         return { ...statusView(selected, h), source: 'native-instances', active_requests: models.reduce((n, m) => n + m.activeRequests, 0), mtp_service_enabled: inference.models.policy.mtpEnabled };
       }
-      case 'instances': return { data: (await statuses()).map(instanceView) };
+      case 'instances': return { data: (await statuses(signal)).map(instanceView) };
       case 'resources': return resourceView(await hardware(), await monitor.sample());
-      case 'serving': return servingView(inference.models.metricTotals(p.scope === 'alltime' ? undefined : startedAt) ?? {}, (await statuses()).filter(m => !p.model || m.id === p.model), p.scope ?? 'session', startedAt);
+      case 'serving': return servingView(inference.models.metricTotals(p.scope === 'alltime' ? undefined : startedAt) ?? {}, (await statuses(signal)).filter(m => !p.model || m.id === p.model), p.scope ?? 'session', startedAt);
       case 'catalog': return {
         directory: inference.models.options.roots.at(-1) ?? '',
-        data: (await inference.models.list({ includeComponents: true })).filter(m => m.source === 'local').map(artifactView),
+        data: (await inference.models.list({ includeComponents: true }, signal)).filter(m => m.source === 'local').map(artifactView),
       };
-      case 'analysis': {
-        const model = await inference.models.get(p.model!);
-        return analysisView(model.describe(), await inspection(p.model!, true));
-      }
+      case 'analysis':
       case 'cache_profile': {
-        const details = await inspection(p.model!);
-        return { profile: cacheProfile(record(details.config), Object.keys(record(details.tensors)), (await hardware()).memoryArchitecture !== 'unified') };
+        const model = await inference.models.get(p.model!, signal);
+        const details = await inspection(model, signal, p.resource === 'analysis');
+        const cuda = (await hardware()).backend === 'cuda';
+        return p.resource === 'analysis' ? analysisView(model.describe(), details, cuda)
+          : { profile: nativeCacheProfile(details, cuda) };
       }
       case 'directory': {
-        const file = p.model ? record((await (await inference.models.get(p.model)).files())[0]).path : undefined;
+        const file = p.model ? record((await (await inference.models.get(p.model, signal)).files())[0]).path : undefined;
         const path = typeof file === 'string' ? dirname(file) : p.path;
         return directoryView(await directories.browse(path));
       }

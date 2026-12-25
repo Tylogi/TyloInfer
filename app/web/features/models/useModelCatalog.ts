@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
+import { nativeLoadPolicy } from '@shared/views/nativeViews';
 import { modelsApi } from '../../shared/api/resources/models';
 import { invalidateNativeState } from '../../shared/api/nativeState';
 import { ApiError } from '../../shared/api/client';
@@ -171,15 +172,9 @@ export function useModelCatalog() {
   }
 
   function loadPolicy(artifact: ModelArtifact, options: LoadPreferences, companions?: string[], draftId?: string, mtpId?: string | null) {
-    const { context } = options;
     return {
-      ...(artifact.structured_decisions ? { jev_weights: context.jev_weights, jev_priority: context.jev_priority } : {}),
+      ...nativeLoadPolicy(options.context, artifact.structured_decisions),
       pin: options.pinned, device_ids: options.deviceIds, idle_ttl_seconds: options.idleTtl,
-      ...(!context.automatic ? { context_management: context } : {}),
-      ...(context.deterministic !== undefined ? { deterministic: context.deterministic } : {}),
-      ...(context.continuous_batching !== undefined ? { continuous_batching: context.continuous_batching } : {}),
-      ...(context.kv_allocation ? { kv_allocation: context.kv_allocation } : {}),
-      ...(context.yarn_enabled !== undefined ? { yarn_enabled: context.yarn_enabled } : {}),
       ...(companions?.length ? { gguf_companions: companions } : {}),
       ...(options.draft ? { mtp_artifact_id: options.draft.enabled === false ? null : options.draft.mtpId,
         dflash2_artifact_id: options.draft.enabled === false ? null : options.draft.draftId,
@@ -211,7 +206,7 @@ export function useModelCatalog() {
     setBusy(true);
     try {
       await modelsApi.saveModelSettings(artifact.id, options.context.context_size, loadPolicy(artifact, options));
-      if (current()) { setSettingsModel(null); await refreshRuntime(false); }
+      if (current()) { setSettingsModel(null); await Promise.all([readArtifacts(), refreshRuntime(false)]); }
     } catch (cause) { if (current()) reportError(cause); }
     finally { if (current()) setBusy(false); }
   }

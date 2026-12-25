@@ -69,6 +69,18 @@ it('does not label failed, unloading or absent workers as ready', async () => {
   }
 });
 
+it('keeps a pending inspection shared when another checkpoint opens', async () => {
+  const pending = Promise.withResolvers<typeof inspection>();
+  const read = vi.spyOn(modelObjects, 'analysis').mockImplementation(id =>
+    id === 'a' ? pending.promise : Promise.resolve(inspection));
+  const first = inspect('a');
+  await inspect('b');
+  const second = inspect('a');
+  pending.resolve(inspection);
+  await Promise.all([first, second]);
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
 it('drops stale tensor listings on checkpoint switch or server restart', async () => {
   let reads = 0;
   handler = () => ({ serial: ++reads });
@@ -158,6 +170,25 @@ it('renders the registered summaries without scanning the directory or requestin
   expect(artifacts.filter(m => m.loadable).map(m => m.id)).toEqual(['a', 'b', 'c']);
   expect(artifacts[0]).toMatchObject({ architecture: 'qwen4_exp', sparse_attention: true, qsa_cache_supported: true,
     estimated_resident_weight_bytes: 64, ssd_ple_bytes: 32, dtypes: ['Q8_0'] });
+});
+
+it.each(['metal', 'cuda'])('normalizes relative KV on %s for preview and load', async backend => {
+  const base = handler;
+  handler = (path, method, body) => {
+    if (path.endsWith('/hardware')) return { backend, memoryArchitecture: 'unified', host: {}, devices: [] };
+    if (path.endsWith('/analysis')) return { config: { text_config: { model_type: 'inkling2_loop' } } };
+    if (path.endsWith('/load-plan')) return { contextSize: 32768, cacheMode: 'legacy', usable: true };
+    if (path.endsWith('/load')) return { ...model, state: 'loaded' };
+    return base(path, method, body);
+  };
+  expect(await runtimeApi.runtimeStatus()).toMatchObject({ backend, runtime_state: 'idle' });
+  const plan = await modelsApi.modelLoadPlan(model.id, { precision: 8 });
+  expect(plan.precisions).toEqual(backend === 'cuda' ? [8] : []);
+  const accepted = await modelsApi.loadModel(model.name);
+  await vi.waitFor(async () => expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded'));
+  const writes = calls.filter(c => c.path.endsWith('/load') || c.path.endsWith('/load-plan'));
+  expect(writes).toHaveLength(2);
+  for (const { body } of writes) expect(body.kvQuantizationBits).toBe(backend === 'cuda' ? 8 : 0);
 });
 
 it('does not request a persistent KV format for a D1 decision worker', async () => {
