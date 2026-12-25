@@ -1553,7 +1553,7 @@ function generationEvent(raw: Record<string, unknown>): GenerationEvent {
   return {
     event: raw.event as GenerationEvent['event'],
     ...(raw.delta ? { delta: raw.delta } : {}),
-    ...(typeof raw.finish_reason === 'string' ? { finish_reason: raw.finish_reason } : {}),
+    ...(typeof raw.finish_reason === 'string' && raw.finish_reason ? { finish_reason: raw.finish_reason } : {}),
     ...(usage ? { usage } : {}),
     ...(metrics ? { metrics } : {}),
     ...(typeof raw.request_id === 'string' ? { request_id: raw.request_id } : {}),

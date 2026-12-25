@@ -31,9 +31,9 @@ help:
 	@echo "make serve agent                 start Agent Web on http://127.0.0.1:8092 (installs plugin once)"
 	@echo "make engine R=<target>           build one native target, e.g. a test binary"
 	@echo "make test engine                 build and run the native C++ tests (R=<target> for one)"
-	@echo "make check [ts|cpp]              typecheck and lint (DIFF_BASE=<ref> adds a Prettier check)"
-	@echo "make lint [ts|cpp]               run cached ESLint"
-	@echo "make format [ts|cpp]             run Prettier (CHECK=1 to check, DIFF_BASE=<ref> for changes)"
+	@echo "make check [ts|cpp]              typecheck and lint"
+	@echo "make lint [ts|cpp]               run ESLint"
+	@echo "make format [ts|cpp]             run Prettier (CHECK=1 to check without writing)"
 	@echo "                                 default runs ts and reports the cpp TODO"
 	@echo "make dev                         build all three parts"
 	@echo "make package studio|agent        package one app (default: Studio)"
@@ -102,6 +102,10 @@ QUALITY_PARTS := $(or $(filter ts cpp,$(MAKECMDGOALS)),ts cpp)
 ts cpp:
 	@:
 
+ifneq ($(filter-out 0 1 false true,$(CHECK)),)
+$(error Invalid CHECK='$(CHECK)'; expected 1/true or 0/false)
+endif
+
 check lint format: %: $(if $(filter ts,$(QUALITY_PARTS)),%-ts)
 ifneq ($(filter cpp,$(QUALITY_PARTS)),)
 	@echo "[TODO] cpp $@ is not implemented yet (see TyloInfer TODO)"
@@ -113,20 +117,9 @@ lint-ts:
 
 check-ts:
 	cd app && pnpm typecheck && pnpm lint
-ifneq ($(DIFF_BASE),)
-	$(call prettier_changed,check)
-endif
 
 format-ts:
-ifneq ($(DIFF_BASE),)
-	$(call prettier_changed,$(if $(filter 1,$(CHECK)),check,write))
-else
-	cd app && pnpm $(if $(filter 1,$(CHECK)),format:check,format)
-endif
-
-# NUL-delimit paths and propagate git failures even when no files reach Prettier.
-prettier_changed = cd app && bash -o pipefail -c 'git diff --relative --name-only -z --diff-filter=ACMR --end-of-options "$$DIFF_BASE" -- \
-	"*.ts" "*.tsx" "*.mts" "*.cts" "*.js" "*.jsx" "*.mjs" "*.cjs" | xargs -0 -r pnpm exec prettier --$(1) --'
+	cd app && pnpm $(if $(filter 1 true,$(CHECK)),format:check,format)
 endif
 
 # App names select the package or Web entry point.

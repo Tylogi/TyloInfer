@@ -59,6 +59,7 @@ function createBindings(ctx: RpcPayload) {
   ctx.effect(() => () => { listeners.clear(); });
   const theme: ThemeRuntime = ctx.theme;
   const panelInfo: ILayout['panelInfo'] = ctx.layout.panelInfo;
+  const subscribePanelInfo = (listener: () => void) => panelInfo.subscribe(listener);
   return {
     provider: () => {
       const forms: ConfigForms = ctx.configForms;
@@ -71,7 +72,7 @@ function createBindings(ctx: RpcPayload) {
       hooks: { selection, modelState: modelManager }, watchModels: modelManager.watch, modelActions: modelManager.actions,
       pageApi, showInference, openProductSettings, theme, subscribeTheme, backToChat: () => ctx.layout.selectPanel(null),
     }),
-    theme: () => ({ theme, subscribeTheme, panelInfo, setTheme: (value: string) => { theme.setTheme(value); } }),
+    theme: () => ({ theme, subscribeTheme, panelInfo, subscribePanelInfo, setTheme: (value: string) => { theme.setTheme(value); } }),
   };
 }
 
@@ -198,9 +199,9 @@ function InferencePanel(panel: SlotProps<'panel'>) {
   </section>;
 }
 
-function ThemeControls({ t, theme, subscribeTheme, setTheme, panelInfo }: SlotProps<'theme'>) {
-  const snapshot = useSyncExternalStore(subscribeTheme, theme.getTheme.bind(theme));
-  const panel = useSyncExternalStore(listener => panelInfo.subscribe(listener), () => panelInfo.getSnapshot());
+function ThemeControls({ t, theme, subscribeTheme, setTheme, panelInfo, subscribePanelInfo }: SlotProps<'theme'>) {
+  const snapshot = useSyncExternalStore(subscribeTheme, () => theme.getTheme());
+  const panel = useSyncExternalStore(subscribePanelInfo, () => panelInfo.getSnapshot());
   if (panel.activePanelId !== null) return null;
   return <div className="tylo-studio-theme" role="group" aria-label={t('settings')}>
     {['light', 'dark', 'system'].map((value) => <button type="button" key={value} aria-label={t(value)}

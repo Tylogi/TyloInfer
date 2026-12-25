@@ -9,11 +9,16 @@ test('check resolved dependencies across all five app layers outside tests', asy
   const cwd = mkdtempSync(join(tmpdir(), 'tylo-layers-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const files = {
-    'shared/index.ts': "export * from '../server/index';\nexport type T = string;",
-    'server/index.ts': "export type T = import('@ui').T;\nimport './nested/../../desktop/main';",
-    'desktop/main.ts': "export { T } from '@ui';\nimport '../server/index';",
+    'shared/index.ts':
+      "export * from '../server/index';\nimport '../web/styles.css';\nimport '../web/worklet.js';\nexport type T = string;",
+    'server/index.ts':
+      "export type T = import('@ui').T;\nexport const value = 1;\nimport './nested/../../desktop/main';",
+    'desktop/main.ts':
+      "export { T } from '@ui';\nimport '../server/index';\nconst bad = require('../web/index');\nvoid bad;",
     'web/index.ts':
-      "import '../server/index';\nexport type T = string;\nvoid import('../plugins/index');",
+      "import type { T as ServerType } from '../server/index';\nimport { value } from '../server/index';\nexport type T = ServerType;\nvoid value;\nvoid import('../plugins/index');",
+    'web/styles.css': 'body {}',
+    'web/worklet.js': 'export {};',
     'plugins/index.ts': "import '../server/index';\nimport '../desktop/main';",
     'shared/tests/sample.ts': "import '@ui';",
     'shared/sample.test.mts': "import '@ui';",
@@ -35,7 +40,8 @@ test('check resolved dependencies across all five app layers outside tests', asy
     overrideConfigFile: resolve(import.meta.dirname, '../eslint.config.mjs'),
     overrideConfig: { languageOptions: { parserOptions: { tsconfigRootDir: cwd } } },
   });
-  const results = await eslint.lintFiles(Object.keys(files));
+  const tsFiles = Object.keys(files).filter((file) => /\.(?:ts|tsx|mts|cts)$/.test(file));
+  const results = await eslint.lintFiles(tsFiles);
   const violations = results.flatMap(({ filePath, messages }) => {
     assert.deepEqual(
       messages.filter((m) => m.fatal),
@@ -47,10 +53,14 @@ test('check resolved dependencies across all five app layers outside tests', asy
   });
   assert.deepEqual(violations.sort(), [
     'desktop/main.ts:1',
+    'desktop/main.ts:3',
     'plugins/index.ts:2',
     'server/index.ts:1',
-    'server/index.ts:2',
+    'server/index.ts:3',
     'shared/index.ts:1',
-    'web/index.ts:3',
+    'shared/index.ts:2',
+    'shared/index.ts:3',
+    'web/index.ts:2',
+    'web/index.ts:5',
   ]);
 });

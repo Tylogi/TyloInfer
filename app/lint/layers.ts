@@ -1,5 +1,5 @@
-import { relative, sep } from 'node:path';
-import { ESLintUtils, type TSESTree } from '@typescript-eslint/utils';
+import { dirname, relative, resolve, sep } from 'node:path';
+import { AST_NODE_TYPES, ESLintUtils, type TSESTree } from '@typescript-eslint/utils';
 
 const forbidden: Record<string, string[]> = {
   shared: ['web', 'plugins', 'desktop', 'server'],
@@ -9,11 +9,22 @@ const forbidden: Record<string, string[]> = {
   plugins: ['web', 'desktop'],
 };
 
+function specifierText(node: TSESTree.Node): string | null {
+  if (node.type === AST_NODE_TYPES.Literal && typeof node.value === 'string') return node.value;
+  if (node.type === AST_NODE_TYPES.TemplateLiteral && node.expressions.length === 0)
+    return node.quasis[0]?.value.cooked ?? null;
+  return null;
+}
+
 export const layers = ESLintUtils.RuleCreator.withoutDocs({
   meta: {
     type: 'problem',
     schema: [],
-    messages: { layer: '{{from}} cannot import {{to}}. Put shared code in shared/.' },
+    messages: {
+      layer: '{{from}} cannot import {{to}}. Put shared code in shared/.',
+      webServerValue:
+        'web cannot import runtime values from server. Use `import type` or move shared code to shared/.',
+    },
   },
   create(context) {
     const services = ESLintUtils.getParserServices(context);
@@ -22,22 +33,62 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
     const layer = (file: string) => relative(root, file).split(sep)[0] ?? '';
     const from = layer(context.filename);
 
-    function check(source: TSESTree.Node | null) {
-      if (!source) return;
+    function targetLayer(source: TSESTree.Node): string {
       const target = services.getSymbolAtLocation(source)?.declarations?.[0]?.getSourceFile();
-      if (!target) return;
-      const to = layer(target.fileName);
-      if (forbidden[from]?.includes(to))
+      if (target) {
+        const candidate = layer(target.fileName);
+        if (candidate && candidate !== 'node_modules' && candidate !== '..') return candidate;
+      }
+      const raw = specifierText(source);
+      if (raw && (raw.startsWith('./') || raw.startsWith('../'))) {
+        const stripped = raw.split(/[?#]/, 1)[0] ?? raw;
+        return layer(resolve(dirname(context.filename), stripped));
+      }
+      return '';
+    }
+
+    function check(source: TSESTree.Node | null, typeOnly = false) {
+      if (!source) return;
+      const to = targetLayer(source);
+      if (!to) return;
+      if (forbidden[from]?.includes(to)) {
         context.report({ node: source, messageId: 'layer', data: { from, to } });
+      } else if (from === 'web' && to === 'server' && !typeOnly) {
+        context.report({ node: source, messageId: 'webServerValue' });
+      }
     }
 
     return {
-      ImportDeclaration: (node) => check(node.source),
-      ExportNamedDeclaration: (node) => check(node.source),
-      ExportAllDeclaration: (node) => check(node.source),
-      ImportExpression: (node) => check(node.source),
-      TSImportType: (node) => check(node.source),
-      TSExternalModuleReference: (node) => check(node.expression),
+      ImportDeclaration: (node) =>
+        check(
+          node.source,
+          node.importKind === 'type' ||
+            (node.specifiers.length > 0 &&
+              node.specifiers.every(
+                (specifier) =>
+                  specifier.type === AST_NODE_TYPES.ImportSpecifier &&
+                  specifier.importKind === 'type',
+              )),
+        ),
+      ExportNamedDeclaration: (node) =>
+        check(
+          node.source,
+          node.exportKind === 'type' ||
+            (node.specifiers.length > 0 &&
+              node.specifiers.every((specifier) => specifier.exportKind === 'type')),
+        ),
+      ExportAllDeclaration: (node) => check(node.source, node.exportKind === 'type'),
+      ImportExpression: (node) => check(node.source, false),
+      TSImportType: (node) => check(node.source, true),
+      TSExternalModuleReference: (node) => check(node.expression, false),
+      CallExpression: (node) => {
+        if (
+          node.callee.type === AST_NODE_TYPES.Identifier &&
+          node.callee.name === 'require' &&
+          node.arguments[0]
+        )
+          check(node.arguments[0], false);
+      },
     };
   },
 });

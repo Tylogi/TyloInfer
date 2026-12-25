@@ -128,25 +128,18 @@ from the frozen lockfile when needed.
 | Command | TypeScript action |
 | --- | --- |
 | `make check [ts\|cpp]` | Run `pnpm typecheck` and `pnpm lint` in `app/`. |
-| `make lint [ts\|cpp]` | Run cached ESLint. |
-| `make format [ts\|cpp]` | Write all files matched by the app's Prettier script. Add `CHECK=1` for a read-only check. |
+| `make lint [ts\|cpp]` | Run ESLint. |
+| `make format [ts\|cpp]` | Write all files matched by the app's Prettier script. Add `CHECK=1` (or `CHECK=true`) for a read-only check. |
 
 With no selector, each command runs the TypeScript action and prints the C++
 TODO notice. Use `ts` to run only the app action. The `cpp` selector prints the
 notice and exits successfully without running any checks.
 
-Set `DIFF_BASE=<ref>` to limit Prettier to changed, tracked TypeScript and
-JavaScript files under `app/`, including staged and unstaged edits. Deleted
-files are skipped. This adds a read-only Prettier step to `make check`.
-The full formatting baseline is still pending, so plain `make check` skips
-Prettier.
-
 ```sh
 make check ts
 make lint ts
-make check ts DIFF_BASE=HEAD
-make format ts DIFF_BASE=HEAD CHECK=1
-make format ts DIFF_BASE=HEAD
+make format ts CHECK=1
+make format ts
 ```
 
 One [strict TypeScript project](../../app/tsconfig.json) covers the server,
@@ -158,7 +151,8 @@ their dependencies and emits them directly under `app/dist/`.
 from `typescript-eslint`, React Hooks, DOM and accessibility checks. The
 [layer rule](../../app/lint/layers.ts) checks resolved imports across all five
 app layers outside tests. The Wiki Stage 2 TODO tracks the remaining warnings.
-Use `pnpm --dir app lint:fix path/to/file.ts` for targeted fixes and
+Use `pnpm --dir app lint:fix <path-relative-to-app>` (for example
+`pnpm --dir app lint:fix server/main.ts`) for targeted fixes and
 `pnpm --dir app test:lint` to test the layer rule.
 
 ```sh

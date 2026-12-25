@@ -32,8 +32,8 @@
     "build:node": "node build-node.ts",
     "test:electron": "node --test \"desktop/**/*.test.mts\"",
     "electron:studio": "pnpm build:node && electron dist/desktop/studio/main.mjs --dev",
-    "lint": "eslint --cache",
-    "lint:fix": "eslint --cache --fix",
+    "lint": "eslint",
+    "lint:fix": "eslint --fix",
     "format": "prettier --write \"**/*.{ts,tsx,mts,cts,mjs}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,mts,cts,mjs}\""
   },
