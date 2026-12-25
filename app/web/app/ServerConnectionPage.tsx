@@ -7,6 +7,7 @@ export function ServerConnectionPage() {
   const navigate = useNavigate();
   const { studio, loading, connectionError, connectExistingServer, reloadService } = useRuntime();
   const incompatible = studio?.connection === 'incompatible';
+  const error = studio?.connection_error ?? connectionError;
   return (
     <section className="failure-page" aria-labelledby="server-connection-title">
       <div className="failure-page-content">
@@ -23,7 +24,7 @@ export function ServerConnectionPage() {
           <button disabled={loading} onClick={() => void reloadService()} type="button">{tr('重新检测', 'Check again')}</button>
           <button onClick={() => navigate('/runtime')} type="button">{tr('连接设置', 'Connection settings')}</button>
         </div>
-        {connectionError && <p role="alert">{connectionError}</p>}
+        {error && <p role="alert">{error}</p>}
       </div>
     </section>
   );

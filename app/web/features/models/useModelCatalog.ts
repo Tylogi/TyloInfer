@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
+import { activeInstanceFor } from '@shared/features/models/ModelLoadProgress';
 import { nativeLoadPolicy } from '@shared/views/nativeViews';
 import { modelsApi } from '../../shared/api/resources/models';
 import { operationList } from '../../shared/api/operations';
@@ -138,7 +139,7 @@ export function useModelCatalog() {
   }, [connectionRevision]);
   useLayoutEffect(() => {
     setFinishingLoads(pending => {
-      const ids = instances.map(item => item.artifact_id ?? item.id);
+      const ids = instances.filter(item => item.state !== 'failed').map(item => item.artifact_id ?? item.id);
       if (!ids.some(id => pending.has(id))) return pending;
       const next = new Map(pending);
       for (const id of ids) next.delete(id);
@@ -156,7 +157,7 @@ export function useModelCatalog() {
       const wasActive = observedActiveLoadJobIds.current.delete(job.id);
       const id = job.payload.model_id;
       if (wasActive && job.status === 'succeeded' && typeof id === 'string' &&
-          !instances.some(item => (item.artifact_id ?? item.id) === id)) {
+          !activeInstanceFor(instances, id)) {
         const current = connectionScope();
         setFinishingLoads(previous => new Map(previous).set(id, job.id));
         void refreshRuntime().catch(cause => { if (current()) reportError(cause); }).finally(() => {

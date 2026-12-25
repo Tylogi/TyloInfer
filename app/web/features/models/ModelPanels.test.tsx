@@ -64,3 +64,12 @@ it('closes the load dialog before the standalone load request returns', () => {
   expect(state.loadArtifact).toHaveBeenCalledExactlyOnceWith('sample');
   expect(state.setSettingsModel).toHaveBeenCalledExactlyOnceWith(null);
 });
+
+it('keeps a removed artifact out of the settings dialog', () => {
+  const state = catalog();
+  state.settingsModel = 'removed';
+  state.artifacts = [];
+  const { container } = render(<ModelSettingsDialogView catalog={state} refreshRuntime={vi.fn()} connectionScope={() => () => true}
+    configureInstance={vi.fn()} renderContext={() => null} renderLoadContext={() => null} />);
+  expect(container).toBeEmptyDOMElement();
+});

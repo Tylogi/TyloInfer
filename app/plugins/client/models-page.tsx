@@ -10,7 +10,7 @@ import { ModelSettingsDialogView } from '@shared/features/models/ModelSettingsDi
 import { ModelLoadContextView } from '@shared/features/models/ModelLoadContextView';
 import { ModelLoadMemoryEstimateView } from '@shared/features/models/ModelLoadMemoryEstimateView';
 import { ModelUnloadDialogView } from '@shared/features/models/ModelUnloadDialogView';
-import { ModelLoadProgress } from '@shared/features/models/ModelLoadProgress';
+import { activeInstanceFor, ModelLoadProgress } from '@shared/features/models/ModelLoadProgress';
 import { MtpAccelerationControls, flashNextDraft } from '@shared/features/models/MtpAccelerationControls';
 import { draftLoadOptions } from '@shared/features/models/draftSelection';
 import { loadOptions, nativeLoadPolicy, nativeLoadSettings, normalizeNativeLoad } from '@shared/views/nativeViews';
@@ -129,7 +129,7 @@ export function ModelsContent({ state, actions, api, write, refresh, tr, directo
       }}
       renderContext={renderContext} renderLoadContext={renderContext}
       dflash2={artifact && <MtpAccelerationControls key={artifact.id} model={artifact} artifacts={artifacts}
-        instance={instances.find(item => item.id === selected?.id)} backend={runtime?.backend === 'unknown' ? undefined : runtime?.backend}
+        instance={activeInstanceFor(instances, selected?.id)} backend={runtime?.backend === 'unknown' ? undefined : runtime?.backend}
         serviceEnabled={runtime?.mtp_service_enabled} disabled={blocked} selection={draftSelection}
         downloadPending={downloadingDraft} tr={tr}
         onDownload={async () => { setDownloadingDraft(true); try { const job = await api.downloadDraft(flashNextDraft); if (job) { setSelection(null); refresh(); go('downloads', 'downloads'); } return job; } finally { setDownloadingDraft(false); } }}

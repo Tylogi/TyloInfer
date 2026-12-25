@@ -1709,7 +1709,7 @@ test("the saved host and port are independent and network access requires authen
   assert.equal((await denied.json()).error.code, "authentication_required");
   const token = "test-only-listener-key";
   assert.equal((await f.call(auth, "PUT", { enabled: true, apiKey: token })).status, 200);
-  for (const invalid of [{}, { host: "http://localhost" }, { host: "999.0.0.1" }, { port: 0 }, { port: 65536 }])
+  for (const invalid of [{}, { host: "http://localhost" }, { host: "999.0.0.1" }, { host: "fe80::1%eth0" }, { port: 0 }, { port: 65536 }])
     assert.equal((await f.call(path, "PUT", invalid, token)).status, 400);
   const saved = await f.call(path, "PUT", network, token);
   assert.deepEqual(await saved.json(), { ...network, port: live.port });

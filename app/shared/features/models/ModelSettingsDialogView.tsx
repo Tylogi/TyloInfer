@@ -5,7 +5,7 @@ import { SettingRow } from '@shared/ui/display';
 import { errorMessage } from '@shared/formatters';
 import type { SharedRuntimeApi } from '@shared/types/runtime-api';
 import { useSharedDisplay, useSharedJobStore } from '@shared/presentation';
-import { modelLoadState } from '@shared/features/models/ModelLoadProgress';
+import { activeInstanceFor, modelLoadState } from '@shared/features/models/ModelLoadProgress';
 
 
 import { ModelLoadPolicy } from '@shared/features/models/ModelLoadPolicy';
@@ -57,7 +57,7 @@ export function ModelSettingsDialogView({
   const artifact = catalog.artifacts.find(model => model.id === catalog.settingsModel);
   const name = artifact?.name;
   const defaultSection = artifact?.structured_decisions ? 'residency' : 'context';
-  const instance = catalog.instances?.find(model => (model.artifact_id ?? model.id) === artifact?.id && model.state !== 'failed');
+  const instance = activeInstanceFor(catalog.instances, artifact?.id);
   const jobs = useSharedJobStore(state => state.jobs);
   const load = artifact && modelLoadState(jobs, catalog, artifact, instance);
   const loaded = instance?.state === 'ready' || instance?.state === 'busy';
@@ -111,9 +111,7 @@ export function ModelSettingsDialogView({
         {loaded || wasLoaded.current ? <>
           <p className="configuration-effect">{tr('保存到服务端；应用上下文或 KV 更改会重载此模型并清除活动 KV。', 'Saved on the server. Applying context or KV changes reloads this model and clears its active KV cache.')}</p>
           {renderContext(name)}
-        </> : artifact ? <>
-          {renderLoadContext()}
-        </> : <p role="status">{tr('模型已不在本地目录中。', 'This model is no longer in the local catalog.')}</p>}
+        </> : renderLoadContext()}
       </section>
       <section role="tabpanel" id="model-settings-section-residency" aria-labelledby="model-settings-tab-residency" hidden={section !== 'residency'}>
         {loaded || wasLoaded.current ? <>

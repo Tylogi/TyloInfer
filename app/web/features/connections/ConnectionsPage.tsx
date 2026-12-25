@@ -70,7 +70,7 @@ export function ConnectionsPage() {
     return () => { mounted.current = false; };
   }, []);
   useEffect(() => {
-    if (studio) { setDraft(studio.config); applied.current = studio.config; }
+    if (studio && !applying.current) { setDraft(studio.config); applied.current = studio.config; }
     let active = true;
     setListener(undefined);
     void runtimeApi.runtimeListener().then(listener => {
@@ -131,10 +131,11 @@ export function ConnectionsPage() {
             const status = await configureStudio(draft);
             if (!current()) return;
             setStudio(status);
-            if (studio?.connection !== 'managed') {
+            if (status.connection !== 'managed' || status.service_url !== studio?.service_url ||
+                status.server?.server !== studio?.server?.server) {
               applied.current = status.config;
               setDraft(status.config);
-              setApplyState(null);
+              setApplyState(status.connection_error ? { error: true, text: status.connection_error } : null);
               if (status.reachable) await reloadService();
               return;
             }
@@ -189,8 +190,8 @@ export function ConnectionsPage() {
         if (credentialWritable) { setApiToken(token); credential = token.trim(); }
       }
       const reconnected = await reloadService();
-      applied.current = draft;
       if (mounted.current && reconnected) {
+        applied.current = draft;
         setCredentialWritable(false);
         setApplyState({ error: false, text: tr('已应用，无需重载模型', 'Applied without reloading models') });
       } else if (mounted.current) {
@@ -376,7 +377,7 @@ export function ConnectionsPage() {
             )}
             <ApiAuthenticationPanel />
           </div>
-          {applyState && <p className="server-apply-state" role={applyState.error ? 'alert' : 'status'}>{applyState.text}</p>}
+          {applyState && applyState.text !== studio?.connection_error && <p className="server-apply-state" role={applyState.error ? 'alert' : 'status'}>{applyState.text}</p>}
         </TMPanel>
         <InferencePolicyPanel />
       </div>

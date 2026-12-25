@@ -182,3 +182,11 @@ it('isolates next-load options by model and does not inherit the removed browser
   expect(readLoadContext('Model A').context_size).toBe(65536);
   expect(readLoadContext('Model B').context_size).toBeNull();
 });
+
+it('skips an empty legacy name and does not parse it as settings', () => {
+  const parse = vi.spyOn(JSON, 'parse');
+  try {
+    expect(readLoadContext('absent-id', '')).toEqual(DEFAULT_LOAD_CONTEXT);
+    expect(parse).not.toHaveBeenCalledWith('');
+  } finally { parse.mockRestore(); }
+});

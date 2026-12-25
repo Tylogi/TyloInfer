@@ -25,6 +25,7 @@ vi.mock('./RemoteRoutingPanel', () => ({ RemoteRoutingPanel: () => null }));
 vi.mock('../../studio', () => ({ isStudio: () => connection.desktop, studioCredential: async () => '', configureStudio: vi.fn() }));
 
 beforeEach(() => {
+  vi.spyOn(runtimeApi, 'modelAliases').mockResolvedValue({ aliases: {} });
   vi.spyOn(runtimeApi, 'runtimeListener').mockResolvedValue({ host: '127.0.0.1', configuredHost: '127.0.0.1', hostOverride: undefined, port: 8090, configuredPort: 8090, configurable: true, anthropic_port: 8090, shared_protocol_port: true });
   vi.spyOn(runtimeApi, 'authenticationPolicy').mockResolvedValue({ enabled: true, has_key: true });
   connection.desktop = false;
@@ -166,4 +167,39 @@ it.each(['offline', 'incompatible', 'external', 'confirmation_required'] as cons
   fireEvent.change(port, { target: { value: '8092' } });
   fireEvent.blur(port);
   await waitFor(() => expect(reloadService).toHaveBeenCalledOnce());
+});
+
+it('retries the same failed remote endpoint on Enter and blur', async () => {
+  connection.desktop = true;
+  connection.studio = { config: { mode: 'remote', local_service_port: 8090, remote_url: 'https://old.example' },
+    service_url: 'https://old.example', reachable: false, connection: 'offline', managed_pid: null };
+  vi.mocked(configureStudio).mockResolvedValue(connection.studio);
+  reloadService.mockResolvedValueOnce(false);
+  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  const address = screen.getByLabelText('Remote endpoint');
+  fireEvent.change(address, { target: { value: 'https://new.example' } });
+  fireEvent.keyDown(address, { key: 'Enter' });
+  expect(await screen.findByText(/reconnection failed/)).toBeVisible();
+  fireEvent.blur(address);
+  expect(await screen.findByText(/Applied without reloading/)).toBeVisible();
+  expect(reloadService).toHaveBeenCalledTimes(2);
+});
+
+it.each(['replacement', 'incompatible'])('uses the new identity and error after port recovery with a %s server', async outcome => {
+  connection.desktop = true;
+  const server = { version: '1', server: 'first', pid: 123, status: 'ok' as const };
+  connection.studio = { config: { mode: 'local', local_service_port: 8090, remote_url: 'http://127.0.0.1:8090' },
+    service_url: 'http://127.0.0.1:8090', reachable: true, connection: 'managed', managed_pid: 123, server };
+  vi.mocked(configureStudio).mockResolvedValue(outcome === 'replacement'
+    ? { ...connection.studio, server: { ...server, server: 'replacement' } }
+    : { ...connection.studio, server: null, connection: 'incompatible', reachable: false, connection_error: 'Wrong server version' });
+  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  const port = screen.getByRole('spinbutton', { name: 'OpenAI port' });
+  fireEvent.change(port, { target: { value: '8092' } });
+  fireEvent.blur(port);
+  if (outcome === 'replacement') await waitFor(() => expect(reloadService).toHaveBeenCalledOnce());
+  else {
+    expect(await screen.findByText('Wrong server version')).toBeVisible();
+    expect(reloadService).not.toHaveBeenCalled();
+  }
 });

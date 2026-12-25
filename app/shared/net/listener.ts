@@ -1,10 +1,15 @@
 export function normalizeHost(host: string): string {
   const value = host.trim().toLowerCase();
-  return value.startsWith('[') && value.endsWith(']') && value.includes(':') ? value.slice(1, -1) : value;
+  if (!value.includes(':')) return value;
+  const address = value.startsWith('[') && value.endsWith(']') ? value.slice(1, -1) : value;
+  const parsed = /^[a-f0-9:.]+$/.test(address) && URL.parse(`http://[${address}]`);
+  if (!parsed) throw new TypeError('Invalid IPv6 listener address');
+  return parsed.hostname.slice(1, -1);
 }
 
 export function isLoopbackHost(host: string): boolean {
-  const value = normalizeHost(host);
+  let value: string;
+  try { value = normalizeHost(host); } catch { return false; }
   if (value === 'localhost' || value === '::1') return true;
   const parts = value.split('.');
   return parts.length === 4 && parts[0] === '127' &&

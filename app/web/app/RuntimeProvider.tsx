@@ -96,7 +96,7 @@ export function RuntimeProvider({ children }: ChildrenProps) {
 
   useEffect(() => onAuthenticationRequired(requireAuthentication), [requireAuthentication]);
 
-  const refreshRuntime = useCallback(async (quiet = true): Promise<boolean> => {
+  const refreshOnce = useCallback(async (quiet = true): Promise<boolean> => {
     const version = ++requestVersion.current;
     const jobVersion = ++jobRequestVersion.current;
     const token = getApiToken();
@@ -146,7 +146,7 @@ export function RuntimeProvider({ children }: ChildrenProps) {
     } catch (cause) {
       if (mounted.current && version === requestVersion.current) {
         if (cause instanceof ApiError && cause.status === 401) {
-          if (token !== getApiToken()) return refreshRuntime(quiet);
+          if (token !== getApiToken()) return refreshOnce(quiet);
           requireAuthentication();
         } else setRefreshError(errorMessage(cause));
       }
@@ -155,6 +155,19 @@ export function RuntimeProvider({ children }: ChildrenProps) {
       if (mounted.current && version === requestVersion.current) setLoading(false);
     }
   }, [requireAuthentication]);
+
+  const latestRefresh = useRef<Promise<boolean> | null>(null);
+  const refreshRuntime = useCallback(async (quiet = true) => {
+    const connection = initializationVersion.current;
+    let pending = latestRefresh.current = refreshOnce(quiet);
+    // A superseded read finishes before the replacement has published its instances.
+    for (;;) {
+      const refreshed = await pending;
+      if (connection !== initializationVersion.current) return false;
+      if (pending === latestRefresh.current || !latestRefresh.current) return refreshed;
+      pending = latestRefresh.current;
+    }
+  }, [refreshOnce]);
 
   const reloadModelContext = useCallback(async (instanceId: string, contextSize: number | null, yarnEnabled?: boolean, qsaKvOffload?: QsaKvStorageSettings, kvQuantization?: KvQuantizationSettings, kvMemory?: KvMemorySettings) => {
     const version = initializationVersion.current;

@@ -1,8 +1,8 @@
 import { act, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { ModelLoadProgress } from '@shared/features/models/ModelLoadProgress';
+import { activeInstanceFor, ModelLoadProgress } from '@shared/features/models/ModelLoadProgress';
 import { useJobStore } from '../../stores/jobStore';
-import type { JobResource } from '@shared/types/api';
+import type { JobResource, RuntimeInstance } from '@shared/types/api';
 
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en }),
@@ -77,4 +77,14 @@ it('matches native artifact IDs and reports phases and deferred cancellation wit
   expect(screen.queryByText(/%/)).not.toBeInTheDocument();
   act(() => { useJobStore.setState({ jobs: [{ ...native, status: 'cancelling' }] }); });
   expect(screen.getByText('Cancelling after native loading returns')).toBeInTheDocument();
+});
+
+it('selects the live artifact for settings and draft controls when names collide', () => {
+  const instances = [
+    { id: 'other', model: 'same', state: 'ready' },
+    { id: 'main', model: 'same', state: 'failed' },
+    { id: 'worker', artifact_id: 'main', model: 'same', state: 'ready' },
+  ] as RuntimeInstance[];
+  expect(activeInstanceFor(instances, 'main')?.id).toBe('worker');
+  expect(activeInstanceFor(instances.slice(0, 2), 'main')).toBeUndefined();
 });

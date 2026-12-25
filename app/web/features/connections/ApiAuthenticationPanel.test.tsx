@@ -1,3 +1,5 @@
+import { useLayoutEffect } from 'react';
+import { ApiAuthenticationControls } from '@shared/features/connections/ApiAuthenticationControls';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ApiAuthenticationPanel } from './ApiAuthenticationPanel';
@@ -114,4 +116,17 @@ it('locks authentication controlled by the server environment', async () => {
   expect(await screen.findByText(/server environment/)).toBeVisible();
   expect(screen.getByLabelText('Authentication')).toBeDisabled();
   expect(screen.queryByLabelText('API Key')).toBeNull();
+});
+
+it('keeps the first change when the authentication policy has just enabled the control', () => {
+  function ImmediateSelection({ ready }: { ready: boolean }) {
+    useLayoutEffect(() => {
+      if (ready) fireEvent.change(screen.getByLabelText('Authentication'), { target: { value: 'api-key' } });
+    }, [ready]);
+    return <ApiAuthenticationControls policy={ready ? { enabled: false } : null} configure={vi.fn()} tr={(_zh, en) => en} />;
+  }
+  const view = render(<ImmediateSelection ready={false} />);
+  view.rerender(<ImmediateSelection ready />);
+  expect(screen.getByLabelText('Authentication')).toHaveValue('api-key');
+  expect(screen.getByLabelText('API Key')).toBeEnabled();
 });

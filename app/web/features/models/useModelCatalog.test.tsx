@@ -15,7 +15,7 @@ import { isStudio, selectLocalModelDirectory } from '../../studio';
 import { DEFAULT_LOAD_CONTEXT } from './loadContextDefaults';
 
 const state = vi.hoisted(() => ({
-  instances: [] as { id: string; model: string }[],
+  instances: [] as { id: string; model: string; state?: string }[],
   ready: false,
   connectionRevision: 0,
   refreshRuntime: vi.fn(),
@@ -353,6 +353,7 @@ describe('useModelCatalog', () => {
 
   it.each(['matching instance', 'failed refresh', 'completed refresh'])('clears a finishing load on %s', async outcome => {
     const refresh = Promise.withResolvers<void>();
+    state.instances = [{ id: artifact.id, model: artifact.name, state: 'failed' }];
     state.refreshRuntime.mockReturnValue(refresh.promise);
     const job: JobResource = { id: 'load', kind: 'model.load', status: 'running', payload: { model: artifact.name, model_id: artifact.id },
       progress: 0, cancel_requested: false, created_at: '', updated_at: '' };
@@ -360,7 +361,7 @@ describe('useModelCatalog', () => {
     act(() => { useJobStore.getState().setJobs([job]); });
     act(() => { useJobStore.getState().updateJob(job.id, { status: 'succeeded' }); });
     expect(result.current.finishingLoads.has(artifact.id)).toBe(true);
-    state.instances = [{ id: 'other', model: artifact.name }];
+    state.instances = [...state.instances, { id: 'other', model: artifact.name }];
     rerender();
     expect(result.current.finishingLoads.has(artifact.id)).toBe(true);
     expect(state.refreshRuntime).toHaveBeenCalledOnce();

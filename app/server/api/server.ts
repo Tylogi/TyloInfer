@@ -37,6 +37,11 @@ function anthropicModel(name: string) {
   return { id: name, type: "model", display_name: name, created_at: "1970-01-01T00:00:00Z" };
 }
 
+function listenerHost(host: string) {
+  try { return normalizeHost(host); }
+  catch { throw new ServerError(400, "invalid_host", "Expected an IP address or hostname"); }
+}
+
 type Id = { Params: { id: string } };
 type RequestId = { Params: { id: string; requestId: string } };
 
@@ -115,7 +120,7 @@ export class Api {
     if (body.port === undefined && body.host === undefined)
       throw new ServerError(400, "invalid_field", "Provide a host or port");
     const port = body.port === undefined ? saved.port : integer(body.port, "port", 1, 65535);
-    const host = normalizeHost(body.host === undefined ? saved.host : string(body.host, "host", 255));
+    const host = listenerHost(body.host === undefined ? saved.host : string(body.host, "host", 255));
     if (!isIP(host) && (!/[a-z]/i.test(host) || !host.replace(/\.$/, "").split(".").every(
       label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label),
     ))) throw new ServerError(400, "invalid_host", "Expected an IP address or hostname");
@@ -140,7 +145,7 @@ export class Api {
       throw new ServerError(503, "server_closing", "The server is shutting down");
     if (this.#binding)
       throw new ServerError(409, "listener_changing", "The listening address is already changing");
-    host = normalizeHost(host);
+    host = listenerHost(host);
     if (this.#server && host === this.#host && port === this.#port) {
       if (persist) this.#options.database.setSetting("listener", this.address);
       return this.address;

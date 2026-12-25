@@ -15,7 +15,7 @@ function key(model?: string) {
 
 export function readLoadContext(model?: string, legacyName?: string): LoadContextDefaults {
   try {
-    const value = JSON.parse(localStorage.getItem(key(model)) ?? (legacyName && localStorage.getItem(key(legacyName))) ?? '{}');
+    const value = JSON.parse(localStorage.getItem(key(model)) ?? (legacyName ? localStorage.getItem(key(legacyName)) : null) ?? '{}');
     if (!value || typeof value !== 'object' || Array.isArray(value)) return structuredClone(DEFAULT_LOAD_CONTEXT);
     const result = structuredClone(DEFAULT_LOAD_CONTEXT);
     if (Number.isSafeInteger(value.context_size) && value.context_size >= 512 && value.context_size <= 2147483647)

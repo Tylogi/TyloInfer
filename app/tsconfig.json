@@ -44,6 +44,7 @@
     "desktop/**/*.cts",
     "server/**/*.ts",
     "plugins/host/*.ts",
+    "shared/net/**/*.ts",
     "shared/inference/**/*.ts"
   ],
   "exclude": [

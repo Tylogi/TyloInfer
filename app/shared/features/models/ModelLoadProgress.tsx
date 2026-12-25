@@ -4,6 +4,10 @@ import { modelLoadMetrics, ModelLoadProgressView } from '@shared/features/models
 import type { JobProgress, ModelArtifact, RuntimeInstance } from '@shared/types/api';
 import type { ModelCatalog } from '@shared/types/catalog';
 
+export function activeInstanceFor(instances: readonly RuntimeInstance[] | undefined, id?: string) {
+  return instances?.find(item => (item.artifact_id ?? item.id) === id && item.state !== 'failed');
+}
+
 export function findModelLoadJob(jobs: JobProgress[], model: string, artifactId?: string, artifactNames?: Record<string, string>) {
   return jobs.find(item => item.kind === 'model.load'
     && (artifactId && (item.payload.model_id ?? item.payload.artifact_id)

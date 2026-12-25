@@ -132,6 +132,24 @@ describe('RuntimeProvider 故障状态', () => {
     expect(startLocalStudio).toHaveBeenCalledTimes(calls + 1);
   });
 
+  it('waits for the winning refresh before clearing pending load indicators', async () => {
+    render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
+    await waitFor(() => expect(capturedRuntime.ready).toBe(true));
+    const first = Promise.withResolvers<RuntimeInstance[]>(), winner = Promise.withResolvers<RuntimeInstance[]>();
+    vi.mocked(runtimeApi.runtimeInstances).mockReturnValueOnce(first.promise).mockReturnValueOnce(winner.promise);
+    const done = vi.fn();
+    await act(async () => {
+      const old = capturedRuntime.refreshRuntime().then(done);
+      const latest = capturedRuntime.refreshRuntime();
+      first.resolve([]);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(done).not.toHaveBeenCalled();
+      winner.resolve([]);
+      await Promise.all([old, latest]);
+    });
+    expect(done).toHaveBeenCalledWith(true);
+  });
+
   it('retries a late 401 from a refresh using the previous key', async () => {
     render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
     await waitFor(() => { expect(capturedRuntime.ready).toBe(true); });

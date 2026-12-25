@@ -22,6 +22,7 @@ export class Database {
   }
 
   private initialize(): void {
+    this.connection.exec("PRAGMA busy_timeout=5000");
     const application = this.connection
       .prepare("PRAGMA application_id")
       .get() as { application_id: number };
@@ -41,7 +42,7 @@ export class Database {
       );
     }
     this.connection
-      .exec(`PRAGMA application_id=${APPLICATION_ID}; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
+      .exec(`PRAGMA application_id=${APPLICATION_ID}; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
   }
 

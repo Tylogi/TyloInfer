@@ -1,5 +1,6 @@
-import { createInterface } from 'node:readline';
-import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { DatabaseSync } from 'node:sqlite';
+import { join, toNamespacedPath } from 'node:path';
 import { Database } from '../../shared/inference/db/database.ts';
 import { clientOriginForListener, isLoopbackHost, normalizeHost } from '../../shared/net/listener.ts';
 import type { Abortable } from 'node:events';
@@ -74,17 +75,24 @@ function catalogPath({ paths }: ConnectionDependencies) {
   return join(paths.serverDir ?? paths.dataDir, 'server.sqlite');
 }
 
+function savedListenerHost(path: string) {
+  const database = new DatabaseSync(toNamespacedPath(path), { readOnly: true });
+  try {
+    database.exec('PRAGMA busy_timeout=1000');
+    const row = database.prepare("SELECT value FROM settings WHERE key='listener'").get();
+    const host = typeof row?.value === 'string' && JSON.parse(row.value)?.host;
+    if (typeof host === 'string' && host.trim() && /^[a-z0-9.:[\]_-]+$/i.test(host.trim()))
+      return normalizeHost(host);
+  } finally { database.close(); }
+}
+
 function serviceUrl(deps: ConnectionDependencies, config: StudioConfig) {
   if (config.mode === 'remote') return config.remote_url;
   if (deps.state.serverInput) return deps.state.serverInput.url;
-  const path = catalogPath(deps);
-  let host = '127.0.0.1';
-  if (deps.fs.existsSync(path)) {
-    const database = new Database(path);
-    try { host = database.getSetting('listener', { host }).host; }
-    finally { database.close(); }
-  }
-  return clientOriginForListener(host, config.local_service_port);
+  let host;
+  try { host = savedListenerHost(catalogPath(deps)); }
+  catch { /* A missing, busy or unreadable catalog must not prevent a status probe. */ }
+  return clientOriginForListener(host ?? '127.0.0.1', config.local_service_port);
 }
 
 export function saveLocalPort(deps: ConnectionDependencies, config: StudioConfig, liveUrl: string) {
@@ -124,6 +132,7 @@ export function loadConfig({ fs, dataDir }: ConfigStore) {
 }
 
 export function saveConfig({ fs, dataDir }: ConfigStore, config: StudioConfig) {
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   fs.writeFileSync(`${dataDir}/${CONFIG_FILE}`, `${JSON.stringify(config, null, 2)}\n`);
 }
 
@@ -295,6 +304,33 @@ export async function studioFetchJson(
   return response;
 }
 
+function startupListener({ fs }: FileSystemAccess, path: string, offset: number, instanceId: string) {
+  let partial = '';
+  const buffer = Buffer.alloc(8192);
+  return () => {
+    const file = fs.openSync(path, 'r');
+    try {
+      const end = fs.fstatSync(file).size;
+      while (offset < end) {
+        const count = fs.readSync(file, buffer, 0, Math.min(buffer.length, end - offset), offset);
+        if (!count) break;
+        offset += count;
+        const lines = (partial + buffer.toString('utf8', 0, count)).split('\n');
+        partial = lines.pop()!;
+        for (const line of lines) {
+          if (!line.startsWith('{')) continue;
+          let message;
+          try { message = JSON.parse(line); } catch { continue; }
+          if (message?.event !== 'listening' || message.server !== instanceId) continue;
+          if (typeof message.host !== 'string' || !message.host.trim() || !Number.isInteger(message.port) ||
+              message.port < 1 || message.port > 65535) throw new Error('Invalid server listening address');
+          return clientOriginForListener(message.host, message.port);
+        }
+      }
+    } finally { fs.closeSync(file); }
+  };
+}
+
 export async function startLocal(
   deps: CoreDependencies, config: StudioConfig, { signal }: Abortable = {},
 ): Promise<StudioStatus> {
@@ -334,79 +370,58 @@ export async function startLocal(
   });
 
   const logFd = openLog({ fs }, logPath);
-  const logOffset = fs.fstatSync(logFd).size;
+  let logOffset: number;
   let child: ChildProcess;
   try {
+    logOffset = fs.fstatSync(logFd).size;
     child = spawn(program, args, {
       cwd: dataDir, env,
-      stdio: ['pipe', 'pipe', logFd],
+      stdio: ['pipe', logFd, logFd],
       detached: true, // keep the server alive across Studio restarts; stdin EOF stops it
       windowsHide: true,
     });
-  } catch (error) {
-    fs.closeSync(logFd);
-    throw error;
-  }
+  } finally { fs.closeSync(logFd); }
   state.serverChild = child;
   state.serverExited = null;
   const stdin = child.stdin!;
   state.serverInput = { url, pid: child.pid, instanceId, stdin };
   stdin.on('error', () => { /* EPIPE once the server exits: stdin EOF is the stop signal */ });
-  const log = fs.createWriteStream(logPath, { fd: logFd });
-  const ready = Promise.withResolvers<string>();
-  const stdout = child.stdout!;
-  stdout.on('error', error => { log.end(); ready.reject(error); });
-  stdout.pipe(log);
-  const lines = createInterface({ input: stdout });
-  const listening = (line: string) => {
-    let message;
-    try { message = JSON.parse(line); } catch { return; } // ordinary log line
-    if (message?.event !== 'listening' || message.server !== instanceId) return;
-    if (typeof message.host !== 'string' || !message.host || !Number.isInteger(message.port) ||
-        message.port < 1 || message.port > 65535) {
-      ready.reject(new Error('Invalid server listening address'));
-      return;
-    }
-    ready.resolve(clientOriginForListener(message.host, message.port));
-  };
-  lines.on('line', listening);
-  log.on('error', error => {
-    stdout.resume();
-    ready.reject(error);
-    console.error('Failed to write server log', error);
-  });
+  let failure: Error | undefined;
   child.once('exit', code => {
     if (state.serverChild === child) state.serverExited = code ?? -1;
-    ready.reject(new Error(`TyloInfer Server could not start (exit ${code ?? -1}).`));
+    failure = new Error(`TyloInfer Server could not start (exit ${code ?? -1}).`);
   });
   child.on('error', error => {
     if (state.serverChild === child) state.serverExited = -1;
-    ready.reject(new Error(`failed to start TyloInfer Server: ${error.message}`));
+    failure = new Error(`failed to start TyloInfer Server: ${error.message}`);
   });
-  const timer = setTimeout(() => ready.reject(new Error('TyloInfer Server did not become ready within 30 minutes.')), STARTUP_TIMEOUT_MS);
-  const abort = () => ready.reject(signal?.reason);
-  signal?.addEventListener('abort', abort, { once: true });
   try {
-    signal?.throwIfAborted();
-    const origin = await ready.promise;
-    if (!state.serverInput || state.serverInput.instanceId !== instanceId || state.serverExited !== null)
-      throw new Error('TyloInfer Server stopped during startup.');
-    state.serverInput.url = origin;
-    const status = await statusFor(deps, config);
-    signal?.throwIfAborted();
-    if (status.connection !== 'managed')
-      throw new Error(status.connection_error ?? 'Studio could not confirm the new server identity.');
-    return status;
+    const listening = startupListener({ fs }, logPath, logOffset, instanceId);
+    const deadline = Date.now() + STARTUP_TIMEOUT_MS;
+    let announced = false;
+    while (Date.now() < deadline) {
+      signal?.throwIfAborted();
+      if (failure) throw failure;
+      if (state.serverInput?.instanceId !== instanceId) throw new Error('TyloInfer Server stopped during startup.');
+      if (!announced) {
+        const origin = listening();
+        if (origin) { state.serverInput.url = origin; announced = true; }
+      }
+      // Older servers can be identified on the configured endpoint without a log event.
+      const status = await statusFor(deps, config);
+      signal?.throwIfAborted();
+      if (failure) throw failure;
+      if (status.connection === 'managed') return status;
+      if (announced && status.connection !== 'offline')
+        throw new Error(status.connection_error ?? 'Studio could not confirm the new server identity.');
+      await delay(100, undefined, { signal });
+    }
+    throw new Error('TyloInfer Server did not become ready within 30 minutes.');
   } catch (error) {
     releaseServer(state, child.pid);
     if (state.serverChild === child) { state.serverChild = null; state.serverExited = null; }
     if (signal?.aborted || !(error instanceof Error)) throw error;
     throw new Error(startupFailure({ fs }, logPath, logOffset, error.message), { cause: error });
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', abort);
-    lines.close();
-    stdout.resume();
   }
 }
 
@@ -457,11 +472,11 @@ export async function configure(deps: CoreDependencies, rawConfig: StudioConfig)
         return { ...status, config };
       }
       if (state.serverChild) await stopOwnedServer(state);
-      saveConfig(store, config);
     }
     let status = await statusFor(deps, config);
     if (config.mode === 'local' && status.connection === 'offline') status = await startLocal(deps, config);
     if (status.connection === 'managed') saveLocalPort(deps, config, status.service_url);
+    else if (config.mode === 'local' && status.connection === 'incompatible') return { ...status, config: previous };
     else saveConfig(store, config);
     return status;
   });

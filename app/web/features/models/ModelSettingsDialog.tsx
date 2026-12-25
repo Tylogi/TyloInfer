@@ -7,6 +7,7 @@ import { getApiBaseUrl } from '../../shared/api/client';
 import { ModelContextSettings } from '../runtime/ModelContextSettings';
 import { jevEndpoint } from '../runtime/endpoint';
 import { ModelLoadContext } from './ModelLoadContext';
+import { activeInstanceFor } from '@shared/features/models/ModelLoadProgress';
 import { ModelSettingsDialogView } from '@shared/features/models/ModelSettingsDialogView';
 import { MtpAccelerationControls, flashNextDraft } from '@shared/features/models/MtpAccelerationControls';
 import { useNavigate } from 'react-router';
@@ -20,7 +21,7 @@ export function ModelSettingsDialog({ catalog }: ModelSettingsDialogProps) {
   const { refreshRuntime, studio } = useRuntime();
   const connectionScope = useConnectionScope();
   const artifact = catalog.artifacts.find(model => model.id === catalog.settingsModel);
-  const instance = catalog.instances.find(item => (item.artifact_id ?? item.id) === artifact?.id && item.state !== 'failed');
+  const instance = activeInstanceFor(catalog.instances, artifact?.id);
   const { tr } = useSettings();
   const addJob = useJobStore(state => state.addJob);
   const downloadPending = useJobStore(state => state.jobs.some(job => job.kind === 'download.huggingface'

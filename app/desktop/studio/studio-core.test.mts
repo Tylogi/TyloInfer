@@ -226,9 +226,9 @@ test('Studio starts and stops its bundled Server', async t => {
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(resourceDir, { recursive: true });
   const bundled = bundleServer(resourceDir);
-  const fakeChild = Object.assign(new ChildProcess(), { pid: 4242, stdin: new PassThrough(), stdout: new PassThrough() });
+  const fakeChild = Object.assign(new ChildProcess(), { pid: 4242, stdin: new PassThrough() });
   const spawn = t.mock.fn<CoreDependencies['spawn']>(() => {
-    fakeChild.stdout.end(JSON.stringify({ event: 'listening', server: identity().server, host: '127.0.0.1', port: 18811 }) + '\n');
+    // Legacy servers may write no startup event.
     fakeChild.stdin.once('finish', () => fakeChild.emit('exit', 0));
     return fakeChild;
   });
@@ -295,18 +295,29 @@ test('startLocal reports a fast server death with only this-launch logs', async 
   fs.mkdirSync(resourceDir, { recursive: true });
   bundleServer(resourceDir);
   fs.writeFileSync(path.join(dataDir, LOG_FILE), 'old launch text\n');
-  const fakeChild = Object.assign(new ChildProcess(), { pid: 7, stdin: new PassThrough(), stdout: new PassThrough() });
+  const fakeChild = Object.assign(new ChildProcess(), { pid: 7, stdin: new PassThrough() });
   const deps: CoreDependencies = {
     fs, state: createStudioState(), env: { PATH: '/usr/bin' },
     randomUUID: () => '22f0c4a2-9a5e-4c73-b3a8-8f0a1f6e1c11',
     paths: { dataDir, execPath: `${directory}/TyloInfer`, resourceDir },
     platform: 'linux', expectedVersion: VERSION,
-    spawn: () => { fakeChild.stdout.end(); setTimeout(() => fakeChild.emit('exit', 1), 0); return fakeChild; },
+    spawn: (_, __, options) => {
+      const fd = options.stdio?.[1];
+      assert.ok(typeof fd === 'number');
+      fs.writeSync(fd, 'diagnostic before exit\n');
+      setTimeout(() => fakeChild.emit('exit', 1), 0);
+      return fakeChild;
+    },
     fetchImpl: async () => { throw new TypeError('connection refused'); },
   };
   await assert.rejects(
     startLocal(deps, { ...defaultConfig(), local_service_port: 18812 }),
-    /could not start \(exit 1\)/,
+    (error: Error) => {
+      assert.match(error.message, /could not start \(exit 1\)/);
+      assert.match(error.message, /diagnostic before exit/);
+      assert.doesNotMatch(error.message, /old launch/);
+      return true;
+    },
   );
   assert.equal(deps.state.serverChild, null);
   assert.equal(deps.state.serverInput, null);
@@ -447,12 +458,15 @@ test('listener origins distinguish wildcard, loopback and network addresses', ()
   for (const [host, target, loopback] of [
     ['localhost', 'localhost', true], ['127.0.0.1', '127.0.0.1', true], ['127.8.9.10', '127.8.9.10', true],
     ['0.0.0.0', '127.0.0.1', false], ['::', '[::1]', false], ['::1', '[::1]', true], ['[::1]', '[::1]', true],
+    ['::0', '[::1]', false], ['0:0:0:0:0:0:0:0', '[::1]', false],
+    ['::0001', '[::1]', true], ['0:0:0:0:0:0:0:1', '[::1]', true],
     ['192.168.1.2', '192.168.1.2', false], ['2001:db8::2', '[2001:db8::2]', false], ['gpu.example', 'gpu.example', false],
   ] as const) {
     assert.equal(clientOriginForListener(host, 8090), `http://${target}:8090`);
     assert.equal(isLoopbackHost(host), loopback);
   }
-  for (const invalid of ['127.999.1.1', '127.0.0.1.example', '[localhost]', '127.0.00.1'])
+  assert.throws(() => clientOriginForListener('fe80::1%en0', 8090), /IPv6/);
+  for (const invalid of ['::1%en0', '127.999.1.1', '127.0.0.1.example', '[localhost]', '127.0.00.1'])
     assert.equal(isLoopbackHost(invalid), false);
 });
 
@@ -467,7 +481,7 @@ for (const [previous, host, url] of [
   const database = new Database(path.join(serverDir, 'server.sqlite'));
   t.after(() => database.close());
   database.setSetting('listener', { host: '127.0.0.2', port: 8090 });
-  const child = Object.assign(new ChildProcess(), { pid: 4242, stdin: new PassThrough(), stdout: new PassThrough() });
+  const child = Object.assign(new ChildProcess(), { pid: 4242, stdin: new PassThrough() });
   const probes: string[] = [];
   const deps: CoreDependencies = {
     ...localDeps(dataDir), platform: 'linux', paths: { ...localDeps(dataDir).paths, serverDir },
@@ -480,10 +494,12 @@ for (const [previous, host, url] of [
     },
     spawn: (_, args, options) => {
       assert.equal(args[args.indexOf('--port') + 1], '9100');
-      assert.equal(options.stdio?.[1], 'pipe');
+      const fd = options.stdio?.[1];
+      assert.ok(typeof fd === 'number');
+      assert.deepEqual(options.stdio, ['pipe', fd, fd]);
       const event = JSON.stringify({ event: 'listening', server: identity().server, host, port: 9123 });
-      child.stdout.write('booting\n' + event.slice(0, 15));
-      child.stdout.end(event.slice(15) + '\n');
+      fs.writeSync(fd, 'booting\n' + event.replace(identity().server, 'another') + '\n' + event.slice(0, 15));
+      setTimeout(() => fs.appendFileSync(path.join(serverDir, LOG_FILE), event.slice(15) + '\n'), 10);
       return child;
     },
   };
@@ -509,4 +525,57 @@ test('external and unconfirmed listeners reject local port edits', async t => {
     assert.equal(loadConfig({ fs, dataDir }).local_service_port, 8090);
     await connectExisting(deps, identity().server, identity().pid);
   }
+});
+
+test('host probes read a busy WAL without writes and tolerate missing or broken settings', async t => {
+  const dataDir = tempDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const file = path.join(dataDir, 'server.sqlite');
+  const deps = { ...localDeps(dataDir), state: createStudioState(), fetchImpl: async () => { throw new Error('offline'); } };
+  const origin = async () => (await statusFor(deps, defaultConfig())).service_url;
+  const fallback = 'http://127.0.0.1:8090';
+  assert.equal(await origin(), fallback);
+  assert.equal(fs.existsSync(file), false);
+  const db = new Database(file);
+  try {
+    db.setSetting('listener', { host: '::0001' });
+    db.connection.exec('BEGIN IMMEDIATE');
+    assert.equal(await origin(), 'http://[::1]:8090');
+    db.connection.exec('ROLLBACK');
+    for (const host of [null, '', '   ', 1, '::1%zone']) {
+      db.setSetting('listener', { host });
+      assert.equal(await origin(), fallback);
+    }
+    db.connection.exec("UPDATE settings SET value='{' WHERE key='listener'");
+    assert.equal(await origin(), fallback);
+  } finally { db.close(); }
+  fs.writeFileSync(file, 'corrupt');
+  assert.equal(await origin(), fallback);
+});
+
+test('failed and incompatible port changes retain the previous config and close log descriptors', async t => {
+  const root = tempDir(), dataDir = path.join(root, 'new', 'studio');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  saveConfig({ fs, dataDir }, defaultConfig());
+  bundleServer(dataDir);
+  let fd: number | undefined;
+  const deps: CoreDependencies = {
+    ...localDeps(dataDir), state: createStudioState(), platform: 'linux', randomUUID: () => identity().server,
+    fetchImpl: async () => { throw new Error('offline'); },
+    spawn: (_, __, options) => {
+      fd = options.stdio?.[1] as number;
+      throw new Error('spawn failed');
+    },
+  };
+  const next = { ...defaultConfig(), local_service_port: 9111 };
+  await assert.rejects(configure(deps, next), /spawn failed/);
+  assert.ok(typeof fd === 'number');
+  assert.throws(() => fs.fstatSync(fd!), { code: 'EBADF' });
+  assert.deepEqual(loadConfig({ fs, dataDir }), defaultConfig());
+  deps.fetchImpl = async () => jsonResponse(identity({ version: 'old' }));
+  const status = await configure(deps, next);
+  assert.equal(status.connection, 'incompatible');
+  assert.match(status.connection_error!, /Incompatible/);
+  assert.deepEqual(status.config, defaultConfig());
+  assert.deepEqual(loadConfig({ fs, dataDir }), defaultConfig());
 });
