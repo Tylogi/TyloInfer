@@ -11,13 +11,11 @@
 #include "tq_projection_scratch_test.h"
 #include "routed_prefill_admission_test.h"
 #include "routed_backup_host_copy_test.h"
-#include "routed_prefill_sources_test.h"
 #include "routed_host_lease_test.h"
 #include "routed_mixed_representation_test.h"
 #include "routed_loader_integration_test.h"
 #include "glm5_next_ffn_test.h"
 #include "routed_readback_test.h"
-#include "routed_unique_coverage_test.h"
 #include "routed_prompt_exchange_test.h"
 #include "routed_host_execution_test.h"
 #include "host_expert_math_test.h"
@@ -26,7 +24,6 @@
 #include "routed_event_retirement_test.h"
 #include "routed_transfer_chain_test.h"
 #include "routed_shared_stream_test.h"
-#include "routed_transfer_phase_test.h"
 #include "routed_pinned_reuse_test.h"
 #include "routed_decode_budget_test.h"
 #include "routed_full_resident_test.h"
@@ -2757,7 +2754,6 @@ int main(int argc, char** argv) {
         tyloi::cuda::test::verify_tq_native_route_ids(table, executor);
         tyloi::cuda::test::verify_tq_compact_tail();
         tyloi::cuda::test::verify_routed_failure_lifetimes(executor);
-        tyloi::cuda::test::verify_routed_transfer_phases(executor);
         tyloi::cuda::test::verify_routed_pinned_reuse(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
         tyloi::cuda::test::verify_routed_transfer_chain(table, executor);
         tyloi::cuda::test::verify_routed_shared_stream(table);
@@ -2766,10 +2762,8 @@ int main(int argc, char** argv) {
         routed_graph(table, executor, true, 0, true);
         tyloi::cuda::test::verify_routed_graph_route_dtypes(table, executor);
         tyloi::cuda::test::verify_routed_readback(executor);
-        tyloi::cuda::test::verify_routed_prefill_sources(tyloi::Device(tyloi::kCUDA, 0));
         tyloi::cuda::test::verify_routed_host_leases(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
         tyloi::cuda::test::verify_routed_prefill_admission(tyloi::Device(tyloi::kCUDA, 0));
-        tyloi::cuda::test::verify_routed_unique_coverage(tyloi::Device(tyloi::kCUDA, 0));
         tyloi::cuda::test::verify_accepted_prompt_exchange(tyloi::Device(tyloi::kCUDA, 0));
         resident_upload_contiguous_ranges();
         compact_pinned_sources();

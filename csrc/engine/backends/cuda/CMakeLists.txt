@@ -846,9 +846,7 @@ if(BUILD_TESTING)
     add_test(NAME tyloinfer-cuda-qsa-causal-pending-test
         COMMAND tyloinfer-cuda-qsa-tq-cache-test ${CMAKE_CURRENT_BINARY_DIR}/qsa-causal-test-data --causal-views-only)
     set_tests_properties(tyloinfer-cuda-qsa-causal-pending-test PROPERTIES SKIP_RETURN_CODE 77)
-    add_executable(tyloinfer-cuda-gguf-runtime-test
-        ${TYLOINFER_CUDA_ROOT}/tests/gguf_runtime_test.cpp
-        ${TYLOINFER_CUDA_ROOT}/tests/gguf_iq_codebook_test.cu)
+    add_executable(tyloinfer-cuda-gguf-runtime-test ${TYLOINFER_CUDA_ROOT}/tests/gguf_runtime_test.cpp)
     add_executable(tyloinfer-cuda-dflash2-test ${TYLOINFER_CUDA_ROOT}/tests/dflash2_test.cpp)
     add_executable(tyloinfer-cuda-gguf-window-test ${TYLOINFER_CUDA_ROOT}/tests/gguf_window_test.cpp)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-gguf-window-test)
@@ -913,19 +911,8 @@ if(BUILD_TESTING)
     target_include_directories(tyloinfer-cuda-gguf-runtime-test PRIVATE
         ${PROJECT_SOURCE_DIR}/components/strata/include)
     target_compile_definitions(tyloinfer-cuda-gguf-runtime-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    set_target_properties(tyloinfer-cuda-gguf-runtime-test PROPERTIES
-        CUDA_ARCHITECTURES "${TYLOINFER_CUDA_ARCHITECTURES}"
-        CUDA_RUNTIME_LIBRARY Shared
-        CUDA_STANDARD 20
-        CUDA_STANDARD_REQUIRED ON)
-    target_compile_options(tyloinfer-cuda-gguf-runtime-test PRIVATE
-        "$<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>")
     if(MSVC)
-        target_compile_options(tyloinfer-cuda-gguf-runtime-test PRIVATE
-            "$<$<COMPILE_LANGUAGE:CXX>:/EHsc>"
-            "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/EHsc>"
-            "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/Zc:preprocessor>"
-            "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>")
+        target_compile_options(tyloinfer-cuda-gguf-runtime-test PRIVATE /EHsc)
     endif()
     add_test(NAME tyloinfer-cuda-gguf-iq-codebooks COMMAND tyloinfer-cuda-gguf-quant-test --iq-codebook-check)
     add_test(NAME tyloinfer-cuda-gguf-quad-storage COMMAND tyloinfer-cuda-gguf-small-window-fusion-test --quad-storage-check)
