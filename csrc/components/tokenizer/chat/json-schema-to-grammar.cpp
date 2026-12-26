@@ -14,7 +14,8 @@
 
 using json = nlohmann::ordered_json;
 
-static std::string build_repetition(const std::string & item_rule, int min_items, int max_items, const std::string & separator_rule = "") {
+static std::string build_repetition(const std::string& item_rule, int min_items, int max_items,
+                                    const std::string& separator_rule = "") {
     auto has_max = max_items != std::numeric_limits<int>::max();
 
     if (max_items == 0) {
@@ -34,14 +35,17 @@ static std::string build_repetition(const std::string & item_rule, int min_items
         return item_rule + "{" + std::to_string(min_items) + "," + (has_max ? std::to_string(max_items) : "") + "}";
     }
 
-    auto result = item_rule + " " + build_repetition("(" + separator_rule + " " + item_rule + ")", min_items == 0 ? 0 : min_items - 1, has_max ? max_items - 1 : max_items);
+    auto result = item_rule + " " +
+                  build_repetition("(" + separator_rule + " " + item_rule + ")", min_items == 0 ? 0 : min_items - 1,
+                                   has_max ? max_items - 1 : max_items);
     if (min_items == 0) {
         result = "(" + result + ")?";
     }
     return result;
 }
 
-static void build_min_max_int(int64_t min_value, int64_t max_value, std::stringstream & out, int decimals_left = 16, bool top_level = true) {
+static void build_min_max_int(int64_t min_value, int64_t max_value, std::stringstream& out, int decimals_left = 16,
+                              bool top_level = true) {
     auto has_min = min_value != std::numeric_limits<int64_t>::min();
     auto has_max = max_value != std::numeric_limits<int64_t>::max();
 
@@ -69,8 +73,8 @@ static void build_min_max_int(int64_t min_value, int64_t max_value, std::strings
         }
         out << "}";
     };
-    std::function<void(const std::string_view &, const std::string_view &)> uniform_range =
-        [&](const std::string_view & from, const std::string_view & to) {
+    std::function<void(const std::string_view&, const std::string_view&)> uniform_range =
+        [&](const std::string_view& from, const std::string_view& to) {
             size_t i = 0;
             while (i < from.length() && i < to.length() && from[i] == to[i]) {
                 i++;
@@ -159,7 +163,8 @@ static void build_min_max_int(int64_t min_value, int64_t max_value, std::strings
     if (has_min) {
         if (min_value < 0) {
             out << "\"-\" (";
-            build_min_max_int(std::numeric_limits<int64_t>::min(), -min_value, out, decimals_left, /* top_level= */ false);
+            build_min_max_int(std::numeric_limits<int64_t>::min(), -min_value, out, decimals_left,
+                              /* top_level= */ false);
             out << ") | [0] | [1-9] ";
             more_digits(0, decimals_left - 1);
         } else if (min_value == 0) {
@@ -194,7 +199,8 @@ static void build_min_max_int(int64_t min_value, int64_t max_value, std::strings
             }
             digit_range(c, c);
             out << " (";
-            build_min_max_int(std::stoll(min_s.substr(1)), std::numeric_limits<int64_t>::max(), out, less_decimals, /* top_level= */ false);
+            build_min_max_int(std::stoll(min_s.substr(1)), std::numeric_limits<int64_t>::max(), out, less_decimals,
+                              /* top_level= */ false);
             out << ")";
             if (c < '9') {
                 out << " | ";
@@ -216,7 +222,8 @@ static void build_min_max_int(int64_t min_value, int64_t max_value, std::strings
             build_min_max_int(0, max_value, out, decimals_left, /* top_level= */ true);
         } else {
             out << "\"-\" (";
-            build_min_max_int(-max_value, std::numeric_limits<int64_t>::max(), out, decimals_left, /* top_level= */ false);
+            build_min_max_int(-max_value, std::numeric_limits<int64_t>::max(), out, decimals_left,
+                              /* top_level= */ false);
             out << ")";
         }
         return;
@@ -236,34 +243,43 @@ static std::unordered_map<std::string, BuiltinRule> PRIMITIVE_RULES = {
     {"boolean", {"(\"true\" | \"false\")", {}}},
     {"decimal-part", {"[0-9]{1,16}", {}}},
     {"integral-part", {"[0] | [1-9] [0-9]{0,15}", {}}},
-    {"number", {"(\"-\"? integral-part) (\".\" decimal-part)? ([eE] [-+]? integral-part)?", {"integral-part", "decimal-part"}}},
+    {"number",
+     {"(\"-\"? integral-part) (\".\" decimal-part)? ([eE] [-+]? integral-part)?", {"integral-part", "decimal-part"}}},
     {"integer", {"(\"-\"? integral-part)", {"integral-part"}}},
-    {"value", {"object | array | string | number | boolean | null", {"object", "array", "string", "number", "boolean", "null"}}},
-    {"object", {"\"{\" space ( string \":\" space value (\",\" space string \":\" space value)* )? space \"}\"", {"string", "value"}}},
+    {"value",
+     {"object | array | string | number | boolean | null", {"object", "array", "string", "number", "boolean", "null"}}},
+    {"object",
+     {"\"{\" space ( string \":\" space value (\",\" space string \":\" space value)* )? space \"}\"",
+      {"string", "value"}}},
     {"array", {"\"[\" space ( value (\",\" space value)* )? space \"]\"", {"value"}}},
-    {"uuid", {"\"\\\"\" [0-9a-fA-F]{8} \"-\" [0-9a-fA-F]{4} \"-\" [0-9a-fA-F]{4} \"-\" [0-9a-fA-F]{4} \"-\" [0-9a-fA-F]{12} \"\\\"\"", {}}},
-    {"char",   {"[^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})", {}}},
+    {"uuid",
+     {"\"\\\"\" [0-9a-fA-F]{8} \"-\" [0-9a-fA-F]{4} \"-\" [0-9a-fA-F]{4} \"-\" [0-9a-fA-F]{4} \"-\" [0-9a-fA-F]{12} "
+      "\"\\\"\"",
+      {}}},
+    {"char", {"[^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})", {}}},
     {"string", {"\"\\\"\" char* \"\\\"\"", {"char"}}},
     {"null", {"\"null\"", {}}},
 };
 
 static std::unordered_map<std::string, BuiltinRule> STRING_FORMAT_RULES = {
     {"date", {"[0-9]{4} \"-\" ( \"0\" [1-9] | \"1\" [0-2] ) \"-\" ( \"0\" [1-9] | [1-2] [0-9] | \"3\" [0-1] )", {}}},
-    {"time", {"([01] [0-9] | \"2\" [0-3]) \":\" [0-5] [0-9] \":\" [0-5] [0-9] ( \".\" [0-9]{3} )? ( \"Z\" | ( \"+\" | \"-\" ) ( [01] [0-9] | \"2\" [0-3] ) \":\" [0-5] [0-9] )", {}}},
+    {"time",
+     {"([01] [0-9] | \"2\" [0-3]) \":\" [0-5] [0-9] \":\" [0-5] [0-9] ( \".\" [0-9]{3} )? ( \"Z\" | ( \"+\" | \"-\" ) "
+      "( [01] [0-9] | \"2\" [0-3] ) \":\" [0-5] [0-9] )",
+      {}}},
     {"date-time", {"date \"T\" time", {"date", "time"}}},
     {"date-string", {"\"\\\"\" date \"\\\"\"", {"date"}}},
     {"time-string", {"\"\\\"\" time \"\\\"\"", {"time"}}},
-    {"date-time-string", {"\"\\\"\" date-time \"\\\"\"", {"date-time"}}}
-};
+    {"date-time-string", {"\"\\\"\" date-time \"\\\"\"", {"date-time"}}}};
 
-static bool is_reserved_name(const std::string & name) {
+static bool is_reserved_name(const std::string& name) {
     static const std::unordered_set<std::string> RESERVED_NAMES = [] {
         std::unordered_set<std::string> s;
         s.insert("root");
-        for (const auto & p : PRIMITIVE_RULES) {
+        for (const auto& p : PRIMITIVE_RULES) {
             s.insert(p.first);
         }
-        for (const auto & p : STRING_FORMAT_RULES) {
+        for (const auto& p : STRING_FORMAT_RULES) {
             s.insert(p.first);
         }
         return s;
@@ -274,14 +290,15 @@ static bool is_reserved_name(const std::string & name) {
 static std::regex INVALID_RULE_CHARS_RE("[^a-zA-Z0-9-]+");
 static std::regex GRAMMAR_LITERAL_ESCAPE_RE("[\r\n\"\\\\]");
 static std::regex GRAMMAR_RANGE_LITERAL_ESCAPE_RE("[\r\n\"\\]\\-\\\\]");
-static std::unordered_map<char, std::string> GRAMMAR_LITERAL_ESCAPES = {
-    {'\r', "\\r"}, {'\n', "\\n"}, {'"', "\\\""}, {'-', "\\-"}, {']', "\\]"}, {'\\', "\\\\"}
-};
+static std::unordered_map<char, std::string> GRAMMAR_LITERAL_ESCAPES = {{'\r', "\\r"}, {'\n', "\\n"}, {'"', "\\\""},
+                                                                        {'-', "\\-"},  {']', "\\]"},  {'\\', "\\\\"}};
 
 static std::unordered_set<char> NON_LITERAL_SET = {'|', '.', '(', ')', '[', ']', '{', '}', '*', '+', '?'};
-static std::unordered_set<char> ESCAPED_IN_REGEXPS_BUT_NOT_IN_LITERALS = {'^', '$', '.', '[', ']', '(', ')', '|', '{', '}', '*', '+', '?'};
+static std::unordered_set<char> ESCAPED_IN_REGEXPS_BUT_NOT_IN_LITERALS = {'^', '$', '.', '[', ']', '(', ')',
+                                                                          '|', '{', '}', '*', '+', '?'};
 
-static std::string replacePattern(const std::string & input, const std::regex & regex, const std::function<std::string(const std::smatch  &)> & replacement) {
+static std::string replacePattern(const std::string& input, const std::regex& regex,
+                                  const std::function<std::string(const std::smatch&)>& replacement) {
     std::smatch match;
     std::string result;
 
@@ -299,21 +316,22 @@ static std::string replacePattern(const std::string & input, const std::regex & 
     return result;
 }
 
-static std::string format_literal(const std::string & literal) {
-    std::string escaped = replacePattern(literal, GRAMMAR_LITERAL_ESCAPE_RE, [&](const std::smatch & match) {
+static std::string format_literal(const std::string& literal) {
+    std::string escaped = replacePattern(literal, GRAMMAR_LITERAL_ESCAPE_RE, [&](const std::smatch& match) {
         char c = match.str()[0];
         return GRAMMAR_LITERAL_ESCAPES.at(c);
     });
     return "\"" + escaped + "\"";
 }
 
-std::string gbnf_format_literal(const std::string & literal) { return format_literal(literal); }
+std::string gbnf_format_literal(const std::string& literal) { return format_literal(literal); }
 
 class common_schema_converter {
-private:
+  private:
     friend class common_schema_info;
-    friend std::string build_grammar(const std::function<void(const common_grammar_builder &)> & cb, const common_grammar_options & options);
-    std::function<json(const std::string &)> _fetch_json;
+    friend std::string build_grammar(const std::function<void(const common_grammar_builder&)>& cb,
+                                     const common_grammar_options& options);
+    std::function<json(const std::string&)> _fetch_json;
     bool _dotall;
     std::map<std::string, std::string> _rules;
     std::unordered_map<std::string, json> _refs;
@@ -321,14 +339,15 @@ private:
     std::vector<std::string> _errors;
     std::vector<std::string> _warnings;
 
-    std::string _add_rule(const std::string & name, const std::string & rule) {
+    std::string _add_rule(const std::string& name, const std::string& rule) {
         std::string esc_name = regex_replace(name, INVALID_RULE_CHARS_RE, "-");
         if (_rules.find(esc_name) == _rules.end() || _rules[esc_name] == rule) {
             _rules[esc_name] = rule;
             return esc_name;
         }
         int i = 0;
-        while (_rules.find(esc_name + std::to_string(i)) != _rules.end() && _rules[esc_name + std::to_string(i)] != rule) {
+        while (_rules.find(esc_name + std::to_string(i)) != _rules.end() &&
+               _rules[esc_name + std::to_string(i)] != rule) {
             i++;
         }
         std::string key = esc_name + std::to_string(i);
@@ -336,7 +355,7 @@ private:
         return key;
     }
 
-    std::string _generate_union_rule(const std::string & name, const std::vector<json> & alt_schemas) {
+    std::string _generate_union_rule(const std::string& name, const std::vector<json>& alt_schemas) {
         std::vector<std::string> rules;
         rules.reserve(alt_schemas.size());
         for (size_t i = 0; i < alt_schemas.size(); i++) {
@@ -345,7 +364,7 @@ private:
         return string_join(rules, " | ");
     }
 
-    std::string _visit_pattern(const std::string & pattern, const std::string & name) {
+    std::string _visit_pattern(const std::string& pattern, const std::string& name) {
         if (!(pattern.front() == '^' && pattern.back() == '$')) {
             _errors.push_back("Pattern must start with '^' and end with '$'");
             return "";
@@ -357,7 +376,7 @@ private:
         size_t length = sub_pattern.length();
 
         using literal_or_rule = std::pair<std::string, bool>;
-        auto to_rule = [&](const literal_or_rule & ls) {
+        auto to_rule = [&](const literal_or_rule& ls) {
             auto is_literal = ls.second;
             auto s = ls.first;
             return is_literal ? "\"" + s + "\"" : s;
@@ -390,7 +409,7 @@ private:
                     return true;
                 };
 
-                for (const auto & item : seq) {
+                for (const auto& item : seq) {
                     auto is_literal = item.second;
                     if (is_literal) {
                         literal += item.first;
@@ -403,7 +422,7 @@ private:
 
                 std::vector<std::string> results;
                 results.reserve(ret.size());
-                for (const auto & item : ret) {
+                for (const auto& item : ret) {
                     results.push_back(to_rule(item));
                 }
                 return std::make_pair(string_join(results, " "), false);
@@ -428,8 +447,10 @@ private:
                                 if (sub_pattern[i] == '\\' && i + 1 < length) {
                                     i += 2; // skip escaped character
                                 } else {
-                                    if (sub_pattern[i] == '(') depth++;
-                                    else if (sub_pattern[i] == ')') depth--;
+                                    if (sub_pattern[i] == '(')
+                                        depth++;
+                                    else if (sub_pattern[i] == ')')
+                                        depth--;
                                     i++;
                                 }
                             }
@@ -439,7 +460,8 @@ private:
                     seq.emplace_back("(" + to_rule(transform()) + ")", false);
                 } else if (c == ')') {
                     i++;
-                    if (start > 0 && sub_pattern[start - 1] != '(' && (start < 2 || sub_pattern[start - 2] != '?' || sub_pattern[start - 1] != ':')) {
+                    if (start > 0 && sub_pattern[start - 1] != '(' &&
+                        (start < 2 || sub_pattern[start - 2] != '?' || sub_pattern[start - 1] != ':')) {
                         _errors.push_back("Unbalanced parentheses");
                     }
                     return join_seq();
@@ -495,37 +517,32 @@ private:
                                 max_times = std::stoi(nums[1]);
                             }
                         }
-                    } catch (const std::invalid_argument & e) {
+                    } catch (const std::invalid_argument& e) {
                         _errors.push_back("Invalid number in curly brackets");
                         return std::make_pair("", false);
                     }
-                    auto &last = seq.back();
-                    auto &sub = last.first;
+                    auto& last = seq.back();
+                    auto& sub = last.first;
                     auto sub_is_literal = last.second;
 
                     if (!sub_is_literal) {
-                        std::string & sub_id = sub_rule_ids[sub];
+                        std::string& sub_id = sub_rule_ids[sub];
                         if (sub_id.empty()) {
                             sub_id = _add_rule(name + "-" + std::to_string(sub_rule_ids.size()), sub);
                         }
                         sub = sub_id;
                     }
-                    seq.back().first = build_repetition(
-                        sub_is_literal ? "\"" + sub + "\"" : sub,
-                        min_times,
-                        max_times,
-                        ""
-                    );
+                    seq.back().first =
+                        build_repetition(sub_is_literal ? "\"" + sub + "\"" : sub, min_times, max_times, "");
                     seq.back().second = false;
                 } else {
                     std::string literal;
-                    auto is_non_literal = [&](char c) {
-                        return NON_LITERAL_SET.find(c) != NON_LITERAL_SET.end();
-                    };
+                    auto is_non_literal = [&](char c) { return NON_LITERAL_SET.find(c) != NON_LITERAL_SET.end(); };
                     while (i < length) {
                         if (sub_pattern[i] == '\\' && i < length - 1) {
                             char next = sub_pattern[i + 1];
-                            if (ESCAPED_IN_REGEXPS_BUT_NOT_IN_LITERALS.find(next) != ESCAPED_IN_REGEXPS_BUT_NOT_IN_LITERALS.end()) {
+                            if (ESCAPED_IN_REGEXPS_BUT_NOT_IN_LITERALS.find(next) !=
+                                ESCAPED_IN_REGEXPS_BUT_NOT_IN_LITERALS.end()) {
                                 i++;
                                 literal += sub_pattern[i];
                                 i++;
@@ -537,7 +554,8 @@ private:
                             literal += "\\\"";
                             i++;
                         } else if (!is_non_literal(sub_pattern[i]) &&
-                                (i == length - 1 || literal.empty() || sub_pattern[i + 1] == '.' || !is_non_literal(sub_pattern[i + 1]))) {
+                                   (i == length - 1 || literal.empty() || sub_pattern[i + 1] == '.' ||
+                                    !is_non_literal(sub_pattern[i + 1]))) {
                             literal += sub_pattern[i];
                             i++;
                         } else {
@@ -560,9 +578,10 @@ private:
         not_strings({"a"})
             -> ["] ( [a] char+ | [^"a] char* )? ["]
         not_strings({"and", "also"})
-            -> ["] ( [a] ([l] ([s] ([o] char+ | [^"o] char*) | [^"s] char*) | [n] ([d] char+ | [^"d] char*) | [^"ln] char*) | [^"a] char* )? ["]
+            -> ["] ( [a] ([l] ([s] ([o] char+ | [^"o] char*) | [^"s] char*) | [n] ([d] char+ | [^"d] char*) | [^"ln]
+       char*) | [^"a] char* )? ["]
     */
-    std::string _not_strings(const std::vector<std::string> & strings) {
+    std::string _not_strings(const std::vector<std::string>& strings) {
 
         struct TrieNode {
             std::map<char, TrieNode> children;
@@ -570,8 +589,8 @@ private:
 
             TrieNode() : is_end_of_string(false) {}
 
-            void insert(const std::string & string) {
-                auto *node = this;
+            void insert(const std::string& string) {
+                auto* node = this;
                 for (char c : string) {
                     node = &node->children[c];
                 }
@@ -580,17 +599,17 @@ private:
         };
 
         TrieNode trie;
-        for (const auto & s : strings) {
+        for (const auto& s : strings) {
             trie.insert(s);
         }
 
         std::string char_rule = _add_primitive("char", PRIMITIVE_RULES.at("char"));
         std::ostringstream out;
         out << "[\"] ( ";
-        std::function<void(const TrieNode &)> visit = [&](const TrieNode & node) {
+        std::function<void(const TrieNode&)> visit = [&](const TrieNode& node) {
             std::ostringstream rejects;
             auto first = true;
-            for (const auto & kv : node.children) {
+            for (const auto& kv : node.children) {
                 rejects << kv.first;
                 if (first) {
                     first = false;
@@ -623,7 +642,7 @@ private:
         return out.str();
     }
 
-    std::string _resolve_ref(const std::string & ref) {
+    std::string _resolve_ref(const std::string& ref) {
         auto it = ref.find('#');
         std::string ref_fragment = it != std::string::npos ? ref.substr(it + 1) : ref;
         static const std::regex nonalphanumeric_regex(R"([^a-zA-Z0-9-]+)");
@@ -637,25 +656,21 @@ private:
         return ref_name;
     }
 
-    std::string _build_object_rule(
-        const std::vector<std::pair<std::string, json>> & properties,
-        const std::unordered_set<std::string> & required,
-        const std::string & name,
-        const json & additional_properties)
-    {
+    std::string _build_object_rule(const std::vector<std::pair<std::string, json>>& properties,
+                                   const std::unordered_set<std::string>& required, const std::string& name,
+                                   const json& additional_properties) {
         std::vector<std::string> required_props;
         std::vector<std::string> optional_props;
         std::unordered_map<std::string, std::string> prop_kv_rule_names;
         std::vector<std::string> prop_names;
-        for (const auto & kv : properties) {
-            const auto &prop_name = kv.first;
-            const auto &prop_schema = kv.second;
+        for (const auto& kv : properties) {
+            const auto& prop_name = kv.first;
+            const auto& prop_schema = kv.second;
 
             std::string prop_rule_name = visit(prop_schema, name + (name.empty() ? "" : "-") + prop_name);
-            prop_kv_rule_names[prop_name] = _add_rule(
-                name + (name.empty() ? "" : "-") + prop_name + "-kv",
-                format_literal(json(prop_name).dump()) + " space \":\" space " + prop_rule_name
-            );
+            prop_kv_rule_names[prop_name] =
+                _add_rule(name + (name.empty() ? "" : "-") + prop_name + "-kv",
+                          format_literal(json(prop_name).dump()) + " space \":\" space " + prop_rule_name);
             if (required.find(prop_name) != required.end()) {
                 required_props.push_back(prop_name);
             } else {
@@ -663,15 +678,15 @@ private:
             }
             prop_names.push_back(prop_name);
         }
-        if ((additional_properties.is_boolean() && additional_properties.get<bool>()) || additional_properties.is_object()) {
+        if ((additional_properties.is_boolean() && additional_properties.get<bool>()) ||
+            additional_properties.is_object()) {
             std::string sub_name = name + (name.empty() ? "" : "-") + "additional";
-            std::string value_rule =
-                additional_properties.is_object() ? visit(additional_properties, sub_name + "-value")
-                : _add_primitive("value", PRIMITIVE_RULES.at("value"));
+            std::string value_rule = additional_properties.is_object()
+                                         ? visit(additional_properties, sub_name + "-value")
+                                         : _add_primitive("value", PRIMITIVE_RULES.at("value"));
 
-            auto key_rule =
-                prop_names.empty() ? _add_primitive("string", PRIMITIVE_RULES.at("string"))
-                : _add_rule(sub_name + "-k", _not_strings(prop_names));
+            auto key_rule = prop_names.empty() ? _add_primitive("string", PRIMITIVE_RULES.at("string"))
+                                               : _add_rule(sub_name + "-k", _not_strings(prop_names));
             std::string kv_rule = _add_rule(sub_name + "-kv", key_rule + " \":\" space " + value_rule);
             prop_kv_rule_names["*"] = kv_rule;
             optional_props.push_back("*");
@@ -691,33 +706,34 @@ private:
                 rule += " \",\" space ( ";
             }
 
-            std::function<std::string(const std::vector<std::string> &, bool)> get_recursive_refs = [&](const std::vector<std::string> & ks, bool first_is_optional) {
-                std::string res;
-                if (ks.empty()) {
+            std::function<std::string(const std::vector<std::string>&, bool)> get_recursive_refs =
+                [&](const std::vector<std::string>& ks, bool first_is_optional) {
+                    std::string res;
+                    if (ks.empty()) {
+                        return res;
+                    }
+                    const std::string& k = ks[0];
+                    std::string kv_rule_name = prop_kv_rule_names[k];
+                    std::string comma_ref = "( \",\" space " + kv_rule_name + " )";
+                    if (first_is_optional) {
+                        res = comma_ref + (k == "*" ? "*" : "?");
+                    } else {
+                        res = kv_rule_name + (k == "*" ? " " + comma_ref + "*" : "");
+                    }
+                    if (ks.size() > 1) {
+                        res += " " +
+                               _add_rule(name + (name.empty() ? "" : "-") + k + "-rest",
+                                         get_recursive_refs(std::vector<std::string>(ks.begin() + 1, ks.end()), true));
+                    }
                     return res;
-                }
-                const std::string& k = ks[0];
-                std::string kv_rule_name = prop_kv_rule_names[k];
-                std::string comma_ref = "( \",\" space " + kv_rule_name + " )";
-                if (first_is_optional) {
-                    res = comma_ref + (k == "*" ? "*" : "?");
-                } else {
-                    res = kv_rule_name + (k == "*" ? " " + comma_ref + "*" : "");
-                }
-                if (ks.size() > 1) {
-                    res += " " + _add_rule(
-                        name + (name.empty() ? "" : "-") + k + "-rest",
-                        get_recursive_refs(std::vector<std::string>(ks.begin() + 1, ks.end()), true)
-                    );
-                }
-                return res;
-            };
+                };
 
             for (size_t i = 0; i < optional_props.size(); i++) {
                 if (i > 0) {
                     rule += " | ";
                 }
-                rule += get_recursive_refs(std::vector<std::string>(optional_props.begin() + i, optional_props.end()), false);
+                rule += get_recursive_refs(std::vector<std::string>(optional_props.begin() + i, optional_props.end()),
+                                           false);
             }
             if (!required_props.empty()) {
                 rule += " )";
@@ -730,9 +746,9 @@ private:
         return rule;
     }
 
-    std::string _add_primitive(const std::string & name, const BuiltinRule & rule) {
+    std::string _add_primitive(const std::string& name, const BuiltinRule& rule) {
         auto n = _add_rule(name, rule.content);
-        for (const auto & dep : rule.deps) {
+        for (const auto& dep : rule.deps) {
             BuiltinRule dep_rule;
             auto it = PRIMITIVE_RULES.find(dep);
             if (it == PRIMITIVE_RULES.end()) {
@@ -749,24 +765,21 @@ private:
         return n;
     }
 
-public:
-    common_schema_converter(
-        const std::function<json(const std::string &)> & fetch_json,
-        bool dotall)
-          : _fetch_json(fetch_json), _dotall(dotall)
-    {
+  public:
+    common_schema_converter(const std::function<json(const std::string&)>& fetch_json, bool dotall)
+        : _fetch_json(fetch_json), _dotall(dotall) {
         _rules["space"] = SPACE_RULE;
     }
 
-    void resolve_refs(json & schema, const std::string & url) {
+    void resolve_refs(json& schema, const std::string& url) {
         /*
-        * Resolves all $ref fields in the given schema, fetching any remote schemas,
-        * replacing each $ref with absolute reference URL and populates _refs with the
-        * respective referenced (sub)schema dictionaries.
-        */
-        std::function<void(json &)> visit_refs = [&](json & n) {
+         * Resolves all $ref fields in the given schema, fetching any remote schemas,
+         * replacing each $ref with absolute reference URL and populates _refs with the
+         * respective referenced (sub)schema dictionaries.
+         */
+        std::function<void(json&)> visit_refs = [&](json& n) {
             if (n.is_array()) {
-                for (auto & x : n) {
+                for (auto& x : n) {
                     visit_refs(x);
                 }
             } else if (n.is_object()) {
@@ -806,23 +819,25 @@ public:
                                 size_t sel_index;
                                 try {
                                     sel_index = std::stoull(sel);
-                                } catch (const std::invalid_argument & e) {
+                                } catch (const std::invalid_argument& e) {
                                     sel_index = target.size();
                                 }
                                 if (sel_index >= target.size()) {
-                                    _errors.push_back("Error resolving ref " + ref + ": " + sel + " not in " + target.dump());
+                                    _errors.push_back("Error resolving ref " + ref + ": " + sel + " not in " +
+                                                      target.dump());
                                     return;
                                 }
                                 target = target[sel_index];
                             } else {
-                                _errors.push_back("Error resolving ref " + ref + ": " + sel + " not in " + target.dump());
+                                _errors.push_back("Error resolving ref " + ref + ": " + sel + " not in " +
+                                                  target.dump());
                                 return;
                             }
                         }
                         _refs[ref] = target;
                     }
                 } else {
-                    for (const auto & kv : n.items()) {
+                    for (const auto& kv : n.items()) {
                         visit_refs(kv.value());
                     }
                 }
@@ -832,11 +847,9 @@ public:
         visit_refs(schema);
     }
 
-    static std::string _generate_constant_rule(const json & value) {
-        return format_literal(value.dump());
-    }
+    static std::string _generate_constant_rule(const json& value) { return format_literal(value.dump()); }
 
-    std::string visit(const json & schema, const std::string & name) {
+    std::string visit(const json& schema, const std::string& name) {
         json schema_type = schema.contains("type") ? schema["type"] : json();
         std::string schema_format = schema.contains("format") ? schema["format"].get<std::string>() : "";
         std::string rule_name = is_reserved_name(name) ? name + "-" : name.empty() ? "root" : name;
@@ -845,12 +858,13 @@ public:
             return _add_rule(rule_name, _resolve_ref(schema["$ref"]));
         }
         if (schema.contains("oneOf") || schema.contains("anyOf")) {
-            std::vector<json> alt_schemas = schema.contains("oneOf") ? schema["oneOf"].get<std::vector<json>>() : schema["anyOf"].get<std::vector<json>>();
+            std::vector<json> alt_schemas = schema.contains("oneOf") ? schema["oneOf"].get<std::vector<json>>()
+                                                                     : schema["anyOf"].get<std::vector<json>>();
             return _add_rule(rule_name, _generate_union_rule(name, alt_schemas));
         }
         if (schema_type.is_array()) {
             std::vector<json> schema_types;
-            for (const auto & t : schema_type) {
+            for (const auto& t : schema_type) {
                 json schema_copy(schema);
                 schema_copy["type"] = t;
                 schema_types.push_back(schema_copy);
@@ -862,17 +876,17 @@ public:
         }
         if (schema.contains("enum")) {
             std::vector<std::string> enum_values;
-            for (const auto & v : schema["enum"]) {
+            for (const auto& v : schema["enum"]) {
                 enum_values.push_back(_generate_constant_rule(v));
             }
             return _add_rule(rule_name, "(" + string_join(enum_values, " | ") + ")");
         }
-        if ((schema_type.is_null() || schema_type == "object")
-                && (schema.contains("properties") ||
-                    (schema.contains("additionalProperties") && schema["additionalProperties"] != true))) {
+        if ((schema_type.is_null() || schema_type == "object") &&
+            (schema.contains("properties") ||
+             (schema.contains("additionalProperties") && schema["additionalProperties"] != true))) {
             std::unordered_set<std::string> required;
             if (schema.contains("required") && schema["required"].is_array()) {
-                for (const auto & item : schema["required"]) {
+                for (const auto& item : schema["required"]) {
                     if (item.is_string()) {
                         required.insert(item.get<std::string>());
                     }
@@ -880,32 +894,32 @@ public:
             }
             std::vector<std::pair<std::string, json>> properties;
             if (schema.contains("properties")) {
-                for (const auto & prop : schema["properties"].items()) {
+                for (const auto& prop : schema["properties"].items()) {
                     properties.emplace_back(prop.key(), prop.value());
                 }
             }
-            return _add_rule(rule_name,
-                _build_object_rule(
-                    properties, required, name,
-                    schema.contains("additionalProperties") ? schema["additionalProperties"] : json()));
+            return _add_rule(
+                rule_name,
+                _build_object_rule(properties, required, name,
+                                   schema.contains("additionalProperties") ? schema["additionalProperties"] : json()));
         }
         if ((schema_type.is_null() || schema_type == "object" || schema_type == "string") && schema.contains("allOf")) {
             std::unordered_set<std::string> required;
             std::vector<std::pair<std::string, json>> properties;
             std::map<std::string, size_t> enum_values;
             const std::string& hybrid_name = name;
-            std::function<void(const json &, bool)> add_component = [&](const json & comp_schema, bool is_required) {
+            std::function<void(const json&, bool)> add_component = [&](const json& comp_schema, bool is_required) {
                 if (comp_schema.contains("$ref")) {
                     add_component(_refs[comp_schema["$ref"]], is_required);
                 } else if (comp_schema.contains("properties")) {
-                    for (const auto & prop : comp_schema["properties"].items()) {
+                    for (const auto& prop : comp_schema["properties"].items()) {
                         properties.emplace_back(prop.key(), prop.value());
                         if (is_required) {
                             required.insert(prop.key());
                         }
                     }
                 } else if (comp_schema.contains("enum")) {
-                    for (const auto & v : comp_schema["enum"]) {
+                    for (const auto& v : comp_schema["enum"]) {
                         const auto rule = _generate_constant_rule(v);
                         if (enum_values.find(rule) == enum_values.end()) {
                             enum_values[rule] = 0;
@@ -913,12 +927,12 @@ public:
                         enum_values[rule] += 1;
                     }
                 } else {
-                  // todo warning
+                    // todo warning
                 }
             };
-            for (const auto & t : schema["allOf"]) {
+            for (const auto& t : schema["allOf"]) {
                 if (t.contains("anyOf")) {
-                    for (const auto & tt : t["anyOf"]) {
+                    for (const auto& tt : t["anyOf"]) {
                         add_component(tt, false);
                     }
                 } else {
@@ -927,7 +941,7 @@ public:
             }
             if (!enum_values.empty()) {
                 std::vector<std::string> enum_intersection;
-                for (const auto & p : enum_values) {
+                for (const auto& p : enum_values) {
                     if (p.second == schema["allOf"].size()) {
                         enum_intersection.push_back(p.first);
                     }
@@ -938,7 +952,8 @@ public:
             }
             return _add_rule(rule_name, _build_object_rule(properties, required, hybrid_name, json()));
         }
-        if ((schema_type.is_null() || schema_type == "array") && (schema.contains("items") || schema.contains("prefixItems"))) {
+        if ((schema_type.is_null() || schema_type == "array") &&
+            (schema.contains("items") || schema.contains("prefixItems"))) {
             json items = schema.contains("items") ? schema["items"] : schema["prefixItems"];
             if (items.is_array()) {
                 std::string rule = "\"[\" space ";
@@ -954,27 +969,34 @@ public:
             std::string item_rule_name = visit(items, name + (name.empty() ? "" : "-") + "item");
             int min_items = schema.contains("minItems") ? schema["minItems"].get<int>() : 0;
             json max_items_json = schema.contains("maxItems") ? schema["maxItems"] : json();
-            int max_items = max_items_json.is_number_integer() ? max_items_json.get<int>() : std::numeric_limits<int>::max();
+            int max_items =
+                max_items_json.is_number_integer() ? max_items_json.get<int>() : std::numeric_limits<int>::max();
 
-            return _add_rule(rule_name, "\"[\" space " + build_repetition(item_rule_name, min_items, max_items, "\",\" space") + " space \"]\"");
+            return _add_rule(rule_name, "\"[\" space " +
+                                            build_repetition(item_rule_name, min_items, max_items, "\",\" space") +
+                                            " space \"]\"");
         }
         if ((schema_type.is_null() || schema_type == "string") && schema.contains("pattern")) {
             return _visit_pattern(schema["pattern"], rule_name);
         }
-        if ((schema_type.is_null() || schema_type == "string") && std::regex_match(schema_format, std::regex("^uuid[1-5]?$"))) {
+        if ((schema_type.is_null() || schema_type == "string") &&
+            std::regex_match(schema_format, std::regex("^uuid[1-5]?$"))) {
             return _add_primitive(rule_name == "root" ? "root" : schema_format, PRIMITIVE_RULES.at("uuid"));
         }
-        if ((schema_type.is_null() || schema_type == "string") && STRING_FORMAT_RULES.find(schema_format + "-string") != STRING_FORMAT_RULES.end()) {
+        if ((schema_type.is_null() || schema_type == "string") &&
+            STRING_FORMAT_RULES.find(schema_format + "-string") != STRING_FORMAT_RULES.end()) {
             auto prim_name = schema_format + "-string";
             return _add_rule(rule_name, _add_primitive(prim_name, STRING_FORMAT_RULES.at(prim_name)));
         }
         if (schema_type == "string" && (schema.contains("minLength") || schema.contains("maxLength"))) {
             std::string char_rule = _add_primitive("char", PRIMITIVE_RULES.at("char"));
             int min_len = schema.contains("minLength") ? schema["minLength"].get<int>() : 0;
-            int max_len = schema.contains("maxLength") ? schema["maxLength"].get<int>() : std::numeric_limits<int>::max();
+            int max_len =
+                schema.contains("maxLength") ? schema["maxLength"].get<int>() : std::numeric_limits<int>::max();
             return _add_rule(rule_name, "\"\\\"\" " + build_repetition(char_rule, min_len, max_len) + " \"\\\"\"");
         }
-        if (schema_type == "integer" && (schema.contains("minimum") || schema.contains("exclusiveMinimum") || schema.contains("maximum") || schema.contains("exclusiveMaximum"))) {
+        if (schema_type == "integer" && (schema.contains("minimum") || schema.contains("exclusiveMinimum") ||
+                                         schema.contains("maximum") || schema.contains("exclusiveMaximum"))) {
             int64_t min_value = std::numeric_limits<int64_t>::min();
             int64_t max_value = std::numeric_limits<int64_t>::max();
             if (schema.contains("minimum")) {
@@ -1006,7 +1028,8 @@ public:
             return "";
         }
         // TODO: support minimum, maximum, exclusiveMinimum, exclusiveMaximum at least for zero
-        return _add_primitive(rule_name == "root" ? "root" : schema_type.get<std::string>(), PRIMITIVE_RULES.at(schema_type.get<std::string>()));
+        return _add_primitive(rule_name == "root" ? "root" : schema_type.get<std::string>(),
+                              PRIMITIVE_RULES.at(schema_type.get<std::string>()));
     }
 
     void check_errors() {
@@ -1014,13 +1037,14 @@ public:
             throw std::invalid_argument("JSON schema conversion failed:\n" + string_join(_errors, "\n"));
         }
         if (!_warnings.empty()) {
-            fprintf(stderr, "WARNING: JSON schema conversion was incomplete: %s\n", string_join(_warnings, "; ").c_str());
+            fprintf(stderr, "WARNING: JSON schema conversion was incomplete: %s\n",
+                    string_join(_warnings, "; ").c_str());
         }
     }
 
     std::string format_grammar() {
         std::stringstream ss;
-        for (const auto & kv : _rules) {
+        for (const auto& kv : _rules) {
             ss << kv.first << " ::= " << kv.second << '\n';
         }
         return ss.str();
@@ -1030,34 +1054,30 @@ public:
 // common_schema_info implementation (pimpl)
 
 common_schema_info::common_schema_info()
-    : impl_(std::make_unique<common_schema_converter>(
-        [](const std::string &) { return json(); },
-        false)) {}
+    : impl_(std::make_unique<common_schema_converter>([](const std::string&) { return json(); }, false)) {}
 
 common_schema_info::~common_schema_info() = default;
 
-common_schema_info::common_schema_info(common_schema_info &&) noexcept = default;
-common_schema_info & common_schema_info::operator=(common_schema_info &&) noexcept = default;
+common_schema_info::common_schema_info(common_schema_info&&) noexcept = default;
+common_schema_info& common_schema_info::operator=(common_schema_info&&) noexcept = default;
 
-void common_schema_info::resolve_refs(nlohmann::ordered_json & schema) {
-    impl_->resolve_refs(schema, "");
-}
+void common_schema_info::resolve_refs(nlohmann::ordered_json& schema) { impl_->resolve_refs(schema, ""); }
 
 // Determines if a JSON schema can resolve to a string type through any path.
 // Some models emit raw string values rather than JSON-encoded strings for string parameters.
 // If any branch of the schema (via oneOf, anyOf, $ref, etc.) permits a string, this returns
 // true, allowing callers to handle the value as a raw string for simplicity.
-bool common_schema_info::resolves_to_string(const nlohmann::ordered_json & schema) {
+bool common_schema_info::resolves_to_string(const nlohmann::ordered_json& schema) {
     std::unordered_set<std::string> visited_refs;
 
-    std::function<bool(const json &)> check = [&](const json & s) -> bool {
+    std::function<bool(const json&)> check = [&](const json& s) -> bool {
         if (!s.is_object()) {
             return false;
         }
 
         // Handle $ref
         if (s.contains("$ref")) {
-            const std::string & ref = s["$ref"];
+            const std::string& ref = s["$ref"];
             if (visited_refs.find(ref) != visited_refs.end()) {
                 // Circular reference, assume not a string to be safe
                 return false;
@@ -1072,14 +1092,14 @@ bool common_schema_info::resolves_to_string(const nlohmann::ordered_json & schem
 
         // Check type field
         if (s.contains("type")) {
-            const json & schema_type = s["type"];
+            const json& schema_type = s["type"];
             if (schema_type.is_string()) {
                 if (schema_type == "string") {
                     return true;
                 }
             } else if (schema_type.is_array()) {
                 // Type can be an array like ["string", "null"]
-                for (const auto & t : schema_type) {
+                for (const auto& t : schema_type) {
                     if (t == "string") {
                         return true;
                     }
@@ -1089,14 +1109,14 @@ bool common_schema_info::resolves_to_string(const nlohmann::ordered_json & schem
 
         // Check oneOf/anyOf - if any alternative can be a string
         if (s.contains("oneOf")) {
-            for (const auto & alt : s["oneOf"]) {
+            for (const auto& alt : s["oneOf"]) {
                 if (check(alt)) {
                     return true;
                 }
             }
         }
         if (s.contains("anyOf")) {
-            for (const auto & alt : s["anyOf"]) {
+            for (const auto& alt : s["anyOf"]) {
                 if (check(alt)) {
                     return true;
                 }
@@ -1106,7 +1126,7 @@ bool common_schema_info::resolves_to_string(const nlohmann::ordered_json & schem
         // Check allOf - all components must be compatible with string type
         if (s.contains("allOf")) {
             bool all_string = true;
-            for (const auto & component : s["allOf"]) {
+            for (const auto& component : s["allOf"]) {
                 if (!check(component)) {
                     all_string = false;
                     break;
@@ -1126,7 +1146,7 @@ bool common_schema_info::resolves_to_string(const nlohmann::ordered_json & schem
 
         // Check enum - if any enum value is a string
         if (s.contains("enum")) {
-            for (const auto & val : s["enum"]) {
+            for (const auto& val : s["enum"]) {
                 if (val.is_string()) {
                     return true;
                 }
@@ -1140,11 +1160,9 @@ bool common_schema_info::resolves_to_string(const nlohmann::ordered_json & schem
 
         // Check format - many formats imply string
         if (s.contains("format")) {
-            const std::string & fmt = s["format"];
-            if (fmt == "date" || fmt == "time" || fmt == "date-time" ||
-                fmt == "uri" || fmt == "email" || fmt == "hostname" ||
-                fmt == "ipv4" || fmt == "ipv6" || fmt == "uuid" ||
-                fmt.find("uuid") == 0) {
+            const std::string& fmt = s["format"];
+            if (fmt == "date" || fmt == "time" || fmt == "date-time" || fmt == "uri" || fmt == "email" ||
+                fmt == "hostname" || fmt == "ipv4" || fmt == "ipv6" || fmt == "uuid" || fmt.find("uuid") == 0) {
                 return true;
             }
         }
@@ -1155,7 +1173,7 @@ bool common_schema_info::resolves_to_string(const nlohmann::ordered_json & schem
     return check(schema);
 }
 
-std::string json_schema_to_grammar(const json & schema, bool force_gbnf) {
+std::string json_schema_to_grammar(const json& schema, bool force_gbnf) {
 #ifdef TYLOINFER_TEXT_USE_LLGUIDANCE
     if (!force_gbnf) {
         return "%llguidance {}\nstart: %json " + schema.dump();
@@ -1163,26 +1181,25 @@ std::string json_schema_to_grammar(const json & schema, bool force_gbnf) {
 #else
     (void)force_gbnf;
 #endif // TYLOINFER_TEXT_USE_LLGUIDANCE
-    return build_grammar([&](const common_grammar_builder & callbacks) {
+    return build_grammar([&](const common_grammar_builder& callbacks) {
         auto copy = schema;
         callbacks.resolve_refs(copy);
         callbacks.add_schema("", copy);
     });
 }
 
-std::string build_grammar(const std::function<void(const common_grammar_builder &)> & cb, const common_grammar_options & options) {
-    common_schema_converter converter([&](const std::string &) { return json(); }, options.dotall);
-    common_grammar_builder builder {
-        /* .add_rule = */ [&](const std::string & name, const std::string & rule) {
+std::string build_grammar(const std::function<void(const common_grammar_builder&)>& cb,
+                          const common_grammar_options& options) {
+    common_schema_converter converter([&](const std::string&) { return json(); }, options.dotall);
+    common_grammar_builder builder{
+        /* .add_rule = */ [&](const std::string& name, const std::string& rule) {
             return converter._add_rule(name, rule);
         },
-        /* .add_schema = */ [&](const std::string & name, const nlohmann::ordered_json & schema) {
+        /* .add_schema = */
+        [&](const std::string& name, const nlohmann::ordered_json& schema) {
             return converter.visit(schema, name == "root" ? "" : name);
         },
-        /* .resolve_refs = */ [&](nlohmann::ordered_json & schema) {
-            converter.resolve_refs(schema, "");
-        }
-    };
+        /* .resolve_refs = */ [&](nlohmann::ordered_json& schema) { converter.resolve_refs(schema, ""); }};
     cb(builder);
     converter.check_errors();
     return converter.format_grammar();

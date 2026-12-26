@@ -14,7 +14,6 @@ struct Config : ModelConfig {
     bool use_sliding_window = true;
 
     static Config from_json(std::string_view payload);
-
 };
 
 inline ModelConfig tts_decoder_config() {

@@ -6,30 +6,79 @@ import { QsaKvOffloadPanel } from './QsaKvOffloadPanel';
 
 const state = vi.hoisted(() => ({ language: 'en' }));
 vi.mock('../../presentation', () => ({
-  useSharedDisplay: () => ({ tr: (zh: string, en: string) => state.language === 'zh-CN' ? zh : en }),
+  useSharedDisplay: () => ({
+    tr: (zh: string, en: string) => (state.language === 'zh-CN' ? zh : en),
+  }),
 }));
-const model = { id: 'qsa', model: 'Qwen3.8-Flash-Next', state: 'ready', qsa_kv_offload_supported: true } as RuntimeInstance;
-const profile: ModelCacheProfile = { max_context: 262144, fixed_bytes: 29978,
-  fixed_components: [{ group: 'QSA', name: 'indexer_tail', bytes: 29978 }], components: [
-    { group: 'QSA', name: 'raw_kv', layers: 13, bytes_per_row: 26624, tokens_per_row: 1,
-      allocation: 'power_of_two', minimum_rows: 16, max_read_rows_per_token: 2048 },
-    { group: 'QSA', name: 'indexer_pooled', subgroup: 'indexer', bytes_per_row: 6656, tokens_per_row: 4,
-      allocation: 'power_of_two', minimum_rows: 16, row_rounding: 'floor' },
-  ] };
+const model = {
+  id: 'qsa',
+  model: 'Qwen3.8-Flash-Next',
+  state: 'ready',
+  qsa_kv_offload_supported: true,
+} as RuntimeInstance;
+const profile: ModelCacheProfile = {
+  max_context: 262144,
+  fixed_bytes: 29978,
+  fixed_components: [{ group: 'QSA', name: 'indexer_tail', bytes: 29978 }],
+  components: [
+    {
+      group: 'QSA',
+      name: 'raw_kv',
+      layers: 13,
+      bytes_per_row: 26624,
+      tokens_per_row: 1,
+      allocation: 'power_of_two',
+      minimum_rows: 16,
+      max_read_rows_per_token: 2048,
+    },
+    {
+      group: 'QSA',
+      name: 'indexer_pooled',
+      subgroup: 'indexer',
+      bytes_per_row: 6656,
+      tokens_per_row: 4,
+      allocation: 'power_of_two',
+      minimum_rows: 16,
+      row_rounding: 'floor',
+    },
+  ],
+};
 
-function Controls({ context = 678920, supported = true, metadata = profile as ModelCacheProfile | null, disabled = false }) {
+function Controls({
+  context = 678920,
+  supported = true,
+  metadata = profile as ModelCacheProfile | null,
+  disabled = false,
+}) {
   const [enabled, setEnabled] = useState(false);
   const [budget, setBudget] = useState('2');
-  return <QsaKvOffloadPanel model={{ ...model, qsa_kv_offload_supported: supported }} context={context} enabled={enabled}
-    budget={budget} profile={metadata} disabled={disabled} onEnabledChange={setEnabled} onBudgetChange={setBudget} />;
+  return (
+    <QsaKvOffloadPanel
+      model={{ ...model, qsa_kv_offload_supported: supported }}
+      context={context}
+      enabled={enabled}
+      budget={budget}
+      profile={metadata}
+      disabled={disabled}
+      onEnabledChange={setEnabled}
+      onBudgetChange={setBudget}
+    />
+  );
 }
 
-beforeEach(() => { state.language = 'en'; });
+beforeEach(() => {
+  state.language = 'en';
+});
 
 it('is opt-in and collapsed, with no separate model selector or save action', () => {
   render(<Controls />);
-  expect(screen.getByRole('checkbox', { name: 'Enable streaming sparse attention' })).not.toBeChecked();
-  expect(screen.getByRole('button', { name: 'Streaming Sparse Attention' })).toHaveAttribute('aria-expanded', 'false');
+  expect(
+    screen.getByRole('checkbox', { name: 'Enable streaming sparse attention' }),
+  ).not.toBeChecked();
+  expect(screen.getByRole('button', { name: 'Streaming Sparse Attention' })).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  );
   expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument();
   expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Apply settings' })).not.toBeInTheDocument();
@@ -60,7 +109,12 @@ it('disables streaming controls for unsupported models', () => {
 it('updates all-layer estimates from budget drafts without changing the fixed raw read maximum', () => {
   render(<Controls />);
   fireEvent.click(screen.getByRole('button'));
-  const values = () => [...screen.getByText('Indexer limit estimate').parentElement!.parentElement!.querySelectorAll('b')].map(item => item.textContent);
+  const values = () =>
+    [
+      ...screen
+        .getByText('Indexer limit estimate')
+        .parentElement!.parentElement!.querySelectorAll('b'),
+    ].map((item) => item.textContent);
   expect(values()).toEqual(['1.05 GiB', '906.58 MiB', '0 MiB', '52 MiB']);
   fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '1' } });
   expect(values()).toEqual(['1 GiB', '0 MiB', '53.42 MiB', '52 MiB']);
@@ -79,8 +133,10 @@ it('follows the parent model context draft rather than a saved offload snapshot'
 it('does not fabricate read estimates when cache metadata is missing', () => {
   render(<Controls metadata={null} />);
   fireEvent.click(screen.getByRole('button'));
-  const values = screen.getByText('Indexer limit estimate').parentElement!.parentElement!.querySelectorAll('b');
-  expect([...values].map(item => item.textContent)).toEqual(['—', '—', '—', '—']);
+  const values = screen
+    .getByText('Indexer limit estimate')
+    .parentElement!.parentElement!.querySelectorAll('b');
+  expect([...values].map((item) => item.textContent)).toEqual(['—', '—', '—', '—']);
 });
 
 it('has ordered Chinese metric labels and remains read-only while the model is saving', () => {
@@ -88,8 +144,11 @@ it('has ordered Chinese metric labels and remains read-only while the model is s
   render(<Controls disabled />);
   fireEvent.click(screen.getByRole('button'));
   const estimate = screen.getByText('Indexer 上限估算').parentElement!.parentElement!;
-  expect([...estimate.querySelectorAll('span')].map(item => item.textContent)).toEqual([
-    'Indexer 上限估算', '原始 KV 常驻下界', '最大 Indexer 缓存读取量/token', '最大原始 KV 读取量/token',
+  expect([...estimate.querySelectorAll('span')].map((item) => item.textContent)).toEqual([
+    'Indexer 上限估算',
+    '原始 KV 常驻下界',
+    '最大 Indexer 缓存读取量/token',
+    '最大原始 KV 读取量/token',
   ]);
   expect(screen.getByRole('checkbox')).toBeDisabled();
   expect(screen.getByRole('spinbutton')).toBeDisabled();

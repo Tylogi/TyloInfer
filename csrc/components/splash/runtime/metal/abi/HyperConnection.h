@@ -32,26 +32,25 @@
 // (mix); or the injection of a block's output (combine) and the streams'
 // start (init).
 struct HyperConnectionParams {
-  uint32_t rows;
-  uint32_t hidden;
-  uint32_t streams;
-  uint32_t rank;
-  uint32_t inject; // norm: whether to compute injection weights
+    uint32_t rows;
+    uint32_t hidden;
+    uint32_t streams;
+    uint32_t rank;
+    uint32_t inject; // norm: whether to compute injection weights
 };
 
-static_assert(sizeof(HyperConnectionParams) == 20,
-              "hyper-connection parameters are 20 bytes on both sides");
+static_assert(sizeof(HyperConnectionParams) == 20, "hyper-connection parameters are 20 bytes on both sides");
 
 // The mean of each of `rows` rows of `streams` streams of `hidden` fp32
 // values (hyper_connection_stream_mean), written as bf16 at column `column`
 // of row `row` + r of rows of `stride` values.
 struct HyperStreamMeanParams {
-  uint32_t rows;
-  uint32_t hidden;
-  uint32_t streams;
-  uint32_t row;
-  uint32_t stride;
-  uint32_t column;
+    uint32_t rows;
+    uint32_t hidden;
+    uint32_t streams;
+    uint32_t row;
+    uint32_t stride;
+    uint32_t column;
 };
 
 static_assert(sizeof(HyperStreamMeanParams) == 24,

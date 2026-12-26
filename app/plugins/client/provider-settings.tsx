@@ -2,7 +2,8 @@ import type { ProviderCardExtrasOwnerProps } from '@deepseek-ai/dsh-client-ui-se
 import type { ModelCatalogModel } from '@deepseek-ai/dsh-api-session-controller';
 import type { Translate } from '@shared/presentation';
 import type { SlotProps } from './client';
-import React, { useEffect, useState } from 'react';
+import type React from 'react';
+import { useEffect, useState } from 'react';
 
 type ModelParametersProps = SlotProps<'provider'> & {
   model: ModelCatalogModel;
@@ -10,7 +11,7 @@ type ModelParametersProps = SlotProps<'provider'> & {
 };
 
 function ModelParameters({ model, useSettings, form, tr }: ModelParametersProps) {
-  const settings = useSettings(value => value);
+  const settings = useSettings((value) => value);
   const [result, setResult] = useState('');
   const [editRevision, setEditRevision] = useState<number>();
   const defaults = settings.value?.generation?.[model.id] ?? {};
@@ -28,43 +29,81 @@ function ModelParameters({ model, useSettings, form, tr }: ModelParametersProps)
     event.preventDefault();
     const values: Record<string, string | number> = {};
     for (const [key, value] of new FormData(event.currentTarget)) {
-      if (typeof value === 'string' && value !== '') values[key] = key === 'reasoningEffort' ? value : Number(value);
+      if (typeof value === 'string' && value !== '')
+        values[key] = key === 'reasoningEffort' ? value : Number(value);
     }
     setResult('saving');
     const path = ['generation', model.id];
     try {
-      const saved = await form.mutate([
-        Object.keys(values).length ? { op: 'set', path, value: values } : { op: 'unset', path },
-      ], editRevision ?? settings.revision);
+      const saved = await form.mutate(
+        [Object.keys(values).length ? { op: 'set', path, value: values } : { op: 'unset', path }],
+        editRevision ?? settings.revision,
+      );
       if (saved) setEditRevision(undefined);
       setResult(saved ? 'saved' : 'failed');
-    } catch { setResult('failed'); }
+    } catch {
+      setResult('failed');
+    }
   }
-  return <form onSubmit={save} onChange={() => { setEditRevision(editRevision ?? settings.revision); setResult(''); }}>
-    <fieldset disabled={!settings.writable || result === 'saving'}>
-      {model.reasoning && <label>Thinking
-        <select name="reasoningEffort" defaultValue={defaults.reasoningEffort ?? model.reasoning.defaultEffort ?? ''}>
-          {!model.reasoning.efforts.some(e => e.id === 'on') && <option value="">default</option>}
-          {model.reasoning.efforts.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
-        </select>
-      </label>}
-      {fields.map(([key, label, min, max, step]) => <label key={key}>{label}
-        <input type="number" name={key} min={min} max={max} step={step ?? 'any'}
-          defaultValue={defaults[key] ?? ''} placeholder={tr('模型默认', 'Model default')} />
-      </label>)}
-      <button type="submit">{tr('保存参数', 'Save parameters')}</button>
-    </fieldset>
-    {result === 'saved' && <span role="status">{tr('已保存', 'Saved')}</span>}
-    {result === 'failed' && <span role="alert">{tr('保存失败，请重新打开设置后重试。', 'Save failed. Reopen settings and try again.')}</span>}
-  </form>;
+  return (
+    <form
+      onSubmit={(event) => void save(event)}
+      onChange={() => {
+        setEditRevision(editRevision ?? settings.revision);
+        setResult('');
+      }}
+    >
+      <fieldset disabled={!settings.writable || result === 'saving'}>
+        {model.reasoning && (
+          <label>
+            Thinking
+            <select
+              name="reasoningEffort"
+              defaultValue={defaults.reasoningEffort ?? model.reasoning.defaultEffort ?? ''}
+            >
+              {!model.reasoning.efforts.some((e) => e.id === 'on') && (
+                <option value="">default</option>
+              )}
+              {model.reasoning.efforts.map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {fields.map(([key, label, min, max, step]) => (
+          <label key={key}>
+            {label}
+            <input
+              type="number"
+              name={key}
+              min={min}
+              max={max}
+              step={step ?? 'any'}
+              defaultValue={defaults[key] ?? ''}
+              placeholder={tr('模型默认', 'Model default')}
+            />
+          </label>
+        ))}
+        <button type="submit">{tr('保存参数', 'Save parameters')}</button>
+      </fieldset>
+      {result === 'saved' && <span role="status">{tr('已保存', 'Saved')}</span>}
+      {result === 'failed' && (
+        <span role="alert">
+          {tr('保存失败，请重新打开设置后重试。', 'Save failed. Reopen settings and try again.')}
+        </span>
+      )}
+    </form>
+  );
 }
 
 export function ProviderSettings(props: SlotProps<'provider'> & ProviderCardExtrasOwnerProps) {
   const { provider, useSettings, remote, t } = props;
-  const status = useSettings(value => value.status);
+  const status = useSettings((value) => value.status);
   const [models, setModels] = useState<readonly ModelCatalogModel[] | false | null>(null);
   const [selected, select] = useState('');
-  const tr: Translate = (zh, en) => t('languageCode') === 'zh' ? zh : en;
+  const tr: Translate = (zh, en) => (t('languageCode') === 'zh' ? zh : en);
   const providerId = provider.provider;
   useEffect(() => {
     let revision = 0;
@@ -72,23 +111,48 @@ export function ProviderSettings(props: SlotProps<'provider'> & ProviderCardExtr
       const current = ++revision;
       try {
         const reply = await remote.session.modelCatalog();
-        if (!reply.ok || reply.value.failures.some(f => f.id === providerId)) throw new Error();
-        if (current === revision) setModels(reply.value.groups.find(group => group.id === providerId)?.models ?? []);
-      } catch { if (current === revision) setModels(false); }
+        if (!reply.ok || reply.value.failures.some((f) => f.id === providerId)) throw new Error();
+        if (current === revision)
+          setModels(reply.value.groups.find((group) => group.id === providerId)?.models ?? []);
+      } catch {
+        if (current === revision) setModels(false);
+      }
     }
     void refresh();
-    const off = remote.$on('llm/models-updated', id => { if (id === providerId) void refresh(); });
-    return () => { revision++; off(); };
+    const off = remote.$on('llm/models-updated', (id) => {
+      if (id === providerId) void refresh();
+    });
+    return () => {
+      revision++;
+      off();
+    };
   }, [remote, providerId]);
-  if (models === false || status === 'unavailable') return <p role="alert">{tr('无法读取模型设置', 'Could not read model settings')}</p>;
+  if (models === false || status === 'unavailable')
+    return <p role="alert">{tr('无法读取模型设置', 'Could not read model settings')}</p>;
   if (!models || status !== 'ready') return <p role="status">{t('loading')}</p>;
-  const model = models.find(item => item.id === selected) ?? models[0];
-  return <div className="tylo-provider">
-    {!model ? tr('请先在推理引擎中加载模型。', 'Load a model in Inference engine first.') : <>
-      <select aria-label={tr('选择模型', 'Select model')} value={model.id} onChange={e => { select(e.target.value); }}>
-        {models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-      </select>
-      <ModelParameters key={model.id} model={model} {...props} tr={tr} />
-    </>}
-  </div>;
+  const model = models.find((item) => item.id === selected) ?? models[0];
+  return (
+    <div className="tylo-provider">
+      {!model ? (
+        tr('请先在推理引擎中加载模型。', 'Load a model in Inference engine first.')
+      ) : (
+        <>
+          <select
+            aria-label={tr('选择模型', 'Select model')}
+            value={model.id}
+            onChange={(e) => {
+              select(e.target.value);
+            }}
+          >
+            {models.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+          <ModelParameters key={model.id} model={model} {...props} tr={tr} />
+        </>
+      )}
+    </div>
+  );
 }

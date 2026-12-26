@@ -35,8 +35,7 @@ struct LayerLoader : TransformerWeightLoader {
     bool mirror_scalars = true;
 
     void linear_projections(::tyloi::models::LinearAttention& attention,
-                            const tyloi::models::qwen35::LinearWeightNames& names,
-                            bool split_qkv) const {
+                            const tyloi::models::qwen35::LinearWeightNames& names, bool split_qkv) const {
         const auto dense_group = [&](std::initializer_list<std::pair<std::string, int64_t>> names) {
             std::vector<::tyloi::Tensor> parts;
             for (const auto& [name, rows] : names) {
@@ -59,24 +58,20 @@ struct LayerLoader : TransformerWeightLoader {
                 const bool alpha_quant = is_quant_dtype(require_tensor(weights.source, names.alpha).dtype);
                 const bool beta_quant = is_quant_dtype(require_tensor(weights.source, names.beta).dtype);
                 if (alpha_quant != beta_quant)
-                    throw std::runtime_error(
-                        "linear_attn alpha/beta must use the same storage kind");
+                    throw std::runtime_error("linear_attn alpha/beta must use the same storage kind");
                 attention.ab_is_nint = alpha_quant;
                 if (attention.ab_is_nint) {
                     const auto scalar_axis =
-                        mirror_scalars
-                            ? std::optional<TensorParallelAxis>(TensorParallelAxis::Mirrored)
-                            : std::nullopt;
+                        mirror_scalars ? std::optional<TensorParallelAxis>(TensorParallelAxis::Mirrored) : std::nullopt;
                     if (mirror_scalars && weights.placement.tensor.enabled()) {
-                        attention.ab_nint_proj = {
-                            weights.weight(names.alpha, scalar_axis),
-                            weights.weight(names.beta, scalar_axis)};
+                        attention.ab_nint_proj = {weights.weight(names.alpha, scalar_axis),
+                                                  weights.weight(names.beta, scalar_axis)};
                     } else {
                         attention.ab_nint_proj = weights.group({names.alpha, names.beta});
                     }
                 } else {
-                    attention.ab_proj = dense_group({{names.alpha, attention.value_heads},
-                                                     {names.beta, attention.value_heads}});
+                    attention.ab_proj =
+                        dense_group({{names.alpha, attention.value_heads}, {names.beta, attention.value_heads}});
                 }
             } else {
                 attention.split_dense_zab = true;
@@ -90,15 +85,14 @@ struct LayerLoader : TransformerWeightLoader {
         const bool alpha_quant = is_quant_dtype(require_tensor(weights.source, names.alpha).dtype);
         const bool beta_quant = is_quant_dtype(require_tensor(weights.source, names.beta).dtype);
         if (alpha_quant != beta_quant)
-            throw std::runtime_error(
-                "linear_attention alpha/beta must use the same storage kind");
+            throw std::runtime_error("linear_attention alpha/beta must use the same storage kind");
         if (alpha_quant) {
             attention.in_proj = weights.group({names.qkv, names.gate, names.alpha, names.beta});
         } else {
             attention.dense_ab_tail = true;
             attention.in_proj = weights.group({names.qkv, names.gate});
-            attention.ab_proj = dense_group({{names.alpha, attention.value_heads},
-                                             {names.beta, attention.value_heads}});
+            attention.ab_proj =
+                dense_group({{names.alpha, attention.value_heads}, {names.beta, attention.value_heads}});
         }
     }
 
@@ -109,35 +103,35 @@ struct LayerLoader : TransformerWeightLoader {
             attention.dense_out_proj = true;
             attention.out_proj_dense = weights.tensor(name);
             if (require_tensor(weights.source, name).dtype == "F16")
-                attention.out_proj_dense = tyloi::ops::contiguous(
-                    tyloi::ops::cast(attention.out_proj_dense, ::tyloi::kFloat16));
+                attention.out_proj_dense =
+                    tyloi::ops::contiguous(tyloi::ops::cast(attention.out_proj_dense, ::tyloi::kFloat16));
             if (attention.out_proj_dense.dim() != 2)
-                throw std::runtime_error(
-                    "dense linear_attention output projection must be 2D");
+                throw std::runtime_error("dense linear_attention output projection must be 2D");
         }
     }
 
-    void load_linear_attention(::tyloi::models::LinearAttention& attention, const Config& config,
-                               int layer, std::string_view tensor_root) const {
+    void load_linear_attention(::tyloi::models::LinearAttention& attention, const Config& config, int layer,
+                               std::string_view tensor_root) const {
         const auto prefix = std::string(tensor_root) + ".block." + std::to_string(layer) + ".";
         const auto linear = prefix + "linear_attention.";
-        tyloi::models::qwen35::LinearWeightNames names{
-            linear + "qkv.weight", linear + "qk.weight", linear + "value.weight",
-            linear + "gate.weight", linear + "alpha.weight", linear + "beta.weight"};
+        tyloi::models::qwen35::LinearWeightNames names{linear + "qkv.weight",   linear + "qk.weight",
+                                                       linear + "value.weight", linear + "gate.weight",
+                                                       linear + "alpha.weight", linear + "beta.weight"};
         linear_projections(attention, names, has(names.qk) && has(names.value));
         attention.conv_weight = weights.tensor(linear + "conv.weight");
-        if (has(linear + "conv.bias")) attention.conv_bias = weights.tensor(linear + "conv.bias");
+        if (has(linear + "conv.bias"))
+            attention.conv_bias = weights.tensor(linear + "conv.bias");
         attention.dt_bias = weights.tensor(linear + "dt_bias");
         auto a = weights.tensor(linear + "a");
-        attention.a_log = config.legacy_tensor_layout.linear_attention_a_is_log
-            ? a : ::tyloi::ops::log_negative(a);
+        attention.a_log = config.legacy_tensor_layout.linear_attention_a_is_log ? a : ::tyloi::ops::log_negative(a);
         attention.linear_norm = weights.tensor(linear + "norm.weight");
         linear_output(attention, linear + "output.weight");
         if (!attention.split_in_proj && !attention.dense_out_proj && !attention.conv_bias &&
-                attention.key_dim == attention.value_dim && attention.conv_kernel == 4)
-            ::tyloi::ops::prepare_linear_kernels(attention.conv_weight, attention.dt_bias,
-                attention.a_log, attention.linear_norm, attention.out_proj, attention.key_heads,
-                attention.value_heads, attention.value_dim, attention.rms_norm_eps, attention.tiled_v_heads);
+            attention.key_dim == attention.value_dim && attention.conv_kernel == 4)
+            ::tyloi::ops::prepare_linear_kernels(attention.conv_weight, attention.dt_bias, attention.a_log,
+                                                 attention.linear_norm, attention.out_proj, attention.key_heads,
+                                                 attention.value_heads, attention.value_dim, attention.rms_norm_eps,
+                                                 attention.tiled_v_heads);
     }
 };
 
@@ -152,12 +146,15 @@ Layer share_loop_layer(const Layer& source, int visit) {
     Layer layer;
     layer.device = source.device;
     layer.loop_mix = source.loop_mix;
-    std::visit([&](const auto& weights) {
-        using Block = std::decay_t<decltype(weights)>;
-        auto& shared = layer.weights.emplace<Block>(
-            Block{weights.attention, weights.ffn_norm, share_loop_mlp(std::get<Mlp>(weights.ffn))});
-        if constexpr (std::is_same_v<Block, Full>) shared.attention.layer = visit;
-    }, source.weights);
+    std::visit(
+        [&](const auto& weights) {
+            using Block = std::decay_t<decltype(weights)>;
+            auto& shared = layer.weights.emplace<Block>(
+                Block{weights.attention, weights.ffn_norm, share_loop_mlp(std::get<Mlp>(weights.ffn))});
+            if constexpr (std::is_same_v<Block, Full>)
+                shared.attention.layer = visit;
+        },
+        source.weights);
     return layer;
 }
 
@@ -165,9 +162,9 @@ std::optional<Predictor> load_predictor(LayerLoader&, const Model&, tyloi::state
 
 } // namespace
 
-void load_layer(Layer& result, const ::tyloi::weights::Loader& weights, const Config& config,
-                 int index, const std::string& type, bool mirror_scalars,
-                 std::string_view tensor_root, tyloi::state::KvQuantization quantization) {
+void load_layer(Layer& result, const ::tyloi::weights::Loader& weights, const Config& config, int index,
+                const std::string& type, bool mirror_scalars, std::string_view tensor_root,
+                tyloi::state::KvQuantization quantization) {
     if (index < 0 || index >= config.num_hidden_layers)
         throw std::out_of_range("Qwen layer index is outside the configured model");
     if (static_cast<std::size_t>(index) < config.layer_types.size() &&
@@ -180,14 +177,12 @@ void load_layer(Layer& result, const ::tyloi::weights::Loader& weights, const Co
         auto& full = result.weights.emplace<Full>();
         full.attention.kv_quantization = quantization;
         tyloi::models::load_attention_mixer(
-            full.attention, loader, config, index,
-            std::string(tensor_root) + ".block." + std::to_string(index) + ".",
-            config.legacy_tensor_layout.norm_weight_offset,
-            config.attention_output_gate);
+            full.attention, loader, config, index, std::string(tensor_root) + ".block." + std::to_string(index) + ".",
+            config.legacy_tensor_layout.norm_weight_offset, config.attention_output_gate);
         full.attention.attention_rotary_dim = config.rotary_dim;
         full.attention.no_rope = config.positional_encoding == tyloi::models::PositionalEncoding::none;
-        full.ffn_norm = weights.tensor(std::string(tensor_root) + ".block." +
-                                       std::to_string(index) + ".mlp.norm.weight");
+        full.ffn_norm =
+            weights.tensor(std::string(tensor_root) + ".block." + std::to_string(index) + ".mlp.norm.weight");
         full.ffn = tyloi::models::qwen35::load_ffn(loader, config, index, tensor_root);
     } else {
         auto& linear = result.weights.emplace<Linear>();
@@ -206,26 +201,29 @@ void load_layer(Layer& result, const ::tyloi::weights::Loader& weights, const Co
         linear.ffn = tyloi::models::qwen35::load_ffn(loader, config, index, tensor_root);
     }
     if (weights.placement.target.is_metal())
-        std::visit([](auto& layer) {
-            if (auto* moe = std::get_if<models::Moe>(&layer.ffn)) models::prepare_moe(*moe);
-        }, result.weights);
+        std::visit(
+            [](auto& layer) {
+                if (auto* moe = std::get_if<models::Moe>(&layer.ffn))
+                    models::prepare_moe(*moe);
+            },
+            result.weights);
     if (weights.placement.target.is_cuda())
-        std::visit([](const auto& layer) {
-            if (const auto* moe = std::get_if<models::Moe>(&layer.ffn))
-                tyloi::weights::prepare_experts(moe->gate_up, moe->down, moe->top_k, moe->swiglu_limit);
-        }, result.weights);
+        std::visit(
+            [](const auto& layer) {
+                if (const auto* moe = std::get_if<models::Moe>(&layer.ffn))
+                    tyloi::weights::prepare_experts(moe->gate_up, moe->down, moe->top_k, moe->swiglu_limit);
+            },
+            result.weights);
 }
 
-Layer load_layer(const ::tyloi::weights::Loader& weights, const Config& config,
-                 int index, const std::string& type, bool mirror_scalars,
-                 std::string_view tensor_root, tyloi::state::KvQuantization quantization) {
+Layer load_layer(const ::tyloi::weights::Loader& weights, const Config& config, int index, const std::string& type,
+                 bool mirror_scalars, std::string_view tensor_root, tyloi::state::KvQuantization quantization) {
     Layer result;
     load_layer(result, weights, config, index, type, mirror_scalars, tensor_root, quantization);
     return result;
 }
 
-Model read(std::shared_ptr<const tyloi::ModelSource> source,
-           std::string_view definition, std::int64_t context) {
+Model read(std::shared_ptr<const tyloi::ModelSource> source, std::string_view definition, std::int64_t context) {
     tyloi::models::validate_model_source(*source);
     Model model;
     model.source = std::move(source);
@@ -234,19 +232,19 @@ Model read(std::shared_ptr<const tyloi::ModelSource> source,
     for (const auto& component : model.graph.components)
         if (component.kind != "text" && component.kind != "vision" && component.kind != "predictor")
             throw std::runtime_error("unsupported Qwen component: " + component.kind);
-    if (const auto* vision = model.graph.component("vision"); vision &&
+    if (const auto* vision = model.graph.component("vision");
+        vision &&
         (vision->tensor_root != "vision" || vision->implementation != "grid_vit" ||
-         vision->input_contract != kGridVisionInputContract ||
-         vision->position_policy != kGridMropePositionPolicy))
+         vision->input_contract != kGridVisionInputContract || vision->position_policy != kGridMropePositionPolicy))
         throw std::runtime_error("Qwen vision requires grid_vit/grid_vision/grid_mrope");
-    if (const auto* predictor = model.graph.component("predictor"); predictor &&
-        (predictor->tensor_root != "predictor" || predictor->implementation != "next_token_prediction" ||
-         !predictor->input_contract.empty() || !predictor->position_policy.empty()))
+    if (const auto* predictor = model.graph.component("predictor");
+        predictor && (predictor->tensor_root != "predictor" || predictor->implementation != "next_token_prediction" ||
+                      !predictor->input_contract.empty() || !predictor->position_policy.empty()))
         throw std::runtime_error("unsupported Qwen predictor declaration");
     if (model.graph.backbone != "qwen3_5" && model.graph.backbone != "generic_qwen")
         throw std::runtime_error("Qwen3.5 loading requires a Qwen-compatible model graph");
     if (model.graph.backbone != "qwen3_5" &&
-            (model.graph.has_component("vision") || model.graph.has_component("predictor")))
+        (model.graph.has_component("vision") || model.graph.has_component("predictor")))
         throw std::runtime_error("generic Qwen does not support vision or predictor components");
     model.config = Config::from_json(definition, model.graph);
     model.config.legacy_tensor_layout = source_ref.tensor_layout();
@@ -262,25 +260,26 @@ Model read(std::shared_ptr<const tyloi::ModelSource> source,
     return model;
 }
 
-std::unique_ptr<Model> load(std::shared_ptr<const tyloi::ModelSource> source,
-                            std::string_view definition, const ::tyloi::weights::Loader& weights,
-                            LayerPlacementConfig& placement, const tyloi::models::LoadOptions& options,
-                            int& cpu_layers) {
+std::unique_ptr<Model> load(std::shared_ptr<const tyloi::ModelSource> source, std::string_view definition,
+                            const ::tyloi::weights::Loader& weights, LayerPlacementConfig& placement,
+                            const tyloi::models::LoadOptions& options, int& cpu_layers) {
     auto model = std::make_unique<Model>(read(std::move(source), definition, options.context));
-    const auto cpu_prefix = options.gpu_layers < 0 ? 0 :
-        std::max<std::int64_t>(model->config.num_hidden_layers - options.gpu_layers, 0);
+    const auto cpu_prefix =
+        options.gpu_layers < 0 ? 0 : std::max<std::int64_t>(model->config.num_hidden_layers - options.gpu_layers, 0);
     bool full_attention = false, packed_storage = weights.placement.target.is_cuda();
     for (std::size_t index = 0; index < model->config.layer_types.size(); ++index) {
-        if (Config::attention_kind(model->config.layer_types[index]) != Config::AttentionKind::full) continue;
+        if (Config::attention_kind(model->config.layer_types[index]) != Config::AttentionKind::full)
+            continue;
         full_attention = true;
         packed_storage &= static_cast<std::int64_t>(index) >= cpu_prefix;
     }
-    const auto capability = !full_attention ? state::KvPrecisionCapability::no_persistent_kv :
-        packed_storage ? state::KvPrecisionCapability::packed :
-        state::KvPrecisionCapability::unchanged;
+    const auto capability = !full_attention  ? state::KvPrecisionCapability::no_persistent_kv
+                            : packed_storage ? state::KvPrecisionCapability::packed
+                                             : state::KvPrecisionCapability::unchanged;
     const auto quantization = options.kv_precision.resolve(capability, options.kv_quantization);
     load(*model, weights, placement, options.yarn, cpu_layers,
-         {.gpu_layers = options.gpu_layers, .expert_parallel = options.expert_parallel,
+         {.gpu_layers = options.gpu_layers,
+          .expert_parallel = options.expert_parallel,
           .mirror_scalars = options.mirror_scalars,
           .recurrent_transposed = options.recurrent_transposed,
           .kv_quantization = quantization,
@@ -290,9 +289,8 @@ std::unique_ptr<Model> load(std::shared_ptr<const tyloi::ModelSource> source,
     return model;
 }
 
-void load(Model& model, const ::tyloi::weights::Loader& weights,
-          LayerPlacementConfig& placement, const tyloi::ops::YarnScaling& yarn,
-          int& cpu_layers, const LoadOptions& options) {
+void load(Model& model, const ::tyloi::weights::Loader& weights, LayerPlacementConfig& placement,
+          const tyloi::ops::YarnScaling& yarn, int& cpu_layers, const LoadOptions& options) {
     model.device = weights.placement.target;
     model.recurrent_transposed = options.recurrent_transposed;
     model.kv_quantization = options.kv_quantization;
@@ -300,23 +298,20 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
         throw std::runtime_error("--expert-parallel requires a model with routed experts");
 
     placement.prepare(model.config.num_hidden_layers);
-    const int placed_cpu_layers = options.gpu_layers < 0
-        ? 0
-        : static_cast<int>(std::max<int64_t>(model.config.num_hidden_layers - options.gpu_layers, 0));
+    const int placed_cpu_layers =
+        options.gpu_layers < 0
+            ? 0
+            : static_cast<int>(std::max<int64_t>(model.config.num_hidden_layers - options.gpu_layers, 0));
     if (placed_cpu_layers > 0) {
         if (weights.placement.tensor.enabled() || options.expert_parallel || placement.enabled())
-            throw std::runtime_error(
-                "--n-gpu-layers cannot be combined with tensor/expert/layer parallelism");
+            throw std::runtime_error("--n-gpu-layers cannot be combined with tensor/expert/layer parallelism");
         bool supported = model.config.num_experts <= 0;
         for (const auto& layer_type : model.config.layer_types)
-            supported = supported &&
-                        (layer_type == "full_attention" || layer_type == "linear_attention");
+            supported = supported && (layer_type == "full_attention" || layer_type == "linear_attention");
         if (!supported)
-            throw std::runtime_error(
-                "--n-gpu-layers currently supports dense Qwen-style blocks only");
-        std::cerr << "dense_layer_placement cpu=0-" << placed_cpu_layers - 1
-                  << " gpu=" << placed_cpu_layers << '-' << model.config.num_hidden_layers - 1
-                  << std::endl;
+            throw std::runtime_error("--n-gpu-layers currently supports dense Qwen-style blocks only");
+        std::cerr << "dense_layer_placement cpu=0-" << placed_cpu_layers - 1 << " gpu=" << placed_cpu_layers << '-'
+                  << model.config.num_hidden_layers - 1 << std::endl;
     }
     if (model.graph.has_component("vision") && placed_cpu_layers > 0)
         throw std::runtime_error("CUDA grid-Vision currently requires GPU-resident text layers");
@@ -325,41 +320,42 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
     const auto& config = model.config;
     tyloi::ops::DeviceScope scope(model.device);
 #if TYLOINFER_HAS_CUDA
-    const bool streamed = model.device.is_cuda() &&
-        options.stream_layer_weights.value_or(bool(model.decision) && options.load_layers);
+    const bool streamed =
+        model.device.is_cuda() && options.stream_layer_weights.value_or(bool(model.decision) && options.load_layers);
     if (streamed) {
         if (!options.load_layers || cpu_layers || placement.enabled() || weights.placement.tensor.enabled() ||
-                options.expert_parallel || config.num_experts > 0)
+            options.expert_parallel || config.num_experts > 0)
             throw std::invalid_argument("layer weight streaming requires single-device dense Qwen layers");
     }
 #else
     constexpr bool streamed = false;
 #endif
     if (config.loop && ((!model.device.is_cuda() && !model.device.is_metal()) || placed_cpu_layers > 0 || streamed ||
-            weights.placement.tensor.enabled()))
+                        weights.placement.tensor.enabled()))
         throw std::invalid_argument("SenseNova loop requires GPU-resident text layers");
 
     if (model.decision) {
         if ((!model.device.is_cuda() && !model.device.is_metal()) ||
             (model.decision->attention != DecisionAttention::causal &&
-                (cpu_layers > 0 || (!model.device.is_cuda() && model.kv_quantization.enabled()))))
+             (cpu_layers > 0 || (!model.device.is_cuda() && model.kv_quantization.enabled()))))
             throw std::invalid_argument("decision attention is unsupported by the selected placement or KV encoding");
         if (!model.decision->vocabulary_readout) {
             auto matrix = read_decision_matrix(*model.source, config.hidden_size);
             auto host = ops::clone(ops::from_blob(matrix.bytes.data() + matrix.offset, {255, config.hidden_size},
-                TensorOptions{}.device(kCPU).dtype(matrix.dtype)));
+                                                  TensorOptions{}.device(kCPU).dtype(matrix.dtype)));
             model.decision_head = ops::copy(ops::cast(host, kFloat32), model.device);
             tyloi::weights::observe_weight(model.decision_head);
         }
     }
     if (config.positional_encoding != tyloi::models::PositionalEncoding::none) {
         const auto make_rope = [&](::tyloi::Device device) {
-            return tyloi::ops::make_rope(config.max_position_embeddings, config.rotary_dim,
-                config.rope_base, device, config.mrope_sections, config.mrope_interleaved,
-                model.metadata.rope_interleaved, yarn);
+            return tyloi::ops::make_rope(config.max_position_embeddings, config.rotary_dim, config.rope_base, device,
+                                         config.mrope_sections, config.mrope_interleaved,
+                                         model.metadata.rope_interleaved, yarn);
         };
         model.rope = make_rope(model.device);
-        if (cpu_layers > 0) model.cpu_rope = make_rope(::tyloi::Device(::tyloi::kCPU));
+        if (cpu_layers > 0)
+            model.cpu_rope = make_rope(::tyloi::Device(::tyloi::kCPU));
         if (placement.enabled()) {
             for (int device : placement.devices)
                 model.device_ropes.emplace(device, make_rope(::tyloi::Device(model.device.type, device)));
@@ -371,13 +367,13 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
         const bool independent_output = !config.tie_word_embeddings && weights.has(output_name);
         using Mode = ::tyloi::weights::Loader::EmbeddingMode;
         const auto mode = streamed ? Mode::streamed : model.decision ? Mode::device : Mode::automatic;
-        model.embed = weights.embedding("model.token_embedding.weight", independent_output,
-            &model.ram_embedding_bytes, mode);
+        model.embed =
+            weights.embedding("model.token_embedding.weight", independent_output, &model.ram_embedding_bytes, mode);
         model.output_norm = weights.tensor("model.output_norm.weight");
         if (config.tie_word_embeddings || !weights.has(output_name)) {
             model.lm_head = weights.placement.tensor.enabled()
-                ? weights.weight("model.token_embedding.weight", TensorParallelAxis::Output)
-                : model.embed;
+                                ? weights.weight("model.token_embedding.weight", TensorParallelAxis::Output)
+                                : model.embed;
         } else if (streamed && model.decision) {
             model.lm_head = weights.embedding(output_name, true, &model.ram_head_bytes, mode);
         } else {
@@ -385,8 +381,8 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
         }
         if (options.load_layers) {
 #if TYLOINFER_HAS_CUDA
-            const auto layer_weights = streamed ? weights.for_streamed_layers(
-                "model.block.", options.transient_layer_weights) : weights;
+            const auto layer_weights =
+                streamed ? weights.for_streamed_layers("model.block.", options.transient_layer_weights) : weights;
 #else
             const auto& layer_weights = weights;
 #endif
@@ -396,9 +392,12 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
                 const auto progress = weights.track_layer(index, config.num_hidden_layers);
                 const int device = placement.device_for_layer(index);
                 const bool cpu = index < cpu_layers;
-                std::cerr << "loading layer " << index << ' '
-                          << config.layer_types.at(static_cast<std::size_t>(index)) << ' '
-                          << (streamed ? "CUDA-streamed" : cpu ? "CPU" : "device") << std::endl;
+                std::cerr << "loading layer " << index << ' ' << config.layer_types.at(static_cast<std::size_t>(index))
+                          << ' '
+                          << (streamed ? "CUDA-streamed"
+                              : cpu    ? "CPU"
+                                       : "device")
+                          << std::endl;
                 const auto target = cpu ? ::tyloi::Device(::tyloi::kCPU) : ::tyloi::Device(model.device.type, device);
                 const auto loader = layer_weights.for_layer(streamed ? Device(kCPU) : target);
                 const auto source_index = config.loop ? int(config.loop->layers.source_layer(index)) : index;
@@ -409,12 +408,13 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
                         continue;
                     }
                 }
-                auto layer = load_layer(loader, config, source_index,
-                    config.layer_types.at(static_cast<std::size_t>(index)), options.mirror_scalars,
-                    "model", model.kv_quantization);
+                auto layer =
+                    load_layer(loader, config, source_index, config.layer_types.at(static_cast<std::size_t>(index)),
+                               options.mirror_scalars, "model", model.kv_quantization);
                 layer.device = target;
                 if (config.loop) {
-                    if (auto* full = std::get_if<Full>(&layer.weights)) full->attention.layer = index;
+                    if (auto* full = std::get_if<Full>(&layer.weights))
+                        full->attention.layer = index;
                     const auto physical = config.loop->layers.physical_layer(index);
                     if (config.loop->mhc_start <= physical && physical < config.loop->mhc_end) {
                         ops::DeviceScope layer_scope(target);
@@ -422,22 +422,22 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
                         const auto parameter = [&](const char* name) {
                             return ops::contiguous(ops::cast(loader.tensor(root + name), kFloat32));
                         };
-                        layer.loop_mix = std::make_shared<LoopMix>(LoopMix{
-                            parameter(".attention.mhc.pre.function"), parameter(".attention.mhc.pre.bias"),
-                            parameter(".mlp.mhc.pre.function"), parameter(".mlp.mhc.pre.bias")});
-                        for(const auto& pair:{std::pair{layer.loop_mix->attention,layer.loop_mix->attention_bias},
-                                std::pair{layer.loop_mix->ffn,layer.loop_mix->ffn_bias}})
-                            ::tyloi::ops::prepare_two_streams(pair.first,pair.second,config.loop->pre_scale,
-                                config.loop->iterations,config.loop->fixed_identity);
+                        layer.loop_mix = std::make_shared<LoopMix>(
+                            LoopMix{parameter(".attention.mhc.pre.function"), parameter(".attention.mhc.pre.bias"),
+                                    parameter(".mlp.mhc.pre.function"), parameter(".mlp.mhc.pre.bias")});
+                        for (const auto& pair : {std::pair{layer.loop_mix->attention, layer.loop_mix->attention_bias},
+                                                 std::pair{layer.loop_mix->ffn, layer.loop_mix->ffn_bias}})
+                            ::tyloi::ops::prepare_two_streams(pair.first, pair.second, config.loop->pre_scale,
+                                                              config.loop->iterations, config.loop->fixed_identity);
                     }
                 }
                 model.layers.push_back(std::move(layer));
             }
 #if TYLOINFER_HAS_CUDA
             if (streamed)
-                model.layer_stream = tyloi::weights::LayerStream::prepare(
-                    model.device, options.prefetch_layer_weights, model.layers, layer_weights.layer_files(),
-                    options.transient_layer_weights);
+                model.layer_stream =
+                    tyloi::weights::LayerStream::prepare(model.device, options.prefetch_layer_weights, model.layers,
+                                                         layer_weights.layer_files(), options.transient_layer_weights);
 #endif
         }
     } else {
@@ -457,11 +457,10 @@ void load_vision(Model& model, const ::tyloi::weights::Loader& weights, bool res
     }
 }
 
-void load_components(Model& model, const ::tyloi::weights::Loader& weights,
-        const LayerPlacementConfig& placement, int cpu_layers, const tyloi::models::LoadOptions& options) {
-    const bool mtp_allowed =
-        !placement.enabled() && cpu_layers == 0 && options.cpu_offload_layers.empty() &&
-        !weights.cache().routing().shared_slots;
+void load_components(Model& model, const ::tyloi::weights::Loader& weights, const LayerPlacementConfig& placement,
+                     int cpu_layers, const tyloi::models::LoadOptions& options) {
+    const bool mtp_allowed = !placement.enabled() && cpu_layers == 0 && options.cpu_offload_layers.empty() &&
+                             !weights.cache().routing().shared_slots;
 
     load_vision(model, weights, options.vision_resident);
     if (!options.dflash2_draft_path.empty()) {
@@ -469,32 +468,30 @@ void load_components(Model& model, const ::tyloi::weights::Loader& weights,
             (!model.device.is_cuda() && !model.device.is_metal()) || !model.supports_speculation())
             throw std::invalid_argument("DFlash2 requires dense device-resident Qwen3.5 layers");
         const auto& m = model.metadata;
-        model.mtp = dflash2::load_predictor(model, options.dflash2_draft_path, model.device,
-            m.hidden_size, m.vocab_size, m.num_hidden_layers);
+        model.mtp = dflash2::load_predictor(model, options.dflash2_draft_path, model.device, m.hidden_size,
+                                            m.vocab_size, m.num_hidden_layers);
         return;
     }
     if (options.native_predictor && model.graph.has_component("predictor")) {
         if (mtp_allowed && model.metadata.num_experts == 0 && model.supports_speculation()) {
             LayerLoader loader{{weights}};
             auto predictor = load_predictor(loader, model, model.kv_quantization);
-            if (predictor) model.mtp = std::make_unique<Mtp>(std::move(*predictor), options.preallocate);
+            if (predictor)
+                model.mtp = std::make_unique<Mtp>(std::move(*predictor), options.preallocate);
         } else {
-            std::cerr
-                << "qwen_mtp unavailable: requires dense device-resident Qwen blocks\n";
+            std::cerr << "qwen_mtp unavailable: requires dense device-resident Qwen blocks\n";
         }
     }
 }
 
 namespace {
-std::optional<tyloi::models::qwen35::Predictor> load_predictor(LayerLoader& loader,
-                                         const Model& target,
-                                         tyloi::state::KvQuantization quantization) {
+std::optional<tyloi::models::qwen35::Predictor> load_predictor(LayerLoader& loader, const Model& target,
+                                                               tyloi::state::KvQuantization quantization) {
     const auto& config = target.config;
     const bool fusion_present = loader.has("predictor.fusion.weight");
     const bool any = fusion_present || loader.has("predictor.hidden_norm.weight") ||
-        loader.has("predictor.embedding_norm.weight") ||
-        loader.has("predictor.output_norm.weight") ||
-        loader.has("predictor.block.0.attention.query.weight");
+                     loader.has("predictor.embedding_norm.weight") || loader.has("predictor.output_norm.weight") ||
+                     loader.has("predictor.block.0.attention.query.weight");
     if (!fusion_present) {
         if (any)
             throw std::runtime_error("Qwen model source contains an incomplete MTP head");
@@ -505,18 +502,17 @@ std::optional<tyloi::models::qwen35::Predictor> load_predictor(LayerLoader& load
     tyloi::models::qwen35::Predictor model;
     model.config = config;
     model.embedding = config.mtp_use_dedicated_embeddings
-        ? loader.weights.embedding("predictor.token_embedding.weight", false) : target.embed;
+                          ? loader.weights.embedding("predictor.token_embedding.weight", false)
+                          : target.embed;
     model.rope = target.rope;
     model.device = target.device;
     model.hidden_norm = loader.weights.tensor("predictor.hidden_norm.weight");
     model.embedding_norm = loader.weights.tensor("predictor.embedding_norm.weight");
     model.output_norm = loader.weights.tensor("predictor.output_norm.weight");
     model.fusion = loader.linear("predictor.fusion.weight");
-    if (!(model.fusion.size(1) == 2 * config.hidden_size &&
-        model.fusion.size(0) == config.hidden_size &&
-        model.hidden_norm.numel() == config.hidden_size &&
-        model.embedding_norm.numel() == config.hidden_size &&
-        model.output_norm.numel() == config.hidden_size))
+    if (!(model.fusion.size(1) == 2 * config.hidden_size && model.fusion.size(0) == config.hidden_size &&
+          model.hidden_norm.numel() == config.hidden_size && model.embedding_norm.numel() == config.hidden_size &&
+          model.output_norm.numel() == config.hidden_size))
         throw std::runtime_error("Qwen MTP component dimensions disagree with the backbone");
     model.layers.reserve(config.mtp_num_hidden_layers);
     for (int index = 0; index < config.mtp_num_hidden_layers; ++index) {
@@ -524,14 +520,14 @@ std::optional<tyloi::models::qwen35::Predictor> load_predictor(LayerLoader& load
         tyloi::models::qwen35::Predictor::Layer layer;
         layer.attention.kv_quantization = quantization;
         tyloi::models::load_attention_mixer(layer.attention, loader, config, index, prefix,
-            config.legacy_tensor_layout.norm_weight_offset, config.attention_output_gate);
+                                            config.legacy_tensor_layout.norm_weight_offset,
+                                            config.attention_output_gate);
         layer.ffn_norm = loader.weights.tensor(prefix + "mlp.norm.weight");
         const auto mlp = prefix + "mlp.";
         if (loader.has(mlp + "experts.gate_up.weight") || loader.has(mlp + "experts.gate.weight") ||
             loader.has(mlp + "experts.up.weight") || loader.has(mlp + "experts.down.weight"))
             throw std::runtime_error("Qwen MTP requires dense predictor projections");
-        layer.ffn = tyloi::models::load_dense_ffn(loader, config, mlp,
-            tyloi::models::DenseFfnRole::predictor);
+        layer.ffn = tyloi::models::load_dense_ffn(loader, config, mlp, tyloi::models::DenseFfnRole::predictor);
         model.layers.push_back(std::move(layer));
     }
     return model;

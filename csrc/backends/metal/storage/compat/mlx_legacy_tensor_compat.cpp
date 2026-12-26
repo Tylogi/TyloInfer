@@ -13,14 +13,14 @@
 namespace tyloi::metal {
 namespace {
 
-inline constexpr std::string_view kModelConfigAsset =
-    "__mfq_asset__/model_config.json";
+inline constexpr std::string_view kModelConfigAsset = "__mfq_asset__/model_config.json";
 
 std::vector<std::string> stored_tensor_names(const MfqContainer& model) {
     std::vector<std::string> result;
     result.reserve(model.records().size());
     for (const auto& [name, _record] : model.records()) {
-        if (!name.starts_with("__mfq_asset__/")) result.push_back(name);
+        if (!name.starts_with("__mfq_asset__/"))
+            result.push_back(name);
     }
     return result;
 }
@@ -28,8 +28,7 @@ std::vector<std::string> stored_tensor_names(const MfqContainer& model) {
 std::string legacy_model_config(const MfqContainer& model) {
     const std::string asset(kModelConfigAsset);
     if (!model.contains(asset)) {
-        throw std::runtime_error(
-            "pre-schema MFQ artifact has no embedded model_config.json");
+        throw std::runtime_error("pre-schema MFQ artifact has no embedded model_config.json");
     }
     return model.read_text(asset);
 }
@@ -37,25 +36,20 @@ std::string legacy_model_config(const MfqContainer& model) {
 } // namespace
 
 void install_legacy_tensor_compatibility(MfqContainer& model) {
-    if (model.model_graph()) return;
-    if (!model.contains(std::string(kModelConfigAsset))) return;
-    auto compatibility = tyloi::models::legacy_names(
-        model.header().architecture,
-        legacy_model_config(model),
-        stored_tensor_names(model));
-    model.install_legacy_aliases(
-        std::move(compatibility.canonical_to_stored),
-        compatibility.layout);
+    if (model.model_graph())
+        return;
+    if (!model.contains(std::string(kModelConfigAsset)))
+        return;
+    auto compatibility = tyloi::models::legacy_names(model.header().architecture, legacy_model_config(model),
+                                                     stored_tensor_names(model));
+    model.install_legacy_aliases(std::move(compatibility.canonical_to_stored), compatibility.layout);
 }
 
 tyloi::ModelGraph effective_model_graph(const MfqContainer& model) {
-    if (auto graph = model.model_graph()) return *graph;
-    return tyloi::ModelGraph::infer(
-        model.header().architecture,
-        legacy_model_config(model),
-        [&model](std::string_view name) {
-            return model.contains(std::string(name));
-        });
+    if (auto graph = model.model_graph())
+        return *graph;
+    return tyloi::ModelGraph::infer(model.header().architecture, legacy_model_config(model),
+                                    [&model](std::string_view name) { return model.contains(std::string(name)); });
 }
 
 } // namespace tyloi::metal

@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -7,14 +8,22 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Optimizations } from '../../shared/inference/models/optimizations.ts';
 
-test('optimization updates verify release assets and preserve disabled packages on success and failure', async t => {
+test('optimization updates verify release assets and preserve disabled packages on success and failure', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-optimization-'));
   let busy = false;
-  const packages = new Optimizations({
-    roots: [], executable: process.execPath,
-    runtimeArguments: ['-e', 'console.log(JSON.stringify({backend:"cuda",abi:1,cuda_runtime_major:12}))', '--'],
-    runtimeEnvironment: { TYLOINFER_PLUGIN_DIR: root },
-  }, () => busy);
+  const packages = new Optimizations(
+    {
+      roots: [],
+      executable: process.execPath,
+      runtimeArguments: [
+        '-e',
+        'console.log(JSON.stringify({backend:"cuda",abi:1,cuda_runtime_major:12}))',
+        '--',
+      ],
+      runtimeEnvironment: { TYLOINFER_PLUGIN_DIR: root },
+    },
+    () => busy,
+  );
   t.after(async () => {
     await packages.close();
     await rm(root, { recursive: true, force: true });
@@ -23,17 +32,26 @@ test('optimization updates verify release assets and preserve disabled packages 
   const library = 'tyloinfer-opt-qwen4' + (process.platform === 'win32' ? '.dll' : '.so');
   const destination = join(root, 'cuda', 'qwen4', library);
   const item = {
-    schema: 1, id: 'qwen4', version: '1', library, backend: 'cuda', abi: 1,
-    cuda_runtime_major: 12, platform: process.platform === 'win32' ? 'Windows' : 'Linux',
+    schema: 1,
+    id: 'qwen4',
+    version: '1',
+    library,
+    backend: 'cuda',
+    abi: 1,
+    cuda_runtime_major: 12,
+    platform: process.platform === 'win32' ? 'Windows' : 'Linux',
     architecture: process.arch === 'arm64' ? 'aarch64' : 'x86_64',
-    files: [library, 'LICENSE'].map(name => ({
-      name, size: name.length, sha256: createHash('sha256').update(name).digest('hex'),
+    files: [library, 'LICENSE'].map((name) => ({
+      name,
+      size: name.length,
+      sha256: createHash('sha256').update(name).digest('hex'),
       url: 'https://github.com/Tylogi/TyloInfer/releases/download/v1/' + name,
     })),
   };
   t.mock.method(globalThis, 'fetch', async (url: string) => {
-    if (url.endsWith('optimization-packages.json')) return Response.json({ schema: 1, packages: [item] });
-    const file = item.files.find(entry => entry.url === url);
+    if (url.endsWith('optimization-packages.json'))
+      return Response.json({ schema: 1, packages: [item] });
+    const file = item.files.find((entry) => entry.url === url);
     assert.ok(file);
     return new Response(file.name);
   });
@@ -57,7 +75,8 @@ test('optimization updates verify release assets and preserve disabled packages 
   reportOther(['dflash2']);
   assert.equal((await packages.list(false)).data[0]?.busy, false);
   assert.equal(await install(), 'succeeded');
-  const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();
+  const first = Promise.withResolvers<void>(),
+    second = Promise.withResolvers<void>();
   const reportFirst = packages.trackWorker(first.promise);
   reportFirst(['qwen4']);
   packages.trackWorker(second.promise)(['qwen4']);
@@ -76,7 +95,7 @@ test('optimization updates verify release assets and preserve disabled packages 
   assert.equal(await install(), 'succeeded');
   assert.equal((await packages.list(false)).data[0]?.enabled, false);
   item.version = '3';
-  item.files[0].sha256 = '0'.repeat(64);
+  itemAt(item.files, 0).sha256 = '0'.repeat(64);
   await packages.list(true);
   assert.equal(await install(), 'failed');
   assert.equal(await readFile(destination, 'utf8'), library);
@@ -85,10 +104,10 @@ test('optimization updates verify release assets and preserve disabled packages 
   assert.equal(current?.enabled, false);
   const extra = join(root, 'cuda', 'qwen4', 'notes.txt');
   await writeFile(extra, 'user file');
-  item.files[0].sha256 = createHash('sha256').update(library).digest('hex');
+  itemAt(item.files, 0).sha256 = createHash('sha256').update(library).digest('hex');
   await packages.list(true);
   assert.equal(await install(), 'failed');
   assert.equal(await readFile(extra, 'utf8'), 'user file');
-  item.files[0].url = 'https://example.org/untrusted';
+  itemAt(item.files, 0).url = 'https://example.org/untrusted';
   assert.equal((await packages.list(true)).catalog_error, 'Catalog unavailable');
 });

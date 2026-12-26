@@ -129,8 +129,8 @@ std::optional<Rotation> parse_rotation(const njson& meta) {
         const auto values = meta.at("prism.hadamard.sign_values").get<std::vector<int>>();
         std::int64_t offset = 0;
         for (const auto width : widths) {
-            if (width < 1 || width % rotation.block ||
-                width > static_cast<std::int64_t>(values.size()) - offset || rotation.signs.contains(width))
+            if (width < 1 || width % rotation.block || width > static_cast<std::int64_t>(values.size()) - offset ||
+                rotation.signs.contains(width))
                 throw std::invalid_argument("invalid prism.hadamard sign widths");
             auto& pattern = rotation.signs[width];
             pattern.reserve(static_cast<std::size_t>(width));
@@ -147,8 +147,7 @@ std::optional<Rotation> parse_rotation(const njson& meta) {
         throw std::invalid_argument("unsupported prism.hadamard.sign_mode");
     }
     rotation.weight_names = meta.value("prism.hadamard.weight_names", std::vector<std::string>{});
-    rotation.inverse_weight_names =
-        meta.value("prism.hadamard.inverse_weight_names", std::vector<std::string>{});
+    rotation.inverse_weight_names = meta.value("prism.hadamard.inverse_weight_names", std::vector<std::string>{});
     rotation.gdn_v_grouped = meta.value("prism.hadamard.gdn_v_grouped", false);
     return rotation;
 }
@@ -177,11 +176,10 @@ struct SourceRows {
         std::vector<float> value(static_cast<std::size_t>(columns));
         gguf::decode_row(type, raw.data(), value.data(), columns);
         const bool rotated =
-            rotation &&
-            (std::find(rotation->weight_names.begin(), rotation->weight_names.end(), name) !=
-                 rotation->weight_names.end() ||
-             std::find(rotation->inverse_weight_names.begin(), rotation->inverse_weight_names.end(), name) !=
-                 rotation->inverse_weight_names.end());
+            rotation && (std::find(rotation->weight_names.begin(), rotation->weight_names.end(), name) !=
+                             rotation->weight_names.end() ||
+                         std::find(rotation->inverse_weight_names.begin(), rotation->inverse_weight_names.end(),
+                                   name) != rotation->inverse_weight_names.end());
         if (rotated) {
             if (rotation->gdn_v_grouped && name.find(".ssm_out.") != std::string::npos)
                 throw std::invalid_argument(
@@ -207,8 +205,8 @@ struct SourceRows {
 SourceRows open_npy(const fs::path& path, bool importance) {
     std::ifstream in(path, std::ios::binary);
     unsigned char pre[12]{};
-    if (!in.read(reinterpret_cast<char*>(pre), 10) || std::memcmp(pre, "\x93NUMPY", 6) || pre[6] < 1 ||
-        pre[6] > 3 || (pre[6] > 1 && !in.read(reinterpret_cast<char*>(pre + 10), 2)))
+    if (!in.read(reinterpret_cast<char*>(pre), 10) || std::memcmp(pre, "\x93NUMPY", 6) || pre[6] < 1 || pre[6] > 3 ||
+        (pre[6] > 1 && !in.read(reinterpret_cast<char*>(pre + 10), 2)))
         throw std::invalid_argument("Invalid NPY header");
     const uint32_t length = pre[8] + 256u * pre[9] + 65536u * pre[10] + 16777216u * pre[11];
     if (!length || length > 4096)
@@ -321,8 +319,8 @@ struct FittedRow {
 };
 
 // Keep a correction only when it reduces the sum of squared errors.
-std::optional<FittedRow> fit_row_values(const std::vector<float>& target, const std::vector<float>& original,
-                                        int type, const std::vector<float>& weights = {}) {
+std::optional<FittedRow> fit_row_values(const std::vector<float>& target, const std::vector<float>& original, int type,
+                                        const std::vector<float>& weights = {}) {
     const std::int64_t n = static_cast<std::int64_t>(original.size());
     const std::int64_t padded = (n + 127) / 128 * 128;
     std::vector<float> residual(static_cast<std::size_t>(padded), 0.0f);
@@ -377,8 +375,7 @@ void append_le(std::string& out, unsigned long long value, int bytes) {
 }
 
 // TQRES001 layout: 48-byte header, one 16-byte descriptor per row, payload.
-std::string serialize_residual(std::int64_t rows, std::int64_t columns,
-                               const std::vector<FittedRow>& fitted) {
+std::string serialize_residual(std::int64_t rows, std::int64_t columns, const std::vector<FittedRow>& fitted) {
     std::string payload;
     for (const auto& row : fitted)
         if (!row.packed.empty())
@@ -465,8 +462,7 @@ int self_test() {
     std::vector<float> base(128), reference(128);
     for (int i = 0; i < 128; ++i) {
         base[static_cast<std::size_t>(i)] = std::sin(i * 1.3f) * 0.25f;
-        reference[static_cast<std::size_t>(i)] =
-            base[static_cast<std::size_t>(i)] + std::cos(i * 0.9f) * 0.05f;
+        reference[static_cast<std::size_t>(i)] = base[static_cast<std::size_t>(i)] + std::cos(i * 0.9f) * 0.05f;
     }
     const auto fitted = fit_row_values(reference, base, TQ_TYPE_TQK6);
     if (!fitted || fitted->type != TQ_TYPE_TQK6)
@@ -562,8 +558,7 @@ int run(int argc, char** argv) {
         };
         if (fs::exists(manifest_path)) {
             const auto existing = njson::parse(read_text(manifest_path));
-            if (existing.at("format") != document->at("format") ||
-                existing.at("base") != document->at("base"))
+            if (existing.at("format") != document->at("format") || existing.at("base") != document->at("base"))
                 throw std::invalid_argument("existing residual manifest refers to a different base");
             document = std::move(existing);
         }
@@ -572,8 +567,8 @@ int run(int argc, char** argv) {
     }
 
     base_rows = open_rows(base_path, tensor, output_path, manifest_path);
-    reference_rows = open_rows(reference_path, reference_tensor.empty() ? tensor : reference_tensor,
-                               output_path, manifest_path);
+    reference_rows =
+        open_rows(reference_path, reference_tensor.empty() ? tensor : reference_tensor, output_path, manifest_path);
     if (base_rows.rows != reference_rows.rows || base_rows.columns != reference_rows.columns)
         throw std::invalid_argument("reference and base must have the same nonempty matrix shape");
 

@@ -1,5 +1,3 @@
-
-
 export type RemoteNodeInput = Pick<RemoteNode, 'name' | 'url' | 'api_key_env' | 'enabled'>;
 
 export interface RemoteNode {

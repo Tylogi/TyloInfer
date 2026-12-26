@@ -33,8 +33,8 @@ std::size_t available_kv_ram(const KvOptions&);
 std::size_t admit_kv_ram_growth(std::size_t bytes, Budget* budget);
 
 struct KvDemand {
-    std::size_t raw = 0, index = 0, reserve = 0, per_cell = 0, metadata = 0,
-                initial_mapped = 0, stream_buffer = 0, allocations = 0;
+    std::size_t raw = 0, index = 0, reserve = 0, per_cell = 0, metadata = 0, initial_mapped = 0, stream_buffer = 0,
+                allocations = 0;
     std::int64_t maximum = 0, cells = 0;
     bool discrete = false, dynamic_available = false, admission = false;
     bool packed_stream = false;

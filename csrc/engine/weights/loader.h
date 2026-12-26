@@ -15,21 +15,20 @@
 #include <string>
 #include <vector>
 
-namespace tyloi { class MfeTensor; }
-namespace tyloi::weights { class Cache; }
+namespace tyloi {
+class MfeTensor;
+}
+namespace tyloi::weights {
+class Cache;
+}
 
 struct MfqDropFileCacheGuard {
     bool& setting;
     bool previous;
 
-    MfqDropFileCacheGuard(bool enabled, bool& value)
-        : setting(value), previous(value) {
-        setting = enabled;
-    }
+    MfqDropFileCacheGuard(bool enabled, bool& value) : setting(value), previous(value) { setting = enabled; }
 
-    ~MfqDropFileCacheGuard() {
-        setting = previous;
-    }
+    ~MfqDropFileCacheGuard() { setting = previous; }
 };
 
 namespace tyloi::weights {
@@ -80,34 +79,34 @@ struct Loader {
     ::tyloi::Tensor norm(const std::string& name, std::int64_t width) const;
     BiasWeight biased(const std::string& weight_name, const std::string& bias_name = {}) const;
     BiasWeight affine(const std::string& weight_name, const std::string& bias_name) const;
-    ::tyloi::Tensor weight(const std::string& name,
-        std::optional<TensorParallelAxis> axis = std::nullopt,
-        const std::vector<tyloi::TensorParallelSlice>* slices = nullptr) const;
+    ::tyloi::Tensor weight(const std::string& name, std::optional<TensorParallelAxis> axis = std::nullopt,
+                           const std::vector<tyloi::TensorParallelSlice>* slices = nullptr) const;
     // preserve_boundaries controls storage packing only.
     std::vector<::tyloi::Tensor> group(const std::vector<std::string>& names, size_t prefix = 0,
-        const std::vector<tyloi::TensorParallelSlice>* slices = nullptr, bool preserve_boundaries = false) const;
-    std::vector<::tyloi::Tensor> gate_up(const std::vector<std::string>& names,
-        const ::tyloi::Tensor& down, size_t prefix = 2, bool preserve_boundaries = false) const;
-    ::tyloi::Tensor embedding(const std::string& name, bool independent_output,
-        std::size_t* host_bytes = nullptr, EmbeddingMode mode = EmbeddingMode::automatic) const;
+                                       const std::vector<tyloi::TensorParallelSlice>* slices = nullptr,
+                                       bool preserve_boundaries = false) const;
+    std::vector<::tyloi::Tensor> gate_up(const std::vector<std::string>& names, const ::tyloi::Tensor& down,
+                                         size_t prefix = 2, bool preserve_boundaries = false) const;
+    ::tyloi::Tensor embedding(const std::string& name, bool independent_output, std::size_t* host_bytes = nullptr,
+                              EmbeddingMode mode = EmbeddingMode::automatic) const;
     ::tyloi::Tensor rows(const std::string& name) const;
-    ::tyloi::Tensor experts(const std::string& name, bool cacheable = false,
-        int layer = -1, const std::string& role = {}, bool cpu_offloaded = false) const;
+    ::tyloi::Tensor experts(const std::string& name, bool cacheable = false, int layer = -1,
+                            const std::string& role = {}, bool cpu_offloaded = false) const;
     ::tyloi::Tensor dense(const std::string& name) const;
-    ::tyloi::Tensor routed(const std::string& name, int layer, int64_t experts, int64_t output,
-                  int64_t input, const std::string& role = {}) const;
+    ::tyloi::Tensor routed(const std::string& name, int layer, int64_t experts, int64_t output, int64_t input,
+                           const std::string& role = {}) const;
     std::size_t routed_resident_bytes(const std::string& name) const;
     std::vector<::tyloi::Tensor> routed_gate_up(const std::string& prefix, int layer, int64_t experts, int64_t width,
-                         int64_t input, const std::string& role = {}) const;
-private:
+                                                int64_t input, const std::string& role = {}) const;
+
+  private:
     struct Impl;
     std::shared_ptr<Impl> impl_;
     std::shared_ptr<LayerFileRanges> layer_files_;
-    Loader(const tyloi::source::Source& source, Options options, Placement placement,
-           std::shared_ptr<Impl> impl);
+    Loader(const tyloi::source::Source& source, Options options, Placement placement, std::shared_ptr<Impl> impl);
     friend class Cache;
     ::tyloi::DenseTensor host_value(const std::string& name) const;
-    std::shared_ptr<const ::tyloi::MfeTensor> build_experts(
-        const std::string& name, bool cacheable, int layer, const std::string& role) const;
+    std::shared_ptr<const ::tyloi::MfeTensor> build_experts(const std::string& name, bool cacheable, int layer,
+                                                            const std::string& role) const;
 };
 } // namespace tyloi::weights

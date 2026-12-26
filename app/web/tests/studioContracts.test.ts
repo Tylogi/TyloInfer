@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -7,24 +8,36 @@ const sourceRoot = resolve(import.meta.dirname, '..');
 // The display layer moved out of Studio, so the source contracts read both trees.
 const otherRoots = [resolve(import.meta.dirname, '../../shared')];
 
-
 function readSources(...paths: string[]): string {
   function collect(location: string): string[] {
     if (statSync(location).isDirectory()) {
-      return readdirSync(location).sort().flatMap((name) => collect(join(location, name)));
+      return readdirSync(location)
+        .sort()
+        .flatMap((name) => collect(join(location, name)));
     }
     return /\.tsx?$/.test(location) && !/\.(test|spec|d)\.tsx?$/.test(location)
       ? [readFileSync(location, 'utf8').replace(/\r\n/g, '\n')]
       : [];
   }
-  return paths.flatMap((path) => [join(sourceRoot, path), ...otherRoots.map((root) => join(root, path))]
-    .filter((location) => existsSync(location))).flatMap(collect).join('\n');
+  return paths
+    .flatMap((path) =>
+      [join(sourceRoot, path), ...otherRoots.map((root) => join(root, path))].filter((location) =>
+        existsSync(location),
+      ),
+    )
+    .flatMap(collect)
+    .join('\n');
 }
 
-
 function readStyles(path = join(sourceRoot, 'styles.css')): string {
-  return readFileSync(path, 'utf8').replace(/@import\s+['"]([^'"]+)['"];/g, (_match, target: string) =>
-    readStyles(target.startsWith('@shared/') ? resolve(otherRoots[0], target.slice(8)) : resolve(dirname(path), target)),
+  return readFileSync(path, 'utf8').replace(
+    /@import\s+['"]([^'"]+)['"];/g,
+    (_match, target: string) =>
+      readStyles(
+        target.startsWith('@shared/')
+          ? resolve(itemAt(otherRoots, 0), target.slice(8))
+          : resolve(dirname(path), target),
+      ),
   );
 }
 
@@ -64,25 +77,34 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
   it('test_studio_exposes_every_loaded_model_and_switches_chat_sessions_safely', () => {
     const sessions = readSources('features/chat/hooks/useConversationSessions.ts');
     const overview = readSources('features/runtime/OverviewPage.tsx');
-    expect(overview).toContain('<OverviewModels names={availableModelNames}');
+    expect(overview).toMatch(/<OverviewModels\s+names=\{availableModelNames\}/);
     expect(APP).not.toContain('artifacts.slice(0, 8)');
     expect(sessions).not.toContain('.forkSession(');
     expect(sessions).not.toContain('setSelectedModel(');
     expect(sessions).toContain('setActiveId(id)');
-    expect(readSources('features/chat/ChatProvider.tsx')).toContain('model: inference.selectedModel');
+    expect(readSources('features/chat/ChatProvider.tsx')).toContain(
+      'model: inference.selectedModel',
+    );
     expect(sessions).toContain('generationBusy');
     expect(sessions).toContain('controller.abort()');
-    expect(readSources('features/chat/components/ChatPageHeader.tsx')).toContain('disabled={conversation.transitioning}');
-    expect(readSources('features/chat/hooks/useChatPageState.ts')).toContain('availableModelNames.includes(value)');
+    expect(readSources('features/chat/components/ChatPageHeader.tsx')).toContain(
+      'disabled={conversation.transitioning}',
+    );
+    expect(readSources('features/chat/hooks/useChatPageState.ts')).toContain(
+      'availableModelNames.includes(value)',
+    );
     expect(API).toContain('model?: string');
   });
 
-
-
-
   it('test_model_lifecycle_actions_stay_on_the_models_page', () => {
-    const load_body = APP.slice(APP.indexOf('async function loadArtifact('), APP.indexOf('async function finishModelRegistration('));
-    const unload_body = APP.slice(APP.indexOf('async function unloadInstance('), APP.indexOf('const last = runtime?.last_request'));
+    const load_body = APP.slice(
+      APP.indexOf('async function loadArtifact('),
+      APP.indexOf('async function finishModelRegistration('),
+    );
+    const unload_body = APP.slice(
+      APP.indexOf('async function unloadInstance('),
+      APP.indexOf('const last = runtime?.last_request'),
+    );
     expect(load_body).toContain('navigate(STUDIO_PATHS.models)');
     expect(load_body).not.toContain('navigate(STUDIO_PATHS.quantization)');
     expect(unload_body).toContain('navigate(STUDIO_PATHS.models)');
@@ -106,7 +128,7 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
 
   it('test_studio_uses_native_confirmation_dialogs_for_destructive_actions', () => {
     expect(APP).not.toContain('window.confirm');
-    expect((APP.split('await studioConfirm(').length - 1)).toBeGreaterThanOrEqual(6);
+    expect(APP.split('await studioConfirm(').length - 1).toBeGreaterThanOrEqual(6);
   });
 
   it('test_studio_has_a_render_error_boundary_instead_of_a_blank_window', () => {
@@ -114,7 +136,7 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
     expect(MAIN).toContain('static getDerivedStateFromError');
     expect(MAIN).toContain('<FailureView');
     expect(MAIN).toContain('detail={this.state.error.message || this.state.error.name}');
-    expect(MAIN).toContain('onRetry={() => { window.location.reload(); }}');
+    expect(MAIN).toMatch(/onRetry=\{\(\)\s*=>\s*\{\s*window\.location\.reload\(\);\s*\}\}/);
     expect(readSources('app/FailurePage.tsx')).toContain('role="alert"');
     expect(MAIN).toContain('<AppErrorBoundary>');
   });
@@ -138,8 +160,10 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
     expect(APP).toContain('inheritModelDefaults: true');
     expect(APP).not.toContain('className="settings-page-inherited"');
     expect(APP).toContain('inherit_global_settings: preset.inheritGlobalSettings');
-    expect(APP).toContain('typeof raw.inheritGlobalSettings === "boolean" ? raw.inheritGlobalSettings : true');
-    expect(APP).toContain('typeof preset.metadata?.inherit_global_settings === "boolean"');
+    expect(APP).toContain(
+      "typeof raw.inheritGlobalSettings === 'boolean' ? raw.inheritGlobalSettings : true",
+    );
+    expect(APP).toContain("typeof preset.metadata?.inherit_global_settings === 'boolean'");
     expect(STYLES).not.toContain('.settings-page-inherited:disabled');
     expect(APP).not.toContain('className="role-inherited-fields"');
   });
@@ -167,11 +191,14 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
   });
 
   it('test_studio_runtime_monogram_tracks_the_real_model_lifecycle', () => {
-    const hero = readSources('features/runtime/runtimeHeroState.ts', 'features/runtime/RuntimeHeroView.tsx');
-    expect(hero).toContain('runtime?.model || \'Empty\'');
-    expect(hero).toContain('job.kind === \'model.load\'');
-    expect(hero).toContain('instance.state === \'loading\'');
-    expect(hero).toContain('instance.state === \'failed\'');
+    const hero = readSources(
+      'features/runtime/runtimeHeroState.ts',
+      'features/runtime/RuntimeHeroView.tsx',
+    );
+    expect(hero).toContain("runtime?.model || 'Empty'");
+    expect(hero).toContain("job.kind === 'model.load'");
+    expect(hero).toContain("instance.state === 'loading'");
+    expect(hero).toContain("instance.state === 'failed'");
     expect(hero).toContain('name={modelHero.name} state={modelHero.state}');
     expect(hero).toContain('runtime-status-pill ${modelHero.state}');
     for (const state of ['loading', 'ready', 'failed']) {
@@ -182,15 +209,24 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
   it('test_studio_overview_lists_every_loaded_model', () => {
     const overview = readSources('features/runtime/OverviewPanels.tsx');
     expect(overview).toContain('className="overview-models-panel"');
-    expect(overview).toContain('names.map(name =>');
-    expect(overview).toContain('candidate.model === name && candidate.state !== \'failed\'');
-    expect(overview).toContain('onClick={() => { selectModel(name); }}');
+    expect(overview).toMatch(/names\.map\(\(?name\)?\s*=>/);
+    expect(overview).toContain("candidate.model === name && candidate.state !== 'failed'");
+    expect(overview).toMatch(/onClick=\{\(\)\s*=>\s*\{\s*selectModel\(name\);\s*\}\}/);
     expect(STYLES).toContain('.overview-model-grid {');
   });
 
   it('test_studio_adapts_prefix_cache_panel_to_flash_next_hot_cache', () => {
-    const cache = readSources('features/runtime/CachePage.tsx', 'features/runtime/PrefixCacheOverview.tsx');
-    for (const field of ['prefix_cache_mode', 'prefix_cache_pending_bytes', 'prefix_cache_pending_max_bytes', 'prefix_cache_supported', 'prefix_cache_disabled_reason']) {
+    const cache = readSources(
+      'features/runtime/CachePage.tsx',
+      'features/runtime/PrefixCacheOverview.tsx',
+    );
+    for (const field of [
+      'prefix_cache_mode',
+      'prefix_cache_pending_bytes',
+      'prefix_cache_pending_max_bytes',
+      'prefix_cache_supported',
+      'prefix_cache_disabled_reason',
+    ]) {
       expect(API).toContain(field);
     }
     expect(cache).toContain('runtime?.prefix_cache_supported !== undefined');
@@ -209,13 +245,24 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
     expect(STYLES).toContain('.job-actions .secondary { border: 1px solid var(--panel-line);');
     expect(STYLES).toMatch(/\.log-record-copy\s*\{[^}]*min-width:\s*0/);
     expect(STYLES).toMatch(/\.log-record-copy\s*>\s*strong\s*\{[^}]*overflow-wrap:\s*anywhere/);
-    expect(STYLES).toMatch(/\.log-record-detail\s*>\s*pre\s*\{[^}]*white-space:\s*pre-wrap;[^}]*overflow-wrap:\s*anywhere/);
+    expect(STYLES).toMatch(
+      /\.log-record-detail\s*>\s*pre\s*\{[^}]*white-space:\s*pre-wrap;[^}]*overflow-wrap:\s*anywhere/,
+    );
     expect(STYLES).toContain('.error-banner span { min-width: 0; overflow-wrap: anywhere;');
   });
 
   it('test_dashboard_uses_hivellm_style_static_backend_console_components', () => {
     const shell = readSources('app/StudioShell.tsx');
-    for (const component of ['ScreenHeader', 'SectionLabel', 'TMPanel', 'MetricTile', 'SettingRow', 'UsageBar', 'EmptyPanel', 'PanelDeck']) {
+    for (const component of [
+      'ScreenHeader',
+      'SectionLabel',
+      'TMPanel',
+      'MetricTile',
+      'SettingRow',
+      'UsageBar',
+      'EmptyPanel',
+      'PanelDeck',
+    ]) {
       expect(APP).toContain(`function ${component}`);
     }
     expect(APP).toContain('overview-memory-panel');
@@ -249,24 +296,42 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
     const runtime = readSources('app/RuntimeProvider.tsx');
     const shell = readSources('app/StudioShell.tsx');
     const connection = readSources('features/connections/ConnectionsPage.tsx');
-    expect(runtime.indexOf('setStudio(status)')).toBeLessThan(runtime.indexOf('await startLocalStudio()'));
-    expect(shell).toContain('location.pathname === \'/runtime\'');
+    expect(runtime.indexOf('setStudio(status)')).toBeLessThan(
+      runtime.indexOf('await startLocalStudio()'),
+    );
+    expect(shell).toContain("location.pathname === '/runtime'");
     expect(connection).toContain('await configureStudio(draft)');
-    expect(connection).toMatch(/if\s*\(credentialWritable\)\s*\{\s*await saveStudioCredential\(token\)/);
+    expect(connection).toMatch(
+      /if\s*\(credentialWritable\)\s*\{\s*await saveStudioCredential\(token\)/,
+    );
     expect(connection).toContain('setCredentialWritable(true)');
     expect(connection).toContain('await reloadService()');
   });
 
   it('keeps service sections separate and chat settings on the chat page', () => {
     const connection = readSources('features/connections/ConnectionsPage.tsx');
-    for (const label of ['API parameters', 'Model ID', 'Service connection', 'OpenAI port', 'Anthropic port']) {
+    for (const label of [
+      'API parameters',
+      'Model ID',
+      'Service connection',
+      'OpenAI port',
+      'Anthropic port',
+    ]) {
       expect(connection).toContain(label);
     }
     for (const [component, path, label] of [
-      ['PrefixCacheSettingsPanel', 'features/connections/PrefixCacheSettingsPanel.tsx', 'Persistent prefix cache'],
-      ['InferencePolicyPanel', 'features/connections/InferencePolicyView.tsx', 'Inference controls'],
+      [
+        'PrefixCacheSettingsPanel',
+        'features/connections/PrefixCacheSettingsPanel.tsx',
+        'Persistent prefix cache',
+      ],
+      [
+        'InferencePolicyPanel',
+        'features/connections/InferencePolicyView.tsx',
+        'Inference controls',
+      ],
       ['RemoteRoutingPanel', 'features/connections/RemoteRoutingView.tsx', 'Remote routing'],
-    ]) {
+    ] as const) {
       expect(connection).toContain(`<${component} />`);
       expect(readSources(path)).toContain(label);
     }
@@ -276,14 +341,21 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
     expect(connection).not.toContain('<ContextManagementPanel');
     expect(connection).not.toContain('RuntimeProfilesPanel');
     expect(connection).not.toContain('Automation');
-    expect(readSources('features/connections/ContextManagementPanel.tsx')).toContain('scope="global"');
-    expect(readSources('features/connections/ModelAliasMappingView.tsx')).toContain('Alias mapping');
+    expect(readSources('features/connections/ContextManagementPanel.tsx')).toContain(
+      'scope="global"',
+    );
+    expect(readSources('features/connections/ModelAliasMappingView.tsx')).toContain(
+      'Alias mapping',
+    );
     expect(connection).not.toContain('InferenceDefaultsPanel');
-    expect(readSources('features/chat/components/ChatPageHeader.tsx')).toContain('<InferenceDefaultsPanel />');
-    expect(readSources('features/connections/InferenceDefaultsPanel.tsx')).toContain('Maximum output');
+    expect(readSources('features/chat/components/ChatPageHeader.tsx')).toContain(
+      '<InferenceDefaultsPanel />',
+    );
+    expect(readSources('features/connections/InferenceDefaultsPanel.tsx')).toContain(
+      'Maximum output',
+    );
     expect(connection).toContain('className="server-active-notice"');
     expect(APP_ENTRY).toContain('path="runtime"');
     expect(STYLES).toContain('.server-active-notice');
   });
-
 });

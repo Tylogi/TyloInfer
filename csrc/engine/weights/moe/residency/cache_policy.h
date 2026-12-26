@@ -19,20 +19,16 @@ struct MoeCacheKey {
     int cohort = -1;
     int expert = -1;
 
-    bool operator==(const MoeCacheKey & other) const noexcept {
-        return source == other.source &&
-            cohort == other.cohort &&
-            expert == other.expert;
+    bool operator==(const MoeCacheKey& other) const noexcept {
+        return source == other.source && cohort == other.cohort && expert == other.expert;
     }
 };
 
 struct MoeCacheKeyHash {
-    size_t operator()(const MoeCacheKey & key) const noexcept {
+    size_t operator()(const MoeCacheKey& key) const noexcept {
         size_t value = static_cast<size_t>(static_cast<uint32_t>(key.source));
-        value = value * 1315423911u +
-            static_cast<size_t>(static_cast<uint32_t>(key.cohort));
-        value = value * 1315423911u +
-            static_cast<size_t>(static_cast<uint32_t>(key.expert));
+        value = value * 1315423911u + static_cast<size_t>(static_cast<uint32_t>(key.cohort));
+        value = value * 1315423911u + static_cast<size_t>(static_cast<uint32_t>(key.expert));
         return value;
     }
 };
@@ -45,9 +41,8 @@ struct MoeCacheSlotLease {
 };
 
 class MoeCacheSlotBook {
-public:
-    explicit MoeCacheSlotBook(int capacity)
-        : slots_(static_cast<size_t>(capacity)) {
+  public:
+    explicit MoeCacheSlotBook(int capacity) : slots_(static_cast<size_t>(capacity)) {
         if (capacity <= 0) {
             throw std::invalid_argument("MoE cache capacity must be positive");
         }
@@ -57,14 +52,14 @@ public:
         }
     }
 
-    int capacity() const noexcept {
-        return static_cast<int>(slots_.size());
-    }
+    int capacity() const noexcept { return static_cast<int>(slots_.size()); }
 
     void prepare_resize(int capacity) {
-        if (capacity <= 0) throw std::invalid_argument("MoE cache capacity must be positive");
-        for (const auto& slot : slots_) if (slot.inflight || slot.pins)
-            throw std::runtime_error("cannot resize an in-flight MoE cache");
+        if (capacity <= 0)
+            throw std::invalid_argument("MoE cache capacity must be positive");
+        for (const auto& slot : slots_)
+            if (slot.inflight || slot.pins)
+                throw std::runtime_error("cannot resize an in-flight MoE cache");
         slots_.reserve(static_cast<size_t>(capacity));
         free_.reserve(static_cast<size_t>(capacity));
     }
@@ -75,18 +70,19 @@ public:
         const int previous = this->capacity();
         if (capacity < previous) {
             for (int slot = capacity; slot < previous; ++slot) {
-                if (slots_[slot].key) erase_index(*slots_[slot].key, slot);
+                if (slots_[slot].key)
+                    erase_index(*slots_[slot].key, slot);
                 erase_lru(slot);
             }
-            free_.erase(std::remove_if(free_.begin(), free_.end(), [&](int slot) { return slot >= capacity; }), free_.end());
+            free_.erase(std::remove_if(free_.begin(), free_.end(), [&](int slot) { return slot >= capacity; }),
+                        free_.end());
         }
         slots_.resize(static_cast<size_t>(capacity));
-        for (int slot = capacity - 1; slot >= previous; --slot) free_.push_back(slot);
+        for (int slot = capacity - 1; slot >= previous; --slot)
+            free_.push_back(slot);
     }
 
-    int size() const noexcept {
-        return static_cast<int>(by_key_.size());
-    }
+    int size() const noexcept { return static_cast<int>(by_key_.size()); }
 
     // Phase hints affect victim selection only; keys, addresses and in-flight
     // leases retain their normal lifetime and generation checks.
@@ -96,19 +92,17 @@ public:
         low_priority_sources_ = std::move(sources);
     }
 
-    int slot_for(const MoeCacheKey & key) const noexcept {
+    int slot_for(const MoeCacheKey& key) const noexcept {
         const auto found = by_key_.find(key);
         return found == by_key_.end() ? -1 : found->second;
     }
 
-    const std::optional<MoeCacheKey> & key_for(int slot) const {
-        return checked(slot).key;
-    }
+    const std::optional<MoeCacheKey>& key_for(int slot) const { return checked(slot).key; }
 
-    MoeCacheSlotLease acquire(const MoeCacheKey & key) {
+    MoeCacheSlotLease acquire(const MoeCacheKey& key) {
         const auto found = by_key_.find(key);
         if (found != by_key_.end()) {
-            Slot & state = checked(found->second);
+            Slot& state = checked(found->second);
             touch(found->second);
             return {found->second, state.generation, true, std::nullopt};
         }
@@ -119,26 +113,28 @@ public:
             slot = free_.back();
             free_.pop_back();
         } else {
-            if (!low_priority_sources_.empty()) for (const int candidate : lru_) {
-                const auto& state = slots_[static_cast<size_t>(candidate)];
-                if (!state.inflight && !state.pins && state.key && std::binary_search(low_priority_sources_.begin(),
-                        low_priority_sources_.end(), state.key->source)) {
-                    slot = candidate;
-                    break;
+            if (!low_priority_sources_.empty())
+                for (const int candidate : lru_) {
+                    const auto& state = slots_[static_cast<size_t>(candidate)];
+                    if (!state.inflight && !state.pins && state.key &&
+                        std::binary_search(low_priority_sources_.begin(), low_priority_sources_.end(),
+                                           state.key->source)) {
+                        slot = candidate;
+                        break;
+                    }
                 }
-            }
             for (const int candidate : lru_) {
-                if (slot >= 0) break;
+                if (slot >= 0)
+                    break;
                 if (!slots_[static_cast<size_t>(candidate)].inflight && !slots_[static_cast<size_t>(candidate)].pins) {
                     slot = candidate;
                     break;
                 }
             }
             if (slot < 0) {
-                throw std::runtime_error(
-                    "all MoE cache slots are in-flight");
+                throw std::runtime_error("all MoE cache slots are in-flight");
             }
-            Slot & state = checked(slot);
+            Slot& state = checked(slot);
             replaced = state.key;
             if (state.key.has_value()) {
                 erase_index(*state.key, slot);
@@ -146,7 +142,7 @@ public:
             erase_lru(slot);
         }
 
-        Slot & state = checked(slot);
+        Slot& state = checked(slot);
         ++state.generation;
         state.key = key;
         state.inflight = false;
@@ -159,50 +155,50 @@ public:
     size_t pins(int slot) const { return checked(slot).pins; }
     bool pin(int slot, uint64_t generation) {
         auto& state = checked(slot);
-        if (!state.key || state.generation != generation) return false;
-        ++state.pins; return true;
+        if (!state.key || state.generation != generation)
+            return false;
+        ++state.pins;
+        return true;
     }
     bool unpin(int slot, uint64_t generation) {
         auto& state = checked(slot);
-        if (state.generation != generation || !state.pins) return false;
-        --state.pins; return true;
+        if (state.generation != generation || !state.pins)
+            return false;
+        --state.pins;
+        return true;
     }
     bool detach(const MoeCacheKey& key, int slot, uint64_t generation) {
         auto& state = checked(slot);
-        if (!state.key || !(*state.key == key) || state.generation != generation) return false;
+        if (!state.key || !(*state.key == key) || state.generation != generation)
+            return false;
         erase_index(key, slot);
         return true;
     }
 
     void touch(int slot) {
-        Slot & state = checked(slot);
+        Slot& state = checked(slot);
         if (!state.key.has_value()) {
             throw std::runtime_error("cannot touch an empty MoE cache slot");
         }
-        if(state.listed)lru_.splice(lru_.end(),lru_,state.position);
-        else append_lru(slot);
+        if (state.listed)
+            lru_.splice(lru_.end(), lru_, state.position);
+        else
+            append_lru(slot);
     }
 
     void mark_inflight(int slot) {
-        Slot & state = checked(slot);
+        Slot& state = checked(slot);
         if (!state.key.has_value()) {
-            throw std::runtime_error(
-                "cannot mark an empty MoE cache slot in-flight");
+            throw std::runtime_error("cannot mark an empty MoE cache slot in-flight");
         }
         state.inflight = true;
     }
 
-    void clear_inflight(int slot) {
-        checked(slot).inflight = false;
-    }
+    void clear_inflight(int slot) { checked(slot).inflight = false; }
 
-    bool discard(
-            const MoeCacheKey & key,
-            int slot,
-            uint64_t generation) {
-        Slot & state = checked(slot);
-        if (!state.key.has_value() || !(*state.key == key) ||
-                state.generation != generation || state.pins) {
+    bool discard(const MoeCacheKey& key, int slot, uint64_t generation) {
+        Slot& state = checked(slot);
+        if (!state.key.has_value() || !(*state.key == key) || state.generation != generation || state.pins) {
             return false;
         }
         erase_index(key, slot);
@@ -213,66 +209,87 @@ public:
         return true;
     }
 
-    bool inflight(int slot) const {
-        return checked(slot).inflight;
-    }
-    bool replace(int slot,const MoeCacheKey& expected,const MoeCacheKey& replacement) {
-        auto& state=checked(slot);
-        if(!state.key || state.pins || !(*state.key==expected) || slot_for(expected)!=slot || by_key_.count(replacement))return false;
-        by_key_.emplace(replacement,slot);
-        by_key_.erase(expected);state.key=replacement;++state.generation;state.inflight=false;
-        if(state.listed)lru_.splice(lru_.end(),lru_,state.position);
+    bool inflight(int slot) const { return checked(slot).inflight; }
+    bool replace(int slot, const MoeCacheKey& expected, const MoeCacheKey& replacement) {
+        auto& state = checked(slot);
+        if (!state.key || state.pins || !(*state.key == expected) || slot_for(expected) != slot ||
+            by_key_.count(replacement))
+            return false;
+        by_key_.emplace(replacement, slot);
+        by_key_.erase(expected);
+        state.key = replacement;
+        ++state.generation;
+        state.inflight = false;
+        if (state.listed)
+            lru_.splice(lru_.end(), lru_, state.position);
         return true;
     }
 
     struct Replacement {
-        int slot=-1;
-        MoeCacheKey expected{},replacement{};
-        uint64_t generation=0;
-        bool committed=false;
-        std::unordered_map<MoeCacheKey,int,MoeCacheKeyHash>::node_type incoming,original;
+        int slot = -1;
+        MoeCacheKey expected{}, replacement{};
+        uint64_t generation = 0;
+        bool committed = false;
+        std::unordered_map<MoeCacheKey, int, MoeCacheKeyHash>::node_type incoming, original;
     };
-    Replacement prepare_replace(int slot,const MoeCacheKey& expected,const MoeCacheKey& replacement) {
-        const auto& state=checked(slot);
-        if(!state.key || state.pins || !(*state.key==expected) || slot_for(expected)!=slot || by_key_.count(replacement))
+    Replacement prepare_replace(int slot, const MoeCacheKey& expected, const MoeCacheKey& replacement) {
+        const auto& state = checked(slot);
+        if (!state.key || state.pins || !(*state.key == expected) || slot_for(expected) != slot ||
+            by_key_.count(replacement))
             throw std::runtime_error("MoE replacement no longer owns its slot");
         // Reserve all possible simultaneous replacements before payload writes.
-        by_key_.reserve(slots_.size()*2);
-        std::unordered_map<MoeCacheKey,int,MoeCacheKeyHash> detached;
-        detached.emplace(replacement,slot);
-        Replacement result;result.slot=slot;result.expected=expected;result.replacement=replacement;
-        result.generation=state.generation;result.incoming=detached.extract(replacement);
+        by_key_.reserve(slots_.size() * 2);
+        std::unordered_map<MoeCacheKey, int, MoeCacheKeyHash> detached;
+        detached.emplace(replacement, slot);
+        Replacement result;
+        result.slot = slot;
+        result.expected = expected;
+        result.replacement = replacement;
+        result.generation = state.generation;
+        result.incoming = detached.extract(replacement);
         return result;
     }
     bool replacement_valid(const Replacement& change) const {
-        const auto& state=checked(change.slot);
-        return !change.committed && !state.pins && state.key && *state.key==change.expected &&
-            state.generation==change.generation && slot_for(change.expected)==change.slot && !by_key_.count(change.replacement);
+        const auto& state = checked(change.slot);
+        return !change.committed && !state.pins && state.key && *state.key == change.expected &&
+               state.generation == change.generation && slot_for(change.expected) == change.slot &&
+               !by_key_.count(change.replacement);
     }
     bool commit_replace(Replacement& change) {
-        if(!replacement_valid(change))return false;
-        auto inserted=by_key_.insert(std::move(change.incoming));
-        if(!inserted.inserted){change.incoming=std::move(inserted.node);return false;}
-        change.original=by_key_.extract(change.expected);
-        auto& state=checked(change.slot);state.key=change.replacement;++state.generation;state.inflight=false;
-        if(state.listed)lru_.splice(lru_.end(),lru_,state.position);
-        change.committed=true;return true;
+        if (!replacement_valid(change))
+            return false;
+        auto inserted = by_key_.insert(std::move(change.incoming));
+        if (!inserted.inserted) {
+            change.incoming = std::move(inserted.node);
+            return false;
+        }
+        change.original = by_key_.extract(change.expected);
+        auto& state = checked(change.slot);
+        state.key = change.replacement;
+        ++state.generation;
+        state.inflight = false;
+        if (state.listed)
+            lru_.splice(lru_.end(), lru_, state.position);
+        change.committed = true;
+        return true;
     }
     void rollback_replace(Replacement& change) {
-        auto& state=checked(change.slot);
-        if(change.committed) {
-            if(!state.key || state.pins || !(*state.key==change.replacement) ||
-                    state.generation!=change.generation+1 || slot_for(change.replacement)!=change.slot)
+        auto& state = checked(change.slot);
+        if (change.committed) {
+            if (!state.key || state.pins || !(*state.key == change.replacement) ||
+                state.generation != change.generation + 1 || slot_for(change.replacement) != change.slot)
                 throw std::runtime_error("MoE replacement changed during rollback");
-            change.incoming=by_key_.extract(change.replacement);
-            by_key_.insert(std::move(change.original));state.key=change.expected;state.generation=change.generation;
-            change.committed=false;
-        }
-        else if(!state.key || !(*state.key==change.expected) || state.generation!=change.generation)return;
-        state.inflight=false;
+            change.incoming = by_key_.extract(change.replacement);
+            by_key_.insert(std::move(change.original));
+            state.key = change.expected;
+            state.generation = change.generation;
+            change.committed = false;
+        } else if (!state.key || !(*state.key == change.expected) || state.generation != change.generation)
+            return;
+        state.inflight = false;
     }
 
-private:
+  private:
     struct Slot {
         std::optional<MoeCacheKey> key;
         uint64_t generation = 0;
@@ -282,14 +299,14 @@ private:
         std::list<int>::iterator position;
     };
 
-    Slot & checked(int slot) {
+    Slot& checked(int slot) {
         if (slot < 0 || slot >= capacity()) {
             throw std::out_of_range("MoE cache slot is out of range");
         }
         return slots_[static_cast<size_t>(slot)];
     }
 
-    const Slot & checked(int slot) const {
+    const Slot& checked(int slot) const {
         if (slot < 0 || slot >= capacity()) {
             throw std::out_of_range("MoE cache slot is out of range");
         }
@@ -298,19 +315,21 @@ private:
 
     void erase_index(const MoeCacheKey& key, int slot) {
         const auto found = by_key_.find(key);
-        if (found != by_key_.end() && found->second == slot) by_key_.erase(found);
+        if (found != by_key_.end() && found->second == slot)
+            by_key_.erase(found);
     }
 
     void erase_lru(int slot) {
-        Slot & state = checked(slot);
-        if (!state.listed) return;
+        Slot& state = checked(slot);
+        if (!state.listed)
+            return;
         lru_.erase(state.position);
         state.listed = false;
     }
 
     void append_lru(int slot) {
         lru_.push_back(slot);
-        Slot & state = checked(slot);
+        Slot& state = checked(slot);
         state.position = std::prev(lru_.end());
         state.listed = true;
     }
@@ -329,67 +348,49 @@ struct MoeArenaDemand {
     int registered_experts = 0;
 };
 
-inline std::unordered_map<std::string, int> plan_moe_arena_slots(
-        int64_t budget_bytes,
-        const std::vector<MoeArenaDemand> & demands) {
+inline std::unordered_map<std::string, int> plan_moe_arena_slots(int64_t budget_bytes,
+                                                                 const std::vector<MoeArenaDemand>& demands) {
     if (budget_bytes <= 0) {
-        throw std::invalid_argument(
-            "MoE cache budget must be positive");
+        throw std::invalid_argument("MoE cache budget must be positive");
     }
     if (demands.empty()) {
-        throw std::invalid_argument(
-            "MoE cache planner requires at least one arena");
+        throw std::invalid_argument("MoE cache planner requires at least one arena");
     }
 
     std::unordered_set<std::string> signatures;
     std::unordered_map<std::string, int> result;
     int64_t minimum_bytes = 0;
     long double total_registered_bytes = 0.0L;
-    for (const auto & demand : demands) {
-        if (demand.signature.empty() ||
-            !signatures.insert(demand.signature).second) {
-            throw std::invalid_argument(
-                "MoE cache arena signatures must be unique and non-empty");
+    for (const auto& demand : demands) {
+        if (demand.signature.empty() || !signatures.insert(demand.signature).second) {
+            throw std::invalid_argument("MoE cache arena signatures must be unique and non-empty");
         }
-        if (demand.slot_bytes <= 0 ||
-            demand.minimum_slots <= 0 ||
-            demand.registered_experts < demand.minimum_slots) {
-            throw std::invalid_argument(
-                "invalid MoE cache arena demand");
+        if (demand.slot_bytes <= 0 || demand.minimum_slots <= 0 || demand.registered_experts < demand.minimum_slots) {
+            throw std::invalid_argument("invalid MoE cache arena demand");
         }
-        if (demand.slot_bytes >
-            std::numeric_limits<int64_t>::max() / demand.minimum_slots) {
-            throw std::overflow_error(
-                "MoE cache minimum byte count overflows int64");
+        if (demand.slot_bytes > std::numeric_limits<int64_t>::max() / demand.minimum_slots) {
+            throw std::overflow_error("MoE cache minimum byte count overflows int64");
         }
-        minimum_bytes +=
-            demand.slot_bytes * static_cast<int64_t>(demand.minimum_slots);
+        minimum_bytes += demand.slot_bytes * static_cast<int64_t>(demand.minimum_slots);
         total_registered_bytes +=
-            static_cast<long double>(demand.slot_bytes) *
-            static_cast<long double>(demand.registered_experts);
+            static_cast<long double>(demand.slot_bytes) * static_cast<long double>(demand.registered_experts);
         result.emplace(demand.signature, demand.minimum_slots);
     }
     if (minimum_bytes > budget_bytes) {
-        throw std::runtime_error(
-            "MoE cache budget is below the minimum decode working set");
+        throw std::runtime_error("MoE cache budget is below the minimum decode working set");
     }
 
     int64_t used_bytes = minimum_bytes;
-    for (const auto & demand : demands) {
+    for (const auto& demand : demands) {
         const long double target_bytes =
             static_cast<long double>(budget_bytes) *
-            (static_cast<long double>(demand.slot_bytes) *
-             static_cast<long double>(demand.registered_experts)) /
+            (static_cast<long double>(demand.slot_bytes) * static_cast<long double>(demand.registered_experts)) /
             total_registered_bytes;
-        const int target_slots = std::min(
-            demand.registered_experts,
-            std::max(
-                demand.minimum_slots,
-                static_cast<int>(target_bytes / demand.slot_bytes)));
+        const int target_slots =
+            std::min(demand.registered_experts,
+                     std::max(demand.minimum_slots, static_cast<int>(target_bytes / demand.slot_bytes)));
         const int current = result.at(demand.signature);
-        const int64_t additional_bytes =
-            static_cast<int64_t>(target_slots - current) *
-            demand.slot_bytes;
+        const int64_t additional_bytes = static_cast<int64_t>(target_slots - current) * demand.slot_bytes;
         if (additional_bytes <= budget_bytes - used_bytes) {
             result[demand.signature] = target_slots;
             used_bytes += additional_bytes;
@@ -397,24 +398,22 @@ inline std::unordered_map<std::string, int> plan_moe_arena_slots(
     }
 
     while (true) {
-        const MoeArenaDemand * best = nullptr;
+        const MoeArenaDemand* best = nullptr;
         long double best_deficit = -1.0L;
-        for (const auto & demand : demands) {
+        for (const auto& demand : demands) {
             const int current = result.at(demand.signature);
-            if (current >= demand.registered_experts ||
-                demand.slot_bytes > budget_bytes - used_bytes) {
+            if (current >= demand.registered_experts || demand.slot_bytes > budget_bytes - used_bytes) {
                 continue;
             }
-            const long double deficit =
-                static_cast<long double>(
-                    demand.registered_experts - current) /
-                static_cast<long double>(demand.registered_experts);
+            const long double deficit = static_cast<long double>(demand.registered_experts - current) /
+                                        static_cast<long double>(demand.registered_experts);
             if (deficit > best_deficit) {
                 best = &demand;
                 best_deficit = deficit;
             }
         }
-        if (best == nullptr) break;
+        if (best == nullptr)
+            break;
         ++result.at(best->signature);
         used_bytes += best->slot_bytes;
     }

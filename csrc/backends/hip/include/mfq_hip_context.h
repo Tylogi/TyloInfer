@@ -20,31 +20,30 @@
 namespace mfq::cuda {
 
 class Error final : public std::runtime_error {
-public:
+  public:
     using std::runtime_error::runtime_error;
 };
 
 void check(hipError_t status, const char* expression, const char* file, int line);
 void check(hipblasStatus_t status, const char* expression, const char* file, int line);
 
-#define TYLOINFER_NATIVE_CUDA_CHECK(expression) \
-    ::mfq::cuda::check((expression), #expression, __FILE__, __LINE__)
+#define TYLOINFER_NATIVE_CUDA_CHECK(expression) ::mfq::cuda::check((expression), #expression, __FILE__, __LINE__)
 
 class DeviceGuard final {
-public:
+  public:
     explicit DeviceGuard(int device);
     ~DeviceGuard() noexcept;
 
     DeviceGuard(const DeviceGuard&) = delete;
     DeviceGuard& operator=(const DeviceGuard&) = delete;
 
-private:
+  private:
     int previous_ = 0;
     bool restore_ = false;
 };
 
 class Event final {
-public:
+  public:
     explicit Event(unsigned flags = hipEventDisableTiming);
     ~Event() noexcept;
 
@@ -58,13 +57,13 @@ public:
     bool ready() const;
     void synchronize() const;
 
-private:
+  private:
     int device_ = 0;
     hipEvent_t event_ = nullptr;
 };
 
 class Stream final {
-public:
+  public:
     explicit Stream(int device, unsigned flags = hipStreamNonBlocking);
     ~Stream() noexcept;
 
@@ -78,7 +77,7 @@ public:
     void synchronize() const;
     void wait(const Event& event) const;
 
-private:
+  private:
     int device_ = 0;
     hipStream_t stream_ = nullptr;
 };
@@ -88,7 +87,7 @@ private:
 // retained by its Context.  This mirrors the value semantics of ATen's
 // CUDAStream without exposing ATen in the native runtime ABI.
 class StreamHandle final {
-public:
+  public:
     StreamHandle() = default;
     StreamHandle(int device, hipStream_t stream, std::shared_ptr<Stream> owner = {})
         : device_(device), stream_(stream), owner_(std::move(owner)) {}
@@ -99,7 +98,7 @@ public:
     operator hipStream_t() const noexcept { return stream_; }
     explicit operator bool() const noexcept { return stream_ != nullptr; }
 
-private:
+  private:
     int device_ = 0;
     hipStream_t stream_ = nullptr;
     std::shared_ptr<Stream> owner_;
@@ -109,14 +108,14 @@ StreamHandle current_stream(int device = -1);
 StreamHandle stream_from_pool(bool high_priority = false, int device = -1);
 
 class StreamGuard final {
-public:
+  public:
     explicit StreamGuard(StreamHandle stream);
     ~StreamGuard() noexcept;
 
     StreamGuard(const StreamGuard&) = delete;
     StreamGuard& operator=(const StreamGuard&) = delete;
 
-private:
+  private:
     int device_ = 0;
     std::optional<StreamHandle> previous_;
 };
@@ -124,7 +123,7 @@ private:
 class Context;
 
 class Graph final {
-public:
+  public:
     Graph() = default;
     ~Graph() noexcept;
 
@@ -134,8 +133,7 @@ public:
     Graph& operator=(const Graph&) = delete;
 
     void prepare_memory();
-    void prepare_memory(
-        const std::vector<StreamHandle>& participant_streams);
+    void prepare_memory(const std::vector<StreamHandle>& participant_streams);
     void capture_begin();
     // Record in a pool already owned by a decoder or expert-cache lifetime.
     void capture_begin_shared();
@@ -145,7 +143,7 @@ public:
     bool valid() const noexcept { return executable_ != nullptr; }
     std::size_t nodes() const;
 
-private:
+  private:
     int device_ = 0;
     StreamHandle stream_;
     std::shared_ptr<Context> context_;
@@ -157,7 +155,7 @@ private:
 };
 
 class BlasHandle final {
-public:
+  public:
     explicit BlasHandle(int device);
     ~BlasHandle() noexcept;
 
@@ -169,7 +167,7 @@ public:
     hipblasHandle_t get() const noexcept { return handle_; }
     void set_stream(hipStream_t stream);
 
-private:
+  private:
     int device_ = 0;
     hipblasHandle_t handle_ = nullptr;
 };
@@ -182,7 +180,7 @@ struct DeviceMemoryStats {
 };
 
 class Context final : public std::enable_shared_from_this<Context> {
-public:
+  public:
     explicit Context(int device);
 
     int device() const noexcept { return device_; }
@@ -195,10 +193,7 @@ public:
     void check_memory_limit(std::size_t additional = 0) const;
 
     void* allocate(std::size_t bytes, hipStream_t stream = nullptr);
-    void release(
-        void* pointer,
-        std::size_t bytes,
-        hipStream_t stream = nullptr) noexcept;
+    void release(void* pointer, std::size_t bytes, hipStream_t stream = nullptr) noexcept;
     void begin_graph_pool(hipStream_t stream);
     void begin_graph_warmup(hipStream_t stream);
     void end_graph_warmup(hipStream_t stream) noexcept;
@@ -207,7 +202,7 @@ public:
     void end_graph_pool(hipStream_t stream) noexcept;
     void trim();
 
-private:
+  private:
     struct GraphPool {
         bool capturing = false;
         bool warming = false;
@@ -227,18 +222,21 @@ private:
 
 std::shared_ptr<Context> default_context(int device = 0);
 class GraphWarmupScope {
-public:
-    GraphWarmupScope(std::shared_ptr<Context> context,hipStream_t stream):context_(std::move(context)),stream_(stream) {
+  public:
+    GraphWarmupScope(std::shared_ptr<Context> context, hipStream_t stream)
+        : context_(std::move(context)), stream_(stream) {
         context_->begin_graph_warmup(stream_);
     }
-    ~GraphWarmupScope(){context_->end_graph_warmup(stream_);}
-    GraphWarmupScope(const GraphWarmupScope&)=delete;
-private:
-    std::shared_ptr<Context> context_;hipStream_t stream_;
+    ~GraphWarmupScope() { context_->end_graph_warmup(stream_); }
+    GraphWarmupScope(const GraphWarmupScope&) = delete;
+
+  private:
+    std::shared_ptr<Context> context_;
+    hipStream_t stream_;
 };
 
 class Buffer final {
-public:
+  public:
     Buffer() = default;
     Buffer(std::shared_ptr<Context> context, std::size_t bytes);
     ~Buffer() noexcept;
@@ -252,7 +250,7 @@ public:
     std::size_t size() const noexcept { return bytes_; }
     explicit operator bool() const noexcept { return data_ != nullptr; }
 
-private:
+  private:
     void reset() noexcept;
 
     std::shared_ptr<Context> context_;
@@ -262,7 +260,7 @@ private:
 };
 
 class HostBuffer final {
-public:
+  public:
     explicit HostBuffer(std::size_t bytes, bool mapped = false);
     ~HostBuffer() noexcept;
 
@@ -274,11 +272,11 @@ public:
     void* data() const noexcept { return data_; }
     std::size_t size() const noexcept { return bytes_; }
 
-private:
+  private:
     void reset() noexcept;
 
     void* data_ = nullptr;
     std::size_t bytes_ = 0;
 };
 
-}  // namespace mfq::cuda
+} // namespace mfq::cuda

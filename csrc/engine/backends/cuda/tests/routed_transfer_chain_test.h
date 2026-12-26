@@ -17,7 +17,7 @@ inline void verify_routed_transfer_chain(const std::shared_ptr<TqTable>& table, 
             lifetime = cache;
             auto tq = std::make_shared<TqCache>(cache, executor.tq());
             const std::array gate_up{bank(cache, tq, table, device, format[0], width, false, "gate"),
-                bank(cache, tq, table, device, format[1], width, false, "up")};
+                                     bank(cache, tq, table, device, format[1], width, false, "up")};
             const auto down = bank(cache, tq, table, device, format[2], width, false, "down");
             std::size_t budget = 0;
             for (const auto& weight : {gate_up[0], gate_up[1], down})
@@ -28,9 +28,10 @@ inline void verify_routed_transfer_chain(const std::shared_ptr<TqTable>& table, 
             auto scores = cuda::full({tokens, 1}, .3, options.dtype(kFloat32));
             auto output = cuda::empty_like(input);
             const auto layer = [&](const DenseTensor& value, const DenseTensor& ids, int visit) {
-                auto pairs = ::tyloi::ops::routed_activated_pairs(gate_up, down, ids, value,
-                    [](const DenseTensor& gate, const DenseTensor& up) { return cuda::silu(gate) * up; },
-                    0, tokens, visit, 2);
+                auto pairs = ::tyloi::ops::routed_activated_pairs(
+                    gate_up, down, ids, value,
+                    [](const DenseTensor& gate, const DenseTensor& up) { return cuda::silu(gate) * up; }, 0, tokens,
+                    visit, 2);
                 require(pairs.defined(), "transfer chain did not use public routed projections");
                 return moe_weighted_reduce_cuda(pairs, scores);
             };
@@ -45,21 +46,33 @@ inline void verify_routed_transfer_chain(const std::shared_ptr<TqTable>& table, 
             auto capture = window.begin_capture();
             while (capture->next()) {
                 bool warm;
-                try { output.copy_(run()); warm = capture->finish(); }
-                catch (...) { if (!capture->retry(std::current_exception())) throw; warm = true; }
-                if (warm) { capture->pause(); capture->resume(); }
+                try {
+                    output.copy_(run());
+                    warm = capture->finish();
+                } catch (...) {
+                    if (!capture->retry(std::current_exception()))
+                        throw;
+                    warm = true;
+                }
+                if (warm) {
+                    capture->pause();
+                    capture->resume();
+                }
             }
-            capture->complete(); capture.reset();
+            capture->complete();
+            capture.reset();
             const auto& stages = RoutedGraphRegistry::of(window);
             require(window.valid() && stages.layers.size() == 2,
-                "repeated expert banks lost an independent visit in the graph");
+                    "repeated expert banks lost an independent visit in the graph");
             cache->resize(budget);
             for (const auto selected : {std::pair{0, 0}, {1, 1}, {1, 1}, {2, 2}, {2, 2}, {0, 3}}) {
-                first_ids.fill_(selected.first); second_ids.fill_(selected.second);
+                first_ids.fill_(selected.first);
+                second_ids.fill_(selected.second);
                 input.fill_(.0125 + selected.first * .001);
                 const auto expected = run().clone();
                 executor.drain();
-                cache->resize(0); cache->resize(budget);
+                cache->resize(0);
+                cache->resize(budget);
                 window.run();
                 executor.drain();
                 close(output, expected);
@@ -69,15 +82,19 @@ inline void verify_routed_transfer_chain(const std::shared_ptr<TqTable>& table, 
             }
             second_ids.fill_(99);
             bool rejected = false;
-            try { window.run(); }
-            catch (const std::out_of_range&) { rejected = true; }
+            try {
+                window.run();
+            } catch (const std::out_of_range&) {
+                rejected = true;
+            }
             require(rejected, "chained graph accepted an invalid second-layer expert");
             executor.drain();
         }
         executor.drain();
         require(lifetime.expired(), "failed chained graph retained expert cache owners");
     }
-    std::cout << "public routed transfer chain: shared banks, ordered consumers, changing routes, second-layer failure PASS\n";
+    std::cout << "public routed transfer chain: shared banks, ordered consumers, changing routes, second-layer failure "
+                 "PASS\n";
 }
 
 } // namespace tyloi::cuda::test

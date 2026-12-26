@@ -4,21 +4,32 @@
 BUILD_DIR  ?= build
 BUILD_TYPE ?= Release
 
+CLANG_FORMAT   ?= clang-format
+CLANG_TIDY     ?= clang-tidy
+RUN_CLANG_TIDY ?= run-clang-tidy
+
 TARGET := tyloi-host
 
 ifeq ($(OS),Windows_NT)
-  JOBS      ?= $(NUMBER_OF_PROCESSORS)
-  RUNTIME   := $(BUILD_DIR)/$(TARGET).exe
+  DEFAULT_CC  := clang-cl
+  DEFAULT_CXX := clang-cl
+  JOBS        ?= $(NUMBER_OF_PROCESSORS)
+  EXE         := .exe
 else
-  JOBS      ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu)
-ifeq ($(shell uname -s),Darwin)
-  RUNTIME   := $(BUILD_DIR)/metal/$(TARGET)
-else
-  RUNTIME   := $(BUILD_DIR)/$(TARGET)
-endif
+  DEFAULT_CC  := clang
+  DEFAULT_CXX := clang++
+  JOBS        ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu)
 endif
 
-.PHONY: all help configure engine server ui dev build package serve test clean
+# GNU Make predefines CC and CXX, so ?= alone would keep cc and g++.
+ifneq ($(filter default undefined,$(origin CC)),)
+  CC := $(DEFAULT_CC)
+endif
+ifneq ($(filter default undefined,$(origin CXX)),)
+  CXX := $(DEFAULT_CXX)
+endif
+
+.PHONY: all help configure engine server ui dev build package serve test clean check lint format
 
 PARTS := engine server ui
 
@@ -31,13 +42,19 @@ help:
 	@echo "make serve agent                 start Agent Web on http://127.0.0.1:8092 (installs plugin once)"
 	@echo "make engine R=<target>           build one native target, e.g. a test binary"
 	@echo "make test engine                 build and run the native C++ tests (R=<target> for one)"
+	@echo "make configure                   use Clang (override CC/CXX, run make clean when switching)"
+	@echo "make check [ts|cpp]              format check, typecheck TS and lint (both languages by default)"
+	@echo "make lint [ts|cpp]               ESLint and clang-tidy (R=<regex> filters C++ paths)"
+	@echo "make format [ts|cpp]             Prettier and clang-format (CHECK=1 or true for dry run)"
+	@echo "                                 FILES=\"csrc/path.cpp ...\" limits C++ formatting"
 	@echo "make dev                         build all three parts"
 	@echo "make package studio|agent        package one app (default: Studio)"
 	@echo "make package agent -- --clean    clean rebuild of Agent"
 	@echo "make clean                       remove $(BUILD_DIR)/"
 
 $(BUILD_DIR)/CMakeCache.txt: Makefile
-	cmake -S csrc -B $(BUILD_DIR) -G Ninja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE)
+	cmake -S csrc -B $(BUILD_DIR) -G Ninja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
+		-DCMAKE_C_COMPILER="$(CC)" -DCMAKE_CXX_COMPILER="$(CXX)"
 
 configure: $(BUILD_DIR)/CMakeCache.txt
 
@@ -68,8 +85,8 @@ package: app/node_modules/.modules.yaml
 	node packaging/build.ts --app "$(or $(filter studio agent,$(MAKECMDGOALS)),studio)" $(if $(filter --clean,$(MAKECMDGOALS)),--clean)
 
 ifneq ($(filter agent,$(MAKECMDGOALS)),)
-serve: export TYLOINFER_RUNTIME := $(abspath $(RUNTIME))
-serve: $(if $(wildcard $(RUNTIME)),,engine) app/plugins/dist/dsh/package.json
+serve: export TYLOINFER_RUNTIME := $(abspath $(BUILD_DIR)/$(TARGET)$(EXE))
+serve: $(if $(wildcard $(BUILD_DIR)/$(TARGET)$(EXE)),,engine) app/plugins/dist/dsh/package.json
 	node scripts/serve-agent.mjs
 
 app/plugins/dist/dsh/package.json: app/package.json $(wildcard app/plugins/*.ts app/plugins/*.yml app/plugins/host/*.ts app/plugins/client/*) | app/node_modules/.bin/dsh
@@ -77,7 +94,7 @@ app/plugins/dist/dsh/package.json: app/package.json $(wildcard app/plugins/*.ts 
 else
 # Studio uses the existing make build output.
 serve:
-	node app/dist/server/main.js --runtime "$(abspath $(RUNTIME))" --web app/web/dist
+	node app/dist/server/main.js --runtime "$(abspath $(BUILD_DIR)/$(TARGET)$(EXE))" --web app/web/dist
 endif
 
 # make test engine runs the native tests: the full build covers every test
@@ -89,6 +106,61 @@ ifneq ($(R),)
 else
 	cmake --build $(BUILD_DIR) --parallel $(JOBS)
 	ctest --test-dir $(BUILD_DIR) --no-tests=error --output-on-failure
+endif
+
+# Only quality commands accept language selectors.
+ifneq ($(filter check lint format,$(MAKECMDGOALS)),)
+QUALITY_PARTS := $(or $(filter ts cpp,$(MAKECMDGOALS)),ts cpp)
+.PHONY: ts cpp
+ts cpp:
+	@:
+
+ifneq ($(filter-out 0 1 false true,$(CHECK)),)
+$(error Invalid CHECK='$(CHECK)'; expected 1/true or 0/false)
+endif
+
+# run-clang-tidy ORs separate regexes. Keep R inside the first-party filter.
+CPP_LINT_EXCLUDE := third_party/|components/(json|http|ggml)/|components/tokenizer/src/unicode-data\.cpp$$|.*\.cu$$
+CPP_LINT_FILTER := ^$(if $(R),(?=.*(?:$(value R)))).*/csrc/(?!$(CPP_LINT_EXCLUDE))
+CPP_FORMAT_PATTERNS := $(addprefix csrc/%.,c h hpp cc cpp cu cuh m mm)
+CPP_FORMAT_FILES := $(or $(FILES),$(subst %,*,$(CPP_FORMAT_PATTERNS)))
+CPP_FORMAT_EXCLUDES := ':(exclude,glob)csrc/third_party/**' ':(exclude,glob)csrc/components/json/**' \
+	':(exclude,glob)csrc/components/http/**' ':(exclude,glob)csrc/components/ggml/**' \
+	':(exclude,glob)csrc/components/tokenizer/src/unicode-data.cpp'
+
+check lint: $(if $(filter ts,$(QUALITY_PARTS)),app/node_modules/.modules.yaml) $(if $(filter cpp,$(QUALITY_PARTS)),configure)
+ifneq ($(filter ts,$(QUALITY_PARTS)),)
+	cd app && $(if $(filter check,$@),pnpm format:check && pnpm typecheck && )pnpm lint
+endif
+ifneq ($(filter cpp,$(QUALITY_PARTS)),)
+	$(if $(filter check,$@),$(MAKE) format cpp CHECK=1)
+	@command -v "$(RUN_CLANG_TIDY)" >/dev/null || { echo "Missing $(RUN_CLANG_TIDY) on PATH" >&2; exit 1; }
+	@command -v "$(CLANG_TIDY)" >/dev/null || { echo "Missing $(CLANG_TIDY) on PATH" >&2; exit 1; }
+	$(RUN_CLANG_TIDY) -p $(BUILD_DIR) -j $(JOBS) -clang-tidy-binary $(CLANG_TIDY) \
+		-config-file csrc/.clang-tidy '$(CPP_LINT_FILTER)'
+endif
+
+ifeq ($(words $(QUALITY_PARTS)),2)
+# Report both formatters' results even when the first finds unformatted files.
+format:
+	@status=0; \
+	$(MAKE) format ts || status=$$?; \
+	$(MAKE) format cpp || status=$$?; \
+	exit $$status
+else ifeq ($(QUALITY_PARTS),ts)
+format: app/node_modules/.modules.yaml
+	cd app && pnpm $(if $(filter 1 true,$(CHECK)),format:check,format)
+else
+format:
+	@command -v "$(CLANG_FORMAT)" >/dev/null || { echo "Missing $(CLANG_FORMAT) on PATH" >&2; exit 1; }
+	$(if $(filter-out $(CPP_FORMAT_PATTERNS),$(FILES)),$(error FILES must name C/C++ sources under csrc/))
+	@set -e; \
+	matched=$$(git ls-files -- $(foreach path,$(CPP_FORMAT_FILES),'$(path)') $(CPP_FORMAT_EXCLUDES)); \
+	if [ -z "$$matched" ]; then echo "No tracked first-party C++ files matched" >&2; exit 1; fi; \
+	git ls-files -z -- $(foreach path,$(CPP_FORMAT_FILES),'$(path)') $(CPP_FORMAT_EXCLUDES) | \
+		xargs -0 -n 100 -P $(JOBS) $(CLANG_FORMAT) --style=file:csrc/.clang-format \
+			$(if $(filter 1 true,$(CHECK)),--dry-run --Werror,-i)
+endif
 endif
 
 # App names select the package or Web entry point.

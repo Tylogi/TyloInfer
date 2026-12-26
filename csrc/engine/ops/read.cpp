@@ -9,31 +9,32 @@
 
 namespace tyloi::ops {
 namespace {
-template<class T>
-std::vector<T> host_values(const Tensor& value, ScalarType type) {
+template <class T> std::vector<T> host_values(const Tensor& value, ScalarType type) {
     auto host = contiguous(copy(cast(value, type), Device{kCPU, 0}));
     const auto& data = host.dense();
     std::vector<T> result(static_cast<std::size_t>(data.numel()));
-    if (!result.empty()) std::copy_n(data.data_ptr<T>(), result.size(), result.data());
+    if (!result.empty())
+        std::copy_n(data.data_ptr<T>(), result.size(), result.data());
     return result;
 }
 #if TYLOINFER_HAS_CUDA
 const DenseTensor& dense(const Tensor& value) {
     const auto* result = value.representation<DenseTensor>();
-    if (!result || result->is_encoded()) throw std::invalid_argument("operation requires a dense tensor");
+    if (!result || result->is_encoded())
+        throw std::invalid_argument("operation requires a dense tensor");
     return *result;
 }
-Tensor owner(DenseTensor value) {
-    return std::make_shared<DenseTensor>(std::move(value));
-}
+Tensor owner(DenseTensor value) { return std::make_shared<DenseTensor>(std::move(value)); }
 void device(Device value) {
     if (!value.is_cpu() && !value.is_cuda())
         throw std::invalid_argument("unsupported tensor device");
-    if (value.is_cuda()) (void)cuda::Executor::current();
+    if (value.is_cuda())
+        (void)cuda::Executor::current();
 }
 void input(const Tensor& value_tensor) {
     const auto& value = dense(value_tensor);
-    if (!value.defined()) throw std::invalid_argument("undefined tensor");
+    if (!value.defined())
+        throw std::invalid_argument("undefined tensor");
     value.require_dense();
     device(value.device());
 }
@@ -42,14 +43,16 @@ void input(const Tensor& value_tensor) {
 
 std::vector<float> read_floats(const Tensor& tensor) {
 #if TYLOINFER_HAS_METAL
-    if (tensor.defined() && tensor.device().is_metal()) return host_values<float>(tensor, kFloat32);
+    if (tensor.defined() && tensor.device().is_metal())
+        return host_values<float>(tensor, kFloat32);
 #endif
 #if TYLOINFER_HAS_CUDA
     const auto& value = dense(tensor);
     input(value);
     auto host = value.to(kFloat32).cpu().contiguous();
     std::vector<float> result(static_cast<std::size_t>(host.numel()));
-    if (!result.empty()) std::copy_n(host.data_ptr<float>(), result.size(), result.data());
+    if (!result.empty())
+        std::copy_n(host.data_ptr<float>(), result.size(), result.data());
     return result;
 #else
     return host_values<float>(tensor, kFloat32);
@@ -58,26 +61,28 @@ std::vector<float> read_floats(const Tensor& tensor) {
 
 std::vector<std::int64_t> read_integers(const Tensor& tensor) {
 #if TYLOINFER_HAS_METAL
-    if (tensor.defined() && tensor.device().is_metal()) return host_values<std::int64_t>(tensor, kInt64);
+    if (tensor.defined() && tensor.device().is_metal())
+        return host_values<std::int64_t>(tensor, kInt64);
 #endif
 #if TYLOINFER_HAS_CUDA
     const auto& value = dense(tensor);
     input(value);
     auto host = (value.scalar_type() == kInt64 ? value : value.to(kInt64)).cpu().contiguous();
     std::vector<std::int64_t> result(static_cast<std::size_t>(host.numel()));
-    if (!result.empty()) std::copy_n(host.data_ptr<std::int64_t>(), result.size(), result.data());
+    if (!result.empty())
+        std::copy_n(host.data_ptr<std::int64_t>(), result.size(), result.data());
     return result;
 #else
     return host_values<std::int64_t>(tensor, kInt64);
 #endif
 }
 
-std::pair<std::vector<float>, std::vector<std::int64_t>> unpack_topk(
-        const Tensor& tensor, std::int64_t count) {
+std::pair<std::vector<float>, std::vector<std::int64_t>> unpack_topk(const Tensor& tensor, std::int64_t count) {
     const auto& packets = tensor;
-    if (!packets.defined() || packets.is_encoded()) throw std::invalid_argument("top-k packets must be defined and unencoded");
-    if (packets.dim() != 2 || packets.size(0) < 1 || packets.scalar_type() != kInt64 ||
-        count < 1 || packets.size(1) < count)
+    if (!packets.defined() || packets.is_encoded())
+        throw std::invalid_argument("top-k packets must be defined and unencoded");
+    if (packets.dim() != 2 || packets.size(0) < 1 || packets.scalar_type() != kInt64 || count < 1 ||
+        packets.size(1) < count)
         throw std::invalid_argument("top-k packets must be int64 [rows,stride] with stride >= count and count >= 1");
     auto storage = contiguous(copy(packets, Device{kCPU, 0}));
     const auto& host = storage.dense();
@@ -100,7 +105,8 @@ std::pair<std::vector<float>, std::vector<std::int64_t>> unpack_topk(
 Tensor constrain(const Tensor& logits_tensor, const MfqTokenConstraintPtr& constraint) {
 #if TYLOINFER_HAS_METAL
     if (logits_tensor.defined() && logits_tensor.device().is_metal()) {
-        if (!constraint) throw std::invalid_argument("token constraint is absent");
+        if (!constraint)
+            throw std::invalid_argument("token constraint is absent");
         auto masked = contiguous(copy(cast(logits_tensor, kFloat32), Device{kCPU, 0}));
         constraint->apply(masked.dense().data_ptr<float>(), static_cast<std::size_t>(masked.numel()));
         return masked;
@@ -113,7 +119,8 @@ Tensor constrain(const Tensor& logits_tensor, const MfqTokenConstraintPtr& const
     constraint->apply(masked.data_ptr<float>(), static_cast<std::size_t>(masked.numel()));
     return owner(std::move(masked));
 #else
-    if (!constraint) throw std::invalid_argument("token constraint is absent");
+    if (!constraint)
+        throw std::invalid_argument("token constraint is absent");
     auto masked = contiguous(copy(cast(logits_tensor, kFloat32), Device{kCPU, 0}));
     constraint->apply(masked.dense().data_ptr<float>(), static_cast<std::size_t>(masked.numel()));
     return masked;

@@ -21,4 +21,4 @@ struct ResidentAppend {
     bool half_keys, half_values, half_index;
 };
 int append_resident(const ResidentAppend&, int lanes, int tokens, cudaStream_t);
-}
+} // namespace tyloinfer::qsa

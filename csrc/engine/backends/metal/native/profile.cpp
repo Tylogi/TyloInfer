@@ -16,9 +16,10 @@ void materialize(Stream& stream, std::initializer_list<Tensor> roots) {
     std::vector<mlx::core::array> arrays;
     arrays.reserve(roots.size());
     for (const auto& root : roots) {
-        if (!root.defined()) continue;
-        if (root.device() == Device{DeviceType::cpu, 0} && !root.is_encoded() &&
-            root.representation<DenseTensor>()) continue;
+        if (!root.defined())
+            continue;
+        if (root.device() == Device{DeviceType::cpu, 0} && !root.is_encoded() && root.representation<DenseTensor>())
+            continue;
         if (root.device() != Device{DeviceType::metal, 0} || root.is_encoded())
             throw std::invalid_argument("profiling root must be a dense Metal 0 array");
         arrays.push_back(metal::as_array(root));
@@ -31,26 +32,29 @@ void materialize(Stream& stream, std::initializer_list<Tensor> roots) {
 }
 
 class Timer final : public tyloi::Executor::Timer {
-public:
+  public:
     explicit Timer(std::shared_ptr<Stream> stream) : stream_(std::move(stream)) {
-        if (!stream_) throw std::invalid_argument("Metal timer requires a stream");
+        if (!stream_)
+            throw std::invalid_argument("Metal timer requires a stream");
         drain(*stream_);
         started_ = Clock::now();
     }
 
     void stop() override { stop({}); }
     void stop(std::initializer_list<Tensor> roots) override {
-        if (stopped_) return;
+        if (stopped_)
+            return;
         materialize(*stream_, roots);
         elapsed_ms_ = std::chrono::duration<double, std::milli>(Clock::now() - started_).count();
         stopped_ = true;
     }
     double elapsed_ms() const override {
-        if (!stopped_) throw std::logic_error("Metal timer has not been stopped");
+        if (!stopped_)
+            throw std::logic_error("Metal timer has not been stopped");
         return elapsed_ms_;
     }
 
-private:
+  private:
     std::shared_ptr<Stream> stream_;
     Clock::time_point started_;
     double elapsed_ms_ = 0;
@@ -58,11 +62,12 @@ private:
 };
 
 class Profile final : public tyloi::Executor::Profile {
-public:
-    Profile(std::shared_ptr<Stream> stream, const char* name)
-        : stream_(std::move(stream)) {
-        if (!stream_) throw std::invalid_argument("Metal profile requires a stream");
-        if (!name || !*name) throw std::invalid_argument("Metal profile requires a name");
+  public:
+    Profile(std::shared_ptr<Stream> stream, const char* name) : stream_(std::move(stream)) {
+        if (!stream_)
+            throw std::invalid_argument("Metal profile requires a stream");
+        if (!name || !*name)
+            throw std::invalid_argument("Metal profile requires a name");
         name_ = name;
         drain(*stream_);
         started_ = Clock::now();
@@ -72,7 +77,8 @@ public:
 
     void finish() override { finish({}); }
     void finish(std::initializer_list<Tensor> roots) override {
-        if (finished_) return;
+        if (finished_)
+            return;
         try {
             materialize(*stream_, roots);
         } catch (...) {
@@ -83,14 +89,14 @@ public:
         const auto wall_ms = std::chrono::duration<double, std::milli>(Clock::now() - started_).count();
         restore();
         finished_ = true;
-        std::cerr << "[metal profile] " << name_ << " wall_ms=" << wall_ms
-                  << " explicit_eval_ms=" << evaluation_ms_ << '\n';
+        std::cerr << "[metal profile] " << name_ << " wall_ms=" << wall_ms << " explicit_eval_ms=" << evaluation_ms_
+                  << '\n';
         for (const auto& [name, timing] : components_.timings())
             std::cerr << "[metal profile] " << name << " calls=" << timing.evaluations
                       << " elapsed_ms=" << timing.elapsed_ms << '\n';
     }
 
-private:
+  private:
     void restore() noexcept {
         evaluation_scope_.reset();
         profile_scope_.reset();

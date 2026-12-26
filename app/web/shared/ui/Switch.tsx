@@ -1,4 +1,3 @@
-
 import * as SwitchPrimitive from '@radix-ui/react-switch';
 import '@shared/ui/primitives.css';
 
@@ -10,7 +9,6 @@ interface SwitchProps {
   disabled?: boolean;
   id?: string;
 }
-
 
 export function Switch({ checked, onCheckedChange, label, disabled, id }: SwitchProps) {
   return (

@@ -31,24 +31,25 @@ void device(const TensorOptions& options, std::optional<MfqCudaGuard>& guard) {
 }
 } // namespace
 
-std::array<Tensor, 2> position_span(std::int64_t begin, std::int64_t count, std::int64_t offset,
-        const Tensor& history, const TensorOptions& options) {
+std::array<Tensor, 2> position_span(std::int64_t begin, std::int64_t count, std::int64_t offset, const Tensor& history,
+                                    const TensorOptions& options) {
     span(begin, count);
     std::array<Tensor, 2> result{Tensor{DenseTensor{}}, Tensor{DenseTensor{}}};
     std::optional<MfqCudaGuard> guard;
     device(options, guard);
     cuda::ResidentAllocationScope resident;
     result[0].dense() = cuda::arange(begin, begin + count, options);
-    if (offset) result[0].dense() = result[0].dense() + offset;
-    result[1].dense() = history.defined()
-        ? cuda::cat({dense(history), result[0].dense()}, -1) : result[0].dense();
+    if (offset)
+        result[0].dense() = result[0].dense() + offset;
+    result[1].dense() = history.defined() ? cuda::cat({dense(history), result[0].dense()}, -1) : result[0].dense();
     return result;
 }
 
-std::array<Tensor, 2> position_axes(std::int64_t begin, std::int64_t count, std::int64_t batch,
-        std::int64_t axes, const Tensor& supplied, const Tensor& history, const TensorOptions& options) {
+std::array<Tensor, 2> position_axes(std::int64_t begin, std::int64_t count, std::int64_t batch, std::int64_t axes,
+                                    const Tensor& supplied, const Tensor& history, const TensorOptions& options) {
     span(begin, count);
-    if (batch <= 0 || axes <= 0) throw std::invalid_argument("invalid position axes");
+    if (batch <= 0 || axes <= 0)
+        throw std::invalid_argument("invalid position axes");
     std::array<Tensor, 2> result{Tensor{DenseTensor{}}, Tensor{DenseTensor{}}};
     std::optional<MfqCudaGuard> guard;
     device(options, guard);

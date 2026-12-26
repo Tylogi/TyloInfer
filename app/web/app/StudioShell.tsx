@@ -1,4 +1,3 @@
-
 import { Component, Suspense, useEffect, type ReactNode } from 'react';
 import { useLocation, Outlet } from 'react-router';
 import * as TooltipPrimitive from '@radix-ui/react-tooltip';
@@ -15,7 +14,6 @@ import { resolveStudioLocation, isStudioPath } from '../navigation';
 import { isAssetLoadError } from './assetRecovery';
 import './studio-chrome.css';
 
-
 class PageErrorBoundary extends Component<{ children: ReactNode }, { detail: string | null }> {
   state = { detail: null as string | null };
   static getDerivedStateFromError(error: unknown) {
@@ -24,32 +22,45 @@ class PageErrorBoundary extends Component<{ children: ReactNode }, { detail: str
   render() {
     if (this.state.detail !== null)
       return (
-        <FailurePage detail={this.state.detail} kind="render"
+        <FailurePage
+          detail={this.state.detail}
+          kind="render"
           onRetry={() => {
             if (isAssetLoadError(this.state.detail)) window.location.reload();
             else this.setState({ detail: null });
-          }} />
+          }}
+        />
       );
     return this.props.children;
   }
 }
 
-
 export function StudioShell() {
   const location = useLocation();
   const { tr } = useSettings();
-  const { connectionError, refreshError, jobStreamErrors, ready, reloadService, connectionRevision, authenticationRequired, studio } = useRuntime();
+  const {
+    connectionError,
+    refreshError,
+    jobStreamErrors,
+    ready,
+    reloadService,
+    connectionRevision,
+    authenticationRequired,
+    studio,
+  } = useRuntime();
   const currentLocation = resolveStudioLocation(location.pathname);
   const view = isStudioPath(location.pathname) ? currentLocation.view : 'not-found';
-  const pageAvailable = ready || view === 'not-found' ||
-    location.pathname === '/runtime' || view === 'versions';
-  const connectionProblem = ready ? connectionError : connectionError ?? refreshError;
-  const hasAlerts = pageAvailable && Boolean(
-    connectionProblem || (ready && (refreshError || Object.keys(jobStreamErrors).length)),
-  );
+  const pageAvailable =
+    ready || view === 'not-found' || location.pathname === '/runtime' || view === 'versions';
+  const connectionProblem = ready ? connectionError : (connectionError ?? refreshError);
+  const hasAlerts =
+    pageAvailable &&
+    Boolean(connectionProblem || (ready && (refreshError || Object.keys(jobStreamErrors).length)));
   useEffect(() => {
-    const title = location.pathname === '/'
-      ? tr('概览', 'Overview') : location.pathname.slice(1).replaceAll('-', ' ');
+    const title =
+      location.pathname === '/'
+        ? tr('概览', 'Overview')
+        : location.pathname.slice(1).replaceAll('-', ' ');
     document.title = `${authenticationRequired ? tr('登录', 'Sign in') : title} · TyloInfer`;
   }, [location.pathname, authenticationRequired, tr]);
 
@@ -63,8 +74,11 @@ export function StudioShell() {
           {tr('跳到主要内容', 'Skip to main content')}
         </a>
         <StudioSidebar />
-        <main className={`workspace${hasAlerts ? ' has-runtime-alerts' : ''}`}
-          id="studio-main" tabIndex={-1}>
+        <main
+          className={`workspace${hasAlerts ? ' has-runtime-alerts' : ''}`}
+          id="studio-main"
+          tabIndex={-1}
+        >
           {hasAlerts && <RuntimeAlerts connectionProblem={connectionProblem} />}
           {pageAvailable ? (
             <PageErrorBoundary key={`${location.pathname}:${connectionRevision}`}>
@@ -72,12 +86,18 @@ export function StudioShell() {
                 <Outlet />
               </Suspense>
             </PageErrorBoundary>
-          ) : studio?.connection === 'confirmation_required' || studio?.connection === 'incompatible' ? (
+          ) : studio?.connection === 'confirmation_required' ||
+            studio?.connection === 'incompatible' ? (
             <ServerConnectionPage />
           ) : connectionProblem ? (
-            <FailurePage detail={connectionProblem} kind="connection"
-              onRetry={() => void reloadService()} />
-          ) : <LoadingPage />}
+            <FailurePage
+              detail={connectionProblem}
+              kind="connection"
+              onRetry={() => void reloadService()}
+            />
+          ) : (
+            <LoadingPage />
+          )}
         </main>
       </div>
     </TooltipPrimitive.Provider>

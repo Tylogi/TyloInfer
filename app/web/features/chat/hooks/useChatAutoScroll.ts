@@ -1,12 +1,9 @@
-
 import { useCallback, useEffect, useRef, useState } from 'react';
-
 
 export function useChatAutoScroll(sessionId: string | null, enabled: boolean) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const followingRef = useRef(true);
   const [following, setFollowing] = useState(true);
-
 
   const handleScroll = useCallback(() => {
     const scroller = scrollerRef.current;
@@ -15,7 +12,6 @@ export function useChatAutoScroll(sessionId: string | null, enabled: boolean) {
     followingRef.current = next;
     setFollowing(next);
   }, []);
-
 
   const scrollToBottom = useCallback(() => {
     followingRef.current = true;

@@ -17,9 +17,8 @@ struct PackedTqView {
     bool column_scales = false;
 };
 
-using PackedTqRows = void (*)(const PackedTqView&, const float*,
-    std::int64_t batch, std::int64_t input_stride, float*,
-    std::int64_t output_stride, std::int64_t begin, std::int64_t end);
+using PackedTqRows = void (*)(const PackedTqView&, const float*, std::int64_t batch, std::int64_t input_stride, float*,
+                              std::int64_t output_stride, std::int64_t begin, std::int64_t end);
 
 enum class PackedTqMath {
     decoded_f16,
@@ -35,13 +34,13 @@ PackedTqRows packed_tq_rows_kernel(PackedTqMath mode = PackedTqMath::decoded_f16
 
 namespace detail {
 const float* tq_gaussian_sums();
-void packed_tq_scalar_rows(const PackedTqView&, const float*, std::int64_t,
-    std::int64_t, float*, std::int64_t, std::int64_t, std::int64_t);
-void packed_tq_avx2_rows(const PackedTqView&, const float*, std::int64_t,
-    std::int64_t, float*, std::int64_t, std::int64_t, std::int64_t);
-void packed_tq_factored_scalar_rows(const PackedTqView&, const float*, std::int64_t,
-    std::int64_t, float*, std::int64_t, std::int64_t, std::int64_t);
-void packed_tq_factored_avx2_rows(const PackedTqView&, const float*, std::int64_t,
-    std::int64_t, float*, std::int64_t, std::int64_t, std::int64_t);
-}
+void packed_tq_scalar_rows(const PackedTqView&, const float*, std::int64_t, std::int64_t, float*, std::int64_t,
+                           std::int64_t, std::int64_t);
+void packed_tq_avx2_rows(const PackedTqView&, const float*, std::int64_t, std::int64_t, float*, std::int64_t,
+                         std::int64_t, std::int64_t);
+void packed_tq_factored_scalar_rows(const PackedTqView&, const float*, std::int64_t, std::int64_t, float*, std::int64_t,
+                                    std::int64_t, std::int64_t);
+void packed_tq_factored_avx2_rows(const PackedTqView&, const float*, std::int64_t, std::int64_t, float*, std::int64_t,
+                                  std::int64_t, std::int64_t);
+} // namespace detail
 } // namespace tyloi::cpu

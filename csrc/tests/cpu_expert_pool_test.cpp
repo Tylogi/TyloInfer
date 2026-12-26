@@ -14,76 +14,105 @@
 
 namespace {
 void verify_host_placement() {
-    const auto first=tyloi::cpu::detect_cpu_topology(true);
-    const auto last=tyloi::cpu::detect_cpu_topology(true,tyloi::cpu::PoolAffinity::All,tyloi::cpu::HostCore::Last);
-    assert(first.worker_cores.size()==last.worker_cores.size());
-    if(first.is_hybrid)assert(first.host_core==last.host_core);
+    const auto first = tyloi::cpu::detect_cpu_topology(true);
+    const auto last = tyloi::cpu::detect_cpu_topology(true, tyloi::cpu::PoolAffinity::All, tyloi::cpu::HostCore::Last);
+    assert(first.worker_cores.size() == last.worker_cores.size());
+    if (first.is_hybrid)
+        assert(first.host_core == last.host_core);
 #ifdef _WIN32
-    const auto selected=[] {
-        ULONG count=0;
-        if(!GetThreadSelectedCpuSets(GetCurrentThread(),nullptr,0,&count) &&
-                GetLastError()!=ERROR_INSUFFICIENT_BUFFER)throw std::runtime_error("cannot inspect caller CPU Sets");
+    const auto selected = [] {
+        ULONG count = 0;
+        if (!GetThreadSelectedCpuSets(GetCurrentThread(), nullptr, 0, &count) &&
+            GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+            throw std::runtime_error("cannot inspect caller CPU Sets");
         std::vector<ULONG> ids(count);
-        if(count && !GetThreadSelectedCpuSets(GetCurrentThread(),ids.data(),count,&count))
+        if (count && !GetThreadSelectedCpuSets(GetCurrentThread(), ids.data(), count, &count))
             throw std::runtime_error("cannot read caller CPU Sets");
-        ids.resize(count);return ids;
+        ids.resize(count);
+        return ids;
     };
-    const auto original=selected();GROUP_AFFINITY original_group{};
-    assert(GetThreadGroupAffinity(GetCurrentThread(),&original_group));
+    const auto original = selected();
+    GROUP_AFFINITY original_group{};
+    assert(GetThreadGroupAffinity(GetCurrentThread(), &original_group));
     {
         tyloi::cpu::ScopedHostAffinity outer(last.host_core);
-        const auto outer_sets=selected();assert(outer_sets.size()==1);
-        {tyloi::cpu::ScopedHostAffinity inner(first.host_core);assert(selected().size()==1);}
-        assert(selected()==outer_sets);
-        {tyloi::cpu::ScopedHostAffinity noop(-1);assert(selected()==outer_sets);}
-        assert(!tyloi::cpu::pin_current_thread(100000).valid);assert(selected()==outer_sets);
-        GROUP_AFFINITY current{};assert(GetThreadGroupAffinity(GetCurrentThread(),&current));
-        assert(current.Group==original_group.Group && current.Mask==original_group.Mask);
+        const auto outer_sets = selected();
+        assert(outer_sets.size() == 1);
+        {
+            tyloi::cpu::ScopedHostAffinity inner(first.host_core);
+            assert(selected().size() == 1);
+        }
+        assert(selected() == outer_sets);
+        {
+            tyloi::cpu::ScopedHostAffinity noop(-1);
+            assert(selected() == outer_sets);
+        }
+        assert(!tyloi::cpu::pin_current_thread(100000).valid);
+        assert(selected() == outer_sets);
+        GROUP_AFFINITY current{};
+        assert(GetThreadGroupAffinity(GetCurrentThread(), &current));
+        assert(current.Group == original_group.Group && current.Mask == original_group.Mask);
     }
-    assert(selected()==original);
-    try {tyloi::cpu::ScopedHostAffinity guard(last.host_core);throw std::runtime_error("placement unwind");}
-    catch(const std::runtime_error&) {}
-    assert(selected()==original);
-    GROUP_AFFINITY restored{};assert(GetThreadGroupAffinity(GetCurrentThread(),&restored));
-    assert(restored.Group==original_group.Group && restored.Mask==original_group.Mask);
-    std::cout<<"Windows caller CPU Sets: nested/default/invalid/exception restoration and hard group mask unchanged PASS\n";
+    assert(selected() == original);
+    try {
+        tyloi::cpu::ScopedHostAffinity guard(last.host_core);
+        throw std::runtime_error("placement unwind");
+    } catch (const std::runtime_error&) {
+    }
+    assert(selected() == original);
+    GROUP_AFFINITY restored{};
+    assert(GetThreadGroupAffinity(GetCurrentThread(), &restored));
+    assert(restored.Group == original_group.Group && restored.Mask == original_group.Mask);
+    std::cout
+        << "Windows caller CPU Sets: nested/default/invalid/exception restoration and hard group mask unchanged PASS\n";
 #endif
 }
-}
+} // namespace
 
 int main() {
     verify_host_placement();
     // Alternate tiny and large batches to catch stale callback publication.
 #ifdef _WIN32
-    _putenv_s("TYLOINFER_EXPERT_POOL_SPIN_US","0");
+    _putenv_s("TYLOINFER_EXPERT_POOL_SPIN_US", "0");
 #else
-    setenv("TYLOINFER_EXPERT_POOL_SPIN_US","0",1);
+    setenv("TYLOINFER_EXPERT_POOL_SPIN_US", "0", 1);
 #endif
-    tyloi::cpu::ExpertPool pool(5,false);
+    tyloi::cpu::ExpertPool pool(5, false);
     std::vector<std::atomic<int>> seen(8192);
-    for(int epoch=0;epoch<2000;++epoch) {
-        const int n=epoch%3==0 ? 1 : epoch%3==1 ? 7 : 8192;
-        for(int i=0;i<n;++i) seen[i]=0;
-        pool.rows(n,[&](auto begin,auto end) {
-            for(auto i=begin;i<end;++i) seen[i].fetch_add(1);
+    for (int epoch = 0; epoch < 2000; ++epoch) {
+        const int n = epoch % 3 == 0 ? 1 : epoch % 3 == 1 ? 7 : 8192;
+        for (int i = 0; i < n; ++i)
+            seen[i] = 0;
+        pool.rows(n, [&](auto begin, auto end) {
+            for (auto i = begin; i < end; ++i)
+                seen[i].fetch_add(1);
         });
-        for(int i=0;i<n;++i) assert(seen[i]==1);
+        for (int i = 0; i < n; ++i)
+            assert(seen[i] == 1);
     }
-    bool threw=false;
-    try { pool.rows(100,[](auto,auto){throw std::runtime_error("callback failed");}); }
-    catch(const std::runtime_error&) { threw=true; }
+    bool threw = false;
+    try {
+        pool.rows(100, [](auto, auto) { throw std::runtime_error("callback failed"); });
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
     assert(threw);
     std::atomic<int> completed{0};
-    auto client=[&] { for(int i=0;i<100;++i) pool.rows(17,[&](auto b,auto e){completed+=static_cast<int>(e-b);}); };
-    std::thread a(client),b(client); a.join();b.join();
-    assert(completed==3400);
+    auto client = [&] {
+        for (int i = 0; i < 100; ++i)
+            pool.rows(17, [&](auto b, auto e) { completed += static_cast<int>(e - b); });
+    };
+    std::thread a(client), b(client);
+    a.join();
+    b.join();
+    assert(completed == 3400);
     tyloi::HostParallelProfile profile;
-    pool.rows(8192,[&](auto begin,auto end){completed+=static_cast<int>(end-begin);},&profile);
-    if(profile.rows!=8192 || profile.participants!=6 || profile.worker_arrivals>5 ||
-            profile.failed || completed!=3400+8192)
+    pool.rows(8192, [&](auto begin, auto end) { completed += static_cast<int>(end - begin); }, &profile);
+    if (profile.rows != 8192 || profile.participants != 6 || profile.worker_arrivals > 5 || profile.failed ||
+        completed != 3400 + 8192)
         throw std::runtime_error("expert pool observations changed work");
-    pool.rows(0,[](auto,auto){throw std::runtime_error("empty profiled expert work");},&profile);
-    if(profile.rows || profile.wall_ns || profile.participants)
+    pool.rows(0, [](auto, auto) { throw std::runtime_error("empty profiled expert work"); }, &profile);
+    if (profile.rows || profile.wall_ns || profile.participants)
         throw std::runtime_error("empty expert profile retained previous dispatch");
-    pool.rows(0,[](auto,auto){assert(false);});
+    pool.rows(0, [](auto, auto) { assert(false); });
 }

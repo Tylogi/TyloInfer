@@ -19,7 +19,6 @@ interface MessageActionOptions {
   setBusy: (busy: boolean) => void;
 }
 
-
 export function useMessageActions({
   conversation,
   blocked,
@@ -32,7 +31,6 @@ export function useMessageActions({
   return useMemo(() => {
     const current = (sessionId: string) =>
       latest.current.conversation.activeIdRef.current === sessionId;
-
 
     async function saveEdit(
       message: Message,
@@ -47,7 +45,12 @@ export function useMessageActions({
       if (index < 0 || (!text && !message.parts.some(isMediaPart))) return false;
       setBusy(true);
       try {
-        const rewound = await sessionsApi.rewindSession(active.id, active.revision, message.id, false);
+        const rewound = await sessionsApi.rewindSession(
+          active.id,
+          active.revision,
+          message.id,
+          false,
+        );
         if (!current(active.id)) return false;
         const parts: ContentPart[] = [
           ...(text ? [{ type: 'text' as const, text }] : []),
@@ -73,7 +76,6 @@ export function useMessageActions({
         setBusy(false);
       }
     }
-
 
     async function regenerate(message: Message) {
       const { conversation, blocked, generate, setBusy } = latest.current;
@@ -106,7 +108,6 @@ export function useMessageActions({
         setBusy(false);
       }
     }
-
 
     async function copyMessage(message: Message) {
       const { setError } = latest.current.conversation;

@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useEffect } from 'react';
@@ -6,8 +7,12 @@ import { SettingsProvider, useSettings } from '../features/settings/SettingsProv
 import { DesktopWindowFrame } from './DesktopWindowFrame';
 
 const native = {
-  studioCustomTitlebar: vi.fn(), windowIsMaximized: vi.fn(),
-  windowMinimize: vi.fn(), windowToggleMaximize: vi.fn(), windowClose: vi.fn(), windowSetTheme: vi.fn(),
+  studioCustomTitlebar: vi.fn(),
+  windowIsMaximized: vi.fn(),
+  windowMinimize: vi.fn(),
+  windowToggleMaximize: vi.fn(),
+  windowClose: vi.fn(),
+  windowSetTheme: vi.fn(),
   onWindowMaximizedChanged: vi.fn(),
 };
 
@@ -22,16 +27,26 @@ beforeEach(() => {
   native.onWindowMaximizedChanged.mockReturnValue(vi.fn());
   Object.assign(window, { tyloinferStudio: native });
 });
-afterEach(() => { delete window.tyloinferStudio; });
+afterEach(() => {
+  delete window.tyloinferStudio;
+});
 
 function mount() {
-  return render(<SettingsProvider><DesktopWindowFrame><main>Workspace</main></DesktopWindowFrame></SettingsProvider>);
+  return render(
+    <SettingsProvider>
+      <DesktopWindowFrame>
+        <main>Workspace</main>
+      </DesktopWindowFrame>
+    </SettingsProvider>,
+  );
 }
 
 it('keeps browser and other desktop platforms free of custom controls', async () => {
   native.studioCustomTitlebar.mockResolvedValue(false);
   mount();
-  await waitFor(() => { expect(native.studioCustomTitlebar).toHaveBeenCalled(); });
+  await waitFor(() => {
+    expect(native.studioCustomTitlebar).toHaveBeenCalled();
+  });
   expect(screen.getByRole('main')).toHaveTextContent('Workspace');
   expect(screen.queryByRole('banner')).not.toBeInTheDocument();
   expect(native.onWindowMaximizedChanged).not.toHaveBeenCalled();
@@ -55,12 +70,28 @@ it('minimizes, maximizes, restores and closes through the native window', async 
 
 it('does not restart the workspace when native window detection completes', async () => {
   let resolve: (value: boolean) => void = () => {};
-  native.studioCustomTitlebar.mockImplementation(() => new Promise(done => { resolve = done; }));
+  native.studioCustomTitlebar.mockImplementation(
+    () =>
+      new Promise((done) => {
+        resolve = done;
+      }),
+  );
   const started = vi.fn();
-  function Workspace() { useEffect(started, []); return <main>Workspace</main>; }
-  render(<SettingsProvider><DesktopWindowFrame><Workspace /></DesktopWindowFrame></SettingsProvider>);
+  function Workspace() {
+    useEffect(started, []);
+    return <main>Workspace</main>;
+  }
+  render(
+    <SettingsProvider>
+      <DesktopWindowFrame>
+        <Workspace />
+      </DesktopWindowFrame>
+    </SettingsProvider>,
+  );
   expect(started).toHaveBeenCalledOnce();
-  await act(async () => { resolve(true); });
+  await act(async () => {
+    resolve(true);
+  });
   await screen.findByRole('button', { name: 'Minimize' });
   expect(started).toHaveBeenCalledOnce();
 });
@@ -69,11 +100,20 @@ it('tracks maximize and focus changes and releases its listener', async () => {
   const unsubscribe = vi.fn();
   native.onWindowMaximizedChanged.mockReturnValue(unsubscribe);
   const view = mount();
-  await waitFor(() => { expect(native.onWindowMaximizedChanged).toHaveBeenCalledOnce(); });
-  act(() => { native.onWindowMaximizedChanged.mock.calls[0][0](true); });
+  await waitFor(() => {
+    expect(native.onWindowMaximizedChanged).toHaveBeenCalledOnce();
+  });
+  act(() => {
+    itemAt(native.onWindowMaximizedChanged.mock.calls, 0)[0](true);
+  });
   await screen.findByRole('button', { name: 'Restore window' });
-  act(() => { window.dispatchEvent(new Event('blur')); });
-  expect(view.container.querySelector('.desktop-window')).toHaveAttribute('data-window-focused', 'false');
+  act(() => {
+    window.dispatchEvent(new Event('blur'));
+  });
+  expect(view.container.querySelector('.desktop-window')).toHaveAttribute(
+    'data-window-focused',
+    'false',
+  );
   view.unmount();
   expect(unsubscribe).toHaveBeenCalledOnce();
 });
@@ -81,19 +121,44 @@ it('tracks maximize and focus changes and releases its listener', async () => {
 it('synchronizes the native window theme with the application preference', async () => {
   function Preference() {
     const { updateSettings } = useSettings();
-    return <button onClick={() => { updateSettings({ theme: 'dark' }); }}>Dark theme</button>;
+    return (
+      <button
+        onClick={() => {
+          updateSettings({ theme: 'dark' });
+        }}
+      >
+        Dark theme
+      </button>
+    );
   }
-  render(<SettingsProvider><DesktopWindowFrame><Preference /></DesktopWindowFrame></SettingsProvider>);
-  await waitFor(() => { expect(native.windowSetTheme).toHaveBeenCalledWith('system'); });
+  render(
+    <SettingsProvider>
+      <DesktopWindowFrame>
+        <Preference />
+      </DesktopWindowFrame>
+    </SettingsProvider>,
+  );
+  await waitFor(() => {
+    expect(native.windowSetTheme).toHaveBeenCalledWith('system');
+  });
   await userEvent.click(screen.getByRole('button', { name: 'Dark theme' }));
-  await waitFor(() => { expect(native.windowSetTheme).toHaveBeenLastCalledWith('dark'); });
+  await waitFor(() => {
+    expect(native.windowSetTheme).toHaveBeenLastCalledWith('dark');
+  });
 });
 
 it('skips subscribing when desktop detection finishes after unmount', async () => {
   let resolve: (enabled: boolean) => void = () => {};
-  native.studioCustomTitlebar.mockImplementation(() => new Promise(done => { resolve = done; }));
+  native.studioCustomTitlebar.mockImplementation(
+    () =>
+      new Promise((done) => {
+        resolve = done;
+      }),
+  );
   const view = mount();
   view.unmount();
-  await act(async () => { resolve(true); });
+  await act(async () => {
+    resolve(true);
+  });
   expect(native.onWindowMaximizedChanged).not.toHaveBeenCalled();
 });

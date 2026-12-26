@@ -14,7 +14,7 @@ namespace tyloi::cuda {
 namespace {
 
 struct StringHash {
-    using is_transparent=void;
+    using is_transparent = void;
     std::size_t operator()(std::string_view value) const noexcept { return std::hash<std::string_view>{}(value); }
 };
 // Retired knob names that still steer their renamed successor.  Consulted only
@@ -43,10 +43,11 @@ State& state() {
 }
 
 void record(State& current, const std::string& name) {
-    if (current.seen.insert(name).second) current.order.push_back(name);
+    if (current.seen.insert(name).second)
+        current.order.push_back(name);
 }
 
-}  // namespace
+} // namespace
 
 const char* env_lookup(const char* name) {
     State& current = state();
@@ -65,8 +66,7 @@ const char* env_lookup(const char* name) {
         }
     }
     if (current.frozen) {
-        const auto entry = current.memo.emplace(
-            name, value ? std::optional<std::string>(value) : std::nullopt).first;
+        const auto entry = current.memo.emplace(name, value ? std::optional<std::string>(value) : std::nullopt).first;
         return entry->second ? entry->second->c_str() : nullptr;
     }
     return value;
@@ -75,12 +75,12 @@ const char* env_lookup(const char* name) {
 namespace {
 
 std::string_view require_value(const char* name, const char* value) {
-    if (value == nullptr || value[0] == '\0') return {};
+    if (value == nullptr || value[0] == '\0')
+        return {};
     return std::string_view(value);
 }
 
-template <typename Number>
-Number parse(const char* name, std::string_view text) {
+template <typename Number> Number parse(const char* name, std::string_view text) {
     Number parsed = 0;
     const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), parsed);
     if (error != std::errc{} || end != text.data() + text.size())
@@ -88,7 +88,7 @@ Number parse(const char* name, std::string_view text) {
     return parsed;
 }
 
-}  // namespace
+} // namespace
 
 bool env_flag(const char* name, bool when_unset) {
     const auto text = require_value(name, env_lookup(name));
@@ -97,19 +97,18 @@ bool env_flag(const char* name, bool when_unset) {
 
 std::optional<std::string> env_value(const char* name) {
     const char* value = tyloi::cuda::env_lookup(name);
-    if (value == nullptr || value[0] == '\0') return std::nullopt;
+    if (value == nullptr || value[0] == '\0')
+        return std::nullopt;
     return value;
 }
 
-int env_int(
-        const char* name, int fallback, int minimum, int maximum) {
+int env_int(const char* name, int fallback, int minimum, int maximum) {
     const auto value = env_value(name);
-    if (!value) return fallback;
+    if (!value)
+        return fallback;
     int parsed = 0;
-    const auto [end, error] = std::from_chars(
-        value->data(), value->data() + value->size(), parsed);
-    if (error != std::errc{} || end != value->data() + value->size() ||
-            parsed < minimum || parsed > maximum) {
+    const auto [end, error] = std::from_chars(value->data(), value->data() + value->size(), parsed);
+    if (error != std::errc{} || end != value->data() + value->size() || parsed < minimum || parsed > maximum) {
         throw std::runtime_error(std::string("invalid ") + name);
     }
     return parsed;
@@ -148,7 +147,8 @@ void env_set(const char* name, const char* value) {
 #else
     const int status = ::setenv(name, value, 1);
 #endif
-    if (status != 0) throw std::runtime_error(std::string("cannot set ") + name);
+    if (status != 0)
+        throw std::runtime_error(std::string("cannot set ") + name);
     State& current = state();
     const std::lock_guard lock(current.mutex);
     current.memo.erase(name);
@@ -160,7 +160,8 @@ void env_clear(const char* name) {
 #else
     const int status = ::unsetenv(name);
 #endif
-    if (status != 0) throw std::runtime_error(std::string("cannot clear ") + name);
+    if (status != 0)
+        throw std::runtime_error(std::string("cannot clear ") + name);
     State& current = state();
     const std::lock_guard lock(current.mutex);
     current.memo.erase(name);
@@ -172,10 +173,12 @@ std::vector<EnvKnob> env_snapshot() {
     {
         const std::lock_guard lock(current.mutex);
         knobs.reserve(current.order.size());
-        for (const auto& name : current.order) knobs.push_back({name, {}});
+        for (const auto& name : current.order)
+            knobs.push_back({name, {}});
     }
     for (auto& knob : knobs) {
-        if (const char* value = env_lookup(knob.name.c_str())) knob.value = value;
+        if (const char* value = env_lookup(knob.name.c_str()))
+            knob.value = value;
     }
     return knobs;
 }
@@ -183,7 +186,8 @@ std::vector<EnvKnob> env_snapshot() {
 std::string env_dump() {
     std::string text;
     for (const auto& knob : env_snapshot()) {
-        if (knob.value.empty()) continue;
+        if (knob.value.empty())
+            continue;
         text += knob.name;
         text += '=';
         text += knob.value;
@@ -192,4 +196,4 @@ std::string env_dump() {
     return text;
 }
 
-}  // namespace tyloi::cuda
+} // namespace tyloi::cuda

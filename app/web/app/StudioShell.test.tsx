@@ -1,4 +1,3 @@
-
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { useEffect, useState } from 'react';
@@ -9,9 +8,12 @@ import { NotFoundPage } from './NotFoundPage';
 
 vi.mock('./RuntimeProvider', () => ({ useRuntime: vi.fn() }));
 vi.mock('../features/settings/SettingsProvider', () => ({
-  useSettings: () => ({ tr: (chinese: string) => chinese, settings: { theme: 'system', language: 'system' }, updateSettings: vi.fn() }),
+  useSettings: () => ({
+    tr: (chinese: string) => chinese,
+    settings: { theme: 'system', language: 'system' },
+    updateSettings: vi.fn(),
+  }),
 }));
-
 
 function renderShell(overrides: Partial<ReturnType<typeof useRuntime>>, path = '/runtime') {
   const runtime = {
@@ -68,9 +70,20 @@ describe('StudioShell 持久运行时告警', () => {
 
   it('shows explicit connection confirmation instead of a perpetual loading page for CLI servers', () => {
     const connect = vi.fn();
-    renderShell({ ready: false, studio: { config: { mode: 'local', remote_url: 'http://127.0.0.1:8090', local_service_port: 8090 },
-      service_url: 'http://127.0.0.1:8090', reachable: false, managed_pid: null, connection: 'confirmation_required' },
-      connectExistingServer: connect }, '/');
+    renderShell(
+      {
+        ready: false,
+        studio: {
+          config: { mode: 'local', remote_url: 'http://127.0.0.1:8090', local_service_port: 8090 },
+          service_url: 'http://127.0.0.1:8090',
+          reachable: false,
+          managed_pid: null,
+          connection: 'confirmation_required',
+        },
+        connectExistingServer: connect,
+      },
+      '/',
+    );
     expect(screen.getByRole('heading', { name: '检测到独立运行的服务' })).toBeInTheDocument();
     expect(screen.queryByText('Overview content')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '连接已有服务' }));
@@ -78,8 +91,19 @@ describe('StudioShell 持久运行时告警', () => {
   });
 
   it('explains an incompatible backend without offering to attach or killing it', () => {
-    renderShell({ ready: false, studio: { config: { mode: 'local', remote_url: 'http://127.0.0.1:8090', local_service_port: 8090 },
-      service_url: 'http://127.0.0.1:8090', reachable: false, managed_pid: null, connection: 'incompatible' } }, '/');
+    renderShell(
+      {
+        ready: false,
+        studio: {
+          config: { mode: 'local', remote_url: 'http://127.0.0.1:8090', local_service_port: 8090 },
+          service_url: 'http://127.0.0.1:8090',
+          reachable: false,
+          managed_pid: null,
+          connection: 'incompatible',
+        },
+      },
+      '/',
+    );
     expect(screen.getByRole('heading', { name: '已有服务与当前 App 不兼容' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '连接已有服务' })).not.toBeInTheDocument();
   });
@@ -89,17 +113,49 @@ describe('StudioShell 持久运行时告警', () => {
     const disposed = vi.fn();
     function ServerForm() {
       const [value, setValue] = useState('new server');
-      useEffect(() => { mounted(); return disposed; }, []);
-      return <input aria-label="Server-owned draft" value={value} onChange={(event) => { setValue(event.target.value); }} />;
+      useEffect(() => {
+        mounted();
+        return disposed;
+      }, []);
+      return (
+        <input
+          aria-label="Server-owned draft"
+          value={value}
+          onChange={(event) => {
+            setValue(event.target.value);
+          }}
+        />
+      );
     }
-    const state = { runtime: null, selectedModel: '', models: [], instances: [], loading: false,
-      connectionError: null, refreshError: null, jobStreamErrors: {}, ready: true, connectionRevision: 1,
-      reloadService: vi.fn(), refreshRuntime: vi.fn(), retryJobStreams: vi.fn() } as unknown as ReturnType<typeof useRuntime>;
+    const state = {
+      runtime: null,
+      selectedModel: '',
+      models: [],
+      instances: [],
+      loading: false,
+      connectionError: null,
+      refreshError: null,
+      jobStreamErrors: {},
+      ready: true,
+      connectionRevision: 1,
+      reloadService: vi.fn(),
+      refreshRuntime: vi.fn(),
+      retryJobStreams: vi.fn(),
+    } as unknown as ReturnType<typeof useRuntime>;
     vi.mocked(useRuntime).mockImplementation(() => state);
-    const tree = () => <MemoryRouter initialEntries={['/runtime']}><Routes><Route element={<StudioShell />}>
-      <Route path="runtime" element={<ServerForm />} /></Route></Routes></MemoryRouter>;
+    const tree = () => (
+      <MemoryRouter initialEntries={['/runtime']}>
+        <Routes>
+          <Route element={<StudioShell />}>
+            <Route path="runtime" element={<ServerForm />} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    );
     const view = render(tree());
-    fireEvent.change(screen.getByLabelText('Server-owned draft'), { target: { value: 'old server' } });
+    fireEvent.change(screen.getByLabelText('Server-owned draft'), {
+      target: { value: 'old server' },
+    });
     view.rerender(tree());
     expect(screen.getByLabelText('Server-owned draft')).toHaveValue('old server');
     state.connectionRevision = 2;
@@ -164,9 +220,18 @@ describe('StudioShell 持久运行时告警', () => {
       throw new Error('page render failed');
     }
     vi.mocked(useRuntime).mockReturnValue({
-      runtime: null, selectedModel: '', models: [], instances: [], loading: false,
-      connectionError: null, refreshError: null, jobStreamErrors: {}, ready: true,
-      reloadService: vi.fn(), refreshRuntime: vi.fn(), retryJobStreams: vi.fn(),
+      runtime: null,
+      selectedModel: '',
+      models: [],
+      instances: [],
+      loading: false,
+      connectionError: null,
+      refreshError: null,
+      jobStreamErrors: {},
+      ready: true,
+      reloadService: vi.fn(),
+      refreshRuntime: vi.fn(),
+      retryJobStreams: vi.fn(),
     } as unknown as ReturnType<typeof useRuntime>);
     render(
       <MemoryRouter initialEntries={['/chat']}>

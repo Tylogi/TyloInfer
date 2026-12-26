@@ -13,10 +13,10 @@
 namespace tyloi::metal {
 namespace {
 
-using mlx::core::Shape;
 using mlx::core::array;
 using mlx::core::CompileOptions;
 using mlx::core::MathMode;
+using mlx::core::Shape;
 
 constexpr const char* kMropeSource = R"METAL(
     const uint TOKENS = uint(positions_shape[1]);
@@ -80,22 +80,14 @@ constexpr const char* kMropeSource = R"METAL(
 mlx::core::fast::CustomKernelFunction make_mrope_kernel() {
     CompileOptions options;
     options.math_mode = MathMode::Fast;
-    return mlx::core::fast::metal_kernel(
-        "mfq_cpp_mrope",
-        {"x", "positions", "params"},
-        {"y"},
-        kMropeSource,
-        "",
-        true,
-        false,
-        options);
+    return mlx::core::fast::metal_kernel("mfq_cpp_mrope", {"x", "positions", "params"}, {"y"}, kMropeSource, "", true,
+                                         false, options);
 }
 
 const mlx::core::fast::CustomKernelFunction& mrope_kernel() {
     static const auto kernel = make_mrope_kernel();
     return kernel;
 }
-
 
 } // namespace
 
@@ -107,8 +99,8 @@ std::int64_t qwen_yarn_capacity(std::int64_t native_context, double maximum_fact
     return static_cast<std::int64_t>(std::floor(native_context * maximum_factor));
 }
 
-MlxYarnScaling qwen_yarn_scaling(const MlxYarnScaling& settings,
-    std::int64_t native_context, std::int64_t requested_context, double maximum_factor) {
+MlxYarnScaling qwen_yarn_scaling(const MlxYarnScaling& settings, std::int64_t native_context,
+                                 std::int64_t requested_context, double maximum_factor) {
     if (requested_context <= 0 || requested_context > qwen_yarn_capacity(native_context, maximum_factor)) {
         throw std::invalid_argument("context exceeds the YaRN extension limit");
     }
@@ -121,81 +113,63 @@ MlxYarnScaling qwen_yarn_scaling(const MlxYarnScaling& settings,
 }
 
 double yarn_frequency(int pair, int dimension, double theta, const MlxYarnScaling& scaling) {
-    if (dimension <= 0 || dimension % 2 || pair < 0 || pair >= dimension / 2 ||
-        !std::isfinite(theta) || theta <= 1.0) throw std::invalid_argument("invalid YaRN frequency");
+    if (dimension <= 0 || dimension % 2 || pair < 0 || pair >= dimension / 2 || !std::isfinite(theta) || theta <= 1.0)
+        throw std::invalid_argument("invalid YaRN frequency");
     double frequency = std::pow(theta, -2.0 * pair / dimension);
-    if (!scaling.enabled) return frequency;
-    if (!std::isfinite(scaling.factor) || scaling.factor < 1.0 ||
-        scaling.original_max_position_embeddings <= 0 ||
-        !std::isfinite(scaling.beta_fast) || !std::isfinite(scaling.beta_slow) ||
-        scaling.beta_slow <= 0.0 || scaling.beta_fast <= scaling.beta_slow ||
-        !std::isfinite(scaling.attention_factor) || scaling.attention_factor <= 0.0) {
+    if (!scaling.enabled)
+        return frequency;
+    if (!std::isfinite(scaling.factor) || scaling.factor < 1.0 || scaling.original_max_position_embeddings <= 0 ||
+        !std::isfinite(scaling.beta_fast) || !std::isfinite(scaling.beta_slow) || scaling.beta_slow <= 0.0 ||
+        scaling.beta_fast <= scaling.beta_slow || !std::isfinite(scaling.attention_factor) ||
+        scaling.attention_factor <= 0.0) {
         throw std::invalid_argument("invalid YaRN scaling");
     }
     const auto correction = [&](double rotations) {
-        return dimension * std::log(scaling.original_max_position_embeddings / (rotations * 2.0 * std::acos(-1.0))) / (2.0 * std::log(theta));
+        return dimension * std::log(scaling.original_max_position_embeddings / (rotations * 2.0 * std::acos(-1.0))) /
+               (2.0 * std::log(theta));
     };
     const double low = std::max(0.0, std::floor(correction(scaling.beta_fast)));
     double high = std::min(double(dimension - 1), std::ceil(correction(scaling.beta_slow)));
-    if (low == high) high += 0.001;
+    if (low == high)
+        high += 0.001;
     const double ramp = std::clamp((pair - low) / (high - low), 0.0, 1.0);
     return frequency * (1.0 - ramp + ramp / scaling.factor);
 }
 
-std::pair<array, array> mlx_yarn_tables(
-    int dimension,
-    int length,
-    float theta,
-    const MlxYarnScaling& scaling) {
-    if (dimension <= 0 || dimension % 2 != 0 || length <= 0 ||
-        !std::isfinite(theta) || theta <= 0.0f) {
+std::pair<array, array> mlx_yarn_tables(int dimension, int length, float theta, const MlxYarnScaling& scaling) {
+    if (dimension <= 0 || dimension % 2 != 0 || length <= 0 || !std::isfinite(theta) || theta <= 0.0f) {
         throw std::invalid_argument("invalid YaRN table parameters");
     }
     const int pairs = dimension / 2;
     std::vector<float> frequency(pairs);
     for (int pair = 0; pair < pairs; ++pair) {
-        frequency[pair] = 1.0f / std::pow(
-            theta,
-            static_cast<float>(2 * pair) / static_cast<float>(dimension));
+        frequency[pair] = 1.0f / std::pow(theta, static_cast<float>(2 * pair) / static_cast<float>(dimension));
     }
-    if (scaling.enabled &&
-        scaling.original_max_position_embeddings > 0) {
-        if (!std::isfinite(scaling.factor) || scaling.factor <= 0.0 ||
-            !std::isfinite(scaling.beta_fast) || scaling.beta_fast <= 0.0 ||
-            !std::isfinite(scaling.beta_slow) || scaling.beta_slow <= 0.0) {
+    if (scaling.enabled && scaling.original_max_position_embeddings > 0) {
+        if (!std::isfinite(scaling.factor) || scaling.factor <= 0.0 || !std::isfinite(scaling.beta_fast) ||
+            scaling.beta_fast <= 0.0 || !std::isfinite(scaling.beta_slow) || scaling.beta_slow <= 0.0) {
             throw std::invalid_argument("invalid YaRN scaling");
         }
         const auto correction = [&](double rotations) {
             return static_cast<double>(dimension) *
-                std::log(
-                    static_cast<double>(
-                        scaling.original_max_position_embeddings) /
-                    (rotations * 2.0 * std::acos(-1.0))) /
-                (2.0 * std::log(static_cast<double>(theta)));
+                   std::log(static_cast<double>(scaling.original_max_position_embeddings) /
+                            (rotations * 2.0 * std::acos(-1.0))) /
+                   (2.0 * std::log(static_cast<double>(theta)));
         };
-        const int low = std::max(
-            static_cast<int>(std::floor(correction(scaling.beta_fast))), 0);
-        double high = std::min(
-            std::ceil(correction(scaling.beta_slow)),
-            static_cast<double>(dimension - 1));
+        const int low = std::max(static_cast<int>(std::floor(correction(scaling.beta_fast))), 0);
+        double high = std::min(std::ceil(correction(scaling.beta_slow)), static_cast<double>(dimension - 1));
         if (static_cast<double>(low) == high) {
             high += 0.001;
         }
         for (int pair = 0; pair < pairs; ++pair) {
-            const float ramp = std::clamp(
-                static_cast<float>(
-                    (static_cast<double>(pair) - low) / (high - low)),
-                0.0f,
-                1.0f);
+            const float ramp =
+                std::clamp(static_cast<float>((static_cast<double>(pair) - low) / (high - low)), 0.0f, 1.0f);
             const float smooth = 1.0f - ramp;
             frequency[pair] =
-                frequency[pair] / static_cast<float>(scaling.factor) *
-                    (1.0f - smooth) +
-                frequency[pair] * smooth;
+                frequency[pair] / static_cast<float>(scaling.factor) * (1.0f - smooth) + frequency[pair] * smooth;
         }
     }
-    std::vector<float> cosine(
-        static_cast<std::size_t>(length) * pairs);
+    std::vector<float> cosine(static_cast<std::size_t>(length) * pairs);
     std::vector<float> sine(cosine.size());
     for (int position = 0; position < length; ++position) {
         for (int pair = 0; pair < pairs; ++pair) {
@@ -210,59 +184,28 @@ std::pair<array, array> mlx_yarn_tables(
     };
 }
 
-
-array apply_rope(
-    const array& input,
-    int rotary_dimension,
-    float base,
-    int offset,
-    const MlxYarnScaling& scaling) {
-    if (input.ndim() < 2 ||
-        rotary_dimension <= 0 ||
-        rotary_dimension > input.shape(-1) ||
-        rotary_dimension % 2 != 0 ||
-        !std::isfinite(base) ||
-        base <= 0.0f ||
-        offset < 0) {
+array apply_rope(const array& input, int rotary_dimension, float base, int offset, const MlxYarnScaling& scaling) {
+    if (input.ndim() < 2 || rotary_dimension <= 0 || rotary_dimension > input.shape(-1) || rotary_dimension % 2 != 0 ||
+        !std::isfinite(base) || base <= 0.0f || offset < 0) {
         throw std::runtime_error("invalid RoPE input or parameters");
     }
     if (scaling.enabled) {
         return apply_rope(input, mlx::core::arange(offset, offset + input.shape(-2), mlx::core::int32),
-            rotary_dimension, base, {}, false, scaling);
+                          rotary_dimension, base, {}, false, scaling);
     }
     auto source = input;
-    if (source.dtype() != mlx::core::float16 &&
-        source.dtype() != mlx::core::bfloat16 &&
+    if (source.dtype() != mlx::core::float16 && source.dtype() != mlx::core::bfloat16 &&
         source.dtype() != mlx::core::float32) {
         source = mlx::core::astype(source, mlx::core::float16);
     }
-    return mlx::core::fast::rope(
-        source,
-        rotary_dimension,
-        false,
-        base,
-        1.0f,
-        offset);
+    return mlx::core::fast::rope(source, rotary_dimension, false, base, 1.0f, offset);
 }
 
-array apply_rope(
-    const array& input,
-    const array& positions,
-    int rotary_dimension,
-    float base,
-    const std::vector<std::int64_t>& sections,
-    bool interleaved,
-    const MlxYarnScaling& scaling) {
-    if (input.ndim() < 2 ||
-        input.shape(-2) <= 0 ||
-        input.shape(-1) <= 0 ||
-        rotary_dimension <= 0 ||
-        rotary_dimension > input.shape(-1) ||
-        rotary_dimension % 2 != 0 ||
-        !std::isfinite(base) ||
-        base <= 0.0f) {
-        throw std::runtime_error(
-            "invalid explicit-position RoPE input or parameters");
+array apply_rope(const array& input, const array& positions, int rotary_dimension, float base,
+                 const std::vector<std::int64_t>& sections, bool interleaved, const MlxYarnScaling& scaling) {
+    if (input.ndim() < 2 || input.shape(-2) <= 0 || input.shape(-1) <= 0 || rotary_dimension <= 0 ||
+        rotary_dimension > input.shape(-1) || rotary_dimension % 2 != 0 || !std::isfinite(base) || base <= 0.0f) {
+        throw std::runtime_error("invalid explicit-position RoPE input or parameters");
     }
 
     const int tokens = input.shape(-2);
@@ -270,70 +213,54 @@ array apply_rope(
     bool position_batch = false;
     if (positions.ndim() == 1) {
         position_axes = 1;
-    } else if (positions.ndim() == 2 &&
-               positions.shape(0) == input.shape(0) &&
-               sections.empty()) {
+    } else if (positions.ndim() == 2 && positions.shape(0) == input.shape(0) && sections.empty()) {
         position_axes = 1;
         position_batch = positions.shape(0) > 1;
-    } else if (positions.ndim() == 2 &&
-               (positions.shape(0) == 1 ||
-                positions.shape(0) == 3)) {
+    } else if (positions.ndim() == 2 && (positions.shape(0) == 1 || positions.shape(0) == 3)) {
         position_axes = positions.shape(0);
     } else {
-        throw std::runtime_error(
-            "RoPE positions must have [tokens], [1,tokens], "
-            "[batch,tokens], or [3,tokens] shape");
+        throw std::runtime_error("RoPE positions must have [tokens], [1,tokens], "
+                                 "[batch,tokens], or [3,tokens] shape");
     }
     if (positions.shape(-1) != tokens) {
-        throw std::runtime_error(
-            "RoPE position length must match the input token count");
+        throw std::runtime_error("RoPE position length must match the input token count");
     }
 
     int section_values[3] = {0, 0, 0};
     if (!sections.empty()) {
         if (sections.size() != 3) {
-            throw std::runtime_error(
-                "MRoPE sections must contain exactly three entries");
+            throw std::runtime_error("MRoPE sections must contain exactly three entries");
         }
         std::int64_t total = 0;
         for (std::size_t index = 0; index < sections.size(); ++index) {
             const auto section = sections[index];
-            if (section < 0 ||
-                section > std::numeric_limits<int>::max()) {
-                throw std::runtime_error(
-                    "MRoPE sections must be nonnegative int values");
+            if (section < 0 || section > std::numeric_limits<int>::max()) {
+                throw std::runtime_error("MRoPE sections must be nonnegative int values");
             }
             section_values[index] = static_cast<int>(section);
             total += section;
         }
         if (total != rotary_dimension / 2) {
-            throw std::runtime_error(
-                "MRoPE sections must sum to rotary_dim / 2");
+            throw std::runtime_error("MRoPE sections must sum to rotary_dim / 2");
         }
     } else if (interleaved) {
-        throw std::runtime_error(
-            "interleaved MRoPE requires three section sizes");
+        throw std::runtime_error("interleaved MRoPE requires three section sizes");
     }
 
     auto source = input;
-    if (source.dtype() != mlx::core::float16 &&
-        source.dtype() != mlx::core::bfloat16 &&
+    if (source.dtype() != mlx::core::float16 && source.dtype() != mlx::core::bfloat16 &&
         source.dtype() != mlx::core::float32) {
         source = mlx::core::astype(source, mlx::core::float16);
     }
     source = mlx::core::contiguous(source);
     auto position_values = positions;
     if (position_values.dtype() != mlx::core::int32) {
-        position_values =
-            mlx::core::astype(position_values, mlx::core::int32);
+        position_values = mlx::core::astype(position_values, mlx::core::int32);
     }
     position_values = mlx::core::contiguous(position_values);
 
-    if (source.size() >
-        static_cast<std::size_t>(
-            std::numeric_limits<int>::max())) {
-        throw std::runtime_error(
-            "explicit-position RoPE Metal grid exceeds MLX limits");
+    if (source.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::runtime_error("explicit-position RoPE Metal grid exceeds MLX limits");
     }
     const int size = static_cast<int>(source.size());
     std::vector<float> rope_parameters{base};
@@ -343,9 +270,7 @@ array apply_rope(
             rope_parameters.push_back(static_cast<float>(yarn_frequency(pair, rotary_dimension, base, scaling)));
     }
     const array parameters(rope_parameters.begin(), Shape{static_cast<int>(rope_parameters.size())});
-    std::vector<std::pair<
-        std::string,
-        mlx::core::fast::TemplateArg>> templates{
+    std::vector<std::pair<std::string, mlx::core::fast::TemplateArg>> templates{
         {"T", source.dtype()},
         {"DIM", source.shape(-1)},
         {"HEADS", source.ndim() >= 3 ? source.shape(-3) : 1},
@@ -361,27 +286,17 @@ array apply_rope(
     auto outputs = mrope_kernel()(
         {
             mlx::core::reshape(source, Shape{size / source.shape(-1), source.shape(-1)}),
-            mlx::core::reshape(position_values,
-                Shape{static_cast<int>(position_values.size() / tokens), tokens}),
+            mlx::core::reshape(position_values, Shape{static_cast<int>(position_values.size() / tokens), tokens}),
             parameters,
         },
-        {source.shape()},
-        {source.dtype()},
-        {size, 1, 1},
-        {std::min(256, size), 1, 1},
-        std::move(templates),
-        std::nullopt,
-        false,
-        {});
+        {source.shape()}, {source.dtype()}, {size, 1, 1}, {std::min(256, size), 1, 1}, std::move(templates),
+        std::nullopt, false, {});
     return std::move(outputs.front());
 }
 
-array mlx_circular_cache_history(
-    const array& cache,
-    int position) {
+array mlx_circular_cache_history(const array& cache, int position) {
     if (cache.ndim() < 2 || cache.shape(1) <= 0 || position < 0) {
-        throw std::invalid_argument(
-            "invalid circular cache history request");
+        throw std::invalid_argument("invalid circular cache history request");
     }
     const int window = cache.shape(1);
     const int length = std::min(position, window);
@@ -391,22 +306,16 @@ array mlx_circular_cache_history(
         end[1] = length;
         return mlx::core::slice(cache, std::move(begin), std::move(end));
     }
-    auto indices = mlx::core::remainder(
-        mlx::core::arange(
-            position - length,
-            position,
-            1,
-            mlx::core::int32),
-        array(window, mlx::core::int32));
+    auto indices = mlx::core::remainder(mlx::core::arange(position - length, position, 1, mlx::core::int32),
+                                        array(window, mlx::core::int32));
     return mlx::core::take(cache, indices, 1);
 }
 
 array mlx_circular_cache_append(const array& cache, const array& values, int position,
-    const std::optional<array>& earlier_reader) {
+                                const std::optional<array>& earlier_reader) {
     if (cache.ndim() != 3 || values.ndim() != 3 || cache.shape(0) != values.shape(0) ||
-        cache.shape(2) != values.shape(2) || cache.dtype() != values.dtype() ||
-        cache.shape(1) <= 0 || values.shape(1) <= 0 || position < 0 ||
-        position > std::numeric_limits<int>::max() - values.shape(1)) {
+        cache.shape(2) != values.shape(2) || cache.dtype() != values.dtype() || cache.shape(1) <= 0 ||
+        values.shape(1) <= 0 || position < 0 || position > std::numeric_limits<int>::max() - values.shape(1)) {
         throw std::invalid_argument("invalid circular cache append");
     }
     const int batch = cache.shape(0);
@@ -414,15 +323,18 @@ array mlx_circular_cache_append(const array& cache, const array& values, int pos
     const int count = values.shape(1);
     const int recent = std::min(window, count);
     const int end = position + count;
-    const auto tail = recent == count ? values :
-        mlx::core::slice(values, {0, count - recent, 0}, values.shape());
-    const auto rows = count == 1 ?
-        mlx::core::full(Shape{batch, 1}, position % window, mlx::core::int32) :
-        mlx::core::broadcast_to(mlx::core::reshape(mlx::core::remainder(
-            mlx::core::arange(end - recent, end, 1, mlx::core::int32), array(window, mlx::core::int32)),
-            Shape{1, recent}), Shape{batch, recent});
-    const auto writable = earlier_reader ?
-        mlx::core::depends(std::vector<array>{cache}, std::vector<array>{*earlier_reader}).front() : cache;
+    const auto tail = recent == count ? values : mlx::core::slice(values, {0, count - recent, 0}, values.shape());
+    const auto rows =
+        count == 1
+            ? mlx::core::full(Shape{batch, 1}, position % window, mlx::core::int32)
+            : mlx::core::broadcast_to(
+                  mlx::core::reshape(mlx::core::remainder(mlx::core::arange(end - recent, end, 1, mlx::core::int32),
+                                                          array(window, mlx::core::int32)),
+                                     Shape{1, recent}),
+                  Shape{batch, recent});
+    const auto writable =
+        earlier_reader ? mlx::core::depends(std::vector<array>{cache}, std::vector<array>{*earlier_reader}).front()
+                       : cache;
     return mlx_cache_write_inplace(writable, tail, rows);
 }
 

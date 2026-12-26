@@ -21,34 +21,34 @@
 
 namespace tyloi::cuda {
 
-bool can_prefill_f16_residual(std::int64_t tokens, std::int64_t rows,
-        std::int64_t columns, Device device, const DenseTensor& residual) {
+bool can_prefill_f16_residual(std::int64_t tokens, std::int64_t rows, std::int64_t columns, Device device,
+                              const DenseTensor& residual) {
     const auto* setting = prefill_tensorcore_setting();
     if (tokens <= 32 || tokens > INT_MAX || (setting && setting[0] != '1' && setting[0] != 'a') ||
-        ((!setting || setting[0] == 'a') && tokens < 512) || !device.is_cuda() ||
-        rows < 1 || rows > INT_MAX || columns < 1 || columns > INT_MAX ||
-        !residual.defined() || residual.device() != device || !residual.is_contiguous() ||
-        residual.scalar_type() != kFloat16 || residual.dim() < 1 || residual.size(-1) != rows ||
-        residual.numel() / rows != tokens) return false;
+        ((!setting || setting[0] == 'a') && tokens < 512) || !device.is_cuda() || rows < 1 || rows > INT_MAX ||
+        columns < 1 || columns > INT_MAX || !residual.defined() || residual.device() != device ||
+        !residual.is_contiguous() || residual.scalar_type() != kFloat16 || residual.dim() < 1 ||
+        residual.size(-1) != rows || residual.numel() / rows != tokens)
+        return false;
     const DeviceGuard guard(device.index);
     return gguf::grouped_f16_available(device.index);
 }
 
-void prefill_f16_residual_tile(const DenseTensor& input, const DenseTensor& weights,
-        const DenseTensor& residual, const DenseTensor& output, std::int64_t first,
-        std::int64_t count, void* blas, DenseTensor& scratch) {
-    if (input.dim() != 2 || weights.dim() != 2 || output.dim() != 2 ||
-        weights.size(1) != input.size(1) || output.size(0) != input.size(0) ||
-        count <= 0 || count > weights.size(0) || first < 0 || first > output.size(1) ||
-        count > output.size(1) - first || residual.numel() != output.numel() ||
+void prefill_f16_residual_tile(const DenseTensor& input, const DenseTensor& weights, const DenseTensor& residual,
+                               const DenseTensor& output, std::int64_t first, std::int64_t count, void* blas,
+                               DenseTensor& scratch) {
+    if (input.dim() != 2 || weights.dim() != 2 || output.dim() != 2 || weights.size(1) != input.size(1) ||
+        output.size(0) != input.size(0) || count <= 0 || count > weights.size(0) || first < 0 ||
+        first > output.size(1) || count > output.size(1) - first || residual.numel() != output.numel() ||
         weights.device() != input.device() || weights.scalar_type() != kFloat16 || !weights.is_contiguous())
         throw std::runtime_error("invalid decoded tile for FP16 prefill residual projection");
     const auto stream = current_stream(input.get_device());
     const auto offset = first * output.element_size();
     const auto* addend = static_cast<const std::byte*>(residual.data_ptr()) + offset;
     auto* destination = static_cast<std::byte*>(output.data_ptr()) + offset;
-    auto plan = gguf::prepare_prefill_residual_gemm(input.data_ptr(), weights.data_ptr(),
-        addend, destination, input.size(0), count, input.size(1), output.size(1), stream.stream());
+    auto plan =
+        gguf::prepare_prefill_residual_gemm(input.data_ptr(), weights.data_ptr(), addend, destination, input.size(0),
+                                            count, input.size(1), output.size(1), stream.stream());
     if (plan.workspace_bytes && (!scratch.defined() || scratch.nbytes() < plan.workspace_bytes)) {
         try {
             scratch = empty({static_cast<std::int64_t>(plan.workspace_bytes)}, input.options().dtype(kUInt8));
@@ -57,10 +57,10 @@ void prefill_f16_residual_tile(const DenseTensor& input, const DenseTensor& weig
             plan = {};
         }
     }
-    gguf::prefill_gemm_f16_residual(input.data_ptr(), weights.data_ptr(), addend, destination,
-        input.size(0), count, input.size(1), output.size(1), plan,
-        scratch.defined() ? scratch.data_ptr() : nullptr, scratch.defined() ? scratch.nbytes() : 0,
-        blas, stream.stream());
+    gguf::prefill_gemm_f16_residual(input.data_ptr(), weights.data_ptr(), addend, destination, input.size(0), count,
+                                    input.size(1), output.size(1), plan,
+                                    scratch.defined() ? scratch.data_ptr() : nullptr,
+                                    scratch.defined() ? scratch.nbytes() : 0, blas, stream.stream());
 }
 
 } // namespace tyloi::cuda
@@ -71,12 +71,13 @@ void check_width(int64_t width, int64_t expected, bool padded) {
         throw std::invalid_argument("projection input width does not match weight");
 }
 
-}  // namespace
+} // namespace
 
 void check_fields(const ::tyloi::TensorImpl& weight, ::tyloi::Device device, bool check_device) {
     for (const auto* field : weight.buffers()) {
         field->require_dense();
-        if (!check_device || !field->defined() || field->numel() == 0) continue;
+        if (!check_device || !field->defined() || field->numel() == 0)
+            continue;
         if (field->device() != device)
             throw std::invalid_argument("projection weight fields and input devices do not match");
     }
@@ -93,8 +94,7 @@ void check_projection_width(const ::tyloi::Tensor& weight, int64_t width) {
         for (const auto& shard : sharded->shards) {
             if (shard.input_begin < 0 || shard.input_end <= shard.input_begin || shard.input_end > width)
                 throw std::invalid_argument("projection input does not cover tensor-parallel shard");
-            check_width(shard.input_end - shard.input_begin, shard.weight.size(1),
-                        false);
+            check_width(shard.input_end - shard.input_begin, shard.weight.size(1), false);
         }
     } else if (sharded->axis == TensorParallelAxis::Output) {
         for (const auto& shard : sharded->shards)
@@ -132,22 +132,24 @@ void check_projection(const QuantLinearGroup& group, const ::tyloi::DenseTensor&
     input.require_dense();
     if (!input.defined() || input.dim() < 1)
         throw std::invalid_argument("projection input must have a last dimension");
-    if (group.outs.empty() || group.cols.size() != group.outs.size() ||
-        group.placements.size() != group.outs.size())
+    if (group.outs.empty() || group.cols.size() != group.outs.size() || group.placements.size() != group.outs.size())
         throw std::invalid_argument("projection group is not prepared");
     for (const auto out : group.outs)
-        if (out <= 0) throw std::invalid_argument("invalid projection group output width");
+        if (out <= 0)
+            throw std::invalid_argument("invalid projection group output width");
     if (!group.layers.empty()) {
         if (group.layers.size() != group.outs.size())
             throw std::invalid_argument("projection group has invalid layers");
-        for (const auto& layer : group.layers) check_projection(layer, input);
+        for (const auto& layer : group.layers)
+            check_projection(layer, input);
         return;
     }
     throw std::invalid_argument("projection group is not prepared for input");
 }
 
 void check_device(const ::tyloi::DenseTensor& weight, const ::tyloi::DenseTensor& input) {
-    weight.require_dense(); input.require_dense();
+    weight.require_dense();
+    input.require_dense();
     if (input.is_cuda() && weight.defined() && weight.numel() != 0 && weight.device() != input.device())
         throw std::invalid_argument("projection weight and input devices do not match");
 }
@@ -156,12 +158,7 @@ void check_device(const ::tyloi::TensorImpl& weight, const ::tyloi::DenseTensor&
     check_fields(weight, input.device(), input.is_cuda());
 }
 
-
-
-
-::tyloi::DenseTensor quant_embedding_lookup(
-        const ::tyloi::Tensor & weight,
-        ::tyloi::DenseTensor token_ids) {
+::tyloi::DenseTensor quant_embedding_lookup(const ::tyloi::Tensor& weight, ::tyloi::DenseTensor token_ids) {
     if (!(weight.representation<tyloi::ShardedTensor>() == nullptr))
         throw std::runtime_error("quantized embedding does not support tensor-parallel shards");
     if (const auto* dense = weight.representation<::tyloi::DenseTensor>()) {
@@ -188,29 +185,28 @@ void check_device(const ::tyloi::TensorImpl& weight, const ::tyloi::DenseTensor&
     throw std::runtime_error("unsupported quantized embedding weight");
 }
 
-bool tensor_parallel_output_projections_compatible(
-        const std::vector<::tyloi::Tensor>& projections) {
-    if (projections.size() < 2) return false;
+bool tensor_parallel_output_projections_compatible(const std::vector<::tyloi::Tensor>& projections) {
+    if (projections.size() < 2)
+        return false;
     const auto* first = projections.front().representation<tyloi::ShardedTensor>();
     if (!first || first->axis != TensorParallelAxis::Output || first->shards.size() < 2)
         return false;
     for (const auto& projection : projections) {
         const auto* sharded = projection.representation<tyloi::ShardedTensor>();
-        if (!sharded || sharded->axis != TensorParallelAxis::Output ||
-            sharded->shards.size() != first->shards.size()) return false;
+        if (!sharded || sharded->axis != TensorParallelAxis::Output || sharded->shards.size() != first->shards.size())
+            return false;
         for (size_t i = 0; i < first->shards.size(); ++i) {
             const auto& candidate = sharded->shards[i];
             const auto& reference = first->shards[i];
-            if (candidate.device != reference.device ||
-                candidate.input_begin != reference.input_begin ||
-                candidate.input_end != reference.input_end) return false;
+            if (candidate.device != reference.device || candidate.input_begin != reference.input_begin ||
+                candidate.input_end != reference.input_end)
+                return false;
         }
     }
     return true;
 }
 
-::tyloi::DenseTensor quant_linear_reference_weight(
-        const ::tyloi::Tensor& weight) {
+::tyloi::DenseTensor quant_linear_reference_weight(const ::tyloi::Tensor& weight) {
     if (!(weight.representation<tyloi::ShardedTensor>() == nullptr))
         throw std::runtime_error("linear reference requires local weights");
     if (const auto* fp8 = weight.representation<tyloi::ChannelFp8Tensor>())
@@ -218,8 +214,8 @@ bool tensor_parallel_output_projections_compatible(
     if (const auto* gguf = weight.representation<tyloi::GgmlQuantizedTensor>())
         return tyloi::cuda::gguf::dequantize(*gguf);
     if (const auto* tq = weight.representation<tyloi::encoding::TqTensor>()) {
-        const auto ids = ::tyloi::cuda::arange(tq->size(0),
-            ::tyloi::TensorOptions{}.dtype(::tyloi::kInt64).device(tq->device()));
+        const auto ids =
+            ::tyloi::cuda::arange(tq->size(0), ::tyloi::TensorOptions{}.dtype(::tyloi::kInt64).device(tq->device()));
         return tyloi::cuda::tq::embedding(*tq, ids);
     }
     if (const auto* mx4 = weight.representation<tyloi::Mxfp4Tensor>())
@@ -228,7 +224,8 @@ bool tensor_parallel_output_projections_compatible(
         return dequant_fp8_sq(*block, false);
     if (const auto* mx8 = weight.representation<tyloi::Mxfp8Tensor>())
         return mxfp8_cpu_reference(*mx8);
-    if (const auto* dense = weight.representation<::tyloi::DenseTensor>()) return *dense;
+    if (const auto* dense = weight.representation<::tyloi::DenseTensor>())
+        return *dense;
     throw std::runtime_error("unsupported linear reference format");
 }
 
@@ -238,20 +235,22 @@ bool tensor_parallel_output_projections_compatible(
     return quant_linear_reference_weight(weight).to(tyloi::kFloat16).contiguous();
 }
 
-::tyloi::DenseTensor dense_projection(
-        ::tyloi::DenseTensor input, const ::tyloi::DenseTensor& weight) {
+::tyloi::DenseTensor dense_projection(::tyloi::DenseTensor input, const ::tyloi::DenseTensor& weight) {
     const auto activation_type = input.scalar_type();
     // CUDA residual and sampling ops consume FP16 or FP32 activations.
     const auto activation_output = [activation_type](::tyloi::DenseTensor value) {
         return value.scalar_type() == tyloi::kBFloat16
-            ? value.to(activation_type == tyloi::kFloat32 ? tyloi::kFloat32 : tyloi::kFloat16)
-            : value;
+                   ? value.to(activation_type == tyloi::kFloat32 ? tyloi::kFloat32 : tyloi::kFloat16)
+                   : value;
     };
-    if (auto out = try_dense_f32_projection_cuda(input, weight); out.defined()) return out;
-    if (auto out = try_dense_bf16_projection_cuda(input, weight); out.defined()) return out;
+    if (auto out = try_dense_f32_projection_cuda(input, weight); out.defined())
+        return out;
+    if (auto out = try_dense_bf16_projection_cuda(input, weight); out.defined())
+        return out;
     input = input.to(weight.scalar_type());
     if (activation_type != tyloi::kFloat32 && weight.scalar_type() == tyloi::kFloat32) {
-        if (auto out = try_dense_f32_projection_cuda(input, weight); out.defined()) return out;
+        if (auto out = try_dense_f32_projection_cuda(input, weight); out.defined())
+            return out;
     }
     const int64_t rows = input.numel() / input.size(-1);
     if (rows > 1 && rows <= 6) {
@@ -270,7 +269,8 @@ bool tensor_parallel_output_projections_compatible(
 }
 
 tyloi::weights::Placement projection_placement(const ::tyloi::Tensor& weight, std::size_t index) {
-    if (index != 0) throw std::out_of_range("matrix index out of range");
+    if (index != 0)
+        throw std::out_of_range("matrix index out of range");
     tyloi::weights::Placement result;
     if (const auto* sharded = weight.representation<tyloi::ShardedTensor>()) {
         for (const auto& shard : sharded->shards)
@@ -286,11 +286,11 @@ tyloi::weights::Placement projection_placement(const ::tyloi::Tensor& weight, st
 std::vector<::tyloi::Tensor> QuantLinearGroup::tensor_parallel_output_projections() const {
     std::vector<::tyloi::Tensor> projections;
     projections.reserve(layers.size());
-    for (const auto& layer : layers) projections.push_back(layer);
+    for (const auto& layer : layers)
+        projections.push_back(layer);
     return projections;
 }
 
 bool QuantLinearGroup::tensor_parallel_output_compatible() const {
-    return tensor_parallel_output_projections_compatible(
-        tensor_parallel_output_projections());
+    return tensor_parallel_output_projections_compatible(tensor_parallel_output_projections());
 }

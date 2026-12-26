@@ -12,17 +12,21 @@
 #include <string>
 #include <vector>
 
-namespace tyloi::source { class Source; }
+namespace tyloi::source {
+class Source;
+}
 namespace tyloi::metal {
-namespace tq_cache_detail { struct LegacyPlan; }
+namespace tq_cache_detail {
+struct LegacyPlan;
+}
 
 struct MlxTqExpertWeights {
     MlxTqWeight gate, up, down;
     void prepare(int top_k, float limit = 0.f, bool gelu = false) const;
     std::optional<mlx::core::array> reuse_plan(const mlx::core::array& ids) const;
     mlx::core::array routed_ffn(const mlx::core::array& input, const mlx::core::array& ids,
-        const mlx::core::array& weights, float limit = 0.f, bool gelu = false,
-        const mlx::core::array* reuse = nullptr) const;
+                                const mlx::core::array& weights, float limit = 0.f, bool gelu = false,
+                                const mlx::core::array* reuse = nullptr) const;
 };
 
 struct MlxTqExpertCacheStats {
@@ -37,9 +41,9 @@ struct MlxTqExpertCacheStats {
 };
 
 class MlxTqExpertCache {
-public:
+  public:
     class Plan {
-    public:
+      public:
         ~Plan();
         Plan(Plan&&) noexcept;
         Plan& operator=(Plan&&) noexcept;
@@ -47,35 +51,35 @@ public:
         Plan& operator=(const Plan&) = delete;
         std::size_t minimum() const noexcept;
         std::size_t maximum() const noexcept;
-    private:
+
+      private:
         friend class MlxTqExpertCache;
         struct Data;
         explicit Plan(std::unique_ptr<Data> data);
         std::unique_ptr<Data> data_;
     };
-    static Plan plan(const source::Source& source, const std::vector<std::string>& prefixes,
-        int io_workers = 8);
+    static Plan plan(const source::Source& source, const std::vector<std::string>& prefixes, int io_workers = 8);
     MlxTqExpertCache(Plan plan, std::size_t budget);
-    MlxTqExpertCache(const MfqContainer& model, const std::vector<std::string>& prefixes,
-        std::size_t budget, int io_workers = 8);
-    MlxTqExpertCache(const source::Source& model, const std::vector<std::string>& prefixes,
-        std::size_t budget, int io_workers = 8);
+    MlxTqExpertCache(const MfqContainer& model, const std::vector<std::string>& prefixes, std::size_t budget,
+                     int io_workers = 8);
+    MlxTqExpertCache(const source::Source& model, const std::vector<std::string>& prefixes, std::size_t budget,
+                     int io_workers = 8);
     std::size_t minimum() const;
     std::size_t maximum() const;
     mlx::core::array apply(std::size_t layer, const mlx::core::array& ids,
-        const std::function<mlx::core::array(const MlxTqExpertWeights&)>& operation);
-    mlx::core::array apply(std::size_t layer, const mlx::core::array& ids,
-        const std::function<mlx::core::array(const MlxTqExpertWeights&,
-            const mlx::core::array*)>& operation);
-    mlx::core::array apply(std::size_t layer, const mlx::core::array& ids,
-        const std::function<mlx::core::array(const MlxTqExpertWeights&,
-            const mlx::core::array*)>& gate_up,
-        const std::function<mlx::core::array(const MlxTqExpertWeights&,
-            const mlx::core::array&, const mlx::core::array*)>& down,
-        const mlx::core::array* parallel = nullptr);
-    mlx::core::array apply_ffn(std::size_t layer, const mlx::core::array& input,
-        const mlx::core::array& ids, const mlx::core::array& weights,
-        float limit = 0.f, bool gelu = false, const mlx::core::array* parallel = nullptr);
+                           const std::function<mlx::core::array(const MlxTqExpertWeights&)>& operation);
+    mlx::core::array
+    apply(std::size_t layer, const mlx::core::array& ids,
+          const std::function<mlx::core::array(const MlxTqExpertWeights&, const mlx::core::array*)>& operation);
+    mlx::core::array
+    apply(std::size_t layer, const mlx::core::array& ids,
+          const std::function<mlx::core::array(const MlxTqExpertWeights&, const mlx::core::array*)>& gate_up,
+          const std::function<mlx::core::array(const MlxTqExpertWeights&, const mlx::core::array&,
+                                               const mlx::core::array*)>& down,
+          const mlx::core::array* parallel = nullptr);
+    mlx::core::array apply_ffn(std::size_t layer, const mlx::core::array& input, const mlx::core::array& ids,
+                               const mlx::core::array& weights, float limit = 0.f, bool gelu = false,
+                               const mlx::core::array* parallel = nullptr);
     weights::ExpertActivitySnapshot expert_activity() const;
     MlxTqExpertCacheStats stats() const;
     std::size_t limit_bytes() const noexcept;
@@ -90,7 +94,7 @@ public:
     void clear();
     void prefill_lookahead(std::size_t layer, std::optional<std::size_t> next);
 
-private:
+  private:
     struct Impl;
     void load_legacy(tq_cache_detail::LegacyPlan plan, std::size_t budget);
     std::shared_ptr<Impl> impl_;

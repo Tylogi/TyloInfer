@@ -160,39 +160,66 @@ int main(int argc, char** argv) {
     try {
         const std::string command = argc > 1 ? argv[1] : "";
         if (argc == 2) {
-            if (command == "--cpu-quantize-check") { gguf_cpu_quantize_test::check(); return 0; }
-            if (command == "--cpu-quantize-bench") { gguf_cpu_quantize_test::bench(); return 0; }
-            if (command == "--cpu-activation-check") { gguf_cpu_activation_test::check(); return 0; }
-            if (command == "--cpu-activation-bench") { gguf_cpu_activation_test::bench(); return 0; }
-            if (command == "--speculative-journal-check") { verify_routed_journal_contract(); return 0; }
+            if (command == "--cpu-quantize-check") {
+                gguf_cpu_quantize_test::check();
+                return 0;
+            }
+            if (command == "--cpu-quantize-bench") {
+                gguf_cpu_quantize_test::bench();
+                return 0;
+            }
+            if (command == "--cpu-activation-check") {
+                gguf_cpu_activation_test::check();
+                return 0;
+            }
+            if (command == "--cpu-activation-bench") {
+                gguf_cpu_activation_test::bench();
+                return 0;
+            }
+            if (command == "--speculative-journal-check") {
+                verify_routed_journal_contract();
+                return 0;
+            }
         }
         int devices = 0;
-        if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
+        if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
+            return 77;
         const MfqCudaGuard guard(0);
         cuda::Executor executor({}, 0);
         const auto execution = executor.enter();
         const Device device(kCUDA, 0);
-        if (argc == 1) { default_contracts(executor, device); return 0; }
+        if (argc == 1) {
+            default_contracts(executor, device);
+            return 0;
+        }
         if (command == "--row-correction-check") {
-            check_gguf_row_correction(argc, argv); return 0;
+            check_gguf_row_correction(argc, argv);
+            return 0;
         }
         if (command == "--gguf-file-moe-check" && argc == 3) {
-            contract::verify_file_moe(std::filesystem::u8path(argv[2])); return 0;
+            contract::verify_file_moe(std::filesystem::u8path(argv[2]));
+            return 0;
         }
         if (command == "--recurrent-copy-bench" && argc == 5) {
-            bench_recurrent_copy_batch(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4])); return 0;
+            bench_recurrent_copy_batch(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]));
+            return 0;
         }
         if (command == "--residual-activation-bench" && argc == 5) {
-            gguf_residual_prepare_test::run_gguf_residual_activation(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4])); return 0;
+            gguf_residual_prepare_test::run_gguf_residual_activation(std::stoi(argv[2]), std::stoi(argv[3]),
+                                                                     std::stoi(argv[4]));
+            return 0;
         }
         if (command == "--hadamard-fused-bench" && argc == 4) {
-            gguf_rotation_test::bench(std::stoi(argv[2]), std::stoi(argv[3])); return 0;
+            gguf_rotation_test::bench(std::stoi(argv[2]), std::stoi(argv[3]));
+            return 0;
         }
         if (command == "--resident-prepare-bench" && argc == 5) {
-            gguf_resident_prepare_test::run(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]), true); return 0;
+            gguf_resident_prepare_test::run(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]), true);
+            return 0;
         }
         if (command == "--moe-input-bench" && argc == 5) {
-            gguf_input_test::bench(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4])); return 0;
+            gguf_input_test::bench(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]));
+            return 0;
         }
         const std::map<std::string, std::function<void()>> checks{
             {"--row-prefetch-check", [] { verify_row_prefetch_contract(); }},
@@ -201,21 +228,39 @@ int main(int argc, char** argv) {
             {"--residual-rms-order-check", [] { gguf_storage_test::verify_gguf_residual_rms_order(); }},
             {"--quad-decode-check", [] { gguf_storage_test::run_quad_decode_views(); }},
             {"--corrected-normalized-input-check", [] { gguf_storage_test::verify_gguf_corrected_normalized_input(); }},
-            {"--quad-storage-check", [] { gguf_storage_test::run_quad_compute_storage(); gguf_storage_test::run_iq2_fractional_cpu_reference(); }},
+            {"--quad-storage-check",
+             [] {
+                 gguf_storage_test::run_quad_compute_storage();
+                 gguf_storage_test::run_iq2_fractional_cpu_reference();
+             }},
             {"--m1-affine-k-check", [] { gguf_dense_pairs_test::run_m1_affine_k(); }},
             {"--aligned-m1-check", [] { gguf_dense_pairs_test::run_aligned_m1(); }},
             {"--dense-format-pair-check", [] { gguf_dense_pairs_test::run_dense_format_pairs(); }},
             {"--streamed-q6-check", [] { gguf_projection_precision_test::check_streamed_q6_rows(); }},
             {"--long-dense-pair-check", [] { gguf_dense_pairs_test::run_long_dense_pairs(); }},
-            {"--dense-parallel-projection-check", [&] { gguf_projection_precision_test::check_parallel_projection(executor); }},
-            {"--parallel-projection-check", [&] { gguf_projection_precision_test::check_parallel_projection(executor); }},
-            {"--normalized-input-check", [] { gguf_storage_test::verify_gguf_native_fused_rms_input(); gguf_storage_test::verify_gguf_native_fused_residual_input(); }},
+            {"--dense-parallel-projection-check",
+             [&] { gguf_projection_precision_test::check_parallel_projection(executor); }},
+            {"--parallel-projection-check",
+             [&] { gguf_projection_precision_test::check_parallel_projection(executor); }},
+            {"--normalized-input-check",
+             [] {
+                 gguf_storage_test::verify_gguf_native_fused_rms_input();
+                 gguf_storage_test::verify_gguf_native_fused_residual_input();
+             }},
             {"--cpu-queue-check", [&] { verify_routed_host_execution(device.index); }},
             {"--decode-budget-check", [&] { verify_routed_decode_budget(executor); }},
-            {"--unique-coverage-check", [&] { contract::verify_three_image_coverage(); verify_routed_unique_coverage(device); }},
+            {"--unique-coverage-check",
+             [&] {
+                 contract::verify_three_image_coverage();
+                 verify_routed_unique_coverage(device);
+             }},
             {"--recurrent-copy-check", [] { check_recurrent_copy_batch(); }},
             {"--iq-codebook-check", [] { run_gguf_iq_codebooks(); }},
-            {"--decode-dma-check", [&] { dma_contracts(); verify_routed_transfer_phases(executor); }},
+            {"--decode-dma-check",
+             [&] {
+                 dma_contracts();
+                 verify_routed_transfer_phases(executor);
+             }},
             {"--compact-projection-check", [] { contract::verify_compact_projection(); }},
             {"--residual-pre-check", [] { gguf_residual_prepare_test::run_gguf_residual_pre_runtime(); }},
             {"--gguf-residual-mix-check", [] { contract::verify_residual_mix(); }},
@@ -226,49 +271,95 @@ int main(int argc, char** argv) {
             {"--hadamard-projection-check", [] { contract::verify_hadamard_projection(); }},
             {"--moe-input-check", [] { gguf_input_test::check(); }},
             {"--resident-prepare-check", [] { gguf_resident_prepare_test::check(); }},
-            {"--graph-expert-batch-check", [&] { verify_routed_image_integration_contract(executor); contract::verify_direct_chain(); }},
+            {"--graph-expert-batch-check",
+             [&] {
+                 verify_routed_image_integration_contract(executor);
+                 contract::verify_direct_chain();
+             }},
             {"--mmq-swiglu-check", [] { run_mmq_swiglu_quantize(); }},
             {"--mmq-swiglu-bench", [] { run_mmq_swiglu_quantize(true); }},
-            {"--resident-predictor-check", [&] { verify_routed_prefill_admission(device); verify_routed_decode_budget(executor); }},
-            {"--projection-batch-check", [] {
-                for (int columns : {768, 2560, 2816, 8192, 16640})
-                    gguf_shared_projection_contract::verify_shared_projection_inputs(columns);
-            }},
+            {"--resident-predictor-check",
+             [&] {
+                 verify_routed_prefill_admission(device);
+                 verify_routed_decode_budget(executor);
+             }},
+            {"--projection-batch-check",
+             [] {
+                 for (int columns : {768, 2560, 2816, 8192, 16640})
+                     gguf_shared_projection_contract::verify_shared_projection_inputs(columns);
+             }},
             {"--shared-quantization-check", [] { gguf_shared_projection_contract::verify_shared_projection_inputs(); }},
             {"--gated-input-check", [] { gguf_gated_input_test::check(); }},
             {"--small-f32-projection-check", [] { verify_dense_projection_contract(); }},
             {"--projection-subset-check", [] { contract::verify_projection_subsets(); }},
             {"--prefill-stream-check", [] { gguf_projection_precision_test::run_streamed_dense_prefill(); }},
             {"--prefill-precision-check", [] { gguf_projection_precision_test::check_prefill_precision(); }},
-            {"--mmq-scatter-check", [&] { verify_gguf_mmq_contract(executor); mmq_schedule(); contract::verify_uneven_prefill(); }},
-            {"--prefill-metadata-check", [&] { verify_routed_image_integration_contract(executor); verify_routed_decode_budget(executor); verify_gguf_combined_contract(executor); }},
-            {"--trace-routing-check", [&] { admission_contracts(executor, device); verify_routed_readback(executor); event_contracts(executor); }},
+            {"--mmq-scatter-check",
+             [&] {
+                 verify_gguf_mmq_contract(executor);
+                 mmq_schedule();
+                 contract::verify_uneven_prefill();
+             }},
+            {"--prefill-metadata-check",
+             [&] {
+                 verify_routed_image_integration_contract(executor);
+                 verify_routed_decode_budget(executor);
+                 verify_gguf_combined_contract(executor);
+             }},
+            {"--trace-routing-check",
+             [&] {
+                 admission_contracts(executor, device);
+                 verify_routed_readback(executor);
+                 event_contracts(executor);
+             }},
             {"--event-retirement-check", [&] { event_contracts(executor); }},
-            {"--prefill-phase-check", [&] { verify_routed_transfer_phases(executor); verify_routed_image_integration_contract(executor); mmq_schedule(); }},
+            {"--prefill-phase-check",
+             [&] {
+                 verify_routed_transfer_phases(executor);
+                 verify_routed_image_integration_contract(executor);
+                 mmq_schedule();
+             }},
             {"--mmq-schedule-check", [] { mmq_schedule(); }},
-            {"--expert-image-check", [&] { image_contracts(executor, device); verify_routed_transfer_phases(executor); verify_gguf_mmq_contract(executor); }},
-            {"--layer-admission-snapshot-check", [&] { admission_contracts(executor, device); verify_routed_image_integration_contract(executor); }},
+            {"--expert-image-check",
+             [&] {
+                 image_contracts(executor, device);
+                 verify_routed_transfer_phases(executor);
+                 verify_gguf_mmq_contract(executor);
+             }},
+            {"--layer-admission-snapshot-check",
+             [&] {
+                 admission_contracts(executor, device);
+                 verify_routed_image_integration_contract(executor);
+             }},
             {"--layer-admission-check", [&] { admission_contracts(executor, device); }},
             {"--layer-admission-smoke-check", [&] { verify_routed_prefill_admission(device); }},
             {"--shared-overlap-check", [] { verify_routed_shared_stream(); }},
             {"--shared-stream-check", [] { verify_routed_shared_stream(); }},
             {"--shared-stream-resident-check", [] { verify_routed_shared_stream(); }},
-            {"--shared-f32-stream-check", [] {
-                verify_routed_shared_stream_cases(0, false, {}, true);
-                verify_routed_shared_stream_cases(0, true, {}, true);
-            }},
+            {"--shared-f32-stream-check",
+             [] {
+                 verify_routed_shared_stream_cases(0, false, {}, true);
+                 verify_routed_shared_stream_cases(0, true, {}, true);
+             }},
             {"--cpu-auto-check", [] { verify_gguf_cpu_auto_balance_contract(); }},
-            {"--mapped-wait-check", [] { transfer::run_mapped_flag_wait(); transfer::run_timed_mapped_flag_wait(); }},
-            {"--cpu-experts-check", [] { verify_gguf_cpu_expert_contract(); }}
-        };
+            {"--mapped-wait-check",
+             [] {
+                 transfer::run_mapped_flag_wait();
+                 transfer::run_timed_mapped_flag_wait();
+             }},
+            {"--cpu-experts-check", [] { verify_gguf_cpu_expert_contract(); }}};
         if (const auto found = checks.find(command); found != checks.end()) {
-            if (argc != 2) throw std::invalid_argument("unexpected arguments for " + command);
-            found->second(); executor.drain(); return 0;
+            if (argc != 2)
+                throw std::invalid_argument("unexpected arguments for " + command);
+            found->second();
+            executor.drain();
+            return 0;
         }
         if (command.find("-bench") != std::string::npos)
             throw std::runtime_error("legacy benchmark has not been migrated to the public runtime: " + command);
         throw std::invalid_argument("unknown runtime contract option: " + command);
     } catch (const std::exception& error) {
-        std::cerr << error.what() << '\n'; return 1;
+        std::cerr << error.what() << '\n';
+        return 1;
     }
 }

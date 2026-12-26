@@ -5,13 +5,14 @@
 
 namespace mfq::models::lfm3::d1 {
 class Engine {
-public:
+  public:
     Engine(Input& input, bool fused_projections, bool stream_weights = false);
     ~Engine();
     nlohmann::json ready() const;
     nlohmann::json evaluate(const nlohmann::json& request);
-private:
+
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-}
+} // namespace mfq::models::lfm3::d1

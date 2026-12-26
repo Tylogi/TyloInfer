@@ -9,24 +9,58 @@ import type { RuntimeStatus } from '@shared/types/api';
 
 const { reloadService, connection } = vi.hoisted(() => {
   const runtime: RuntimeStatus = { model: 'model' };
-  return { reloadService: vi.fn(), connection: { desktop: false, runtime, studio: null as StudioStatus | null } };
+  return {
+    reloadService: vi.fn(),
+    connection: { desktop: false, runtime, studio: null as StudioStatus | null },
+  };
 });
-vi.mock('../../app/RuntimeProvider', () => ({ useRuntime: () => ({
-  runtime: connection.runtime, models: [], instances: [], studio: connection.studio,
-  selectedModel: '', setStudio: vi.fn(), setSelectedModel: vi.fn(), reloadService,
-}) }));
-vi.mock('../settings/SettingsProvider', () => ({ useSettings: () => ({ tr: (_zh: string, en: string) => en }) }));
-vi.mock('./MemorySettingsPanel', () => ({ MemorySettingsPanel: () => <div className="section-label">Memory plan</div> }));
-vi.mock('./ContextManagementPanel', () => ({ ContextManagementPanel: () => <div className="section-label">Context management</div> }));
-vi.mock('./PrefixCacheSettingsPanel', () => ({ PrefixCacheSettingsPanel: () => <div className="section-label">Persistent prefix cache</div> }));
+vi.mock('../../app/RuntimeProvider', () => ({
+  useRuntime: () => ({
+    runtime: connection.runtime,
+    models: [],
+    instances: [],
+    studio: connection.studio,
+    selectedModel: '',
+    setStudio: vi.fn(),
+    setSelectedModel: vi.fn(),
+    reloadService,
+  }),
+}));
+vi.mock('../settings/SettingsProvider', () => ({
+  useSettings: () => ({ tr: (_zh: string, en: string) => en }),
+}));
+vi.mock('./MemorySettingsPanel', () => ({
+  MemorySettingsPanel: () => <div className="section-label">Memory plan</div>,
+}));
+vi.mock('./ContextManagementPanel', () => ({
+  ContextManagementPanel: () => <div className="section-label">Context management</div>,
+}));
+vi.mock('./PrefixCacheSettingsPanel', () => ({
+  PrefixCacheSettingsPanel: () => <div className="section-label">Persistent prefix cache</div>,
+}));
 vi.mock('./InferenceDefaultsPanel', () => ({ InferenceDefaultsPanel: () => null }));
-vi.mock('./InferencePolicyPanel', () => ({ InferencePolicyPanel: () => <div>Inference settings</div> }));
+vi.mock('./InferencePolicyPanel', () => ({
+  InferencePolicyPanel: () => <div>Inference settings</div>,
+}));
 vi.mock('./RemoteRoutingPanel', () => ({ RemoteRoutingPanel: () => null }));
-vi.mock('../../studio', () => ({ isStudio: () => connection.desktop, studioCredential: async () => '', configureStudio: vi.fn() }));
+vi.mock('../../studio', () => ({
+  isStudio: () => connection.desktop,
+  studioCredential: async () => '',
+  configureStudio: vi.fn(),
+}));
 
 beforeEach(() => {
   vi.spyOn(runtimeApi, 'modelAliases').mockResolvedValue({ aliases: {} });
-  vi.spyOn(runtimeApi, 'runtimeListener').mockResolvedValue({ host: '127.0.0.1', configuredHost: '127.0.0.1', hostOverride: undefined, port: 8090, configuredPort: 8090, configurable: true, anthropic_port: 8090, shared_protocol_port: true });
+  vi.spyOn(runtimeApi, 'runtimeListener').mockResolvedValue({
+    host: '127.0.0.1',
+    configuredHost: '127.0.0.1',
+    hostOverride: undefined,
+    port: 8090,
+    configuredPort: 8090,
+    configurable: true,
+    anthropic_port: 8090,
+    shared_protocol_port: true,
+  });
   vi.spyOn(runtimeApi, 'authenticationPolicy').mockResolvedValue({ enabled: true, has_key: true });
   connection.desktop = false;
   connection.runtime = { model: 'model' };
@@ -39,7 +73,11 @@ beforeEach(() => {
 
 it('exposes native inference and cache settings independently of listener configuration', async () => {
   connection.runtime = { source: 'native-instances' };
-  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  render(
+    <MemoryRouter>
+      <ConnectionsPage />
+    </MemoryRouter>,
+  );
   expect(screen.getByText('Inference settings')).toBeVisible();
   fireEvent.click(screen.getByRole('tab', { name: 'Cache' }));
   expect(screen.getByText('Persistent prefix cache')).toBeVisible();
@@ -50,27 +88,57 @@ it('exposes native inference and cache settings independently of listener config
 it('saves a managed port through the launcher without reloading Studio', async () => {
   connection.desktop = true;
   connection.runtime = { source: 'native-instances' };
-  connection.studio = { config: { mode: 'local', local_service_port: 8090, remote_url: 'http://127.0.0.1:8090' },
-    service_url: 'http://127.0.0.1:8090', reachable: true, connection: 'managed', managed_pid: 123 };
+  connection.studio = {
+    config: { mode: 'local', local_service_port: 8090, remote_url: 'http://127.0.0.1:8090' },
+    service_url: 'http://127.0.0.1:8090',
+    reachable: true,
+    connection: 'managed',
+    managed_pid: 123,
+  };
   setApiBaseUrl(connection.studio.service_url);
   vi.mocked(configureStudio).mockResolvedValue(connection.studio);
-  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  render(
+    <MemoryRouter>
+      <ConnectionsPage />
+    </MemoryRouter>,
+  );
   const port = screen.getByRole('spinbutton', { name: 'OpenAI port' });
   expect(port).toBeEnabled();
   fireEvent.change(port, { target: { value: '8092' } });
   fireEvent.blur(port);
-  await waitFor(() => { expect(configureStudio).toHaveBeenCalledWith({ ...connection.studio!.config, local_service_port: 8092 }); });
+  await waitFor(() => {
+    expect(configureStudio).toHaveBeenCalledWith({
+      ...connection.studio!.config,
+      local_service_port: 8092,
+    });
+  });
   expect(await screen.findByText(/Port saved/)).toBeInTheDocument();
   expect(reloadService).not.toHaveBeenCalled();
 });
 
 it('keeps the live browser address and can undo a pending port change', async () => {
-  vi.mocked(runtimeApi.runtimeListener).mockResolvedValue({ host: '127.0.0.1', configuredHost: '127.0.0.1', hostOverride: undefined, port: 8090, configuredPort: 8092,
-    configurable: true, anthropic_port: 8090, shared_protocol_port: true });
-  const save = vi.spyOn(runtimeApi, 'configureRuntimeListener').mockResolvedValue({ host: '127.0.0.1', port: 8090 });
-  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  vi.mocked(runtimeApi.runtimeListener).mockResolvedValue({
+    host: '127.0.0.1',
+    configuredHost: '127.0.0.1',
+    hostOverride: undefined,
+    port: 8090,
+    configuredPort: 8092,
+    configurable: true,
+    anthropic_port: 8090,
+    shared_protocol_port: true,
+  });
+  const save = vi
+    .spyOn(runtimeApi, 'configureRuntimeListener')
+    .mockResolvedValue({ host: '127.0.0.1', port: 8090 });
+  render(
+    <MemoryRouter>
+      <ConnectionsPage />
+    </MemoryRouter>,
+  );
   const port = screen.getByRole('spinbutton', { name: 'OpenAI port' });
-  await waitFor(() => { expect(port).toHaveValue(8092); });
+  await waitFor(() => {
+    expect(port).toHaveValue(8092);
+  });
   expect(screen.getByText('http://127.0.0.1:8090/v1')).toBeVisible();
   fireEvent.change(port, { target: { value: '8090' } });
   fireEvent.keyDown(port, { key: 'Enter' });
@@ -82,8 +150,14 @@ it('keeps the live browser address and can undo a pending port change', async ()
   expect(localStorage.getItem('tyloinfer.studio.service-url')).toBeNull();
 });
 it('uses the port confirmed by the browser listener when saving', async () => {
-  const save = vi.spyOn(runtimeApi, 'configureRuntimeListener').mockResolvedValue({ host: '127.0.0.1', port: 8093 });
-  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  const save = vi
+    .spyOn(runtimeApi, 'configureRuntimeListener')
+    .mockResolvedValue({ host: '127.0.0.1', port: 8093 });
+  render(
+    <MemoryRouter>
+      <ConnectionsPage />
+    </MemoryRouter>,
+  );
   const port = screen.getByRole('spinbutton', { name: 'OpenAI port' });
   await waitFor(() => expect(port).toBeEnabled());
   fireEvent.change(port, { target: { value: '8092' } });
@@ -93,34 +167,61 @@ it('uses the port confirmed by the browser listener when saving', async () => {
   expect(save).toHaveBeenCalledExactlyOnceWith(8092);
 });
 
-afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); setApiBaseUrl(''); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  localStorage.clear();
+  setApiBaseUrl('');
+});
 
 it('rejects an invalid OpenAI port without restarting the managed service', async () => {
   connection.desktop = true;
   connection.runtime = { source: 'native-instances' };
-  connection.studio = { config: { mode: 'local', local_service_port: 8090, remote_url: 'http://127.0.0.1:8090' },
-    service_url: 'http://127.0.0.1:8090', reachable: true, connection: 'managed', managed_pid: 123 };
+  connection.studio = {
+    config: { mode: 'local', local_service_port: 8090, remote_url: 'http://127.0.0.1:8090' },
+    service_url: 'http://127.0.0.1:8090',
+    reachable: true,
+    connection: 'managed',
+    managed_pid: 123,
+  };
   setApiBaseUrl(connection.studio.service_url);
-  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  render(
+    <MemoryRouter>
+      <ConnectionsPage />
+    </MemoryRouter>,
+  );
   const port = screen.getByRole('spinbutton', { name: 'OpenAI port' });
   fireEvent.change(port, { target: { value: '65536' } });
   fireEvent.blur(port);
-  expect(await screen.findByRole('alert')).toHaveTextContent('Port must be an integer between 1 and 65535');
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Port must be an integer between 1 and 65535',
+  );
   expect(configureStudio).not.toHaveBeenCalled();
 });
 
 it('saves a managed host without reconfiguring Studio and allows undo before restart', async () => {
   connection.desktop = true;
-  connection.studio = { config: { mode: 'local', local_service_port: 8090, remote_url: 'http://127.0.0.1:8090' },
-    service_url: 'http://127.0.0.1:8090', reachable: true, connection: 'managed', managed_pid: 123 };
+  connection.studio = {
+    config: { mode: 'local', local_service_port: 8090, remote_url: 'http://127.0.0.1:8090' },
+    service_url: 'http://127.0.0.1:8090',
+    reachable: true,
+    connection: 'managed',
+    managed_pid: 123,
+  };
   const changeAuth = vi.spyOn(runtimeApi, 'configureAuthenticationPolicy');
-  const save = vi.spyOn(runtimeApi, 'configureRuntimeListener')
+  const save = vi
+    .spyOn(runtimeApi, 'configureRuntimeListener')
     .mockResolvedValueOnce({ host: '0.0.0.0', port: 8090 })
     .mockResolvedValueOnce({ host: '127.0.0.1', port: 8090 });
-  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  render(
+    <MemoryRouter>
+      <ConnectionsPage />
+    </MemoryRouter>,
+  );
   const toggle = await screen.findByRole('switch', { name: 'Allow access from other devices' });
   fireEvent.click(toggle);
-  expect(await screen.findByText(/Address saved/)).toHaveTextContent('Restart the service manually');
+  expect(await screen.findByText(/Address saved/)).toHaveTextContent(
+    'Restart the service manually',
+  );
   expect(save).toHaveBeenCalledWith({ host: '0.0.0.0' });
   expect(toggle).toBeChecked();
   expect(screen.getByLabelText('Authentication')).toHaveValue('api-key');
@@ -135,9 +236,16 @@ it('saves a managed host without reconfiguring Studio and allows undo before res
 });
 
 it('shows a saved network listener on reload and keeps it on failed undo', async () => {
-  vi.mocked(runtimeApi.runtimeListener).mockResolvedValue({ ...await runtimeApi.runtimeListener(), configuredHost: '0.0.0.0' });
+  vi.mocked(runtimeApi.runtimeListener).mockResolvedValue({
+    ...(await runtimeApi.runtimeListener()),
+    configuredHost: '0.0.0.0',
+  });
   vi.spyOn(runtimeApi, 'configureRuntimeListener').mockRejectedValue(new Error('save failed'));
-  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  render(
+    <MemoryRouter>
+      <ConnectionsPage />
+    </MemoryRouter>,
+  );
   const toggle = await screen.findByRole('switch', { name: 'Allow access from other devices' });
   expect(toggle).toBeChecked();
   expect(screen.getByText(/Listening on 127.0.0.1. Saved 0.0.0.0/)).toBeVisible();
@@ -150,43 +258,82 @@ it('shows a saved network listener on reload and keeps it on failed undo', async
   expect(toggle).toBeChecked();
 });
 
-it.each(['offline', 'incompatible', 'external', 'confirmation_required'] as const)('handles port recovery while %s', async connectionType => {
-  connection.desktop = true;
-  connection.studio = { config: { mode: 'local', local_service_port: 8090, remote_url: 'http://127.0.0.1:8090' },
-    service_url: 'http://[::1]:8090', reachable: false, connection: connectionType, managed_pid: null };
-  vi.mocked(runtimeApi.runtimeListener).mockRejectedValue(new Error('offline'));
-  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
-  const port = screen.getByRole('spinbutton', { name: 'OpenAI port' });
-  if (connectionType === 'external' || connectionType === 'confirmation_required') {
-    expect(port).toBeDisabled();
-    return;
-  }
-  expect(port).toBeEnabled();
-  vi.mocked(configureStudio).mockResolvedValue({ ...connection.studio, connection: 'managed', reachable: true,
-    service_url: 'http://[::1]:8092', config: { ...connection.studio.config, local_service_port: 8092 } });
-  fireEvent.change(port, { target: { value: '8092' } });
-  fireEvent.blur(port);
-  await waitFor(() => expect(reloadService).toHaveBeenCalledOnce());
-});
+it.each(['offline', 'incompatible', 'external', 'confirmation_required'] as const)(
+  'handles port recovery while %s',
+  async (connectionType) => {
+    connection.desktop = true;
+    connection.studio = {
+      config: { mode: 'local', local_service_port: 8090, remote_url: 'http://127.0.0.1:8090' },
+      service_url: 'http://[::1]:8090',
+      reachable: false,
+      connection: connectionType,
+      managed_pid: null,
+    };
+    vi.mocked(runtimeApi.runtimeListener).mockRejectedValue(new Error('offline'));
+    render(
+      <MemoryRouter>
+        <ConnectionsPage />
+      </MemoryRouter>,
+    );
+    const port = screen.getByRole('spinbutton', { name: 'OpenAI port' });
+    if (connectionType === 'external' || connectionType === 'confirmation_required') {
+      expect(port).toBeDisabled();
+      return;
+    }
+    expect(port).toBeEnabled();
+    vi.mocked(configureStudio).mockResolvedValue({
+      ...connection.studio,
+      connection: 'managed',
+      reachable: true,
+      service_url: 'http://[::1]:8092',
+      config: { ...connection.studio.config, local_service_port: 8092 },
+    });
+    fireEvent.change(port, { target: { value: '8092' } });
+    fireEvent.blur(port);
+    await waitFor(() => expect(reloadService).toHaveBeenCalledOnce());
+  },
+);
 
 it('retries the same failed remote endpoint on Enter and blur even after studio transitions offline', async () => {
   connection.desktop = true;
-  connection.studio = { config: { mode: 'remote', local_service_port: 8090, remote_url: 'https://old.example' },
-    service_url: 'https://old.example', reachable: true, connection: 'external', managed_pid: null };
-  vi.mocked(configureStudio).mockImplementation(async next => ({
-    config: next, service_url: next.remote_url, reachable: false, connection: 'offline', managed_pid: null,
+  connection.studio = {
+    config: { mode: 'remote', local_service_port: 8090, remote_url: 'https://old.example' },
+    service_url: 'https://old.example',
+    reachable: true,
+    connection: 'external',
+    managed_pid: null,
+  };
+  vi.mocked(configureStudio).mockImplementation(async (next) => ({
+    config: next,
+    service_url: next.remote_url,
+    reachable: false,
+    connection: 'offline',
+    managed_pid: null,
   }));
-  const view = render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  const view = render(
+    <MemoryRouter>
+      <ConnectionsPage />
+    </MemoryRouter>,
+  );
   reloadService.mockImplementationOnce(async () => {
-    connection.studio = { config: { mode: 'remote', local_service_port: 8090, remote_url: 'https://new.example' },
-      service_url: 'https://new.example', reachable: false, connection: 'offline', managed_pid: null };
+    connection.studio = {
+      config: { mode: 'remote', local_service_port: 8090, remote_url: 'https://new.example' },
+      service_url: 'https://new.example',
+      reachable: false,
+      connection: 'offline',
+      managed_pid: null,
+    };
     return false;
   });
   const address = screen.getByLabelText('Remote endpoint');
   fireEvent.change(address, { target: { value: 'https://new.example' } });
   fireEvent.keyDown(address, { key: 'Enter' });
   expect(await screen.findByText(/reconnection failed/)).toBeVisible();
-  view.rerender(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  view.rerender(
+    <MemoryRouter>
+      <ConnectionsPage />
+    </MemoryRouter>,
+  );
   fireEvent.blur(address);
   expect(await screen.findByText(/Applied without reloading/)).toBeVisible();
   expect(reloadService).toHaveBeenCalledTimes(2);
@@ -194,13 +341,31 @@ it('retries the same failed remote endpoint on Enter and blur even after studio 
 
 it('surfaces incompatible local server errors instead of falsely succeeding when switching from remote to local', async () => {
   connection.desktop = true;
-  const previous = { mode: 'remote' as const, local_service_port: 8090, remote_url: 'https://remote.example' };
-  connection.studio = { config: previous, service_url: 'https://remote.example', reachable: true, connection: 'external', managed_pid: null };
+  const previous = {
+    mode: 'remote' as const,
+    local_service_port: 8090,
+    remote_url: 'https://remote.example',
+  };
+  connection.studio = {
+    config: previous,
+    service_url: 'https://remote.example',
+    reachable: true,
+    connection: 'external',
+    managed_pid: null,
+  };
   vi.mocked(configureStudio).mockResolvedValue({
-    config: previous, service_url: 'http://127.0.0.1:8090', reachable: false,
-    connection: 'incompatible', managed_pid: null, connection_error: 'Incompatible local server',
+    config: previous,
+    service_url: 'http://127.0.0.1:8090',
+    reachable: false,
+    connection: 'incompatible',
+    managed_pid: null,
+    connection_error: 'Incompatible local server',
   });
-  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
+  render(
+    <MemoryRouter>
+      <ConnectionsPage />
+    </MemoryRouter>,
+  );
   const mode = screen.getByLabelText('Service connection');
   fireEvent.change(mode, { target: { value: 'local' } });
   expect(await screen.findByText('Incompatible local server')).toBeVisible();
@@ -208,21 +373,43 @@ it('surfaces incompatible local server errors instead of falsely succeeding when
   expect(mode).toHaveValue('remote');
 });
 
-it.each(['replacement', 'incompatible'])('uses the new identity and error after port recovery with a %s server', async outcome => {
-  connection.desktop = true;
-  const server = { version: '1', server: 'first', pid: 123, status: 'ok' as const };
-  connection.studio = { config: { mode: 'local', local_service_port: 8090, remote_url: 'http://127.0.0.1:8090' },
-    service_url: 'http://127.0.0.1:8090', reachable: true, connection: 'managed', managed_pid: 123, server };
-  vi.mocked(configureStudio).mockResolvedValue(outcome === 'replacement'
-    ? { ...connection.studio, server: { ...server, server: 'replacement' } }
-    : { ...connection.studio, server: null, connection: 'incompatible', reachable: false, connection_error: 'Wrong server version' });
-  render(<MemoryRouter><ConnectionsPage /></MemoryRouter>);
-  const port = screen.getByRole('spinbutton', { name: 'OpenAI port' });
-  fireEvent.change(port, { target: { value: '8092' } });
-  fireEvent.blur(port);
-  if (outcome === 'replacement') await waitFor(() => expect(reloadService).toHaveBeenCalledOnce());
-  else {
-    expect(await screen.findByText('Wrong server version')).toBeVisible();
-    expect(reloadService).not.toHaveBeenCalled();
-  }
-});
+it.each(['replacement', 'incompatible'])(
+  'uses the new identity and error after port recovery with a %s server',
+  async (outcome) => {
+    connection.desktop = true;
+    const server = { version: '1', server: 'first', pid: 123, status: 'ok' as const };
+    connection.studio = {
+      config: { mode: 'local', local_service_port: 8090, remote_url: 'http://127.0.0.1:8090' },
+      service_url: 'http://127.0.0.1:8090',
+      reachable: true,
+      connection: 'managed',
+      managed_pid: 123,
+      server,
+    };
+    vi.mocked(configureStudio).mockResolvedValue(
+      outcome === 'replacement'
+        ? { ...connection.studio, server: { ...server, server: 'replacement' } }
+        : {
+            ...connection.studio,
+            server: null,
+            connection: 'incompatible',
+            reachable: false,
+            connection_error: 'Wrong server version',
+          },
+    );
+    render(
+      <MemoryRouter>
+        <ConnectionsPage />
+      </MemoryRouter>,
+    );
+    const port = screen.getByRole('spinbutton', { name: 'OpenAI port' });
+    fireEvent.change(port, { target: { value: '8092' } });
+    fireEvent.blur(port);
+    if (outcome === 'replacement')
+      await waitFor(() => expect(reloadService).toHaveBeenCalledOnce());
+    else {
+      expect(await screen.findByText('Wrong server version')).toBeVisible();
+      expect(reloadService).not.toHaveBeenCalled();
+    }
+  },
+);

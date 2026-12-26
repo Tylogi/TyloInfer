@@ -41,7 +41,6 @@ struct Config : ModelConfig {
     std::string scoring_func = "softmax";
 
     static Config from_json(std::string_view payload);
-
 };
 
 } // namespace tyloi::models::deepseek_v4

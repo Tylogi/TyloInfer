@@ -1,13 +1,17 @@
+import { itemAt } from '../../../shared/tests/itemAt.ts';
 
 import { describe, expect, it } from 'vitest';
 import { base64ToFloat32, float32ToBase64, StreamingLinearResampler, wavBlob } from './audioCodec';
 
-
 function readBlob(blob: Blob): Promise<ArrayBuffer> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => { resolve(reader.result as ArrayBuffer); };
-    reader.onerror = () => { reject(reader.error); };
+    reader.onload = () => {
+      resolve(reader.result as ArrayBuffer);
+    };
+    reader.onerror = () => {
+      reject(reader.error ?? new Error('Failed to read audio'));
+    };
     reader.readAsArrayBuffer(blob);
   });
 }
@@ -32,7 +36,11 @@ describe('PCM Base64', () => {
 });
 
 describe('StreamingLinearResampler', () => {
-  it.each([[48_000, 16_000], [44_100, 16_000], [16_000, 24_000]])('从 %i Hz 到 %i Hz 时分块结果与整块一致', (sourceRate, targetRate) => {
+  it.each([
+    [48_000, 16_000],
+    [44_100, 16_000],
+    [16_000, 24_000],
+  ])('从 %i Hz 到 %i Hz 时分块结果与整块一致', (sourceRate, targetRate) => {
     const input = Float32Array.from({ length: 1201 }, (_, index) => Math.sin(index / 13));
     const expected = new StreamingLinearResampler(sourceRate, targetRate).push(input);
     const resampler = new StreamingLinearResampler(sourceRate, targetRate);
@@ -41,14 +49,16 @@ describe('StreamingLinearResampler', () => {
     let offset = 0;
     let block = 0;
     while (offset < input.length) {
-      const end = Math.min(input.length, offset + sizes[block % sizes.length]);
+      const end = Math.min(input.length, offset + itemAt(sizes, block % sizes.length));
       actual.push(...resampler.push(input.subarray(offset, end)));
       expect(resampler.push(new Float32Array(0))).toHaveLength(0);
       offset = end;
       block += 1;
     }
     expect(actual).toHaveLength(expected.length);
-    actual.forEach((sample, index) => { expect(sample).toBeCloseTo(expected[index], 5); });
+    actual.forEach((sample, index) => {
+      expect(sample).toBeCloseTo(itemAt(expected, index), 5);
+    });
   });
 
   it('插值会保留块尾样本，等待下一块到达后继续输出', () => {
@@ -70,11 +80,15 @@ describe('StreamingLinearResampler', () => {
 
 describe('WAV', () => {
   it('写入单声道 PCM 头、合并块并把超出范围的样本裁到 16 位边界', async () => {
-    const blob = wavBlob([new Float32Array([-2, -1, -0.5]), new Float32Array([0, 0.5, 1, 2])], 24_000);
+    const blob = wavBlob(
+      [new Float32Array([-2, -1, -0.5]), new Float32Array([0, 0.5, 1, 2])],
+      24_000,
+    );
     expect(blob.type).toBe('audio/wav');
     const buffer = await readBlob(blob);
     const view = new DataView(buffer);
-    const text = (start: number, length: number) => String.fromCharCode(...new Uint8Array(buffer, start, length));
+    const text = (start: number, length: number) =>
+      String.fromCharCode(...new Uint8Array(buffer, start, length));
     expect(text(0, 4)).toBe('RIFF');
     expect(text(8, 8)).toBe('WAVEfmt ');
     expect(text(36, 4)).toBe('data');
@@ -87,8 +101,9 @@ describe('WAV', () => {
     expect(view.getUint16(32, true)).toBe(2);
     expect(view.getUint16(34, true)).toBe(16);
     expect(view.getUint32(40, true)).toBe(14);
-    expect(Array.from({ length: 7 }, (_, index) => view.getInt16(44 + index * 2, true)))
-      .toEqual([-32768, -32768, -16384, 0, 16383, 32767, 32767]);
+    expect(Array.from({ length: 7 }, (_, index) => view.getInt16(44 + index * 2, true))).toEqual([
+      -32768, -32768, -16384, 0, 16383, 32767, 32767,
+    ]);
   });
 
   it('没有样本时仍返回结构完整的空 WAV', async () => {

@@ -18,7 +18,8 @@ using namespace tyloi::metal;
 MlxGgufWeight make_weight(std::string_view name, ggml_type type, int experts, int outputs, int width, unsigned seed) {
     std::vector<std::uint8_t> bytes(ggml_row_size(type, width) * outputs * experts);
     std::mt19937 random(711 + int(type) + seed);
-    for (auto& byte : bytes) byte = std::uint8_t(random());
+    for (auto& byte : bytes)
+        byte = std::uint8_t(random());
     for (std::size_t offset = 0; offset < bytes.size(); offset += ggml_type_size(type)) {
         constexpr float scale = .00025f;
         const auto d = ggml_fp32_to_fp16(scale * (.75f + float(random() % 19) / 16.f));
@@ -41,7 +42,8 @@ void check_pair(int width, int intermediate, int routes) {
     auto weights = reference_weights;
     for (auto& weight : weights) {
         MlxGgufStagedPrefill::prepare(weight);
-        if (!weight.has_staged_planes()) throw std::runtime_error("paired FFN fixture requires staged weight planes");
+        if (!weight.has_staged_planes())
+            throw std::runtime_error("paired FFN fixture requires staged weight planes");
     }
     const bool use_grouped_reference = gguf_expert_prefill_available(zeros({7, width}, float16));
     for (const auto dtype : {bfloat16, float16}) {
@@ -51,17 +53,19 @@ void check_pair(int width, int intermediate, int routes) {
             const auto ids = reshape(concatenate({ranks, array(offset + routes - 1, int32) - ranks}), {2, routes});
             const auto probabilities = softmax(reshape(arange(2 * routes, float32) * .037f, {2, routes}), -1);
             const auto grouped = [&]() -> std::optional<MlxGgufPrefillPlan> {
-                if (!use_grouped_reference) return std::nullopt;
+                if (!use_grouped_reference)
+                    return std::nullopt;
                 return MlxGgufPrefillPlan::from_topk(input, ids, experts, 8);
             }();
             for (const float limit : {0.f, .125f}) {
                 const auto actual = gguf_routed_ffn(weights, input, ids, probabilities, limit, true);
                 if (kernel_key(actual.primitive()).find("tinfer_gguf_planes_down_pair_reduce") == std::string::npos)
                     throw std::runtime_error("paired FFN fixture missed the pair kernel");
-                const auto expected = grouped
-                    ? grouped->down(weights[2], grouped->gate_up(weights[0], weights[1], nullptr, nullptr, limit),
-                        probabilities)
-                    : gguf_routed_ffn(reference_weights, input, ids, probabilities, limit);
+                const auto expected =
+                    grouped
+                        ? grouped->down(weights[2], grouped->gate_up(weights[0], weights[1], nullptr, nullptr, limit),
+                                        probabilities)
+                        : gguf_routed_ffn(reference_weights, input, ids, probabilities, limit);
                 if (actual.shape() != expected.shape() || actual.dtype() != dtype)
                     throw std::runtime_error("paired FFN output shape or dtype mismatch");
                 const float error = max(abs(astype(actual, float32) - astype(expected, float32))).item<float>();

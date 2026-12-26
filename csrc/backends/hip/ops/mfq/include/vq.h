@@ -31,43 +31,31 @@ struct NvqWeight {
     std::vector<int64_t> shape;
     mutable std::unordered_map<int, NvqWorkspace> workspaces;
 
-    NvqWorkspace & workspace(int M) const {
+    NvqWorkspace& workspace(int M) const {
         int K_pad = (int)(ng * gs);
         auto it = workspaces.find(M);
-        if (it != workspaces.end() && it->second.K_pad == K_pad) return it->second;
+        if (it != workspaces.end() && it->second.K_pad == K_pad)
+            return it->second;
         NvqWorkspace ws;
         ws.M = M;
         ws.K_pad = K_pad;
         const auto workspace_options = indices_packed.options();
-        ws.qx = mfq_tensor_backend::empty(
-            {M, K_pad}, workspace_options.dtype(mfq_tensor_backend::kInt8));
-        ws.xscale = mfq_tensor_backend::empty(
-            {M, ng}, workspace_options.dtype(mfq_tensor_backend::kFloat32));
+        ws.qx = mfq_tensor_backend::empty({M, K_pad}, workspace_options.dtype(mfq_tensor_backend::kInt8));
+        ws.xscale = mfq_tensor_backend::empty({M, ng}, workspace_options.dtype(mfq_tensor_backend::kFloat32));
         return workspaces.emplace(M, std::move(ws)).first->second;
     }
 };
 
 bool nvq_fusion_enabled(const CudaExecutionConfig& config);
-mfq_tensor_backend::Tensor nvq_matmul_multi2(
-    CudaProfiler& profiler,
-    const NvqWeight& first,
-    const NvqWeight& second,
-    mfq_tensor_backend::Tensor input);
-mfq_tensor_backend::Tensor nvq_matmul_swiglu(
-    CudaProfiler& profiler,
-    const NvqWeight& gate,
-    const NvqWeight& up,
-    mfq_tensor_backend::Tensor input);
-mfq_tensor_backend::Tensor nvq_matmul(
-    CudaProfiler& profiler,
-    const NvqWeight& weight,
-    mfq_tensor_backend::Tensor input);
-mfq_tensor_backend::Tensor nvq_matmul_input_mul(
-    CudaProfiler& profiler,
-    const NvqWeight& weight,
-    mfq_tensor_backend::Tensor input,
-    mfq_tensor_backend::Tensor gate,
-    int mode);
+mfq_tensor_backend::Tensor nvq_matmul_multi2(CudaProfiler& profiler, const NvqWeight& first, const NvqWeight& second,
+                                             mfq_tensor_backend::Tensor input);
+mfq_tensor_backend::Tensor nvq_matmul_swiglu(CudaProfiler& profiler, const NvqWeight& gate, const NvqWeight& up,
+                                             mfq_tensor_backend::Tensor input);
+mfq_tensor_backend::Tensor nvq_matmul(CudaProfiler& profiler, const NvqWeight& weight,
+                                      mfq_tensor_backend::Tensor input);
+mfq_tensor_backend::Tensor nvq_matmul_input_mul(CudaProfiler& profiler, const NvqWeight& weight,
+                                                mfq_tensor_backend::Tensor input, mfq_tensor_backend::Tensor gate,
+                                                int mode);
 
 struct NvqCpu {
     int format = 0;
@@ -150,36 +138,20 @@ struct NepqWeight {
 };
 
 NvqCpu unpack_nvq(const std::vector<uint8_t>& blob, const std::string& dtype);
-NvqCpu slice_nvq_cpu(
-    const NvqCpu& source, TensorParallelAxis axis, int64_t begin, int64_t end);
-NvqCpu select_nvq_cpu_rows(
-    const NvqCpu& source, const std::vector<int64_t>& rows);
-NvqWeight to_device_nvq(
-    const NvqCpu& source,
-    bool cuda,
-    const CudaExecutionConfig& config = {});
-NvqWeight to_gpu_nvq(
-    const NvqCpu& source,
-    const CudaExecutionConfig& config = {});
-NvqWeight to_cuda_device_nvq(
-    const NvqCpu& source,
-    int device,
-    const CudaExecutionConfig& config = {});
+NvqCpu slice_nvq_cpu(const NvqCpu& source, TensorParallelAxis axis, int64_t begin, int64_t end);
+NvqCpu select_nvq_cpu_rows(const NvqCpu& source, const std::vector<int64_t>& rows);
+NvqWeight to_device_nvq(const NvqCpu& source, bool cuda, const CudaExecutionConfig& config = {});
+NvqWeight to_gpu_nvq(const NvqCpu& source, const CudaExecutionConfig& config = {});
+NvqWeight to_cuda_device_nvq(const NvqCpu& source, int device, const CudaExecutionConfig& config = {});
 NvqWeight to_cpu_nvq(const NvqCpu& source);
-NepqCpu unpack_nepq(
-    const std::vector<uint8_t>& blob,
-    const std::string& dtype,
-    const std::vector<uint8_t>& runtime_payload);
-NepqCpu select_nepq_cpu_rows(
-    const NepqCpu& source,
-    const std::vector<int64_t>& rows,
-    int output_per_expert,
-    int selected_experts = -1);
+NepqCpu unpack_nepq(const std::vector<uint8_t>& blob, const std::string& dtype,
+                    const std::vector<uint8_t>& runtime_payload);
+NepqCpu select_nepq_cpu_rows(const NepqCpu& source, const std::vector<int64_t>& rows, int output_per_expert,
+                             int selected_experts = -1);
 NepqWeight to_device_nepq(const NepqCpu& source, bool cuda);
 NepqWeight to_gpu_nepq(const NepqCpu& source);
 NepqWeight to_cpu_nepq(const NepqCpu& source);
 
 bool nvq_pair_compatible(const NvqWeight& first, const NvqWeight& second);
 mfq_tensor_backend::Tensor nvq_dequant(const NvqWeight& weight);
-mfq_tensor_backend::Tensor nvq_embedding(
-    const NvqWeight& weight, mfq_tensor_backend::Tensor token_ids);
+mfq_tensor_backend::Tensor nvq_embedding(const NvqWeight& weight, mfq_tensor_backend::Tensor token_ids);

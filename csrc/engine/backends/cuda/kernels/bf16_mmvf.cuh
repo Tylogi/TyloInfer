@@ -31,51 +31,54 @@
 namespace tyloi::cuda::bf16_mmvf_detail {
 __device__ __forceinline__ float warp_sum(float value) {
 #pragma unroll
-    for(int offset=16;offset>0;offset>>=1)
-        value+=__shfl_xor_sync(0xffffffffu,value,offset);
+    for (int offset = 16; offset > 0; offset >>= 1)
+        value += __shfl_xor_sync(0xffffffffu, value, offset);
     return value;
 }
 
-template<int Threads,int Rows>
-__global__ void project_rows(const __nv_bfloat16* __restrict__ x,
-        const __nv_bfloat16* __restrict__ weight,__nv_bfloat16* __restrict__ y,
-        int width,int outputs) {
-    static_assert(Threads>=32 && Threads%32==0);
-    constexpr int Warps=Threads/32;
-    const int thread=threadIdx.x,first=blockIdx.x*Rows;
-    x+=std::size_t(blockIdx.y)*width;
-    y+=std::size_t(blockIdx.y)*outputs;
+template <int Threads, int Rows>
+__global__ void project_rows(const __nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ weight,
+                             __nv_bfloat16* __restrict__ y, int width, int outputs) {
+    static_assert(Threads >= 32 && Threads % 32 == 0);
+    constexpr int Warps = Threads / 32;
+    const int thread = threadIdx.x, first = blockIdx.x * Rows;
+    x += std::size_t(blockIdx.y) * width;
+    y += std::size_t(blockIdx.y) * outputs;
     __shared__ float partials[Rows][Warps];
     float values[Rows]{};
-    for(int pair=thread;pair<width/2;pair+=Threads) {
-        const auto in=__bfloat1622float2(reinterpret_cast<const __nv_bfloat162*>(x)[pair]);
+    for (int pair = thread; pair < width / 2; pair += Threads) {
+        const auto in = __bfloat1622float2(reinterpret_cast<const __nv_bfloat162*>(x)[pair]);
 #pragma unroll
-        for(int row=0;row<Rows;++row) {
-            if(first+row>=outputs)break;
-            const auto w=__bfloat1622float2(reinterpret_cast<const __nv_bfloat162*>(
-                weight+std::size_t(first+row)*width)[pair]);
-            values[row]=__fmaf_rn(w.x,in.x,values[row]);
-            values[row]=__fmaf_rn(w.y,in.y,values[row]);
+        for (int row = 0; row < Rows; ++row) {
+            if (first + row >= outputs)
+                break;
+            const auto w = __bfloat1622float2(
+                reinterpret_cast<const __nv_bfloat162*>(weight + std::size_t(first + row) * width)[pair]);
+            values[row] = __fmaf_rn(w.x, in.x, values[row]);
+            values[row] = __fmaf_rn(w.y, in.y, values[row]);
         }
     }
 #pragma unroll
-    for(int row=0;row<Rows;++row) {
-        values[row]=warp_sum(values[row]);
-        if constexpr(Warps>1) {
-            if((thread&31)==0)partials[row][thread/32]=values[row];
+    for (int row = 0; row < Rows; ++row) {
+        values[row] = warp_sum(values[row]);
+        if constexpr (Warps > 1) {
+            if ((thread & 31) == 0)
+                partials[row][thread / 32] = values[row];
         }
     }
-    if constexpr(Warps>1) {
+    if constexpr (Warps > 1) {
         __syncthreads();
-        if(thread>=32)return;
+        if (thread >= 32)
+            return;
 #pragma unroll
-        for(int row=0;row<Rows;++row)
-            values[row]=warp_sum(thread<Warps?partials[row][thread]:0.f);
+        for (int row = 0; row < Rows; ++row)
+            values[row] = warp_sum(thread < Warps ? partials[row][thread] : 0.f);
     }
-    if(thread==0) {
+    if (thread == 0) {
 #pragma unroll
-        for(int row=0;row<Rows;++row)
-            if(first+row<outputs)y[first+row]=__float2bfloat16_rn(values[row]);
+        for (int row = 0; row < Rows; ++row)
+            if (first + row < outputs)
+                y[first + row] = __float2bfloat16_rn(values[row]);
     }
 }
-}
+} // namespace tyloi::cuda::bf16_mmvf_detail

@@ -20,48 +20,33 @@ struct MlxYarnScaling {
 };
 
 std::int64_t qwen_yarn_capacity(std::int64_t native_context, double maximum_factor);
-MlxYarnScaling qwen_yarn_scaling(const MlxYarnScaling& settings,
-    std::int64_t native_context, std::int64_t requested_context, double maximum_factor);
+MlxYarnScaling qwen_yarn_scaling(const MlxYarnScaling& settings, std::int64_t native_context,
+                                 std::int64_t requested_context, double maximum_factor);
 double yarn_frequency(int pair, int dimension, double theta, const MlxYarnScaling& scaling);
 
-std::pair<mlx::core::array, mlx::core::array> mlx_yarn_tables(
-    int dimension,
-    int length,
-    float theta,
-    const MlxYarnScaling& scaling = {});
+std::pair<mlx::core::array, mlx::core::array> mlx_yarn_tables(int dimension, int length, float theta,
+                                                              const MlxYarnScaling& scaling = {});
 
-mlx::core::array apply_rope(
-    const mlx::core::array& input,
-    int rotary_dimension,
-    float base,
-    int offset,
-    const MlxYarnScaling& scaling = {});
+mlx::core::array apply_rope(const mlx::core::array& input, int rotary_dimension, float base, int offset,
+                            const MlxYarnScaling& scaling = {});
 
 // Apply rotate-half RoPE using explicit token positions. positions accepts
 // [tokens], [1,tokens], or [3,tokens]. Three-axis positions select temporal,
 // height, and width frequencies according to sections. With interleaved=true,
 // the pair layout is THWTHW... (with each axis bounded by its section size);
 // otherwise it is the contiguous T...H...W... layout.
-mlx::core::array apply_rope(
-    const mlx::core::array& input,
-    const mlx::core::array& positions,
-    int rotary_dimension,
-    float base,
-    const std::vector<std::int64_t>& sections = {},
-    bool interleaved = false,
-    const MlxYarnScaling& scaling = {});
+mlx::core::array apply_rope(const mlx::core::array& input, const mlx::core::array& positions, int rotary_dimension,
+                            float base, const std::vector<std::int64_t>& sections = {}, bool interleaved = false,
+                            const MlxYarnScaling& scaling = {});
 
 // Return the visible rows of a [batch,window,...] circular cache in
 // chronological order. `position` is the absolute position immediately after
 // the last committed row.
-mlx::core::array mlx_circular_cache_history(
-    const mlx::core::array& cache,
-    int position);
+mlx::core::array mlx_circular_cache_history(const mlx::core::array& cache, int position);
 
 // Append contiguous absolute positions, retaining only the newest window.
 // Pass an earlier reader when its graph must consume the old ring first.
-mlx::core::array mlx_circular_cache_append(
-    const mlx::core::array& cache, const mlx::core::array& values, int position,
-    const std::optional<mlx::core::array>& earlier_reader = std::nullopt);
+mlx::core::array mlx_circular_cache_append(const mlx::core::array& cache, const mlx::core::array& values, int position,
+                                           const std::optional<mlx::core::array>& earlier_reader = std::nullopt);
 
 } // namespace tyloi::metal

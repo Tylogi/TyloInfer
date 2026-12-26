@@ -33,4 +33,4 @@ void decode(const Args&, cudaStream_t);
 void decode_split(const Args&, cudaStream_t);
 /** Run circular-cache sliding-window attention using optional workspace. */
 void cache_swa(const Args&, cudaStream_t);
-}
+} // namespace tyloi::cuda::attention_raw

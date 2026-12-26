@@ -9,11 +9,18 @@ export function normalizeHost(host: string): string {
 
 export function isLoopbackHost(host: string): boolean {
   let value: string;
-  try { value = normalizeHost(host); } catch { return false; }
+  try {
+    value = normalizeHost(host);
+  } catch {
+    return false;
+  }
   if (value === 'localhost' || value === '::1') return true;
   const parts = value.split('.');
-  return parts.length === 4 && parts[0] === '127' &&
-    parts.every(part => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255);
+  return (
+    parts.length === 4 &&
+    parts[0] === '127' &&
+    parts.every((part) => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255)
+  );
 }
 
 export function clientOriginForListener(host: string, port: number): string {

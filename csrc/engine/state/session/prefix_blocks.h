@@ -13,36 +13,32 @@
 #include <vector>
 #include "engine/io/read_span.h"
 
-namespace tyloi {class FileRangeReader;}
+namespace tyloi {
+class FileRangeReader;
+}
 
 namespace tyloi::cache {
 
 using BlockHash = std::array<std::uint8_t, 32>;
-using PagedPrefixPayload =
-    std::shared_ptr<const std::vector<std::uint8_t>>;
+using PagedPrefixPayload = std::shared_ptr<const std::vector<std::uint8_t>>;
 
 // Retains the existing SSD file, without retaining its full payload in RAM.
 // Byte ranges remain readable after cache eviction or replacement. Directory
 // reclamation reports busy until the last retained file reader is released.
 struct PagedPrefixReadLease {
-    std::size_t payload_bytes=0;
-    std::function<std::vector<std::uint8_t>(std::size_t,std::size_t)> read_range;
-    std::function<void(std::size_t,std::uint8_t*,std::size_t)> read_range_into;
+    std::size_t payload_bytes = 0;
+    std::function<std::vector<std::uint8_t>(std::size_t, std::size_t)> read_range;
+    std::function<void(std::size_t, std::uint8_t*, std::size_t)> read_range_into;
     std::function<void(const std::vector<tyloi::ReadSpan>&)> read_ranges_into;
     std::shared_ptr<const tyloi::FileRangeReader> file_reader;
-    std::uint64_t file_offset=0;
+    std::uint64_t file_offset = 0;
 };
 
 BlockHash sha256(const void* data, std::size_t size);
 BlockHash sha256(std::string_view value);
 std::string block_hash_hex(const BlockHash& hash);
-BlockHash prefix_block_hash(
-    const BlockHash& compatibility_hash,
-    std::size_t block_size_tokens,
-    const BlockHash& parent,
-    const std::int64_t* token_ids,
-    std::size_t token_count,
-    std::string_view extra_key = {});
+BlockHash prefix_block_hash(const BlockHash& compatibility_hash, std::size_t block_size_tokens, const BlockHash& parent,
+                            const std::int64_t* token_ids, std::size_t token_count, std::string_view extra_key = {});
 
 struct PrefixBlockStoreConfig {
     std::filesystem::path cache_dir;
@@ -120,50 +116,38 @@ struct PrefixReclaim {
 };
 
 class PrefixBlockStore {
-public:
+  public:
     explicit PrefixBlockStore(PrefixBlockStoreConfig config);
     ~PrefixBlockStore();
 
     PrefixBlockStore(const PrefixBlockStore&) = delete;
     PrefixBlockStore& operator=(const PrefixBlockStore&) = delete;
 
-    static PrefixInspection inspect_directory(
-        const std::filesystem::path& directory);
-    static PrefixText read_text_tokens(const std::filesystem::path& directory,
-        std::string_view space, std::string_view block);
+    static PrefixInspection inspect_directory(const std::filesystem::path& directory);
+    static PrefixText read_text_tokens(const std::filesystem::path& directory, std::string_view space,
+                                       std::string_view block);
     static PrefixReclaim reclaim_directory(const std::filesystem::path& directory,
-        const std::optional<std::string>& space = {});
+                                           const std::optional<std::string>& space = {});
 
     std::size_t block_size_tokens() const noexcept;
     const BlockHash& compatibility_hash() const noexcept;
 
-    BlockHash store(
-        const BlockHash& hash,
-        const BlockHash& parent,
-        const std::int64_t* token_ids,
-        std::size_t token_count,
-        PagedPrefixPayload payload,
-        std::string_view extra_key = {},
-        bool replace_existing = false);
+    BlockHash store(const BlockHash& hash, const BlockHash& parent, const std::int64_t* token_ids,
+                    std::size_t token_count, PagedPrefixPayload payload, std::string_view extra_key = {},
+                    bool replace_existing = false);
     void touch_hot_prefix(const std::int64_t* tokens, std::size_t size, std::string_view extra_key);
-    bool contains(
-        const BlockHash& hash,
-        const BlockHash& parent,
-        std::size_t token_count);
-    std::vector<std::size_t> tail_lengths(
-        const BlockHash& parent, std::size_t maximum) const;
+    bool contains(const BlockHash& hash, const BlockHash& parent, std::size_t token_count);
+    std::vector<std::size_t> tail_lengths(const BlockHash& parent, std::size_t maximum) const;
 
     std::optional<std::vector<std::uint8_t>> load(const BlockHash& hash);
-    std::vector<PagedPrefixPayload> load_prefix(
-        const std::vector<BlockHash>& blocks);
+    std::vector<PagedPrefixPayload> load_prefix(const std::vector<BlockHash>& blocks);
 
     // No SSD lease is returned while a newer RAM version awaits persistence.
     // load/load_prefix still expose that current version without forcing a write.
     std::shared_ptr<const PagedPrefixReadLease> borrow(const BlockHash& block);
     // Verify file leases with the configured bounded read parallelism. Keeps
     // only file handles and small checksum buffers; missing entries are null.
-    std::vector<std::shared_ptr<const PagedPrefixReadLease>> borrow_prefix(
-        const std::vector<BlockHash>& blocks);
+    std::vector<std::shared_ptr<const PagedPrefixReadLease>> borrow_prefix(const std::vector<BlockHash>& blocks);
     // Record file pages accepted by the session codec. Borrowing a lease to
     // inspect a candidate header does not count as a cache hit.
     void record_borrow_hits(std::size_t count);
@@ -184,7 +168,7 @@ public:
     std::size_t clear();
     PrefixBlockStoreMetrics metrics() const;
 
-private:
+  private:
     class Implementation;
     std::unique_ptr<Implementation> implementation_;
 };

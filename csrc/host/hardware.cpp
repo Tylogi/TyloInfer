@@ -107,14 +107,13 @@ CpuInfo sample_cpu_details() {
 #elif defined(_WIN32)
     char name[512] = {};
     auto size = DWORD(sizeof(name));
-    if (RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
-                     "ProcessorNameString", RRF_RT_REG_SZ, nullptr, name, &size) == ERROR_SUCCESS)
+    if (RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString",
+                     RRF_RT_REG_SZ, nullptr, name, &size) == ERROR_SUCCESS)
         info.name = name;
     // One RelationProcessorCore entry per physical core.
     DWORD bytes = 0;
     if (!GetLogicalProcessorInformation(nullptr, &bytes) && GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
-        std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> entries(bytes /
-                                                                  sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
+        std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> entries(bytes / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
         if (GetLogicalProcessorInformation(entries.data(), &bytes)) {
             std::uint64_t cores = 0;
             for (const auto& entry : entries)
@@ -172,8 +171,7 @@ Nvml load_nvml() {
     const auto handle = LoadLibraryExW(L"nvml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!handle)
         return Nvml{};
-    const auto init =
-        reinterpret_cast<int (*)()>(reinterpret_cast<void*>(GetProcAddress(handle, "nvmlInit_v2")));
+    const auto init = reinterpret_cast<int (*)()>(reinterpret_cast<void*>(GetProcAddress(handle, "nvmlInit_v2")));
     nvml.by_bus_id = reinterpret_cast<decltype(nvml.by_bus_id)>(
         reinterpret_cast<void*>(GetProcAddress(handle, "nvmlDeviceGetHandleByPciBusId_v2")));
     nvml.memory_info = reinterpret_cast<decltype(nvml.memory_info)>(
@@ -183,8 +181,7 @@ Nvml load_nvml() {
     if (!handle)
         return Nvml{};
     const auto init = reinterpret_cast<int (*)()>(dlsym(handle, "nvmlInit_v2"));
-    nvml.by_bus_id =
-        reinterpret_cast<decltype(nvml.by_bus_id)>(dlsym(handle, "nvmlDeviceGetHandleByPciBusId_v2"));
+    nvml.by_bus_id = reinterpret_cast<decltype(nvml.by_bus_id)>(dlsym(handle, "nvmlDeviceGetHandleByPciBusId_v2"));
     nvml.memory_info = reinterpret_cast<decltype(nvml.memory_info)>(dlsym(handle, "nvmlDeviceGetMemoryInfo"));
 #endif
     if (!init || !nvml.by_bus_id || !nvml.memory_info || init() != 0)
@@ -262,9 +259,7 @@ json sample_devices() {
     return devices;
 }
 #else
-json sample_devices() {
-    return json::array();
-}
+json sample_devices() { return json::array(); }
 #endif
 
 } // namespace
@@ -284,21 +279,21 @@ json hardware() {
     }
     return {
 #if TYLOINFER_CLI_CUDA
-            {"backend", "cuda"},
-            {"cudaWorkspace", {{"managedKvBytes", cuda::workspace::managed_kv_bytes},
-                               {"stagingBytes", cuda::workspace::staging_bytes}}},
+        {"backend", "cuda"},
+        {"cudaWorkspace",
+         {{"managedKvBytes", cuda::workspace::managed_kv_bytes}, {"stagingBytes", cuda::workspace::staging_bytes}}},
 #elif TYLOINFER_CLI_METAL
-            {"backend", "metal"},
+        {"backend", "metal"},
 #elif TYLOINFER_CLI_HIP
-            {"backend", "hip"},
+        {"backend", "hip"},
 #else
-            {"backend", "cpu"},
+        {"backend", "cpu"},
 #endif
-            {"cpuName", cpu.name},
-            {"cpuCores", cpu.cores},
-            {"memoryArchitecture", architecture},
-            {"host", sample_host_memory()},
-            {"devices", devices}};
+        {"cpuName", cpu.name},
+        {"cpuCores", cpu.cores},
+        {"memoryArchitecture", architecture},
+        {"host", sample_host_memory()},
+        {"devices", devices}};
 }
 
 } // namespace tyloi::host

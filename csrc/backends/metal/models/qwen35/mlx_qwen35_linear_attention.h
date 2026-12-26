@@ -20,9 +20,7 @@ struct MlxQwen35LinearAttentionCacheSnapshot {
     int position = 0;
     int batch = 0;
 
-    std::size_t nbytes() const noexcept {
-        return convolution_state.nbytes() + recurrent_state.nbytes();
-    }
+    std::size_t nbytes() const noexcept { return convolution_state.nbytes() + recurrent_state.nbytes(); }
 };
 
 // Qwen3.5/3.6 Gated DeltaNet decoder block.
@@ -32,76 +30,42 @@ struct MlxQwen35LinearAttentionCacheSnapshot {
 // models. Cached calls append convolution and recurrent states
 // contiguously; uncached calls always start from zero state.
 class MlxQwen35LinearAttentionBlock {
-public:
-    static MlxQwen35LinearAttentionBlock load(
-        const MfqContainer& model,
-        const Config& config,
-        const Qwen35TensorNames& names,
-        std::size_t layer_index,
-        MlxLinear::GgufAccess gguf_access = MlxLinear::GgufAccess::general);
+  public:
+    static MlxQwen35LinearAttentionBlock load(const MfqContainer& model, const Config& config,
+                                              const Qwen35TensorNames& names, std::size_t layer_index,
+                                              MlxLinear::GgufAccess gguf_access = MlxLinear::GgufAccess::general);
 
-    MlxQwen35LinearAttentionBlock(
-        Config config,
-        bool gguf_layout,
-        MlxRmsNorm attention_norm,
-        std::optional<MlxLinear> combined_qkv,
-        std::optional<MlxLinear> split_qk,
-        std::optional<MlxLinear> split_value,
-        MlxLinear z,
-        MlxLinear alpha,
-        MlxLinear beta,
-        mlx::core::array convolution_weight,
-        std::optional<mlx::core::array> convolution_bias,
-        mlx::core::array dt_bias,
-        mlx::core::array a,
-        MlxRmsNorm linear_norm,
-        MlxLinear output,
-        MlxRmsNorm ffn_norm,
-        MlxQwen35DenseSwiGlu ffn);
+    MlxQwen35LinearAttentionBlock(Config config, bool gguf_layout, MlxRmsNorm attention_norm,
+                                  std::optional<MlxLinear> combined_qkv, std::optional<MlxLinear> split_qk,
+                                  std::optional<MlxLinear> split_value, MlxLinear z, MlxLinear alpha, MlxLinear beta,
+                                  mlx::core::array convolution_weight, std::optional<mlx::core::array> convolution_bias,
+                                  mlx::core::array dt_bias, mlx::core::array a, MlxRmsNorm linear_norm,
+                                  MlxLinear output, MlxRmsNorm ffn_norm, MlxQwen35DenseSwiGlu ffn);
 
-    mlx::core::array forward(
-        const mlx::core::array& input,
-        bool use_cache);
+    mlx::core::array forward(const mlx::core::array& input, bool use_cache);
 
-    mlx::core::array forward(
-        const mlx::core::array& input,
-        int position_offset,
-        bool use_cache);
+    mlx::core::array forward(const mlx::core::array& input, int position_offset, bool use_cache);
 
     // Verify a confirmed prefix and speculative suffix in one recurrent
     // chunk. Projected recurrent inputs and the pre-forward state are kept
     // so a partial acceptance can cheaply replay only the committed prefix.
-    mlx::core::array forward_speculative(
-        const mlx::core::array& input,
-        int position_offset,
-        int confirmed_tokens);
+    mlx::core::array forward_speculative(const mlx::core::array& input, int position_offset, int confirmed_tokens);
     void commit_speculative() noexcept;
     void rollback_speculative(int accepted_tokens = 0);
 
     // Gated DeltaNet has no RoPE dependency. These overloads preserve the
     // mixed-layer model interface while intentionally ignoring position
     // values after validating their token-axis shape.
-    mlx::core::array forward(
-        const mlx::core::array& input,
-        const mlx::core::array& positions,
-        bool use_cache);
+    mlx::core::array forward(const mlx::core::array& input, const mlx::core::array& positions, bool use_cache);
 
-    mlx::core::array forward(
-        const mlx::core::array& input,
-        const mlx::core::array& positions,
-        int position_offset,
-        bool use_cache);
+    mlx::core::array forward(const mlx::core::array& input, const mlx::core::array& positions, int position_offset,
+                             bool use_cache);
 
-    mlx::core::array operator()(
-        const mlx::core::array& input,
-        bool use_cache) {
-        return forward(input, use_cache);
-    }
+    mlx::core::array operator()(const mlx::core::array& input, bool use_cache) { return forward(input, use_cache); }
 
-    mlx::core::array forward_attention(const mlx::core::array& input,
-        int position_offset, bool use_cache);
-    mlx::core::array forward_attention_speculative(
-        const mlx::core::array& input, int position_offset, int confirmed_tokens);
+    mlx::core::array forward_attention(const mlx::core::array& input, int position_offset, bool use_cache);
+    mlx::core::array forward_attention_speculative(const mlx::core::array& input, int position_offset,
+                                                   int confirmed_tokens);
     mlx::core::array forward_feed_forward(const mlx::core::array& input) const {
         return ffn_.forward_normalized(input, ffn_norm_);
     }
@@ -110,40 +74,24 @@ public:
     void materialize_cache();
     void clear_cache() noexcept;
     MlxQwen35LinearAttentionCacheSnapshot snapshot_cache(bool detached = true) const;
-    void restore_cache(
-        const MlxQwen35LinearAttentionCacheSnapshot& snapshot, bool detached = true);
+    void restore_cache(const MlxQwen35LinearAttentionCacheSnapshot& snapshot, bool detached = true);
 
-    int cache_position() const noexcept {
-        return cache_position_;
-    }
-    int cache_batch() const noexcept {
-        return cache_batch_;
-    }
-    bool split_input() const noexcept {
-        return split_input_;
-    }
-    bool gguf_layout() const noexcept {
-        return gguf_layout_;
-    }
-    bool uses_grouped_ffn() const noexcept {
-        return ffn_.uses_grouped_gate_up();
-    }
-    bool uses_combined_alpha_beta() const noexcept {
-        return alpha_beta_grouped_;
-    }
+    int cache_position() const noexcept { return cache_position_; }
+    int cache_batch() const noexcept { return cache_batch_; }
+    bool split_input() const noexcept { return split_input_; }
+    bool gguf_layout() const noexcept { return gguf_layout_; }
+    bool uses_grouped_ffn() const noexcept { return ffn_.uses_grouped_gate_up(); }
+    bool uses_combined_alpha_beta() const noexcept { return alpha_beta_grouped_; }
 
     std::optional<mlx::core::array> convolution_state() const;
     std::optional<mlx::core::array> recurrent_state() const;
-    const Config& config() const noexcept {
-        return config_;
-    }
+    const Config& config() const noexcept { return config_; }
 
-private:
+  private:
     void validate_components() const;
     void report_cache_resources() noexcept;
-    mlx::core::array forward_speculative_impl(
-        const mlx::core::array& input, int position_offset, int confirmed_tokens,
-        bool attention_only);
+    mlx::core::array forward_speculative_impl(const mlx::core::array& input, int position_offset, int confirmed_tokens,
+                                              bool attention_only);
 
     Config config_;
     bool gguf_layout_ = false;

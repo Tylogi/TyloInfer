@@ -14,9 +14,9 @@ export interface RemoteNodeServices {
 interface RemoteRoutingViewProps {
   ready: boolean;
   connectionRevision: number;
-  connectionScope(): () => boolean;
+  connectionScope: () => () => boolean;
   services: RemoteNodeServices;
-  reportError(message: string): void;
+  reportError: (message: string) => void;
   autoRefresh?: boolean;
   writeBlocked?: boolean;
 }
@@ -30,7 +30,7 @@ export function RemoteRoutingView({
   autoRefresh = true,
   writeBlocked = false,
 }: RemoteRoutingViewProps) {
-  const { tr,  } = useSharedDisplay();
+  const { tr } = useSharedDisplay();
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
   const [nodeDraft, setNodeDraft] = useState({ name: '', url: '', api_key_env: '' });
   const [busy, setBusy] = useState(false);
@@ -38,8 +38,9 @@ export function RemoteRoutingView({
     setBusy(false);
     if (!ready) return;
     let disposed = false;
-    void services.remoteNodes(autoRefresh)
-      .then(nodes => {
+    void services
+      .remoteNodes(autoRefresh)
+      .then((nodes) => {
         if (!disposed) setNodes(nodes);
       })
       .catch((cause) => {
@@ -52,7 +53,10 @@ export function RemoteRoutingView({
     };
   }, [ready, connectionRevision, autoRefresh]);
 
-  async function mutate(operation: (current: () => boolean) => Promise<unknown>, refresh = autoRefresh) {
+  async function mutate(
+    operation: (current: () => boolean) => Promise<unknown>,
+    refresh = autoRefresh,
+  ) {
     const current = connectionScope();
     if (busy || writeBlocked) return;
     setBusy(true);
@@ -99,8 +103,15 @@ export function RemoteRoutingView({
                 )}
               </p>
             </div>
-            {!autoRefresh && <button type="button" disabled={!ready || busy || writeBlocked}
-              onClick={() => void mutate(() => Promise.resolve(), true)}>{tr('刷新节点状态', 'Refresh node status')}</button>}
+            {!autoRefresh && (
+              <button
+                type="button"
+                disabled={!ready || busy || writeBlocked}
+                onClick={() => void mutate(() => Promise.resolve(), true)}
+              >
+                {tr('刷新节点状态', 'Refresh node status')}
+              </button>
+            )}
             <b>
               {nodes.filter((node) => node.healthy).length} / {nodes.length}
             </b>
@@ -108,23 +119,26 @@ export function RemoteRoutingView({
           <form className="node-form" onSubmit={registerRemoteNode}>
             <input
               aria-label={tr('节点名称', 'Node name')}
-              onChange={(event) => { setNodeDraft((current) => ({ ...current, name: event.target.value })); }
-              }
+              onChange={(event) => {
+                setNodeDraft((current) => ({ ...current, name: event.target.value }));
+              }}
               placeholder={tr('节点名称', 'Node name')}
               value={nodeDraft.name}
             />
             <input
               aria-label={tr('节点地址', 'Node URL')}
-              onChange={(event) => { setNodeDraft((current) => ({ ...current, url: event.target.value })); }
-              }
+              onChange={(event) => {
+                setNodeDraft((current) => ({ ...current, url: event.target.value }));
+              }}
               placeholder="https://worker.example"
               type="url"
               value={nodeDraft.url}
             />
             <input
               aria-label={tr('密钥环境变量', 'Credential environment variable')}
-              onChange={(event) => { setNodeDraft((current) => ({ ...current, api_key_env: event.target.value })); }
-              }
+              onChange={(event) => {
+                setNodeDraft((current) => ({ ...current, api_key_env: event.target.value }));
+              }}
               placeholder={tr('密钥环境变量（可选）', 'Credential environment variable (optional)')}
               value={nodeDraft.api_key_env}
             />

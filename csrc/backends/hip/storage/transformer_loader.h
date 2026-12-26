@@ -9,7 +9,9 @@
 #include <string>
 #include <string_view>
 
-namespace mfq { class ModelSource; }
+namespace mfq {
+class ModelSource;
+}
 
 struct FullBlock;
 
@@ -30,10 +32,9 @@ struct TransformerWeightLoader {
     QuantLinearGroup gate_up(const std::vector<std::string>& names, const QuantLinear& down) const;
     void qkv(FullBlock& block, const std::vector<std::string>& names) const;
     void workspace(FFN& ffn) const;
-    void important_neurons(int64_t hidden, int64_t intermediate, FFN& ffn,
-        const std::string& down, const std::string& gate, const std::string& up) const;
-    void experts(FFN& ffn, mfq::models::ExpertProjection projection,
-                 const std::string& name, int layer) const;
+    void important_neurons(int64_t hidden, int64_t intermediate, FFN& ffn, const std::string& down,
+                           const std::string& gate, const std::string& up) const;
+    void experts(FFN& ffn, mfq::models::ExpertProjection projection, const std::string& name, int layer) const;
     MfeWeight headwise(const std::string& name) const;
     static auto shape(const mfq_tensor_backend::Tensor& value) { return value.sizes().vec(); }
     static int64_t elements(const mfq_tensor_backend::Tensor& value) { return value.numel(); }
@@ -48,17 +49,8 @@ struct MoeWeightLoadOptions {
     std::size_t shared_gate_up_compatible_prefix = 2;
 };
 
-FFN load_moe_weights(
-    CudaExecutionContext& execution,
-    const mfq::ModelSource& source,
-    std::string_view prefix,
-    const MoeWeightLoadOptions& options);
-void load_important_neuron_branch(
-    CudaExecutionContext& execution,
-    const mfq::ModelSource& source,
-    int64_t hidden_size,
-    int64_t intermediate_size,
-    FFN& ffn,
-    const std::string& down_name,
-    const std::string& gate_name,
-    const std::string& up_name);
+FFN load_moe_weights(CudaExecutionContext& execution, const mfq::ModelSource& source, std::string_view prefix,
+                     const MoeWeightLoadOptions& options);
+void load_important_neuron_branch(CudaExecutionContext& execution, const mfq::ModelSource& source, int64_t hidden_size,
+                                  int64_t intermediate_size, FFN& ffn, const std::string& down_name,
+                                  const std::string& gate_name, const std::string& up_name);

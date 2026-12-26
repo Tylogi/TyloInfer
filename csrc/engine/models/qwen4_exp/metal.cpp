@@ -5,11 +5,13 @@ namespace tyloi::models::qwen4_exp {
 
 PrefillPlan Model::prefill_plan(const models::State&, const PrefillOptions&) const { return {}; }
 
-StepSequence<Prefill> Model::prefill(Input, models::State&, const ForwardOptions&,
-        const PrefillOptions&) const { return {}; }
+StepSequence<Prefill> Model::prefill(Input, models::State&, const ForwardOptions&, const PrefillOptions&) const {
+    return {};
+}
 
-StepSequence<Decoded> Model::decode(Input, models::State&, const ForwardOptions&,
-        const DecodeOptions&) const { return {}; }
+StepSequence<Decoded> Model::decode(Input, models::State&, const ForwardOptions&, const DecodeOptions&) const {
+    return {};
+}
 
 StepSequence<Decoded> Model::warmup(models::State&, const DecodeOptions&) const { return {}; }
 

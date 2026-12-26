@@ -1,2 +1,2 @@
-Checks: '-*,clang-analyzer-*,bugprone-*,performance-*'
-HeaderFilterRegex: '(^|/)csrc/(apps|backends|commands|components|core|engine|host|models|optimizations|plugins|tests|tools|transport)/'
+Checks: '-*,clang-analyzer-*,bugprone-*,-bugprone-easily-swappable-parameters,performance-*'
+HeaderFilterRegex: '(^|/)csrc/((apps|backends|commands|core|engine|host|models|optimizations|plugins|tests|tools|transport)/|components/((agention-gyro|protocol|splash|strata|tokenizer|video)/|error\.h$))'

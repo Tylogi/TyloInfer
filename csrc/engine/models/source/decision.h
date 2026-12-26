@@ -20,8 +20,10 @@ inline constexpr std::size_t decision_config_limit = 1u << 20;
 inline constexpr std::size_t decision_readout_limit = 256u << 20;
 
 inline std::size_t decision_asset_limit(std::string_view name) {
-    if (name == decision_config_asset) return decision_config_limit;
-    if (name == decision_readout_asset) return decision_readout_limit;
+    if (name == decision_config_asset)
+        return decision_config_limit;
+    if (name == decision_readout_asset)
+        return decision_readout_limit;
     return std::numeric_limits<std::size_t>::max();
 }
 

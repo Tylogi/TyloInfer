@@ -99,8 +99,7 @@ std::string unknowns(int count = kUnknowns) {
 }
 
 std::string image_placeholder(int index, const std::optional<std::pair<int, int>>& grid) {
-    std::string result =
-        "<image_id>" + std::to_string(index) + "</image_id><image>" + unknowns() + "</image>";
+    std::string result = "<image_id>" + std::to_string(index) + "</image_id><image>" + unknowns() + "</image>";
     if (!grid)
         return result;
     const auto [columns, rows] = *grid;
@@ -127,7 +126,8 @@ std::vector<int> minicpm_frames(std::span<const double> times, double) {
     std::vector<int> result;
     double next = 0;
     for (size_t i = 0; i < times.size() && result.size() < 64; ++i) {
-        if (times[i] < next) continue;
+        if (times[i] < next)
+            continue;
         result.push_back(int(i));
         next = times[i] + 1;
     }
@@ -159,8 +159,8 @@ void minicpm(const std::vector<Input>& inputs, Output& output) {
                 const auto size = std::min(kAudioChunkSamples, waveform.size() - start);
                 if (size < kMinAudioSamples)
                     waveform.resize(start + kMinAudioSamples, 0.f);
-                auto features = mel(
-                    std::span<const float>(waveform).subspan(start, std::max(kMinAudioSamples, size)), false);
+                auto features =
+                    mel(std::span<const float>(waveform).subspan(start, std::max(kMinAudioSamples, size)), false);
                 const auto frames = features.size() / 80;
                 require(features.size() % 80 == 0 && frames >= 9 && frames <= 3000,
                         "processed audio tensor geometry is invalid");
@@ -180,8 +180,7 @@ void minicpm(const std::vector<Input>& inputs, Output& output) {
         std::string placeholder;
         for (size_t i = 0; i < count; ++i) {
             auto image = input.frame(i);
-            require(image.width == input.width && image.height == input.height,
-                    "Frame size does not match metadata");
+            require(image.width == input.width && image.height == input.height, "Frame size does not match metadata");
             std::optional<std::pair<int, int>> grid;
             std::vector<Image> slices;
             if (video) {
@@ -259,8 +258,7 @@ void minicpm(const std::vector<Input>& inputs, Output& output) {
         for (size_t a = 0; a < audio.size(); ++a) {
             const auto frames = audio[a].size() / 80;
             for (size_t c = 0; c < 80; ++c)
-                std::copy_n(audio[a].begin() + c * frames, frames,
-                            padded.begin() + (a * 80 + c) * max_frames);
+                std::copy_n(audio[a].begin() + c * frames, frames, padded.begin() + (a * 80 + c) * max_frames);
             lengths[a] = int64_t(frames);
         }
         output.add("audio_features", {int64_t(audio.size()), 80, int64_t(max_frames)}, padded);

@@ -1,4 +1,3 @@
-
 import type { ModelCapabilities } from '@shared/types/contracts/runtime';
 
 export interface RealtimeCapabilities {

@@ -36,7 +36,8 @@ struct KvReadAhead::Impl {
 
 KvReadAhead::KvReadAhead(Device device, std::span<const Planes> layers) {
     auto* window = DecodeWindow::recording();
-    if (!window || layers.empty()) return;
+    if (!window || layers.empty())
+        return;
     std::size_t slot_bytes = 0;
     for (const auto& layer : layers) {
         std::size_t used = 0;
@@ -51,7 +52,8 @@ KvReadAhead::KvReadAhead(Device device, std::span<const Planes> layers) {
         }
         slot_bytes = std::max(slot_bytes, used);
     }
-    if (!slot_bytes) return;
+    if (!slot_bytes)
+        return;
 
     auto state = std::make_unique<Impl>();
     state->layers = layers;
@@ -59,7 +61,8 @@ KvReadAhead::KvReadAhead(Device device, std::span<const Planes> layers) {
     state->compute = current_stream(device.index);
     const auto options = TensorOptions{}.device(device).dtype(kUInt8);
     try {
-        for (auto& slot : state->slots) slot = cuda::empty({std::int64_t(slot_bytes)}, options);
+        for (auto& slot : state->slots)
+            slot = cuda::empty({std::int64_t(slot_bytes)}, options);
     } catch (const ResourceExhausted&) {
         return;
     }
@@ -79,17 +82,19 @@ KvReadAhead::~KvReadAhead() = default;
 
 void KvReadAhead::submit_next(std::size_t first) {
     auto& state = *impl_;
-    while (first < state.layers.size() && state.layers[first].empty()) ++first;
+    while (first < state.layers.size() && state.layers[first].empty())
+        ++first;
     state.pending_layer = first;
-    if (first == state.layers.size()) return;
+    if (first == state.layers.size())
+        return;
     const auto& sources = state.layers[first];
     const auto& slot = state.slots[state.next_slot];
     std::size_t offset = 0;
     state.pending.reserve(sources.size());
     for (const auto& input : sources) {
         offset = aligned(offset);
-        state.pending.emplace_back(slot.storage(),
-            make_contiguous_view(nullptr, input.sizes(), input.scalar_type(), slot.device()), offset);
+        state.pending.emplace_back(
+            slot.storage(), make_contiguous_view(nullptr, input.sizes(), input.scalar_type(), slot.device()), offset);
         offset += input.nbytes();
     }
     state.copy.emplace(*state.branch, state.compute);
@@ -100,9 +105,11 @@ void KvReadAhead::submit_next(std::size_t first) {
 }
 
 KvReadAhead::Planes KvReadAhead::take(std::size_t layer) {
-    if (!impl_ || layer < impl_->pending_layer) return {};
+    if (!impl_ || layer < impl_->pending_layer)
+        return {};
     auto& state = *impl_;
-    if (layer != state.pending_layer || !state.copy) throw std::logic_error("KV read-ahead consumed out of order");
+    if (layer != state.pending_layer || !state.copy)
+        throw std::logic_error("KV read-ahead consumed out of order");
     state.window->mark(int(layer), "kv_copy_wait_begin");
     state.copy->join(state.slots[state.next_slot]);
     state.window->mark(int(layer), "kv_copy_wait_end");

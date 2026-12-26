@@ -19,11 +19,11 @@ using namespace tyloi;
 namespace gpu = tyloi::cuda;
 
 inline void require(bool value, const char* message) {
-    if (!value) throw std::runtime_error(message);
+    if (!value)
+        throw std::runtime_error(message);
 }
 
-inline Tensor data(std::initializer_list<std::int64_t> shape, int seed, Device device,
-        ScalarType type = kFloat32) {
+inline Tensor data(std::initializer_list<std::int64_t> shape, int seed, Device device, ScalarType type = kFloat32) {
     auto host = gpu::empty(shape, TensorOptions{}.device(kCPU).dtype(kFloat32));
     for (std::int64_t i = 0; i < host.numel(); ++i)
         host.data_ptr<float>()[i] = .07f * std::sin(float(i + seed * 17) * .127f);
@@ -33,16 +33,21 @@ inline Tensor data(std::initializer_list<std::int64_t> shape, int seed, Device d
 inline void exact(const Tensor& actual, const Tensor& expected, const char* message) {
     const auto a = actual.dense().contiguous().cpu(), b = expected.dense().contiguous().cpu();
     require(a.sizes() == b.sizes() && a.scalar_type() == b.scalar_type() &&
-        std::memcmp(a.data_ptr(), b.data_ptr(), a.nbytes()) == 0, message);
+                std::memcmp(a.data_ptr(), b.data_ptr(), a.nbytes()) == 0,
+            message);
 }
 
 struct Profile {
     CudaProfiler& active;
     CudaProfiler saved;
     explicit Profile(CudaProfiler& value) : active(value), saved(std::move(value)) {
-        active = {}; active.enabled = true;
+        active = {};
+        active.enabled = true;
     }
-    ~Profile() { active.reset(); active = std::move(saved); }
+    ~Profile() {
+        active.reset();
+        active = std::move(saved);
+    }
     std::int64_t attention_calls() const {
         const auto found = active.stats.find("full.attention");
         return found == active.stats.end() ? 0 : found->second.calls;
@@ -68,22 +73,25 @@ struct Pages {
         value_table = ops::tensor(value_address, device);
         for (int lane = 0; lane < 2; ++lane) {
             auto& [step, cache] = rows[lane];
-            const std::array<std::int32_t, 4> pages{
-                16 * lane + 2, 16 * lane, 16 * lane + 3, 16 * lane + 1};
+            const std::array<std::int32_t, 4> pages{16 * lane + 2, 16 * lane, 16 * lane + 3, 16 * lane + 1};
             cache.key_chunk_ptrs = key_table;
             cache.value_chunk_ptrs = value_table;
             cache.page_table = ops::reshape(ops::tensor(pages, device), {1, 4});
-            cache.page_size = page_size; cache.pages_per_chunk = chunk_pages;
-            cache.batch = 1; cache.heads = heads; cache.head_dim = width;
-            cache.dtype = kFloat16; cache.quantization = {bits[lane]};
+            cache.page_size = page_size;
+            cache.pages_per_chunk = chunk_pages;
+            cache.batch = 1;
+            cache.heads = heads;
+            cache.head_dim = width;
+            cache.dtype = kFloat16;
+            cache.quantization = {bits[lane]};
             step.positions = ops::arange(0, tokens, device);
             step.cache_positions = ops::arange(0, tokens, device);
             step.sequence_lengths = ops::arange(1, 2, device);
             step.cache_position = lane ? 23 : 11;
             step.planned_kv_length = capacity;
             ops::append_kv(cache, data({1, heads, capacity, width}, 11 + lane, device, kFloat16),
-                data({1, heads, capacity, width}, 21 + lane, device, kFloat16),
-                ops::arange(0, capacity, device), 0);
+                           data({1, heads, capacity, width}, 21 + lane, device, kFloat16),
+                           ops::arange(0, capacity, device), 0);
         }
     }
 
@@ -102,14 +110,15 @@ struct Pages {
 inline models::FullAttention attention(Device device) {
     models::FullAttention result;
     constexpr int hidden = 32, heads = 6, width = Pages::width;
-    result.attention_heads = heads; result.kv_heads = Pages::heads;
+    result.attention_heads = heads;
+    result.kv_heads = Pages::heads;
     result.attention_head_dim = result.attention_rotary_dim = width;
     result.max_position_embeddings = 96;
-    result.norm_weight_offset = 0.; result.rms_norm_eps = 1e-6;
+    result.norm_weight_offset = 0.;
+    result.rms_norm_eps = 1e-6;
     result.attn_norm = gpu::ones({hidden}, TensorOptions{}.device(device).dtype(kFloat32));
-    result.qkv = {data({heads * width, hidden}, 1, device),
-        data({Pages::heads * width, hidden}, 2, device),
-        data({Pages::heads * width, hidden}, 3, device)};
+    result.qkv = {data({heads * width, hidden}, 1, device), data({Pages::heads * width, hidden}, 2, device),
+                  data({Pages::heads * width, hidden}, 3, device)};
     result.o = data({hidden, heads * width}, 4, device);
     return result;
 }
@@ -135,11 +144,13 @@ inline void run(Device device, double bits, int tokens, int mismatch) {
     const auto input = data({2, tokens, 32}, 31, device);
     const auto evaluate = [&](Pages& pages, bool packed) {
         models::AttentionRowBatch metadata;
-        if (!packed) return block.forward_rows(input, pages.rows, rope, metadata);
+        if (!packed)
+            return block.forward_rows(input, pages.rows, rope, metadata);
         const std::array<std::int64_t, 3> offsets{0, tokens, 2 * tokens};
-        auto result = block.forward_packed(ops::reshape(input, {1, 2 * tokens, 32}),
-            pages.rows, offsets, rope, metadata);
-        for (auto& value : result) value = ops::reshape(value, {2, tokens, value.size(2)});
+        auto result =
+            block.forward_packed(ops::reshape(input, {1, 2 * tokens, 32}), pages.rows, offsets, rope, metadata);
+        for (auto& value : result)
+            value = ops::reshape(value, {2, tokens, value.size(2)});
         return result;
     };
     const auto check = [&](const std::array<Tensor, 2>& got, const std::array<Tensor, 2>& expected) {
@@ -148,20 +159,21 @@ inline void run(Device device, double bits, int tokens, int mismatch) {
         exact(actual.keys, reference.keys, "Paged batch wrote incorrect packed key rows or gaps");
         exact(actual.values, reference.values, "Paged batch wrote incorrect packed value rows or gaps");
     };
-    actual.positions(device, tokens, 0); reference.positions(device, tokens, 0);
+    actual.positions(device, tokens, 0);
+    reference.positions(device, tokens, 0);
     std::array<Tensor, 2> output;
     {
         Profile profile(gpu::Executor::current().profiler());
         output = evaluate(actual, false);
         require(profile.attention_calls() == (mismatch ? 2 : 1),
-            "Paged precision/layout capability did not select the expected joined attention call count");
+                "Paged precision/layout capability did not select the expected joined attention call count");
     }
     check(output, evaluate(reference, false));
     {
         Profile profile(gpu::Executor::current().profiler());
         output = evaluate(actual, true);
         require(profile.attention_calls() == (mismatch ? 2 : 1),
-            "Packed equal-width requests did not reuse the paged attention capability");
+                "Packed equal-width requests did not reuse the paged attention capability");
     }
     check(output, evaluate(reference, true));
 
@@ -170,18 +182,27 @@ inline void run(Device device, double bits, int tokens, int mismatch) {
         auto recording = window.begin_capture();
         while (recording->next()) {
             bool warm;
-            try { output = evaluate(actual, false); warm = recording->finish(); }
-            catch (...) { if (!recording->retry(std::current_exception())) throw; warm = true; }
-            if (!warm) break;
+            try {
+                output = evaluate(actual, false);
+                warm = recording->finish();
+            } catch (...) {
+                if (!recording->retry(std::current_exception()))
+                    throw;
+                warm = true;
+            }
+            if (!warm)
+                break;
             output = {};
             recording->release_warm_outputs();
-            recording->pause(); recording->resume();
+            recording->pause();
+            recording->resume();
         }
         recording->complete();
         // Capture/warmup only rewrites the already checked rows. Successive
         // replays change positions, lengths and input values without recapture.
         for (int shift : {3, 7, 2}) {
-            actual.positions(device, tokens, shift); reference.positions(device, tokens, shift);
+            actual.positions(device, tokens, shift);
+            reference.positions(device, tokens, shift);
             ops::copy_into(input, data({2, tokens, 32}, 40 + shift, device));
             window.run();
             check(output, evaluate(reference, false));
@@ -192,9 +213,12 @@ inline void run(Device device, double bits, int tokens, int mismatch) {
 inline void verify() {
     const Device device{kCUDA, mfq_current_cuda_device()};
     int cases = 0;
-    for (double bits : {3.5, 8.}) for (int tokens : {1, 3}) for (int mismatch : {0, 1, 2, 3}) {
-        run(device, bits, tokens, mismatch); ++cases;
-    }
+    for (double bits : {3.5, 8.})
+        for (int tokens : {1, 3})
+            for (int mismatch : {0, 1, 2, 3}) {
+                run(device, bits, tokens, mismatch);
+                ++cases;
+            }
     std::cout << "PASS: paged packed attention " << cases
               << " cases, joined/independent calls, precision/table/extent rejection, changing Graph replay\n";
 }

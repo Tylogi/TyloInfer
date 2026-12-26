@@ -1,6 +1,3 @@
-
-
-
 export async function readEventStream<T>(
   response: Response,
   onEvent: (event: T) => void,

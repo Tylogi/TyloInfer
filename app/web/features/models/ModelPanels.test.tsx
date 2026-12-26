@@ -1,5 +1,4 @@
-
-import { useStudioSharedPresentation } from '../../tests/shared-presentation';
+import { installStudioSharedPresentation } from '../../tests/shared-presentation';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import type { useModelCatalog } from './useModelCatalog';
@@ -11,8 +10,7 @@ import { DEFAULT_LOAD_CONTEXT } from './loadContextDefaults';
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (zh: string) => zh }),
 }));
-useStudioSharedPresentation((zh: string) => zh);
-
+installStudioSharedPresentation((zh: string) => zh);
 
 function catalog() {
   return {
@@ -47,7 +45,9 @@ it('固定与空闲卸载仍调用对应策略操作', () => {
   const state = catalog();
   render(<ModelLoadPolicy catalog={state} />);
   fireEvent.click(screen.getByRole('switch', { name: '固定到内存' }));
-  fireEvent.change(screen.getByRole('combobox', { name: '空闲卸载' }), { target: { value: '900' } });
+  fireEvent.change(screen.getByRole('combobox', { name: '空闲卸载' }), {
+    target: { value: '900' },
+  });
   expect(state.setLoadPinned).toHaveBeenCalledWith(true);
   expect(state.setLoadIdleTtl).toHaveBeenCalledWith(900);
 });
@@ -58,8 +58,16 @@ it('closes the load dialog before the standalone load request returns', () => {
   state.artifacts = [{ id: 'sample', name: 'Sample', loadable: true }] as typeof state.artifacts;
   state.setSettingsModel = vi.fn();
   state.loadArtifact = vi.fn(() => new Promise<void>(() => {}));
-  render(<ModelSettingsDialogView catalog={state} refreshRuntime={vi.fn()} connectionScope={() => () => true}
-    configureInstance={vi.fn()} renderContext={() => null} renderLoadContext={() => null} />);
+  render(
+    <ModelSettingsDialogView
+      catalog={state}
+      refreshRuntime={vi.fn()}
+      connectionScope={() => () => true}
+      configureInstance={vi.fn()}
+      renderContext={() => null}
+      renderLoadContext={() => null}
+    />,
+  );
   fireEvent.click(screen.getByRole('button', { name: '加载模型' }));
   expect(state.loadArtifact).toHaveBeenCalledExactlyOnceWith('sample');
   expect(state.setSettingsModel).toHaveBeenCalledExactlyOnceWith(null);
@@ -69,7 +77,15 @@ it('keeps a removed artifact out of the settings dialog', () => {
   const state = catalog();
   state.settingsModel = 'removed';
   state.artifacts = [];
-  const { container } = render(<ModelSettingsDialogView catalog={state} refreshRuntime={vi.fn()} connectionScope={() => () => true}
-    configureInstance={vi.fn()} renderContext={() => null} renderLoadContext={() => null} />);
+  const { container } = render(
+    <ModelSettingsDialogView
+      catalog={state}
+      refreshRuntime={vi.fn()}
+      connectionScope={() => () => true}
+      configureInstance={vi.fn()}
+      renderContext={() => null}
+      renderLoadContext={() => null}
+    />,
+  );
   expect(container).toBeEmptyDOMElement();
 });

@@ -18,10 +18,9 @@ inline float sum_lanes(__m256 value) {
     return _mm_cvtss_f32(_mm_add_ss(halves, _mm_shuffle_ps(halves, halves, 1)));
 }
 
-template<class Math>
-void rows(const PackedTqView& w, const float* input,
-        std::int64_t batch, std::int64_t input_stride, float* output,
-        std::int64_t output_stride, std::int64_t begin, std::int64_t end) {
+template <class Math>
+void rows(const PackedTqView& w, const float* input, std::int64_t batch, std::int64_t input_stride, float* output,
+          std::int64_t output_stride, std::int64_t begin, std::int64_t end) {
     constexpr bool Factored = Math::factored;
     const float* book = tq_gaussian_sums();
     const bool compact = w.stored_columns % 256 != 0;
@@ -38,11 +37,11 @@ void rows(const PackedTqView& w, const float* input,
         // synthesized once per row, with no dense decoded weight allocation.
         alignas(32) std::uint32_t tail[64]{};
         if (compact) {
-            tail[0] = std::uint32_t(((d >> 35) & 31) | (((d >> 56) & 255) << 5) |
-                ((d & 1) << 13) | (((d >> 31) & 1) << 14));
+            tail[0] =
+                std::uint32_t(((d >> 35) & 31) | (((d >> 56) & 255) << 5) | ((d & 1) << 13) | (((d >> 31) & 1) << 14));
             const auto kept = int(w.stored_columns % 256) * bits / 32;
             std::memcpy(tail + ring_words - kept, row_words + (w.stored_columns / 256) * ring_words,
-                std::size_t(kept) * sizeof(std::uint32_t));
+                        std::size_t(kept) * sizeof(std::uint32_t));
         }
         // Four activation rows share extraction and the chosen weight math.
         // Larger batches repeat this bounded arithmetic tile, not scheduling.
@@ -62,8 +61,8 @@ void rows(const PackedTqView& w, const float* input,
                 __m256i lo, hi;
                 const int window_base = int((248 - column % 256) * bits) >> 5;
                 const int last_word = (int((255 - column % 256) * bits) >> 5) + 1;
-                if (!(compact && ring == w.stored_columns / 256) &&
-                        last_word < ring_words && window_base + 4 <= ring_words) {
+                if (!(compact && ring == w.stored_columns / 256) && last_word < ring_words &&
+                    window_base + 4 <= ring_words) {
                     // Stay entirely inside this stored ring. Relative indices
                     // are 0..3 for every supported 1..8-bit eight-value window.
                     const auto window = _mm256_broadcastsi128_si256(
@@ -75,14 +74,18 @@ void rows(const PackedTqView& w, const float* input,
                     lo = _mm256_i32gather_epi32(reinterpret_cast<const int*>(words), at, 4);
                     hi = _mm256_i32gather_epi32(reinterpret_cast<const int*>(words), wrapped, 4);
                 }
-                const auto state = _mm256_and_si256(_mm256_or_si256(_mm256_srlv_epi32(lo, shift),
-                    _mm256_sllv_epi32(hi, _mm256_sub_epi32(_mm256_set1_epi32(32), shift))), _mm256_set1_epi32(65535));
+                const auto state = _mm256_and_si256(
+                    _mm256_or_si256(_mm256_srlv_epi32(lo, shift),
+                                    _mm256_sllv_epi32(hi, _mm256_sub_epi32(_mm256_set1_epi32(32), shift))),
+                    _mm256_set1_epi32(65535));
                 const auto hash = _mm256_mullo_epi32(state, _mm256_set1_epi32(int(0x83dcd12du)));
-                const auto sums = _mm256_add_epi32(
-                    _mm256_add_epi32(_mm256_and_si256(hash, byte_mask), _mm256_and_si256(_mm256_srli_epi32(hash, 8), byte_mask)),
-                    _mm256_add_epi32(_mm256_and_si256(_mm256_srli_epi32(hash, 16), byte_mask), _mm256_srli_epi32(hash, 24)));
+                const auto sums =
+                    _mm256_add_epi32(_mm256_add_epi32(_mm256_and_si256(hash, byte_mask),
+                                                      _mm256_and_si256(_mm256_srli_epi32(hash, 8), byte_mask)),
+                                     _mm256_add_epi32(_mm256_and_si256(_mm256_srli_epi32(hash, 16), byte_mask),
+                                                      _mm256_srli_epi32(hash, 24)));
                 auto weights = _mm256_i32gather_ps(book, sums, 4);
-                if constexpr(Factored) {
+                if constexpr (Factored) {
                     if (w.column_scales) {
                         const auto halves = _mm_loadu_si128(reinterpret_cast<const __m128i*>(w.scales + column * 2));
                         weights = _mm256_mul_ps(weights, _mm256_cvtph_ps(halves));
@@ -97,7 +100,8 @@ void rows(const PackedTqView& w, const float* input,
                         const auto selector = (w.scales[group / 2] >> ((group & 1) * 4)) & 15;
                         scale = _mm256_set1_ps(anchor * half_scalar(w.relative[selector]));
                     }
-                    weights = _mm256_cvtph_ps(_mm256_cvtps_ph(_mm256_mul_ps(weights, scale), _MM_FROUND_TO_NEAREST_INT));
+                    weights =
+                        _mm256_cvtph_ps(_mm256_cvtps_ph(_mm256_mul_ps(weights, scale), _MM_FROUND_TO_NEAREST_INT));
                 }
                 const int left = int(std::min<std::int64_t>(8, w.columns - column));
                 const auto mask = _mm256_cmpgt_epi32(_mm256_set1_epi32(left), lane);
@@ -107,10 +111,13 @@ void rows(const PackedTqView& w, const float* input,
                     return Math::accumulate(weights, x, sum);
                 };
                 sum0 = accumulate(0, sum0);
-                if (count > 1) sum1 = accumulate(1, sum1);
-                if (count > 2) sum2 = accumulate(2, sum2);
-                if (count > 3) sum3 = accumulate(3, sum3);
-                if constexpr(Factored) {
+                if (count > 1)
+                    sum1 = accumulate(1, sum1);
+                if (count > 2)
+                    sum2 = accumulate(2, sum2);
+                if (count > 3)
+                    sum3 = accumulate(3, sum3);
+                if constexpr (Factored) {
                     if ((column + 8) % 16 == 0 || column + 8 >= w.columns) {
                         float scale = 1.f;
                         if (!w.column_scales) {
@@ -122,21 +129,27 @@ void rows(const PackedTqView& w, const float* input,
                             totals[sample] = Math::finish(scale, sum_lanes(sum), totals[sample]);
                         };
                         finish(0, sum0);
-                        if (count > 1) finish(1, sum1);
-                        if (count > 2) finish(2, sum2);
-                        if (count > 3) finish(3, sum3);
+                        if (count > 1)
+                            finish(1, sum1);
+                        if (count > 2)
+                            finish(2, sum2);
+                        if (count > 3)
+                            finish(3, sum3);
                         sum0 = sum1 = sum2 = sum3 = _mm256_setzero_ps();
                     }
                 }
             }
-            if constexpr(Factored) {
+            if constexpr (Factored) {
                 for (int sample = 0; sample < count; ++sample)
                     output[(first + sample) * output_stride + row] = anchor * totals[sample];
             } else {
                 output[first * output_stride + row] = sum_lanes(sum0);
-                if (count > 1) output[(first + 1) * output_stride + row] = sum_lanes(sum1);
-                if (count > 2) output[(first + 2) * output_stride + row] = sum_lanes(sum2);
-                if (count > 3) output[(first + 3) * output_stride + row] = sum_lanes(sum3);
+                if (count > 1)
+                    output[(first + 1) * output_stride + row] = sum_lanes(sum1);
+                if (count > 2)
+                    output[(first + 2) * output_stride + row] = sum_lanes(sum2);
+                if (count > 3)
+                    output[(first + 3) * output_stride + row] = sum_lanes(sum3);
             }
         }
     }

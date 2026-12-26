@@ -21,7 +21,6 @@ std::vector<std::byte> minicpmo45_resampler_position_asset(std::int64_t height, 
 // ``tokenizer_json`` the checkpoint's tokenizer.json. The compressed
 // vocabulary count must agree with ``engram_compressed_vocab_size`` or the
 // asset is rejected.
-std::vector<std::byte> deepseek_v41_engram_asset(std::string_view text_config,
-                                                 std::string_view tokenizer_json);
+std::vector<std::byte> deepseek_v41_engram_asset(std::string_view text_config, std::string_view tokenizer_json);
 
 } // namespace tyloi::models

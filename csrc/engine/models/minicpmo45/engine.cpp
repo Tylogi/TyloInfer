@@ -13,19 +13,21 @@
 namespace tyloi::cuda::minicpmo45 {
 
 Engine::Engine(std::unique_ptr<models::CausalModel> model, std::unique_ptr<tyloi::Executor> executor,
-        tyloi::engine::Config config, std::shared_ptr<const ModelSource> source,
-        std::shared_ptr<weights::Memory> memory, std::unique_ptr<weights::Cache> weights,
-        std::unique_ptr<models::State> state, std::unique_ptr<tyloi::state::Sessions> sessions,
-        std::unique_ptr<tyloi::engine::TextProcessor> text, models::ForwardOptions forward,
-        std::unique_ptr<tyloi::Executor::Graph> graph, std::unique_ptr<tyloi::engine::Batch> batch,
-        std::unique_ptr<tyloi::Executor> predictor_execution)
+               tyloi::engine::Config config, std::shared_ptr<const ModelSource> source,
+               std::shared_ptr<weights::Memory> memory, std::unique_ptr<weights::Cache> weights,
+               std::unique_ptr<models::State> state, std::unique_ptr<tyloi::state::Sessions> sessions,
+               std::unique_ptr<tyloi::engine::TextProcessor> text, models::ForwardOptions forward,
+               std::unique_ptr<tyloi::Executor::Graph> graph, std::unique_ptr<tyloi::engine::Batch> batch,
+               std::unique_ptr<tyloi::Executor> predictor_execution)
     : tyloi::engine::Engine(std::move(model), std::move(executor), std::move(config), std::move(source),
-        std::move(memory), std::move(weights), std::move(state), std::move(sessions), std::move(text),
-        std::move(forward), std::move(graph), std::move(batch), std::move(predictor_execution)) {}
+                            std::move(memory), std::move(weights), std::move(state), std::move(sessions),
+                            std::move(text), std::move(forward), std::move(graph), std::move(batch),
+                            std::move(predictor_execution)) {}
 
 Engine::~Engine() {
-    try { shutdown(); }
-    catch (const std::exception& error) {
+    try {
+        shutdown();
+    } catch (const std::exception& error) {
         std::cerr << "runtime_unload_cleanup error=" << error.what() << '\n';
         std::terminate();
     } catch (...) {
@@ -40,11 +42,14 @@ tyloi::engine::ControlResult Engine::control_command(tyloi::engine::ControlReque
     const bool stop = std::holds_alternative<tyloi::engine::StopDuplex>(request);
     if (!start && !step && !stop)
         return tyloi::engine::Engine::control_command(std::move(request));
-    if (!ready()) throw std::runtime_error("engine is unloaded");
+    if (!ready())
+        throw std::runtime_error("engine is unloaded");
     auto scope = enter();
     auto* model = dynamic_cast<const text::Model*>(model_.get());
-    if (!model) throw std::invalid_argument("model has no MiniCPM-o duplex component");
-    if (!duplex_) duplex_ = std::make_unique<Duplex>(*model);
+    if (!model)
+        throw std::invalid_argument("model has no MiniCPM-o duplex component");
+    if (!duplex_)
+        duplex_ = std::make_unique<Duplex>(*model);
     drain();
     if (start) {
         const auto& value = std::get<MfqDuplexSessionParams>(request);

@@ -6,12 +6,15 @@
 #include <memory>
 #include <mutex>
 
-namespace tyloi { class NintRows; class TqTable; }
+namespace tyloi {
+class NintRows;
+class TqTable;
+} // namespace tyloi
 namespace tyloi::weights {
 class GgufRows;
 /** Own immutable selected-row readers without materializing the table. */
 class Rows final : public TensorImpl {
-public:
+  public:
     /** Retain a streamed TQ table and its segment readers. */
     explicit Rows(std::shared_ptr<TqTable> table);
     /** Retain a streamed NINT table and its row selectors. */
@@ -44,7 +47,8 @@ public:
     bool parallel_reads() const noexcept { return parallel_; }
     /** Read selected rows into caller-owned storage, preserving source precision. */
     void read_rows(const std::vector<Row>& rows) const;
-private:
+
+  private:
     std::shared_ptr<TqTable> tq_;
     std::shared_ptr<NintRows> nint_;
     std::shared_ptr<GgufRows> gguf_;
@@ -56,4 +60,4 @@ private:
     bool parallel_ = false;
     Device device_{kCPU, 0};
 };
-}
+} // namespace tyloi::weights

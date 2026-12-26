@@ -15,7 +15,7 @@ namespace tyloi::cuda {
 // One immutable activation batch. Operators describe their numerical packets;
 // this scope owns reuse and stream lifetime, without retaining serving state.
 class ProjectionInputScope {
-public:
+  public:
     using Packet = std::vector<DenseTensor>;
     struct Key {
         const void* layout = nullptr;
@@ -27,15 +27,20 @@ public:
 
     explicit ProjectionInputScope(const DenseTensor& input, bool cross_stream = false)
         : source_(input), previous_(active_), cross_stream_(cross_stream) {
-        if (!input.defined() || !input.is_cuda() || !input.is_contiguous() || !input.dim()) return;
+        if (!input.defined() || !input.is_cuda() || !input.is_contiguous() || !input.dim())
+            return;
         if (active_ && active_->matches(input)) {
             owner_ = active_;
             owner_->cross_stream_ |= cross_stream;
             return;
         }
-        owner_ = this; active_ = this;
+        owner_ = this;
+        active_ = this;
     }
-    ~ProjectionInputScope() { if (owner_ == this) active_ = previous_; }
+    ~ProjectionInputScope() {
+        if (owner_ == this)
+            active_ = previous_;
+    }
     ProjectionInputScope(const ProjectionInputScope&) = delete;
     ProjectionInputScope& operator=(const ProjectionInputScope&) = delete;
 
@@ -43,35 +48,44 @@ public:
     static bool accepts(const DenseTensor& input) { return active_ && active_->matches(input); }
 
     static Packet find(const DenseTensor& input, const Key& key) {
-        if (!accepts(input)) return {};
+        if (!accepts(input))
+            return {};
         const auto stream = current_stream(input.get_device());
         for (auto& entry : active_->entries_) {
             if (entry.layout != key.layout ||
-                    !(key.compatible ? key.compatible(entry.variant, key.variant) : entry.variant == key.variant) ||
-                    !std::ranges::equal(entry.basis, key.basis) ||
-                    !same_view(entry.device_basis, key.device_basis ? *key.device_basis : DenseTensor{})) continue;
+                !(key.compatible ? key.compatible(entry.variant, key.variant) : entry.variant == key.variant) ||
+                !std::ranges::equal(entry.basis, key.basis) ||
+                !same_view(entry.device_basis, key.device_basis ? *key.device_basis : DenseTensor{}))
+                continue;
             if (entry.producer.stream() != stream.stream()) {
-                if (!entry.ready) continue;
+                if (!entry.ready)
+                    continue;
                 TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(stream.stream(), entry.ready->get(), 0));
             }
-            for (const auto& value : entry.values) if (value.defined())
-                value.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
+            for (const auto& value : entry.values)
+                if (value.defined())
+                    value.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
             return entry.values;
         }
         return {};
     }
 
     static Packet publish(const DenseTensor& input, const Key& key, Packet values) {
-        if (!accepts(input) || values.empty()) return values;
+        if (!accepts(input) || values.empty())
+            return values;
         Entry entry;
-        entry.layout = key.layout; entry.variant = key.variant;
+        entry.layout = key.layout;
+        entry.variant = key.variant;
         entry.basis.assign(key.basis.begin(), key.basis.end());
-        if (key.device_basis) entry.device_basis = *key.device_basis;
-        entry.values = values; entry.producer = current_stream(input.get_device());
+        if (key.device_basis)
+            entry.device_basis = *key.device_basis;
+        entry.values = values;
+        entry.producer = current_stream(input.get_device());
         const auto& stream = entry.producer;
         input.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
-        for (const auto& value : values) if (value.defined())
-            value.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
+        for (const auto& value : values)
+            if (value.defined())
+                value.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
         if (active_->cross_stream_) {
             cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
             TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream.stream(), &capture));
@@ -90,7 +104,7 @@ public:
         return values;
     }
 
-private:
+  private:
     struct Entry {
         const void* layout = nullptr;
         std::int64_t variant = 0;
@@ -101,20 +115,23 @@ private:
         std::shared_ptr<Event> ready;
     };
     static bool same_view(const DenseTensor& left, const DenseTensor& right) {
-        if (!left.defined() || !right.defined()) return left.defined() == right.defined();
+        if (!left.defined() || !right.defined())
+            return left.defined() == right.defined();
         if (!(left.storage() == right.storage() && left.byte_offset() == right.byte_offset() &&
-            left.device() == right.device() && left.scalar_type() == right.scalar_type() &&
-            left.sizes() == right.sizes())) return false;
+              left.device() == right.device() && left.scalar_type() == right.scalar_type() &&
+              left.sizes() == right.sizes()))
+            return false;
         for (std::int64_t dimension = 0; dimension < left.dim(); ++dimension)
-            if (left.stride(dimension) != right.stride(dimension)) return false;
+            if (left.stride(dimension) != right.stride(dimension))
+                return false;
         return true;
     }
     bool matches(const DenseTensor& input) const {
         // Contiguous flatten/reshape views denote the same rows and columns.
-        return input.defined() && input.dim() && input.is_contiguous() &&
-            input.storage() == source_.storage() && input.byte_offset() == source_.byte_offset() &&
-            input.device() == source_.device() && input.scalar_type() == source_.scalar_type() &&
-            input.numel() == source_.numel() && input.size(-1) == source_.size(-1);
+        return input.defined() && input.dim() && input.is_contiguous() && input.storage() == source_.storage() &&
+               input.byte_offset() == source_.byte_offset() && input.device() == source_.device() &&
+               input.scalar_type() == source_.scalar_type() && input.numel() == source_.numel() &&
+               input.size(-1) == source_.size(-1);
     }
     DenseTensor source_;
     ProjectionInputScope* previous_ = nullptr;

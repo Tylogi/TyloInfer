@@ -17,8 +17,8 @@ namespace mfq::cuda::gemma4 {
 
 using Config = mfq::models::gemma4::Config;
 
-std::unique_ptr<::Block> load_block(CudaExecutionContext &execution, const mfq::ModelSource &source,
-                                    const Config &config, int layer, const std::string &type);
+std::unique_ptr<::Block> load_block(CudaExecutionContext& execution, const mfq::ModelSource& source,
+                                    const Config& config, int layer, const std::string& type);
 
 } // namespace mfq::cuda::gemma4
 
@@ -29,8 +29,8 @@ struct Gemma4Model : CausalResources {
     mfq::models::gemma4::Config config;
     double embed_scale = 1.0;
 
-    std::unique_ptr<Block> adapter_load_block(const mfq::ModelSource &source, int layer, int device,
-                                              const std::string &type);
+    std::unique_ptr<Block> adapter_load_block(const mfq::ModelSource& source, int layer, int device,
+                                              const std::string& type);
 };
 
 extern template struct CudaSessionCodec<Gemma4Model>;

@@ -37,7 +37,9 @@ export const modelObjects = {
     if (refresh) query.set('refresh', 'true');
     if (includeComponents) query.set('components', 'true');
     return (
-      await request<{ models: ModelDescription[] }>(`/api/models${query.size ? '?' + query : ''}`)
+      await request<{ models: ModelDescription[] }>(
+        `/api/models${query.size ? '?' + query.toString() : ''}`,
+      )
     ).models;
   },
   get(id: string, signal?: AbortSignal): Promise<ModelDescription> {
@@ -61,7 +63,11 @@ export const modelObjects = {
     return request('/api/models/configuration', { method: 'PUT', body: JSON.stringify(value) });
   },
   loadPlan(id: string, options: LoadOptions = {}, signal?: AbortSignal): Promise<LoadPlan> {
-    return request(`${endpoint(id)}/load-plan`, { method: 'POST', body: JSON.stringify(options), signal });
+    return request(`${endpoint(id)}/load-plan`, {
+      method: 'POST',
+      body: JSON.stringify(options),
+      signal,
+    });
   },
   cacheEntries(id: string, query: CacheQuery = {}, signal?: AbortSignal): Promise<CacheInventory> {
     const params = new URLSearchParams(
@@ -134,9 +140,7 @@ export const modelObjects = {
     });
   },
   async logs(id: string) {
-    return (
-      await request<{ logs: ReturnType<Model['logs']> }>(`${endpoint(id)}/logs`)
-    ).logs;
+    return (await request<{ logs: ReturnType<Model['logs']> }>(`${endpoint(id)}/logs`)).logs;
   },
   resources(): Promise<ModelResources> {
     return request('/api/resources');
@@ -163,8 +167,7 @@ export const modelObjects = {
     return request(`/api/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
   async aliases() {
-    return (await request<{ aliases: ReturnType<Models['aliases']> }>('/api/aliases'))
-      .aliases;
+    return (await request<{ aliases: ReturnType<Models['aliases']> }>('/api/aliases')).aliases;
   },
   setAlias(alias: string, model: string): Promise<unknown> {
     return request(`/api/aliases/${encodeURIComponent(alias)}`, {

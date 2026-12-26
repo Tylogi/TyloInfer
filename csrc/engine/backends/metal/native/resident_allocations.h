@@ -23,13 +23,13 @@ class ResidentAllocations {
         std::size_t bytes = 0;
     };
 
-public:
+  public:
     static std::unique_ptr<ResidentAllocations> take(AllocationScope::Log& log, std::size_t limit);
 
-    static std::unique_ptr<ResidentAllocations> retain_arrays(
-        const std::vector<mlx::core::array>& values, std::size_t limit, bool indirect = false);
+    static std::unique_ptr<ResidentAllocations> retain_arrays(const std::vector<mlx::core::array>& values,
+                                                              std::size_t limit, bool indirect = false);
 
-    void update_arrays(const std::vector<mlx::core::array>& values,std::size_t limit);
+    void update_arrays(const std::vector<mlx::core::array>& values, std::size_t limit);
 
     void use_command_buffer(MTL::CommandBuffer* buffer);
     ~ResidentAllocations();
@@ -39,13 +39,12 @@ public:
 
     std::size_t bytes() const noexcept;
 
-private:
+  private:
     friend class AllocationScope;
     static void activate();
 
-    explicit ResidentAllocations(
-        const std::vector<std::shared_ptr<mlx::core::array::Data>>& live,
-        std::size_t limit, bool indirect = false);
+    explicit ResidentAllocations(const std::vector<std::shared_ptr<mlx::core::array::Data>>& live, std::size_t limit,
+                                 bool indirect = false);
 
     static bool supported();
 
@@ -60,4 +59,4 @@ private:
     std::atomic<std::size_t> bytes_{0};
 };
 
-}
+} // namespace tyloi::metal

@@ -13,10 +13,11 @@ namespace tyloi::cuda {
 // Row IDs are already on the host before replay. Only the device consumer
 // needs to wait for the transfer, unlike routes produced by a GPU kernel.
 class GraphRowStage final : public RowStage, public std::enable_shared_from_this<GraphRowStage> {
-public:
+  public:
     GraphRowStage(DecodeWindow& window, std::shared_ptr<RowStage> stage)
         : window_(window), stage_(std::move(stage)), signal_(window.signal()) {
-        if (!stage_) throw std::invalid_argument("missing graph row stage");
+        if (!stage_)
+            throw std::invalid_argument("missing graph row stage");
         signal_->set_mapped_rows(stage_->mapped_rows());
     }
     const Tensor& output() const override { return stage_->output(); }
@@ -33,20 +34,24 @@ public:
         return stage_->prefetch(ids, shape);
     }
     void decode() override {
-        if (!prepared_) throw std::logic_error("graph row input was not prepared");
+        if (!prepared_)
+            throw std::logic_error("graph row input was not prepared");
         auto owner = shared_from_this();
         window_.enroll({this,
-            [owner] { owner->signal_->reset(); },
-            [owner] {
-                owner->signal_->begin_upload_timing();
-                auto scope = owner->window_.transfer_scope();
-                owner->stage_->upload_graph(owner->ids_, owner->shape_);
-                owner->signal_->publish(owner->stage_->mapped_rows());
-            }, {}, [owner] { owner->signal_->cancel(); }});
+                        [owner] { owner->signal_->reset(); },
+                        [owner] {
+                            owner->signal_->begin_upload_timing();
+                            auto scope = owner->window_.transfer_scope();
+                            owner->stage_->upload_graph(owner->ids_, owner->shape_);
+                            owner->signal_->publish(owner->stage_->mapped_rows());
+                        },
+                        {},
+                        [owner] { owner->signal_->cancel(); }});
         wait_mapped_flag(signal_->admission_flag(), mfq_current_cuda_stream());
         stage_->decode();
     }
-private:
+
+  private:
     DecodeWindow& window_;
     std::shared_ptr<RowStage> stage_;
     std::unique_ptr<DecodeWindow::Signal> signal_;

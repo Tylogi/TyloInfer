@@ -30,8 +30,7 @@ struct File {
     std::filesystem::path path;
 };
 
-inline constexpr char shard_pattern[] =
-    R"(^(.*)-([0-9]{5})-of-([0-9]{5})(\.mfq|\.tq)$)";
+inline constexpr char shard_pattern[] = R"(^(.*)-([0-9]{5})-of-([0-9]{5})(\.mfq|\.tq)$)";
 
 struct Shards {
     std::filesystem::path entry;
@@ -44,14 +43,8 @@ struct Shards {
 
 std::filesystem::path resolve(const std::filesystem::path& path);
 File read(const std::filesystem::path& requested);
-std::uint64_t integer(
-    const Header& header,
-    const std::string& key,
-    std::uint64_t fallback);
-Shards shards(
-    const std::filesystem::path& path,
-    std::uint64_t split_no,
-    std::uint64_t split_count);
+std::uint64_t integer(const Header& header, const std::string& key, std::uint64_t fallback);
+Shards shards(const std::filesystem::path& path, std::uint64_t split_no, std::uint64_t split_count);
 std::vector<std::filesystem::path> resolve(Shards parts);
 
 struct Index {
@@ -61,13 +54,13 @@ struct Index {
 };
 
 class Merge {
-public:
+  public:
     Merge(const Header& initial, std::uint64_t split_count);
 
     void add(File parsed, std::uint64_t index);
     Index finish();
 
-private:
+  private:
     std::uint32_t initial_version_;
     std::string initial_architecture_;
     std::uint64_t split_count_;

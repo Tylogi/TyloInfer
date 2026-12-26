@@ -8,4 +8,4 @@ struct MlxGgmlInputRotation {
     std::vector<float> pattern;
     mlx::core::array signs;
 };
-}
+} // namespace tyloi::metal

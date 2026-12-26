@@ -9,12 +9,8 @@
 
 static std::atomic<uint64_t> g_moe_route_generation{1};
 
-
-static void copy_route_tensor(
-        tyloi::cuda::Collectives& collectives,
-        ::tyloi::DenseTensor& destination,
-        const ::tyloi::DenseTensor& source,
-        int device) {
+static void copy_route_tensor(tyloi::cuda::Collectives& collectives, ::tyloi::DenseTensor& destination,
+                              const ::tyloi::DenseTensor& source, int device) {
     if (!source.defined()) {
         destination = ::tyloi::DenseTensor();
     } else if (source.is_cuda() && source.get_device() == device) {
@@ -24,13 +20,12 @@ static void copy_route_tensor(
     }
 }
 
-const MoeRoutePlan& moe_route_to_device(
-        tyloi::cuda::Collectives& collectives,
-        const MoeRoutePlan& source,
-        int device) {
+const MoeRoutePlan& moe_route_to_device(tyloi::cuda::Collectives& collectives, const MoeRoutePlan& source, int device) {
     auto& replica = (*source.device_replicas)[device];
-    if (!replica) replica = std::make_shared<MoeRoutePlan>();
-    if (replica->generation == source.generation) return *replica;
+    if (!replica)
+        replica = std::make_shared<MoeRoutePlan>();
+    if (replica->generation == source.generation)
+        return *replica;
     copy_route_tensor(collectives, replica->ids, source.ids, device);
     copy_route_tensor(collectives, replica->ids_dst, source.ids_dst, device);
     copy_route_tensor(collectives, replica->expert_bounds, source.expert_bounds, device);
@@ -72,8 +67,7 @@ MoeRoutePlan build_moe_route_plan(::tyloi::DenseTensor ids, int n_experts, bool 
         throw std::runtime_error("MoE ids must be CUDA int32 [tokens, routes]");
     }
     MoeRoutePlan result;
-    result.generation = g_moe_route_generation.fetch_add(
-        1, std::memory_order_relaxed);
+    result.generation = g_moe_route_generation.fetch_add(1, std::memory_order_relaxed);
     result.ids = ids.contiguous();
     result.n_experts = n_experts;
     auto empty = ::tyloi::cuda::empty({0}, result.ids.options());
@@ -88,18 +82,13 @@ MoeRoutePlan build_moe_route_plan(::tyloi::DenseTensor ids, int n_experts, bool 
     result.counts = empty;
     result.cursors = empty;
     if (prefill || result.ids.size(0) > 8) {
-        const int64_t rows_per_expert = std::max<int64_t>(
-            1, (result.ids.numel() + n_experts - 1) / n_experts);
+        const int64_t rows_per_expert = std::max<int64_t>(1, (result.ids.numel() + n_experts - 1) / n_experts);
         const bool use_coarse_mma = rows_per_expert >= 4;
-        const int mma_tile_m = rows_per_expert <= 16
-            ? 16 : (rows_per_expert <= 32 ? 32 : 64);
-        auto mapped = !use_coarse_mma
-            ? moe_build_expert_map_cuda(result.ids, n_experts, 8)
-            : (rows_per_expert > 64
-                ? moe_build_expert_maps_cuda(
-                    result.ids, n_experts, 8, mma_tile_m, 128)
-                : moe_build_expert_maps_cuda(
-                    result.ids, n_experts, 8, mma_tile_m, 0));
+        const int mma_tile_m = rows_per_expert <= 16 ? 16 : (rows_per_expert <= 32 ? 32 : 64);
+        auto mapped = !use_coarse_mma ? moe_build_expert_map_cuda(result.ids, n_experts, 8)
+                                      : (rows_per_expert > 64
+                                             ? moe_build_expert_maps_cuda(result.ids, n_experts, 8, mma_tile_m, 128)
+                                             : moe_build_expert_maps_cuda(result.ids, n_experts, 8, mma_tile_m, 0));
         result.ids_dst = mapped.at(0);
         result.expert_bounds = mapped.at(1);
         result.tile_bounds = mapped.at(2);
@@ -127,7 +116,6 @@ MoeRoutePlan build_moe_route_plan(::tyloi::DenseTensor ids, int n_experts, bool 
             result.wide_tile_m = 8;
         }
     }
-    result.map_ready = result.ids.size(0) <= 8 ||
-        result.ids_dst.numel() == result.ids.numel();
+    result.map_ready = result.ids.size(0) <= 8 || result.ids_dst.numel() == result.ids.numel();
     return result;
 }

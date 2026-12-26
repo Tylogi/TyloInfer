@@ -18,8 +18,8 @@ using namespace mlx::core;
 
 const fast::CustomKernelFunction& projection_kernel() {
     static const CompileOptions options(static_cast<int>(MathMode::Fast));
-    static const auto kernel = indirect_weight_metal_kernel("tinfer_affine_indirect_qmv",
-        {"values", "scales", "biases", "x", "ids", "params"}, {"y"}, R"METAL(
+    static const auto kernel = indirect_weight_metal_kernel(
+        "tinfer_affine_indirect_qmv", {"values", "scales", "biases", "x", "ids", "params"}, {"y"}, R"METAL(
         const uint lane = thread_index_in_simdgroup;
         const uint row = threadgroup_position_in_grid.x * 16u + simdgroup_index_in_threadgroup * 4u + lane / 8u;
         const uint route = threadgroup_position_in_grid.y;
@@ -50,14 +50,15 @@ const fast::CustomKernelFunction& projection_kernel() {
         result += simd_shuffle_down(result, 2u);
         result += simd_shuffle_down(result, 1u);
         if ((lane & 7u) == 0u) y[ulong(route) * outputs + row] = T(result);
-        )METAL", detail::kMlxAffineDecode, true, false, options);
+        )METAL",
+        detail::kMlxAffineDecode, true, false, options);
     return kernel;
 }
 
 const fast::CustomKernelFunction& gate_up_kernel() {
     static const CompileOptions options(static_cast<int>(MathMode::Fast));
-    static const auto kernel = indirect_weight_metal_kernel("tinfer_affine_indirect_gate_up",
-        {"gv", "gs", "gb", "uv", "us", "ub", "x", "ids", "params"}, {"y"}, R"METAL(
+    static const auto kernel = indirect_weight_metal_kernel(
+        "tinfer_affine_indirect_gate_up", {"gv", "gs", "gb", "uv", "us", "ub", "x", "ids", "params"}, {"y"}, R"METAL(
         const uint lane = thread_index_in_simdgroup;
         const uint row = threadgroup_position_in_grid.x * 16u + simdgroup_index_in_threadgroup * 4u + lane / 8u;
         const uint route = threadgroup_position_in_grid.y;
@@ -96,7 +97,8 @@ const fast::CustomKernelFunction& gate_up_kernel() {
             const float g = float(T(gate)), u = float(T(up));
             y[ulong(route) * outputs + row] = T((g / (1.0f + exp(-g))) * u);
         }
-        )METAL", detail::kMlxAffineDecode, true, false, options);
+        )METAL",
+        detail::kMlxAffineDecode, true, false, options);
     return kernel;
 }
 
@@ -120,8 +122,9 @@ const fast::CustomKernelFunction& prefill_kernel(bool nax) {
         const uint rows = uint(bounds[expert * 2u + 1u]) - first;
         const uint m0 = (block - uint(offsets[expert])) * 16u;
     )METAL";
-    static const auto ax = indirect_weight_metal_kernel("tinfer_affine_indirect_nax",
-        {"values", "scales", "biases", "x", "order", "bounds", "offsets", "params"}, {"y"}, setup + R"METAL(
+    static const auto ax = indirect_weight_metal_kernel(
+        "tinfer_affine_indirect_nax", {"values", "scales", "biases", "x", "order", "bounds", "offsets", "params"},
+        {"y"}, setup + R"METAL(
         const short2 coordinate = mlx::steel::BaseNAXFrag::get_coord();
         const bool upper = (thread_index_in_simdgroup & 1u) != 0u;
         const uint n0 = threadgroup_position_in_grid.x * 128u + simdgroup_index_in_threadgroup * 32u;
@@ -162,9 +165,11 @@ const fast::CustomKernelFunction& prefill_kernel(bool nax) {
             if (row < rows) for (uint j = 0; j < 4u; ++j) if (column + j < outputs)
                 y[ulong(order[first + row]) * outputs + column + j] = T(accumulator.frag_at(0, tile)[r * 4u + j]);
         }
-        )METAL", std::string(kMlxAffineNax) + detail::kMlxAffineDecode, true, false, options);
-    static const auto simd = indirect_weight_metal_kernel("tinfer_affine_indirect_simd_mm",
-        {"values", "scales", "biases", "x", "order", "bounds", "offsets", "params"}, {"y"}, setup + R"METAL(
+        )METAL",
+        std::string(kMlxAffineNax) + detail::kMlxAffineDecode, true, false, options);
+    static const auto simd = indirect_weight_metal_kernel(
+        "tinfer_affine_indirect_simd_mm", {"values", "scales", "biases", "x", "order", "bounds", "offsets", "params"},
+        {"y"}, setup + R"METAL(
         threadgroup half a[16 * 32], weight[32 * 32];
         threadgroup float output[16 * 32];
         const uint tid = thread_index_in_threadgroup, sg = simdgroup_index_in_threadgroup;
@@ -198,26 +203,35 @@ const fast::CustomKernelFunction& prefill_kernel(bool nax) {
             const uint row = m0 + index / 32u, column = n0 + index % 32u;
             if (row < rows && column < outputs) y[ulong(order[first + row]) * outputs + column] = T(output[index]);
         }
-        )METAL", std::string("#include <metal_simdgroup_matrix>\n") + detail::kMlxAffineDecode, true, false, options);
+        )METAL",
+        std::string("#include <metal_simdgroup_matrix>\n") + detail::kMlxAffineDecode, true, false, options);
     return nax ? ax : simd;
 }
-}
+} // namespace
 
 MlxAffineIndirectWeight::MlxAffineIndirectWeight(Shape shape, int bits, int group, Dtype dtype,
-    std::array<array, 3> tables) : shape_(std::move(shape)), bits_(bits), group_size_(group), dtype_(dtype), tables_(std::move(tables)) {}
+                                                 std::array<array, 3> tables)
+    : shape_(std::move(shape)), bits_(bits), group_size_(group), dtype_(dtype), tables_(std::move(tables)) {}
 
-MlxAffineIndirectWeight MlxAffineIndirectWeight::from_address_tables(Shape shape, int bits, int group,
-    Dtype dtype, std::array<array, 3> tables, std::shared_ptr<tyloi::metal::ResidentAllocations> residency) {
+MlxAffineIndirectWeight
+MlxAffineIndirectWeight::from_address_tables(Shape shape, int bits, int group, Dtype dtype, std::array<array, 3> tables,
+                                             std::shared_ptr<tyloi::metal::ResidentAllocations> residency) {
     tyloi::MlxAffineLayout layout;
-    layout.shape.assign(shape.begin(), shape.end()); layout.bits = bits; layout.group_size = group;
+    layout.shape.assign(shape.begin(), shape.end());
+    layout.bits = bits;
+    layout.group_size = group;
     layout.scale_dtype = dtype == bfloat16 ? "BF16" : dtype == float16 ? "F16" : dtype == float32 ? "F32" : "";
     layout.validate();
-    if (shape.size() != 3 || !residency) throw std::invalid_argument("indirect MLX projection requires experts and residency");
+    if (shape.size() != 3 || !residency)
+        throw std::invalid_argument("indirect MLX projection requires experts and residency");
     for (auto& table : tables) {
         if (table.dtype() != uint64 || table.shape() != Shape{shape[0]} || !table.flags().row_contiguous)
             throw std::invalid_argument("invalid indirect MLX expert address table");
         table.eval();
-        struct Lifetime { array table; std::shared_ptr<tyloi::metal::ResidentAllocations> residency; };
+        struct Lifetime {
+            array table;
+            std::shared_ptr<tyloi::metal::ResidentAllocations> residency;
+        };
         auto owner = std::make_shared<Lifetime>(Lifetime{table, residency});
         table = mlx_buffer_view(table.buffer(), table.shape(), uint64, owner);
         register_indirect_weight_pool(table, residency);
@@ -226,54 +240,73 @@ MlxAffineIndirectWeight MlxAffineIndirectWeight::from_address_tables(Shape shape
 }
 
 array MlxAffineIndirectWeight::routed_matmul(const array& input, const array& ids, bool shared,
-    const MlxExpertRouteTiles* plan) const {
+                                             const MlxExpertRouteTiles* plan) const {
     if (input.ndim() < 1 || input.shape(-1) != input_size() ||
-        (input.dtype() != float16 && input.dtype() != bfloat16 && input.dtype() != float32) ||
-        ids.ndim() != 2 || (ids.dtype() != int32 && ids.dtype() != uint32) || ids.shape(1) < 1 ||
+        (input.dtype() != float16 && input.dtype() != bfloat16 && input.dtype() != float32) || ids.ndim() != 2 ||
+        (ids.dtype() != int32 && ids.dtype() != uint32) || ids.shape(1) < 1 ||
         input.size() / input_size() != std::size_t(ids.shape(0)) * (shared ? 1 : ids.shape(1)) || ids.size() > INT_MAX)
         throw std::invalid_argument("indirect MLX projection inputs disagree");
     const Shape shape{ids.shape(0), ids.shape(1), output_size()};
-    if (!ids.size()) return zeros(shape, input.dtype());
+    if (!ids.size())
+        return zeros(shape, input.dtype());
     const array params({uint32_t(input_size()), uint32_t(output_size()), uint32_t(expert_count()),
-        uint32_t(ids.shape(1)), uint32_t(shared)});
-    if (ids.shape(0) <= kVectorRows) return projection_kernel()(
-        {tables_[0], tables_[1], tables_[2], input, astype(ids, int32), params},
-        {shape}, {input.dtype()}, {((output_size() + 15) / 16) * 128, int(ids.size()), 1}, {128, 1, 1},
-        {{"T", input.dtype()}, {"S", dtype_}, {"Q", bits_}, {"GS", group_size_}}, std::nullopt, false, {}).front();
+                        uint32_t(ids.shape(1)), uint32_t(shared)});
+    if (ids.shape(0) <= kVectorRows)
+        return projection_kernel()(
+                   {tables_[0], tables_[1], tables_[2], input, astype(ids, int32), params}, {shape}, {input.dtype()},
+                   {((output_size() + 15) / 16) * 128, int(ids.size()), 1}, {128, 1, 1},
+                   {{"T", input.dtype()}, {"S", dtype_}, {"Q", bits_}, {"GS", group_size_}}, std::nullopt, false, {})
+            .front();
     std::optional<MlxExpertRouteTiles> owned;
-    if (!plan) { owned = mlx_expert_route_tiles(ids, expert_count()); plan = &*owned; }
-    if (auto result = MlxAffineStaged::project_indirect(*this, input, ids, shared, *plan)) return *result;
+    if (!plan) {
+        owned = mlx_expert_route_tiles(ids, expert_count());
+        plan = &*owned;
+    }
+    if (auto result = MlxAffineStaged::project_indirect(*this, input, ids, shared, *plan))
+        return *result;
     const bool nax = input.dtype() != float32 && !mlx_metal_nax_disabled() && metal_supports_nax();
     const int tile_width = nax ? 128 : 32;
-    return prefill_kernel(nax)({tables_[0], tables_[1], tables_[2], input, plan->order, plan->bounds, plan->tile_offsets, params},
-        {shape}, {input.dtype()}, {((output_size() + tile_width - 1) / tile_width) * 128, plan->tiles, 1}, {128, 1, 1},
-        {{"T", input.dtype()}, {"S", dtype_}, {"Q", bits_}, {"GS", group_size_}}, 0.f, false, {}).front();
+    return prefill_kernel(nax)(
+               {tables_[0], tables_[1], tables_[2], input, plan->order, plan->bounds, plan->tile_offsets, params},
+               {shape}, {input.dtype()}, {((output_size() + tile_width - 1) / tile_width) * 128, plan->tiles, 1},
+               {128, 1, 1}, {{"T", input.dtype()}, {"S", dtype_}, {"Q", bits_}, {"GS", group_size_}}, 0.f, false, {})
+        .front();
 }
 
-array MlxAffineIndirectWeight::routed_swiglu(const MlxAffineIndirectWeight& up, const array& input,
-    const array& ids, const MlxExpertRouteTiles* plan, float limit) const {
-    if (shape_ != up.shape_) throw std::invalid_argument("indirect MLX Gate/Up geometry differs");
-    if (!std::isfinite(limit) || limit < 0.f) throw std::invalid_argument("invalid MLX SwiGLU limit");
+array MlxAffineIndirectWeight::routed_swiglu(const MlxAffineIndirectWeight& up, const array& input, const array& ids,
+                                             const MlxExpertRouteTiles* plan, float limit) const {
+    if (shape_ != up.shape_)
+        throw std::invalid_argument("indirect MLX Gate/Up geometry differs");
+    if (!std::isfinite(limit) || limit < 0.f)
+        throw std::invalid_argument("invalid MLX SwiGLU limit");
     if (input.ndim() < 1 || input.shape(-1) != input_size() ||
-        (input.dtype() != float16 && input.dtype() != bfloat16 && input.dtype() != float32) ||
-        ids.ndim() != 2 || (ids.dtype() != int32 && ids.dtype() != uint32) || ids.shape(1) < 1 ||
+        (input.dtype() != float16 && input.dtype() != bfloat16 && input.dtype() != float32) || ids.ndim() != 2 ||
+        (ids.dtype() != int32 && ids.dtype() != uint32) || ids.shape(1) < 1 ||
         input.size() / input_size() != std::size_t(ids.shape(0)) || ids.size() > INT_MAX)
         throw std::invalid_argument("indirect MLX Gate/Up inputs disagree");
     std::optional<MlxExpertRouteTiles> owned;
-    if (ids.shape(0) > kVectorRows && !plan) { owned = mlx_expert_route_tiles(ids, expert_count()); plan = &*owned; }
+    if (ids.shape(0) > kVectorRows && !plan) {
+        owned = mlx_expert_route_tiles(ids, expert_count());
+        plan = &*owned;
+    }
     if (limit > 0.f) {
-        if (!ids.size()) return zeros(Shape{ids.shape(0), ids.shape(1), output_size()}, input.dtype());
-        return moe_limited_swiglu_pair(routed_matmul(input, ids, true, plan),
-            up.routed_matmul(input, ids, true, plan), limit);
+        if (!ids.size())
+            return zeros(Shape{ids.shape(0), ids.shape(1), output_size()}, input.dtype());
+        return moe_limited_swiglu_pair(routed_matmul(input, ids, true, plan), up.routed_matmul(input, ids, true, plan),
+                                       limit);
     }
     if (ids.shape(0) > kVectorRows || bits_ != up.bits_ || group_size_ != up.group_size_ || dtype_ != up.dtype_)
         return moe_swiglu_pair(routed_matmul(input, ids, true, plan), up.routed_matmul(input, ids, true, plan));
     const Shape shape{ids.shape(0), ids.shape(1), output_size()};
-    if (!ids.size()) return zeros(shape, input.dtype());
-    const array params({uint32_t(input_size()), uint32_t(output_size()), uint32_t(expert_count()), uint32_t(ids.shape(1))});
-    return gate_up_kernel()({tables_[0], tables_[1], tables_[2], up.tables_[0], up.tables_[1], up.tables_[2],
-        input, astype(ids, int32), params}, {shape}, {input.dtype()},
-        {((output_size() + 15) / 16) * 128, int(ids.size()), 1}, {128, 1, 1},
-        {{"T", input.dtype()}, {"S", dtype_}, {"Q", bits_}, {"GS", group_size_}}, std::nullopt, false, {}).front();
+    if (!ids.size())
+        return zeros(shape, input.dtype());
+    const array params(
+        {uint32_t(input_size()), uint32_t(output_size()), uint32_t(expert_count()), uint32_t(ids.shape(1))});
+    return gate_up_kernel()({tables_[0], tables_[1], tables_[2], up.tables_[0], up.tables_[1], up.tables_[2], input,
+                             astype(ids, int32), params},
+                            {shape}, {input.dtype()}, {((output_size() + 15) / 16) * 128, int(ids.size()), 1},
+                            {128, 1, 1}, {{"T", input.dtype()}, {"S", dtype_}, {"Q", bits_}, {"GS", group_size_}},
+                            std::nullopt, false, {})
+        .front();
 }
 } // namespace tyloi::metal

@@ -10,15 +10,15 @@
 namespace tyloi::cuda::gemma4 {
 
 // One capacity rule shared by planning, group allocation and the direct forward fallback.
-inline std::int64_t kv_capacity_for(bool sliding, std::int64_t layer_capacity,
-    std::int64_t end, std::int64_t requested) noexcept {
+inline std::int64_t kv_capacity_for(bool sliding, std::int64_t layer_capacity, std::int64_t end,
+                                    std::int64_t requested) noexcept {
     return sliding || requested <= 0 ? layer_capacity : std::max(end, requested);
 }
 
 struct Model;
 
 class State : public tyloi::models::State {
-public:
+  public:
     explicit State(const Model&);
     State(const State&) = delete;
     State& operator=(const State&) = delete;
@@ -28,14 +28,13 @@ public:
     void preallocate() override;
     std::vector<std::pair<tyloi::Device, std::size_t>> preallocate_growth() const override;
     // Allocate every missing layer cache as one group; a failure leaves no partial cache.
-    void prepare_caches(std::int64_t batch, std::int64_t tokens,
-        const tyloi::models::ForwardOptions& options);
+    void prepare_caches(std::int64_t batch, std::int64_t tokens, const tyloi::models::ForwardOptions& options);
     void reset(std::int64_t batch) override;
     std::int64_t position() const noexcept override { return cache_pos; }
     void advance(std::int64_t tokens) noexcept override { cache_pos += tokens; }
     void set_position_delta(std::int64_t delta) noexcept override { decode_position_delta = delta; }
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth(
-        const tyloi::models::Input& input, const tyloi::models::ForwardOptions& options) const override;
+    std::vector<std::pair<tyloi::Device, std::size_t>>
+    growth(const tyloi::models::Input& input, const tyloi::models::ForwardOptions& options) const override;
     std::vector<::tyloi::Tensor> storage() const override;
     std::vector<tyloi::Tensor*> graph_state() override;
 
@@ -56,9 +55,9 @@ public:
     std::int64_t decode_position_delta = 0;
     std::int64_t batch = 0;
 
-private:
-    std::vector<std::pair<tyloi::Device, std::size_t>> cache_growth(
-        std::int64_t batch, std::int64_t tokens, const tyloi::models::ForwardOptions& options) const;
+  private:
+    std::vector<std::pair<tyloi::Device, std::size_t>> cache_growth(std::int64_t batch, std::int64_t tokens,
+                                                                    const tyloi::models::ForwardOptions& options) const;
     std::vector<Layout> layout_;
     std::vector<::tyloi::Tensor> graph_views_;
 };

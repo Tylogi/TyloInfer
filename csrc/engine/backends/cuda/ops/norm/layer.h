@@ -11,12 +11,10 @@
 
 namespace tyloi::cuda {
 
-inline ::tyloi::DenseTensor vision_layer_norm(
-        ::tyloi::DenseTensor input, const ::tyloi::DenseTensor &weight,
-        const ::tyloi::DenseTensor &bias, double epsilon) {
+inline ::tyloi::DenseTensor vision_layer_norm(::tyloi::DenseTensor input, const ::tyloi::DenseTensor& weight,
+                                              const ::tyloi::DenseTensor& bias, double epsilon) {
     const auto dtype = input.scalar_type();
-    auto output = ::tyloi::cuda::layer_norm(input, {input.size(-1)}, weight.to(dtype),
-                                                 bias.to(dtype), epsilon);
+    auto output = ::tyloi::cuda::layer_norm(input, {input.size(-1)}, weight.to(dtype), bias.to(dtype), epsilon);
     return output.to(dtype).contiguous();
 }
 
@@ -24,12 +22,11 @@ inline ::tyloi::DenseTensor vision_layer_norm(
 
 namespace tyloi::cuda::ops {
 inline tyloi::DenseTensor layer_norm(tyloi::DenseTensor input, const tyloi::DenseTensor& weight,
-                              const tyloi::DenseTensor& bias, double epsilon) {
+                                     const tyloi::DenseTensor& bias, double epsilon) {
     MfqCudaGuard guard(input.device().index);
-    return ::tyloi::cuda::layer_norm(input, {input.size(-1)},
-        weight, bias, epsilon);
+    return ::tyloi::cuda::layer_norm(input, {input.size(-1)}, weight, bias, epsilon);
 }
-}
+} // namespace tyloi::cuda::ops
 
 namespace tyloi::cuda::vision {
 
@@ -39,20 +36,21 @@ struct RmsNorm {
     ::tyloi::Tensor weight;
     double epsilon = 1e-6;
 
-    template <class Visitor>
-    void visit_tensors(Visitor visit) const {
-        if (weight && weight.defined()) ::tyloi::weights::fields::tensors(weight, visit);
+    template <class Visitor> void visit_tensors(Visitor visit) const {
+        if (weight && weight.defined())
+            ::tyloi::weights::fields::tensors(weight, visit);
     }
     void to_device(::tyloi::Device device) {
-        if (weight && weight.defined()) ::tyloi::weights::fields::to_device(weight, device);
+        if (weight && weight.defined())
+            ::tyloi::weights::fields::to_device(weight, device);
     }
 
     ::tyloi::Tensor operator()(const ::tyloi::Tensor& input) const {
         if (input.dim() == 0 || !weight || !weight.defined() || input.size(-1) != weight.size(0)) {
             throw std::runtime_error("vision RMSNorm input width mismatch");
         }
-        return tyloi::ops::contiguous(tyloi::ops::cast(
-            tyloi::ops::rms_norm(input, weight, epsilon, 0.0), input.scalar_type()));
+        return tyloi::ops::contiguous(
+            tyloi::ops::cast(tyloi::ops::rms_norm(input, weight, epsilon, 0.0), input.scalar_type()));
     }
 };
 

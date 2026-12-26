@@ -17,14 +17,13 @@
 #define SPLASH_MOE_WIDE_EXPERT_SLOTS 512u
 
 struct MoeRouteParams {
-  uint32_t rows;
-  uint32_t input_size;
-  uint32_t experts;
-  uint32_t top_k;
+    uint32_t rows;
+    uint32_t input_size;
+    uint32_t experts;
+    uint32_t top_k;
 };
 
-static_assert(sizeof(MoeRouteParams) == 16,
-              "MoE routing parameters are 16 bytes on both sides");
+static_assert(sizeof(MoeRouteParams) == 16, "MoE routing parameters are 16 bytes on both sides");
 
 // Every row carries top_k routed experts followed by the shared expert, whose
 // id is `experts` and whose routing weight is the sigmoid of its scalar gate.
@@ -33,12 +32,11 @@ static_assert(sizeof(MoeRouteParams) == 16,
 //
 // Written by grouping kernels; the host uses this layout to size storage.
 struct MoeTileDescriptor {
-  uint32_t expert;
-  uint32_t rows;
+    uint32_t expert;
+    uint32_t rows;
 };
 
-static_assert(sizeof(MoeTileDescriptor) == 8,
-              "MoE tile descriptors are 8 bytes on both sides");
+static_assert(sizeof(MoeTileDescriptor) == 8, "MoE tile descriptors are 8 bytes on both sides");
 
 // The staged GGUF expert passes (kernels/shared/moe_gguf.metal) run an
 // expert's only tile of at most this many live rows on the column tile, which
@@ -52,9 +50,8 @@ static_assert(sizeof(MoeTileDescriptor) == 8,
 // most MOE_GGUF_COLUMN_ROWS live rows, its expert's only tile. The kernels,
 // the MoE test's expected tile kinds and the MoE benchmark's share of column
 // tiles all ask this.
-template <typename Tiles>
-inline bool moe_column_tile(Tiles tiles, uint32_t t) {
-  return tiles[t].rows <= MOE_GGUF_COLUMN_ROWS && (t == 0 || tiles[t - 1].expert != tiles[t].expert);
+template <typename Tiles> inline bool moe_column_tile(Tiles tiles, uint32_t t) {
+    return tiles[t].rows <= MOE_GGUF_COLUMN_ROWS && (t == 0 || tiles[t - 1].expert != tiles[t].expert);
 }
 
 // The column tiles of the gate/up and down passes, whose grids the grouping
@@ -65,40 +62,37 @@ inline bool moe_column_tile(Tiles tiles, uint32_t t) {
 // stay out of every tile with the route row ~0u, which the combine skips. The
 // other groupings route every row and ignore lane_rows.
 struct MoeGroupParams {
-  uint32_t rows;
-  uint32_t top_k;
-  uint32_t tile_rows;
-  uint32_t experts;
-  uint32_t gate_up_columns;
-  uint32_t down_columns;
-  uint32_t lane_rows;
-  uint32_t uniform_expert_rows;
+    uint32_t rows;
+    uint32_t top_k;
+    uint32_t tile_rows;
+    uint32_t experts;
+    uint32_t gate_up_columns;
+    uint32_t down_columns;
+    uint32_t lane_rows;
+    uint32_t uniform_expert_rows;
 };
 
-static_assert(sizeof(MoeGroupParams) == 32,
-              "MoE grouping parameters are 32 bytes on both sides");
+static_assert(sizeof(MoeGroupParams) == 32, "MoE grouping parameters are 32 bytes on both sides");
 
 // What the grouping writes besides the tiles: their count, which every pass
 // over them reads first, and the grids (column tiles, tiles, 1) of the
 // gate/up and down passes, which they read as an indirect dispatch
 // (MTLDispatchThreadgroupsIndirectArguments) to launch the live tiles alone.
 struct MoeTileCount {
-  uint32_t tiles;
-  uint32_t gate_up_grid[3];
-  uint32_t down_grid[3];
+    uint32_t tiles;
+    uint32_t gate_up_grid[3];
+    uint32_t down_grid[3];
 };
 
-static_assert(sizeof(MoeTileCount) == 28,
-              "the MoE tile count is 28 bytes on both sides");
+static_assert(sizeof(MoeTileCount) == 28, "the MoE tile count is 28 bytes on both sides");
 
 struct MoeGatherParams {
-  uint32_t tile_rows;
-  uint32_t input_size;
-  uint32_t routes_per_row;
+    uint32_t tile_rows;
+    uint32_t input_size;
+    uint32_t routes_per_row;
 };
 
-static_assert(sizeof(MoeGatherParams) == 12,
-              "MoE gather parameters are 12 bytes on both sides");
+static_assert(sizeof(MoeGatherParams) == 12, "MoE gather parameters are 12 bytes on both sides");
 
 // A GGUF expert pass (ops/MoE.cpp): the routed experts of the projection are
 // one segment of slots * output_size rows, routed expert e's planes starting
@@ -106,31 +100,29 @@ static_assert(sizeof(MoeGatherParams) == 12,
 // block's slot table (ops::BlockMoeWeights); the shared expert (id `experts`)
 // has a segment of its own. Formats are GGUF_FMT_* (metal/abi/QuantFormat.h).
 struct MoeGgufExpertParams {
-  uint32_t input_size;
-  uint32_t output_size; // per expert
-  uint32_t experts;
-  uint32_t routed_format;
-  uint32_t shared_format;
+    uint32_t input_size;
+    uint32_t output_size; // per expert
+    uint32_t experts;
+    uint32_t routed_format;
+    uint32_t shared_format;
 };
 
-static_assert(sizeof(MoeGgufExpertParams) == 20,
-              "MoE GGUF expert parameters are 20 bytes on both sides");
+static_assert(sizeof(MoeGgufExpertParams) == 20, "MoE GGUF expert parameters are 20 bytes on both sides");
 
 // The gate and up passes in one (moe_expert_gguf_m<rows>_gate_up[_mixed]): their
 // sizes and expert count, as MoeGgufExpertParams holds them, and each pass's
 // routed and shared formats.
 struct MoeGgufGateUpParams {
-  uint32_t input_size;
-  uint32_t output_size; // per expert
-  uint32_t experts;
-  uint32_t gate_routed_format;
-  uint32_t gate_shared_format;
-  uint32_t up_routed_format;
-  uint32_t up_shared_format;
+    uint32_t input_size;
+    uint32_t output_size; // per expert
+    uint32_t experts;
+    uint32_t gate_routed_format;
+    uint32_t gate_shared_format;
+    uint32_t up_routed_format;
+    uint32_t up_shared_format;
 };
 
-static_assert(sizeof(MoeGgufGateUpParams) == 28,
-              "MoE GGUF gate/up parameters are 28 bytes on both sides");
+static_assert(sizeof(MoeGgufGateUpParams) == 28, "MoE GGUF gate/up parameters are 28 bytes on both sides");
 
 // One projection (gate, up or down) of the experts a load writes into their
 // slots (moe_expert_load, model/ExpertStore.cpp): rows x columns in `format`,
@@ -138,34 +130,31 @@ static_assert(sizeof(MoeGgufGateUpParams) == 28,
 // names, and its plane0, plane1 and meta planes in the arena from planes[i]
 // on, slot_bytes[i] bytes per slot.
 struct MoeExpertLoadProjection {
-  uint32_t format;
-  uint32_t rows;
-  uint32_t columns;
-  uint32_t row_bytes;
-  uint64_t planes[3];
-  uint64_t slot_bytes[3];
+    uint32_t format;
+    uint32_t rows;
+    uint32_t columns;
+    uint32_t row_bytes;
+    uint64_t planes[3];
+    uint64_t slot_bytes[3];
 };
 
-static_assert(sizeof(MoeExpertLoadProjection) == 64,
-              "MoE expert load projections are 64 bytes on both sides");
+static_assert(sizeof(MoeExpertLoadProjection) == 64, "MoE expert load projections are 64 bytes on both sides");
 
 // The gate, up and down projections of one load.
 struct MoeExpertLoadParams {
-  struct MoeExpertLoadProjection projections[3];
+    struct MoeExpertLoadProjection projections[3];
 };
 
-static_assert(sizeof(MoeExpertLoadParams) == 192,
-              "MoE expert load parameters are 192 bytes on both sides");
+static_assert(sizeof(MoeExpertLoadParams) == 192, "MoE expert load parameters are 192 bytes on both sides");
 
 // The threads of a moe_expert_load threadgroup, each of which repacks one
 // (row, 32-wide K group) pair.
 #define MOE_EXPERT_LOAD_THREADS 256u
 
 struct MoeCombineParams {
-  uint32_t rows;
-  uint32_t hidden_size;
-  uint32_t routes_per_row;
+    uint32_t rows;
+    uint32_t hidden_size;
+    uint32_t routes_per_row;
 };
 
-static_assert(sizeof(MoeCombineParams) == 12,
-              "MoE combine parameters are 12 bytes on both sides");
+static_assert(sizeof(MoeCombineParams) == 12, "MoE combine parameters are 12 bytes on both sides");

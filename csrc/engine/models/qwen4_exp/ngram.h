@@ -4,8 +4,8 @@
 
 namespace tyloi::models::qwen4_exp {
 
+using common::ngram_hashes;
 using common::NgramContext;
 using common::NgramHashes;
-using common::ngram_hashes;
 
 } // namespace tyloi::models::qwen4_exp

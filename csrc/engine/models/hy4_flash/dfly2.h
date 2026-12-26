@@ -6,12 +6,12 @@
 #include <filesystem>
 #include <functional>
 
-
-
 namespace tyloi {
 class ModelSource;
-namespace weights { struct Loader; }
+namespace weights {
+struct Loader;
 }
+} // namespace tyloi
 
 namespace tyloi::models::hy4_flash {
 
@@ -26,6 +26,7 @@ struct Dfly2 : Mtp {
 };
 
 std::unique_ptr<Dfly2> load_dfly2(const CausalModel& model, const Config& config, const ops::RopeTable& rope,
-    const ModelSource& source, const weights::Loader& weights, const std::filesystem::path& path);
+                                  const ModelSource& source, const weights::Loader& weights,
+                                  const std::filesystem::path& path);
 
 } // namespace tyloi::models::hy4_flash

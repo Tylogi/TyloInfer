@@ -67,4 +67,4 @@ struct HostCopyProfile {
 // propagates the original exception. The one-argument API does no new probes.
 void copy_host_ranges_profiled(const std::vector<HostCopy>& copies, HostCopyProfile& profile);
 
-}
+} // namespace tyloi

@@ -20,8 +20,8 @@
 
 namespace {
 
-using mlx::core::Shape;
 using mlx::core::array;
+using mlx::core::Shape;
 using tyloi::metal::MlxEmbedding;
 using tyloi::metal::MlxLinear;
 using tyloi::metal::MlxQwen35CausalLm;
@@ -45,34 +45,22 @@ MfqTokenConstraintPtr alternating_constraint() {
     return tyloi::metal::test::grammar_constraint(8, "root ::= \"a\" \"b\" root");
 }
 
-std::vector<float> patterned(
-    int size,
-    float scale,
-    int period,
-    int center) {
+std::vector<float> patterned(int size, float scale, int period, int center) {
     std::vector<float> result;
     result.reserve(static_cast<std::size_t>(size));
     for (int index = 0; index < size; ++index) {
-        result.push_back(
-            static_cast<float>(index % period - center) * scale);
+        result.push_back(static_cast<float>(index % period - center) * scale);
     }
     return result;
 }
 
-array matrix(
-    int rows,
-    int columns,
-    const std::vector<float>& values) {
-    require(
-        static_cast<int>(values.size()) == rows * columns,
-        "invalid synthetic matrix data");
+array matrix(int rows, int columns, const std::vector<float>& values) {
+    require(static_cast<int>(values.size()) == rows * columns, "invalid synthetic matrix data");
     return array(values.begin(), Shape{rows, columns});
 }
 
 array constant_vector(int size, float value) {
-    const std::vector<float> values(
-        static_cast<std::size_t>(size),
-        value);
+    const std::vector<float> values(static_cast<std::size_t>(size), value);
     return array(values.begin(), Shape{size});
 }
 
@@ -110,216 +98,82 @@ Qwen35Config test_config(bool tied = false) {
 }
 
 MlxRmsNorm hidden_norm(const Qwen35Config& config) {
-    return MlxRmsNorm(
-        constant_vector(
-            static_cast<int>(config.hidden_size),
-            1.0f),
-        static_cast<float>(config.rms_norm_eps),
-        static_cast<float>(config.norm_weight_offset));
+    return MlxRmsNorm(constant_vector(static_cast<int>(config.hidden_size), 1.0f),
+                      static_cast<float>(config.rms_norm_eps), static_cast<float>(config.norm_weight_offset));
 }
 
-MlxQwen35DenseSwiGlu make_ffn(
-    const Qwen35Config& config) {
+MlxQwen35DenseSwiGlu make_ffn(const Qwen35Config& config) {
     const int hidden = static_cast<int>(config.hidden_size);
-    const int intermediate =
-        static_cast<int>(config.intermediate_size);
+    const int intermediate = static_cast<int>(config.intermediate_size);
     return MlxQwen35DenseSwiGlu(
-        MlxLinear(matrix(
-            intermediate,
-            hidden,
-            patterned(
-                intermediate * hidden,
-                0.021f,
-                9,
-                4))),
-        MlxLinear(matrix(
-            intermediate,
-            hidden,
-            patterned(
-                intermediate * hidden,
-                0.018f,
-                7,
-                3))),
-        MlxLinear(matrix(
-            hidden,
-            intermediate,
-            patterned(
-                hidden * intermediate,
-                0.016f,
-                11,
-                5))));
+        MlxLinear(matrix(intermediate, hidden, patterned(intermediate * hidden, 0.021f, 9, 4))),
+        MlxLinear(matrix(intermediate, hidden, patterned(intermediate * hidden, 0.018f, 7, 3))),
+        MlxLinear(matrix(hidden, intermediate, patterned(hidden * intermediate, 0.016f, 11, 5))));
 }
 
-MlxQwen35FullAttentionBlock make_full_block(
-    const Qwen35Config& config) {
+MlxQwen35FullAttentionBlock make_full_block(const Qwen35Config& config) {
     const int hidden = static_cast<int>(config.hidden_size);
-    const int attention =
-        static_cast<int>(config.attention_size());
+    const int attention = static_cast<int>(config.attention_size());
     const int kv = static_cast<int>(config.kv_size());
     return MlxQwen35FullAttentionBlock(
-        config,
-        hidden_norm(config),
-        MlxLinear(matrix(
-            attention,
-            hidden,
-            patterned(
-                attention * hidden,
-                0.035f,
-                9,
-                4))),
-        MlxLinear(matrix(
-            kv,
-            hidden,
-            patterned(kv * hidden, 0.055f, 7, 3))),
-        MlxLinear(matrix(
-            kv,
-            hidden,
-            patterned(kv * hidden, 0.075f, 5, 2))),
-        MlxLinear(matrix(
-            hidden,
-            attention,
-            patterned(
-                hidden * attention,
-                0.045f,
-                7,
-                3))),
-        std::nullopt,
-        std::nullopt,
-        hidden_norm(config),
-        make_ffn(config));
+        config, hidden_norm(config), MlxLinear(matrix(attention, hidden, patterned(attention * hidden, 0.035f, 9, 4))),
+        MlxLinear(matrix(kv, hidden, patterned(kv * hidden, 0.055f, 7, 3))),
+        MlxLinear(matrix(kv, hidden, patterned(kv * hidden, 0.075f, 5, 2))),
+        MlxLinear(matrix(hidden, attention, patterned(hidden * attention, 0.045f, 7, 3))), std::nullopt, std::nullopt,
+        hidden_norm(config), make_ffn(config));
 }
 
-MlxQwen35LinearAttentionBlock make_linear_block(
-    const Qwen35Config& config) {
+MlxQwen35LinearAttentionBlock make_linear_block(const Qwen35Config& config) {
     const int hidden = static_cast<int>(config.hidden_size);
-    const int value_size =
-        static_cast<int>(config.linear_value_size());
-    const int channels =
-        static_cast<int>(config.linear_qkv_size());
-    const int value_heads =
-        static_cast<int>(config.linear_value_heads());
-    const int dimension =
-        static_cast<int>(config.linear_value_head_dim);
-    const int kernel =
-        static_cast<int>(config.linear_conv_kernel_dim);
+    const int value_size = static_cast<int>(config.linear_value_size());
+    const int channels = static_cast<int>(config.linear_qkv_size());
+    const int value_heads = static_cast<int>(config.linear_value_heads());
+    const int dimension = static_cast<int>(config.linear_value_head_dim);
+    const int kernel = static_cast<int>(config.linear_conv_kernel_dim);
 
-    std::vector<float> convolution(
-        static_cast<std::size_t>(channels * kernel),
-        0.0f);
+    std::vector<float> convolution(static_cast<std::size_t>(channels * kernel), 0.0f);
     for (int channel = 0; channel < channels; ++channel) {
-        convolution[
-            static_cast<std::size_t>(channel * kernel)] = 0.04f;
-        convolution[
-            static_cast<std::size_t>(channel * kernel + 1)] = -0.08f;
-        convolution[
-            static_cast<std::size_t>(channel * kernel + 2)] = 0.16f;
-        convolution[
-            static_cast<std::size_t>(channel * kernel + 3)] = 0.88f;
+        convolution[static_cast<std::size_t>(channel * kernel)] = 0.04f;
+        convolution[static_cast<std::size_t>(channel * kernel + 1)] = -0.08f;
+        convolution[static_cast<std::size_t>(channel * kernel + 2)] = 0.16f;
+        convolution[static_cast<std::size_t>(channel * kernel + 3)] = 0.88f;
     }
 
-    std::vector<float> a_values(
-        static_cast<std::size_t>(value_heads));
-    std::vector<float> dt_values(
-        static_cast<std::size_t>(value_heads));
+    std::vector<float> a_values(static_cast<std::size_t>(value_heads));
+    std::vector<float> dt_values(static_cast<std::size_t>(value_heads));
     for (int head = 0; head < value_heads; ++head) {
-        a_values[static_cast<std::size_t>(head)] =
-            std::log(0.65f + 0.1f * static_cast<float>(head));
-        dt_values[static_cast<std::size_t>(head)] =
-            -0.3f + 0.5f * static_cast<float>(head);
+        a_values[static_cast<std::size_t>(head)] = std::log(0.65f + 0.1f * static_cast<float>(head));
+        dt_values[static_cast<std::size_t>(head)] = -0.3f + 0.5f * static_cast<float>(head);
     }
 
     return MlxQwen35LinearAttentionBlock(
-        config,
-        true,
-        hidden_norm(config),
-        MlxLinear(matrix(
-            channels,
-            hidden,
-            patterned(
-                channels * hidden,
-                0.008f,
-                13,
-                6))),
-        std::nullopt,
-        std::nullopt,
-        MlxLinear(matrix(
-            value_size,
-            hidden,
-            patterned(
-                value_size * hidden,
-                0.006f,
-                17,
-                8))),
-        MlxLinear(matrix(
-            value_heads,
-            hidden,
-            patterned(
-                value_heads * hidden,
-                0.025f,
-                7,
-                3))),
-        MlxLinear(matrix(
-            value_heads,
-            hidden,
-            patterned(
-                value_heads * hidden,
-                -0.02f,
-                7,
-                3))),
-        matrix(channels, kernel, convolution),
-        std::nullopt,
-        array(
-            dt_values.begin(),
-            Shape{value_heads}),
-        array(
-            a_values.begin(),
-            Shape{value_heads}),
-        MlxRmsNorm(
-            constant_vector(dimension, 1.0f),
-            static_cast<float>(config.rms_norm_eps)),
-        MlxLinear(matrix(
-            hidden,
-            value_size,
-            patterned(
-                hidden * value_size,
-                0.004f,
-                19,
-                9))),
-        hidden_norm(config),
+        config, true, hidden_norm(config),
+        MlxLinear(matrix(channels, hidden, patterned(channels * hidden, 0.008f, 13, 6))), std::nullopt, std::nullopt,
+        MlxLinear(matrix(value_size, hidden, patterned(value_size * hidden, 0.006f, 17, 8))),
+        MlxLinear(matrix(value_heads, hidden, patterned(value_heads * hidden, 0.025f, 7, 3))),
+        MlxLinear(matrix(value_heads, hidden, patterned(value_heads * hidden, -0.02f, 7, 3))),
+        matrix(channels, kernel, convolution), std::nullopt, array(dt_values.begin(), Shape{value_heads}),
+        array(a_values.begin(), Shape{value_heads}),
+        MlxRmsNorm(constant_vector(dimension, 1.0f), static_cast<float>(config.rms_norm_eps)),
+        MlxLinear(matrix(hidden, value_size, patterned(hidden * value_size, 0.004f, 19, 9))), hidden_norm(config),
         make_ffn(config));
 }
 
-Qwen35Embedding make_embedding(
-    const Qwen35Config& config) {
+Qwen35Embedding make_embedding(const Qwen35Config& config) {
     const int vocab = static_cast<int>(config.vocab_size);
     const int hidden = static_cast<int>(config.hidden_size);
-    return Qwen35Embedding(
-        MlxEmbedding(matrix(
-            vocab,
-            hidden,
-            patterned(
-                vocab * hidden,
-                0.06f,
-                13,
-                6))));
+    return Qwen35Embedding(MlxEmbedding(matrix(vocab, hidden, patterned(vocab * hidden, 0.06f, 13, 6))));
 }
 
-Qwen35Linear make_output(
-    const Qwen35Config& config,
-    bool zero) {
+Qwen35Linear make_output(const Qwen35Config& config, bool zero) {
     const int vocab = static_cast<int>(config.vocab_size);
     const int hidden = static_cast<int>(config.hidden_size);
-    const auto values = zero
-        ? std::vector<float>(
-              static_cast<std::size_t>(vocab * hidden),
-              0.0f)
-        : patterned(vocab * hidden, 0.08f, 11, 5);
-    return Qwen35Linear(
-        MlxLinear(matrix(vocab, hidden, values)));
+    const auto values = zero ? std::vector<float>(static_cast<std::size_t>(vocab * hidden), 0.0f)
+                             : patterned(vocab * hidden, 0.08f, 11, 5);
+    return Qwen35Linear(MlxLinear(matrix(vocab, hidden, values)));
 }
 
-std::vector<MlxQwen35Layer> make_layers(
-    const Qwen35Config& config) {
+std::vector<MlxQwen35Layer> make_layers(const Qwen35Config& config) {
     std::vector<MlxQwen35Layer> layers;
     layers.reserve(2);
     layers.emplace_back(make_linear_block(config));
@@ -327,10 +181,7 @@ std::vector<MlxQwen35Layer> make_layers(
     return layers;
 }
 
-MlxQwen35CausalLm make_model(
-    bool zero_output = false,
-    bool tied = false,
-    bool with_mtp = false) {
+MlxQwen35CausalLm make_model(bool zero_output = false, bool tied = false, bool with_mtp = false) {
     auto config = test_config(tied);
     config.mtp_num_hidden_layers = with_mtp ? 1 : 0;
     std::optional<Qwen35Linear> output;
@@ -342,43 +193,22 @@ MlxQwen35CausalLm make_model(
         const int hidden = static_cast<int>(config.hidden_size);
         std::vector<MlxQwen35FullAttentionBlock> mtp_layers;
         mtp_layers.emplace_back(make_full_block(config));
-        mtp.emplace(
-            config,
-            hidden_norm(config),
-            hidden_norm(config),
-            Qwen35Linear(MlxLinear(matrix(
-                hidden,
-                hidden * 2,
-                patterned(hidden * hidden * 2, 0.017f, 13, 6)))),
-            std::move(mtp_layers),
-            hidden_norm(config));
+        mtp.emplace(config, hidden_norm(config), hidden_norm(config),
+                    Qwen35Linear(MlxLinear(matrix(hidden, hidden * 2, patterned(hidden * hidden * 2, 0.017f, 13, 6)))),
+                    std::move(mtp_layers), hidden_norm(config));
     }
-    return MlxQwen35CausalLm(
-        config,
-        make_embedding(config),
-        make_layers(config),
-        hidden_norm(config),
-        std::move(output),
-        mlx::core::float32,
-        std::move(mtp));
+    return MlxQwen35CausalLm(config, make_embedding(config), make_layers(config), hidden_norm(config),
+                             std::move(output), mlx::core::float32, std::move(mtp));
 }
 
 array token_ids(std::initializer_list<int> values) {
-    return array(
-        values,
-        Shape{1, static_cast<int>(values.size())},
-        mlx::core::int32);
+    return array(values, Shape{1, static_cast<int>(values.size())}, mlx::core::int32);
 }
 
-array three_axis_positions(
-    std::initializer_list<int> temporal,
-    std::initializer_list<int> height,
-    std::initializer_list<int> width) {
-    require(
-        temporal.size() == height.size() &&
-            temporal.size() == width.size() &&
-            temporal.size() != 0,
-        "invalid synthetic three-axis positions");
+array three_axis_positions(std::initializer_list<int> temporal, std::initializer_list<int> height,
+                           std::initializer_list<int> width) {
+    require(temporal.size() == height.size() && temporal.size() == width.size() && temporal.size() != 0,
+            "invalid synthetic three-axis positions");
     std::vector<std::int32_t> values;
     values.reserve(temporal.size() * 3);
     for (const auto value : temporal) {
@@ -390,10 +220,7 @@ array three_axis_positions(
     for (const auto value : width) {
         values.push_back(value);
     }
-    return array(
-        values.begin(),
-        Shape{3, static_cast<int>(temporal.size())},
-        mlx::core::int32);
+    return array(values.begin(), Shape{3, static_cast<int>(temporal.size())}, mlx::core::int32);
 }
 
 array text_positions(int start, int count) {
@@ -405,54 +232,36 @@ array text_positions(int start, int count) {
             values.push_back(start + token);
         }
     }
-    return array(
-        values.begin(),
-        Shape{3, count},
-        mlx::core::int32);
+    return array(values.begin(), Shape{3, count}, mlx::core::int32);
 }
 
 std::vector<float> evaluated_floats(array value) {
     value = mlx::core::astype(value, mlx::core::float32);
     value.eval();
-    return std::vector<float>(
-        value.data<float>(),
-        value.data<float>() + value.size());
+    return std::vector<float>(value.data<float>(), value.data<float>() + value.size());
 }
 
-void require_array_close(
-    array actual,
-    array expected,
-    float tolerance,
-    const std::string& name) {
+void require_array_close(array actual, array expected, float tolerance, const std::string& name) {
     require(actual.shape() == expected.shape(), name + " shape mismatch");
     const auto actual_values = evaluated_floats(std::move(actual));
     const auto expected_values = evaluated_floats(std::move(expected));
-    for (std::size_t index = 0;
-         index < actual_values.size();
-         ++index) {
+    for (std::size_t index = 0; index < actual_values.size(); ++index) {
         if (!std::isfinite(actual_values[index]) ||
-            std::fabs(
-                actual_values[index] -
-                expected_values[index]) > tolerance) {
-            throw std::runtime_error(
-                name + " mismatch at " + std::to_string(index) +
-                ": actual=" +
-                std::to_string(actual_values[index]) +
-                " expected=" +
-                std::to_string(expected_values[index]));
+            std::fabs(actual_values[index] - expected_values[index]) > tolerance) {
+            throw std::runtime_error(name + " mismatch at " + std::to_string(index) +
+                                     ": actual=" + std::to_string(actual_values[index]) +
+                                     " expected=" + std::to_string(expected_values[index]));
         }
     }
 }
 
 array last_logits(const array& logits) {
-    return mlx::core::slice(
-        logits,
-        Shape{0, logits.shape(1) - 1, 0},
-        Shape{
-            logits.shape(0),
-            logits.shape(1),
-            logits.shape(2),
-    });
+    return mlx::core::slice(logits, Shape{0, logits.shape(1) - 1, 0},
+                            Shape{
+                                logits.shape(0),
+                                logits.shape(1),
+                                logits.shape(2),
+                            });
 }
 
 void test_explicit_mrope_semantics() {
@@ -461,93 +270,41 @@ void test_explicit_mrope_semantics() {
     auto offset_model = make_model();
     auto explicit_text_model = make_model();
     auto offset_logits = offset_model.forward(ids, false);
-    auto explicit_text_logits = explicit_text_model.forward(
-        ids,
-        text_positions(0, 3),
-        false);
-    require_array_close(
-        explicit_text_logits,
-        offset_logits,
-        3.0e-4f,
-        "three-axis text positions versus contiguous offset");
+    auto explicit_text_logits = explicit_text_model.forward(ids, text_positions(0, 3), false);
+    require_array_close(explicit_text_logits, offset_logits, 3.0e-4f,
+                        "three-axis text positions versus contiguous offset");
 
     auto multimodal_model = make_model();
-    auto multimodal_logits = multimodal_model.forward(
-        ids,
-        three_axis_positions(
-            {0, 1, 2},
-            {0, 13, 31},
-            {0, 7, 29}),
-        false);
-    const auto text_values =
-        evaluated_floats(std::move(explicit_text_logits));
-    const auto multimodal_values =
-        evaluated_floats(std::move(multimodal_logits));
-    require(
-        text_values.size() == multimodal_values.size(),
-        "multimodal logits size mismatch");
+    auto multimodal_logits =
+        multimodal_model.forward(ids, three_axis_positions({0, 1, 2}, {0, 13, 31}, {0, 7, 29}), false);
+    const auto text_values = evaluated_floats(std::move(explicit_text_logits));
+    const auto multimodal_values = evaluated_floats(std::move(multimodal_logits));
+    require(text_values.size() == multimodal_values.size(), "multimodal logits size mismatch");
     float maximum_difference = 0.0f;
-    for (std::size_t index = 0;
-         index < text_values.size();
-         ++index) {
-        require(
-            std::isfinite(multimodal_values[index]),
-            "multimodal logits contain a non-finite value");
-        maximum_difference = std::max(
-            maximum_difference,
-            std::fabs(
-                multimodal_values[index] -
-                text_values[index]));
+    for (std::size_t index = 0; index < text_values.size(); ++index) {
+        require(std::isfinite(multimodal_values[index]), "multimodal logits contain a non-finite value");
+        maximum_difference = std::max(maximum_difference, std::fabs(multimodal_values[index] - text_values[index]));
     }
-    require(
-        maximum_difference > 1.0e-7f,
-        "non-identical MRoPE axes did not change model logits");
+    require(maximum_difference > 1.0e-7f, "non-identical MRoPE axes did not change model logits");
 }
 
 void test_explicit_mrope_cache_continuity() {
-    const auto all_positions = three_axis_positions(
-        {0, 1, 2},
-        {0, 13, 31},
-        {0, 7, 29});
+    const auto all_positions = three_axis_positions({0, 1, 2}, {0, 13, 31}, {0, 7, 29});
 
     auto full_model = make_model();
-    auto full_logits = full_model.forward(
-        token_ids({2, 5, 3}),
-        all_positions,
-        true);
+    auto full_logits = full_model.forward(token_ids({2, 5, 3}), all_positions, true);
 
     auto decode_model = make_model();
-    auto prefix = decode_model.forward(
-        token_ids({2, 5}),
-        three_axis_positions(
-            {0, 1},
-            {0, 13},
-            {0, 7}),
-        true);
-    auto decoded = decode_model.forward(
-        token_ids({3}),
-        three_axis_positions(
-            {2},
-            {31},
-            {29}),
-        true);
+    auto prefix = decode_model.forward(token_ids({2, 5}), three_axis_positions({0, 1}, {0, 13}, {0, 7}), true);
+    auto decoded = decode_model.forward(token_ids({3}), three_axis_positions({2}, {31}, {29}), true);
     mlx::core::eval(full_logits, prefix, decoded);
-    require(
-        full_model.cache_position() == 3 &&
-            decode_model.cache_position() == 3,
-        "explicit MRoPE cache position did not advance by token count");
-    require_array_close(
-        std::move(decoded),
-        last_logits(full_logits),
-        3.0e-3f,
-        "explicit MRoPE prefill/decode");
+    require(full_model.cache_position() == 3 && decode_model.cache_position() == 3,
+            "explicit MRoPE cache position did not advance by token count");
+    require_array_close(std::move(decoded), last_logits(full_logits), 3.0e-3f, "explicit MRoPE prefill/decode");
 
-    auto legacy_decode =
-        decode_model.forward(token_ids({4}), true);
+    auto legacy_decode = decode_model.forward(token_ids({4}), true);
     legacy_decode.eval();
-    require(
-        decode_model.cache_position() == 4,
-        "legacy contiguous decode did not continue an explicit-position cache");
+    require(decode_model.cache_position() == 4, "legacy contiguous decode did not continue an explicit-position cache");
 }
 
 void test_explicit_position_validation() {
@@ -563,41 +320,21 @@ void test_explicit_position_validation() {
     };
 
     const std::vector<std::int32_t> wrong_axis_values(6, 0);
-    require(
-        rejected(array(
-            wrong_axis_values.begin(),
-            Shape{2, 3},
-            mlx::core::int32)),
-        "two-axis positions were accepted");
+    require(rejected(array(wrong_axis_values.begin(), Shape{2, 3}, mlx::core::int32)),
+            "two-axis positions were accepted");
 
     const std::vector<std::int32_t> wrong_length_values(6, 0);
-    require(
-        rejected(array(
-            wrong_length_values.begin(),
-            Shape{3, 2},
-            mlx::core::int32)),
-        "mismatched position length was accepted");
+    require(rejected(array(wrong_length_values.begin(), Shape{3, 2}, mlx::core::int32)),
+            "mismatched position length was accepted");
 
     const std::vector<float> floating_values(9, 0.0f);
-    require(
-        rejected(array(
-            floating_values.begin(),
-            Shape{3, 3},
-            mlx::core::float32)),
-        "floating-point positions were accepted");
+    require(rejected(array(floating_values.begin(), Shape{3, 3}, mlx::core::float32)),
+            "floating-point positions were accepted");
 
-    require(
-        rejected(three_axis_positions(
-            {0, 1, 2},
-            {0, -1, 2},
-            {0, 1, 2})),
-        "negative explicit position was accepted");
-    require(
-        rejected(three_axis_positions(
-            {0, 1, 2},
-            {0, 32, 2},
-            {0, 1, 2})),
-        "out-of-context explicit position was accepted");
+    require(rejected(three_axis_positions({0, 1, 2}, {0, -1, 2}, {0, 1, 2})),
+            "negative explicit position was accepted");
+    require(rejected(three_axis_positions({0, 1, 2}, {0, 32, 2}, {0, 1, 2})),
+            "out-of-context explicit position was accepted");
 }
 
 void test_embedding_forward_parity_and_hidden() {
@@ -610,165 +347,73 @@ void test_embedding_forward_parity_and_hidden() {
     auto embedding_model = make_model();
     auto hidden_model = make_model();
     auto token_logits = token_model.forward(ids, false);
-    auto embedding_logits = embedding_model.forward_embeddings(
-        embeddings,
-        false);
-    auto [hidden_logits, hidden] =
-        hidden_model.forward_embeddings_with_hidden(
-            embeddings,
-            false);
+    auto embedding_logits = embedding_model.forward_embeddings(embeddings, false);
+    auto [hidden_logits, hidden] = hidden_model.forward_embeddings_with_hidden(embeddings, false);
 
-    require_array_close(
-        std::move(embedding_logits),
-        token_logits,
-        2.5e-3f,
-        "token versus embedding forward");
-    require_array_close(
-        std::move(hidden_logits),
-        std::move(token_logits),
-        2.5e-3f,
-        "embedding forward-with-hidden logits");
+    require_array_close(std::move(embedding_logits), token_logits, 2.5e-3f, "token versus embedding forward");
+    require_array_close(std::move(hidden_logits), std::move(token_logits), 2.5e-3f,
+                        "embedding forward-with-hidden logits");
 
     auto expected_hidden = embeddings;
     auto linear = make_linear_block(config);
     auto full = make_full_block(config);
     expected_hidden = linear.forward(expected_hidden, 0, false);
     expected_hidden = full.forward(expected_hidden, 0, false);
-    require_array_close(
-        std::move(hidden),
-        std::move(expected_hidden),
-        2.5e-3f,
-        "embedding forward hidden states");
+    require_array_close(std::move(hidden), std::move(expected_hidden), 2.5e-3f, "embedding forward hidden states");
 
-    const auto positions = three_axis_positions(
-        {0, 1, 2},
-        {0, 13, 31},
-        {0, 7, 29});
+    const auto positions = three_axis_positions({0, 1, 2}, {0, 13, 31}, {0, 7, 29});
     auto positioned_token_model = make_model();
     auto positioned_embedding_model = make_model();
     auto positioned_hidden_model = make_model();
-    auto positioned_token_logits = positioned_token_model.forward(
-        ids,
-        positions,
-        false);
-    auto positioned_embedding_logits =
-        positioned_embedding_model.forward_embeddings(
-            embeddings,
-            positions,
-            false);
-    auto positioned_result =
-        positioned_hidden_model.forward_embeddings_with_hidden(
-            embeddings,
-            positions,
-            false);
-    require_array_close(
-        std::move(positioned_embedding_logits),
-        positioned_token_logits,
-        2.5e-3f,
-        "MRoPE token versus embedding forward");
-    require_array_close(
-        std::move(positioned_result.first),
-        std::move(positioned_token_logits),
-        2.5e-3f,
-        "MRoPE embedding forward-with-hidden logits");
+    auto positioned_token_logits = positioned_token_model.forward(ids, positions, false);
+    auto positioned_embedding_logits = positioned_embedding_model.forward_embeddings(embeddings, positions, false);
+    auto positioned_result = positioned_hidden_model.forward_embeddings_with_hidden(embeddings, positions, false);
+    require_array_close(std::move(positioned_embedding_logits), positioned_token_logits, 2.5e-3f,
+                        "MRoPE token versus embedding forward");
+    require_array_close(std::move(positioned_result.first), std::move(positioned_token_logits), 2.5e-3f,
+                        "MRoPE embedding forward-with-hidden logits");
 
-    const array batch_ids(
-        {1, 4, 2, 5},
-        Shape{2, 2},
-        mlx::core::int32);
-    auto batch_embeddings = embedding(
-        batch_ids,
-        mlx::core::float32);
+    const array batch_ids({1, 4, 2, 5}, Shape{2, 2}, mlx::core::int32);
+    auto batch_embeddings = embedding(batch_ids, mlx::core::float32);
     auto batch_model = make_model();
-    auto batch_logits = batch_model.forward_embeddings(
-        batch_embeddings,
-        true);
+    auto batch_logits = batch_model.forward_embeddings(batch_embeddings, true);
     batch_logits.eval();
-    require(
-        batch_logits.shape() == Shape({2, 2, 8}) &&
-            batch_model.cache_batch() == 2 &&
-            batch_model.cache_position() == 2,
-        "batched embedding forward shape/cache mismatch");
+    require(batch_logits.shape() == Shape({2, 2, 8}) && batch_model.cache_batch() == 2 &&
+                batch_model.cache_position() == 2,
+            "batched embedding forward shape/cache mismatch");
 }
 
 void test_embedding_cache_continuity() {
     const auto config = test_config();
     auto embedding = make_embedding(config);
     const auto all_ids = token_ids({2, 5, 3});
-    const auto all_embeddings = embedding(
-        all_ids,
-        mlx::core::float32);
+    const auto all_embeddings = embedding(all_ids, mlx::core::float32);
 
     auto full_text_model = make_model();
-    auto full_text_logits = full_text_model.forward_embeddings(
-        all_embeddings,
-        true);
+    auto full_text_logits = full_text_model.forward_embeddings(all_embeddings, true);
     auto chunked_text_model = make_model();
-    auto prefix_embeddings = mlx::core::slice(
-        all_embeddings,
-        Shape{0, 0, 0},
-        Shape{1, 2, 4});
-    auto final_embedding = mlx::core::slice(
-        all_embeddings,
-        Shape{0, 2, 0},
-        Shape{1, 3, 4});
-    auto prefix_logits = chunked_text_model.forward_embeddings(
-        prefix_embeddings,
-        true);
-    auto decoded_logits = chunked_text_model.forward_embeddings(
-        final_embedding,
-        true);
-    mlx::core::eval(
-        full_text_logits,
-        prefix_logits,
-        decoded_logits);
-    require_array_close(
-        std::move(decoded_logits),
-        last_logits(full_text_logits),
-        3.0e-3f,
-        "contiguous embedding prefill/decode");
-    require(
-        full_text_model.cache_position() == 3 &&
-            chunked_text_model.cache_position() == 3,
-        "contiguous embedding cache did not advance by token count");
+    auto prefix_embeddings = mlx::core::slice(all_embeddings, Shape{0, 0, 0}, Shape{1, 2, 4});
+    auto final_embedding = mlx::core::slice(all_embeddings, Shape{0, 2, 0}, Shape{1, 3, 4});
+    auto prefix_logits = chunked_text_model.forward_embeddings(prefix_embeddings, true);
+    auto decoded_logits = chunked_text_model.forward_embeddings(final_embedding, true);
+    mlx::core::eval(full_text_logits, prefix_logits, decoded_logits);
+    require_array_close(std::move(decoded_logits), last_logits(full_text_logits), 3.0e-3f,
+                        "contiguous embedding prefill/decode");
+    require(full_text_model.cache_position() == 3 && chunked_text_model.cache_position() == 3,
+            "contiguous embedding cache did not advance by token count");
 
-    const auto all_positions = three_axis_positions(
-        {0, 1, 2},
-        {0, 13, 31},
-        {0, 7, 29});
+    const auto all_positions = three_axis_positions({0, 1, 2}, {0, 13, 31}, {0, 7, 29});
     auto full_mrope_model = make_model();
-    auto full_mrope_logits = full_mrope_model.forward(
-        all_ids,
-        all_positions,
-        true);
+    auto full_mrope_logits = full_mrope_model.forward(all_ids, all_positions, true);
     auto mixed_model = make_model();
-    auto mixed_prefix = mixed_model.forward_embeddings(
-        prefix_embeddings,
-        three_axis_positions(
-            {0, 1},
-            {0, 13},
-            {0, 7}),
-        true);
-    auto mixed_decode = mixed_model.forward(
-        token_ids({3}),
-        three_axis_positions(
-            {2},
-            {31},
-            {29}),
-        true);
-    mlx::core::eval(
-        full_mrope_logits,
-        mixed_prefix,
-        mixed_decode);
-    require_array_close(
-        std::move(mixed_decode),
-        last_logits(full_mrope_logits),
-        3.0e-3f,
-        "embedding/token shared MRoPE cache");
-    require(
-        mixed_model.cache_batch() == 1 &&
-            mixed_model.cache_position() == 3,
-        "embedding/token shared cache metadata mismatch");
+    auto mixed_prefix =
+        mixed_model.forward_embeddings(prefix_embeddings, three_axis_positions({0, 1}, {0, 13}, {0, 7}), true);
+    auto mixed_decode = mixed_model.forward(token_ids({3}), three_axis_positions({2}, {31}, {29}), true);
+    mlx::core::eval(full_mrope_logits, mixed_prefix, mixed_decode);
+    require_array_close(std::move(mixed_decode), last_logits(full_mrope_logits), 3.0e-3f,
+                        "embedding/token shared MRoPE cache");
+    require(mixed_model.cache_batch() == 1 && mixed_model.cache_position() == 3,
+            "embedding/token shared cache metadata mismatch");
 }
 
 void test_embedding_validation() {
@@ -782,61 +427,40 @@ void test_embedding_validation() {
         return false;
     };
 
-    require(
-        rejected(mlx::core::zeros(Shape{2, 4}, mlx::core::float32)),
-        "rank-two embeddings were accepted");
-    require(
-        rejected(mlx::core::zeros(Shape{1, 0, 4}, mlx::core::float32)),
-        "empty embeddings were accepted");
-    require(
-        rejected(mlx::core::zeros(Shape{1, 2, 3}, mlx::core::float32)),
-        "wrong-width embeddings were accepted");
-    require(
-        rejected(mlx::core::zeros(Shape{1, 2, 4}, mlx::core::int32)),
-        "integer embeddings were accepted");
+    require(rejected(mlx::core::zeros(Shape{2, 4}, mlx::core::float32)), "rank-two embeddings were accepted");
+    require(rejected(mlx::core::zeros(Shape{1, 0, 4}, mlx::core::float32)), "empty embeddings were accepted");
+    require(rejected(mlx::core::zeros(Shape{1, 2, 3}, mlx::core::float32)), "wrong-width embeddings were accepted");
+    require(rejected(mlx::core::zeros(Shape{1, 2, 4}, mlx::core::int32)), "integer embeddings were accepted");
 
     auto model = make_model();
     bool position_mismatch_rejected = false;
     try {
-        (void)model.forward_embeddings(
-            mlx::core::zeros(Shape{1, 2, 4}, mlx::core::float32),
-            text_positions(0, 3),
-            false);
+        (void)model.forward_embeddings(mlx::core::zeros(Shape{1, 2, 4}, mlx::core::float32), text_positions(0, 3),
+                                       false);
     } catch (const std::runtime_error&) {
         position_mismatch_rejected = true;
     }
-    require(
-        position_mismatch_rejected,
-        "embedding/position token-count mismatch was accepted");
+    require(position_mismatch_rejected, "embedding/position token-count mismatch was accepted");
 
     auto cache_model = make_model();
-    auto first = cache_model.forward_embeddings(
-        mlx::core::zeros(Shape{1, 1, 4}, mlx::core::float32),
-        true);
+    auto first = cache_model.forward_embeddings(mlx::core::zeros(Shape{1, 1, 4}, mlx::core::float32), true);
     first.eval();
     bool cache_batch_mismatch_rejected = false;
     try {
-        (void)cache_model.forward_embeddings(
-            mlx::core::zeros(Shape{2, 1, 4}, mlx::core::float32),
-            true);
+        (void)cache_model.forward_embeddings(mlx::core::zeros(Shape{2, 1, 4}, mlx::core::float32), true);
     } catch (const std::runtime_error&) {
         cache_batch_mismatch_rejected = true;
     }
-    require(
-        cache_batch_mismatch_rejected &&
-            cache_model.cache_batch() == 1 &&
-            cache_model.cache_position() == 1,
-        "embedding cache batch mismatch was not rejected cleanly");
+    require(cache_batch_mismatch_rejected && cache_model.cache_batch() == 1 && cache_model.cache_position() == 1,
+            "embedding cache batch mismatch was not rejected cleanly");
 }
 
 void test_layer_order_and_forward() {
     const auto config = test_config();
     auto model = make_model();
     require(model.layer_count() == 2, "mixed model layer count mismatch");
-    require(
-        model.layer_type(0) == "linear_attention" &&
-            model.layer_type(1) == "full_attention",
-        "mixed model layer order mismatch");
+    require(model.layer_type(0) == "linear_attention" && model.layer_type(1) == "full_attention",
+            "mixed model layer order mismatch");
 
     const auto ids = token_ids({1, 4, 2});
     auto actual = model.forward(ids, false);
@@ -851,15 +475,8 @@ void test_layer_order_and_forward() {
     hidden = full.forward(hidden, 0, false);
     auto expected = output(norm(hidden));
 
-    require_array_close(
-        std::move(actual),
-        std::move(expected),
-        2.5e-3f,
-        "mixed layer forward order");
-    require(
-        model.cache_position() == 0 &&
-            model.cache_batch() == 0,
-        "uncached forward mutated model cache");
+    require_array_close(std::move(actual), std::move(expected), 2.5e-3f, "mixed layer forward order");
+    require(model.cache_position() == 0 && model.cache_batch() == 0, "uncached forward mutated model cache");
 }
 
 void test_prefill_decode_and_reset() {
@@ -867,40 +484,23 @@ void test_prefill_decode_and_reset() {
     auto full = full_model.forward(token_ids({2, 5, 3}), true);
 
     auto decode_model = make_model();
-    auto prefix =
-        decode_model.forward(token_ids({2, 5}), true);
-    auto decoded =
-        decode_model.forward(token_ids({3}), true);
+    auto prefix = decode_model.forward(token_ids({2, 5}), true);
+    auto decoded = decode_model.forward(token_ids({3}), true);
     mlx::core::eval(full, prefix, decoded);
 
-    require(
-        full_model.cache_position() == 3 &&
-            decode_model.cache_position() == 3,
-        "mixed model prefill/decode cache position mismatch");
-    require_array_close(
-        std::move(decoded),
-        last_logits(full),
-        3.0e-3f,
-        "mixed model prefill/decode");
+    require(full_model.cache_position() == 3 && decode_model.cache_position() == 3,
+            "mixed model prefill/decode cache position mismatch");
+    require_array_close(std::move(decoded), last_logits(full), 3.0e-3f, "mixed model prefill/decode");
 
     decode_model.reset_cache(1);
-    require(
-        decode_model.cache_position() == 0 &&
-            decode_model.cache_batch() == 1,
-        "mixed model reset_cache did not reset state");
-    auto repeated =
-        decode_model.forward(token_ids({2, 5}), true);
-    require_array_close(
-        std::move(repeated),
-        std::move(prefix),
-        3.0e-3f,
-        "mixed model reset prefill");
+    require(decode_model.cache_position() == 0 && decode_model.cache_batch() == 1,
+            "mixed model reset_cache did not reset state");
+    auto repeated = decode_model.forward(token_ids({2, 5}), true);
+    require_array_close(std::move(repeated), std::move(prefix), 3.0e-3f, "mixed model reset prefill");
 
     decode_model.clear_cache();
-    require(
-        decode_model.cache_position() == 0 &&
-            decode_model.cache_batch() == 0,
-        "mixed model clear_cache did not release state");
+    require(decode_model.cache_position() == 0 && decode_model.cache_batch() == 0,
+            "mixed model clear_cache did not release state");
 }
 
 void test_mtp_greedy_identity() {
@@ -914,25 +514,16 @@ void test_mtp_greedy_identity() {
 
     std::vector<std::int64_t> expected;
     std::vector<std::int64_t> actual;
-    const auto expected_count = baseline.generate(
-        prompt,
-        sampling,
-        8,
-        [&](std::int64_t token) {
-            expected.push_back(token);
-            return true;
-        });
-    const auto actual_count = speculative.generate(
-        prompt,
-        sampling,
-        8,
-        [&](std::int64_t token) {
-            actual.push_back(token);
-            return true;
-        });
-    require(
-        expected_count == 8 && actual_count == 8 && actual == expected,
-        "MTP greedy generation changed the target token sequence");
+    const auto expected_count = baseline.generate(prompt, sampling, 8, [&](std::int64_t token) {
+        expected.push_back(token);
+        return true;
+    });
+    const auto actual_count = speculative.generate(prompt, sampling, 8, [&](std::int64_t token) {
+        actual.push_back(token);
+        return true;
+    });
+    require(expected_count == 8 && actual_count == 8 && actual == expected,
+            "MTP greedy generation changed the target token sequence");
 
     tyloi::metal::MlxSamplingParams penalized = sampling;
     penalized.presence_penalty = 0.2;
@@ -942,46 +533,27 @@ void test_mtp_greedy_identity() {
     auto penalized_speculative = make_model(false, false, true);
     std::vector<std::int64_t> penalized_expected;
     std::vector<std::int64_t> penalized_actual;
-    const auto penalized_expected_count = penalized_baseline.generate(
-        prompt,
-        penalized,
-        8,
-        [&](std::int64_t token) {
-            penalized_expected.push_back(token);
-            return true;
-        });
-    const auto penalized_actual_count = penalized_speculative.generate(
-        prompt,
-        penalized,
-        8,
-        [&](std::int64_t token) {
-            penalized_actual.push_back(token);
-            return true;
-        });
-    const auto& penalized_stats =
-        penalized_speculative.last_mtp_stats();
-    require(
-        penalized_expected_count == 8 &&
-            penalized_actual_count == 8 &&
-            penalized_actual == penalized_expected &&
-            penalized_stats.used &&
-            penalized_stats.cycles > 0,
-        "sampling penalties disabled MTP or changed target generation");
+    const auto penalized_expected_count = penalized_baseline.generate(prompt, penalized, 8, [&](std::int64_t token) {
+        penalized_expected.push_back(token);
+        return true;
+    });
+    const auto penalized_actual_count = penalized_speculative.generate(prompt, penalized, 8, [&](std::int64_t token) {
+        penalized_actual.push_back(token);
+        return true;
+    });
+    const auto& penalized_stats = penalized_speculative.last_mtp_stats();
+    require(penalized_expected_count == 8 && penalized_actual_count == 8 && penalized_actual == penalized_expected &&
+                penalized_stats.used && penalized_stats.cycles > 0,
+            "sampling penalties disabled MTP or changed target generation");
 
     auto repeated = make_model(false, false, true);
     std::vector<std::int64_t> stopped;
-    const auto stopped_count = repeated.generate(
-        prompt,
-        sampling,
-        8,
-        [&](std::int64_t token) {
-            stopped.push_back(token);
-            return stopped.size() < 3;
-        });
-    require(
-        stopped_count == 3 &&
-            stopped == std::vector<std::int64_t>(expected.begin(), expected.begin() + 3),
-        "MTP callback stop semantics changed");
+    const auto stopped_count = repeated.generate(prompt, sampling, 8, [&](std::int64_t token) {
+        stopped.push_back(token);
+        return stopped.size() < 3;
+    });
+    require(stopped_count == 3 && stopped == std::vector<std::int64_t>(expected.begin(), expected.begin() + 3),
+            "MTP callback stop semantics changed");
 
     tyloi::metal::MlxSamplingParams stochastic;
     stochastic.temperature = 0.8;
@@ -992,29 +564,18 @@ void test_mtp_greedy_identity() {
     auto sampled_repeated = make_model(false, false, true);
     std::vector<std::int64_t> actual_sampled;
     std::vector<std::int64_t> repeated_sampled;
-    const auto sampled_count = sampled_speculative.generate(
-        prompt,
-        stochastic,
-        8,
-        [&](std::int64_t token) {
-            actual_sampled.push_back(token);
-            return true;
-        });
-    const auto repeated_count = sampled_repeated.generate(
-        prompt,
-        stochastic,
-        8,
-        [&](std::int64_t token) {
-            repeated_sampled.push_back(token);
-            return true;
-        });
-    require(
-        sampled_count == 8 && repeated_count == 8 &&
-            actual_sampled == repeated_sampled &&
-            std::all_of(
-                actual_sampled.begin(), actual_sampled.end(),
-                [](std::int64_t token) { return token >= 0 && token < 8; }),
-        "MTP stochastic generation is invalid or non-deterministic");
+    const auto sampled_count = sampled_speculative.generate(prompt, stochastic, 8, [&](std::int64_t token) {
+        actual_sampled.push_back(token);
+        return true;
+    });
+    const auto repeated_count = sampled_repeated.generate(prompt, stochastic, 8, [&](std::int64_t token) {
+        repeated_sampled.push_back(token);
+        return true;
+    });
+    require(sampled_count == 8 && repeated_count == 8 && actual_sampled == repeated_sampled &&
+                std::all_of(actual_sampled.begin(), actual_sampled.end(),
+                            [](std::int64_t token) { return token >= 0 && token < 8; }),
+            "MTP stochastic generation is invalid or non-deterministic");
 }
 
 void test_chunked_prefill_generation() {
@@ -1032,9 +593,7 @@ void test_chunked_prefill_generation() {
     std::size_t chunked_prefill_tokens = 0;
 
     const auto baseline_count = baseline.generate(
-        prompt,
-        sampling,
-        3,
+        prompt, sampling, 3,
         [&](std::int64_t token) {
             baseline_tokens.push_back(token);
             return true;
@@ -1043,13 +602,9 @@ void test_chunked_prefill_generation() {
             ++baseline_prefill_calls;
             baseline_prefill_tokens = tokens;
         },
-        {},
-        std::nullopt,
-        static_cast<int>(prompt.size()));
+        {}, std::nullopt, static_cast<int>(prompt.size()));
     const auto chunked_count = chunked.generate(
-        prompt,
-        sampling,
-        3,
+        prompt, sampling, 3,
         [&](std::int64_t token) {
             chunked_tokens.push_back(token);
             return true;
@@ -1058,29 +613,19 @@ void test_chunked_prefill_generation() {
             ++chunked_prefill_calls;
             chunked_prefill_tokens = tokens;
         },
-        {},
-        std::nullopt,
-        2);
+        {}, std::nullopt, 2);
 
-    require(
-        baseline.last_prefill_chunk_sizes() ==
-            std::vector<std::size_t>({5}) &&
-            chunked.last_prefill_chunk_sizes() ==
-                std::vector<std::size_t>({2, 2, 1}),
-        "Qwen3.5 generation did not use the requested prefill chunks");
-    require(
-        chunked.last_prefill_chunk_sizes().back() == 1,
-        "Qwen3.5 chunked prefill did not preserve the one-token tail");
-    require(
-        baseline_count == chunked_count &&
-            baseline_tokens == chunked_tokens &&
-            baseline.cache_position() == chunked.cache_position(),
-        "Qwen3.5 chunked prefill changed greedy generation");
-    require(
-        baseline_prefill_calls == 1 && chunked_prefill_calls == 1 &&
-            baseline_prefill_tokens == prompt.size() &&
-            chunked_prefill_tokens == prompt.size(),
-        "Qwen3.5 chunked prefill callback accounting mismatch");
+    require(baseline.last_prefill_chunk_sizes() == std::vector<std::size_t>({5}) &&
+                chunked.last_prefill_chunk_sizes() == std::vector<std::size_t>({2, 2, 1}),
+            "Qwen3.5 generation did not use the requested prefill chunks");
+    require(chunked.last_prefill_chunk_sizes().back() == 1,
+            "Qwen3.5 chunked prefill did not preserve the one-token tail");
+    require(baseline_count == chunked_count && baseline_tokens == chunked_tokens &&
+                baseline.cache_position() == chunked.cache_position(),
+            "Qwen3.5 chunked prefill changed greedy generation");
+    require(baseline_prefill_calls == 1 && chunked_prefill_calls == 1 && baseline_prefill_tokens == prompt.size() &&
+                chunked_prefill_tokens == prompt.size(),
+            "Qwen3.5 chunked prefill callback accounting mismatch");
 }
 
 void test_mtp_constrained_identity() {
@@ -1093,47 +638,36 @@ void test_mtp_constrained_identity() {
     std::vector<std::int64_t> expected;
     std::vector<std::int64_t> actual;
     const auto expected_count = baseline.generate(
-        prompt,
-        sampling,
-        8,
+        prompt, sampling, 8,
         [&](std::int64_t token) {
             expected.push_back(token);
             return true;
         },
-        {},
-        alternating_constraint());
+        {}, alternating_constraint());
     const auto actual_count = speculative.generate(
-        prompt,
-        sampling,
-        8,
+        prompt, sampling, 8,
         [&](std::int64_t token) {
             actual.push_back(token);
             return true;
         },
-        {},
-        alternating_constraint());
+        {}, alternating_constraint());
     const auto& stats = speculative.last_mtp_stats();
-    require(
-        expected_count == 8 && actual_count == 8 &&
-            actual == expected &&
-            actual == std::vector<std::int64_t>({0, 1, 0, 1, 0, 1, 0, 1}) &&
-            stats.available && stats.used && stats.cycles > 0,
-        "Qwen3.5 constrained generation bypassed MTP or changed output");
+    require(expected_count == 8 && actual_count == 8 && actual == expected &&
+                actual == std::vector<std::int64_t>({0, 1, 0, 1, 0, 1, 0, 1}) && stats.available && stats.used &&
+                stats.cycles > 0,
+            "Qwen3.5 constrained generation bypassed MTP or changed output");
 }
 
 void test_mtp_prepared_mrope_generation() {
     auto model = make_model(false, false, true);
     const auto ids = token_ids({1, 4, 2});
     const std::vector<std::int32_t> position_values{
-        0, 1, 2,
-        0, 1, 2,
-        0, 1, 2,
+        0, 1, 2, 0, 1, 2, 0, 1, 2,
     };
     tyloi::metal::MlxPreparedPrompt prepared;
     prepared.token_ids = {1, 4, 2};
     prepared.embeddings = model.embed_tokens(ids);
-    prepared.positions.emplace(
-        position_values.begin(), mlx::core::Shape{3, 3}, mlx::core::int32);
+    prepared.positions.emplace(position_values.begin(), mlx::core::Shape{3, 3}, mlx::core::int32);
 
     tyloi::metal::MlxSamplingParams sampling;
     sampling.temperature = 0.8;
@@ -1141,17 +675,11 @@ void test_mtp_prepared_mrope_generation() {
     sampling.top_p = 0.9;
     sampling.seed = 8128;
     std::vector<std::int64_t> output;
-    const auto count = model.generate_prepared(
-        prepared,
-        sampling,
-        6,
-        [&](std::int64_t token) {
-            output.push_back(token);
-            return true;
-        });
-    require(
-        count == 6 && output.size() == 6 && model.supports_mtp(),
-        "MTP did not consume the prepared MRoPE prompt");
+    const auto count = model.generate_prepared(prepared, sampling, 6, [&](std::int64_t token) {
+        output.push_back(token);
+        return true;
+    });
+    require(count == 6 && output.size() == 6 && model.supports_mtp(), "MTP did not consume the prepared MRoPE prompt");
 }
 
 void test_stateless_probability_forward() {
@@ -1184,87 +712,63 @@ void test_text_session_snapshot_restore() {
     auto cached = make_model();
     auto prefix_logits = cached.forward(token_ids({1, 2}), true);
     prefix_logits.eval();
-    const auto snapshot =
-        cached.capture_text_session_state({1, 2});
-    require(
-        snapshot.tokens == std::vector<std::int64_t>({1, 2}) &&
-            snapshot.cache_position == 2 &&
-            snapshot.cache_batch == 1 &&
-            snapshot.layers.size() == cached.layer_count() &&
-            snapshot.bytes > 0,
-        "Qwen3.5 text session snapshot metadata mismatch");
+    const auto snapshot = cached.capture_text_session_state({1, 2});
+    require(snapshot.tokens == std::vector<std::int64_t>({1, 2}) && snapshot.cache_position == 2 &&
+                snapshot.cache_batch == 1 && snapshot.layers.size() == cached.layer_count() && snapshot.bytes > 0,
+            "Qwen3.5 text session snapshot metadata mismatch");
 
     // Advance far enough to mutate both the recurrent linear-attention state
     // and the full-attention KV cache, then restore the saved prefix.
     auto discarded = cached.forward(token_ids({3, 4}), true);
     discarded.eval();
     cached.restore_text_session_state(snapshot);
-    require(
-        cached.cache_position() == 2 && cached.cache_batch() == 1,
-        "Qwen3.5 text session restore position mismatch");
+    require(cached.cache_position() == 2 && cached.cache_batch() == 1,
+            "Qwen3.5 text session restore position mismatch");
 
     std::size_t reused_prefill_tokens = 0;
     std::vector<std::int64_t> restored_output;
     (void)cached.generate(
-        {1, 2, 5},
-        sampling,
-        3,
+        {1, 2, 5}, sampling, 3,
         [&](std::int64_t token) {
             restored_output.push_back(token);
             return true;
         },
-        [&](std::size_t tokens, double) {
-            reused_prefill_tokens = tokens;
-        },
-        {},
-        2);
-    require(
-        reused_prefill_tokens == 1 && cached.cache_position() == 2,
-        "Qwen3.5 restored session did not evaluate only the suffix");
+        [&](std::size_t tokens, double) { reused_prefill_tokens = tokens; }, {}, 2);
+    require(reused_prefill_tokens == 1 && cached.cache_position() == 2,
+            "Qwen3.5 restored session did not evaluate only the suffix");
 
     auto fresh = make_model();
     std::vector<std::int64_t> fresh_output;
-    (void)fresh.generate(
-        {1, 2, 5},
-        sampling,
-        3,
-        [&](std::int64_t token) {
-            fresh_output.push_back(token);
-            return true;
-        });
-    require(
-        restored_output == fresh_output,
-        "Qwen3.5 restored session changed generated tokens");
+    (void)fresh.generate({1, 2, 5}, sampling, 3, [&](std::int64_t token) {
+        fresh_output.push_back(token);
+        return true;
+    });
+    require(restored_output == fresh_output, "Qwen3.5 restored session changed generated tokens");
 
     // Reuse the same saved object after a completed decode. Session snapshots
     // must own their arrays rather than aliasing the runtime cache.
     cached.restore_text_session_state(snapshot);
     std::vector<std::int64_t> repeated_output;
     (void)cached.generate(
-        {1, 2, 5},
-        sampling,
-        3,
+        {1, 2, 5}, sampling, 3,
         [&](std::int64_t token) {
             repeated_output.push_back(token);
             return true;
         },
-        {},
-        {},
-        2);
-    require(
-        repeated_output == fresh_output,
-        "Qwen3.5 text session snapshot was mutated by resumed decode");
+        {}, {}, 2);
+    require(repeated_output == fresh_output, "Qwen3.5 text session snapshot was mutated by resumed decode");
 }
 
 void test_output_prefix_checkpoints() {
     using namespace tyloi::metal;
     require(mlx_prefix_block_size(false, 2048, 128ULL << 30, true, true) == 256 &&
-        mlx_prefix_block_size(true, 2048, 128ULL << 30, true, false) == 2048 &&
-        mlx_prefix_block_size(true, 2048, 128ULL << 30, true, true) == 8192 &&
-        mlx_prefix_block_size(true, 2048, 128ULL << 30, false, false) == 4096,
-        "adaptive prefix block policy mismatch");
+                mlx_prefix_block_size(true, 2048, 128ULL << 30, true, false) == 2048 &&
+                mlx_prefix_block_size(true, 2048, 128ULL << 30, true, true) == 8192 &&
+                mlx_prefix_block_size(true, 2048, 128ULL << 30, false, false) == 4096,
+            "adaptive prefix block policy mismatch");
     require(mlx_prefix_nax_architecture("applegpu_g17s") && mlx_prefix_nax_architecture("applegpu_g18s") &&
-        !mlx_prefix_nax_architecture("applegpu_g16s"), "NAX architecture policy mismatch");
+                !mlx_prefix_nax_architecture("applegpu_g16s"),
+            "NAX architecture policy mismatch");
     MlxSamplingParams sampling;
     sampling.temperature = 0;
     const std::vector<std::int64_t> prompt{1, 4, 2};
@@ -1273,22 +777,25 @@ void test_output_prefix_checkpoints() {
         std::vector<MlxQwen35TextSessionState> snapshots;
         std::vector<std::int64_t> tokens = prompt;
         double checkpoint_eval_ms = 0.0, prefill_ms = 0.0;
-        MlxPrefixCacheHooks hooks{4, prompt.size(), true, [&](std::size_t position) {
-            require(position <= tokens.size(), "checkpoint contains an uncommitted token");
-            const double before = tyloi::profiling::evaluation_ms();
-            snapshots.push_back(model.capture_text_session_state(
-                {tokens.begin(), tokens.begin() + position}));
-            checkpoint_eval_ms += tyloi::profiling::evaluation_ms() - before;
-        }};
-        const auto generated = model.generate(prompt, sampling, 8, [&](std::int64_t token) {
-            tokens.push_back(token);
-            return true;
-        }, [&](std::size_t, double ms) { prefill_ms = ms; }, {}, prompt.size(), 2, hooks);
+        MlxPrefixCacheHooks hooks{
+            4, prompt.size(), true, [&](std::size_t position) {
+                require(position <= tokens.size(), "checkpoint contains an uncommitted token");
+                const double before = tyloi::profiling::evaluation_ms();
+                snapshots.push_back(model.capture_text_session_state({tokens.begin(), tokens.begin() + position}));
+                checkpoint_eval_ms += tyloi::profiling::evaluation_ms() - before;
+            }};
+        const auto generated = model.generate(
+            prompt, sampling, 8,
+            [&](std::int64_t token) {
+                tokens.push_back(token);
+                return true;
+            },
+            [&](std::size_t, double ms) { prefill_ms = ms; }, {}, prompt.size(), 2, hooks);
         require(checkpoint_eval_ms > 0.0 && prefill_ms >= checkpoint_eval_ms,
-            "prefill timing omitted model evaluation during checkpoint capture");
+                "prefill timing omitted model evaluation during checkpoint capture");
         require(generated == 8 && !snapshots.empty() && snapshots.front().tokens.size() == 3 &&
-            snapshots.back().tokens.size() == tokens.size() - 1,
-            "prefill/output/tail checkpoints were not captured");
+                    snapshots.back().tokens.size() == tokens.size() - 1,
+                "prefill/output/tail checkpoints were not captured");
         auto baseline = make_model();
         std::vector<std::int64_t> expected;
         baseline.generate(prompt, sampling, 8, [&](std::int64_t token) {
@@ -1296,7 +803,7 @@ void test_output_prefix_checkpoints() {
             return true;
         });
         require(std::vector<std::int64_t>(tokens.begin() + prompt.size(), tokens.end()) == expected,
-            "checkpoint scheduling changed greedy tokens");
+                "checkpoint scheduling changed greedy tokens");
         for (const auto& state : snapshots) {
             require(!mtp || state.last_hidden.has_value(), "MTP checkpoint lost the target seam");
             auto restored = make_model(false, false, mtp);
@@ -1308,11 +815,13 @@ void test_output_prefix_checkpoints() {
             auto resume_hooks = hooks;
             resume_hooks.input_tokens = extended.size();
             resume_hooks.capture = [](std::size_t) {};
-            restored.generate(extended, sampling, 4, [&](std::int64_t token) {
-                actual.push_back(token);
-                return true;
-            }, [&](std::size_t count, double) { prefilled = count; }, {}, state.tokens.size(), 2,
-                resume_hooks);
+            restored.generate(
+                extended, sampling, 4,
+                [&](std::int64_t token) {
+                    actual.push_back(token);
+                    return true;
+                },
+                [&](std::size_t count, double) { prefilled = count; }, {}, state.tokens.size(), 2, resume_hooks);
             auto fresh = make_model();
             fresh.generate(extended, sampling, 4, [&](std::int64_t token) {
                 cold.push_back(token);
@@ -1330,9 +839,7 @@ void test_tied_embedding_forward_cache_and_generate() {
     const auto config = test_config(true);
     const auto ids = token_ids({1, 4, 2});
     auto model = make_model(false, true);
-    require(
-        model.config().tie_word_embeddings,
-        "tied model lost tie_word_embeddings config");
+    require(model.config().tie_word_embeddings, "tied model lost tie_word_embeddings config");
     auto actual = model.forward(ids, false);
 
     auto embedding = make_embedding(config);
@@ -1343,78 +850,44 @@ void test_tied_embedding_forward_cache_and_generate() {
     hidden = linear.forward(hidden, 0, false);
     hidden = full.forward(hidden, 0, false);
     auto expected = embedding.project(norm(hidden));
-    require_array_close(
-        std::move(actual),
-        std::move(expected),
-        2.5e-3f,
-        "tied dense embedding projection");
+    require_array_close(std::move(actual), std::move(expected), 2.5e-3f, "tied dense embedding projection");
 
     auto full_model = make_model(false, true);
-    auto full_logits =
-        full_model.forward(token_ids({2, 5, 3}), true);
+    auto full_logits = full_model.forward(token_ids({2, 5, 3}), true);
     auto decode_model = make_model(false, true);
-    auto prefix =
-        decode_model.forward(token_ids({2, 5}), true);
-    auto decoded =
-        decode_model.forward(token_ids({3}), true);
+    auto prefix = decode_model.forward(token_ids({2, 5}), true);
+    auto decoded = decode_model.forward(token_ids({3}), true);
     mlx::core::eval(full_logits, prefix, decoded);
-    require_array_close(
-        std::move(decoded),
-        last_logits(full_logits),
-        3.0e-3f,
-        "tied embedding prefill/decode");
-    require(
-        full_model.cache_position() == 3 &&
-            decode_model.cache_position() == 3,
-        "tied embedding cache position mismatch");
+    require_array_close(std::move(decoded), last_logits(full_logits), 3.0e-3f, "tied embedding prefill/decode");
+    require(full_model.cache_position() == 3 && decode_model.cache_position() == 3,
+            "tied embedding cache position mismatch");
 
     tyloi::metal::MlxSamplingParams sampling;
     sampling.temperature = 0.0;
     std::vector<std::int64_t> generated;
     auto generate_model = make_model(false, true);
-    const auto generated_count = generate_model.generate(
-        {1, 2},
-        sampling,
-        3,
-        [&](std::int64_t token) {
-            generated.push_back(token);
-            return true;
-        });
-    require(
-        generated_count == 3 && generated.size() == 3,
-        "tied embedding generation count mismatch");
-    require(
-        std::all_of(
-            generated.begin(),
-            generated.end(),
-            [](std::int64_t token) {
-                return token >= 0 && token < 8;
-            }),
-        "tied embedding generation produced invalid token");
-    require(
-        generate_model.cache_position() == 4,
-        "tied embedding generation cache progression mismatch");
+    const auto generated_count = generate_model.generate({1, 2}, sampling, 3, [&](std::int64_t token) {
+        generated.push_back(token);
+        return true;
+    });
+    require(generated_count == 3 && generated.size() == 3, "tied embedding generation count mismatch");
+    require(std::all_of(generated.begin(), generated.end(), [](std::int64_t token) { return token >= 0 && token < 8; }),
+            "tied embedding generation produced invalid token");
+    require(generate_model.cache_position() == 4, "tied embedding generation cache progression mismatch");
 
     std::vector<std::int64_t> repeated;
     auto repeat_model = make_model(false, true);
-    const auto repeated_count = repeat_model.generate(
-        {1, 2},
-        sampling,
-        3,
-        [&](std::int64_t token) {
-            repeated.push_back(token);
-            return true;
-        });
-    require(
-        repeated_count == generated_count &&
-            repeated == generated,
-        "tied embedding greedy generation was not deterministic");
+    const auto repeated_count = repeat_model.generate({1, 2}, sampling, 3, [&](std::int64_t token) {
+        repeated.push_back(token);
+        return true;
+    });
+    require(repeated_count == generated_count && repeated == generated,
+            "tied embedding greedy generation was not deterministic");
 }
 
 int uniform_token(float uniform, int vocab) {
     uniform = std::clamp(uniform, 0.0f, 0.99999994f);
-    const float target =
-        uniform * static_cast<float>(vocab);
+    const float target = uniform * static_cast<float>(vocab);
     for (int token = 0; token < vocab; ++token) {
         if (static_cast<float>(token + 1) >= target) {
             return token;
@@ -1427,51 +900,29 @@ void test_generation_greedy_seed_and_penalties() {
     {
         const auto prompt = token_ids({0, 1, 1});
         tyloi::metal::MlxSamplingParams sampling;
-        auto counts =
-            tyloi::metal::mlx_generation_token_counts(
-                    sampling,
-                    prompt,
-                    8);
-        require(
-            !counts.has_value(),
-            "default generation unexpectedly built token counts");
+        auto counts = tyloi::metal::mlx_generation_token_counts(sampling, prompt, 8);
+        require(!counts.has_value(), "default generation unexpectedly built token counts");
 
         sampling.presence_penalty = 0.2;
-        counts =
-            tyloi::metal::mlx_generation_token_counts(
-                    sampling,
-                    prompt,
-                    8);
-        require(
-            counts.has_value(),
-            "presence penalty did not build token counts");
-        require_array_close(
-            mlx::core::astype(
-                *counts,
-                mlx::core::float32),
-            array(
-                {
-                    1.0f,
-                    2.0f,
-                    0.0f,
-                    0.0f,
-                    0.0f,
-                    0.0f,
-                    0.0f,
-                    0.0f,
-                }),
-            0.0f,
-            "prompt token counts");
+        counts = tyloi::metal::mlx_generation_token_counts(sampling, prompt, 8);
+        require(counts.has_value(), "presence penalty did not build token counts");
+        require_array_close(mlx::core::astype(*counts, mlx::core::float32),
+                            array({
+                                1.0f,
+                                2.0f,
+                                0.0f,
+                                0.0f,
+                                0.0f,
+                                0.0f,
+                                0.0f,
+                                0.0f,
+                            }),
+                            0.0f, "prompt token counts");
 
         sampling = {};
         sampling.frequency_penalty = 0.1;
-        require(
-            tyloi::metal::mlx_generation_token_counts(
-                    sampling,
-                    prompt,
-                    8)
-                .has_value(),
-            "frequency penalty did not build token counts");
+        require(tyloi::metal::mlx_generation_token_counts(sampling, prompt, 8).has_value(),
+                "frequency penalty did not build token counts");
     }
 
     {
@@ -1483,9 +934,7 @@ void test_generation_greedy_seed_and_penalties() {
         std::size_t prefill_tokens = 0;
         double prefill_ms = -1.0;
         const auto count = model.generate(
-            {1, 2},
-            sampling,
-            3,
+            {1, 2}, sampling, 3,
             [&](std::int64_t token) {
                 generated.push_back(token);
                 return true;
@@ -1495,53 +944,30 @@ void test_generation_greedy_seed_and_penalties() {
                 prefill_tokens = tokens;
                 prefill_ms = elapsed_ms;
             });
-        require(
-            count == 3 &&
-                generated ==
-                    std::vector<std::int64_t>({0, 0, 0}),
-            "greedy generation mismatch");
-        require(
-            prefill_calls == 1 &&
-                prefill_tokens == 2 &&
-                prefill_ms >= 0.0,
-            "Qwen3.5 prefill callback mismatch");
-        require(
-            model.cache_position() == 4,
-            "generation did not use one prefill plus token decode");
+        require(count == 3 && generated == std::vector<std::int64_t>({0, 0, 0}), "greedy generation mismatch");
+        require(prefill_calls == 1 && prefill_tokens == 2 && prefill_ms >= 0.0, "Qwen3.5 prefill callback mismatch");
+        require(model.cache_position() == 4, "generation did not use one prefill plus token decode");
 
         generated.clear();
-        const auto repeated_count = model.generate(
-            {1, 2},
-            sampling,
-            3,
-            [&](std::int64_t token) {
-                generated.push_back(token);
-                return true;
-            });
-        require(
-            repeated_count == 3 &&
-                generated ==
-                    std::vector<std::int64_t>({0, 0, 0}) &&
-                model.cache_position() == 4,
-            "reused generation cache did not reset to zero state");
+        const auto repeated_count = model.generate({1, 2}, sampling, 3, [&](std::int64_t token) {
+            generated.push_back(token);
+            return true;
+        });
+        require(repeated_count == 3 && generated == std::vector<std::int64_t>({0, 0, 0}) && model.cache_position() == 4,
+                "reused generation cache did not reset to zero state");
     }
 
     {
-        constexpr std::uint64_t seed =
-            0x51f15eeda55a1234ULL;
+        constexpr std::uint64_t seed = 0x51f15eeda55a1234ULL;
         auto model = make_model(true);
         tyloi::metal::MlxSamplingParams sampling;
         sampling.temperature = 1.0;
         sampling.seed = seed;
         std::vector<std::int64_t> generated;
-        const auto count = model.generate(
-            {0, 1},
-            sampling,
-            4,
-            [&](std::int64_t token) {
-                generated.push_back(token);
-                return true;
-            });
+        const auto count = model.generate({0, 1}, sampling, 4, [&](std::int64_t token) {
+            generated.push_back(token);
+            return true;
+        });
         require(count == 4, "seeded generation count mismatch");
 
         std::mt19937_64 rng(seed);
@@ -1550,22 +976,14 @@ void test_generation_greedy_seed_and_penalties() {
         for (int index = 0; index < 4; ++index) {
             expected.push_back(uniform_token(uniform(rng), 8));
         }
-        require(
-            generated == expected,
-            "generation seed did not match persistent CUDA RNG stream");
+        require(generated == expected, "generation seed did not match persistent CUDA RNG stream");
 
         std::vector<std::int64_t> repeated;
-        const auto repeated_count = model.generate(
-            {0, 1},
-            sampling,
-            4,
-            [&](std::int64_t token) {
-                repeated.push_back(token);
-                return true;
-            });
-        require(
-            repeated_count == 4 && repeated == generated,
-            "generation seed was not reset per request");
+        const auto repeated_count = model.generate({0, 1}, sampling, 4, [&](std::int64_t token) {
+            repeated.push_back(token);
+            return true;
+        });
+        require(repeated_count == 4 && repeated == generated, "generation seed was not reset per request");
     }
 
     {
@@ -1576,19 +994,12 @@ void test_generation_greedy_seed_and_penalties() {
         sampling.frequency_penalty = 0.1;
         sampling.repetition_penalty = 2.0;
         std::vector<std::int64_t> generated;
-        const auto count = model.generate(
-            {0, 1},
-            sampling,
-            3,
-            [&](std::int64_t token) {
-                generated.push_back(token);
-                return true;
-            });
-        require(
-            count == 3 &&
-                generated ==
-                    std::vector<std::int64_t>({2, 3, 4}),
-            "generation did not include prompt and generated token counts");
+        const auto count = model.generate({0, 1}, sampling, 3, [&](std::int64_t token) {
+            generated.push_back(token);
+            return true;
+        });
+        require(count == 3 && generated == std::vector<std::int64_t>({2, 3, 4}),
+                "generation did not include prompt and generated token counts");
     }
 }
 
@@ -1598,23 +1009,14 @@ void test_callback_stop_count() {
     sampling.temperature = 0.0;
     int callback_calls = 0;
     std::int64_t sampled = -1;
-    const auto count = model.generate(
-        {3, 4, 5},
-        sampling,
-        10,
-        [&](std::int64_t token) {
-            ++callback_calls;
-            sampled = token;
-            return false;
-        });
-    require(
-        count == 1 &&
-            callback_calls == 1 &&
-            sampled == 0,
-        "callback=false token was not counted before immediate stop");
-    require(
-        model.cache_position() == 3,
-        "callback=false performed an extra decode");
+    const auto count = model.generate({3, 4, 5}, sampling, 10, [&](std::int64_t token) {
+        ++callback_calls;
+        sampled = token;
+        return false;
+    });
+    require(count == 1 && callback_calls == 1 && sampled == 0,
+            "callback=false token was not counted before immediate stop");
+    require(model.cache_position() == 3, "callback=false performed an extra decode");
 }
 
 void test_decode_pipeline_rollback() {
@@ -1622,45 +1024,55 @@ void test_decode_pipeline_rollback() {
     tyloi::metal::MlxSamplingParams sampling;
     sampling.temperature = 0.f;
     const std::vector<std::int64_t> prompt{3, 4, 5};
-    for (const bool prefix : {false, true}) for (const bool throwing : {false, true})
-        for (const int stop : {1, 3}) {
-        auto model = make_model();
-        std::vector<std::int64_t> tokens = prompt;
-        bool caught = false;
-        tyloi::metal::MlxPrefixCacheHooks hooks;
-        if (prefix) hooks = {4, prompt.size(), true, [&](std::size_t position) {
-            require(position <= tokens.size(), "decode lookahead checkpoint captured an uncommitted token");
-            (void)model.capture_text_session_state({tokens.begin(), tokens.begin() + position});
-        }};
-        try {
-            const auto count = model.generate(prompt, sampling, 8, [&](std::int64_t token) {
-                tokens.push_back(token);
-                if (tokens.size() - prompt.size() < std::size_t(stop)) return true;
-                if (throwing) throw std::runtime_error("decode-pipeline-test-stop");
-                return false;
-            }, {}, {}, std::nullopt, 2, hooks);
-            require(!throwing && count == stop, "decode lookahead changed the cancellation count");
-        } catch (const std::runtime_error& error) {
-            if (std::string(error.what()) != "decode-pipeline-test-stop") throw;
-            caught = true;
-        }
-        require(caught == throwing && model.cache_position() == int(tokens.size()) - 1,
-            "decode lookahead did not restore the committed cache position");
-        tokens.pop_back();
-        auto reference = make_model();
-        auto prefill = reference.forward(token_ids({3, 4}), true);
-        prefill.eval();
-        prefill = reference.forward(token_ids({5}), true);
-        prefill.eval();
-        for (std::size_t index = prompt.size(); index < tokens.size(); ++index) {
-            prefill = reference.forward(token_ids({int(tokens[index])}), true);
-            prefill.eval();
-        }
-        auto actual = model.forward(token_ids({6}), true);
-        auto expected = reference.forward(token_ids({6}), true);
-        eval(actual, expected);
-        require_array_close(actual, expected, 1e-5f, "decode lookahead cancellation changed recurrent/KV state");
-    }
+    for (const bool prefix : {false, true})
+        for (const bool throwing : {false, true})
+            for (const int stop : {1, 3}) {
+                auto model = make_model();
+                std::vector<std::int64_t> tokens = prompt;
+                bool caught = false;
+                tyloi::metal::MlxPrefixCacheHooks hooks;
+                if (prefix)
+                    hooks = {4, prompt.size(), true, [&](std::size_t position) {
+                                 require(position <= tokens.size(),
+                                         "decode lookahead checkpoint captured an uncommitted token");
+                                 (void)model.capture_text_session_state({tokens.begin(), tokens.begin() + position});
+                             }};
+                try {
+                    const auto count = model.generate(
+                        prompt, sampling, 8,
+                        [&](std::int64_t token) {
+                            tokens.push_back(token);
+                            if (tokens.size() - prompt.size() < std::size_t(stop))
+                                return true;
+                            if (throwing)
+                                throw std::runtime_error("decode-pipeline-test-stop");
+                            return false;
+                        },
+                        {}, {}, std::nullopt, 2, hooks);
+                    require(!throwing && count == stop, "decode lookahead changed the cancellation count");
+                } catch (const std::runtime_error& error) {
+                    if (std::string(error.what()) != "decode-pipeline-test-stop")
+                        throw;
+                    caught = true;
+                }
+                require(caught == throwing && model.cache_position() == int(tokens.size()) - 1,
+                        "decode lookahead did not restore the committed cache position");
+                tokens.pop_back();
+                auto reference = make_model();
+                auto prefill = reference.forward(token_ids({3, 4}), true);
+                prefill.eval();
+                prefill = reference.forward(token_ids({5}), true);
+                prefill.eval();
+                for (std::size_t index = prompt.size(); index < tokens.size(); ++index) {
+                    prefill = reference.forward(token_ids({int(tokens[index])}), true);
+                    prefill.eval();
+                }
+                auto actual = model.forward(token_ids({6}), true);
+                auto expected = reference.forward(token_ids({6}), true);
+                eval(actual, expected);
+                require_array_close(actual, expected, 1e-5f,
+                                    "decode lookahead cancellation changed recurrent/KV state");
+            }
 }
 
 void test_generation_context_boundary() {
@@ -1672,87 +1084,51 @@ void test_generation_context_boundary() {
     tyloi::metal::MlxSamplingParams sampling;
     sampling.temperature = 0.0;
     int callback_calls = 0;
-    const auto count = model.generate(
-        prompt,
-        sampling,
-        5,
-        [&](std::int64_t) {
-            ++callback_calls;
-            return true;
-        });
-    require(
-        count == 1 && callback_calls == 1,
-        "full-context generation sampled beyond the final logits");
-    require(
-        model.cache_position() == 32,
-        "full-context generation forwarded into a full cache");
+    const auto count = model.generate(prompt, sampling, 5, [&](std::int64_t) {
+        ++callback_calls;
+        return true;
+    });
+    require(count == 1 && callback_calls == 1, "full-context generation sampled beyond the final logits");
+    require(model.cache_position() == 32, "full-context generation forwarded into a full cache");
 
     prompt.resize(30);
     callback_calls = 0;
-    const auto shorter_count = model.generate(
-        prompt,
-        sampling,
-        5,
-        [&](std::int64_t) {
-            ++callback_calls;
-            return true;
-        });
-    require(
-        shorter_count == 3 && callback_calls == 3,
-        "generation context limit did not include the final sampled token");
-    require(
-        model.cache_position() == 32,
-        "bounded generation did not stop at full cache");
+    const auto shorter_count = model.generate(prompt, sampling, 5, [&](std::int64_t) {
+        ++callback_calls;
+        return true;
+    });
+    require(shorter_count == 3 && callback_calls == 3,
+            "generation context limit did not include the final sampled token");
+    require(model.cache_position() == 32, "bounded generation did not stop at full cache");
 }
 
 void test_validation() {
     const auto tied_config = test_config(true);
     bool separate_tied_output_rejected = false;
     try {
-        (void)MlxQwen35CausalLm(
-            tied_config,
-            make_embedding(tied_config),
-            make_layers(tied_config),
-            hidden_norm(tied_config),
-            make_output(tied_config, false),
-            mlx::core::float32);
+        (void)MlxQwen35CausalLm(tied_config, make_embedding(tied_config), make_layers(tied_config),
+                                hidden_norm(tied_config), make_output(tied_config, false), mlx::core::float32);
     } catch (const std::runtime_error& error) {
         separate_tied_output_rejected =
-            std::string(error.what()).find(
-                "must not provide a separate") !=
-            std::string::npos;
+            std::string(error.what()).find("must not provide a separate") != std::string::npos;
     }
-    require(
-        separate_tied_output_rejected,
-        "tied model accepted a separate output weight");
+    require(separate_tied_output_rejected, "tied model accepted a separate output weight");
 
     const auto untied_config = test_config(false);
     bool missing_untied_output_rejected = false;
     try {
-        (void)MlxQwen35CausalLm(
-            untied_config,
-            make_embedding(untied_config),
-            make_layers(untied_config),
-            hidden_norm(untied_config),
-            std::nullopt,
-            mlx::core::float32);
+        (void)MlxQwen35CausalLm(untied_config, make_embedding(untied_config), make_layers(untied_config),
+                                hidden_norm(untied_config), std::nullopt, mlx::core::float32);
     } catch (const std::runtime_error& error) {
         missing_untied_output_rejected =
-            std::string(error.what()).find(
-                "require an output weight") !=
-            std::string::npos;
+            std::string(error.what()).find("require an output weight") != std::string::npos;
     }
-    require(
-        missing_untied_output_rejected,
-        "untied model accepted a missing output weight");
+    require(missing_untied_output_rejected, "untied model accepted a missing output weight");
 
     auto model = make_model();
     bool empty_prompt_rejected = false;
     try {
-        (void)model.generate(
-            {},
-            tyloi::metal::MlxSamplingParams{},
-            1);
+        (void)model.generate({}, tyloi::metal::MlxSamplingParams{}, 1);
     } catch (const std::invalid_argument&) {
         empty_prompt_rejected = true;
     }
@@ -1760,55 +1136,66 @@ void test_validation() {
 
     bool invalid_token_rejected = false;
     try {
-        (void)model.generate(
-            {8},
-            tyloi::metal::MlxSamplingParams{},
-            1);
+        (void)model.generate({8}, tyloi::metal::MlxSamplingParams{}, 1);
     } catch (const std::invalid_argument&) {
         invalid_token_rejected = true;
     }
-    require(
-        invalid_token_rejected,
-        "out-of-range prompt token was accepted");
+    require(invalid_token_rejected, "out-of-range prompt token was accepted");
 }
 
 void test_auxiliary_capture_and_verification() {
     using namespace mlx::core;
     auto captured_model = make_model();
     captured_model.set_hidden_capture_layers({0, 1});
-    const auto result = captured_model.forward_embeddings_with_hidden(captured_model.embed_tokens(token_ids({1, 2, 3})), true);
+    const auto result =
+        captured_model.forward_embeddings_with_hidden(captured_model.embed_tokens(token_ids({1, 2, 3})), true);
     const auto features = captured_model.take_hidden_capture();
     require(features && features->shape() == Shape{1, 3, 8}, "auxiliary hidden capture shape differs");
-    require(all(slice(*features, {0, 0, 4}, {1, 3, 8}) == result.second).item<bool>(), "auxiliary final layer changed hidden values");
+    require(all(slice(*features, {0, 0, 4}, {1, 3, 8}) == result.second).item<bool>(),
+            "auxiliary final layer changed hidden values");
     require(!captured_model.take_hidden_capture(), "auxiliary hidden capture was not consumed");
-    for (const auto& layers : {std::vector<int>{-1}, std::vector<int>{2}, std::vector<int>{1, 0}, std::vector<int>{0, 0}}) {
+    for (const auto& layers :
+         {std::vector<int>{-1}, std::vector<int>{2}, std::vector<int>{1, 0}, std::vector<int>{0, 0}}) {
         bool rejected = false;
-        try { captured_model.set_hidden_capture_layers(layers); } catch (const std::invalid_argument&) { rejected = true; }
+        try {
+            captured_model.set_hidden_capture_layers(layers);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
         require(rejected, "invalid auxiliary hidden layer accepted");
     }
-    for (int depth = 1; depth <= 7; ++depth) for (int accepted = 0; accepted <= depth; ++accepted) {
-        auto target = make_model(), reference = make_model();
-        target.set_hidden_capture_layers({0, 1});
-        reference.set_hidden_capture_layers({0, 1});
-        const auto first = target.prefill_logits(token_ids({1, 2}));
-        const auto expected = reference.forward(token_ids({1, 2}), true);
-        const auto target_features = target.take_hidden_capture(), reference_features = reference.take_hidden_capture();
-        const auto manual = reference.project_hidden_logits(hidden_norm(test_config())(slice(*reference_features, {0, 1, 4}, {1, 2, 8})));
-        require(all(*target_features == *reference_features).item<bool>(), "speculative prefill changed backbone hidden values");
-        require(all(first == manual).item<bool>(), "speculative prefill changed the independently projected final hidden state");
-        std::vector<int> ids;
-        for (int i = 0; i <= depth; ++i) ids.push_back((3 + i) % 8);
-        const auto verified = target.verify_tokens(array(ids.begin(), {1, depth + 1}, int32));
-        eval(verified);
-        require(verified.shape() == Shape{1, depth + 1, 8}, "verification logits shape differs");
-        const auto window = target.take_hidden_capture();
-        require(window && window->shape() == Shape{1, depth + 1, 8}, "verification hidden capture missing");
-        target.resolve_verified_tokens(accepted, depth);
-        reference.forward(array(ids.begin(), {1, accepted + 1}, int32), true).eval();
-        require(target.cache_position() == reference.cache_position(), "verification rollback cache position differs");
-        const auto actual_next = target.forward(token_ids({6}), true), expected_next = reference.forward(token_ids({6}), true);
-        require(max(abs(actual_next - expected_next)).item<float>() < 1e-4f, "verification rollback changed subsequent logits");
-    }
+    for (int depth = 1; depth <= 7; ++depth)
+        for (int accepted = 0; accepted <= depth; ++accepted) {
+            auto target = make_model(), reference = make_model();
+            target.set_hidden_capture_layers({0, 1});
+            reference.set_hidden_capture_layers({0, 1});
+            const auto first = target.prefill_logits(token_ids({1, 2}));
+            const auto expected = reference.forward(token_ids({1, 2}), true);
+            const auto target_features = target.take_hidden_capture(),
+                       reference_features = reference.take_hidden_capture();
+            const auto manual = reference.project_hidden_logits(
+                hidden_norm(test_config())(slice(*reference_features, {0, 1, 4}, {1, 2, 8})));
+            require(all(*target_features == *reference_features).item<bool>(),
+                    "speculative prefill changed backbone hidden values");
+            require(all(first == manual).item<bool>(),
+                    "speculative prefill changed the independently projected final hidden state");
+            std::vector<int> ids;
+            for (int i = 0; i <= depth; ++i)
+                ids.push_back((3 + i) % 8);
+            const auto verified = target.verify_tokens(array(ids.begin(), {1, depth + 1}, int32));
+            eval(verified);
+            require(verified.shape() == Shape{1, depth + 1, 8}, "verification logits shape differs");
+            const auto window = target.take_hidden_capture();
+            require(window && window->shape() == Shape{1, depth + 1, 8}, "verification hidden capture missing");
+            target.resolve_verified_tokens(accepted, depth);
+            reference.forward(array(ids.begin(), {1, accepted + 1}, int32), true).eval();
+            require(target.cache_position() == reference.cache_position(),
+                    "verification rollback cache position differs");
+            const auto actual_next = target.forward(token_ids({6}), true),
+                       expected_next = reference.forward(token_ids({6}), true);
+            require(max(abs(actual_next - expected_next)).item<float>() < 1e-4f,
+                    "verification rollback changed subsequent logits");
+        }
 }
 
 } // namespace
@@ -1816,23 +1203,17 @@ void test_auxiliary_capture_and_verification() {
 int main(int argc, char** argv) {
     try {
 #ifdef TYLOINFER_MLX_METALLIB_DEFAULT
-        mlx::core::metal::set_metallib_path(
-            TYLOINFER_MLX_METALLIB_DEFAULT);
-        mlx::core::set_default_device(
-            mlx::core::Device::gpu);
+        mlx::core::metal::set_metallib_path(TYLOINFER_MLX_METALLIB_DEFAULT);
+        mlx::core::set_default_device(mlx::core::Device::gpu);
 #endif
         if (argc == 2) {
             const tyloi::metal::MfqContainer container(argv[1]);
             const auto config = Qwen35Config::from_mfq(container);
-            auto mtp = MlxQwen35MtpModule::load_if_present(
-                container,
-                config,
-                tyloi::metal::Qwen35TensorNames::canonical());
+            auto mtp =
+                MlxQwen35MtpModule::load_if_present(container, config, tyloi::metal::Qwen35TensorNames::canonical());
             require(mtp.has_value(), "real MFQ MTP head was not loaded");
-            require(
-                mtp->layer_count() ==
-                    static_cast<std::size_t>(config.mtp_num_hidden_layers),
-                "real MFQ MTP layer count mismatch");
+            require(mtp->layer_count() == static_cast<std::size_t>(config.mtp_num_hidden_layers),
+                    "real MFQ MTP layer count mismatch");
             std::cout << "MFQ C++ Qwen3.5 MTP container load passed\n";
             return 0;
         }
@@ -1859,14 +1240,10 @@ int main(int argc, char** argv) {
         test_auxiliary_capture_and_verification();
         test_generation_context_boundary();
         test_validation();
-        std::cout
-            << "MFQ C++ Qwen3.5 mixed causal LM tests passed\n";
+        std::cout << "MFQ C++ Qwen3.5 mixed causal LM tests passed\n";
         return 0;
     } catch (const std::exception& error) {
-        std::cerr
-            << "MFQ C++ Qwen3.5 causal LM test failed: "
-            << error.what()
-            << '\n';
+        std::cerr << "MFQ C++ Qwen3.5 causal LM test failed: " << error.what() << '\n';
         return 1;
     }
 }

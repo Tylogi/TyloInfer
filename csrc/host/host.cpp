@@ -98,21 +98,21 @@ struct Instance {
         request.cancelled = true;
         request.since = Clock::now();
         if (request.registered)
-            control->send(
-                {{"op", "request.cancel"}, {"id", "@cancel"}, {"params", {{"target_id", id}}}});
+            control->send({{"op", "request.cancel"}, {"id", "@cancel"}, {"params", {{"target_id", id}}}});
     }
     void shutdown() {
         // Queue orderly shutdown behind the last inference command. The unload
         // watchdog can still terminate a stalled worker independently.
-        if (!inference->send({{"op", "shutdown"}})) child->kill();
+        if (!inference->send({{"op", "shutdown"}}))
+            child->kill();
     }
     json snapshot;
     Clock::time_point captured;
     uint64_t sequence = 0;
     Instance(const json& params, const std::string& request)
-        : id("e-" + request), model(params.at("model")), load(request),
-          bytes(params.value("bytes", uint64_t{})), estimate(params.value("estimate", uint64_t{})),
-          devices(params.value("devices", std::vector<std::string>{})) {}
+        : id("e-" + request), model(params.at("model")), load(request), bytes(params.value("bytes", uint64_t{})),
+          estimate(params.value("estimate", uint64_t{})), devices(params.value("devices", std::vector<std::string>{})) {
+    }
 };
 using Worker = std::shared_ptr<Instance>;
 
@@ -145,13 +145,10 @@ class Host {
         refresh_requested = true;
         sample_wakeup.notify_one();
     }
-    bool stale_sample() const {
-        return sampled_epoch != memory_epoch || Clock::now() - sampled > 1s;
-    }
+    bool stale_sample() const { return sampled_epoch != memory_epoch || Clock::now() - sampled > 1s; }
     void hardware_reply(const std::string& id) {
         auto result = machine;
-        result["sample_age_ms"] =
-            std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - sampled).count();
+        result["sample_age_ms"] = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - sampled).count();
         result["sequence"] = sample_sequence;
         result["stale"] = stale_sample();
         result["engines"] = instances.size();
@@ -171,8 +168,7 @@ class Host {
         control.send(
             {{"type", "error"},
              {"id", id},
-             {"error",
-              {{"code", code}, {"message", message}, {"status_code", status}, {"retryable", status >= 500}}}});
+             {"error", {{"code", code}, {"message", message}, {"status_code", status}, {"retryable", status >= 500}}}});
     }
     [[noreturn]] void stop() {
         if (!stopping.exchange(true)) {
@@ -237,9 +233,8 @@ class Host {
                             auto& request = w->active.at(id);
                             request.registered = true;
                             if (request.cancelled)
-                                w->control->send({{"op", "request.cancel"},
-                                                  {"id", "@cancel"},
-                                                  {"params", {{"target_id", id}}}});
+                                w->control->send(
+                                    {{"op", "request.cancel"}, {"id", "@cancel"}, {"params", {{"target_id", id}}}});
                             continue;
                         }
                         if (event == "request.released") {
@@ -258,7 +253,8 @@ class Host {
         // A draining worker closes its pipes on normal exit. The unload watchdog
         // still owns the deadline if teardown stalls.
         std::lock_guard lock(mutex);
-        if (!w->stopping || !w->ready) w->child->kill();
+        if (!w->stopping || !w->ready)
+            w->child->kill();
     }
     void publish_reservations() {
         auto data = json::object();
@@ -270,8 +266,8 @@ class Host {
         try {
             auto args = params.at("args").get<std::vector<std::string>>();
             args.insert(args.begin(), "--worker");
-            auto child = std::make_unique<Child>(
-                engine, args, params.at("environment").get<std::map<std::string, std::string>>());
+            auto child = std::make_unique<Child>(engine, args,
+                                                 params.at("environment").get<std::map<std::string, std::string>>());
             std::lock_guard lock(mutex);
             w->child = std::move(child);
             w->control.emplace(w->child->control, [ptr = w->child.get()] { ptr->kill(); });
@@ -406,7 +402,7 @@ class Host {
         {
             std::lock_guard lock(inspection_mutex);
             auto pending = std::find_if(inspections.begin(), inspections.end(),
-                [&](const ModelRequest& request) { return request.id == target; });
+                                        [&](const ModelRequest& request) { return request.id == target; });
             if (pending != inspections.end()) {
                 queued_bytes -= pending->bytes;
                 inspections.erase(pending);
@@ -414,7 +410,8 @@ class Host {
             }
         }
         // A worker that already owns the request finishes it normally.
-        if (removed) error(target, "cancelled", "Model request cancelled", 499);
+        if (removed)
+            error(target, "cancelled", "Model request cancelled", 499);
         reply(id, {{"removed", removed}});
     }
     void prepare_models() {
@@ -423,20 +420,28 @@ class Host {
             {
                 std::unique_lock lock(inspection_mutex);
                 inspection_ready.wait(lock, [this] { return !inspections.empty(); });
-                if (stopping) return;
+                if (stopping)
+                    return;
                 request = std::move(inspections.front());
                 inspections.pop_front();
                 queued_bytes -= request.bytes;
             }
             const auto& [id, op, params, bytes] = request;
             try {
-                if (op == "model.plan_media") reply(id, media::plan(params));
-                else if (op == "model.prepare") reply(id, media::prepare(params));
-                else if (op == "model.decode_tokens") reply(id, decode_cache(params));
-                else reply(id, inspect_model(params));
+                if (op == "model.plan_media")
+                    reply(id, media::plan(params));
+                else if (op == "model.prepare")
+                    reply(id, media::prepare(params));
+                else if (op == "model.decode_tokens")
+                    reply(id, decode_cache(params));
+                else
+                    reply(id, inspect_model(params));
             } catch (const std::exception& e) {
-                error(id, (op == "model.prepare" || op == "model.plan_media") ? "media_invalid" :
-                          op == "model.decode_tokens" ? "cache_decode_failed" : "model_inspection_failed", e.what(), 422);
+                error(id,
+                      (op == "model.prepare" || op == "model.plan_media") ? "media_invalid"
+                      : op == "model.decode_tokens"                       ? "cache_decode_failed"
+                                                                          : "model_inspection_failed",
+                      e.what(), 422);
             }
         }
     }
@@ -444,10 +449,11 @@ class Host {
         std::vector<std::filesystem::path> companions;
         for (auto& path : params.at("companions"))
             companions.emplace_back(path_from_utf8(path.get<std::string>()));
-        const auto source = open_model_source(path_from_utf8(params.at("path").get<std::string>()),
-                                              std::move(companions));
+        const auto source =
+            open_model_source(path_from_utf8(params.at("path").get<std::string>()), std::move(companions));
         auto result = inspect(*source, params.value("config", ""));
-        if (params.value("analysis", false)) analyze(*source, result);
+        if (params.value("analysis", false))
+            analyze(*source, result);
         auto& tensors = result.at("tensors");
         result["tensor_count"] = tensors.size();
         if (!params.value("include_tensors", false)) {
@@ -480,7 +486,8 @@ class Host {
             return error(id, "runtime_protocol", "Invalid host request", 400);
         if (!commands && (op == "request.cancel" || op == "shutdown"))
             return error(id, "runtime_protocol", "Control command on inference channel", 400);
-        if (commands && (op == "model.plan_media" || op == "model.prepare" || op == "model.inspect" || op == "model.decode_tokens"))
+        if (commands &&
+            (op == "model.plan_media" || op == "model.prepare" || op == "model.inspect" || op == "model.decode_tokens"))
             return model_request(id, std::move(params), op, bytes);
         if (commands && op == "model.cancel")
             return cancel_model_request(id, params.at("target_id").get<std::string>());
@@ -500,7 +507,8 @@ class Host {
             return load(id, params);
         if (commands && op == "engine.abort_load") {
             for (auto& [key, w] : instances) {
-                if (!w->ready && !w->stopping && w->unload.empty() && w->load == params.at("target_id").get<std::string>()) {
+                if (!w->ready && !w->stopping && w->unload.empty() &&
+                    w->load == params.at("target_id").get<std::string>()) {
                     w->stopping = true;
                     w->unload = id;
                     if (w->child)
@@ -538,19 +546,15 @@ class Host {
             }
             if (op == "engine.status" || op == "status") {
                 auto data = w->snapshot;
-                auto age =
-                    std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - w->captured).count() +
-                    data.value("runtime_metrics_age_ms", 0.0);
+                auto age = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - w->captured).count() +
+                           data.value("runtime_metrics_age_ms", 0.0);
                 data["instance_id"] = w->id;
                 data["sequence"] = w->sequence;
                 data["sample_age_ms"] = age;
                 data["stale"] = age > 500;
                 if (data.contains("activity"))
                     data["activity"]["instance_id"] = w->id;
-                control.send({{"type", "result"},
-                              {"id", id},
-                              {"instance_id", w->id},
-                              {"data", std::move(data)}});
+                control.send({{"type", "result"}, {"id", id}, {"instance_id", w->id}, {"data", std::move(data)}});
                 return;
             } else if (op != "health")
                 return error(id, "unsupported_operation", "Invalid control operation", 400);
@@ -564,14 +568,13 @@ class Host {
         }
         if (!(commands ? w->control : w->inference)->send(frame, std::move(ordered))) {
             w->active.erase(id);
-            control.send({{"type", "error"},
-                          {"id", id},
-                          {"instance_id", w->id},
-                          {"rejected", true},
-                          {"error",
-                           {{"code", "runtime_backpressure"},
-                            {"message", "Worker input queue full"},
-                            {"status_code", 503}}}});
+            control.send(
+                {{"type", "error"},
+                 {"id", id},
+                 {"instance_id", w->id},
+                 {"rejected", true},
+                 {"error",
+                  {{"code", "runtime_backpressure"}, {"message", "Worker input queue full"}, {"status_code", 503}}}});
         }
     }
     void read_client(bool commands) {
@@ -599,13 +602,14 @@ class Host {
         stop();
     }
 
-public:
+  public:
     Host(std::string engine, const json& hello)
         : engine(std::move(engine)), control_fd(connect_channel(hello, "control")),
           inference_fd(connect_channel(hello, "inference")), control(control_fd, [this] { stop(); }),
           inference(inference_fd, [this] { stop(); }), machine(hardware()), sampled(Clock::now()) {}
     [[noreturn]] void run() {
-        for (int i = 0; i < 2; ++i) std::thread(&Host::prepare_models, this).detach();
+        for (int i = 0; i < 2; ++i)
+            std::thread(&Host::prepare_models, this).detach();
         std::thread([this] {
             std::cin.get();
             stop();

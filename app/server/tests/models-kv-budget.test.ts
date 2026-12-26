@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -34,7 +35,10 @@ type OracleResult = { value: Budget | number; error?: never } | { error: string;
 const fixtures = new Map(
   (
     JSON.parse(
-      readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'models-kv-budget.fixtures.json'), 'utf8'),
+      readFileSync(
+        join(dirname(fileURLToPath(import.meta.url)), 'models-kv-budget.fixtures.json'),
+        'utf8',
+      ),
     ) as { case: OracleCase; result: OracleResult }[]
   ).map((entry) => [caseKey(entry.case), entry.result]),
 );
@@ -75,7 +79,7 @@ function compare(input: OracleCase, expected: OracleResult): void {
       (error: unknown) => {
         assert.ok(error instanceof Error, label);
         const code = expected.error.split(':', 1)[0];
-        if (/^(qsa_|kv_)/.test(code))
+        if (code && /^(qsa_|kv_)/.test(code))
           assert.equal((error as Error & { code?: string }).code, code, label);
         return true;
       },
@@ -107,7 +111,9 @@ function compare(input: OracleCase, expected: OracleResult): void {
 async function compareCases(cases: OracleCase[]): Promise<void> {
   const results = await oracle(cases);
   assert.equal(results.length, cases.length);
-  cases.forEach((input, index) => { compare(input, results[index]!); });
+  cases.forEach((input, index) => {
+    compare(input, results[index]!);
+  });
 }
 
 // These geometry values are also used by the existing Python numerical tests.
@@ -208,7 +214,7 @@ test('KV interpolation matches the Python curve at anchors, boundaries and inter
   const expected = await oracle(contexts.map((context) => ({ operation: 'fraction', context })));
   const budget = new KvBudget({}, null);
   contexts.forEach((context, index) => {
-    const result = expected[index];
+    const result = itemAt(expected, index);
     assert.equal(result.error, undefined);
     assert.ok(
       Math.abs(budget.tier(context, 0, 0).fraction - (result.value as number)) <=
@@ -291,11 +297,18 @@ test('QSA padded head dimensions, explicit layer schedules and predictor layers 
 });
 
 test('indexed attention consumes the same block budget as a full QSA layer', () => {
-  const estimate = (kind: string) => new KvBudget(inspection({
-    num_hidden_layers: 3, layer_types: ['linear_attention', kind, 'full_attention'],
-  }), null).qsa(4096, { kvPlacement: 'ram' }, 'affine8');
+  const estimate = (kind: string) =>
+    new KvBudget(
+      inspection({
+        num_hidden_layers: 3,
+        layer_types: ['linear_attention', kind, 'full_attention'],
+      }),
+      null,
+    ).qsa(4096, { kvPlacement: 'ram' }, 'affine8');
   assert.deepEqual(estimate('indexed_attention'), estimate('full_attention'));
-  assert.ok(estimate('indexed_attention').ramRequiredBytes > estimate('linear_attention').ramRequiredBytes);
+  assert.ok(
+    estimate('indexed_attention').ramRequiredBytes > estimate('linear_attention').ramRequiredBytes,
+  );
 });
 
 test('dense QSA uses its explicit shared cache, while private cache is charged once per layer', async () => {
@@ -368,7 +381,7 @@ test('QSA fails for absent layout, unsupported geometry and a GPU budget below s
     mode: 'tq4',
     inspection: inspection(),
   };
-  const expected = (await oracle([baseline]))[0];
+  const expected = itemAt(await oracle([baseline]), 0);
   assert.equal(expected.error, undefined);
   const required = (expected.value as Budget).gpuBudgetBytes;
   await compareCases(
@@ -404,7 +417,7 @@ test('checkpoint KV capacity matches Python for placement, fractional quantizati
 
 test('checkpoint budgets reject unsupported dynamic placement, missing profiles and insufficient GPU capacity', async () => {
   const missingGeometry = structuredClone(profile);
-  delete missingGeometry.components[0].head_dimension;
+  delete itemAt(missingGeometry.components, 0).head_dimension;
   const cases: OracleCase[] = [
     { operation: 'checkpoint', context: 4096, profile: null },
     {
@@ -445,7 +458,7 @@ test('checkpoint budgets reject unsupported dynamic placement, missing profiles 
     profile,
     settings: { kvPlacement: 'vram' },
   };
-  const expected = (await oracle([baseline]))[0];
+  const expected = itemAt(await oracle([baseline]), 0);
   assert.equal(expected.error, undefined);
   const { indexerBytes, rawBytes } = expected.value as Budget;
   await compareCases([

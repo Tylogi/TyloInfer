@@ -1,3 +1,4 @@
+import { itemAt } from '../../../shared/tests/itemAt.ts';
 
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -40,7 +41,9 @@ describe('语音音量独立订阅', () => {
     resetVoiceLevel();
   });
 
-  afterEach(() => { resetVoiceLevel(); });
+  afterEach(() => {
+    resetVoiceLevel();
+  });
 
   it('仅在音量改变时更新订阅者，不触发会话 hook 重渲染', () => {
     let conversationRenders = 0;
@@ -55,12 +58,16 @@ describe('语音音量独立订阅', () => {
     });
     const before = conversationRenders;
 
-    act(() => { mockControllers[0].callbacks.onLevel(0.6); });
+    act(() => {
+      itemAt(mockControllers, 0).callbacks.onLevel(0.6);
+    });
     expect(level.result.current).toBe(0.6);
     expect(conversationRenders).toBe(before);
     const afterChange = levelRenders;
 
-    act(() => { mockControllers[0].callbacks.onLevel(0.6); });
+    act(() => {
+      itemAt(mockControllers, 0).callbacks.onLevel(0.6);
+    });
     expect(levelRenders).toBe(afterChange);
     expect(conversationRenders).toBe(before);
     conversation.unmount();
@@ -74,27 +81,39 @@ describe('语音音量独立订阅', () => {
       { initialProps: { sessionId: 'session-a', revision: 1 } },
     );
 
-    act(() => { mockControllers[0].callbacks.onLevel(0.8); });
+    act(() => {
+      itemAt(mockControllers, 0).callbacks.onLevel(0.8);
+    });
     expect(level.result.current).toBe(0.8);
 
     conversation.rerender({ sessionId: 'session-b', revision: 1 });
     expect(level.result.current).toBe(0);
-    expect(mockControllers[0].stop).toHaveBeenCalled();
+    expect(itemAt(mockControllers, 0).stop).toHaveBeenCalled();
 
-    act(() => { mockControllers[0].callbacks.onLevel(0.4); });
+    act(() => {
+      itemAt(mockControllers, 0).callbacks.onLevel(0.4);
+    });
     expect(level.result.current).toBe(0);
-    act(() => { mockControllers[0].callbacks.onState('connecting'); });
-    act(() => { mockControllers[0].callbacks.onLevel(0.4); });
+    act(() => {
+      itemAt(mockControllers, 0).callbacks.onState('connecting');
+    });
+    act(() => {
+      itemAt(mockControllers, 0).callbacks.onLevel(0.4);
+    });
     expect(level.result.current).toBe(0.4);
 
     conversation.rerender({ sessionId: 'session-b', revision: 2 });
     expect(level.result.current).toBe(0);
-    expect(mockControllers[0].stop).toHaveBeenCalled();
+    expect(itemAt(mockControllers, 0).stop).toHaveBeenCalled();
     expect(mockControllers).toHaveLength(2);
 
-    act(() => { mockControllers[0].callbacks.onLevel(0.9); });
+    act(() => {
+      itemAt(mockControllers, 0).callbacks.onLevel(0.9);
+    });
     expect(level.result.current).toBe(0);
-    act(() => { mockControllers[1].callbacks.onLevel(0.3); });
+    act(() => {
+      itemAt(mockControllers, 1).callbacks.onLevel(0.3);
+    });
     expect(level.result.current).toBe(0.3);
 
     await act(async () => {
@@ -109,18 +128,24 @@ describe('语音音量独立订阅', () => {
   it('控制器停止发布零音量，卸载后旧回调无法重新写入', async () => {
     const level = renderHook(useVoiceLevel);
     const conversation = renderHook(() => useVoiceConversation('session-a', 1, vi.fn()));
-    act(() => { mockControllers[0].callbacks.onLevel(0.7); });
+    act(() => {
+      itemAt(mockControllers, 0).callbacks.onLevel(0.7);
+    });
 
     await act(async () => {
-      await mockControllers[0].stop();
+      await itemAt(mockControllers, 0).stop();
     });
     expect(level.result.current).toBe(0);
 
-    act(() => { mockControllers[0].callbacks.onLevel(0.5); });
+    act(() => {
+      itemAt(mockControllers, 0).callbacks.onLevel(0.5);
+    });
     expect(getVoiceLevel()).toBe(0.5);
     conversation.unmount();
     expect(level.result.current).toBe(0);
-    act(() => { mockControllers[0].callbacks.onLevel(0.9); });
+    act(() => {
+      itemAt(mockControllers, 0).callbacks.onLevel(0.9);
+    });
     expect(level.result.current).toBe(0);
     level.unmount();
   });

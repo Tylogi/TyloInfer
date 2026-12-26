@@ -1,4 +1,3 @@
-
 import type { SamplingParams } from '@shared/types/contracts/sessions';
 import type { ApiErrorBody } from '@shared/types/contracts/protocol';
 
@@ -60,8 +59,13 @@ export interface RuntimeStatus {
   /** Identifies the limited native projection, whose absent telemetry must remain unknown. */
   source?: 'native-instances';
   backend?: string;
-  gpu_devices?: { id: string; name: string; memory_total_bytes?: number | null;
-    memory_available_bytes?: number | null; unified_memory?: boolean }[];
+  gpu_devices?: {
+    id: string;
+    name: string;
+    memory_total_bytes?: number | null;
+    memory_available_bytes?: number | null;
+    unified_memory?: boolean;
+  }[];
   memory_architecture?: 'unified' | 'discrete' | 'unknown';
   unified_memory?: boolean | null;
   host_memory_total_bytes?: number | null;
@@ -175,11 +179,19 @@ export interface RuntimeListener {
 }
 
 export interface ServingRequestActivity {
-  id: string; phase: string; processed_tokens: number;
-  generated_tokens: number; prefill_tps: number; decode_tps: number;
-  elapsed_seconds: number; updated_at: number;
-  prompt_tokens?: number; cached_tokens?: number; first_step_tokens?: number;
-  average_decode_tps?: number; peak_decode_tps?: number;
+  id: string;
+  phase: string;
+  processed_tokens: number;
+  generated_tokens: number;
+  prefill_tps: number;
+  decode_tps: number;
+  elapsed_seconds: number;
+  updated_at: number;
+  prompt_tokens?: number;
+  cached_tokens?: number;
+  first_step_tokens?: number;
+  average_decode_tps?: number;
+  peak_decode_tps?: number;
 }
 
 export interface ServingStatistics {
@@ -187,17 +199,33 @@ export interface ServingStatistics {
   started_at: number;
   sampled_at?: number;
   totals: {
-    completed_requests: number; prompt_tokens: number; prefill_tokens: number;
-    completion_tokens: number; cached_tokens: number;
-    prefill_tps: number | null; decode_tps: number | null;
-    ttft_ms: number | null; cache_hit_rate: number | null;
+    completed_requests: number;
+    prompt_tokens: number;
+    prefill_tokens: number;
+    completion_tokens: number;
+    cached_tokens: number;
+    prefill_tps: number | null;
+    decode_tps: number | null;
+    ttft_ms: number | null;
+    cache_hit_rate: number | null;
   };
   activity: {
-    instance_id: string; model: string; state: string; active_requests: number;
-    queued_requests: number; sample_age_seconds: number | null;
+    instance_id: string;
+    model: string;
+    state: string;
+    active_requests: number;
+    queued_requests: number;
+    sample_age_seconds: number | null;
     requests: ServingRequestActivity[];
     last_request?: ServingRequestActivity | null;
-    experts?: { id: string; layer: number; device: number; sampled: boolean; heat: number[]; resident: number[] }[];
+    experts?: {
+      id: string;
+      layer: number;
+      device: number;
+      sampled: boolean;
+      heat: number[];
+      resident: number[];
+    }[];
   }[];
 }
 
@@ -207,20 +235,37 @@ export interface RuntimeResources {
   cpu_name?: string | null;
   cpu_cores?: number | null;
   cpu_utilization_percent: number | null;
-  gpus: { id?: string | null; name: string; core_count?: number | null; utilization_percent: number | null;
-    memory_total_bytes?: number | null; memory_used_bytes?: number | null; memory_available_bytes?: number | null }[];
+  gpus: {
+    id?: string | null;
+    name: string;
+    core_count?: number | null;
+    utilization_percent: number | null;
+    memory_total_bytes?: number | null;
+    memory_used_bytes?: number | null;
+    memory_available_bytes?: number | null;
+  }[];
   memory_total_bytes?: number | null;
   memory_used_bytes?: number | null;
   memory_available_bytes?: number | null;
   memory_bandwidth_bytes_per_second: number | null;
   memory_bandwidth_limit_bytes_per_second: number | null;
   memory_bandwidth_utilization_percent: number | null;
-  disks: { name: string; read_bytes_per_second: number | null;
-    write_bytes_per_second: number | null; busy_percent: number | null;
-    bandwidth_utilization_percent: number | null }[];
-  weights: { instance_id: string; model: string; expert_read_bytes_per_second: number | null;
-    ple_read_bytes_per_second: number | null; engram_read_bytes_per_second: number | null;
-    kv_read_bytes_per_second?: number | null; kv_write_bytes_per_second?: number | null }[];
+  disks: {
+    name: string;
+    read_bytes_per_second: number | null;
+    write_bytes_per_second: number | null;
+    busy_percent: number | null;
+    bandwidth_utilization_percent: number | null;
+  }[];
+  weights: {
+    instance_id: string;
+    model: string;
+    expert_read_bytes_per_second: number | null;
+    ple_read_bytes_per_second: number | null;
+    engram_read_bytes_per_second: number | null;
+    kv_read_bytes_per_second?: number | null;
+    kv_write_bytes_per_second?: number | null;
+  }[];
 }
 
 export interface RuntimeModel {
@@ -314,12 +359,23 @@ export interface RuntimeInstance {
   qsa_kv_offload_supported?: boolean;
   kv_quantization_supported?: boolean;
   kv_memory_supported?: boolean;
-  kv_memory?: { placement: 'auto' | 'auto_ssd' | 'vram' | 'ram'; allocation: 'preallocated' | 'dynamic' };
-  kv_quantization?: { enabled: boolean; bits: 2 | 2.5 | 3 | 3.5 | 4 | 6 | 8; algorithm: 'turboquant' };
-  qsa_kv_offload?: { enabled: boolean; budget_bytes: number; ram_budget_bytes?: number | null; target_context: number };
+  kv_memory?: {
+    placement: 'auto' | 'auto_ssd' | 'vram' | 'ram';
+    allocation: 'preallocated' | 'dynamic';
+  };
+  kv_quantization?: {
+    enabled: boolean;
+    bits: 2 | 2.5 | 3 | 3.5 | 4 | 6 | 8;
+    algorithm: 'turboquant';
+  };
+  qsa_kv_offload?: {
+    enabled: boolean;
+    budget_bytes: number;
+    ram_budget_bytes?: number | null;
+    target_context: number;
+  };
   error?: ApiErrorBody['error'] | null;
 }
-
 
 export interface RuntimeMetricSnapshot {
   sequence: number;

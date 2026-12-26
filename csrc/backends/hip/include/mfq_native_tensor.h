@@ -27,11 +27,12 @@ namespace mfq::cuda {
 // Owned CPU tensors and pinned transfer buffers; tensor views share storage
 // and must not double-count it. File/codec buffers and driver memory are
 // observed separately through process physical working-set measurements.
-inline std::atomic<std::size_t> tensor_host_bytes{0},tensor_host_peak_bytes{0};
+inline std::atomic<std::size_t> tensor_host_bytes{0}, tensor_host_peak_bytes{0};
 inline void charge_tensor_host_bytes(std::size_t bytes) {
-    const auto used=tensor_host_bytes.fetch_add(bytes)+bytes;
-    auto peak=tensor_host_peak_bytes.load();
-    while (peak<used && !tensor_host_peak_bytes.compare_exchange_weak(peak,used)) {}
+    const auto used = tensor_host_bytes.fetch_add(bytes) + bytes;
+    auto peak = tensor_host_peak_bytes.load();
+    while (peak < used && !tensor_host_peak_bytes.compare_exchange_weak(peak, used)) {
+    }
 }
 
 inline constexpr ScalarType kBool = ScalarType::boolean;
@@ -50,13 +51,13 @@ inline constexpr DeviceType kCPU = DeviceType::cpu;
 inline constexpr DeviceType kCUDA = DeviceType::cuda;
 
 class TensorOptions {
-public:
+  public:
     TensorOptions& dtype(ScalarType value) & noexcept {
         scalar_type_ = value;
         has_scalar_type_ = true;
         return *this;
     }
-    TensorOptions dtype(ScalarType value) const & noexcept {
+    TensorOptions dtype(ScalarType value) const& noexcept {
         auto result = *this;
         result.scalar_type_ = value;
         result.has_scalar_type_ = true;
@@ -73,7 +74,7 @@ public:
         has_device_ = true;
         return *this;
     }
-    TensorOptions device(Device value) const & noexcept {
+    TensorOptions device(Device value) const& noexcept {
         auto result = *this;
         result.device_ = value;
         result.has_device_ = true;
@@ -90,9 +91,7 @@ public:
         has_device_ = true;
         return *this;
     }
-    TensorOptions device(DeviceType value) const & noexcept {
-        return device(Device{value, 0});
-    }
+    TensorOptions device(DeviceType value) const& noexcept { return device(Device{value, 0}); }
     TensorOptions&& device(DeviceType value) && noexcept {
         device_ = Device{value, 0};
         has_device_ = true;
@@ -104,7 +103,7 @@ public:
         has_pinned_ = true;
         return *this;
     }
-    TensorOptions pinned_memory(bool value) const & noexcept {
+    TensorOptions pinned_memory(bool value) const& noexcept {
         auto result = *this;
         result.pinned_ = value;
         result.has_pinned_ = true;
@@ -123,7 +122,7 @@ public:
     bool has_device() const noexcept { return has_device_; }
     bool has_pinned_memory() const noexcept { return has_pinned_; }
 
-private:
+  private:
     ScalarType scalar_type_ = ScalarType::float32;
     Device device_{};
     bool pinned_ = false;
@@ -142,7 +141,7 @@ struct TensorStorage {
 };
 
 class IntArrayRef {
-public:
+  public:
     IntArrayRef() = default;
     IntArrayRef(std::span<const std::int64_t> values) : values_(values.begin(), values.end()) {}
     IntArrayRef(std::initializer_list<std::int64_t> values) : values_(values) {}
@@ -166,20 +165,22 @@ public:
 
     bool operator==(const IntArrayRef&) const noexcept = default;
 
-private:
+  private:
     std::vector<std::int64_t> values_;
 };
 
 inline std::ostream& operator<<(std::ostream& stream, const Device& device) {
     stream << (device.is_cuda() ? "cuda" : "cpu");
-    if (device.is_cuda() || device.index != 0) stream << ':' << device.index;
+    if (device.is_cuda() || device.index != 0)
+        stream << ':' << device.index;
     return stream;
 }
 
 inline std::ostream& operator<<(std::ostream& stream, const IntArrayRef& values) {
     stream << '[';
     for (std::size_t index = 0; index < values.size(); ++index) {
-        if (index != 0) stream << ", ";
+        if (index != 0)
+            stream << ", ";
         stream << values[index];
     }
     return stream << ']';
@@ -191,12 +192,11 @@ struct NoneType final {};
 inline constexpr NoneType None{};
 
 class Slice final {
-public:
+  public:
     Slice() = default;
     Slice(std::int64_t start, std::int64_t end, std::int64_t step = 1)
         : start_(start), end_(end), step_(step), has_start_(true), has_end_(true) {}
-    Slice(std::int64_t start, NoneType, std::int64_t step = 1)
-        : start_(start), step_(step), has_start_(true) {}
+    Slice(std::int64_t start, NoneType, std::int64_t step = 1) : start_(start), step_(step), has_start_(true) {}
 
     bool has_start() const noexcept { return has_start_; }
     bool has_end() const noexcept { return has_end_; }
@@ -204,7 +204,7 @@ public:
     std::int64_t end() const noexcept { return end_; }
     std::int64_t step() const noexcept { return step_; }
 
-private:
+  private:
     std::int64_t start_ = 0;
     std::int64_t end_ = 0;
     std::int64_t step_ = 1;
@@ -212,18 +212,15 @@ private:
     bool has_end_ = false;
 };
 
-}  // namespace indexing
+} // namespace indexing
 
 class TensorIndex;
 
 class Tensor {
-public:
+  public:
     Tensor() = default;
 
-    Tensor(
-        std::shared_ptr<TensorStorage> storage,
-        TensorView view,
-        std::size_t byte_offset = 0)
+    Tensor(std::shared_ptr<TensorStorage> storage, TensorView view, std::size_t byte_offset = 0)
         : storage_(std::move(storage)), view_(view), byte_offset_(byte_offset) {
         if (storage_ && storage_->base != nullptr) {
             view_.data = static_cast<std::byte*>(storage_->base) + byte_offset_;
@@ -245,26 +242,21 @@ public:
     bool is_contiguous() const noexcept { return defined() && view_.is_contiguous(); }
     std::size_t element_size() const noexcept { return scalar_size(scalar_type()); }
 
-    IntArrayRef sizes() const {
-        return IntArrayRef(std::span<const std::int64_t>(view_.sizes).first(view_.rank));
-    }
+    IntArrayRef sizes() const { return IntArrayRef(std::span<const std::int64_t>(view_.sizes).first(view_.rank)); }
 
     const TensorView& view_descriptor() const noexcept { return view_; }
     std::size_t byte_offset() const noexcept { return byte_offset_; }
     void record_stream(std::uintptr_t stream) const {
-        if (storage_ && storage_->record_stream) storage_->record_stream(stream);
+        if (storage_ && storage_->record_stream)
+            storage_->record_stream(stream);
     }
 
-    template <typename T>
-    T* data_ptr() const noexcept {
-        return static_cast<T*>(view_.data);
-    }
+    template <typename T> T* data_ptr() const noexcept { return static_cast<T*>(view_.data); }
 
     void* data_ptr() const noexcept { return view_.data; }
 
     TensorOptions options() const noexcept {
-        return TensorOptions{}.dtype(scalar_type()).device(device()).pinned_memory(
-            storage_ && storage_->pinned);
+        return TensorOptions{}.dtype(scalar_type()).device(device()).pinned_memory(storage_ && storage_->pinned);
     }
 
     Tensor reshape(std::span<const std::int64_t> shape) const;
@@ -284,11 +276,7 @@ public:
     Tensor flatten(std::int64_t start = 0, std::int64_t end = -1) const;
     Tensor narrow(std::int64_t dimension, std::int64_t start, std::int64_t length) const;
     Tensor select(std::int64_t dimension, std::int64_t index) const;
-    Tensor slice(
-        std::int64_t dimension,
-        std::int64_t start,
-        std::int64_t end,
-        std::int64_t step = 1) const;
+    Tensor slice(std::int64_t dimension, std::int64_t start, std::int64_t end, std::int64_t step = 1) const;
     Tensor index(std::initializer_list<TensorIndex> indices) const;
     Tensor operator[](std::int64_t index) const { return select(0, index); }
     Tensor index_select(std::int64_t dimension, const Tensor& indices) const;
@@ -302,19 +290,11 @@ public:
         return repeat(std::span<const std::int64_t>(repeats.begin(), repeats.size()));
     }
     Tensor repeat_interleave(std::int64_t repeats, std::int64_t dimension) const;
-    Tensor unfold(
-        std::int64_t dimension,
-        std::int64_t size,
-        std::int64_t step) const;
-    std::vector<Tensor> split_with_sizes(
-        std::span<const std::int64_t> sections,
-        std::int64_t dimension = 0) const;
-    std::vector<Tensor> split_with_sizes(
-        std::initializer_list<std::int64_t> sections,
-        std::int64_t dimension = 0) const {
-        return split_with_sizes(
-            std::span<const std::int64_t>(sections.begin(), sections.size()),
-            dimension);
+    Tensor unfold(std::int64_t dimension, std::int64_t size, std::int64_t step) const;
+    std::vector<Tensor> split_with_sizes(std::span<const std::int64_t> sections, std::int64_t dimension = 0) const;
+    std::vector<Tensor> split_with_sizes(std::initializer_list<std::int64_t> sections,
+                                         std::int64_t dimension = 0) const {
+        return split_with_sizes(std::span<const std::int64_t>(sections.begin(), sections.size()), dimension);
     }
     std::vector<Tensor> chunk(std::int64_t chunks, std::int64_t dimension = 0) const;
     Tensor mean(std::int64_t dimension, bool keep_dimension = false) const;
@@ -358,16 +338,10 @@ public:
     Tensor to(const TensorOptions& options, bool = false, bool = false) const {
         const auto destination = options.has_device() ? options.target_device() : device();
         const auto type = options.has_dtype() ? options.scalar_type() : scalar_type();
-        auto moved = destination == device()
-            ? *this
-            : to(destination);
-        return type == moved.scalar_type()
-            ? moved
-            : moved.to(type);
+        auto moved = destination == device() ? *this : to(destination);
+        return type == moved.scalar_type() ? moved : moved.to(type);
     }
-    Tensor to(DeviceType device, ScalarType type) const {
-        return to(Device{device, 0}, type);
-    }
+    Tensor to(DeviceType device, ScalarType type) const { return to(Device{device, 0}, type); }
     Tensor to(Device device, ScalarType type) const {
         if (device != this->device() && type != scalar_type()) {
             return to(type).to(device);
@@ -388,8 +362,7 @@ public:
     Tensor& index_put_(std::initializer_list<TensorIndex> indices, const Tensor& value);
     Tensor& index_put_(std::initializer_list<TensorIndex> indices, double value);
 
-    template <typename T>
-    T item() const {
+    template <typename T> T item() const {
         if (!defined() || numel() != 1) {
             throw std::invalid_argument("item() requires a defined scalar tensor");
         }
@@ -397,68 +370,71 @@ public:
         return scalar_cast<T>(host.data_ptr(), host.scalar_type());
     }
 
-private:
-    template <typename T>
-    static T scalar_cast(const void* pointer, ScalarType type) {
+  private:
+    template <typename T> static T scalar_cast(const void* pointer, ScalarType type) {
         switch (type) {
-            case ScalarType::boolean: return static_cast<T>(*static_cast<const bool*>(pointer));
-            case ScalarType::uint8: return static_cast<T>(*static_cast<const std::uint8_t*>(pointer));
-            case ScalarType::int8: return static_cast<T>(*static_cast<const std::int8_t*>(pointer));
-            case ScalarType::int16: return static_cast<T>(*static_cast<const std::int16_t*>(pointer));
-            case ScalarType::int32: return static_cast<T>(*static_cast<const std::int32_t*>(pointer));
-            case ScalarType::int64: return static_cast<T>(*static_cast<const std::int64_t*>(pointer));
-            case ScalarType::float32: return static_cast<T>(*static_cast<const float*>(pointer));
-            case ScalarType::float64: return static_cast<T>(*static_cast<const double*>(pointer));
-            case ScalarType::float16: {
-                const auto bits = *static_cast<const std::uint16_t*>(pointer);
-                const auto sign = static_cast<std::uint32_t>(bits & 0x8000u) << 16;
-                auto exponent = static_cast<std::uint32_t>((bits >> 10) & 0x1fu);
-                auto mantissa = static_cast<std::uint32_t>(bits & 0x03ffu);
-                std::uint32_t value = 0;
-                if (exponent == 0) {
-                    if (mantissa != 0) {
-                        exponent = 127 - 15 + 1;
-                        while ((mantissa & 0x0400u) == 0) {
-                            mantissa <<= 1;
-                            --exponent;
-                        }
-                        mantissa &= 0x03ffu;
-                        value = sign | (exponent << 23) | (mantissa << 13);
-                    } else {
-                        value = sign;
+        case ScalarType::boolean:
+            return static_cast<T>(*static_cast<const bool*>(pointer));
+        case ScalarType::uint8:
+            return static_cast<T>(*static_cast<const std::uint8_t*>(pointer));
+        case ScalarType::int8:
+            return static_cast<T>(*static_cast<const std::int8_t*>(pointer));
+        case ScalarType::int16:
+            return static_cast<T>(*static_cast<const std::int16_t*>(pointer));
+        case ScalarType::int32:
+            return static_cast<T>(*static_cast<const std::int32_t*>(pointer));
+        case ScalarType::int64:
+            return static_cast<T>(*static_cast<const std::int64_t*>(pointer));
+        case ScalarType::float32:
+            return static_cast<T>(*static_cast<const float*>(pointer));
+        case ScalarType::float64:
+            return static_cast<T>(*static_cast<const double*>(pointer));
+        case ScalarType::float16: {
+            const auto bits = *static_cast<const std::uint16_t*>(pointer);
+            const auto sign = static_cast<std::uint32_t>(bits & 0x8000u) << 16;
+            auto exponent = static_cast<std::uint32_t>((bits >> 10) & 0x1fu);
+            auto mantissa = static_cast<std::uint32_t>(bits & 0x03ffu);
+            std::uint32_t value = 0;
+            if (exponent == 0) {
+                if (mantissa != 0) {
+                    exponent = 127 - 15 + 1;
+                    while ((mantissa & 0x0400u) == 0) {
+                        mantissa <<= 1;
+                        --exponent;
                     }
-                } else if (exponent == 0x1fu) {
-                    value = sign | 0x7f800000u | (mantissa << 13);
+                    mantissa &= 0x03ffu;
+                    value = sign | (exponent << 23) | (mantissa << 13);
                 } else {
-                    value = sign | ((exponent + 127 - 15) << 23) | (mantissa << 13);
+                    value = sign;
                 }
-                float decoded = 0.0f;
-                std::memcpy(&decoded, &value, sizeof(decoded));
-                return static_cast<T>(decoded);
+            } else if (exponent == 0x1fu) {
+                value = sign | 0x7f800000u | (mantissa << 13);
+            } else {
+                value = sign | ((exponent + 127 - 15) << 23) | (mantissa << 13);
             }
-            case ScalarType::bfloat16: {
-                const auto value = static_cast<std::uint32_t>(
-                    *static_cast<const std::uint16_t*>(pointer)) << 16;
-                float decoded = 0.0f;
-                std::memcpy(&decoded, &value, sizeof(decoded));
-                return static_cast<T>(decoded);
+            float decoded = 0.0f;
+            std::memcpy(&decoded, &value, sizeof(decoded));
+            return static_cast<T>(decoded);
+        }
+        case ScalarType::bfloat16: {
+            const auto value = static_cast<std::uint32_t>(*static_cast<const std::uint16_t*>(pointer)) << 16;
+            float decoded = 0.0f;
+            std::memcpy(&decoded, &value, sizeof(decoded));
+            return static_cast<T>(decoded);
+        }
+        case ScalarType::float8_e4m3fn: {
+            const auto bits = *static_cast<const std::uint8_t*>(pointer);
+            const double sign = (bits & 0x80u) != 0 ? -1.0 : 1.0;
+            const auto exponent = static_cast<int>((bits >> 3) & 0x0fu);
+            const auto mantissa = static_cast<int>(bits & 0x07u);
+            if (exponent == 0) {
+                return static_cast<T>(sign * std::ldexp(static_cast<double>(mantissa) / 8.0, -6));
             }
-            case ScalarType::float8_e4m3fn: {
-                const auto bits = *static_cast<const std::uint8_t*>(pointer);
-                const double sign = (bits & 0x80u) != 0 ? -1.0 : 1.0;
-                const auto exponent = static_cast<int>((bits >> 3) & 0x0fu);
-                const auto mantissa = static_cast<int>(bits & 0x07u);
-                if (exponent == 0) {
-                    return static_cast<T>(sign * std::ldexp(
-                        static_cast<double>(mantissa) / 8.0, -6));
-                }
-                if (exponent == 0x0f && mantissa == 0x07) {
-                    return static_cast<T>(std::numeric_limits<double>::quiet_NaN());
-                }
-                return static_cast<T>(sign * std::ldexp(
-                    1.0 + static_cast<double>(mantissa) / 8.0,
-                    exponent - 7));
+            if (exponent == 0x0f && mantissa == 0x07) {
+                return static_cast<T>(std::numeric_limits<double>::quiet_NaN());
             }
+            return static_cast<T>(sign * std::ldexp(1.0 + static_cast<double>(mantissa) / 8.0, exponent - 7));
+        }
         }
         throw std::invalid_argument("unknown tensor scalar type");
     }
@@ -469,21 +445,20 @@ private:
 };
 
 class TensorIndex final {
-public:
+  public:
     enum class Kind : std::uint8_t { integer, slice, tensor };
 
     TensorIndex(std::int64_t value) : kind_(Kind::integer), integer_(value) {}
     TensorIndex(int value) : TensorIndex(static_cast<std::int64_t>(value)) {}
     TensorIndex(const indexing::Slice& value) : kind_(Kind::slice), slice_(value) {}
-    TensorIndex(const Tensor& value)
-        : kind_(Kind::tensor), tensor_(std::make_shared<Tensor>(value)) {}
+    TensorIndex(const Tensor& value) : kind_(Kind::tensor), tensor_(std::make_shared<Tensor>(value)) {}
 
     Kind kind() const noexcept { return kind_; }
     std::int64_t integer() const noexcept { return integer_; }
     const indexing::Slice& slice() const noexcept { return slice_; }
     const Tensor& tensor() const { return *tensor_; }
 
-private:
+  private:
     Kind kind_ = Kind::integer;
     std::int64_t integer_ = 0;
     indexing::Slice slice_{};
@@ -491,7 +466,7 @@ private:
 };
 
 class NoGradGuard final {
-public:
+  public:
     NoGradGuard() = default;
 };
 
@@ -507,28 +482,13 @@ Tensor full(std::span<const std::int64_t> shape, double value, const TensorOptio
 Tensor full(std::initializer_list<std::int64_t> shape, double value, const TensorOptions& options = {});
 Tensor full_like(const Tensor& source, double value);
 Tensor ones_like(const Tensor& source);
-Tensor from_blob(
-    void* data,
-    std::span<const std::int64_t> shape,
-    const TensorOptions& options = {});
-Tensor from_blob(
-    void* data,
-    std::initializer_list<std::int64_t> shape,
-    const TensorOptions& options = {});
+Tensor from_blob(void* data, std::span<const std::int64_t> shape, const TensorOptions& options = {});
+Tensor from_blob(void* data, std::initializer_list<std::int64_t> shape, const TensorOptions& options = {});
 
-Tensor linear(
-    const Tensor& input,
-    const Tensor& weight,
-    const std::optional<Tensor>& bias = std::nullopt);
-Tensor scaled_dot_product_attention(
-    const Tensor& query,
-    const Tensor& key,
-    const Tensor& value,
-    const std::optional<Tensor>& mask,
-    double dropout,
-    bool causal,
-    const std::optional<double>& scale,
-    bool enable_grouped_query_attention);
+Tensor linear(const Tensor& input, const Tensor& weight, const std::optional<Tensor>& bias = std::nullopt);
+Tensor scaled_dot_product_attention(const Tensor& query, const Tensor& key, const Tensor& value,
+                                    const std::optional<Tensor>& mask, double dropout, bool causal,
+                                    const std::optional<double>& scale, bool enable_grouped_query_attention);
 
 Tensor cat(std::span<const Tensor> tensors, std::int64_t dimension = 0);
 Tensor cat(std::initializer_list<Tensor> tensors, std::int64_t dimension = 0);
@@ -538,31 +498,15 @@ Tensor stack(std::initializer_list<Tensor> tensors, std::int64_t dimension = 0);
 Tensor stack(const std::vector<Tensor>& tensors, std::int64_t dimension = 0);
 Tensor arange(std::int64_t end, const TensorOptions& options = {});
 Tensor arange(std::int64_t start, std::int64_t end, const TensorOptions& options = {});
-Tensor arange(
-    std::int64_t start,
-    std::int64_t end,
-    std::int64_t step,
-    const TensorOptions& options = {});
+Tensor arange(std::int64_t start, std::int64_t end, std::int64_t step, const TensorOptions& options = {});
 Tensor randn(std::span<const std::int64_t> shape, const TensorOptions& options = {});
 Tensor randn(std::initializer_list<std::int64_t> shape, const TensorOptions& options = {});
-Tensor randint(
-    std::int64_t high,
-    std::span<const std::int64_t> shape,
-    const TensorOptions& options = {});
-Tensor randint(
-    std::int64_t low,
-    std::int64_t high,
-    std::span<const std::int64_t> shape,
-    const TensorOptions& options = {});
-inline Tensor randint(
-    std::int64_t low,
-    std::int64_t high,
-    std::initializer_list<std::int64_t> shape,
-    const TensorOptions& options = {}) {
-    return randint(
-        low, high,
-        std::span<const std::int64_t>(shape.begin(), shape.size()),
-        options);
+Tensor randint(std::int64_t high, std::span<const std::int64_t> shape, const TensorOptions& options = {});
+Tensor randint(std::int64_t low, std::int64_t high, std::span<const std::int64_t> shape,
+               const TensorOptions& options = {});
+inline Tensor randint(std::int64_t low, std::int64_t high, std::initializer_list<std::int64_t> shape,
+                      const TensorOptions& options = {}) {
+    return randint(low, high, std::span<const std::int64_t>(shape.begin(), shape.size()), options);
 }
 Tensor randperm(std::int64_t size, const TensorOptions& options = {});
 void manual_seed(std::int64_t seed);
@@ -597,10 +541,7 @@ Tensor clamp(const Tensor& input, double minimum, double maximum);
 Tensor clamp_min(const Tensor& input, double minimum);
 Tensor clamp_max(const Tensor& input, double maximum);
 Tensor softmax(const Tensor& input, std::int64_t dimension);
-inline Tensor softmax(
-    const Tensor& input,
-    std::int64_t dimension,
-    ScalarType dtype) {
+inline Tensor softmax(const Tensor& input, std::int64_t dimension, ScalarType dtype) {
     return softmax(input, dimension).to(dtype);
 }
 Tensor log_softmax(const Tensor& input, std::int64_t dimension);
@@ -608,88 +549,36 @@ Tensor logsumexp(const Tensor& input, std::int64_t dimension, bool keep_dimensio
 Tensor sum(const Tensor& input, std::int64_t dimension, bool keep_dimension = false);
 Tensor mean(const Tensor& input, std::int64_t dimension, bool keep_dimension = false);
 Tensor argmax(const Tensor& input, std::int64_t dimension, bool keep_dimension = false);
-std::tuple<Tensor, Tensor> max(
-    const Tensor& input,
-    std::int64_t dimension,
-    bool keep_dimension = false);
+std::tuple<Tensor, Tensor> max(const Tensor& input, std::int64_t dimension, bool keep_dimension = false);
 Tensor dot(const Tensor& left, const Tensor& right);
 Tensor isfinite(const Tensor& input);
 Tensor isneginf(const Tensor& input);
 bool equal(const Tensor& left, const Tensor& right);
-std::tuple<Tensor, Tensor> topk(
-    const Tensor& input,
-    std::int64_t count,
-    std::int64_t dimension = -1,
-    bool largest = true,
-    bool sorted = true);
-std::tuple<Tensor, Tensor> sort(
-    const Tensor& input,
-    std::int64_t dimension = -1,
-    bool descending = false);
-Tensor layer_norm(
-    const Tensor& input,
-    std::span<const std::int64_t> normalized_shape,
-    const Tensor& weight,
-    const Tensor& bias,
-    double epsilon);
-inline Tensor layer_norm(
-    const Tensor& input,
-    std::initializer_list<std::int64_t> normalized_shape,
-    const Tensor& weight,
-    const Tensor& bias,
-    double epsilon) {
-    return layer_norm(
-        input,
-        std::span<const std::int64_t>(
-            normalized_shape.begin(), normalized_shape.size()),
-        weight, bias, epsilon);
+std::tuple<Tensor, Tensor> topk(const Tensor& input, std::int64_t count, std::int64_t dimension = -1,
+                                bool largest = true, bool sorted = true);
+std::tuple<Tensor, Tensor> sort(const Tensor& input, std::int64_t dimension = -1, bool descending = false);
+Tensor layer_norm(const Tensor& input, std::span<const std::int64_t> normalized_shape, const Tensor& weight,
+                  const Tensor& bias, double epsilon);
+inline Tensor layer_norm(const Tensor& input, std::initializer_list<std::int64_t> normalized_shape,
+                         const Tensor& weight, const Tensor& bias, double epsilon) {
+    return layer_norm(input, std::span<const std::int64_t>(normalized_shape.begin(), normalized_shape.size()), weight,
+                      bias, epsilon);
 }
-Tensor constant_pad_nd(
-    const Tensor& input,
-    std::span<const std::int64_t> padding,
-    double value = 0.0);
-inline Tensor constant_pad_nd(
-    const Tensor& input,
-    std::initializer_list<std::int64_t> padding,
-    double value = 0.0) {
-    return constant_pad_nd(
-        input,
-        std::span<const std::int64_t>(padding.begin(), padding.size()),
-        value);
+Tensor constant_pad_nd(const Tensor& input, std::span<const std::int64_t> padding, double value = 0.0);
+inline Tensor constant_pad_nd(const Tensor& input, std::initializer_list<std::int64_t> padding, double value = 0.0) {
+    return constant_pad_nd(input, std::span<const std::int64_t>(padding.begin(), padding.size()), value);
 }
-Tensor conv1d(
-    const Tensor& input,
-    const Tensor& weight,
-    const Tensor& bias,
-    std::span<const std::int64_t> stride,
-    std::span<const std::int64_t> padding,
-    std::span<const std::int64_t> dilation,
-    std::int64_t groups);
-Tensor conv2d(
-    const Tensor& input,
-    const Tensor& weight,
-    const Tensor& bias,
-    std::span<const std::int64_t> stride,
-    std::span<const std::int64_t> padding,
-    std::span<const std::int64_t> dilation,
-    std::int64_t groups);
-Tensor avg_pool1d(
-    const Tensor& input,
-    std::span<const std::int64_t> kernel,
-    std::span<const std::int64_t> stride,
-    std::span<const std::int64_t> padding = {});
+Tensor conv1d(const Tensor& input, const Tensor& weight, const Tensor& bias, std::span<const std::int64_t> stride,
+              std::span<const std::int64_t> padding, std::span<const std::int64_t> dilation, std::int64_t groups);
+Tensor conv2d(const Tensor& input, const Tensor& weight, const Tensor& bias, std::span<const std::int64_t> stride,
+              std::span<const std::int64_t> padding, std::span<const std::int64_t> dilation, std::int64_t groups);
+Tensor avg_pool1d(const Tensor& input, std::span<const std::int64_t> kernel, std::span<const std::int64_t> stride,
+                  std::span<const std::int64_t> padding = {});
 Tensor cumsum(const Tensor& input, std::int64_t dimension);
-Tensor multinomial(
-    const Tensor& probabilities,
-    std::int64_t samples,
-    bool replacement = false);
+Tensor multinomial(const Tensor& probabilities, std::int64_t samples, bool replacement = false);
 Tensor einsum(const std::string& equation, std::span<const Tensor> operands);
-inline Tensor einsum(
-    const std::string& equation,
-    std::initializer_list<Tensor> operands) {
-    return einsum(
-        equation,
-        std::span<const Tensor>(operands.begin(), operands.size()));
+inline Tensor einsum(const std::string& equation, std::initializer_list<Tensor> operands) {
+    return einsum(equation, std::span<const Tensor>(operands.begin(), operands.size()));
 }
 
 struct NativeIValue final {
@@ -730,8 +619,7 @@ Tensor operator==(const Tensor& left, double right);
 Tensor operator!=(const Tensor& left, const Tensor& right);
 Tensor operator!=(const Tensor& left, double right);
 
-template <typename Value>
-ScalarType scalar_type_for();
+template <typename Value> ScalarType scalar_type_for();
 
 template <> inline ScalarType scalar_type_for<bool>() { return kBool; }
 template <> inline ScalarType scalar_type_for<std::uint8_t>() { return kUInt8; }
@@ -742,24 +630,20 @@ template <> inline ScalarType scalar_type_for<std::int64_t>() { return kInt64; }
 template <> inline ScalarType scalar_type_for<float>() { return kFloat32; }
 template <> inline ScalarType scalar_type_for<double>() { return kFloat64; }
 
-template <typename Value>
-Tensor tensor(const std::vector<Value>& values, TensorOptions options = {}) {
+template <typename Value> Tensor tensor(const std::vector<Value>& values, TensorOptions options = {}) {
     if (options.scalar_type() == kFloat32 && !std::is_same_v<Value, float>) {
         options.dtype(scalar_type_for<Value>());
     }
     auto host_options = options;
     const auto target = options.target_device();
     host_options.device(kCPU).pinned_memory(target.is_cuda());
-    auto host = from_blob(
-        const_cast<Value*>(values.data()),
-        {static_cast<std::int64_t>(values.size())},
-        host_options).clone();
+    auto host =
+        from_blob(const_cast<Value*>(values.data()), {static_cast<std::int64_t>(values.size())}, host_options).clone();
     return target.is_cuda() ? host.to(target) : host;
 }
 
-template <typename Value>
-Tensor tensor(std::initializer_list<Value> values, TensorOptions options = {}) {
+template <typename Value> Tensor tensor(std::initializer_list<Value> values, TensorOptions options = {}) {
     return tensor(std::vector<Value>(values), options);
 }
 
-}  // namespace mfq::cuda
+} // namespace mfq::cuda

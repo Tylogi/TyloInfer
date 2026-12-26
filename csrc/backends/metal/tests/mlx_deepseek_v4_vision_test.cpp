@@ -11,6 +11,8 @@
 
 namespace {
 
+using mlx::core::array;
+using mlx::core::Shape;
 using tyloi::metal::DeepseekV4Config;
 using tyloi::metal::MlxDeepseekV4Affine;
 using tyloi::metal::MlxDeepseekV4ImageInput;
@@ -19,22 +21,15 @@ using tyloi::metal::MlxDeepseekV4VisionBlock;
 using tyloi::metal::MlxEmbedding;
 using tyloi::metal::MlxLinear;
 using tyloi::metal::MlxRmsNorm;
-using mlx::core::Shape;
-using mlx::core::array;
 
 void require(bool condition, const std::string& message) {
-    if (!condition) throw std::runtime_error(message);
+    if (!condition)
+        throw std::runtime_error(message);
 }
 
-array zeros(int output, int input) {
-    return mlx::core::zeros(
-        Shape{output, input}, mlx::core::float32);
-}
+array zeros(int output, int input) { return mlx::core::zeros(Shape{output, input}, mlx::core::float32); }
 
-array constant_vector(int width, float value) {
-    return mlx::core::full(
-        Shape{width}, value, mlx::core::float32);
-}
+array constant_vector(int width, float value) { return mlx::core::full(Shape{width}, value, mlx::core::float32); }
 
 DeepseekV4Config config() {
     DeepseekV4Config value;
@@ -74,83 +69,48 @@ MlxDeepseekV4Vision make_vision() {
     const auto cfg = config();
     MlxDeepseekV4VisionBlock block{
         MlxRmsNorm(mlx::core::ones(Shape{4})),
-        MlxDeepseekV4Affine(
-            MlxLinear(zeros(12, 4)),
-            mlx::core::zeros(Shape{12})),
-        MlxDeepseekV4Affine(
-            MlxLinear(zeros(4, 4)),
-            mlx::core::zeros(Shape{4})),
+        MlxDeepseekV4Affine(MlxLinear(zeros(12, 4)), mlx::core::zeros(Shape{12})),
+        MlxDeepseekV4Affine(MlxLinear(zeros(4, 4)), mlx::core::zeros(Shape{4})),
         MlxRmsNorm(mlx::core::ones(Shape{4})),
         MlxLinear(zeros(8, 4)),
         MlxLinear(zeros(4, 4)),
     };
     return MlxDeepseekV4Vision(
-        cfg,
-        MlxDeepseekV4Affine(
-            MlxLinear(zeros(4, 12)),
-            mlx::core::zeros(Shape{4})),
-        {std::move(block)},
-        mlx::core::ones(Shape{4}),
-        MlxDeepseekV4Affine(
-            MlxLinear(zeros(16, 16)),
-            mlx::core::zeros(Shape{16})),
-        MlxDeepseekV4Affine(
-            MlxLinear(zeros(16, 16)),
-            mlx::core::zeros(Shape{16})),
-        constant_vector(16, 10.0f),
-        constant_vector(16, 20.0f),
-        constant_vector(16, 30.0f),
-        constant_vector(16, 40.0f));
+        cfg, MlxDeepseekV4Affine(MlxLinear(zeros(4, 12)), mlx::core::zeros(Shape{4})), {std::move(block)},
+        mlx::core::ones(Shape{4}), MlxDeepseekV4Affine(MlxLinear(zeros(16, 16)), mlx::core::zeros(Shape{16})),
+        MlxDeepseekV4Affine(MlxLinear(zeros(16, 16)), mlx::core::zeros(Shape{16})), constant_vector(16, 10.0f),
+        constant_vector(16, 20.0f), constant_vector(16, 30.0f), constant_vector(16, 40.0f));
 }
 
 void test_encode_and_common_prompt_injection() {
     auto vision = make_vision();
-    auto encoded = vision.encode(
-        mlx::core::zeros(Shape{4, 12}), 2, 2);
+    auto encoded = vision.encode(mlx::core::zeros(Shape{4, 12}), 2, 2);
     encoded.eval();
-    require(
-        encoded.shape() == Shape{1, 16},
-        "vision aligner geometry mismatch");
+    require(encoded.shape() == Shape{1, 16}, "vision aligner geometry mismatch");
     for (std::size_t index = 0; index < encoded.size(); ++index) {
-        require(
-            std::fabs(encoded.data<float>()[index]) < 1e-6f,
-            "zero vision tower did not remain zero");
+        require(std::fabs(encoded.data<float>()[index]) < 1e-6f, "zero vision tower did not remain zero");
     }
 
     std::vector<float> embedding_values(8 * 16);
     for (int token = 0; token < 8; ++token) {
         for (int column = 0; column < 16; ++column) {
-            embedding_values[static_cast<std::size_t>(token * 16 + column)] =
-                static_cast<float>(token);
+            embedding_values[static_cast<std::size_t>(token * 16 + column)] = static_cast<float>(token);
         }
     }
-    MlxEmbedding embedding(array(
-        embedding_values.begin(), Shape{8, 16}));
+    MlxEmbedding embedding(array(embedding_values.begin(), Shape{8, 16}));
     const std::vector<std::int64_t> tokens{1, -1, -1, -1, -1, -1, 6};
     MlxDeepseekV4ImageInput image{
-        mlx::core::zeros(Shape{4, 12}),
-        2,
-        2,
-        1,
-        6,
-        {0, 2, 3, 1, 4},
-        {0},
+        mlx::core::zeros(Shape{4, 12}), 2, 2, 1, 6, {0, 2, 3, 1, 4}, {0},
     };
-    auto prompt = vision.embed_prompt(
-        tokens, {std::move(image)}, embedding, mlx::core::float32);
+    auto prompt = vision.embed_prompt(tokens, {std::move(image)}, embedding, mlx::core::float32);
     prompt.eval();
-    require(
-        prompt.shape() == Shape{1, 7, 16},
-        "multimodal prompt geometry mismatch");
+    require(prompt.shape() == Shape{1, 7, 16}, "multimodal prompt geometry mismatch");
     const auto* values = prompt.data<float>();
-    const std::vector<float> expected{1.0f, 10.0f, 0.0f, 30.0f,
-                                      20.0f, 40.0f, 6.0f};
+    const std::vector<float> expected{1.0f, 10.0f, 0.0f, 30.0f, 20.0f, 40.0f, 6.0f};
     for (int token = 0; token < 7; ++token) {
         for (int column = 0; column < 16; ++column) {
-            require(
-                std::fabs(values[token * 16 + column] - expected[token]) <
-                    1e-6f,
-                "multimodal span injection mismatch");
+            require(std::fabs(values[token * 16 + column] - expected[token]) < 1e-6f,
+                    "multimodal span injection mismatch");
         }
     }
 }

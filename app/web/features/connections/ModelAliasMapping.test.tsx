@@ -5,17 +5,25 @@ import { runtimeApi } from '../../shared/api/resources/runtime';
 import { ApiError } from '../../shared/api/client';
 import { ModelAliasMapping } from './ModelAliasMapping';
 
-vi.mock('../settings/SettingsProvider', () => ({ useSettings: () => ({ tr: (_zh: string, en: string) => en }) }));
+vi.mock('../settings/SettingsProvider', () => ({
+  useSettings: () => ({ tr: (_zh: string, en: string) => en }),
+}));
 vi.mock('../../app/RuntimeProvider', () => ({ useRuntime: () => ({ connectionRevision: 0 }) }));
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.spyOn(runtimeApi, 'modelAliases').mockResolvedValue({ aliases: { 'model-a': 'original' } });
-  vi.spyOn(runtimeApi, 'configureModelAliases').mockResolvedValue({ aliases: { 'model-a': 'new-name' } });
+  vi.spyOn(runtimeApi, 'configureModelAliases').mockResolvedValue({
+    aliases: { 'model-a': 'new-name' },
+  });
 });
 async function open() {
-  const view = render(<ModelAliasMapping models={['model-a', 'model-b']} selectedModel="model-a" />);
+  const view = render(
+    <ModelAliasMapping models={['model-a', 'model-b']} selectedModel="model-a" />,
+  );
   const button = screen.getByRole('button', { name: 'Alias mapping' });
-  await waitFor(() => { expect(button).toBeEnabled(); });
+  await waitFor(() => {
+    expect(button).toBeEnabled();
+  });
   fireEvent.click(button);
   return view;
 }
@@ -29,7 +37,16 @@ it('keeps the active alias outside the editor and immediately rejects duplicates
   expect(runtimeApi.configureModelAliases).not.toHaveBeenCalled();
 });
 it('restores saved aliases after a rejected change', async () => {
-  vi.mocked(runtimeApi.configureModelAliases).mockRejectedValue(new ApiError(409, { error: { code: 'model_alias_conflict', message: 'internal mapping conflict', retryable: false, details: {} } }));
+  vi.mocked(runtimeApi.configureModelAliases).mockRejectedValue(
+    new ApiError(409, {
+      error: {
+        code: 'model_alias_conflict',
+        message: 'internal mapping conflict',
+        retryable: false,
+        details: {},
+      },
+    }),
+  );
   await open();
   fireEvent.change(screen.getByLabelText('model-a alias'), { target: { value: 'new-name' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -64,11 +81,22 @@ it('rejects invalid punctuation and reads back partial server changes on failure
 
 it('refreshes once when the plugin reports a failed write without throwing', async () => {
   const services = {
-    modelAliases: vi.fn().mockResolvedValueOnce({ aliases: { A: 'old' } }).mockResolvedValueOnce({ aliases: {} }),
+    modelAliases: vi
+      .fn()
+      .mockResolvedValueOnce({ aliases: { A: 'old' } })
+      .mockResolvedValueOnce({ aliases: {} }),
     configureModelAliases: vi.fn().mockResolvedValue(null),
   };
   const notify = vi.fn();
-  render(<ModelAliasMappingView models={['A']} selectedModel="A" services={services} connectionScope={() => () => true} notify={notify} />);
+  render(
+    <ModelAliasMappingView
+      models={['A']}
+      selectedModel="A"
+      services={services}
+      connectionScope={() => () => true}
+      notify={notify}
+    />,
+  );
   const button = screen.getByRole('button', { name: 'Alias mapping' });
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);

@@ -29,25 +29,26 @@ enum class PageBacking { LargePages, NormalPages, PinnedByCuda };
 /// -2 for "auto" (Windows: the sliced pin stays below the GPU's shared-memory budget).
 int arena_pin_cap_gib();
 
-/// 153-igpu, UMA mode: the engine sets this on an integrated GPU whose firmware cannot survive a KFD queue eviction (the Radeon
-/// 780M, gfx1103).  The expert arena is then NOT registered with the GPU driver: a registered range is a userptr that the
-/// kernel's page migration (compaction, reclaim) invalidates, and every invalidation evicts the process's GPU queues (MES
-/// REMOVE_QUEUE), which resets that GPU while a dispatch sits in a barrier.  The arena stays resident through the working-set
-/// lock (no experts are reachable over "PCIe": there is none), and the GPU gets what it needs by copy.
+/// 153-igpu, UMA mode: the engine sets this on an integrated GPU whose firmware cannot survive a KFD queue eviction
+/// (the Radeon 780M, gfx1103).  The expert arena is then NOT registered with the GPU driver: a registered range is a
+/// userptr that the kernel's page migration (compaction, reclaim) invalidates, and every invalidation evicts the
+/// process's GPU queues (MES REMOVE_QUEUE), which resets that GPU while a dispatch sits in a barrier.  The arena stays
+/// resident through the working-set lock (no experts are reachable over "PCIe": there is none), and the GPU gets what
+/// it needs by copy.
 inline std::atomic<bool>& arena_uma_no_register_flag() {
     static std::atomic<bool> f{false};
     return f;
 }
-/// True when the arena is to stay unregistered: STRATA_ARENA_PIN_GIB=none always, otherwise the flag above unless the user set
-/// STRATA_ARENA_PIN_GIB to a number (STRATA_ARENA_PIN_GIB=0 registers the whole arena as before).
+/// True when the arena is to stay unregistered: STRATA_ARENA_PIN_GIB=none always, otherwise the flag above unless the
+/// user set STRATA_ARENA_PIN_GIB to a number (STRATA_ARENA_PIN_GIB=0 registers the whole arena as before).
 bool arena_no_register();
 
 struct PinnedArena {
     void* base = nullptr;
     uint64_t capacity = 0;
     PageBacking backing = PageBacking::NormalPages;
-    std::string note;              // why the backing is what it is, for the startup print
-    uint64_t locked_bytes = 0;     // resident via the working-set lock when CUDA could not pin it
+    std::string note;          // why the backing is what it is, for the startup print
+    uint64_t locked_bytes = 0; // resident via the working-set lock when CUDA could not pin it
     /// Plan v0.3 P5: when the whole arena cannot be registered, it is registered in `slice`-byte pieces from the
     /// start; this is the pinned prefix (a copy that stays inside one slice can then DMA straight from the arena).
     uint64_t registered_bytes = 0;
@@ -77,7 +78,8 @@ struct PinnedArena {
     PinnedArena(uint64_t bytes, ByNeed, const std::vector<std::pair<uint64_t, uint64_t>>& ranges,
                 uint64_t max_pinned_bytes = 0, const std::string& shared_file = {}, uint64_t shared_pack_hash = 0);
     bool by_need = false;
-    std::vector<std::pair<uint64_t, uint64_t>> pin_ranges;    ///< registered (offset, length), sorted by offset, page-rounded
+    std::vector<std::pair<uint64_t, uint64_t>>
+        pin_ranges; ///< registered (offset, length), sorted by offset, page-rounded
     std::vector<std::pair<uint64_t, uint64_t>> locked_ranges; ///< the holes locked resident (offset, length)
     /// #285: reserve only; the caller registers the slices with register_slices(), on a thread, while its readers
     /// fill the ones already registered (one registration of the whole arena cost ~2.5 s at 33 GiB of 4 KB pages).
@@ -88,14 +90,14 @@ struct PinnedArena {
     void register_slices(std::atomic<int>& ready);
     std::vector<uint64_t> bounds_;
     std::vector<uint64_t> slice_starts;
-    void* mapping_base = nullptr;     ///< actual mapping start; differs from base when a shared-file header exists
-    uint64_t mapping_bytes = 0;       ///< bytes to release from mapping_base
+    void* mapping_base = nullptr; ///< actual mapping start; differs from base when a shared-file header exists
+    uint64_t mapping_bytes = 0;   ///< bytes to release from mapping_base
     ~PinnedArena();
     PinnedArena(const PinnedArena&) = delete;
     PinnedArena& operator=(const PinnedArena&) = delete;
 
     bool valid() const { return base != nullptr; }
-    uint8_t* data() const { return (uint8_t*) base; }
+    uint8_t* data() const { return (uint8_t*)base; }
 };
 
 struct LoadStats {
@@ -103,23 +105,24 @@ struct LoadStats {
     // Loader fix: the two halves of `seconds`, both SUMMED OVER THE READER THREADS rather than wall clock, so
     // either can exceed `seconds` when the threads overlap.  They exist to separate the read from the copy and
     // the hash: an 8 MiB chunk that reaches the disk as ~2048 4 KiB reads spends its time in the first one.
-    double read_seconds = 0.0;                  // inside the read call only: no seek, no copy, no hash
-    double copy_seconds = 0.0;                  // memcpy + FNV-1a
+    double read_seconds = 0.0; // inside the read call only: no seek, no copy, no hash
+    double copy_seconds = 0.0; // memcpy + FNV-1a
     // A short read is not a slow load, it is a WRONG one: the caller must refuse the pack rather than run
     // on an arena whose tail was never written.  `seconds` alone cannot say that (it is -1.0 on failure, but
     // the caller's own check is on the REQUESTED byte count, which a refused read does not change).
-    bool ok = true;                             // false: the load failed, see `error`
-    std::string error;                          // why it failed, for the caller's message
+    bool ok = true;    // false: the load failed, see `error`
+    std::string error; // why it failed, for the caller's message
     uint64_t bytes = 0;
     uint64_t layers = 0;
-    std::vector<uint64_t> layer_checksums;      // one FNV-1a per layer
-    double gib_per_second() const { return seconds > 0 ? (double) bytes / (1024.0 * 1024 * 1024) / seconds : 0.0; }
+    std::vector<uint64_t> layer_checksums; // one FNV-1a per layer
+    double gib_per_second() const { return seconds > 0 ? (double)bytes / (1024.0 * 1024 * 1024) / seconds : 0.0; }
     // Aggregate rate of the readers WHILE THEY WERE INSIDE THE READ CALL: `bytes` over the mean per-thread
     // read time.  `gib_per_second()` above divides the same bytes by the wall clock of the whole loop, which
     // also contains the copy and the hash, so the two differ by how much of the loop was not I/O.
     double read_gib_per_second(int threads) const {
-        if (read_seconds <= 0.0 || threads < 1) return 0.0;
-        return (double) bytes / (1024.0 * 1024 * 1024) / (read_seconds / (double) threads);
+        if (read_seconds <= 0.0 || threads < 1)
+            return 0.0;
+        return (double)bytes / (1024.0 * 1024 * 1024) / (read_seconds / (double)threads);
     }
 };
 
@@ -140,10 +143,10 @@ LoadStats load_experts(const std::string& path, uint8_t* dst, uint64_t blob_byte
 /// blob rounded up to 4 KiB, the pad is never read), instead of the packed `layer_off[L] + e * blob[L]`; the FILE
 /// offsets stay the packed ones.  Every blob then starts on a page, so any set of blobs registers exactly.
 struct PadMap {
-    std::vector<uint64_t> dst_off, blob, stride;   ///< per layer
-    uint64_t total = 0;                            ///< arena bytes of the padded layout (without the spare blob)
+    std::vector<uint64_t> dst_off, blob, stride; ///< per layer
+    uint64_t total = 0;                          ///< arena bytes of the padded layout (without the spare blob)
     uint64_t blob_off(int64_t layer, int64_t expert) const {
-        return dst_off[(size_t) layer] + (uint64_t) expert * stride[(size_t) layer];
+        return dst_off[(size_t)layer] + (uint64_t)expert * stride[(size_t)layer];
     }
 };
 /// Plan v0.3 P6: the same with one byte range per layer (`layer_off[L]`, `layer_bytes[L]`).
@@ -154,7 +157,8 @@ struct PadMap {
 LoadStats load_experts_ranges(const std::string& path, uint8_t* dst, const std::vector<uint64_t>& layer_off,
                               const std::vector<uint64_t>& layer_bytes, int threads, uint64_t chunk,
                               const std::atomic<int>* ready = nullptr);
-/// (an overload, not a default argument: the SYCL build has its own pinned.dp.cpp that defines the signature above only)
+/// (an overload, not a default argument: the SYCL build has its own pinned.dp.cpp that defines the signature above
+/// only)
 LoadStats load_experts_ranges(const std::string& path, uint8_t* dst, const std::vector<uint64_t>& layer_off,
                               const std::vector<uint64_t>& layer_bytes, int threads, uint64_t chunk,
                               const std::atomic<int>* ready, const PadMap* pad);
@@ -198,11 +202,11 @@ struct StreamStats {
     double seconds = 0.0;
     uint64_t bytes = 0;
     uint64_t chunk = 0;
-    double gib_per_second() const { return seconds > 0 ? (double) bytes / (1024.0 * 1024 * 1024) / seconds : 0.0; }
+    double gib_per_second() const { return seconds > 0 ? (double)bytes / (1024.0 * 1024 * 1024) / seconds : 0.0; }
 };
 
 // Copy `bytes` from pinned host memory at `src` to a device buffer of `chunk` bytes, in `chunk`-sized
 // transfers, `iters` times.  The destination is REUSED, so this measures the bus and not allocation.
 StreamStats stream_bandwidth(const uint8_t* src, uint64_t bytes, uint64_t chunk, int iters);
 
-}  // namespace strata::core
+} // namespace strata::core

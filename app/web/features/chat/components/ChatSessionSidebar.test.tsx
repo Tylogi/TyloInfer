@@ -1,4 +1,3 @@
-
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, it, vi } from 'vitest';
@@ -9,12 +8,13 @@ vi.mock('../../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en }),
 }));
 vi.mock('../state/conversationStore', () => ({
-  useConversationSelector: (selector: (state: unknown) => unknown) => selector({
-    sessions: [
-      { id: 'a', title: 'First', model: 'model-a' },
-      { id: 'b', title: 'Second', model: 'model-b' },
-    ],
-  }),
+  useConversationSelector: (selector: (state: unknown) => unknown) =>
+    selector({
+      sessions: [
+        { id: 'a', title: 'First', model: 'model-a' },
+        { id: 'b', title: 'Second', model: 'model-b' },
+      ],
+    }),
 }));
 
 it('删除按钮独立于选中按钮，并在忙碌时禁用', async () => {
@@ -42,10 +42,21 @@ it('删除按钮独立于选中按钮，并在忙碌时禁用', async () => {
 
 function fixture() {
   return {
-    activeId: 'a', chatSessionsOpen: true, setChatSessionsOpen: vi.fn(),
-    selectSession: vi.fn(), createSession: vi.fn(),
-    chat: { busy: false, deleteConversation: vi.fn(), deleteAllConversations: vi.fn(),
-      conversation: { transitioning: false, modelAvailable: true, renameSession: vi.fn().mockResolvedValue(true) } },
+    activeId: 'a',
+    chatSessionsOpen: true,
+    setChatSessionsOpen: vi.fn(),
+    selectSession: vi.fn(),
+    createSession: vi.fn(),
+    chat: {
+      busy: false,
+      deleteConversation: vi.fn(),
+      deleteAllConversations: vi.fn(),
+      conversation: {
+        transitioning: false,
+        modelAvailable: true,
+        renameSession: vi.fn().mockResolvedValue(true),
+      },
+    },
   } as unknown as ChatPageState;
 }
 

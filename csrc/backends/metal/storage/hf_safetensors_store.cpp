@@ -25,44 +25,27 @@ std::uint64_t checked_add(std::uint64_t left, std::uint64_t right) {
     return left + right;
 }
 
-void pread_exact(
-    int fd,
-    const std::filesystem::path& path,
-    std::uint64_t offset,
-    std::span<std::byte> destination) {
+void pread_exact(int fd, const std::filesystem::path& path, std::uint64_t offset, std::span<std::byte> destination) {
     std::size_t done = 0;
     while (done < destination.size()) {
         constexpr std::size_t kMaximumReadBytes = std::size_t{32} << 20;
-        const auto request = std::min<std::size_t>(
-            destination.size() - done,
-            kMaximumReadBytes);
-        const auto result = ::pread(
-            fd,
-            destination.data() + done,
-            request,
-            static_cast<off_t>(offset + done));
+        const auto request = std::min<std::size_t>(destination.size() - done, kMaximumReadBytes);
+        const auto result = ::pread(fd, destination.data() + done, request, static_cast<off_t>(offset + done));
         if (result < 0) {
             if (errno == EINTR) {
                 continue;
             }
-            throw std::system_error(
-                errno,
-                std::generic_category(),
-                "pread " + path.string());
+            throw std::system_error(errno, std::generic_category(), "pread " + path.string());
         }
         if (result == 0) {
-            throw std::runtime_error(
-                "unexpected EOF while reading " + path.string());
+            throw std::runtime_error("unexpected EOF while reading " + path.string());
         }
         done += static_cast<std::size_t>(result);
     }
 }
 
-void preadv_exact(
-    int fd,
-    const std::filesystem::path& path,
-    std::uint64_t offset,
-    std::span<const std::span<std::byte>> destinations) {
+void preadv_exact(int fd, const std::filesystem::path& path, std::uint64_t offset,
+                  std::span<const std::span<std::byte>> destinations) {
     std::vector<iovec> vectors;
     vectors.reserve(destinations.size());
     std::uint64_t total = 0;
@@ -92,27 +75,18 @@ void preadv_exact(
         first.iov_base = static_cast<std::byte*>(first.iov_base) + vector_offset;
         first.iov_len -= vector_offset;
         remaining.push_back(first);
-        remaining.insert(
-            remaining.end(),
-            vectors.begin() + static_cast<std::ptrdiff_t>(vector_index + 1),
-            vectors.end());
-        const auto result = ::preadv(
-            fd,
-            remaining.data(),
-            static_cast<int>(remaining.size()),
-            static_cast<off_t>(offset + done));
+        remaining.insert(remaining.end(), vectors.begin() + static_cast<std::ptrdiff_t>(vector_index + 1),
+                         vectors.end());
+        const auto result =
+            ::preadv(fd, remaining.data(), static_cast<int>(remaining.size()), static_cast<off_t>(offset + done));
         if (result < 0) {
             if (errno == EINTR) {
                 continue;
             }
-            throw std::system_error(
-                errno,
-                std::generic_category(),
-                "preadv " + path.string());
+            throw std::system_error(errno, std::generic_category(), "preadv " + path.string());
         }
         if (result == 0) {
-            throw std::runtime_error(
-                "unexpected EOF while reading " + path.string());
+            throw std::runtime_error("unexpected EOF while reading " + path.string());
         }
         done += static_cast<std::uint64_t>(result);
         auto consumed = static_cast<std::size_t>(result);
@@ -130,14 +104,10 @@ void preadv_exact(
     }
 }
 
-void require_tensor(
-    const HfSafetensorRecord& record,
-    std::string_view dtype,
-    std::initializer_list<std::int64_t> shape) {
-    if (record.dtype != dtype ||
-        record.shape != std::vector<std::int64_t>(shape)) {
-        throw std::runtime_error(
-            "unexpected native MXFP4 expert tensor " + record.name);
+void require_tensor(const HfSafetensorRecord& record, std::string_view dtype,
+                    std::initializer_list<std::int64_t> shape) {
+    if (record.dtype != dtype || record.shape != std::vector<std::int64_t>(shape)) {
+        throw std::runtime_error("unexpected native MXFP4 expert tensor " + record.name);
     }
 }
 
@@ -164,20 +134,14 @@ struct HfSafetensorStore::Impl {
             }
             fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
             if (fd < 0) {
-                throw std::system_error(
-                    errno,
-                    std::generic_category(),
-                    "open " + path.string());
+                throw std::system_error(errno, std::generic_category(), "open " + path.string());
             }
 #if defined(__APPLE__) && defined(F_NOCACHE)
             if (bypass_file_cache && ::fcntl(fd, F_NOCACHE, 1) != 0) {
                 const auto saved = errno;
                 ::close(fd);
                 fd = -1;
-                throw std::system_error(
-                    saved,
-                    std::generic_category(),
-                    "F_NOCACHE " + path.string());
+                throw std::system_error(saved, std::generic_category(), "F_NOCACHE " + path.string());
             }
 #endif
             return fd;
@@ -189,9 +153,7 @@ struct HfSafetensorStore::Impl {
     std::unordered_map<std::string, HfSafetensorRecord> tensors;
 };
 
-HfSafetensorStore::HfSafetensorStore(
-    std::filesystem::path root,
-    bool bypass_file_cache)
+HfSafetensorStore::HfSafetensorStore(std::filesystem::path root, bool bypass_file_cache)
     : impl_(std::make_unique<Impl>()) {
     const tyloi::Safetensors source(std::move(root));
     impl_->root = source.root();
@@ -218,74 +180,53 @@ HfSafetensorStore::HfSafetensorStore(
 
 HfSafetensorStore::~HfSafetensorStore() = default;
 HfSafetensorStore::HfSafetensorStore(HfSafetensorStore&&) noexcept = default;
-HfSafetensorStore& HfSafetensorStore::operator=(
-    HfSafetensorStore&&) noexcept = default;
+HfSafetensorStore& HfSafetensorStore::operator=(HfSafetensorStore&&) noexcept = default;
 
-const std::filesystem::path& HfSafetensorStore::root() const noexcept {
-    return impl_->root;
-}
+const std::filesystem::path& HfSafetensorStore::root() const noexcept { return impl_->root; }
 
-std::size_t HfSafetensorStore::tensor_count() const noexcept {
-    return impl_->tensors.size();
-}
+std::size_t HfSafetensorStore::tensor_count() const noexcept { return impl_->tensors.size(); }
 
-std::size_t HfSafetensorStore::shard_count() const noexcept {
-    return impl_->shards.size();
-}
+std::size_t HfSafetensorStore::shard_count() const noexcept { return impl_->shards.size(); }
 
-const std::unordered_map<std::string, HfSafetensorRecord>&
-HfSafetensorStore::tensors() const noexcept {
+const std::unordered_map<std::string, HfSafetensorRecord>& HfSafetensorStore::tensors() const noexcept {
     return impl_->tensors;
 }
 
-const HfSafetensorRecord& HfSafetensorStore::tensor(
-    std::string_view name) const {
+const HfSafetensorRecord& HfSafetensorStore::tensor(std::string_view name) const {
     const auto found = impl_->tensors.find(std::string(name));
     if (found == impl_->tensors.end()) {
-        throw std::runtime_error(
-            "tensor not found in Safetensors checkpoint: " +
-            std::string(name));
+        throw std::runtime_error("tensor not found in Safetensors checkpoint: " + std::string(name));
     }
     return found->second;
 }
 
-const std::filesystem::path& HfSafetensorStore::shard_path(
-    std::size_t shard) const {
+const std::filesystem::path& HfSafetensorStore::shard_path(std::size_t shard) const {
     if (shard >= impl_->shards.size()) {
         throw std::out_of_range("Safetensors shard index out of range");
     }
     return impl_->shards[shard]->path;
 }
 
-void HfSafetensorStore::read_tensor(
-    const HfSafetensorRecord& record,
-    std::span<std::byte> destination) const {
+void HfSafetensorStore::read_tensor(const HfSafetensorRecord& record, std::span<std::byte> destination) const {
     if (destination.size() != record.nbytes) {
-        throw std::runtime_error(
-            "Safetensors destination size mismatch for " + record.name);
+        throw std::runtime_error("Safetensors destination size mismatch for " + record.name);
     }
     read_range(record.shard, record.offset, destination);
 }
 
-void HfSafetensorStore::read_range(
-    std::size_t shard,
-    std::uint64_t offset,
-    std::span<std::byte> destination) const {
+void HfSafetensorStore::read_range(std::size_t shard, std::uint64_t offset, std::span<std::byte> destination) const {
     if (shard >= impl_->shards.size()) {
         throw std::out_of_range("Safetensors shard index out of range");
     }
     const auto& source = *impl_->shards[shard];
     if (offset > source.size || destination.size() > source.size - offset) {
-        throw std::runtime_error(
-            "Safetensors range is outside shard " + source.path.string());
+        throw std::runtime_error("Safetensors range is outside shard " + source.path.string());
     }
     pread_exact(source.open_direct(), source.path, offset, destination);
 }
 
-void HfSafetensorStore::readv_range(
-    std::size_t shard,
-    std::uint64_t offset,
-    std::span<const std::span<std::byte>> destinations) const {
+void HfSafetensorStore::readv_range(std::size_t shard, std::uint64_t offset,
+                                    std::span<const std::span<std::byte>> destinations) const {
     if (shard >= impl_->shards.size()) {
         throw std::out_of_range("Safetensors shard index out of range");
     }
@@ -295,14 +236,9 @@ void HfSafetensorStore::readv_range(
     }
     const auto& source = *impl_->shards[shard];
     if (offset > source.size || bytes > source.size - offset) {
-        throw std::runtime_error(
-            "Safetensors vector range is outside shard " + source.path.string());
+        throw std::runtime_error("Safetensors vector range is outside shard " + source.path.string());
     }
-    preadv_exact(
-        source.open_direct(),
-        source.path,
-        offset,
-        destinations);
+    preadv_exact(source.open_direct(), source.path, offset, destinations);
 }
 
 void HfSafetensorStore::drop_file_cache() const noexcept {
@@ -310,11 +246,7 @@ void HfSafetensorStore::drop_file_cache() const noexcept {
         try {
             const auto fd = shard->open_direct();
 #if defined(POSIX_FADV_DONTNEED)
-            static_cast<void>(::posix_fadvise(
-                fd,
-                0,
-                static_cast<off_t>(shard->size),
-                POSIX_FADV_DONTNEED));
+            static_cast<void>(::posix_fadvise(fd, 0, static_cast<off_t>(shard->size), POSIX_FADV_DONTNEED));
 #else
             static_cast<void>(fd);
 #endif
@@ -329,89 +261,75 @@ struct MlxNativeMxfp4ExpertStore::ExpertRecord {
     bool weights_contiguous = false;
 };
 
-MlxNativeMxfp4ExpertStore::MlxNativeMxfp4ExpertStore(
-    std::shared_ptr<HfSafetensorStore> checkpoint,
-    std::vector<std::string> layer_prefixes,
-    std::size_t num_experts,
-    std::size_t hidden_size,
-    std::size_t intermediate_size,
-    TensorNameResolver resolve)
-    : checkpoint_(std::move(checkpoint)),
-      num_layers_(layer_prefixes.size()),
-      num_experts_(num_experts),
-      hidden_size_(hidden_size),
-      intermediate_size_(intermediate_size) {
-    if (!checkpoint_ || !resolve || num_layers_ == 0 || num_experts_ == 0 ||
-        hidden_size_ == 0 || intermediate_size_ == 0 ||
-        hidden_size_ % 32 != 0 || intermediate_size_ % 32 != 0) {
-        throw std::invalid_argument(
-            "native MXFP4 expert store geometry is invalid");
+MlxNativeMxfp4ExpertStore::MlxNativeMxfp4ExpertStore(std::shared_ptr<HfSafetensorStore> checkpoint,
+                                                     std::vector<std::string> layer_prefixes, std::size_t num_experts,
+                                                     std::size_t hidden_size, std::size_t intermediate_size,
+                                                     TensorNameResolver resolve)
+    : checkpoint_(std::move(checkpoint)), num_layers_(layer_prefixes.size()), num_experts_(num_experts),
+      hidden_size_(hidden_size), intermediate_size_(intermediate_size) {
+    if (!checkpoint_ || !resolve || num_layers_ == 0 || num_experts_ == 0 || hidden_size_ == 0 ||
+        intermediate_size_ == 0 || hidden_size_ % 32 != 0 || intermediate_size_ % 32 != 0) {
+        throw std::invalid_argument("native MXFP4 expert store geometry is invalid");
     }
     experts_.resize(num_layers_ * num_experts_);
     constexpr std::array<std::string_view, 3> projections = {
-        "gate", "down", "up",
+        "gate",
+        "down",
+        "up",
     };
 
     for (std::size_t layer = 0; layer < num_layers_; ++layer) {
         for (std::size_t expert = 0; expert < num_experts_; ++expert) {
             auto& record = experts_[layer * num_experts_ + expert];
-            const auto base = layer_prefixes[layer] + ".mlp.experts." +
-                std::to_string(expert) + ".";
-            for (std::size_t projection = 0;
-                 projection < projections.size(); ++projection) {
-                record.parts[projection] = &checkpoint_->tensor(resolve(
-                    base + std::string(projections[projection]) +
-                    ".weight_scale"));
-                record.parts[projection + 3] = &checkpoint_->tensor(resolve(
-                    base + std::string(projections[projection]) +
-                    ".weight"));
+            const auto base = layer_prefixes[layer] + ".mlp.experts." + std::to_string(expert) + ".";
+            for (std::size_t projection = 0; projection < projections.size(); ++projection) {
+                record.parts[projection] =
+                    &checkpoint_->tensor(resolve(base + std::string(projections[projection]) + ".weight_scale"));
+                record.parts[projection + 3] =
+                    &checkpoint_->tensor(resolve(base + std::string(projections[projection]) + ".weight"));
             }
-            require_tensor(*record.parts[0], "F8_E8M0", {
-                static_cast<std::int64_t>(intermediate_size_),
-                static_cast<std::int64_t>(hidden_size_ / 32)});
-            require_tensor(*record.parts[1], "F8_E8M0", {
-                static_cast<std::int64_t>(hidden_size_),
-                static_cast<std::int64_t>(intermediate_size_ / 32)});
-            require_tensor(*record.parts[2], "F8_E8M0", {
-                static_cast<std::int64_t>(intermediate_size_),
-                static_cast<std::int64_t>(hidden_size_ / 32)});
-            require_tensor(*record.parts[3], "I8", {
-                static_cast<std::int64_t>(intermediate_size_),
-                static_cast<std::int64_t>(hidden_size_ / 2)});
-            require_tensor(*record.parts[4], "I8", {
-                static_cast<std::int64_t>(hidden_size_),
-                static_cast<std::int64_t>(intermediate_size_ / 2)});
-            require_tensor(*record.parts[5], "I8", {
-                static_cast<std::int64_t>(intermediate_size_),
-                static_cast<std::int64_t>(hidden_size_ / 2)});
+            require_tensor(
+                *record.parts[0], "F8_E8M0",
+                {static_cast<std::int64_t>(intermediate_size_), static_cast<std::int64_t>(hidden_size_ / 32)});
+            require_tensor(
+                *record.parts[1], "F8_E8M0",
+                {static_cast<std::int64_t>(hidden_size_), static_cast<std::int64_t>(intermediate_size_ / 32)});
+            require_tensor(
+                *record.parts[2], "F8_E8M0",
+                {static_cast<std::int64_t>(intermediate_size_), static_cast<std::int64_t>(hidden_size_ / 32)});
+            require_tensor(
+                *record.parts[3], "I8",
+                {static_cast<std::int64_t>(intermediate_size_), static_cast<std::int64_t>(hidden_size_ / 2)});
+            require_tensor(
+                *record.parts[4], "I8",
+                {static_cast<std::int64_t>(hidden_size_), static_cast<std::int64_t>(intermediate_size_ / 2)});
+            require_tensor(
+                *record.parts[5], "I8",
+                {static_cast<std::int64_t>(intermediate_size_), static_cast<std::int64_t>(hidden_size_ / 2)});
             record.scales_contiguous = true;
             record.weights_contiguous = true;
             for (std::size_t part = 1; part < 3; ++part) {
-                record.scales_contiguous = record.scales_contiguous &&
-                    record.parts[part]->shard == record.parts[0]->shard &&
-                    record.parts[part]->offset == record.parts[part - 1]->offset +
-                        record.parts[part - 1]->nbytes;
+                record.scales_contiguous =
+                    record.scales_contiguous && record.parts[part]->shard == record.parts[0]->shard &&
+                    record.parts[part]->offset == record.parts[part - 1]->offset + record.parts[part - 1]->nbytes;
             }
             for (std::size_t part = 4; part < 6; ++part) {
-                record.weights_contiguous = record.weights_contiguous &&
-                    record.parts[part]->shard == record.parts[3]->shard &&
-                    record.parts[part]->offset == record.parts[part - 1]->offset +
-                        record.parts[part - 1]->nbytes;
+                record.weights_contiguous =
+                    record.weights_contiguous && record.parts[part]->shard == record.parts[3]->shard &&
+                    record.parts[part]->offset == record.parts[part - 1]->offset + record.parts[part - 1]->nbytes;
             }
         }
     }
 
     const auto& first = experts_.front();
     for (std::size_t part = 0; part < kParts; ++part) {
-        slot_offsets_[part + 1] =
-            slot_offsets_[part] + first.parts[part]->nbytes;
+        slot_offsets_[part + 1] = slot_offsets_[part] + first.parts[part]->nbytes;
     }
     slot_bytes_ = slot_offsets_.back();
     for (const auto& expert : experts_) {
         for (std::size_t part = 0; part < kParts; ++part) {
             if (expert.parts[part]->nbytes != first.parts[part]->nbytes) {
-                throw std::runtime_error(
-                    "native MXFP4 expert tensors have inconsistent sizes");
+                throw std::runtime_error("native MXFP4 expert tensors have inconsistent sizes");
             }
         }
     }
@@ -419,60 +337,41 @@ MlxNativeMxfp4ExpertStore::MlxNativeMxfp4ExpertStore(
 
 MlxNativeMxfp4ExpertStore::~MlxNativeMxfp4ExpertStore() = default;
 
-const HfSafetensorStore& MlxNativeMxfp4ExpertStore::checkpoint() const noexcept {
-    return *checkpoint_;
-}
+const HfSafetensorStore& MlxNativeMxfp4ExpertStore::checkpoint() const noexcept { return *checkpoint_; }
 
-std::size_t MlxNativeMxfp4ExpertStore::num_layers() const noexcept {
-    return num_layers_;
-}
+std::size_t MlxNativeMxfp4ExpertStore::num_layers() const noexcept { return num_layers_; }
 
-std::size_t MlxNativeMxfp4ExpertStore::num_experts() const noexcept {
-    return num_experts_;
-}
+std::size_t MlxNativeMxfp4ExpertStore::num_experts() const noexcept { return num_experts_; }
 
-std::size_t MlxNativeMxfp4ExpertStore::slot_bytes() const noexcept {
-    return slot_bytes_;
-}
+std::size_t MlxNativeMxfp4ExpertStore::slot_bytes() const noexcept { return slot_bytes_; }
 
-const MlxNativeMxfp4ExpertStore::ExpertRecord&
-MlxNativeMxfp4ExpertStore::expert_record(
-    std::size_t layer,
-    std::size_t expert) const {
+const MlxNativeMxfp4ExpertStore::ExpertRecord& MlxNativeMxfp4ExpertStore::expert_record(std::size_t layer,
+                                                                                        std::size_t expert) const {
     if (layer >= num_layers_ || expert >= num_experts_) {
         throw std::out_of_range("native MXFP4 expert index out of range");
     }
     return experts_[layer * num_experts_ + expert];
 }
 
-MlxNativeMxfp4ExpertLoadStats MlxNativeMxfp4ExpertStore::load(
-    std::size_t layer,
-    std::size_t expert,
-    std::span<std::byte> slot) const {
+MlxNativeMxfp4ExpertLoadStats MlxNativeMxfp4ExpertStore::load(std::size_t layer, std::size_t expert,
+                                                              std::span<std::byte> slot) const {
     if (slot.size() < slot_bytes_) {
         throw std::runtime_error("native MXFP4 expert slot is too small");
     }
     MlxNativeMxfp4ExpertDestination destination{
-        .w1_scale = slot.subspan(
-            slot_offsets_[0], slot_offsets_[1] - slot_offsets_[0]),
-        .w2_scale = slot.subspan(
-            slot_offsets_[1], slot_offsets_[2] - slot_offsets_[1]),
-        .w3_scale = slot.subspan(
-            slot_offsets_[2], slot_offsets_[3] - slot_offsets_[2]),
-        .w1_weight = slot.subspan(
-            slot_offsets_[3], slot_offsets_[4] - slot_offsets_[3]),
-        .w2_weight = slot.subspan(
-            slot_offsets_[4], slot_offsets_[5] - slot_offsets_[4]),
-        .w3_weight = slot.subspan(
-            slot_offsets_[5], slot_offsets_[6] - slot_offsets_[5]),
+        .w1_scale = slot.subspan(slot_offsets_[0], slot_offsets_[1] - slot_offsets_[0]),
+        .w2_scale = slot.subspan(slot_offsets_[1], slot_offsets_[2] - slot_offsets_[1]),
+        .w3_scale = slot.subspan(slot_offsets_[2], slot_offsets_[3] - slot_offsets_[2]),
+        .w1_weight = slot.subspan(slot_offsets_[3], slot_offsets_[4] - slot_offsets_[3]),
+        .w2_weight = slot.subspan(slot_offsets_[4], slot_offsets_[5] - slot_offsets_[4]),
+        .w3_weight = slot.subspan(slot_offsets_[5], slot_offsets_[6] - slot_offsets_[5]),
     };
     return load_scatter(layer, expert, destination);
 }
 
-MlxNativeMxfp4ExpertLoadStats MlxNativeMxfp4ExpertStore::load_scatter(
-    std::size_t layer,
-    std::size_t expert,
-    const MlxNativeMxfp4ExpertDestination& destination) const {
+MlxNativeMxfp4ExpertLoadStats
+MlxNativeMxfp4ExpertStore::load_scatter(std::size_t layer, std::size_t expert,
+                                        const MlxNativeMxfp4ExpertDestination& destination) const {
     const auto& record = expert_record(layer, expert);
     const std::array<std::span<std::byte>, 3> scales{
         destination.w1_scale,
@@ -485,28 +384,19 @@ MlxNativeMxfp4ExpertLoadStats MlxNativeMxfp4ExpertStore::load_scatter(
         destination.w3_weight,
     };
     const std::array<std::span<std::byte>, kParts> all{
-        destination.w1_scale,
-        destination.w2_scale,
-        destination.w3_scale,
-        destination.w1_weight,
-        destination.w2_weight,
-        destination.w3_weight,
+        destination.w1_scale,  destination.w2_scale,  destination.w3_scale,
+        destination.w1_weight, destination.w2_weight, destination.w3_weight,
     };
     std::uint64_t bytes = 0;
     for (std::size_t part = 0; part < kParts; ++part) {
         if (all[part].size() != record.parts[part]->nbytes) {
-            throw std::runtime_error(
-                "native MXFP4 expert destination size mismatch for " +
-                record.parts[part]->name);
+            throw std::runtime_error("native MXFP4 expert destination size mismatch for " + record.parts[part]->name);
         }
         bytes = checked_add(bytes, all[part].size());
     }
     std::uint64_t read_calls = 0;
     if (record.scales_contiguous) {
-        checkpoint_->readv_range(
-            record.parts[0]->shard,
-            record.parts[0]->offset,
-            scales);
+        checkpoint_->readv_range(record.parts[0]->shard, record.parts[0]->offset, scales);
         ++read_calls;
     } else {
         for (std::size_t part = 0; part < scales.size(); ++part) {
@@ -515,10 +405,7 @@ MlxNativeMxfp4ExpertLoadStats MlxNativeMxfp4ExpertStore::load_scatter(
         }
     }
     if (record.weights_contiguous) {
-        checkpoint_->readv_range(
-            record.parts[3]->shard,
-            record.parts[3]->offset,
-            weights);
+        checkpoint_->readv_range(record.parts[3]->shard, record.parts[3]->offset, weights);
         ++read_calls;
     } else {
         for (std::size_t part = 0; part < weights.size(); ++part) {
@@ -533,10 +420,8 @@ MlxNativeMxfp4ExpertLoadStats MlxNativeMxfp4ExpertStore::load_scatter(
 }
 
 MlxNativeMxfp4ExpertLoadStats
-MlxNativeMxfp4ExpertStore::load_gate_up_scatter(
-    std::size_t layer,
-    std::size_t expert,
-    const MlxNativeMxfp4ExpertDestination& destination) const {
+MlxNativeMxfp4ExpertStore::load_gate_up_scatter(std::size_t layer, std::size_t expert,
+                                                const MlxNativeMxfp4ExpertDestination& destination) const {
     const auto scales = load_scales_scatter(layer, expert, destination);
     const auto gate = load_gate_scatter(layer, expert, destination);
     const auto up = load_up_scatter(layer, expert, destination);
@@ -547,10 +432,8 @@ MlxNativeMxfp4ExpertStore::load_gate_up_scatter(
 }
 
 MlxNativeMxfp4ExpertLoadStats
-MlxNativeMxfp4ExpertStore::load_scales_scatter(
-    std::size_t layer,
-    std::size_t expert,
-    const MlxNativeMxfp4ExpertDestination& destination) const {
+MlxNativeMxfp4ExpertStore::load_scales_scatter(std::size_t layer, std::size_t expert,
+                                               const MlxNativeMxfp4ExpertDestination& destination) const {
     const auto& record = expert_record(layer, expert);
     const std::array<std::span<std::byte>, 3> scales{
         destination.w1_scale,
@@ -559,17 +442,12 @@ MlxNativeMxfp4ExpertStore::load_scales_scatter(
     };
     for (std::size_t part = 0; part < scales.size(); ++part) {
         if (scales[part].size() != record.parts[part]->nbytes) {
-            throw std::runtime_error(
-                "native MXFP4 scale destination size mismatch for " +
-                record.parts[part]->name);
+            throw std::runtime_error("native MXFP4 scale destination size mismatch for " + record.parts[part]->name);
         }
     }
     std::uint64_t read_calls = 0;
     if (record.scales_contiguous) {
-        checkpoint_->readv_range(
-            record.parts[0]->shard,
-            record.parts[0]->offset,
-            scales);
+        checkpoint_->readv_range(record.parts[0]->shard, record.parts[0]->offset, scales);
         read_calls = 1;
     } else {
         for (std::size_t part = 0; part < scales.size(); ++part) {
@@ -578,26 +456,19 @@ MlxNativeMxfp4ExpertStore::load_scales_scatter(
         }
     }
     return {
-        .bytes = record.parts[0]->nbytes + record.parts[1]->nbytes +
-            record.parts[2]->nbytes,
+        .bytes = record.parts[0]->nbytes + record.parts[1]->nbytes + record.parts[2]->nbytes,
         .read_calls = read_calls,
     };
 }
 
 MlxNativeMxfp4ExpertLoadStats
-MlxNativeMxfp4ExpertStore::load_gate_scatter(
-    std::size_t layer,
-    std::size_t expert,
-    const MlxNativeMxfp4ExpertDestination& destination) const {
+MlxNativeMxfp4ExpertStore::load_gate_scatter(std::size_t layer, std::size_t expert,
+                                             const MlxNativeMxfp4ExpertDestination& destination) const {
     const auto& record = expert_record(layer, expert);
     if (destination.w1_weight.size() != record.parts[3]->nbytes) {
-        throw std::runtime_error(
-            "native MXFP4 Gate destination size mismatch");
+        throw std::runtime_error("native MXFP4 Gate destination size mismatch");
     }
-    checkpoint_->read_range(
-        record.parts[3]->shard,
-        record.parts[3]->offset,
-        destination.w1_weight);
+    checkpoint_->read_range(record.parts[3]->shard, record.parts[3]->offset, destination.w1_weight);
     return {
         .bytes = record.parts[3]->nbytes,
         .read_calls = 1,
@@ -605,19 +476,13 @@ MlxNativeMxfp4ExpertStore::load_gate_scatter(
 }
 
 MlxNativeMxfp4ExpertLoadStats
-MlxNativeMxfp4ExpertStore::load_up_scatter(
-    std::size_t layer,
-    std::size_t expert,
-    const MlxNativeMxfp4ExpertDestination& destination) const {
+MlxNativeMxfp4ExpertStore::load_up_scatter(std::size_t layer, std::size_t expert,
+                                           const MlxNativeMxfp4ExpertDestination& destination) const {
     const auto& record = expert_record(layer, expert);
     if (destination.w3_weight.size() != record.parts[5]->nbytes) {
-        throw std::runtime_error(
-            "native MXFP4 Up destination size mismatch");
+        throw std::runtime_error("native MXFP4 Up destination size mismatch");
     }
-    checkpoint_->read_range(
-        record.parts[5]->shard,
-        record.parts[5]->offset,
-        destination.w3_weight);
+    checkpoint_->read_range(record.parts[5]->shard, record.parts[5]->offset, destination.w3_weight);
     return {
         .bytes = record.parts[5]->nbytes,
         .read_calls = 1,
@@ -625,44 +490,30 @@ MlxNativeMxfp4ExpertStore::load_up_scatter(
 }
 
 MlxNativeMxfp4ExpertLoadStats
-MlxNativeMxfp4ExpertStore::load_down_scatter(
-    std::size_t layer,
-    std::size_t expert,
-    const MlxNativeMxfp4ExpertDestination& destination) const {
+MlxNativeMxfp4ExpertStore::load_down_scatter(std::size_t layer, std::size_t expert,
+                                             const MlxNativeMxfp4ExpertDestination& destination) const {
     const auto& record = expert_record(layer, expert);
     if (destination.w2_weight.size() != record.parts[4]->nbytes) {
-        throw std::runtime_error(
-            "native MXFP4 Down destination size mismatch for " +
-            record.parts[4]->name);
+        throw std::runtime_error("native MXFP4 Down destination size mismatch for " + record.parts[4]->name);
     }
-    checkpoint_->read_range(
-        record.parts[4]->shard,
-        record.parts[4]->offset,
-        destination.w2_weight);
+    checkpoint_->read_range(record.parts[4]->shard, record.parts[4]->offset, destination.w2_weight);
     return {
         .bytes = record.parts[4]->nbytes,
         .read_calls = 1,
     };
 }
 
-MlxNativeMxfp4ExpertView MlxNativeMxfp4ExpertStore::view(
-    std::span<const std::byte> slot) const {
+MlxNativeMxfp4ExpertView MlxNativeMxfp4ExpertStore::view(std::span<const std::byte> slot) const {
     if (slot.size() < slot_bytes_) {
         throw std::runtime_error("native MXFP4 expert slot is too small");
     }
     return {
-        .w1_scale = slot.subspan(
-            slot_offsets_[0], slot_offsets_[1] - slot_offsets_[0]),
-        .w2_scale = slot.subspan(
-            slot_offsets_[1], slot_offsets_[2] - slot_offsets_[1]),
-        .w3_scale = slot.subspan(
-            slot_offsets_[2], slot_offsets_[3] - slot_offsets_[2]),
-        .w1_weight = slot.subspan(
-            slot_offsets_[3], slot_offsets_[4] - slot_offsets_[3]),
-        .w2_weight = slot.subspan(
-            slot_offsets_[4], slot_offsets_[5] - slot_offsets_[4]),
-        .w3_weight = slot.subspan(
-            slot_offsets_[5], slot_offsets_[6] - slot_offsets_[5]),
+        .w1_scale = slot.subspan(slot_offsets_[0], slot_offsets_[1] - slot_offsets_[0]),
+        .w2_scale = slot.subspan(slot_offsets_[1], slot_offsets_[2] - slot_offsets_[1]),
+        .w3_scale = slot.subspan(slot_offsets_[2], slot_offsets_[3] - slot_offsets_[2]),
+        .w1_weight = slot.subspan(slot_offsets_[3], slot_offsets_[4] - slot_offsets_[3]),
+        .w2_weight = slot.subspan(slot_offsets_[4], slot_offsets_[5] - slot_offsets_[4]),
+        .w3_weight = slot.subspan(slot_offsets_[5], slot_offsets_[6] - slot_offsets_[5]),
     };
 }
 

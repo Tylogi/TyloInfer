@@ -45,8 +45,8 @@ static void check_attention_widths(tyloi::Device device) {
             return ops::reshape(ops::cast(ops::tensor(data, device), kFloat16), {tokens, heads, width});
         };
         const auto q = input(.1f), k = input(.8f), v = input(1.7f);
-        const auto reference = ops::read_floats(cuda::ops::segmented_attention(
-            q.dense(), k.dense(), v.dense(), lengths, false));
+        const auto reference =
+            ops::read_floats(cuda::ops::segmented_attention(q.dense(), k.dense(), v.dense(), lengths, false));
         auto result = ops::segmented_attention(q, k, v, lengths);
         assert(result.dense().sizes() == q.dense().sizes());
         const auto actual = ops::read_floats(result);
@@ -58,14 +58,16 @@ static void check_attention_widths(tyloi::Device device) {
 
 int main() try {
     int devices = 0;
-    if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
+        return 77;
     TestExecution execution;
     check_attention_widths(execution.device);
     using namespace tyloi;
     constexpr int heads = 2, width = 72, tokens = 64;
     const auto input = [&](float phase) {
         std::vector<float> data(tokens * heads * width);
-        for (std::size_t i = 0; i < data.size(); ++i) data[i] = std::sin(.017f * i + phase);
+        for (std::size_t i = 0; i < data.size(); ++i)
+            data[i] = std::sin(.017f * i + phase);
         return ops::reshape(ops::cast(ops::tensor(data, execution.device), kFloat16), {tokens, heads, width});
     };
     const auto q = input(.1f), k = input(.7f), v = input(1.f);
@@ -76,8 +78,8 @@ int main() try {
     const auto reference_input = [](const Tensor& tensor) {
         return ops::unsqueeze(ops::contiguous(ops::transpose(ops::cast(tensor, kFloat32), 0, 1)), 0);
     };
-    const auto reference = ops::attention(reference_input(q), reference_input(k), reference_input(v),
-                                          {}, 1.0 / std::sqrt(double(width)));
+    const auto reference =
+        ops::attention(reference_input(q), reference_input(k), reference_input(v), {}, 1.0 / std::sqrt(double(width)));
     const auto expected_whole = ops::read_floats(ops::contiguous(ops::transpose(reference, 1, 2)));
     assert(whole.size() == expected_whole.size());
     for (std::size_t i = 0; i < whole.size(); ++i)
@@ -91,7 +93,8 @@ int main() try {
         try {
             run(invalid);
             assert(false);
-        } catch (const std::invalid_argument&) {}
+        } catch (const std::invalid_argument&) {
+        }
     }
 
     // Two orthogonal keys give scaled logits [1, 0] and [0, 1].

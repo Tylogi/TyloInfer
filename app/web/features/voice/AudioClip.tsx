@@ -1,15 +1,15 @@
-
 import { useEffect, useState } from 'react';
 import { loadVoiceClip } from '../../realtimeAudio';
 
-
-interface AudioClipProps { audioId: string }
+interface AudioClipProps {
+  audioId: string;
+}
 
 export function AudioClip({ audioId }: AudioClipProps) {
-  const [url, setUrl] = useState("");
+  const [url, setUrl] = useState('');
   useEffect(() => {
     let current = true;
-    let objectUrl = "";
+    let objectUrl = '';
     loadVoiceClip(audioId)
       .then((blob) => {
         if (!blob || !current) return;

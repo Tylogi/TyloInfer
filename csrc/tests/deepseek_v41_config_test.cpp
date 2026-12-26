@@ -16,7 +16,8 @@ using tyloi::models::deepseek_v41::Config;
 using tyloi::models::deepseek_v41::TensorNames;
 
 void require(bool value, const char* message) {
-    if (!value) throw std::runtime_error(message);
+    if (!value)
+        throw std::runtime_error(message);
 }
 
 const char* valid_config = R"json({
@@ -100,8 +101,7 @@ const char* valid_config = R"json({
   }
 })json";
 
-template <class Mutator>
-void require_rejected(Mutator mutate, const char* message) {
+template <class Mutator> void require_rejected(Mutator mutate, const char* message) {
     auto document = nlohmann::json::parse(valid_config);
     mutate(document);
     try {
@@ -114,92 +114,118 @@ void require_rejected(Mutator mutate, const char* message) {
 
 void check_retained_engram_history() {
     using tyloi::models::deepseek_v41::EngramHashState;
-    const auto make=[] {return EngramHashState(8,3,2,0,{1},{36},{5,7,11,13},
-        {0,5,12,23},{3,5,7},{0,1,2,3,4,5,6,7});};
-    const auto tokens=[](int batch,int count,int offset) {
-        std::vector<int64_t> result(batch*count);
-        for(int b=0;b<batch;++b)for(int i=0;i<count;++i)result[b*count+i]=(b*3+offset+i)%8;
+    const auto make = [] {
+        return EngramHashState(8, 3, 2, 0, {1}, {36}, {5, 7, 11, 13}, {0, 5, 12, 23}, {3, 5, 7},
+                               {0, 1, 2, 3, 4, 5, 6, 7});
+    };
+    const auto tokens = [](int batch, int count, int offset) {
+        std::vector<int64_t> result(batch * count);
+        for (int b = 0; b < batch; ++b)
+            for (int i = 0; i < count; ++i)
+                result[b * count + i] = (b * 3 + offset + i) % 8;
         return result;
     };
-    for(int batch:{1,2})for(int kept=0;kept<=5;++kept) {
-        auto reference=make(),candidate=make();
-        auto prompt=tokens(batch,3,0);
-        const auto prompt_preview=candidate.preview(prompt.data(),batch,3,0);
-        reference.forward(prompt.data(),batch,3,0);
-        require(candidate.forward(prompt.data(),batch,3,0).values==prompt_preview.values,
-                "Engram preview disagreed with fresh prompt hashes");
-        candidate.begin_speculative();
-        auto first=tokens(batch,2,3),second=tokens(batch,3,5);
-        const auto first_preview=candidate.preview(first.data(),batch,2,3);
-        require(candidate.forward(first.data(),batch,2,3).values==first_preview.values,
-                "Engram preview changed a speculative token's hashes");
-        const auto second_preview=candidate.preview(second.data(),batch,3,5);
-        require(candidate.forward(second.data(),batch,3,5).values==second_preview.values,
-                "Engram preview changed multi-forward speculative history");
-        if(kept) {auto accepted=tokens(batch,kept,3);reference.forward(accepted.data(),batch,kept,3);}
-        candidate.rollback_speculative(3+kept);
-        auto next=tokens(batch,2,7);
-        auto alternative=tokens(batch,3,2);
-        candidate.preview(alternative.data(),batch,3,3+kept);
-        const auto preview=candidate.preview(next.data(),batch,2,3+kept);
-        require(candidate.forward(next.data(),batch,2,3+kept).values==preview.values && preview.values==
-                    reference.forward(next.data(),batch,2,3+kept).values,
-                "partial Engram rollback changed batched/multi-forward ngram history");
-    }
+    for (int batch : {1, 2})
+        for (int kept = 0; kept <= 5; ++kept) {
+            auto reference = make(), candidate = make();
+            auto prompt = tokens(batch, 3, 0);
+            const auto prompt_preview = candidate.preview(prompt.data(), batch, 3, 0);
+            reference.forward(prompt.data(), batch, 3, 0);
+            require(candidate.forward(prompt.data(), batch, 3, 0).values == prompt_preview.values,
+                    "Engram preview disagreed with fresh prompt hashes");
+            candidate.begin_speculative();
+            auto first = tokens(batch, 2, 3), second = tokens(batch, 3, 5);
+            const auto first_preview = candidate.preview(first.data(), batch, 2, 3);
+            require(candidate.forward(first.data(), batch, 2, 3).values == first_preview.values,
+                    "Engram preview changed a speculative token's hashes");
+            const auto second_preview = candidate.preview(second.data(), batch, 3, 5);
+            require(candidate.forward(second.data(), batch, 3, 5).values == second_preview.values,
+                    "Engram preview changed multi-forward speculative history");
+            if (kept) {
+                auto accepted = tokens(batch, kept, 3);
+                reference.forward(accepted.data(), batch, kept, 3);
+            }
+            candidate.rollback_speculative(3 + kept);
+            auto next = tokens(batch, 2, 7);
+            auto alternative = tokens(batch, 3, 2);
+            candidate.preview(alternative.data(), batch, 3, 3 + kept);
+            const auto preview = candidate.preview(next.data(), batch, 2, 3 + kept);
+            require(candidate.forward(next.data(), batch, 2, 3 + kept).values == preview.values &&
+                        preview.values == reference.forward(next.data(), batch, 2, 3 + kept).values,
+                    "partial Engram rollback changed batched/multi-forward ngram history");
+        }
 }
 
 void check_image_engram_history() {
     using tyloi::models::deepseek_v41::EngramHashState;
-    const auto make=[] {return EngramHashState(8,3,2,0,{1},{36},{5,7,11,13},
-        {0,5,12,23},{3,5,7},{0,1,2,3,4,5,6,7});};
-    const std::vector<int64_t> ids{1,2,3,4,5,6,7};
-    const std::vector<uint8_t> mask{0,0,1,1,1,0,0};
-    auto full=make(),chunked=make(),fresh=make();
-    auto hashes=full.forward(ids.data(),1,int(ids.size()),0,mask.data());
-    auto first=chunked.forward(ids.data(),1,4,0,mask.data());
-    auto last=chunked.forward(ids.data()+4,1,3,4,mask.data()+4);
-    auto combined=first.values;combined.insert(combined.end(),last.values.begin(),last.values.end());
-    require(combined==hashes.values,"image Engram history changed across a prefill boundary");
-    const auto suffix=fresh.forward(ids.data()+5,1,2,0);
-    require(std::equal(suffix.values.begin(),suffix.values.end(),hashes.values.begin()+5*hashes.columns),
+    const auto make = [] {
+        return EngramHashState(8, 3, 2, 0, {1}, {36}, {5, 7, 11, 13}, {0, 5, 12, 23}, {3, 5, 7},
+                               {0, 1, 2, 3, 4, 5, 6, 7});
+    };
+    const std::vector<int64_t> ids{1, 2, 3, 4, 5, 6, 7};
+    const std::vector<uint8_t> mask{0, 0, 1, 1, 1, 0, 0};
+    auto full = make(), chunked = make(), fresh = make();
+    auto hashes = full.forward(ids.data(), 1, int(ids.size()), 0, mask.data());
+    auto first = chunked.forward(ids.data(), 1, 4, 0, mask.data());
+    auto last = chunked.forward(ids.data() + 4, 1, 3, 4, mask.data() + 4);
+    auto combined = first.values;
+    combined.insert(combined.end(), last.values.begin(), last.values.end());
+    require(combined == hashes.values, "image Engram history changed across a prefill boundary");
+    const auto suffix = fresh.forward(ids.data() + 5, 1, 2, 0);
+    require(std::equal(suffix.values.begin(), suffix.values.end(), hashes.values.begin() + 5 * hashes.columns),
             "image span did not terminate the text ngram history");
-    const int64_t next=2;
-    require(full.forward(&next,1,1,7).values==chunked.forward(&next,1,1,7).values,
+    const int64_t next = 2;
+    require(full.forward(&next, 1, 1, 7).values == chunked.forward(&next, 1, 1, 7).values,
             "decode after an image changed Engram history");
 }
 
 void check_dspark_requested_head() {
-    for(int width:{1,2,5})for(int stages:{1,3}) {
-        auto run=[&](int requested) {
-            return tyloi::models::deepseek_v41::dspark_draft(width,requested,stages,
-                [](int64_t count) {
-                    std::vector<int> rows(count);
-                    for(int i=0;i<count;++i)rows[i]=i+1;
-                    return rows;
-                },
-                [](const auto& rows){return rows;},
-                [](const auto&){return 1;},
-                [&](std::size_t stage,auto rows,int& pre,int64_t output_rows) {
-                    require(rows.size()==std::size_t(width),"DSpark stage lost physical block rows");
-                    int total=0;for(auto value:rows)total+=value;
-                    for(auto& value:rows)value+=total+int(stage)+pre;
-                    ++pre;rows.resize(output_rows);return rows;
-                },
-                [](auto rows,int pre){for(auto& value:rows)value*=pre;return rows;},
-                [&](auto rows) {
-                    require(rows.size()==std::size_t(requested),"DSpark projected unused vocabulary rows");
-                    for(auto& value:rows)value=value*17+3;
-                    return rows;
-                },
-                [](auto rows,int64_t count){rows.resize(count);return rows;});
-        };
-        const auto full=run(width);
-        for(int requested=1;requested<=width;++requested) {
-            const auto prefix=run(requested);
-            require(std::equal(prefix.begin(),prefix.end(),full.begin()),
-                    "DSpark head pruning changed requested logits");
+    for (int width : {1, 2, 5})
+        for (int stages : {1, 3}) {
+            auto run = [&](int requested) {
+                return tyloi::models::deepseek_v41::dspark_draft(
+                    width, requested, stages,
+                    [](int64_t count) {
+                        std::vector<int> rows(count);
+                        for (int i = 0; i < count; ++i)
+                            rows[i] = i + 1;
+                        return rows;
+                    },
+                    [](const auto& rows) { return rows; }, [](const auto&) { return 1; },
+                    [&](std::size_t stage, auto rows, int& pre, int64_t output_rows) {
+                        require(rows.size() == std::size_t(width), "DSpark stage lost physical block rows");
+                        int total = 0;
+                        for (auto value : rows)
+                            total += value;
+                        for (auto& value : rows)
+                            value += total + int(stage) + pre;
+                        ++pre;
+                        rows.resize(output_rows);
+                        return rows;
+                    },
+                    [](auto rows, int pre) {
+                        for (auto& value : rows)
+                            value *= pre;
+                        return rows;
+                    },
+                    [&](auto rows) {
+                        require(rows.size() == std::size_t(requested), "DSpark projected unused vocabulary rows");
+                        for (auto& value : rows)
+                            value = value * 17 + 3;
+                        return rows;
+                    },
+                    [](auto rows, int64_t count) {
+                        rows.resize(count);
+                        return rows;
+                    });
+            };
+            const auto full = run(width);
+            for (int requested = 1; requested <= width; ++requested) {
+                const auto prefix = run(requested);
+                require(std::equal(prefix.begin(), prefix.end(), full.begin()),
+                        "DSpark head pruning changed requested logits");
+            }
         }
-    }
 }
 } // namespace
 
@@ -215,40 +241,26 @@ int main() {
         require(config.has_engram(1), "Engram schedule was lost");
         require(config.has_dspark(), "DSpark schedule was lost");
         require(config.has_vision(), "vision contract was lost");
-        require(config.eos_token_ids == std::vector<std::int64_t>({1, 2}),
-                "EOS array was not preserved");
-        require(TensorNames::layer(2, "attention.query.weight") ==
-                    "model.block.2.attention.query.weight",
+        require(config.eos_token_ids == std::vector<std::int64_t>({1, 2}), "EOS array was not preserved");
+        require(TensorNames::layer(2, "attention.query.weight") == "model.block.2.attention.query.weight",
                 "layer tensor name changed");
-        require(TensorNames::predictor(1, "main_projection.weight") ==
-                    "predictor.stage.1.main_projection.weight",
+        require(TensorNames::predictor(1, "main_projection.weight") == "predictor.stage.1.main_projection.weight",
                 "predictor tensor name changed");
 
-        require_rejected(
-            [](auto& root) { root["model_type"] = "deepseek_v4"; },
-            "legacy DeepSeek-V4 alias was accepted");
-        require_rejected(
-            [](auto& root) {
-                root["text_config"]["compress_ratios"] = {0, 2, 1, 0, 0, 0, 0};
-            },
-            "non-decoder compression after the CED split was accepted");
-        require_rejected(
-            [](auto& root) {
-                root["text_config"]["kv_source_layer_ids"] = {0, 2};
-            },
-            "zero-ratio KV source was accepted");
-        require_rejected(
-            [](auto& root) {
-                root["quantization_config"]["weight_block_size"] = {128, 128};
-            },
-            "unsupported source encoding was accepted");
+        require_rejected([](auto& root) { root["model_type"] = "deepseek_v4"; },
+                         "legacy DeepSeek-V4 alias was accepted");
+        require_rejected([](auto& root) { root["text_config"]["compress_ratios"] = {0, 2, 1, 0, 0, 0, 0}; },
+                         "non-decoder compression after the CED split was accepted");
+        require_rejected([](auto& root) { root["text_config"]["kv_source_layer_ids"] = {0, 2}; },
+                         "zero-ratio KV source was accepted");
+        require_rejected([](auto& root) { root["quantization_config"]["weight_block_size"] = {128, 128}; },
+                         "unsupported source encoding was accepted");
 
         check_dspark_requested_head();
         std::cout << "DeepSeek-V4.1 common config and requested DSpark head tests passed\n";
         return 0;
     } catch (const std::exception& error) {
-        std::cerr << "DeepSeek-V4.1 common config test failed: "
-                  << error.what() << '\n';
+        std::cerr << "DeepSeek-V4.1 common config test failed: " << error.what() << '\n';
         return 1;
     }
 }

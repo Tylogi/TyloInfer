@@ -5,8 +5,7 @@
 namespace tyloi::models::lfm3::d1 {
 
 // The checkpoint shapes are shared between the CUDA and Metal executors.
-template<class Load>
-void load_layer_weights(const Config& config, std::size_t layer, Load load) {
+template <class Load> void load_layer_weights(const Config& config, std::size_t layer, Load load) {
     const std::int64_t hidden = config.hidden;
     const std::int64_t intermediate = config.intermediate;
     load("operator_norm.weight", {hidden});

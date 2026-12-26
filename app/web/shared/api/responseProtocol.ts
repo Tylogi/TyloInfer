@@ -1,4 +1,3 @@
-
 import type { ApiErrorBody, RealtimeFrame, SessionState } from '@shared/types/api';
 
 type ResponsePayload =
@@ -30,7 +29,6 @@ const sessionStates = new Set([
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
-
 
 export function validateResponseFrame(value: unknown, sessionId: string): ResponseFrame {
   if (

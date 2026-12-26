@@ -16,20 +16,21 @@ namespace tyloi::ops {
 namespace {
 const DenseTensor& dense(const Tensor& value) {
     const auto* result = value.representation<DenseTensor>();
-    if (!result || result->is_encoded()) throw std::invalid_argument("operation requires a dense tensor");
+    if (!result || result->is_encoded())
+        throw std::invalid_argument("operation requires a dense tensor");
     return *result;
 }
-Tensor owner(DenseTensor value) {
-    return std::make_shared<DenseTensor>(std::move(value));
-}
+Tensor owner(DenseTensor value) { return std::make_shared<DenseTensor>(std::move(value)); }
 void device(Device value) {
     if (!value.is_cpu() && !value.is_cuda())
         throw std::invalid_argument("unsupported tensor device");
-    if (value.is_cuda()) (void)cuda::Executor::current();
+    if (value.is_cuda())
+        (void)cuda::Executor::current();
 }
 void input(const Tensor& value_tensor) {
     const auto& value = dense(value_tensor);
-    if (!value.defined()) throw std::invalid_argument("undefined tensor");
+    if (!value.defined())
+        throw std::invalid_argument("undefined tensor");
     value.require_dense();
     device(value.device());
 }
@@ -43,14 +44,15 @@ void compatible(const Tensor& left_tensor, const Tensor& right_tensor) {
 }
 void require_cuda(const Tensor& value_tensor) {
     const auto& value = ::tyloi::ops::dense(value_tensor);
-    if (!value.device().is_cuda()) throw std::invalid_argument("operation requires a CUDA tensor");
+    if (!value.device().is_cuda())
+        throw std::invalid_argument("operation requires a CUDA tensor");
 }
 } // namespace
 #endif
 
 RopeTable make_rope(std::int64_t positions, std::int64_t dimension, double base, Device target,
-                    std::span<const std::int64_t> sections, bool interleaved,
-                    bool official_reciprocal_frequencies, YarnScaling yarn) {
+                    std::span<const std::int64_t> sections, bool interleaved, bool official_reciprocal_frequencies,
+                    YarnScaling yarn) {
 #if TYLOINFER_HAS_METAL
     if (target.is_metal())
         return metal::ops::make_rope(positions, dimension, base, target, sections, interleaved,
@@ -61,14 +63,12 @@ RopeTable make_rope(std::int64_t positions, std::int64_t dimension, double base,
     if (positions <= 0 || dimension <= 0 || dimension % 2 || !std::isfinite(base) || base <= 0)
         throw std::invalid_argument("invalid RoPE table parameters");
     RopeCache cache(positions, dimension, base, 0, -1, target, official_reciprocal_frequencies, yarn);
-    cache.configure_mrope(std::vector<std::int64_t>(sections.begin(), sections.end()),
-                          interleaved, dimension, target);
+    cache.configure_mrope(std::vector<std::int64_t>(sections.begin(), sections.end()), interleaved, dimension, target);
     return cache.view();
 #else
     throw std::invalid_argument("make_rope is not supported on this device");
 #endif
 }
-
 
 RopeTable rope_table(std::int64_t positions, std::int64_t dimension, double base, Device target,
                      std::int64_t frequency_dim, std::int64_t active_pairs) {
@@ -78,9 +78,10 @@ RopeTable rope_table(std::int64_t positions, std::int64_t dimension, double base
 #endif
 #if TYLOINFER_HAS_CUDA
     device(target);
-    if (!target.is_cuda()) throw std::invalid_argument("RoPE table requires a CUDA device");
-    if (positions <= 0 || dimension <= 0 || dimension % 2 != 0 ||
-        !std::isfinite(base) || base <= 0.0 || active_pairs > dimension / 2)
+    if (!target.is_cuda())
+        throw std::invalid_argument("RoPE table requires a CUDA device");
+    if (positions <= 0 || dimension <= 0 || dimension % 2 != 0 || !std::isfinite(base) || base <= 0.0 ||
+        active_pairs > dimension / 2)
         throw std::invalid_argument("invalid RoPE table parameters");
     return cuda::ops::rope_table(positions, dimension, base, target, frequency_dim, active_pairs);
 #else
@@ -96,15 +97,15 @@ Tensor rope(const Tensor& value_tensor, const Tensor& positions_tensor, const Ro
 #if TYLOINFER_HAS_CUDA
     const auto& value = dense(value_tensor);
     const auto& positions = dense(positions_tensor);
-    if (!table.cos || !table.sin) throw std::invalid_argument("RoPE table requires cosine and sine");
+    if (!table.cos || !table.sin)
+        throw std::invalid_argument("RoPE table requires cosine and sine");
     compatible(value, table.cos);
     compatible(value, table.sin);
-    for (const auto& item : {table.sections, table.empty_sections,
-                             table.interleaved_order, table.interleaved_inverse})
-        if (item.defined()) (void)dense(item);
+    for (const auto& item : {table.sections, table.empty_sections, table.interleaved_order, table.interleaved_inverse})
+        if (item.defined())
+            (void)dense(item);
     input(positions);
-    if (value.dim() == 0 || table.rotary_dim <= 0 || table.rotary_dim % 2 != 0 ||
-        table.rotary_dim > value.size(-1))
+    if (value.dim() == 0 || table.rotary_dim <= 0 || table.rotary_dim % 2 != 0 || table.rotary_dim > value.size(-1))
         throw std::invalid_argument("invalid RoPE rotary dimension");
     require_cuda(value);
     return owner(cuda::ops::rope(value, positions, table, bf16, grid));
@@ -113,26 +114,26 @@ Tensor rope(const Tensor& value_tensor, const Tensor& positions_tensor, const Ro
 #endif
 }
 
-TailRopeTable tail_rope_table(std::int64_t max_positions, double base, std::int64_t compress_ratio,
-        Device target, double compress_base, std::int64_t original_positions,
-        double factor, double beta_fast, double beta_slow) {
+TailRopeTable tail_rope_table(std::int64_t max_positions, double base, std::int64_t compress_ratio, Device target,
+                              double compress_base, std::int64_t original_positions, double factor, double beta_fast,
+                              double beta_slow) {
 #if TYLOINFER_HAS_METAL
     if (target.is_metal())
-        return metal::ops::tail_rope_table(max_positions, base, compress_ratio, target, compress_base, original_positions, factor, beta_fast, beta_slow);
+        return metal::ops::tail_rope_table(max_positions, base, compress_ratio, target, compress_base,
+                                           original_positions, factor, beta_fast, beta_slow);
 #endif
 #if TYLOINFER_HAS_CUDA
     device(target);
     if (!target.is_cuda() || target.index < 0)
         throw std::invalid_argument("tail RoPE table requires a CUDA device");
-    return cuda::ops::tail_rope_table(max_positions, base, compress_ratio, target,
-        compress_base, original_positions, factor, beta_fast, beta_slow);
+    return cuda::ops::tail_rope_table(max_positions, base, compress_ratio, target, compress_base, original_positions,
+                                      factor, beta_fast, beta_slow);
 #else
     throw std::invalid_argument("tail_rope_table is not supported on this device");
 #endif
 }
 
-Tensor tail_rope(const Tensor& value, const Tensor& positions,
-        const TailRopeTable& table, bool inverse) {
+Tensor tail_rope(const Tensor& value, const Tensor& positions, const TailRopeTable& table, bool inverse) {
 #if TYLOINFER_HAS_METAL
     if ((value.defined() && value.device().is_metal()))
         return metal::ops::tail_rope(value, positions, table, inverse);

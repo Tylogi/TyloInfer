@@ -20,12 +20,17 @@ std::size_t tyloi::TqBank::nbytes() const {
 }
 
 std::int64_t tyloi::TqBank::size(std::int64_t dimension) const {
-    if (dimension < 0) dimension += 3;
+    if (dimension < 0)
+        dimension += 3;
     switch (dimension) {
-        case 0: return experts;
-        case 1: return out;
-        case 2: return input;
-        default: throw std::out_of_range("tensor dimension is out of range");
+    case 0:
+        return experts;
+    case 1:
+        return out;
+    case 2:
+        return input;
+    default:
+        throw std::out_of_range("tensor dimension is out of range");
     }
 }
 

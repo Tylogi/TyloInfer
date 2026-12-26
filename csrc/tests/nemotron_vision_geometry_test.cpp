@@ -14,19 +14,19 @@
 
 namespace {
 
-using tyloi::models::nemotron_h::RadioPositionInterpolation;
 using tyloi::models::nemotron_h::make_radio_position_interpolation;
+using tyloi::models::nemotron_h::RadioPositionInterpolation;
 
 constexpr std::int32_t kSide = 8;
 
 void require(bool value, const char* message) {
-    if (!value) throw std::runtime_error(message);
+    if (!value)
+        throw std::runtime_error(message);
 }
 
 RadioPositionInterpolation grid(std::int32_t rows, std::int32_t columns) {
     const auto table = make_radio_position_interpolation(rows, columns, kSide);
-    require(table.patch_count == static_cast<std::int64_t>(rows) * columns,
-            "position table patch count mismatch");
+    require(table.patch_count == static_cast<std::int64_t>(rows) * columns, "position table patch count mismatch");
     require(table.indices.size() == static_cast<std::size_t>(table.patch_count) * 4 &&
                 table.weights.size() == table.indices.size(),
             "position table tap geometry mismatch");
@@ -34,19 +34,15 @@ RadioPositionInterpolation grid(std::int32_t rows, std::int32_t columns) {
 }
 
 // Assert the four taps of one patch against explicit indices and weights.
-void require_patch(const RadioPositionInterpolation& table, std::int32_t columns,
-                   std::int32_t row, std::int32_t column,
-                   const std::vector<std::int32_t>& indices,
-                   const std::vector<double>& weights) {
+void require_patch(const RadioPositionInterpolation& table, std::int32_t columns, std::int32_t row, std::int32_t column,
+                   const std::vector<std::int32_t>& indices, const std::vector<double>& weights) {
     require(indices.size() == 4 && weights.size() == 4, "patch expectation must have 4 taps");
     const auto offset = (static_cast<std::size_t>(row) * columns + column) * 4;
     double sum = 0.0;
     for (std::size_t tap = 0; tap < 4; ++tap) {
-        require(table.indices[offset + tap] == indices[tap],
-                "cropped-position interpolation picked an unexpected tap");
+        require(table.indices[offset + tap] == indices[tap], "cropped-position interpolation picked an unexpected tap");
         const auto actual = static_cast<double>(table.weights[offset + tap]);
-        require(std::abs(actual - weights[tap]) < 1e-6,
-                "cropped-position interpolation weight is wrong");
+        require(std::abs(actual - weights[tap]) < 1e-6, "cropped-position interpolation weight is wrong");
         require(actual >= -1e-6, "cropped-position interpolation weight is negative");
         sum += actual;
     }
@@ -55,8 +51,7 @@ void require_patch(const RadioPositionInterpolation& table, std::int32_t columns
 
 void require_taps_in_range(const RadioPositionInterpolation& table) {
     for (const auto index : table.indices) {
-        require(index >= 0 && index < kSide * kSide,
-                "cropped-position interpolation left the position table");
+        require(index >= 0 && index < kSide * kSide, "cropped-position interpolation left the position table");
     }
 }
 
@@ -74,11 +69,10 @@ int main() {
                 // table entry itself.
                 const auto next_row = std::min(row + 1, kSide - 1);
                 const auto next_column = std::min(column + 1, kSide - 1);
-                require_patch(
-                    identity, kSide, row, column,
-                    {row * kSide + column, row * kSide + next_column,
-                     next_row * kSide + column, next_row * kSide + next_column},
-                    {1.0, 0.0, 0.0, 0.0});
+                require_patch(identity, kSide, row, column,
+                              {row * kSide + column, row * kSide + next_column, next_row * kSide + column,
+                               next_row * kSide + next_column},
+                              {1.0, 0.0, 0.0, 0.0});
             }
         }
 
@@ -87,8 +81,7 @@ int main() {
         // (3,5) samples (4+1/6, 6+5/6).
         const auto tall = grid(4, 6);
         require_taps_in_range(tall);
-        require_patch(tall, 6, 0, 0, {0, 1, kSide, kSide + 1},
-                      {25.0 / 36.0, 5.0 / 36.0, 5.0 / 36.0, 1.0 / 36.0});
+        require_patch(tall, 6, 0, 0, {0, 1, kSide, kSide + 1}, {25.0 / 36.0, 5.0 / 36.0, 5.0 / 36.0, 1.0 / 36.0});
         require_patch(tall, 6, 3, 5, {4 * kSide + 6, 4 * kSide + 7, 5 * kSide + 6, 5 * kSide + 7},
                       {5.0 / 36.0, 25.0 / 36.0, 1.0 / 36.0, 5.0 / 36.0});
 
@@ -96,24 +89,20 @@ int main() {
         // interchangeable (the square upsample is, the crop is not).
         const auto wide = grid(6, 4);
         require_taps_in_range(wide);
-        require_patch(wide, 4, 0, 0, {0, 1, kSide, kSide + 1},
-                      {25.0 / 36.0, 5.0 / 36.0, 5.0 / 36.0, 1.0 / 36.0});
+        require_patch(wide, 4, 0, 0, {0, 1, kSide, kSide + 1}, {25.0 / 36.0, 5.0 / 36.0, 5.0 / 36.0, 1.0 / 36.0});
         require_patch(wide, 4, 5, 3, {6 * kSide + 4, 6 * kSide + 5, 7 * kSide + 4, 7 * kSide + 5},
                       {5.0 / 36.0, 1.0 / 36.0, 25.0 / 36.0, 5.0 / 36.0});
 
         // A single-row grid: the row axis is a pure upsample of the table.
         const auto strip = grid(1, 5);
         require_taps_in_range(strip);
-        require_patch(strip, 5, 0, 0, {0, 1, kSide, kSide + 1},
-                      {0.49, 0.21, 0.21, 0.09});
-        require_patch(strip, 5, 0, 4, {6, 7, kSide + 6, kSide + 7},
-                      {0.21, 0.49, 0.09, 0.21});
+        require_patch(strip, 5, 0, 0, {0, 1, kSide, kSide + 1}, {0.49, 0.21, 0.21, 0.09});
+        require_patch(strip, 5, 0, 4, {6, 7, kSide + 6, kSide + 7}, {0.21, 0.49, 0.09, 0.21});
 
         std::cout << "RADIO cropped-position interpolation tests passed\n";
         return 0;
     } catch (const std::exception& error) {
-        std::cerr << "RADIO cropped-position interpolation test failed: " << error.what()
-                  << '\n';
+        std::cerr << "RADIO cropped-position interpolation test failed: " << error.what() << '\n';
         return 1;
     }
 }

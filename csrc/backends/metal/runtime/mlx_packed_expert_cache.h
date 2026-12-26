@@ -6,13 +6,14 @@
 
 namespace tyloi::metal {
 class MlxPackedExpertCache {
-public:
+  public:
     virtual ~MlxPackedExpertCache() = default;
-    virtual mlx::core::array apply_ffn(std::size_t layer, const mlx::core::array& input,
-        const mlx::core::array& ids, const mlx::core::array& weights,
-        const mlx::core::array* parallel = nullptr, float swiglu_limit = 0.f) = 0;
+    virtual mlx::core::array apply_ffn(std::size_t layer, const mlx::core::array& input, const mlx::core::array& ids,
+                                       const mlx::core::array& weights, const mlx::core::array* parallel = nullptr,
+                                       float swiglu_limit = 0.f) = 0;
     virtual mlx::core::array apply_unique_ffn(std::size_t layer, const mlx::core::array& input,
-        const mlx::core::array& ids, const mlx::core::array& weights, float swiglu_limit = 0.f) {
+                                              const mlx::core::array& ids, const mlx::core::array& weights,
+                                              float swiglu_limit = 0.f) {
         return apply_ffn(layer, input, ids, weights, nullptr, swiglu_limit);
     }
     virtual void validate_layer(std::size_t layer, int experts, int input, int intermediate) const = 0;

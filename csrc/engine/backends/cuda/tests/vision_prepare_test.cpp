@@ -21,13 +21,15 @@ void invalid(auto operation) {
     try {
         operation();
         assert(false);
-    } catch (const std::invalid_argument&) {}
+    } catch (const std::invalid_argument&) {
+    }
 }
 } // namespace
 
 int main() try {
     int devices = 0;
-    if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
+        return 77;
     TestExecution execution;
     namespace vision = models::vision;
     const auto input = ops::tensor(std::vector<float>{1, 2, 3, 4}, execution.device);
@@ -37,7 +39,8 @@ int main() try {
     Tensor output;
     const auto prepare = [&](std::string key, int rows = 2, bool multi_media = false) {
         auto job = vision::encode_cached(encode(features, calls), cache, key, rows, 2, output, multi_media);
-        while (auto step = job.next()) assert(!step.value);
+        while (auto step = job.next())
+            assert(!step.value);
     };
     prepare("image");
     prepare("image");
@@ -55,7 +58,8 @@ int main() try {
     calls = 0;
     const auto turn = [&](std::vector<std::string> keys, int expected) {
         cache.retain(keys);
-        for (const auto& key : keys) prepare(key, 2, true);
+        for (const auto& key : keys)
+            prepare(key, 2, true);
         assert(calls == expected);
     };
     turn({"A", "A"}, 1);

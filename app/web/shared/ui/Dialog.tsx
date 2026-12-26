@@ -1,4 +1,3 @@
-
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { XIcon } from '@phosphor-icons/react';
 import { useRef, type ReactNode, type RefObject } from 'react';
@@ -15,7 +14,6 @@ interface DialogProps {
 
   returnFocusRef?: RefObject<HTMLElement | null>;
 }
-
 
 export function Dialog({
   open,
@@ -36,9 +34,13 @@ export function Dialog({
           <DialogPrimitive.Content
             className={`studio-dialog ${className}`.trim()}
             {...(!description ? { 'aria-describedby': undefined } : {})}
-            onInteractOutside={event => {
+            onInteractOutside={(event) => {
               const target = event.detail.originalEvent.target;
-              if (target instanceof Element && target.closest('.studio-toast-container, .studio-toast, .studio-toast-close')) event.preventDefault();
+              if (
+                target instanceof Element &&
+                target.closest('.studio-toast-container, .studio-toast, .studio-toast-close')
+              )
+                event.preventDefault();
             }}
             onOpenAutoFocus={() => {
               previousFocus.current =

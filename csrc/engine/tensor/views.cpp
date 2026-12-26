@@ -9,7 +9,8 @@
 namespace tyloi {
 namespace {
 DenseTensor dense_result(const Tensor& result) {
-    if (!result.defined()) throw std::invalid_argument("operation returned an undefined tensor");
+    if (!result.defined())
+        throw std::invalid_argument("operation returned an undefined tensor");
     return result.dense();
 }
 
@@ -36,30 +37,44 @@ DenseTensor reshape(const DenseTensor& source, std::span<const std::int64_t> sha
         // shortcut: getenv replaces the frozen native env snapshot; fine while
         // the switch is only read before serving starts.
         const auto* option = std::getenv("TYLOINFER_TENSOR_VIEW_RESHAPE");
-        if (option && option[0] == '0') return reshape(dense_result(ops::contiguous(source)), shape);
+        if (option && option[0] == '0')
+            return reshape(dense_result(ops::contiguous(source)), shape);
         // Validate/infer the requested dimensions without copying storage.
-        auto packed=view;packed.rank=1;packed.sizes[0]=source.numel();packed.strides[0]=1;
-        auto result=reshape_view(packed,shape);
-        if(source.numel()==0)return source.alias(result,source.byte_offset());
+        auto packed = view;
+        packed.rank = 1;
+        packed.sizes[0] = source.numel();
+        packed.strides[0] = 1;
+        auto result = reshape_view(packed, shape);
+        if (source.numel() == 0)
+            return source.alias(result, source.byte_offset());
         // Each contiguous source chunk can be split or joined independently.
         // A row gap (grouped projection), transpose or broadcast stays a gap;
         // a reshape crossing it still requires the original copy.
-        int output_axis=int(result.rank)-1;
-        int64_t source_count=1,output_count=1,chunk_stride=view.strides[view.rank-1];
-        bool compatible=true;
-        for(int axis=int(view.rank)-1;axis>=0;--axis) {
-            source_count*=view.sizes[axis];
-            const bool boundary=axis==0 || (view.sizes[axis-1]!=1 &&
-                view.strides[axis-1]!=source_count*chunk_stride);
-            if(!boundary)continue;
-            while(output_axis>=0 && (output_count<source_count || result.sizes[output_axis]==1)) {
-                result.strides[output_axis]=output_count*chunk_stride;
-                output_count*=result.sizes[output_axis];--output_axis;
+        int output_axis = int(result.rank) - 1;
+        int64_t source_count = 1, output_count = 1, chunk_stride = view.strides[view.rank - 1];
+        bool compatible = true;
+        for (int axis = int(view.rank) - 1; axis >= 0; --axis) {
+            source_count *= view.sizes[axis];
+            const bool boundary =
+                axis == 0 || (view.sizes[axis - 1] != 1 && view.strides[axis - 1] != source_count * chunk_stride);
+            if (!boundary)
+                continue;
+            while (output_axis >= 0 && (output_count < source_count || result.sizes[output_axis] == 1)) {
+                result.strides[output_axis] = output_count * chunk_stride;
+                output_count *= result.sizes[output_axis];
+                --output_axis;
             }
-            if(output_count!=source_count){compatible=false;break;}
-            if(axis>0){chunk_stride=view.strides[axis-1];source_count=output_count=1;}
+            if (output_count != source_count) {
+                compatible = false;
+                break;
+            }
+            if (axis > 0) {
+                chunk_stride = view.strides[axis - 1];
+                source_count = output_count = 1;
+            }
         }
-        if(compatible && output_axis==-1)return source.alias(result,source.byte_offset());
+        if (compatible && output_axis == -1)
+            return source.alias(result, source.byte_offset());
         return reshape(dense_result(ops::contiguous(source)), shape);
     }
     return source.alias(reshape_view(view, shape), source.byte_offset());
@@ -103,9 +118,7 @@ DenseTensor unsqueeze(const DenseTensor& source, std::int64_t dimension) {
         result.strides[index] = result.strides[index - 1];
     }
     result.sizes[inserted] = 1;
-    result.strides[inserted] = inserted < result.rank
-        ? result.strides[inserted + 1] * result.sizes[inserted + 1]
-        : 1;
+    result.strides[inserted] = inserted < result.rank ? result.strides[inserted + 1] * result.sizes[inserted + 1] : 1;
     ++result.rank;
     return source.alias(result, source.byte_offset());
 }
@@ -147,7 +160,8 @@ DenseTensor flatten(const DenseTensor& source, std::int64_t start, std::int64_t 
     if (!source.defined()) {
         throw std::invalid_argument("flatten requires a defined tensor");
     }
-    if (!source.is_contiguous()) return flatten(dense_result(ops::contiguous(source)), start, end);
+    if (!source.is_contiguous())
+        return flatten(dense_result(ops::contiguous(source)), start, end);
     const auto first = normalize_dimension(start, view.rank);
     const auto last = normalize_dimension(end, view.rank);
     if (first > last) {
@@ -168,7 +182,6 @@ DenseTensor flatten(const DenseTensor& source, std::int64_t start, std::int64_t 
     return reshape(source, shape);
 }
 
-
 DenseTensor select(const DenseTensor& source, std::int64_t dimension, std::int64_t index) {
     const auto& view = source.view_descriptor();
     const auto selected = normalize_dimension(dimension, view.rank);
@@ -182,11 +195,11 @@ DenseTensor select(const DenseTensor& source, std::int64_t dimension, std::int64
     return narrowed.alias(result, narrowed.byte_offset());
 }
 
-
 DenseTensor index(const DenseTensor& source, std::initializer_list<TensorIndex> indices) {
     source.require_dense();
     for (const auto& index : indices)
-        if (index.kind() == TensorIndex::Kind::tensor) index.tensor().require_dense();
+        if (index.kind() == TensorIndex::Kind::tensor)
+            index.tensor().require_dense();
     DenseTensor result = source;
     std::int64_t dimension = 0;
     for (const auto& index : indices) {
@@ -221,7 +234,8 @@ DenseTensor expand(const DenseTensor& source, std::span<const std::int64_t> shap
     for (std::size_t output = 0; output < shape.size(); ++output) {
         const auto requested = shape[output];
         if (output < offset) {
-            if (requested < 0) throw std::invalid_argument("new expand dimensions must be explicit");
+            if (requested < 0)
+                throw std::invalid_argument("new expand dimensions must be explicit");
             sizes[output] = requested;
             strides[output] = 0;
             continue;
@@ -241,17 +255,15 @@ DenseTensor expand(const DenseTensor& source, std::span<const std::int64_t> shap
     return source.alias(result, source.byte_offset());
 }
 
-DenseTensor unfold(const DenseTensor& source,
-    std::int64_t dimension,
-    std::int64_t window,
-    std::int64_t step) {
+DenseTensor unfold(const DenseTensor& source, std::int64_t dimension, std::int64_t window, std::int64_t step) {
     const auto& view = source.view_descriptor();
     if (window <= 0 || step <= 0 || view.rank == kMaximumTensorRank) {
         throw std::invalid_argument("invalid unfold geometry");
     }
     const auto selected = normalize_dimension(dimension, view.rank);
     const auto extent = view.sizes[selected];
-    if (window > extent) throw std::invalid_argument("unfold window exceeds dimension");
+    if (window > extent)
+        throw std::invalid_argument("unfold window exceeds dimension");
     TensorView result = view;
     result.sizes[selected] = (extent - window) / step + 1;
     result.strides[selected] *= step;
@@ -261,9 +273,8 @@ DenseTensor unfold(const DenseTensor& source,
     return source.alias(result, source.byte_offset());
 }
 
-std::vector<DenseTensor> split_with_sizes(const DenseTensor& source,
-    std::span<const std::int64_t> sections,
-    std::int64_t dimension) {
+std::vector<DenseTensor> split_with_sizes(const DenseTensor& source, std::span<const std::int64_t> sections,
+                                          std::int64_t dimension) {
     source.require_dense();
     std::vector<DenseTensor> result;
     result.reserve(sections.size());
@@ -280,7 +291,8 @@ std::vector<DenseTensor> split_with_sizes(const DenseTensor& source,
 
 std::vector<DenseTensor> chunk(const DenseTensor& source, std::int64_t chunks, std::int64_t dimension) {
     source.require_dense();
-    if (chunks <= 0) throw std::invalid_argument("chunk count must be positive");
+    if (chunks <= 0)
+        throw std::invalid_argument("chunk count must be positive");
     const auto extent = source.size(dimension);
     const auto width = (extent + chunks - 1) / chunks;
     std::vector<DenseTensor> result;
@@ -290,10 +302,7 @@ std::vector<DenseTensor> chunk(const DenseTensor& source, std::int64_t chunks, s
     return result;
 }
 
-DenseTensor narrow(const DenseTensor& source,
-    std::int64_t dimension,
-    std::int64_t start,
-    std::int64_t length) {
+DenseTensor narrow(const DenseTensor& source, std::int64_t dimension, std::int64_t start, std::int64_t length) {
     const auto& view = source.view_descriptor();
     if (!source.defined()) {
         throw std::invalid_argument("cannot narrow an undefined tensor");
@@ -312,11 +321,8 @@ DenseTensor narrow(const DenseTensor& source,
     return source.alias(result, source.byte_offset() + offset_bytes);
 }
 
-DenseTensor slice(const DenseTensor& source,
-    std::int64_t dimension,
-    std::int64_t start,
-    std::int64_t end,
-    std::int64_t step) {
+DenseTensor slice(const DenseTensor& source, std::int64_t dimension, std::int64_t start, std::int64_t end,
+                  std::int64_t step) {
     const auto& view = source.view_descriptor();
     if (step <= 0) {
         throw std::invalid_argument("native slice requires a positive step");
@@ -335,10 +341,11 @@ DenseTensor slice(const DenseTensor& source,
     return narrowed.alias(result, narrowed.byte_offset());
 }
 
-
 DenseTensor DenseTensor::reshape(std::span<const std::int64_t> shape) const { return tyloi::reshape(*this, shape); }
 
-DenseTensor DenseTensor::transpose(std::int64_t first, std::int64_t second) const { return tyloi::transpose(*this, first, second); }
+DenseTensor DenseTensor::transpose(std::int64_t first, std::int64_t second) const {
+    return tyloi::transpose(*this, first, second);
+}
 
 DenseTensor DenseTensor::permute(std::span<const std::int64_t> order) const { return tyloi::permute(*this, order); }
 
@@ -348,34 +355,39 @@ DenseTensor DenseTensor::squeeze(std::int64_t dimension) const { return tyloi::s
 
 DenseTensor DenseTensor::squeeze() const { return tyloi::squeeze(*this); }
 
-DenseTensor DenseTensor::flatten(std::int64_t start, std::int64_t end) const { return tyloi::flatten(*this, start, end); }
+DenseTensor DenseTensor::flatten(std::int64_t start, std::int64_t end) const {
+    return tyloi::flatten(*this, start, end);
+}
 
-DenseTensor DenseTensor::narrow(
-    std::int64_t dimension,
-    std::int64_t start,
-    std::int64_t length) const { return tyloi::narrow(*this, dimension, start, length); }
+DenseTensor DenseTensor::narrow(std::int64_t dimension, std::int64_t start, std::int64_t length) const {
+    return tyloi::narrow(*this, dimension, start, length);
+}
 
-DenseTensor DenseTensor::select(std::int64_t dimension, std::int64_t index) const { return tyloi::select(*this, dimension, index); }
+DenseTensor DenseTensor::select(std::int64_t dimension, std::int64_t index) const {
+    return tyloi::select(*this, dimension, index);
+}
 
-DenseTensor DenseTensor::slice(
-    std::int64_t dimension,
-    std::int64_t start,
-    std::int64_t end,
-    std::int64_t step) const { return tyloi::slice(*this, dimension, start, end, step); }
+DenseTensor DenseTensor::slice(std::int64_t dimension, std::int64_t start, std::int64_t end, std::int64_t step) const {
+    return tyloi::slice(*this, dimension, start, end, step);
+}
 
-DenseTensor DenseTensor::index(std::initializer_list<TensorIndex> indices) const { return tyloi::index(*this, indices); }
+DenseTensor DenseTensor::index(std::initializer_list<TensorIndex> indices) const {
+    return tyloi::index(*this, indices);
+}
 
 DenseTensor DenseTensor::expand(std::span<const std::int64_t> shape) const { return tyloi::expand(*this, shape); }
 
-DenseTensor DenseTensor::unfold(
-    std::int64_t dimension,
-    std::int64_t window,
-    std::int64_t step) const { return tyloi::unfold(*this, dimension, window, step); }
+DenseTensor DenseTensor::unfold(std::int64_t dimension, std::int64_t window, std::int64_t step) const {
+    return tyloi::unfold(*this, dimension, window, step);
+}
 
-std::vector<DenseTensor> DenseTensor::split_with_sizes(
-    std::span<const std::int64_t> sections,
-    std::int64_t dimension) const { return tyloi::split_with_sizes(*this, sections, dimension); }
+std::vector<DenseTensor> DenseTensor::split_with_sizes(std::span<const std::int64_t> sections,
+                                                       std::int64_t dimension) const {
+    return tyloi::split_with_sizes(*this, sections, dimension);
+}
 
-std::vector<DenseTensor> DenseTensor::chunk(std::int64_t chunks, std::int64_t dimension) const { return tyloi::chunk(*this, chunks, dimension); }
+std::vector<DenseTensor> DenseTensor::chunk(std::int64_t chunks, std::int64_t dimension) const {
+    return tyloi::chunk(*this, chunks, dimension);
+}
 
 } // namespace tyloi

@@ -1,35 +1,53 @@
-import type { OfficialModelSource, ModelArtifact, ModelDeletionPlan, ModelCacheProfile, CheckpointAnalysis, ModelDirectoryList, HubModelSummary, HubModelSearchPage, HubModelInfo, HubDownloadReuseRequest, HubDownloadReuseResponse, OfficialModelList } from './api';
-import type { ModelLoadContextSettings, ModelLoadPlan, ModelLoadPlanQuery, DownloadDirectoryStatus } from './models';
+import type {
+  OfficialModelSource,
+  ModelArtifact,
+  ModelDeletionPlan,
+  ModelCacheProfile,
+  CheckpointAnalysis,
+  ModelDirectoryList,
+  HubModelSummary,
+  HubModelSearchPage,
+  HubModelInfo,
+  HubDownloadReuseRequest,
+  HubDownloadReuseResponse,
+  OfficialModelList,
+} from './api';
+import type {
+  ModelLoadContextSettings,
+  ModelLoadPlan,
+  ModelLoadPlanQuery,
+  DownloadDirectoryStatus,
+} from './models';
 
 export type RepositorySource = Pick<OfficialModelSource, 'provider' | 'repo_id' | 'revision'>;
 export interface BrowseHubOptions {
-    formats: ('tq' | 'gguf' | 'mlx')[];
-    sort: 'relevance' | 'downloads' | 'likes' | 'updated';
-    direction: 'asc' | 'desc';
-    cursor?: string | null;
-    signal?: AbortSignal;
+  formats: ('tq' | 'gguf' | 'mlx')[];
+  sort: 'relevance' | 'downloads' | 'likes' | 'updated';
+  direction: 'asc' | 'desc';
+  cursor?: string | null;
+  signal?: AbortSignal;
 }
 
 interface ModelLoadPolicy {
-    jev_weights?: 'stream' | 'vram';
-    pin?: boolean;
-    idle_ttl_seconds?: number | null;
-    device_ids?: string[];
-    context_management?: ModelLoadContextSettings;
-    gguf_companions?: string[];
-    dflash2_artifact_id?: string | null;
-    mtp_artifact_id?: string | null;
-    mtp_enabled?: boolean;
-    load_native_mtp?: boolean;
-    deterministic?: boolean;
-    replace_instance_id?: string;
+  jev_weights?: 'stream' | 'vram';
+  pin?: boolean;
+  idle_ttl_seconds?: number | null;
+  device_ids?: string[];
+  context_management?: ModelLoadContextSettings;
+  gguf_companions?: string[];
+  dflash2_artifact_id?: string | null;
+  mtp_artifact_id?: string | null;
+  mtp_enabled?: boolean;
+  load_native_mtp?: boolean;
+  deterministic?: boolean;
+  replace_instance_id?: string;
 }
 
 export interface SearchHubOptions {
-    format?: 'all' | 'tq' | 'gguf' | 'mlx';
-    sort?: 'downloads' | 'likes' | 'updated';
-    limit?: number;
-    signal?: AbortSignal;
+  format?: 'all' | 'tq' | 'gguf' | 'mlx';
+  sort?: 'downloads' | 'likes' | 'updated';
+  limit?: number;
+  signal?: AbortSignal;
 }
 
 export interface SharedModelsApi {

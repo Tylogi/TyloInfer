@@ -77,9 +77,17 @@ void nepq_mmq(const Projection&, cudaStream_t);
 /** Apply the original shared-bank NEPQ online F16 projection. */
 void nepq_gemm(const Projection&, cudaStream_t);
 /** Describe two packed projections sharing one activation workspace. */
-struct Pair { Projection first; Weight second; };
+struct Pair {
+    Projection first;
+    Weight second;
+};
 /** Describe the original fused gate/up output quantization buffers. */
-struct Ffn { Pair pair; std::int8_t* output_codes; float *output_scales, *scratch; int down_group; };
+struct Ffn {
+    Pair pair;
+    std::int8_t* output_codes;
+    float *output_scales, *scratch;
+    int down_group;
+};
 /** Test for the original NVQ2 format. */
 bool nvq2_format(std::int64_t format);
 /** Apply the original fused SwiGLU projection, optionally the ordered NVQ2 variant. */
@@ -104,4 +112,4 @@ void decode(const Weight&, void* output, cudaStream_t);
 void decode_nepq(const Weight&, void* output, cudaStream_t);
 /** Decode selected NVQ embedding rows to F16 on the supplied stream. */
 void embedding(const Weight&, const std::int64_t* ids, int tokens, void* output, cudaStream_t);
-}
+} // namespace tyloi::cuda::nvq_raw

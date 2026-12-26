@@ -38,8 +38,7 @@ struct DecodeGraphs {
         std::map<std::int64_t, std::unique_ptr<cuda::DecodeWindow>> rollbacks;
     };
 
-    DecodeGraphs(cuda::StreamHandle stream, std::int64_t extent)
-        : stream(std::move(stream)), extent(extent) {}
+    DecodeGraphs(cuda::StreamHandle stream, std::int64_t extent) : stream(std::move(stream)), extent(extent) {}
 
     using Key = std::tuple<std::int64_t, std::int64_t, models::DecodeOptions::Readout>;
     cuda::StreamHandle stream;
@@ -54,10 +53,12 @@ namespace {
 
 std::int64_t capacity(const Model& model, const State& state) {
     auto limit = std::min<std::int64_t>(model.metadata.max_position_embeddings, std::numeric_limits<int>::max());
-    if (state.layers.size() != model.layers.size()) return 0;
+    if (state.layers.size() != model.layers.size())
+        return 0;
     for (std::size_t i = 0; i < model.layers.size(); ++i) {
         const auto& layer = model.layers[i];
-        if (layer.device != model.device) return 0;
+        if (layer.device != model.device)
+            return 0;
         if (const auto* full = std::get_if<Full>(&layer.weights)) {
             const auto* cache = std::get_if<tyloi::state::KvView>(&state.layers[i]);
             const auto& attention = full->attention;
@@ -65,28 +66,31 @@ std::int64_t capacity(const Model& model, const State& state) {
                 cache->batch != state.batch || cache->heads != attention.kv_heads ||
                 cache->head_dim != attention.attention_head_dim ||
                 cache->dtype != (attention.official_bf16 ? kBFloat16 : kFloat16) ||
-                cache->quantization != attention.kv_quantization) return 0;
+                cache->quantization != attention.kv_quantization)
+                return 0;
             limit = std::min(limit, cache->physical_key.size(2));
         } else {
             const auto* linear = std::get_if<LinearState>(&state.layers[i]);
-            if (!linear || !linear->mixer.defined() || linear->mixer.pending()) return 0;
+            if (!linear || !linear->mixer.defined() || linear->mixer.pending())
+                return 0;
         }
     }
     return limit;
 }
 
-std::optional<cuda::RecordedGdnReplayBatch::Plan> plan_replay(
-        const Model& model, State& state, const DecodeGraphs& graphs, const DecodeGraphs::Cell& cell) {
+std::optional<cuda::RecordedGdnReplayBatch::Plan>
+plan_replay(const Model& model, State& state, const DecodeGraphs& graphs, const DecodeGraphs::Cell& cell) {
     std::vector<cuda::RecordedGdnReplayBatch::Layer> layers;
     for (const auto& checkpoint : cell.checkpoints) {
-        if (!checkpoint.projected.updates) return std::nullopt;
+        if (!checkpoint.projected.updates)
+            return std::nullopt;
         const auto index = checkpoint.layer;
         const auto& view = std::get<LinearState>(state.layers[index]).mixer.view();
         const auto& attention = std::get<Linear>(model.layers[index].weights).attention;
         // State::rewind restores the initial convolution before this batch runs.
         layers.push_back({checkpoint.projected.qkv.dense(), checkpoint.projected.updates.dense(),
-            view.convolution.dense(), view.convolution.dense(), view.recurrent.dense(),
-            int(attention.key_heads), view.transposed, attention.tiled_v_heads});
+                          view.convolution.dense(), view.convolution.dense(), view.recurrent.dense(),
+                          int(attention.key_heads), view.transposed, attention.tiled_v_heads});
     }
     return cuda::RecordedGdnReplayBatch::plan(std::move(layers), graphs.replay_workspace);
 }
@@ -94,24 +98,26 @@ std::optional<cuda::RecordedGdnReplayBatch::Plan> plan_replay(
 } // namespace
 
 StepSequence<models::Decoded> Model::decode(models::Input input, models::State& value,
-        const models::ForwardOptions& forward, const models::DecodeOptions& options) const {
+                                            const models::ForwardOptions& forward,
+                                            const models::DecodeOptions& options) const {
     auto* state = dynamic_cast<State*>(&value);
-    if (layer_stream || !options.enabled || options.projection != models::DecodeOptions::Projection::hidden ||
-        !state || !state->belongs_to(*this) || state->batch != 1 || state->cache_pos <= 0 ||
-        state->speculating() || state->decode_position_delta != 0 || metadata.num_experts ||
-        !device.is_cuda() || forward.primary != device.index || forward.trace ||
-        !input.ids || input.ids.device() != device || input.ids.dim() != 2 || input.ids.size(0) != 1 ||
-        (input.ids.scalar_type() != kInt32 && input.ids.scalar_type() != kInt64) ||
-        input.embeddings || input.positions || input.cache_positions || input.lengths ||
-        input.image_mask || input.trace || input.suffix || input.kv_length || input.attention_parts ||
-        (rope.sections && rope.sections.numel()) || !mfq_cuda_graph_capture_supported()) co_return;
+    if (layer_stream || !options.enabled || options.projection != models::DecodeOptions::Projection::hidden || !state ||
+        !state->belongs_to(*this) || state->batch != 1 || state->cache_pos <= 0 || state->speculating() ||
+        state->decode_position_delta != 0 || metadata.num_experts || !device.is_cuda() ||
+        forward.primary != device.index || forward.trace || !input.ids || input.ids.device() != device ||
+        input.ids.dim() != 2 || input.ids.size(0) != 1 ||
+        (input.ids.scalar_type() != kInt32 && input.ids.scalar_type() != kInt64) || input.embeddings ||
+        input.positions || input.cache_positions || input.lengths || input.image_mask || input.trace || input.suffix ||
+        input.kv_length || input.attention_parts || (rope.sections && rope.sections.numel()) ||
+        !mfq_cuda_graph_capture_supported())
+        co_return;
 
     const auto start = state->cache_pos;
     const auto tokens = input.ids.size(1);
     const auto confirmed = input.confirmed;
     const auto limit = capacity(*this, *state);
-    if (tokens < 1 || tokens > 8 || tokens > limit - start ||
-        confirmed < 0 || confirmed >= tokens) co_return;
+    if (tokens < 1 || tokens > 8 || tokens > limit - start || confirmed < 0 || confirmed >= tokens)
+        co_return;
 
     const auto end = start + tokens;
     const auto extent = std::clamp(options.reserve_until > 0 ? options.reserve_until : limit, end, limit);
@@ -120,16 +126,19 @@ StepSequence<models::Decoded> Model::decode(models::Input input, models::State& 
     auto& graphs = state->decode_graphs;
     if (graphs && (graphs->stream.stream() != stream.stream() || graphs->extent != extent))
         graphs.reset();
-    if (!graphs) graphs = std::make_shared<DecodeGraphs>(stream, extent);
+    if (!graphs)
+        graphs = std::make_shared<DecodeGraphs>(stream, extent);
     graphs->active = nullptr;
     auto& slot = graphs->cells[key];
-    if (slot && !slot->window.matches(state->storage())) slot.reset();
+    if (slot && !slot->window.matches(state->storage()))
+        slot.reset();
     const bool capture = !slot;
     if (capture) {
         co_yield GraphPhase::ready;
         std::size_t bytes = (2 * tokens + 1) * sizeof(std::int64_t);
         const auto tensors = state->graph_state();
-        for (const auto* tensor : tensors) bytes = engine::prefill_budget_add(bytes, tensor->nbytes());
+        for (const auto* tensor : tensors)
+            bytes = engine::prefill_budget_add(bytes, tensor->nbytes());
         std::vector<std::pair<Device, std::size_t>> growth{{device, bytes}};
         co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(growth)};
         if (!graphs->pool)
@@ -154,12 +163,18 @@ StepSequence<models::Decoded> Model::decode(models::Input input, models::State& 
         packet.confirmed = confirmed;
         packet.kv_length = extent;
         packet.attention_parts = ::decode_graph_attention_parts(extent, cuda::AttentionScratch::kMaxParts);
-        struct Saved { Tensor* live; Tensor copy; };
+        struct Saved {
+            Tensor* live;
+            Tensor copy;
+        };
         std::vector<Saved> saved;
-        for (auto* tensor : state->graph_state()) saved.push_back({tensor, ops::clone(*tensor)});
+        for (auto* tensor : state->graph_state())
+            saved.push_back({tensor, ops::clone(*tensor)});
         const auto restore = [&] {
-            if (state->speculating()) state->finish_speculative(false);
-            for (const auto& item : saved) ops::copy_into(*item.live, item.copy);
+            if (state->speculating())
+                state->finish_speculative(false);
+            for (const auto& item : saved)
+                ops::copy_into(*item.live, item.copy);
         };
         try {
             auto recording = cell.window.begin_capture();
@@ -189,9 +204,12 @@ StepSequence<models::Decoded> Model::decode(models::Input input, models::State& 
                         }
                     }
                     warm = recording->finish();
-                } catch (...) { failure = std::current_exception(); }
+                } catch (...) {
+                    failure = std::current_exception();
+                }
                 if (failure) {
-                    if (!recording->retry(failure)) std::rethrow_exception(failure);
+                    if (!recording->retry(failure))
+                        std::rethrow_exception(failure);
                     warm = true;
                 }
                 restore();
@@ -220,7 +238,8 @@ StepSequence<models::Decoded> Model::decode(models::Input input, models::State& 
 
     models::Decoded result = cell.output;
     try {
-        if (!cell.window.enqueue_if_device_only()) cell.window.run();
+        if (!cell.window.enqueue_if_device_only())
+            cell.window.run();
         if (confirmed > 0) {
             state->speculative_start = start;
             state->speculative_confirmed = confirmed;
@@ -237,7 +256,8 @@ StepSequence<models::Decoded> Model::decode(models::Input input, models::State& 
         result.raw = input.raw_hidden ? ops::clone(result.raw) : Tensor{};
         result.initialized = capture;
     } catch (...) {
-        if (state->speculating()) state->abort_speculative();
+        if (state->speculating())
+            state->abort_speculative();
         state->release_graphs();
         throw;
     }
@@ -250,25 +270,29 @@ StepSequence<bool> replay_graph(const Model& model, State& state, std::int64_t r
         graphs->stream.stream() != mfq_get_current_cuda_stream(graphs->stream.device_index()).stream())
         co_return;
     auto& cell = *graphs->active;
-    if (cell.checkpoints.empty()) co_return;
+    if (cell.checkpoints.empty())
+        co_return;
     for (const auto& checkpoint : cell.checkpoints) {
         const auto& linear = std::get<LinearState>(state.layers[checkpoint.layer]);
         const auto& recorded = checkpoint.projected;
         const auto& current = linear.projected;
         if (!recorded.qkv.same_view(current.qkv) || !recorded.updates.same_view(current.updates) ||
             !recorded.qk.same_view(current.qk) || !recorded.value.same_view(current.value) ||
-            !recorded.gate.same_view(current.gate) || !recorded.beta.same_view(current.beta)) co_return;
+            !recorded.gate.same_view(current.gate) || !recorded.beta.same_view(current.beta))
+            co_return;
     }
     if (cell.replay) {
         cell.replay->run(retained);
         co_yield false;
         co_return;
     }
-    if (!capture) co_return;
+    if (!capture)
+        co_return;
 
     auto owners = state.storage();
     auto& slot = cell.rollbacks[retained];
-    if (slot && !slot->matches(owners)) slot.reset();
+    if (slot && !slot->matches(owners))
+        slot.reset();
     const bool initialize = !slot;
     if (initialize) {
         co_yield GraphPhase::ready;
@@ -281,9 +305,12 @@ StepSequence<bool> replay_graph(const Model& model, State& state, std::int64_t r
             try {
                 replay_layers(model, state, retained);
                 warm = recording->finish();
-            } catch (...) { failure = std::current_exception(); }
+            } catch (...) {
+                failure = std::current_exception();
+            }
             if (failure) {
-                if (!recording->retry(failure)) std::rethrow_exception(failure);
+                if (!recording->retry(failure))
+                    std::rethrow_exception(failure);
                 warm = true;
             }
             if (warm) {
@@ -298,7 +325,8 @@ StepSequence<bool> replay_graph(const Model& model, State& state, std::int64_t r
         window->retain(owners);
         slot = std::move(window);
     }
-    if (!slot->enqueue_if_device_only()) slot->run();
+    if (!slot->enqueue_if_device_only())
+        slot->run();
     co_yield initialize;
 }
 

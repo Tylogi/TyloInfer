@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { Database } from '../../shared/inference/db/database.ts';
+import type { Database } from '../../shared/inference/db/database.ts';
 import { ServerError } from '../../shared/inference/errors.ts';
-import { Media, MAX_MEDIA_BYTES } from '../../shared/inference/media/media.ts';
+import type { Media } from '../../shared/inference/media/media.ts';
+import { MAX_MEDIA_BYTES } from '../../shared/inference/media/media.ts';
 import type { Message } from '../../shared/inference/types.ts';
 import { type SessionDetails, Session } from './session.ts';
 import { Presets } from './presets.ts';
@@ -9,10 +10,20 @@ import type { SessionArchive, SessionSummary } from './types.ts';
 import { json, messages, object, text } from './validation.ts';
 
 export interface SessionRow {
-  id: string; title: string; metadata: string; revision: number; archived: number; created_at: string; updated_at: string;
+  id: string;
+  title: string;
+  metadata: string;
+  revision: number;
+  archived: number;
+  created_at: string;
+  updated_at: string;
 }
 
-interface SessionListOptions { limit?: number; offset?: number; archived?: boolean }
+interface SessionListOptions {
+  limit?: number;
+  offset?: number;
+  archived?: boolean;
+}
 interface ConnectionState {
   owners: Map<string, Session>;
   pendingInterruptions: Map<string, string>;
@@ -37,7 +48,7 @@ export class Sessions {
   private readonly instances = new Map<string, WeakRef<Session>>();
   private readonly active = new Set<Session>();
   private readonly live: ConnectionState;
-  private readonly retired = new FinalizationRegistry<string>(id => {
+  private readonly retired = new FinalizationRegistry<string>((id) => {
     if (!this.instances.get(id)?.deref()) this.instances.delete(id);
   });
 
@@ -71,7 +82,10 @@ export class Sessions {
     `);
     let live = connections.get(database);
     if (!live) {
-      database.connection.prepare("UPDATE session_requests SET state='interrupted',error='Server stopped before generation finished.',finished_at=? WHERE state='running'")
+      database.connection
+        .prepare(
+          "UPDATE session_requests SET state='interrupted',error='Server stopped before generation finished.',finished_at=? WHERE state='running'",
+        )
         .run(new Date().toISOString());
       live = { owners: new Map(), pendingInterruptions: new Map() };
       connections.set(database, live);
@@ -88,14 +102,18 @@ export class Sessions {
     object(metadata, 'Session metadata');
     const id = randomUUID();
     const now = new Date().toISOString();
-    this.database.connection.prepare('INSERT INTO sessions(id,title,metadata,revision,archived,created_at,updated_at) VALUES(?,?,?,0,0,?,?)')
+    this.database.connection
+      .prepare(
+        'INSERT INTO sessions(id,title,metadata,revision,archived,created_at,updated_at) VALUES(?,?,?,0,0,?,?)',
+      )
       .run(id, title, json(metadata, 64 * 1024), now, now);
     return this.get(id);
   }
 
   get(id: string): Session {
     text(id, 'Session ID', 128);
-    if (!this.database.connection.prepare('SELECT 1 FROM sessions WHERE id=?').get(id)) throw new ServerError(404, 'session_not_found', 'Session does not exist.');
+    if (!this.database.connection.prepare('SELECT 1 FROM sessions WHERE id=?').get(id))
+      throw new ServerError(404, 'session_not_found', 'Session does not exist.');
     let session = this.instances.get(id)?.deref();
     if (!session) {
       session = new Session(this, id);
@@ -108,27 +126,55 @@ export class Sessions {
   list(options: SessionListOptions = {}): SessionSummary[] {
     const limit = options.limit ?? 50;
     const offset = options.offset ?? 0;
-    if (!Number.isInteger(limit) || limit < 1 || limit > 200 || !Number.isSafeInteger(offset) || offset < 0) throw new ServerError(400, 'invalid_pagination', 'Invalid session pagination.');
-    const rows = options.archived === undefined
-      ? this.database.connection.prepare('SELECT * FROM sessions ORDER BY updated_at DESC,id LIMIT ? OFFSET ?').all(limit, offset)
-      : this.database.connection.prepare('SELECT * FROM sessions WHERE archived=? ORDER BY updated_at DESC,id LIMIT ? OFFSET ?').all(Number(options.archived), limit, offset);
+    if (
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > 200 ||
+      !Number.isSafeInteger(offset) ||
+      offset < 0
+    )
+      throw new ServerError(400, 'invalid_pagination', 'Invalid session pagination.');
+    const rows =
+      options.archived === undefined
+        ? this.database.connection
+            .prepare('SELECT * FROM sessions ORDER BY updated_at DESC,id LIMIT ? OFFSET ?')
+            .all(limit, offset)
+        : this.database.connection
+            .prepare(
+              'SELECT * FROM sessions WHERE archived=? ORDER BY updated_at DESC,id LIMIT ? OFFSET ?',
+            )
+            .all(Number(options.archived), limit, offset);
     return (rows as unknown as SessionRow[]).map((row) => this.summary(row));
   }
 
   summary(row: SessionRow): SessionSummary {
-    return { id: row.id, title: row.title, metadata: JSON.parse(row.metadata), revision: row.revision, archived: row.archived === 1, createdAt: row.created_at, updatedAt: row.updated_at };
+    return {
+      id: row.id,
+      title: row.title,
+      metadata: JSON.parse(row.metadata),
+      revision: row.revision,
+      archived: row.archived === 1,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
   }
 
   async import(archive: SessionArchive, signal?: AbortSignal): Promise<Session> {
     signal?.throwIfAborted();
     object(archive, 'Session archive');
-    if (archive.format !== 'tyloinfer.session' || archive.version !== 1) throw new ServerError(400, 'invalid_archive', 'Unsupported session archive.');
+    if (archive.format !== 'tyloinfer.session' || archive.version !== 1)
+      throw new ServerError(400, 'invalid_archive', 'Unsupported session archive.');
     object(archive.session, 'Archived session');
     text(archive.session.title, 'Session title', 1000);
     object(archive.session.metadata, 'Session metadata');
     json(archive.session.metadata, 64 * 1024);
     messages(archive.messages);
-    if (!Array.isArray(archive.media) || archive.media.length > 1024) throw new ServerError(400, 'invalid_archive', 'Archive media must contain at most 1024 entries.');
+    if (!Array.isArray(archive.media) || archive.media.length > 1024)
+      throw new ServerError(
+        400,
+        'invalid_archive',
+        'Archive media must contain at most 1024 entries.',
+      );
     const ids = new Set<string>();
     let size = 0;
     for (const item of archive.media) {
@@ -136,34 +182,52 @@ export class Sessions {
       text(item.id, 'Media ID', 64);
       text(item.name, 'Media name', 1024);
       text(item.mimeType, 'Media MIME type', 128);
-      if (typeof item.data !== 'string' || item.data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(item.data))
+      if (
+        typeof item.data !== 'string' ||
+        item.data.length % 4 ||
+        !/^[A-Za-z0-9+/]*={0,2}$/.test(item.data)
+      )
         throw new ServerError(400, 'invalid_archive', 'Archive media must use base64 encoding.');
       size += Buffer.byteLength(item.data, 'base64');
-      if (size > MAX_MEDIA_BYTES) throw new ServerError(413, 'archive_too_large', 'Archive media exceeds 512 MiB.');
-      if (ids.has(item.id)) throw new ServerError(400, 'invalid_archive', 'Archive media has a duplicate ID.');
+      if (size > MAX_MEDIA_BYTES)
+        throw new ServerError(413, 'archive_too_large', 'Archive media exceeds 512 MiB.');
+      if (ids.has(item.id))
+        throw new ServerError(400, 'invalid_archive', 'Archive media has a duplicate ID.');
       ids.add(item.id);
     }
     for (const id of this.media.references(archive.messages)) {
-      if (!ids.has(id)) throw new ServerError(400, 'invalid_archive', 'Archive is missing referenced media.');
+      if (!ids.has(id))
+        throw new ServerError(400, 'invalid_archive', 'Archive is missing referenced media.');
     }
-    const uploads = archive.media.map(details => ({ source: decodeAttachment(details.data), details }));
+    const uploads = archive.media.map((details) => ({
+      source: decodeAttachment(details.data),
+      details,
+    }));
     let session: Session | undefined;
     try {
-      return await this.media.putBatch(uploads, records => {
-        if (records.some((record, index) => record.id !== archive.media[index]!.id))
-          throw new ServerError(400, 'invalid_archive', 'Archive media has an invalid checksum.');
-        session = this.create(archive.session);
-        if (archive.messages.length) session.append(archive.messages, 0);
-        return session;
-      }, signal);
+      return await this.media.putBatch(
+        uploads,
+        (records) => {
+          if (records.some((record, index) => record.id !== archive.media[index]!.id))
+            throw new ServerError(400, 'invalid_archive', 'Archive media has an invalid checksum.');
+          session = this.create(archive.session);
+          if (archive.messages.length) session.append(archive.messages, 0);
+          return session;
+        },
+        signal,
+      );
     } catch (error) {
       if (session) this.instances.delete(session.id);
       throw error;
     }
   }
 
-  get pendingInterruptions() { return this.live.pendingInterruptions; }
-  owner(id: string) { return this.live.owners.get(id); }
+  get pendingInterruptions() {
+    return this.live.pendingInterruptions;
+  }
+  owner(id: string) {
+    return this.live.owners.get(id);
+  }
 
   retain(session: Session): void {
     this.live.owners.set(session.id, session);
@@ -181,7 +245,9 @@ export class Sessions {
   }
 
   collectMessages() {
-    this.database.connection.exec('DELETE FROM messages WHERE NOT EXISTS(SELECT 1 FROM session_messages WHERE session_messages.message_id=messages.id)');
+    this.database.connection.exec(
+      'DELETE FROM messages WHERE NOT EXISTS(SELECT 1 FROM session_messages WHERE session_messages.message_id=messages.id)',
+    );
   }
 
   close(): void {

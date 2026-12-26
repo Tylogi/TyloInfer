@@ -18,110 +18,89 @@ namespace tyloi::metal {
 
 using MlxPagedPayload = tyloi::cache::PagedPrefixPayload;
 
-template <typename SessionState>
-struct MlxPagedSessionCodec {
+template <typename SessionState> struct MlxPagedSessionCodec {
     static constexpr bool available = false;
 };
 
-template <>
-struct MlxPagedSessionCodec<MlxDeepseekV41TextSessionState> {
+template <> struct MlxPagedSessionCodec<MlxDeepseekV41TextSessionState> {
     static constexpr bool available = true;
     static constexpr bool refresh_final_block = true;
     static constexpr bool supports_tail_blocks = true;
     static constexpr std::string_view name = "deepseek-v41-csa2-engram-dspark";
 
-    static MlxPagedPayload encode_block(const MlxDeepseekV41TextSessionState& state,
-        std::size_t block_size, std::size_t index);
+    static MlxPagedPayload encode_block(const MlxDeepseekV41TextSessionState& state, std::size_t block_size,
+                                        std::size_t index);
     static MlxDeepseekV41TextSessionState decode(const std::vector<MlxPagedPayload>& payloads,
-        const std::vector<std::int64_t>& tokens, std::size_t block_size);
+                                                 const std::vector<std::int64_t>& tokens, std::size_t block_size);
     static std::size_t decodable_blocks(const std::vector<MlxPagedPayload>& payloads);
     static bool has_exact_boundary(const MlxPagedPayload& payload);
     static bool has_mtp(const MlxPagedPayload& payload);
     static std::size_t token_count(const MlxPagedPayload& payload);
 };
 
-template <>
-struct MlxPagedSessionCodec<MlxMiniCPMO45TextSessionState> {
+template <> struct MlxPagedSessionCodec<MlxMiniCPMO45TextSessionState> {
     static constexpr bool available = true;
     static constexpr std::string_view name = "minicpmo45-qwen3-kv";
 
-    static std::vector<MlxPagedPayload> encode(
-        const MlxMiniCPMO45TextSessionState& state,
-        std::size_t block_size,
-        std::size_t first_block = 0);
-    static MlxPagedPayload encode_block(
-        const MlxMiniCPMO45TextSessionState& state,
-        std::size_t block_size,
-        std::size_t block_index);
-    static MlxMiniCPMO45TextSessionState decode(
-        const std::vector<MlxPagedPayload>& payloads,
-        const std::vector<std::int64_t>& tokens,
-        std::size_t block_size);
+    static std::vector<MlxPagedPayload> encode(const MlxMiniCPMO45TextSessionState& state, std::size_t block_size,
+                                               std::size_t first_block = 0);
+    static MlxPagedPayload encode_block(const MlxMiniCPMO45TextSessionState& state, std::size_t block_size,
+                                        std::size_t block_index);
+    static MlxMiniCPMO45TextSessionState decode(const std::vector<MlxPagedPayload>& payloads,
+                                                const std::vector<std::int64_t>& tokens, std::size_t block_size);
 };
 
-template <>
-struct MlxPagedSessionCodec<MlxInkling2TextSessionState> {
+template <> struct MlxPagedSessionCodec<MlxInkling2TextSessionState> {
     static constexpr bool available = true;
     static constexpr bool refresh_final_block = true;
     static constexpr bool supports_tail_blocks = true;
     static constexpr std::string_view name = "inkling2-loop-kv-conv";
 
-    static MlxPagedPayload encode_block(const MlxInkling2TextSessionState& state,
-        std::size_t block_size, std::size_t index);
+    static MlxPagedPayload encode_block(const MlxInkling2TextSessionState& state, std::size_t block_size,
+                                        std::size_t index);
     static MlxInkling2TextSessionState decode(const std::vector<MlxPagedPayload>& payloads,
-        const std::vector<std::int64_t>& tokens, std::size_t block_size);
+                                              const std::vector<std::int64_t>& tokens, std::size_t block_size);
 };
 
-template <>
-struct MlxPagedSessionCodec<MlxHy4TextSessionState> {
+template <> struct MlxPagedSessionCodec<MlxHy4TextSessionState> {
     static constexpr bool available = true;
     static constexpr bool refresh_final_block = true;
     static constexpr bool supports_tail_blocks = true;
     static constexpr std::string_view name = "hy4-flash-indexpool-mla";
 
-    static MlxPagedPayload encode_block(const MlxHy4TextSessionState& state,
-        std::size_t block_size, std::size_t index);
+    static MlxPagedPayload encode_block(const MlxHy4TextSessionState& state, std::size_t block_size, std::size_t index);
     static MlxHy4TextSessionState decode(const std::vector<MlxPagedPayload>& payloads,
-        const std::vector<std::int64_t>& tokens, std::size_t block_size);
+                                         const std::vector<std::int64_t>& tokens, std::size_t block_size);
 };
 
-template <>
-struct MlxPagedSessionCodec<MlxQwen35TextSessionState> {
+template <> struct MlxPagedSessionCodec<MlxQwen35TextSessionState> {
     static constexpr bool available = true;
     static constexpr bool refresh_final_block = true;
     static constexpr bool supports_tail_blocks = true;
     static constexpr std::string_view name = "qwen35-hybrid-kv";
 
-    static std::vector<MlxPagedPayload> encode(
-        const MlxQwen35TextSessionState& state,
-        std::size_t block_size,
-        std::size_t first_block = 0);
-    static MlxPagedPayload encode_block(
-        const MlxQwen35TextSessionState& state,
-        std::size_t block_size,
-        std::size_t block_index);
-    static MlxQwen35TextSessionState decode(
-        const std::vector<MlxPagedPayload>& payloads,
-        const std::vector<std::int64_t>& tokens,
-        std::size_t block_size);
-    static std::size_t decodable_blocks(
-        const std::vector<MlxPagedPayload>& payloads);
+    static std::vector<MlxPagedPayload> encode(const MlxQwen35TextSessionState& state, std::size_t block_size,
+                                               std::size_t first_block = 0);
+    static MlxPagedPayload encode_block(const MlxQwen35TextSessionState& state, std::size_t block_size,
+                                        std::size_t block_index);
+    static MlxQwen35TextSessionState decode(const std::vector<MlxPagedPayload>& payloads,
+                                            const std::vector<std::int64_t>& tokens, std::size_t block_size);
+    static std::size_t decodable_blocks(const std::vector<MlxPagedPayload>& payloads);
     static bool has_exact_boundary(const MlxPagedPayload& payload);
     static bool has_mtp(const MlxPagedPayload& payload);
     static std::size_t token_count(const MlxPagedPayload& payload);
 };
 
-template <>
-struct MlxPagedSessionCodec<MlxQwen4TextSessionState> {
+template <> struct MlxPagedSessionCodec<MlxQwen4TextSessionState> {
     static constexpr bool available = true;
     static constexpr bool refresh_final_block = true;
     static constexpr bool supports_tail_blocks = true;
     static constexpr std::string_view name = "qwen4-hybrid-qsa-ple";
 
-    static MlxPagedPayload encode_block(const MlxQwen4TextSessionState& state,
-        std::size_t block_size, std::size_t block_index);
+    static MlxPagedPayload encode_block(const MlxQwen4TextSessionState& state, std::size_t block_size,
+                                        std::size_t block_index);
     static MlxQwen4TextSessionState decode(const std::vector<MlxPagedPayload>& payloads,
-        const std::vector<std::int64_t>& tokens, std::size_t block_size);
+                                           const std::vector<std::int64_t>& tokens, std::size_t block_size);
     static std::size_t decodable_blocks(const std::vector<MlxPagedPayload>& payloads);
     static bool has_exact_boundary(const MlxPagedPayload& payload);
     static bool has_mtp(const MlxPagedPayload& payload);

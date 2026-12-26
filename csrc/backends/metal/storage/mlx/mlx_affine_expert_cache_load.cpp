@@ -13,13 +13,13 @@ std::vector<std::byte> read_prefix(const MfqContainer& source, const std::string
 void prepared(const MfqContainer& source, const std::string& name) { source.record_prepared(name); }
 } // namespace affine_cache_detail
 
-MlxAffineExpertCache::Plan MlxAffineExpertCache::plan_legacy(
-        const MfqContainer& model, const std::vector<std::string>& prefixes) {
+MlxAffineExpertCache::Plan MlxAffineExpertCache::plan_legacy(const MfqContainer& model,
+                                                             const std::vector<std::string>& prefixes) {
     auto description = affine_cache_detail::describe(model, prefixes);
     auto segments = MlxExpertSegmentCache::plan_legacy(model, std::move(description.segments));
     return Plan(std::make_unique<Plan::Impl>(std::move(description.layers), std::move(segments)));
 }
-MlxAffineExpertCache::MlxAffineExpertCache(const MfqContainer& model,
-        const std::vector<std::string>& prefixes, std::size_t budget, int workers)
+MlxAffineExpertCache::MlxAffineExpertCache(const MfqContainer& model, const std::vector<std::string>& prefixes,
+                                           std::size_t budget, int workers)
     : MlxAffineExpertCache(plan_legacy(model, prefixes), budget, workers) {}
 } // namespace tyloi::metal

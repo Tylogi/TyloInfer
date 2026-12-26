@@ -3,10 +3,14 @@
 #include <cuda_runtime.h>
 #include <cstdint>
 namespace tyloi::cuda::gguf::compact_detail {
-template<int Format> struct Layout {
+template <int Format> struct Layout {
     static_assert(Format >= 143 && Format <= 151);
-    static constexpr int bits = Format == 143 ? 0 : Format == 144 ? 8 :
-        (Format == 145 || Format == 148) ? 6 : (Format == 146 || Format == 149) ? 7 : Format == 151 ? 4 : 5;
+    static constexpr int bits = Format == 143                      ? 0
+                                : Format == 144                    ? 8
+                                : (Format == 145 || Format == 148) ? 6
+                                : (Format == 146 || Format == 149) ? 7
+                                : Format == 151                    ? 4
+                                                                   : 5;
     static constexpr int steps = (Format >= 147 && Format <= 149) ? 64 : 32;
     static constexpr int bytes = bits ? 2 + bits * steps / 8 : 28;
 };
@@ -31,7 +35,7 @@ static __device__ __forceinline__ std::uint32_t ternary_four(const std::uint8_t*
         const int byte = lane < 20 ? (lane % 4) * 4 : 16 + ((lane - 20) % 2) * 4;
         const std::uint32_t power = (0x511b090301ULL >> (digit * 8)) & 255u;
         const auto word = std::uint32_t(q[byte]) | (std::uint32_t(q[byte + 1]) << 8) |
-            (std::uint32_t(q[byte + 2]) << 16) | (std::uint32_t(q[byte + 3]) << 24);
+                          (std::uint32_t(q[byte + 2]) << 16) | (std::uint32_t(q[byte + 3]) << 24);
         // Two independent 16-bit lanes: 255*81 < 2^16. Masking reproduces
         // the normative uint8 wrap before *3, whose result is also <2^16.
         const auto a = (((((word & mask) * power) & mask) * 3) >> 8) & low;
@@ -47,17 +51,19 @@ static __device__ __forceinline__ std::uint32_t ternary_four(const std::uint8_t*
     return __vsub4(codes, 0x01010101u);
 }
 static __device__ __forceinline__ float2 point(std::uint32_t index) {
-    union { std::uint32_t bits; __half2 value; } entry;
+    union {
+        std::uint32_t bits;
+        __half2 value;
+    } entry;
     entry.bits = __ldg(reinterpret_cast<const std::uint32_t*>(gyro_book) + index);
     return __half22float2(entry.value);
 }
 
-template<int Bits, int Steps>
-__device__ __forceinline__ float4 decode_four(const std::uint8_t* q, int lane) {
+template <int Bits, int Steps> __device__ __forceinline__ float4 decode_four(const std::uint8_t* q, int lane) {
     if constexpr (!Bits) {
         const auto codes = ternary_four(q, lane);
-        return make_float4(std::int8_t(codes), std::int8_t(codes >> 8),
-            std::int8_t(codes >> 16), std::int8_t(codes >> 24));
+        return make_float4(std::int8_t(codes), std::int8_t(codes >> 8), std::int8_t(codes >> 16),
+                           std::int8_t(codes >> 24));
     } else {
         constexpr int Bytes = Bits * Steps / 8;
         std::uint32_t hash0, hash1;
@@ -65,20 +71,23 @@ __device__ __forceinline__ float4 decode_four(const std::uint8_t* q, int lane) {
             // Adjacent pair states share one circular byte window.
             const int offset = (62 - 2 * lane) * Bits, byte = offset / 8, shift = offset % 8;
             std::uint32_t word = 0;
-            #pragma unroll
-            for (int j = 0; j < 4; ++j) word |= std::uint32_t(q[(byte + j) % Bytes]) << (j * 8);
+#pragma unroll
+            for (int j = 0; j < 4; ++j)
+                word |= std::uint32_t(q[(byte + j) % Bytes]) << (j * 8);
             hash0 = ((word >> (shift + Bits)) & 32767u) * 0x9e3779b1u;
             hash1 = ((word >> shift) & 32767u) * 0x9e3779b1u;
         } else {
             std::uint32_t state;
-            if constexpr (Bits == 8) state = (std::uint32_t(q[(lane + 31) % 32]) << 8) | q[lane];
+            if constexpr (Bits == 8)
+                state = (std::uint32_t(q[(lane + 31) % 32]) << 8) | q[lane];
             else {
                 const int offset = (31 - lane) * Bits, byte = offset / 8;
                 const auto word = std::uint32_t(q[byte]) | (std::uint32_t(q[(byte + 1) % Bytes]) << 8) |
-                    (std::uint32_t(q[(byte + 2) % Bytes]) << 16);
+                                  (std::uint32_t(q[(byte + 2) % Bytes]) << 16);
                 state = word >> (offset % 8);
             }
-            hash0 = (state & 32767u) * 0x9e3779b1u; hash1 = hash0;
+            hash0 = (state & 32767u) * 0x9e3779b1u;
+            hash1 = hash0;
         }
         const auto a = point(hash0 >> 21);
         const auto b = point(Steps == 64 ? hash1 >> 21 : (hash1 >> 10) & 2047u);
@@ -86,4 +95,4 @@ __device__ __forceinline__ float4 decode_four(const std::uint8_t* q, int lane) {
     }
 }
 
-}
+} // namespace tyloi::cuda::gguf::compact_detail

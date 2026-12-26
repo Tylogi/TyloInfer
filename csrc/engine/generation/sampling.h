@@ -20,7 +20,7 @@ namespace tyloi::engine {
 // their supplied RNG. Temperature and penalties have already been applied.
 template <class Rng>
 std::int64_t sample_top_k_top_p(std::span<const float> logits, std::int64_t top_k, double top_p,
-                                std::int64_t minimum_keep, Rng &rng) {
+                                std::int64_t minimum_keep, Rng& rng) {
     if (logits.empty() || top_k <= 0 || top_k > static_cast<std::int64_t>(logits.size()) ||
         !(top_p > 0.0 && top_p <= 1.0) || minimum_keep < 0 || minimum_keep > top_k)
         throw std::invalid_argument("invalid reference sampling geometry");
@@ -37,28 +37,26 @@ std::int64_t sample_top_k_top_p(std::span<const float> logits, std::int64_t top_
     }
     if (!std::isfinite(sum) || sum <= 0.0F)
         throw std::invalid_argument("invalid sampling probabilities");
-    for (auto &probability : probabilities)
+    for (auto& probability : probabilities)
         probability.first /= sum;
     std::sort(probabilities.begin(), probabilities.end(),
-              [](const auto &left, const auto &right) { return left.first > right.first; });
+              [](const auto& left, const auto& right) { return left.first > right.first; });
     std::vector<float> kept_probabilities;
     std::vector<std::int64_t> kept_indices;
     kept_probabilities.reserve(top_k);
     kept_indices.reserve(top_k);
     float cumulative = 0.0F;
-    for (const auto &probability : probabilities) {
+    for (const auto& probability : probabilities) {
         if (static_cast<std::int64_t>(kept_probabilities.size()) < minimum_keep ||
-            (cumulative < static_cast<float>(top_p) &&
-             static_cast<std::int64_t>(kept_probabilities.size()) < top_k)) {
+            (cumulative < static_cast<float>(top_p) && static_cast<std::int64_t>(kept_probabilities.size()) < top_k)) {
             cumulative += probability.first;
             kept_probabilities.push_back(probability.first);
             kept_indices.push_back(probability.second);
         } else
             break;
     }
-    const float kept_sum =
-        std::accumulate(kept_probabilities.begin(), kept_probabilities.end(), 0.0F);
-    for (auto &probability : kept_probabilities)
+    const float kept_sum = std::accumulate(kept_probabilities.begin(), kept_probabilities.end(), 0.0F);
+    for (auto& probability : kept_probabilities)
         probability /= kept_sum;
     std::uniform_real_distribution<float> distribution(0.0F, 1.0F);
     const float sample = distribution(rng);
@@ -72,7 +70,7 @@ std::int64_t sample_top_k_top_p(std::span<const float> logits, std::int64_t top_
 }
 
 class Sampler {
-public:
+  public:
     using Params = MfqSamplingParams;
 
     explicit Sampler(Params params, Device device)
@@ -86,8 +84,7 @@ public:
     const Params& params() const noexcept { return params_; }
     bool greedy() const noexcept { return params_.temperature <= 0.0 || params_.top_k == 1; }
     bool has_penalties() const noexcept {
-        return params_.presence_penalty != 0.0 || params_.frequency_penalty != 0.0 ||
-            params_.repetition_penalty != 1.0;
+        return params_.presence_penalty != 0.0 || params_.frequency_penalty != 0.0 || params_.repetition_penalty != 1.0;
     }
     void reset_seed(std::uint64_t seed) {
         params_.seed = seed;
@@ -106,22 +103,26 @@ public:
         return random_host_;
     }
     Tensor sample(const Tensor& logits) {
-        if (greedy()) return ops::sample_greedy(logits);
+        if (greedy())
+            return ops::sample_greedy(logits);
         const auto& random = next_random();
-        if (random_device_.device().is_metal()) random_device_ = ops::copy(random, random_device_.device());
-        else ops::copy_into(random_device_, random);
+        if (random_device_.device().is_metal())
+            random_device_ = ops::copy(random, random_device_.device());
+        else
+            ops::copy_into(random_device_, random);
         return ops::sample_stochastic(logits, random_device_, params_.temperature, params_.top_k, params_.top_p);
     }
     Tensor sample(Tensor& logits, const Tensor& counts) {
-        if (has_penalties()) apply_penalties(logits, counts);
+        if (has_penalties())
+            apply_penalties(logits, counts);
         return sample(logits);
     }
     void apply_penalties(Tensor& logits, const Tensor& counts) {
-        ops::apply_penalties(logits, counts, params_.presence_penalty,
-                             params_.frequency_penalty, params_.repetition_penalty);
+        ops::apply_penalties(logits, counts, params_.presence_penalty, params_.frequency_penalty,
+                             params_.repetition_penalty);
     }
 
-private:
+  private:
     Params params_;
     std::mt19937_64 rng_;
     Tensor random_host_, random_device_;
@@ -133,7 +134,8 @@ inline Tensor sample_logits(Sampler& sampler, Tensor logits, const Tensor& count
     if (sampler.has_penalties())
         sampler.apply_penalties(logits, counts);
 
-    if (!token_constraint) return sampler.sample(logits);
+    if (!token_constraint)
+        return sampler.sample(logits);
 
     // A legal argmax is unchanged by masking. Stochastic truncation must
     // instead rank only legal tokens, and consume exactly one draw.
@@ -163,12 +165,14 @@ inline Tensor constrain_verification(const Tensor& logits, std::span<const std::
         throw std::invalid_argument("invalid constrained verification window");
     const auto vocab = logits.size(1);
     auto cursor = constraint->clone();
-    if (!cursor) throw std::logic_error("verification constraint cursor is unavailable");
+    if (!cursor)
+        throw std::logic_error("verification constraint cursor is unavailable");
     auto rows = ops::read_floats(logits);
     for (std::size_t i = 0; i <= drafts.size(); ++i) {
         cursor->apply(rows.data() + i * vocab, vocab);
         // The first illegal draft has zero acceptance probability.
-        if (i == drafts.size() || !cursor->allows(drafts[i])) break;
+        if (i == drafts.size() || !cursor->allows(drafts[i]))
+            break;
         cursor->accept(drafts[i]);
     }
     return ops::reshape(ops::tensor(rows, logits.device()), {logits.size(0), vocab});

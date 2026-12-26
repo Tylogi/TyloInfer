@@ -21,21 +21,22 @@ inline std::string mlx_hf_tensor_name(std::string_view name) {
         result = "model." + result;
     const auto replace = [&](std::string_view from, std::string_view to) {
         const auto offset = result.find(from);
-        if (offset != std::string::npos) result.replace(offset, from.size(), to);
+        if (offset != std::string::npos)
+            result.replace(offset, from.size(), to);
     };
     replace(".mlp.switch_mlp.", ".mlp.experts.");
     replace(".ngram_embedding.shards.", ".ngram_embedding.shard_");
     return result;
 }
 
-inline std::vector<std::int64_t> mlx_hf_tensor_shape(std::string_view canonical,
-    std::vector<std::int64_t> shape) {
+inline std::vector<std::int64_t> mlx_hf_tensor_shape(std::string_view canonical, std::vector<std::int64_t> shape) {
     const auto matches = [&](std::string_view suffix) {
         return canonical.size() >= suffix.size() && canonical.substr(canonical.size() - suffix.size()) == suffix;
     };
-    if ((matches(".linear_attention.conv.weight") || matches(".position_embedding.conv.weight")) &&
-        shape.size() == 3 && shape[2] == 1 && shape[1] > 1) {
-        shape[2] = shape[1]; shape[1] = 1;
+    if ((matches(".linear_attention.conv.weight") || matches(".position_embedding.conv.weight")) && shape.size() == 3 &&
+        shape[2] == 1 && shape[1] > 1) {
+        shape[2] = shape[1];
+        shape[1] = 1;
     }
     return shape;
 }

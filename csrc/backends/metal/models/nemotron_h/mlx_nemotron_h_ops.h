@@ -28,25 +28,15 @@ struct MlxSelectiveScanResult {
 // x, B and C are already convolved, gate-free signals; decay is the
 // precomputed -exp(a_log). The state keeps float32 [B,heads,head_dim,N] and is
 // updated exactly once per call, so chunked prefills reproduce one pass.
-MlxSelectiveScanResult selective_state_scan(
-    const mlx::core::array& x,
-    const mlx::core::array& dt,
-    const mlx::core::array& dt_bias,
-    const mlx::core::array& decay,
-    const mlx::core::array& b_signal,
-    const mlx::core::array& c_signal,
-    const mlx::core::array& skip,
-    const std::optional<mlx::core::array>& state,
-    double time_step_limit_low,
-    double time_step_limit_high);
+MlxSelectiveScanResult selective_state_scan(const mlx::core::array& x, const mlx::core::array& dt,
+                                            const mlx::core::array& dt_bias, const mlx::core::array& decay,
+                                            const mlx::core::array& b_signal, const mlx::core::array& c_signal,
+                                            const mlx::core::array& skip, const std::optional<mlx::core::array>& state,
+                                            double time_step_limit_low, double time_step_limit_high);
 
 // Grouped gated RMSNorm with the gate applied before normalization
 // (norm_before_gate=false): each group of a head is normalized independently.
-mlx::core::array grouped_gated_rms_norm(
-    const mlx::core::array& scanned,
-    const mlx::core::array& gate,
-    const mlx::core::array& weight,
-    std::int64_t group_width,
-    float eps);
+mlx::core::array grouped_gated_rms_norm(const mlx::core::array& scanned, const mlx::core::array& gate,
+                                        const mlx::core::array& weight, std::int64_t group_width, float eps);
 
 } // namespace tyloi::metal

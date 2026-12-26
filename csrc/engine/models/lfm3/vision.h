@@ -15,12 +15,12 @@ struct VisualInput {
 };
 
 class Vision {
-public:
+  public:
     Vision(Input& input, Device device);
     std::size_t bytes() const { return bytes_; }
     VisualInput prepare(const MfqMultimodalInput& input, std::span<const int> prefix) const;
 
-private:
+  private:
     Config config_;
     Device device_;
     std::size_t bytes_ = 0;

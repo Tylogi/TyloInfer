@@ -23,8 +23,8 @@ struct PreNormBlock {
         const auto batch = input.size(0), tokens = input.size(1);
         const auto dtype = input.scalar_type();
         const auto norm = [&](const Tensor& x, const Tensor& weight, const Tensor& bias) {
-            return ops::contiguous(ops::cast(ops::layer_norm(x,
-                ops::cast(weight, dtype), ops::cast(bias, dtype), layer_norm_eps), dtype));
+            return ops::contiguous(
+                ops::cast(ops::layer_norm(x, ops::cast(weight, dtype), ops::cast(bias, dtype), layer_norm_eps), dtype));
         };
 
         auto normalized = norm(input, norm1_weight, norm1_bias);

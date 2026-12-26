@@ -11,31 +11,39 @@
 #include <unistd.h>
 
 namespace {
-void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
+void require(bool value, const char* message) {
+    if (!value)
+        throw std::runtime_error(message);
+}
 double metric(const tyloi::metal::MtpLoraSessions& sessions, const char* name) {
-    for (const auto& [key, value] : sessions.metrics()) if (key == name) return value;
+    for (const auto& [key, value] : sessions.metrics())
+        if (key == name)
+            return value;
     throw std::runtime_error("missing LoRA metric");
 }
 void wait(const tyloi::metal::MtpLoraSessions& sessions) {
     const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (metric(sessions, "mtp_ttt_completed") < metric(sessions, "mtp_ttt_submitted")) {
-        if (std::chrono::steady_clock::now() >= limit) throw std::runtime_error("LoRA worker timeout");
+        if (std::chrono::steady_clock::now() >= limit)
+            throw std::runtime_error("LoRA worker timeout");
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
 template <typename Predicate> void until(Predicate predicate) {
     const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (!predicate()) {
-        if (std::chrono::steady_clock::now() >= limit) throw std::runtime_error("LoRA persistence timeout");
+        if (std::chrono::steady_clock::now() >= limit)
+            throw std::runtime_error("LoRA persistence timeout");
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
-}
+} // namespace
 
 int main() {
     using namespace tyloi::metal;
     char temporary[] = "/tmp/mfq-mtp-lora-test-XXXXXX";
-    if (!mkdtemp(temporary)) return 1;
+    if (!mkdtemp(temporary))
+        return 1;
     const std::filesystem::path root(temporary);
     try {
         auto original = MtpLoraState::create(64, 65);
@@ -45,24 +53,36 @@ int main() {
         auto encoded = encode_mtp_lora(original, "model/session");
         auto restored = decode_mtp_lora(encoded, "model/session", 64, 65, 16);
         require(restored.a == original.a && restored.b == original.b &&
-            restored.first_moment == original.first_moment && restored.version == 7, "snapshot changed optimizer or weights");
+                    restored.first_moment == original.first_moment && restored.version == 7,
+                "snapshot changed optimizer or weights");
         for (int mode = 0; mode < 4; ++mode) {
             auto broken = encoded;
-            if (mode == 0) broken[100] ^= 1;
-            if (mode == 1) broken.pop_back();
+            if (mode == 0)
+                broken[100] ^= 1;
+            if (mode == 1)
+                broken.pop_back();
             bool rejected = false;
-            try { (void)decode_mtp_lora(broken, mode == 2 ? "other-model" : "model/session", 64, mode == 3 ? 64 : 65, 8); }
-            catch (const std::exception&) { rejected = true; }
+            try {
+                (void)decode_mtp_lora(broken, mode == 2 ? "other-model" : "model/session", 64, mode == 3 ? 64 : 65, 8);
+            } catch (const std::exception&) {
+                rejected = true;
+            }
             require(rejected, "corrupt or incompatible snapshot was accepted");
         }
         for (int mode = 0; mode < 3; ++mode) {
             auto invalid = original;
-            if (mode == 0) invalid.a[0] = std::numeric_limits<float>::quiet_NaN();
-            if (mode == 1) invalid.second_moment[0] = -1;
-            if (mode == 2) ++invalid.optimizer_step;
+            if (mode == 0)
+                invalid.a[0] = std::numeric_limits<float>::quiet_NaN();
+            if (mode == 1)
+                invalid.second_moment[0] = -1;
+            if (mode == 2)
+                ++invalid.optimizer_step;
             bool rejected = false;
-            try { (void)encode_mtp_lora(invalid, "model/session"); }
-            catch (const std::exception&) { rejected = true; }
+            try {
+                (void)encode_mtp_lora(invalid, "model/session");
+            } catch (const std::exception&) {
+                rejected = true;
+            }
             require(rejected, "invalid optimizer state was persisted");
         }
         std::mutex mutex;
@@ -86,7 +106,8 @@ int main() {
             require(sessions.submit({}, first->version), "first batch rejected");
             {
                 std::unique_lock lock(mutex);
-                require(condition.wait_for(lock, std::chrono::seconds(5), [&] { return started; }), "worker did not start");
+                require(condition.wait_for(lock, std::chrono::seconds(5), [&] { return started; }),
+                        "worker did not start");
             }
             require(sessions.boundary()->version == 0, "boundary waited or switched an in-flight adapter");
             require(!sessions.submit({}, 0), "unbounded training queue");
@@ -103,7 +124,7 @@ int main() {
             require(sessions.submit({}, 0), "replacement training rejected");
             wait(sessions);
             require(replacement->version == 0 && sessions.boundary()->version == 1,
-                "published update mutated active snapshot or did not switch at boundary");
+                    "published update mutated active snapshot or did not switch at boundary");
             require(sessions.fork("a", "b"), "fork did not report an adapter-only asset");
             auto forked = sessions.begin("b");
             require(forked->version == 1 && forked->b[0] == 0.001f, "fork lost adapter");
@@ -122,10 +143,10 @@ int main() {
             sessions.clear();
         }
         {
-            MtpLoraSessions sessions(64, 65, 16, "budget-model", root / "budget",
-                original.bytes() * 2, 1 << 20, trainer);
+            MtpLoraSessions sessions(64, 65, 16, "budget-model", root / "budget", original.bytes() * 2, 1 << 20,
+                                     trainer);
             require(!sessions.fork("absent", "new") && metric(sessions, "mtp_ttt_sessions") == 0,
-                "fork allocated an unknown source session");
+                    "fork allocated an unknown source session");
             for (int round = 1; round <= 16; ++round) {
                 sessions.begin("short");
                 require(sessions.wants_batch() == (round == 16), "short requests reset the training interval");
@@ -138,7 +159,8 @@ int main() {
             sessions.end();
             require(sessions.bytes() == original.bytes() * 2, "hot budget did not evict the least-used session");
             require(!sessions.close("short") && sessions.close("second"), "hot LRU evicted the wrong session");
-            require(sessions.trim(0) == original.bytes() && sessions.bytes() == 0, "manual pressure trim retained a cold asset");
+            require(sessions.trim(0) == original.bytes() && sessions.bytes() == 0,
+                    "manual pressure trim retained a cold asset");
             sessions.clear();
         }
         {
@@ -153,14 +175,16 @@ int main() {
             require(sessions.submit({}, 0), "throttle fixture could not start training");
             {
                 std::unique_lock lock(mutex);
-                require(condition.wait_for(lock, std::chrono::seconds(5), [&] { return started; }), "throttle worker did not start");
+                require(condition.wait_for(lock, std::chrono::seconds(5), [&] { return started; }),
+                        "throttle worker did not start");
             }
             for (int i = 0; i < 8; ++i) {
                 sessions.wants_batch();
                 sessions.observe(2, 1, 2);
             }
             const bool throttled = metric(sessions, "mtp_ttt_throttles") == 1 &&
-                metric(sessions, "mtp_ttt_stride") == 32 && metric(sessions, "mtp_ttt_cooldown_rounds") == 128;
+                                   metric(sessions, "mtp_ttt_stride") == 32 &&
+                                   metric(sessions, "mtp_ttt_cooldown_rounds") == 128;
             {
                 std::lock_guard lock(mutex);
                 blocked = false;
@@ -172,8 +196,8 @@ int main() {
         }
         {
             const auto directory = root / "disk";
-            MtpLoraSessions sessions(64, 65, 16, "disk-model", directory,
-                1 << 20, (original.bytes() + 112) * 2, trainer);
+            MtpLoraSessions sessions(64, 65, 16, "disk-model", directory, 1 << 20, (original.bytes() + 112) * 2,
+                                     trainer);
             const auto file = [&](const std::string& id) {
                 return directory / (mfq::cache::block_hash_hex(mfq::cache::sha256("disk-model\n" + id)) + ".lora");
             };
@@ -192,8 +216,11 @@ int main() {
             train_session("c");
             until([&] { return !std::filesystem::exists(file("b")); });
             require(std::filesystem::exists(file("a")) && std::filesystem::exists(file("c")),
-                "SSD budget evicted a recently used session");
-            until([&] { sessions.trim(0); return sessions.bytes() == 0; });
+                    "SSD budget evicted a recently used session");
+            until([&] {
+                sessions.trim(0);
+                return sessions.bytes() == 0;
+            });
             require(sessions.begin("b")->version == 1, "RAM eviction lost an adapter whose SSD copy had been evicted");
             sessions.clear();
         }

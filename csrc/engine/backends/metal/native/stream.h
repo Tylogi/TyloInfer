@@ -10,7 +10,7 @@
 namespace tyloi::metal {
 
 class Stream final {
-public:
+  public:
     explicit Stream(mlx::core::Stream stream);
     ~Stream();
     Stream(const Stream&) = delete;
@@ -20,7 +20,7 @@ public:
 
     const mlx::core::Stream& get() const noexcept { return stream_; }
 
-private:
+  private:
     struct Submission {
         std::vector<mlx::core::array> outputs;
         std::vector<std::shared_ptr<TensorStorage>> backings;
@@ -41,7 +41,7 @@ private:
 };
 
 class StreamGuard final {
-public:
+  public:
     explicit StreamGuard(Stream& stream);
     ~StreamGuard();
     StreamGuard(const StreamGuard&) = delete;
@@ -49,7 +49,7 @@ public:
     StreamGuard(StreamGuard&&) = delete;
     StreamGuard& operator=(StreamGuard&&) = delete;
 
-private:
+  private:
     Stream* previous_;
     mlx::core::Stream previous_default_;
 };

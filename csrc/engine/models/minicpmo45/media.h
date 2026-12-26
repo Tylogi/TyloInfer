@@ -22,8 +22,7 @@ inline std::vector<MediaBound> media_bounds(std::span<const int64_t> values) {
     result.reserve(values.size() / 4);
     for (size_t i = 0; i < values.size(); i += 4) {
         MediaBound bound{values[i], values[i + 1], values[i + 2], values[i + 3]};
-        if (!(bound.batch >= 0 && bound.source >= 0 && bound.begin >= 0 &&
-            bound.end > bound.begin))
+        if (!(bound.batch >= 0 && bound.source >= 0 && bound.begin >= 0 && bound.end > bound.begin))
             throw std::runtime_error("invalid media bound");
         result.push_back(bound);
     }
@@ -39,10 +38,9 @@ struct TtsSampling {
     double temperature = 0.8, top_p = 0.85, repetition_penalty = 1.05, min_p = 0.0;
     void validate(int64_t steps, int64_t vocabulary) const {
         if (!(steps > 0 && minimum_steps >= 0 && eos_token >= 0 && eos_token < vocabulary &&
-            std::isfinite(temperature) && temperature > 0.0 && top_p > 0.0 &&
-            top_p <= 1.0 && min_p >= 0.0 && min_p <= 1.0 && top_k >= 3 &&
-            top_k <= vocabulary && std::isfinite(repetition_penalty) &&
-            repetition_penalty > 0.0 && minimum_keep >= 0 && minimum_keep <= top_k))
+              std::isfinite(temperature) && temperature > 0.0 && top_p > 0.0 && top_p <= 1.0 && min_p >= 0.0 &&
+              min_p <= 1.0 && top_k >= 3 && top_k <= vocabulary && std::isfinite(repetition_penalty) &&
+              repetition_penalty > 0.0 && minimum_keep >= 0 && minimum_keep <= top_k))
             throw std::runtime_error("MiniCPM-o TTS generation limits are invalid");
     }
 };
@@ -51,14 +49,13 @@ struct TtsSampling {
 // scales first and keeps at least minimum_keep tokens. These orders differ
 // from the text sampler and must not be interchanged.
 template <class Ops>
-auto sample_tts(Ops &ops, typename Ops::DenseTensor logits, const TtsSampling &config,
+auto sample_tts(Ops& ops, typename Ops::DenseTensor logits, const TtsSampling& config,
                 std::span<const typename Ops::DenseTensor> history, int64_t step, bool evaluator) {
     if (evaluator)
         logits = ops.temperature(std::move(logits), config.temperature);
     if (!history.empty() && config.repetition_penalty != 1.0)
-        logits =
-            ops.penalties(std::move(logits), history.last(std::min<size_t>(16, history.size())),
-                          config.repetition_penalty);
+        logits = ops.penalties(std::move(logits), history.last(std::min<size_t>(16, history.size())),
+                               config.repetition_penalty);
     if (step < config.minimum_steps)
         ops.mask_eos(logits, config.eos_token);
     if (evaluator)
@@ -75,8 +72,8 @@ struct PatchPositions {
     std::vector<int64_t> ids;
     bool all_active = true;
 };
-inline PatchPositions patch_positions(int64_t batch, int64_t patches, int64_t side,
-                                      const int64_t *sizes, const bool *mask) {
+inline PatchPositions patch_positions(int64_t batch, int64_t patches, int64_t side, const int64_t* sizes,
+                                      const bool* mask) {
     if (!(batch > 0 && patches > 0 && side > 0))
         throw std::runtime_error("invalid patch geometry");
     PatchPositions result{std::vector<int64_t>(batch * patches, 0), true};

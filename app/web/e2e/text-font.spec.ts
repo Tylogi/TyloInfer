@@ -2,12 +2,16 @@ import { expect, test } from '@playwright/test';
 import { mockStudioServer } from './mockServer';
 
 for (const language of ['zh-CN', 'en'] as const) {
-  test(`main text uses the Harness system stack without replacing numeric fonts (${language})`, async ({ page }) => {
+  test(`main text uses the Harness system stack without replacing numeric fonts (${language})`, async ({
+    page,
+  }) => {
     await mockStudioServer(page, { language });
     await page.goto('/inference');
     const heading = page.locator('main h1');
     await expect(heading).toBeVisible();
-    const family = await page.locator('html').evaluate(element => getComputedStyle(element).fontFamily);
+    const family = await page
+      .locator('html')
+      .evaluate((element) => getComputedStyle(element).fontFamily);
     expect(family).toMatch(/^-apple-system, (BlinkMacSystemFont|"system-ui"),/);
     expect(family).toContain('PingFang SC');
     expect(family).toContain('Microsoft YaHei');
@@ -19,10 +23,16 @@ for (const language of ['zh-CN', 'en'] as const) {
     await expect(page.locator('.recommended-models h3').first()).toBeVisible();
     await expect(page.locator('.recommended-models h3').first()).toHaveCSS('font-family', family);
     const numeric = page.locator('.download-concurrency select');
-    expect(await numeric.evaluate(element => getComputedStyle(element).fontFamily)).not.toContain('MFQ Small Numerals');
-    expect(await numeric.evaluate(element => getComputedStyle(element).fontVariantNumeric)).toContain('tabular-nums');
+    expect(await numeric.evaluate((element) => getComputedStyle(element).fontFamily)).not.toContain(
+      'MFQ Small Numerals',
+    );
+    expect(
+      await numeric.evaluate((element) => getComputedStyle(element).fontVariantNumeric),
+    ).toContain('tabular-nums');
     const pressure = page.locator('.variant-memory-pressure > strong').first();
     await expect(pressure).toBeVisible();
-    expect(await pressure.evaluate(element => getComputedStyle(element).fontFamily)).not.toContain('MFQ Small Numerals');
+    expect(
+      await pressure.evaluate((element) => getComputedStyle(element).fontFamily),
+    ).not.toContain('MFQ Small Numerals');
   });
 }

@@ -14,7 +14,7 @@ class RowPrefetchGroup;
 
 // Fixed-width selected rows share validation, request ownership and async reads.
 class RowPacketRead {
-public:
+  public:
     using Row = std::pair<std::int64_t, std::byte*>;
     struct Shard {
         std::int64_t rows;
@@ -24,19 +24,20 @@ public:
         std::shared_ptr<RowCache> cache;
     };
     struct Source;
-    static std::shared_ptr<const Source> source(std::vector<Shard> shards,
-        std::int64_t rows_per_shard, std::size_t stride);
+    static std::shared_ptr<const Source> source(std::vector<Shard> shards, std::int64_t rows_per_shard,
+                                                std::size_t stride);
     explicit RowPacketRead(std::shared_ptr<const Source> source);
     ~RowPacketRead();
     bool issue(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape,
-        RowPrefetchGroup* group = nullptr);
+               RowPrefetchGroup* group = nullptr);
     DenseTensor collect(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape);
     void clear();
-private:
+
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
 
-std::shared_ptr<const RowPacketRead::Source> dense_row_packet_source(
-    const std::vector<Tensor>& tables, std::int64_t rows_per_shard);
+std::shared_ptr<const RowPacketRead::Source> dense_row_packet_source(const std::vector<Tensor>& tables,
+                                                                     std::int64_t rows_per_shard);
 } // namespace tyloi::weights

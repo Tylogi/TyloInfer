@@ -1,7 +1,3 @@
-
-
-
-
 import { create } from 'zustand';
 
 interface UiState {
@@ -14,10 +10,15 @@ interface UiState {
   toggleSidebar: () => void;
 }
 
-
 export const useUiStore = create<UiState>()((set) => ({
   sidebarOpen: false,
-  closeSidebar: () => { set({ sidebarOpen: false }); },
-  openSidebar: () => { set({ sidebarOpen: true }); },
-  toggleSidebar: () => { set((state) => ({ sidebarOpen: !state.sidebarOpen })); },
+  closeSidebar: () => {
+    set({ sidebarOpen: false });
+  },
+  openSidebar: () => {
+    set({ sidebarOpen: true });
+  },
+  toggleSidebar: () => {
+    set((state) => ({ sidebarOpen: !state.sidebarOpen }));
+  },
 }));

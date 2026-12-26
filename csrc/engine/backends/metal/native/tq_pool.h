@@ -13,7 +13,9 @@
 namespace tyloi::metal {
 
 std::size_t pool_page();
-struct TqRange { std::size_t offset = 0, bytes = 0; };
+struct TqRange {
+    std::size_t offset = 0, bytes = 0;
+};
 struct TqPoolLifetime {
     std::vector<mlx::core::array> chunks;
     mlx::core::array handle = mlx::core::array(0, mlx::core::uint64);
@@ -22,7 +24,10 @@ struct TqPoolLifetime {
 
 struct TqPool {
     using Sizes = std::multimap<std::size_t, std::size_t>;
-    struct FreeRange { std::size_t bytes; Sizes::iterator size_entry; };
+    struct FreeRange {
+        std::size_t bytes;
+        Sizes::iterator size_entry;
+    };
     mlx::core::array words = mlx::core::array(0, mlx::core::uint32);
     std::byte* data = nullptr;
     std::size_t capacity = 0;

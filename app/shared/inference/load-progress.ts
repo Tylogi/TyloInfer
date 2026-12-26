@@ -11,10 +11,17 @@ export function watchLoadProgress(timer: ReturnType<typeof setTimeout>) {
   let experts = 0;
   return (frame: Partial<LoadProgress>): frame is LoadProgress => {
     const { completed, total, phase } = frame;
-    if (completed === undefined || total === undefined ||
-        !Number.isSafeInteger(completed) || !Number.isSafeInteger(total) ||
-        completed < 0 || total <= 0 || completed > total ||
-        (phase !== undefined && phase !== 'experts')) return false;
+    if (
+      completed === undefined ||
+      total === undefined ||
+      !Number.isSafeInteger(completed) ||
+      !Number.isSafeInteger(total) ||
+      completed < 0 ||
+      total <= 0 ||
+      completed > total ||
+      (phase !== undefined && phase !== 'experts')
+    )
+      return false;
     if (phase === 'experts' ? completed > experts : completed > layers) {
       if (phase === 'experts') experts = completed;
       else layers = completed;

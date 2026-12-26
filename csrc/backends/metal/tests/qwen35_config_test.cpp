@@ -69,70 +69,38 @@ void test_synthetic_config() {
 )JSON");
 
     require(config.model_type == "qwen3_5", "model type mismatch");
-    require(
-        config.text_model_type == "qwen3_5_text",
-        "text model type mismatch");
+    require(config.text_model_type == "qwen3_5_text", "text model type mismatch");
     require(config.head_dim == 128, "head dimension mismatch");
     require(config.rotary_dim == 64, "rotary dimension mismatch");
     require(config.attention_size() == 4096, "attention size mismatch");
-    require(
-        config.query_projection_size() == 8192,
-        "gated query projection size mismatch");
+    require(config.query_projection_size() == 8192, "gated query projection size mismatch");
     require(config.kv_size() == 1024, "KV size mismatch");
     require(config.linear_key_size() == 1024, "linear key size mismatch");
-    require(
-        config.linear_value_size() == 4096,
-        "linear value size mismatch");
-    require(
-        config.linear_qkv_size() == 6144,
-        "linear QKV size mismatch");
+    require(config.linear_value_size() == 4096, "linear value size mismatch");
+    require(config.linear_qkv_size() == 6144, "linear QKV size mismatch");
     require(config.rope_sections.size() == 3, "RoPE sections mismatch");
     require(config.attention_output_gate, "attention gate mismatch");
-    require(
-        config.output_gate_type == "swish",
-        "attention gate type mismatch");
-    require(
-        config.layer_types.at(0) == "linear_attention",
-        "layer type mismatch");
+    require(config.output_gate_type == "swish", "attention gate type mismatch");
+    require(config.layer_types.at(0) == "linear_attention", "layer type mismatch");
     require(config.has_vision(), "vision config missing");
     require(config.vision->depth == 27, "vision depth mismatch");
     require(config.vision->head_dim() == 72, "vision head dimension mismatch");
-    require(
-        config.image_token_id == std::optional<std::int64_t>(248056),
-        "image token ID mismatch");
-    require(
-        config.video_token_id == std::optional<std::int64_t>(248057),
-        "video token ID mismatch");
+    require(config.image_token_id == std::optional<std::int64_t>(248056), "image token ID mismatch");
+    require(config.video_token_id == std::optional<std::int64_t>(248057), "video token ID mismatch");
 
     const auto names = tyloi::metal::Qwen35TensorNames::canonical();
     const auto layer = names.layer(7);
-    require(
-        layer.attention_query ==
-            "model.block.7.attention.query.weight",
-        "canonical attention name mismatch");
-    require(
-        layer.linear_conv_bias ==
-            std::optional<std::string>(
-                "model.block.7.linear_attention.conv.bias"),
-        "canonical conv bias name mismatch");
+    require(layer.attention_query == "model.block.7.attention.query.weight", "canonical attention name mismatch");
+    require(layer.linear_conv_bias == std::optional<std::string>("model.block.7.linear_attention.conv.bias"),
+            "canonical conv bias name mismatch");
 
-    const auto adapted =
-        tyloi::metal::adapt_qwen35_config_for_storage(
-            config,
-            true);
-    require(
-        adapted.norm_weight_offset == 0.0,
-        "GGUF norm offset adaptation mismatch");
-    require(
-        !adapted.linear_a_is_log,
-        "GGUF SSM decay adaptation mismatch");
-    require(
-        adapted.linear_qkv_gguf_layout,
-        "GGUF combined-QKV layout adaptation mismatch");
-    require(
-        tyloi::metal::adapt_qwen35_config_for_storage(config, false)
-                .norm_weight_offset == config.norm_weight_offset,
-        "canonical storage semantics changed norm weights");
+    const auto adapted = tyloi::metal::adapt_qwen35_config_for_storage(config, true);
+    require(adapted.norm_weight_offset == 0.0, "GGUF norm offset adaptation mismatch");
+    require(!adapted.linear_a_is_log, "GGUF SSM decay adaptation mismatch");
+    require(adapted.linear_qkv_gguf_layout, "GGUF combined-QKV layout adaptation mismatch");
+    require(tyloi::metal::adapt_qwen35_config_for_storage(config, false).norm_weight_offset ==
+                config.norm_weight_offset,
+            "canonical storage semantics changed norm weights");
 }
 
 void test_real_model(const std::string& path) {
@@ -142,71 +110,39 @@ void test_real_model(const std::string& path) {
     const auto names = tyloi::metal::Qwen35TensorNames::canonical();
 
     require(config.model_type == "qwen3_5", "real model type mismatch");
-    require(
-        config.text_model_type == "qwen3_5_text",
-        "real text model type mismatch");
+    require(config.text_model_type == "qwen3_5_text", "real text model type mismatch");
     require(config.vocab_size == 248320, "real vocabulary mismatch");
     require(config.hidden_size == 5120, "real hidden size mismatch");
     require(config.num_hidden_layers == 64, "real layer count mismatch");
     require(config.head_dim == 256, "real attention head dimension mismatch");
     require(config.rotary_dim == 64, "real rotary dimension mismatch");
     require(config.attention_size() == 6144, "real attention size mismatch");
-    require(
-        config.query_projection_size() == 12288,
-        "real gated query projection size mismatch");
+    require(config.query_projection_size() == 12288, "real gated query projection size mismatch");
     require(config.linear_key_size() == 2048, "real linear key size mismatch");
-    require(
-        config.linear_value_size() == 6144,
-        "real linear value size mismatch");
-    require(
-        config.linear_qkv_size() == 10240,
-        "real linear QKV size mismatch");
+    require(config.linear_value_size() == 6144, "real linear value size mismatch");
+    require(config.linear_qkv_size() == 10240, "real linear QKV size mismatch");
     require(config.full_attention_interval == 4, "real attention interval mismatch");
     require(config.mrope_interleaved, "real mRoPE layout mismatch");
     require(config.mtp_num_hidden_layers == 1, "real MTP layer count mismatch");
 
     const auto linear = names.layer(0);
-    require(
-        linear.linear_qkv ==
-            "model.block.0.linear_attention.qkv.weight",
-        "real linear QKV binding mismatch");
-    require(
-        linear.linear_output ==
-            "model.block.0.linear_attention.output.weight",
-        "real linear output binding mismatch");
+    require(linear.linear_qkv == "model.block.0.linear_attention.qkv.weight", "real linear QKV binding mismatch");
+    require(linear.linear_output == "model.block.0.linear_attention.output.weight",
+            "real linear output binding mismatch");
     const auto full = names.layer(3);
-    require(
-        full.attention_query ==
-            "model.block.3.attention.query.weight",
-        "real full attention Q binding mismatch");
+    require(full.attention_query == "model.block.3.attention.query.weight", "real full attention Q binding mismatch");
 
     tyloi::metal::validate_qwen35_model_bindings(model, config, names);
 
-    const auto qkv = tyloi::metal::inspect_qwen35_tensor_metadata(
-        model,
-        linear.linear_qkv);
+    const auto qkv = tyloi::metal::inspect_qwen35_tensor_metadata(model, linear.linear_qkv);
     require(qkv.dtype == "NINT6", "real linear QKV dtype mismatch");
-    require(
-        qkv.shape == std::vector<std::int64_t>({10240, 5120}),
-        "real linear QKV shape mismatch");
-    const auto linear_output =
-        tyloi::metal::inspect_qwen35_tensor_metadata(
-            model,
-            linear.linear_output);
-    require(
-        linear_output.dtype == "NINT4",
-        "real linear output dtype mismatch");
-    require(
-        linear_output.shape ==
-            std::vector<std::int64_t>({5120, 6144}),
-        "real linear output shape mismatch");
-    const auto query = tyloi::metal::inspect_qwen35_tensor_metadata(
-        model,
-        full.attention_query);
+    require(qkv.shape == std::vector<std::int64_t>({10240, 5120}), "real linear QKV shape mismatch");
+    const auto linear_output = tyloi::metal::inspect_qwen35_tensor_metadata(model, linear.linear_output);
+    require(linear_output.dtype == "NINT4", "real linear output dtype mismatch");
+    require(linear_output.shape == std::vector<std::int64_t>({5120, 6144}), "real linear output shape mismatch");
+    const auto query = tyloi::metal::inspect_qwen35_tensor_metadata(model, full.attention_query);
     require(query.dtype == "NINT4", "real attention Q dtype mismatch");
-    require(
-        query.shape == std::vector<std::int64_t>({12288, 5120}),
-        "real attention Q shape mismatch");
+    require(query.shape == std::vector<std::int64_t>({12288, 5120}), "real attention Q shape mismatch");
 }
 
 int main(int argc, char** argv) {

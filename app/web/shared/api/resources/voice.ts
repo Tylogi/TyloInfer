@@ -9,6 +9,10 @@ export interface VoiceStatus {
 }
 
 export const voiceApi = {
-  status(signal?: AbortSignal): Promise<VoiceStatus> { return request('/api/voice', { signal }); },
-  download(): Promise<Download> { return request('/api/voice/download', { method: 'POST', body: '{}' }); },
+  status(signal?: AbortSignal): Promise<VoiceStatus> {
+    return request('/api/voice', { signal });
+  },
+  download(): Promise<Download> {
+    return request('/api/voice/download', { method: 'POST', body: '{}' });
+  },
 };

@@ -10,4 +10,4 @@ Tensor cast(const Tensor& source, ScalarType type);
 Tensor cat(std::span<const Tensor> values, std::int64_t dim);
 void copy_into(Tensor destination, const Tensor& source);
 void fill(Tensor& value, double fill_value);
-}
+} // namespace tyloi::cpu::ops

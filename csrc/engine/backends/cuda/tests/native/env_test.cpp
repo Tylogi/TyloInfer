@@ -18,7 +18,7 @@ void check(bool ok, const char* what) {
     }
 }
 
-}  // namespace
+} // namespace
 
 int main() {
     tyloi::cuda::env_clear("TYLOINFER_TEST_KNOB");
@@ -72,7 +72,8 @@ int main() {
     check(tyloi::cuda::env_dump().find("TYLOINFER_TEST_KNOB") == std::string::npos,
           "the dump omits knobs that are not set");
 
-    if (failures) return 1;
+    if (failures)
+        return 1;
     std::cout << "cuda env knobs passed\n";
     return 0;
 }

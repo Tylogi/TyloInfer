@@ -5,12 +5,14 @@
 #include <memory>
 #include <optional>
 
-namespace tyloi::metal { class ResidentAllocations; }
+namespace tyloi::metal {
+class ResidentAllocations;
+}
 
 namespace tyloi::metal {
 
 class Pool {
-public:
+  public:
     // Upper bound for retaining all page-aligned entries despite chunk boundaries.
     static std::size_t capacity_for(std::size_t bytes, std::size_t maximum_entry, std::size_t entries);
     Pool(std::size_t limit, std::size_t maximum_entry, std::size_t reserve = 0);
@@ -28,7 +30,8 @@ public:
     std::size_t pinned_bytes() const noexcept;
     std::size_t batch_capacity(std::size_t entry_bytes) const noexcept;
     const std::shared_ptr<tyloi::metal::ResidentAllocations>& residency() const noexcept;
-private:
+
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

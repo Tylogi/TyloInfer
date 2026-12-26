@@ -15,20 +15,16 @@
 namespace tyloi::metal::ops {
 namespace {
 using mlx::core::array;
-using mlx::core::Shape;
 using mlx::core::CompileOptions;
 using mlx::core::MathMode;
+using mlx::core::Shape;
 
-const mlx::core::fast::CustomKernelFunction&
-fused_fp16_rms_norm_kernel() {
+const mlx::core::fast::CustomKernelFunction& fused_fp16_rms_norm_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return mlx::core::fast::metal_kernel(
-            "mfq_rms_f16_f32_f16_v2",
-            {"x", "w"},
-            {"y"},
-            R"METAL(
+        return mlx::core::fast::metal_kernel("mfq_rms_f16_f32_f16_v2", {"x", "w"}, {"y"},
+                                             R"METAL(
     constexpr uint N_READS = 4u;
     constexpr uint PASSES = (WIDTH + THREADS * N_READS - 1u) / (THREADS * N_READS);
     constexpr uint SIMD_SIZE = 32u;
@@ -75,10 +71,7 @@ fused_fp16_rms_norm_kernel() {
         }
     }
 )METAL",
-            "",
-            true,
-            false,
-            options);
+                                             "", true, false, options);
     }();
     return kernel;
 }
@@ -94,17 +87,21 @@ Tensor rms_norm(const Tensor& input, const Tensor& weight, double eps, double of
     if (output_type != ScalarType::float16 && output_type != ScalarType::bfloat16 && output_type != ScalarType::float32)
         throw std::invalid_argument("unsupported rms_norm output type");
     const float epsilon = static_cast<float>(eps), weight_offset = static_cast<float>(offset);
-    if (!std::isfinite(eps) || !std::isfinite(epsilon) || epsilon <= 0 ||
-        !std::isfinite(offset) || !std::isfinite(weight_offset))
+    if (!std::isfinite(eps) || !std::isfinite(epsilon) || epsilon <= 0 || !std::isfinite(offset) ||
+        !std::isfinite(weight_offset))
         throw std::invalid_argument("invalid RMSNorm parameters");
-    if (input.size(-1) > std::numeric_limits<int>::max()) throw std::overflow_error("RMSNorm width exceeds int32");
+    if (input.size(-1) > std::numeric_limits<int>::max())
+        throw std::overflow_error("RMSNorm width exceeds int32");
     const int width = static_cast<int>(input.size(-1));
     const auto stream = mlx::core::default_stream(mlx::core::Device::gpu);
     auto source = metal::as_array(input);
-    auto scale = mlx::core::add(mlx::core::contiguous(mlx::core::astype(
-        mlx::core::reshape(metal::as_array(weight), Shape{width}, stream), mlx::core::float32, stream), false, stream),
+    auto scale = mlx::core::add(
+        mlx::core::contiguous(mlx::core::astype(mlx::core::reshape(metal::as_array(weight), Shape{width}, stream),
+                                                mlx::core::float32, stream),
+                              false, stream),
         array(weight_offset), stream);
-    if (source.dtype() != mlx::core::float16 && source.dtype() != mlx::core::bfloat16 && source.dtype() != mlx::core::float32)
+    if (source.dtype() != mlx::core::float16 && source.dtype() != mlx::core::bfloat16 &&
+        source.dtype() != mlx::core::float32)
         source = mlx::core::astype(source, mlx::core::float16, stream);
     const auto result_dtype = metal::dtype(output_type);
     static const bool fused_enabled = [] {
@@ -112,17 +109,23 @@ Tensor rms_norm(const Tensor& input, const Tensor& weight, double eps, double of
         return setting == nullptr || std::strcmp(setting, "0") != 0;
     }();
     const auto rows = source.size() / std::size_t(width);
-    if (fused_enabled && source.dtype() == mlx::core::float16 && result_dtype != mlx::core::float32 &&
-        width >= 1024 && width <= 8192 && width % 128 == 0 && rows >= 1 && rows <= 8) {
+    if (fused_enabled && source.dtype() == mlx::core::float16 && result_dtype != mlx::core::float32 && width >= 1024 &&
+        width <= 8192 && width % 128 == 0 && rows >= 1 && rows <= 8) {
         const int threads = std::min(width / 4, 1024);
-        auto contiguous = mlx::core::contiguous(mlx::core::reshape(source, Shape{int(rows), width}, stream), false, stream);
-        return metal::tensor(fused_fp16_rms_norm_kernel()(
-            {contiguous, scale}, {source.shape()}, {result_dtype}, {threads * int(rows), 1, 1},
-            {threads, 1, 1}, {{"WIDTH", width}, {"THREADS", threads}, {"EPS_BITS", std::bit_cast<std::int32_t>(epsilon)},
-            {"OUTPUT_BF16", result_dtype == mlx::core::bfloat16}}, std::nullopt, false, stream).front());
+        auto contiguous =
+            mlx::core::contiguous(mlx::core::reshape(source, Shape{int(rows), width}, stream), false, stream);
+        return metal::tensor(fused_fp16_rms_norm_kernel()({contiguous, scale}, {source.shape()}, {result_dtype},
+                                                          {threads * int(rows), 1, 1}, {threads, 1, 1},
+                                                          {{"WIDTH", width},
+                                                           {"THREADS", threads},
+                                                           {"EPS_BITS", std::bit_cast<std::int32_t>(epsilon)},
+                                                           {"OUTPUT_BF16", result_dtype == mlx::core::bfloat16}},
+                                                          std::nullopt, false, stream)
+                                 .front());
     }
     auto normalized = mlx::core::fast::rms_norm(source, std::optional<array>(scale), epsilon, stream);
-    auto rounded = normalized.dtype() == source.dtype() ? normalized : mlx::core::astype(normalized, source.dtype(), stream);
+    auto rounded =
+        normalized.dtype() == source.dtype() ? normalized : mlx::core::astype(normalized, source.dtype(), stream);
     return metal::tensor(rounded.dtype() == result_dtype ? rounded : mlx::core::astype(rounded, result_dtype, stream));
 }
 } // namespace tyloi::metal::ops

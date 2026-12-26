@@ -10,12 +10,12 @@
 namespace tyloi::weights {
 
 class RowCache final : public HostCache {
-public:
+  public:
     ~RowCache();
     std::size_t copy(std::uint64_t key, std::byte* out, std::size_t capacity);
     void insert(std::uint64_t key, const std::byte* source, std::size_t bytes);
 
-private:
+  private:
     explicit RowCache(std::optional<std::size_t> maximum_rows);
     std::size_t reclaim(std::size_t bytes) override;
     struct Impl;

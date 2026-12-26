@@ -7,13 +7,19 @@ const vendors: Partial<Record<HubSystemProfile['backend'], { name: string; icon:
   rocm: { name: 'AMD', icon: 'amd' },
 };
 
-interface BackendBadgeProps { backend: HubSystemProfile['backend'] }
+interface BackendBadgeProps {
+  backend: HubSystemProfile['backend'];
+}
 
 export function BackendBadge({ backend }: BackendBadgeProps) {
   if (backend === 'unknown') return null;
   const vendor = vendors[backend];
   return (
-    <span className="hardware-backend-badge" role="img" aria-label={vendor ? `${vendor.name} · ${backend.toUpperCase()}` : 'CPU'}>
+    <span
+      className="hardware-backend-badge"
+      role="img"
+      aria-label={vendor ? `${vendor.name} · ${backend.toUpperCase()}` : 'CPU'}
+    >
       {vendor && <Icon name={vendor.icon} size={22} />}
       {backend.toUpperCase()}
     </span>

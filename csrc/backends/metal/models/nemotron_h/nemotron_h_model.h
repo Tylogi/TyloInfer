@@ -21,8 +21,7 @@ namespace tyloi::metal {
 using NemotronHConfig = tyloi::models::nemotron_h::Config;
 using NemotronHRadioConfig = tyloi::models::nemotron_h::RadioVisionConfig;
 
-inline constexpr std::string_view kNemotronHConfigAsset =
-    "__mfq_asset__/model_config.json";
+inline constexpr std::string_view kNemotronHConfigAsset = "__mfq_asset__/model_config.json";
 
 // Optional graph components resolved by semantic ID, never by model name.
 struct NemotronHComponents {
@@ -39,16 +38,9 @@ struct NemotronHComponents {
 NemotronHConfig load_nemotron_h_config(const MfqContainer& model);
 NemotronHComponents resolve_nemotron_h_components(const MfqContainer& model);
 
-mlx::core::array load_nemotron_h_dense(
-    const MfqContainer& model,
-    const std::string& name);
-mlx::core::array load_nemotron_h_dense_vector(
-    const MfqContainer& model,
-    const std::string& name);
-MlxRmsNorm load_nemotron_h_rms_norm(
-    const MfqContainer& model,
-    const std::string& name,
-    double eps);
+mlx::core::array load_nemotron_h_dense(const MfqContainer& model, const std::string& name);
+mlx::core::array load_nemotron_h_dense_vector(const MfqContainer& model, const std::string& name);
+MlxRmsNorm load_nemotron_h_rms_norm(const MfqContainer& model, const std::string& name, double eps);
 
 // Layer kinds the Metal block schedule dispatches to.
 using NemotronHMixer = tyloi::models::nemotron_h::MixerKind;

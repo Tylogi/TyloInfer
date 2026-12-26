@@ -62,7 +62,9 @@ export function setSharedPresentationTestDefault(value: SharedPresentation | nul
   testDefault = value;
 }
 
-export interface ChildrenProps { children: ReactNode }
+export interface ChildrenProps {
+  children: ReactNode;
+}
 
 type PresentationProviderProps = ChildrenProps & { value: SharedPresentation };
 

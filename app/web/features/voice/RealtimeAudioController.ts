@@ -1,4 +1,3 @@
-
 import { runtimeRealtimeUrl, runtimeRealtimeProtocols } from '../../shared/api/client';
 import { selectModel } from '../../shared/api/nativeState';
 import { base64ToFloat32, float32ToBase64, wavBlob } from './audioCodec';
@@ -16,7 +15,10 @@ const SPEECH_END_SAMPLES = Math.round(INPUT_RATE * 0.7);
 const SPEECH_PREROLL_SAMPLES = Math.round(INPUT_RATE * 0.25);
 const MIN_USER_TURN_SAMPLES = Math.round(INPUT_RATE * 0.12);
 
-interface InputOptions { forceListen?: boolean; forceSpeak?: boolean }
+interface InputOptions {
+  forceListen?: boolean;
+  forceSpeak?: boolean;
+}
 export class RealtimeAudioController {
   private socket: WebSocket | null = null;
   private readonly audio = new AudioDevices();
@@ -55,33 +57,32 @@ export class RealtimeAudioController {
   private speechAboveSamples = 0;
   private speechSilenceSamples = 0;
 
-  constructor(
-    private readonly callbacks: RealtimeCallbacks,
-    private playbackEnabled: boolean,
-    private fullDuplexEnabled: boolean,
-  ) {}
+  private readonly callbacks: RealtimeCallbacks;
+  private playbackEnabled: boolean;
+  private fullDuplexEnabled: boolean;
 
+  constructor(callbacks: RealtimeCallbacks, playbackEnabled: boolean, fullDuplexEnabled: boolean) {
+    this.callbacks = callbacks;
+    this.playbackEnabled = playbackEnabled;
+    this.fullDuplexEnabled = fullDuplexEnabled;
+  }
 
   get active(): boolean {
     return Boolean(this.audio.capturing || this.awaitingHalfDuplexResponse || this.socket);
   }
 
-
   get capturing(): boolean {
     return Boolean(this.audio.capturing);
   }
-
 
   get fullDuplex(): boolean {
     return this.fullDuplexEnabled;
   }
 
-
   setPlayback(enabled: boolean): void {
     this.playbackEnabled = enabled;
     if (!enabled) this.stopPlayback();
   }
-
 
   async setFullDuplex(enabled: boolean): Promise<void> {
     if (this.audio.capturing || this.awaitingHalfDuplexResponse) return;
@@ -89,11 +90,9 @@ export class RealtimeAudioController {
     this.fullDuplexEnabled = enabled;
   }
 
-
   async start(config: RealtimeSessionConfig): Promise<void> {
     await this.connect(config, true);
   }
-
 
   async submitText(value: string, config: RealtimeSessionConfig): Promise<void> {
     const text = value.trim();
@@ -111,12 +110,12 @@ export class RealtimeAudioController {
     if (this.socket?.readyState === WebSocket.OPEN && this.sessionReady) {
       if (capture) {
         await this.startAudio();
-        this.callbacks.onState("listening");
+        this.callbacks.onState('listening');
       }
       return;
     }
     if (this.socket) return;
-    this.callbacks.onState("connecting");
+    this.callbacks.onState('connecting');
     try {
       if (capture) {
         await this.startAudio();
@@ -133,7 +132,9 @@ export class RealtimeAudioController {
           this.fail(error);
         }
       };
-      socket.onerror = () => { this.callbacks.onError("Voice connection failed"); };
+      socket.onerror = () => {
+        this.callbacks.onError('Voice connection failed');
+      };
       socket.onclose = () => {
         if (!this.stopping) void this.stop(false);
       };
@@ -141,7 +142,6 @@ export class RealtimeAudioController {
       this.fail(error);
     }
   }
-
 
   async toggleCapture(config: RealtimeSessionConfig): Promise<void> {
     if (this.audio.capturing && !this.fullDuplexEnabled) {
@@ -153,7 +153,6 @@ export class RealtimeAudioController {
     }
   }
 
-
   sendText(value: string, turnId: string = crypto.randomUUID()): void {
     const text = value.trim();
     if (!text) return;
@@ -164,7 +163,7 @@ export class RealtimeAudioController {
       this.awaitingHalfDuplexResponse = true;
       this.responseDrainSteps = 0;
       this.currentStepWasListen = false;
-      this.callbacks.onState("processing");
+      this.callbacks.onState('processing');
     }
     if (this.socket?.readyState !== WebSocket.OPEN || !this.sessionReady) {
       this.pendingText.push({ text, turnId });
@@ -173,12 +172,11 @@ export class RealtimeAudioController {
     this.pendingResponseTurns.push(turnId);
     this.socket.send(
       JSON.stringify({
-        type: "input.append",
+        type: 'input.append',
         input: { text, max_new_speak_tokens: SPEAK_TOKENS },
       }),
     );
   }
-
 
   async stop(sendClose = true): Promise<void> {
     if (this.stopPromise) return this.stopPromise;
@@ -194,7 +192,7 @@ export class RealtimeAudioController {
   private async performStop(sendClose: boolean): Promise<void> {
     this.stopping = true;
     if (sendClose && this.socket?.readyState === WebSocket.OPEN) {
-      this.socket.send(JSON.stringify({ type: "session.close", reason: "user_stop" }));
+      this.socket.send(JSON.stringify({ type: 'session.close', reason: 'user_stop' }));
     }
     const socket = this.socket;
     this.socket = null;
@@ -225,12 +223,14 @@ export class RealtimeAudioController {
     this.clientSessionId = null;
     this.resetSpeechDetector();
     this.callbacks.onLevel(0);
-    this.callbacks.onState("idle");
+    this.callbacks.onState('idle');
     this.stopping = false;
   }
 
   private async startAudio(): Promise<void> {
-    await this.audio.startCapture((samples) => { this.queueInput(samples); });
+    await this.audio.startCapture((samples) => {
+      this.queueInput(samples);
+    });
   }
 
   private async stopInputCapture(): Promise<void> {
@@ -268,10 +268,7 @@ export class RealtimeAudioController {
     this.inputTurnId = crypto.randomUUID();
     this.currentInputTurnId = this.inputTurnId;
     this.inputTurnChunks = chunks.map((chunk) => new Float32Array(chunk));
-    this.inputTurnSamples = this.inputTurnChunks.reduce(
-      (total, chunk) => total + chunk.length,
-      0,
-    );
+    this.inputTurnSamples = this.inputTurnChunks.reduce((total, chunk) => total + chunk.length, 0);
     this.callbacks.onInputStart({
       id: this.inputTurnId,
       sessionId: this.clientSessionId,
@@ -317,10 +314,7 @@ export class RealtimeAudioController {
     }
     this.speechPreroll.push(new Float32Array(samples));
     this.speechPrerollSamples += samples.length;
-    while (
-      this.speechPreroll.length > 1 &&
-      this.speechPrerollSamples > SPEECH_PREROLL_SAMPLES
-    ) {
+    while (this.speechPreroll.length > 1 && this.speechPrerollSamples > SPEECH_PREROLL_SAMPLES) {
       this.speechPrerollSamples -= this.speechPreroll.shift()!.length;
     }
     this.speechAboveSamples =
@@ -347,6 +341,7 @@ export class RealtimeAudioController {
     let offset = 0;
     while (offset < CHUNK_SAMPLES) {
       const head = this.pending[0];
+      if (!head) throw new Error('Audio queue ran out before the chunk was complete');
       const count = Math.min(head.length, CHUNK_SAMPLES - offset);
       chunk.set(head.subarray(0, count), offset);
       offset += count;
@@ -386,7 +381,7 @@ export class RealtimeAudioController {
     const finalChunk = tail || this.heldHalfDuplexChunk;
     this.heldHalfDuplexChunk = null;
     if (!finalChunk) {
-      this.callbacks.onState("idle");
+      this.callbacks.onState('idle');
       return;
     }
     this.sendInput(finalChunk, { forceSpeak: true });
@@ -394,7 +389,7 @@ export class RealtimeAudioController {
     this.awaitingHalfDuplexResponse = true;
     this.responseDrainSteps = 0;
     this.currentStepWasListen = false;
-    this.callbacks.onState("processing");
+    this.callbacks.onState('processing');
   }
 
   private sendInput(
@@ -414,14 +409,14 @@ export class RealtimeAudioController {
     if (options.forceListen) input.force_listen = true;
     if (options.forceSpeak) input.force_speak = true;
     this.pendingResponseTurns.push(turnId);
-    this.socket.send(JSON.stringify({ type: "input.append", input }));
+    this.socket.send(JSON.stringify({ type: 'input.append', input }));
   }
 
   private handleEvent(event: Record<string, unknown>, config: RealtimeSessionConfig): void {
-    if (event.type === "session.queue_done") {
+    if (event.type === 'session.queue_done') {
       this.socket?.send(
         JSON.stringify({
-          type: "session.init",
+          type: 'session.init',
           payload: {
             system_prompt: config.systemPrompt,
             config: {
@@ -433,27 +428,28 @@ export class RealtimeAudioController {
           },
         }),
       );
-    } else if (event.type === "session.created") {
+    } else if (event.type === 'session.created') {
       this.sessionReady = true;
-      this.callbacks.onState(this.awaitingHalfDuplexResponse ? "processing" : "listening");
+      this.callbacks.onState(this.awaitingHalfDuplexResponse ? 'processing' : 'listening');
       for (const item of this.outbound.splice(0)) {
         this.sendInput(item.samples, item, item.turnId);
       }
       for (const item of this.pendingText.splice(0)) this.sendText(item.text, item.turnId);
-    } else if (event.kind === "text") {
+    } else if (event.kind === 'text') {
       const target = this.bufferForResponse(event);
       if (!target) return;
-      const text = String(event.text ?? "");
-      target.buffer.text += text;
+      if (typeof event.text !== 'string') throw new Error('Invalid voice text frame');
+      target.buffer.text += event.text;
       if (target.late) {
         this.publishTurn(target.buffer);
       } else {
         this.callbacks.onText(target.buffer.sessionId, target.buffer.text);
       }
-    } else if (event.kind === "audio") {
+    } else if (event.kind === 'audio') {
       const target = this.bufferForResponse(event);
       if (!target) return;
-      const samples = base64ToFloat32(String(event.audio ?? ""));
+      if (typeof event.audio !== 'string') throw new Error('Invalid voice audio frame');
+      const samples = base64ToFloat32(event.audio);
       const sampleRate = Number(event.sample_rate) || OUTPUT_RATE;
       target.buffer.audio.push(samples);
       target.buffer.audioRate = sampleRate;
@@ -462,12 +458,12 @@ export class RealtimeAudioController {
       } else {
         this.playAudio(samples, sampleRate);
       }
-    } else if (event.kind === "listen") {
+    } else if (event.kind === 'listen') {
       const target = this.bufferForResponse(event);
       if (!target || target.late) return;
       this.currentStepWasListen = true;
       this.finishTurn();
-    } else if (event.type === "response.step.done") {
+    } else if (event.type === 'response.step.done') {
       const target = this.bufferForResponse(event);
       if (this.pendingResponseTurns.length) this.pendingResponseTurns.shift();
       if (!target || target.late) {
@@ -486,20 +482,20 @@ export class RealtimeAudioController {
           this.awaitingHalfDuplexResponse = false;
           this.responseDrainSteps = 0;
           this.finishTurn();
-          this.callbacks.onState("idle");
+          this.callbacks.onState('idle');
         }
       } else if (!this.awaitingHalfDuplexResponse && event.end_of_turn === true) {
         this.finishTurn();
       }
       this.currentStepWasListen = false;
-    } else if (event.type === "error") {
+    } else if (event.type === 'error') {
       const detail = event.error as { message?: string } | undefined;
-      throw new Error(detail?.message || "Voice connection failed");
+      throw new Error(detail?.message || 'Voice connection failed');
     }
   }
 
   private responseId(event: Record<string, unknown>): string {
-    return typeof event.response_id === "string" ? event.response_id : "";
+    return typeof event.response_id === 'string' ? event.response_id : '';
   }
 
   private responseTurnId(event: Record<string, unknown>): string | null {
@@ -528,7 +524,7 @@ export class RealtimeAudioController {
       id: crypto.randomUUID(),
       sessionId: this.clientSessionId,
       inputTurnId,
-      text: "",
+      text: '',
       audio: [],
       audioRate: OUTPUT_RATE,
     };
@@ -558,12 +554,11 @@ export class RealtimeAudioController {
     }
 
     const inputTurnId = this.responseTurnId(event);
-    const stale =
-      this.currentInputTurnId !== null && inputTurnId !== this.currentInputTurnId;
-    let buffer: BufferedVoiceTurn | null = null;
+    const stale = this.currentInputTurnId !== null && inputTurnId !== this.currentInputTurnId;
+    let buffer: BufferedVoiceTurn | null;
     if (stale) {
       const completedId = this.lastCompletedByInputTurn.get(inputTurnId);
-      buffer = completedId ? this.completedTurns.get(completedId) ?? null : null;
+      buffer = completedId ? (this.completedTurns.get(completedId) ?? null) : null;
       if (!buffer) {
         buffer = this.createTurn(inputTurnId);
         if (buffer) this.rememberCompletedTurn(buffer);
@@ -596,7 +591,7 @@ export class RealtimeAudioController {
     this.publishTurn(buffer);
     this.rememberCompletedTurn(buffer);
     this.activeTurn = null;
-    this.callbacks.onText(buffer.sessionId, "");
+    this.callbacks.onText(buffer.sessionId, '');
   }
 
   private playAudio(samples: Float32Array, sampleRate: number): void {
@@ -608,9 +603,9 @@ export class RealtimeAudioController {
   }
 
   private fail(error: unknown): void {
-    const message = error instanceof Error ? error.message : "Voice connection failed";
+    const message = error instanceof Error ? error.message : 'Voice connection failed';
     this.callbacks.onError(message);
-    this.callbacks.onState("error");
+    this.callbacks.onState('error');
     void this.stop(false);
   }
 }

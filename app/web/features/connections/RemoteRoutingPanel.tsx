@@ -7,6 +7,13 @@ import { RemoteRoutingView } from '@shared/features/connections/RemoteRoutingVie
 export function RemoteRoutingPanel() {
   const { ready, connectionRevision } = useRuntime();
   const connectionScope = useConnectionScope();
-  return <RemoteRoutingView ready={ready} connectionRevision={connectionRevision} connectionScope={connectionScope}
-    services={connectionsApi} reportError={toast.error} />;
+  return (
+    <RemoteRoutingView
+      ready={ready}
+      connectionRevision={connectionRevision}
+      connectionScope={connectionScope}
+      services={connectionsApi}
+      reportError={toast.error}
+    />
+  );
 }

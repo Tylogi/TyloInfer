@@ -89,28 +89,21 @@ struct Config {
 
     static Config from_json(std::string_view payload);
 
-    template <class Container, class Graph>
-    static Config from_mfq(
-        const Container& model,
-        const Graph& graph) {
+    template <class Container, class Graph> static Config from_mfq(const Container& model, const Graph& graph) {
         if (graph.backbone != "deepseek_v41") {
-            throw std::runtime_error(
-                "DeepSeek-V4.1 C++ loading requires a deepseek_v41 model graph");
+            throw std::runtime_error("DeepSeek-V4.1 C++ loading requires a deepseek_v41 model graph");
         }
         constexpr const char* asset = "__mfq_asset__/model_config.json";
         if (!model.contains(asset)) {
-            throw std::runtime_error(
-                "DeepSeek-V4.1 MFQ has no embedded model_config.json asset");
+            throw std::runtime_error("DeepSeek-V4.1 MFQ has no embedded model_config.json asset");
         }
         return from_json(model.read_text(asset));
     }
 
-    template <class Container>
-    static Config from_mfq(const Container& model) {
+    template <class Container> static Config from_mfq(const Container& model) {
         const auto graph = model.model_graph();
         if (!graph) {
-            throw std::runtime_error(
-                "DeepSeek-V4.1 C++ loading requires a deepseek_v41 model graph");
+            throw std::runtime_error("DeepSeek-V4.1 C++ loading requires a deepseek_v41 model graph");
         }
         return from_mfq(model, *graph);
     }
@@ -118,9 +111,7 @@ struct Config {
     void validate() const;
 
     bool has_vision() const noexcept { return vision.n_layers > 0; }
-    bool has_dspark() const noexcept {
-        return n_mtp_layers > 0 && dspark_block_size > 0;
-    }
+    bool has_dspark() const noexcept { return n_mtp_layers > 0 && dspark_block_size > 0; }
     bool has_engram(std::int64_t layer) const noexcept;
     bool is_kv_source(std::int64_t layer) const noexcept;
     bool is_index_source(std::int64_t layer) const noexcept;

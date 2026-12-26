@@ -17,9 +17,11 @@ export function mergeRequestRecords(records: RequestLogRecord[]): RequestLogReco
       request.completed_at = Math.max(previous.request.completed_at, record.request.completed_at);
     merged.set(record.key, { ...record, model: record.model ?? previous?.model, request });
   }
-  return [...merged.values()].sort((a, b) =>
-    (b.request.completed_at != null ? b.request.completed_at * 1000 : Date.parse(b.captured_at))
-      - (a.request.completed_at != null ? a.request.completed_at * 1000 : Date.parse(a.captured_at)));
+  return [...merged.values()].sort(
+    (a, b) =>
+      (b.request.completed_at != null ? b.request.completed_at * 1000 : Date.parse(b.captured_at)) -
+      (a.request.completed_at != null ? a.request.completed_at * 1000 : Date.parse(a.captured_at)),
+  );
 }
 
 export function requestRecords(snapshots: RuntimeMetricSnapshot[]): RequestLogRecord[] {
@@ -28,8 +30,13 @@ export function requestRecords(snapshots: RuntimeMetricSnapshot[]): RequestLogRe
     const request = snapshot.values.last_request;
     if (!request?.id) continue;
     const key = `${snapshot.instance_id || ''}:${request.id}`;
-    records.push({ key, instance_id: snapshot.instance_id, model: snapshot.model,
-      captured_at: snapshot.captured_at, request });
+    records.push({
+      key,
+      instance_id: snapshot.instance_id,
+      model: snapshot.model,
+      captured_at: snapshot.captured_at,
+      request,
+    });
   }
   return mergeRequestRecords(records);
 }

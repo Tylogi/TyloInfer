@@ -44,7 +44,8 @@ struct Model : public tyloi::models::CausalModel {
     std::unique_ptr<tyloi::models::State> make_state() const override;
     /** Reject multimodal preparation, which Gemma4 does not support here. */
     tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>& tokens,
-        const MfqMultimodalInput& media, tyloi::models::State& state) const override;
+                                                         const MfqMultimodalInput& media,
+                                                         tyloi::models::State& state) const override;
     /** Embed token IDs on the selected primary device. */
     ::tyloi::Tensor embedding(const tyloi::Tensor& ids, int primary = 0) const override;
     /** Apply output normalization to the hidden states. */
@@ -52,10 +53,12 @@ struct Model : public tyloi::models::CausalModel {
     /** Apply the configured final logit soft cap. */
     ::tyloi::Tensor softcap(const tyloi::Tensor& logits) const override;
     /** Project hidden states to optionally capped logits. */
-    ::tyloi::Tensor logits(const tyloi::Tensor& hidden, bool capped = true, tyloi::models::LogitPrecision precision = tyloi::models::LogitPrecision::model) const override;
+    ::tyloi::Tensor
+    logits(const tyloi::Tensor& hidden, bool capped = true,
+           tyloi::models::LogitPrecision precision = tyloi::models::LogitPrecision::model) const override;
     /** Run the model with its creating request State, rejecting a foreign State before mutation. */
     ::tyloi::Tensor forward(tyloi::models::Input input, tyloi::models::State& state,
-                        const Options& options = {}) const override;
+                            const Options& options = {}) const override;
     std::shared_ptr<const tyloi::ModelSource> source;
     tyloi::ModelGraph graph;
     Config config;

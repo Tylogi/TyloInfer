@@ -21,15 +21,12 @@ namespace {
 using mlx::core::array;
 
 class PrefixCursor {
-public:
-    explicit PrefixCursor(const std::vector<std::uint8_t>& bytes)
-        : bytes_(bytes) {}
+  public:
+    explicit PrefixCursor(const std::vector<std::uint8_t>& bytes) : bytes_(bytes) {}
 
-    template <typename T>
-    T scalar(const char* what) {
+    template <typename T> T scalar(const char* what) {
         if (sizeof(T) > bytes_.size() - offset_) {
-            throw std::runtime_error(
-                std::string("truncated MFQ tensor ") + what);
+            throw std::runtime_error(std::string("truncated MFQ tensor ") + what);
         }
         T value{};
         std::memcpy(&value, bytes_.data() + offset_, sizeof(T));
@@ -39,89 +36,66 @@ public:
 
     std::string bytes(std::size_t count, const char* what) {
         if (count > bytes_.size() - offset_) {
-            throw std::runtime_error(
-                std::string("truncated MFQ tensor ") + what);
+            throw std::runtime_error(std::string("truncated MFQ tensor ") + what);
         }
-        std::string value(
-            reinterpret_cast<const char*>(bytes_.data() + offset_),
-            count);
+        std::string value(reinterpret_cast<const char*>(bytes_.data() + offset_), count);
         offset_ += count;
         return value;
     }
 
-    std::size_t offset() const noexcept {
-        return offset_;
-    }
+    std::size_t offset() const noexcept { return offset_; }
 
-private:
+  private:
     const std::vector<std::uint8_t>& bytes_;
     std::size_t offset_ = 0;
 };
 
-std::vector<std::uint8_t> read_record_prefix(
-    const MfqContainer& model,
-    const std::string& name,
-    std::size_t maximum = 128) {
+std::vector<std::uint8_t> read_record_prefix(const MfqContainer& model, const std::string& name,
+                                             std::size_t maximum = 128) {
     const auto& record = model.record(name);
-    const auto count = static_cast<std::size_t>(
-        std::min<std::uint64_t>(record.nbytes, maximum));
+    const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(record.nbytes, maximum));
     return model.read_range(name, 0, count);
 }
 
-std::vector<std::int64_t> read_shape(
-    PrefixCursor& cursor,
-    std::uint32_t dimensions,
-    const std::string& name) {
+std::vector<std::int64_t> read_shape(PrefixCursor& cursor, std::uint32_t dimensions, const std::string& name) {
     if (dimensions == 0 || dimensions > 8) {
-        throw std::runtime_error(
-            "invalid MFQ tensor dimension count: " + name);
+        throw std::runtime_error("invalid MFQ tensor dimension count: " + name);
     }
     std::vector<std::int64_t> shape;
     shape.reserve(dimensions);
     for (std::uint32_t index = 0; index < dimensions; ++index) {
         const auto value = cursor.scalar<std::int64_t>("shape");
-        if (value <= 0 ||
-            value > std::numeric_limits<std::int32_t>::max()) {
-            throw std::runtime_error(
-                "invalid MFQ tensor shape: " + name);
+        if (value <= 0 || value > std::numeric_limits<std::int32_t>::max()) {
+            throw std::runtime_error("invalid MFQ tensor shape: " + name);
         }
         shape.push_back(value);
     }
     return shape;
 }
 
-std::int64_t shape_product_except_axis(
-    const std::vector<std::int64_t>& shape,
-    std::int32_t axis,
-    const std::string& name) {
-    if (axis < 0 ||
-        static_cast<std::size_t>(axis) >= shape.size()) {
-        throw std::runtime_error(
-            "invalid MFQ tensor axis: " + name);
+std::int64_t shape_product_except_axis(const std::vector<std::int64_t>& shape, std::int32_t axis,
+                                       const std::string& name) {
+    if (axis < 0 || static_cast<std::size_t>(axis) >= shape.size()) {
+        throw std::runtime_error("invalid MFQ tensor axis: " + name);
     }
     std::int64_t product = 1;
     for (std::size_t index = 0; index < shape.size(); ++index) {
         if (index == static_cast<std::size_t>(axis)) {
             continue;
         }
-        if (product >
-            std::numeric_limits<std::int64_t>::max() / shape[index]) {
-            throw std::runtime_error(
-                "MFQ tensor shape overflows: " + name);
+        if (product > std::numeric_limits<std::int64_t>::max() / shape[index]) {
+            throw std::runtime_error("MFQ tensor shape overflows: " + name);
         }
         product *= shape[index];
     }
     return product;
 }
 
-bool is_dense_float_dtype(const std::string& dtype) {
-    return dtype == "BF16" || dtype == "F16" || dtype == "F32";
-}
+bool is_dense_float_dtype(const std::string& dtype) { return dtype == "BF16" || dtype == "F16" || dtype == "F32"; }
 
 bool is_supported_linear_dtype(const std::string& dtype) {
     return is_dense_float_dtype(dtype) || dtype == "TQ" || is_mx_dtype(dtype) || is_gguf_dtype(dtype) ||
-        dtype == channel_fp8::dtype
-        ;
+           dtype == channel_fp8::dtype;
 }
 
 std::string shape_text(const std::vector<std::int64_t>& shape) {
@@ -136,81 +110,57 @@ std::string shape_text(const std::vector<std::int64_t>& shape) {
     return result;
 }
 
-void require_tensor(
-    const MfqContainer& model,
-    const std::string& name,
-    const std::vector<std::int64_t>& expected_shape,
-    bool dense_only) {
+void require_tensor(const MfqContainer& model, const std::string& name, const std::vector<std::int64_t>& expected_shape,
+                    bool dense_only) {
     if (!model.contains(name)) {
-        throw std::runtime_error(
-            "Qwen3.5 model is missing tensor: " + name);
+        throw std::runtime_error("Qwen3.5 model is missing tensor: " + name);
     }
-    const auto metadata =
-        inspect_qwen35_tensor_metadata(model, name);
+    const auto metadata = inspect_qwen35_tensor_metadata(model, name);
     if (metadata.shape != expected_shape) {
-        throw std::runtime_error(
-            "Qwen3.5 tensor " + name + " has shape " +
-            shape_text(metadata.shape) + ", expected " +
-            shape_text(expected_shape));
+        throw std::runtime_error("Qwen3.5 tensor " + name + " has shape " + shape_text(metadata.shape) + ", expected " +
+                                 shape_text(expected_shape));
     }
-    const bool supported = dense_only
-        ? is_dense_float_dtype(metadata.dtype)
-        : is_supported_linear_dtype(metadata.dtype);
+    const bool supported =
+        dense_only ? is_dense_float_dtype(metadata.dtype) : is_supported_linear_dtype(metadata.dtype);
     if (!supported) {
-        throw std::runtime_error(
-            "Qwen3.5 tensor " + name +
-            " has unsupported dtype " + metadata.dtype);
+        throw std::runtime_error("Qwen3.5 tensor " + name + " has unsupported dtype " + metadata.dtype);
     }
 }
 
-void require_optional_tensor(
-    const MfqContainer& model,
-    const std::string& name,
-    const std::vector<std::int64_t>& expected_shape,
-    bool dense_only) {
+void require_optional_tensor(const MfqContainer& model, const std::string& name,
+                             const std::vector<std::int64_t>& expected_shape, bool dense_only) {
     if (model.contains(name)) {
         require_tensor(model, name, expected_shape, dense_only);
     }
 }
 
-std::string format_layer_name(
-    const std::string& pattern,
-    std::size_t index) {
+std::string format_layer_name(const std::string& pattern, std::size_t index) {
     auto result = pattern;
     const auto placeholder = result.find("{i}");
     if (placeholder == std::string::npos) {
-        throw std::runtime_error(
-            "Qwen3.5 tensor pattern lacks {i}: " + pattern);
+        throw std::runtime_error("Qwen3.5 tensor pattern lacks {i}: " + pattern);
     }
     result.replace(placeholder, 3, std::to_string(index));
     return result;
 }
 
-std::optional<std::string> format_optional_layer_name(
-    const std::optional<std::string>& pattern,
-    std::size_t index) {
+std::optional<std::string> format_optional_layer_name(const std::optional<std::string>& pattern, std::size_t index) {
     if (!pattern) {
         return std::nullopt;
     }
     return format_layer_name(*pattern, index);
 }
 
-array load_norm_weight(
-    const MfqContainer& model,
-    const std::string& name) {
+array load_norm_weight(const MfqContainer& model, const std::string& name) {
     const auto& record = model.record(name);
     if (!is_dense_float_dtype(record.dtype)) {
-        throw std::runtime_error(
-            "RMSNorm requires a dense BF16/F16/F32 tensor: " + name);
+        throw std::runtime_error("RMSNorm requires a dense BF16/F16/F32 tensor: " + name);
     }
     auto weight = load_dense_array(record.dtype, model.read(name));
     if (weight.ndim() != 1) {
-        throw std::runtime_error(
-            "RMSNorm weight must be one-dimensional: " + name);
+        throw std::runtime_error("RMSNorm weight must be one-dimensional: " + name);
     }
-    return weight.dtype() == mlx::core::float32
-        ? weight
-        : mlx::core::astype(weight, mlx::core::float32);
+    return weight.dtype() == mlx::core::float32 ? weight : mlx::core::astype(weight, mlx::core::float32);
 }
 
 } // namespace
@@ -219,42 +169,30 @@ Config load_qwen35_config(const MfqContainer& model) {
     if (!model.contains(std::string(kMfqModelConfigAsset))) {
         throw std::runtime_error("MFQ has no embedded model config asset");
     }
-    auto config = Config::from_json(
-        model.read_text(std::string(kMfqModelConfigAsset)), effective_model_graph(model));
+    auto config = Config::from_json(model.read_text(std::string(kMfqModelConfigAsset)), effective_model_graph(model));
     config.legacy_tensor_layout = model.legacy_tensor_layout();
     return config.context(0);
 }
 
-Qwen35TensorNames Qwen35TensorNames::canonical() {
-    return {};
-}
+Qwen35TensorNames Qwen35TensorNames::canonical() { return {}; }
 
 Qwen35TensorNames Qwen35TensorNames::predictor() {
     Qwen35TensorNames names;
-    names.attention_norm =
-        "predictor.block.{i}.attention.norm.weight";
-    names.attention_query =
-        "predictor.block.{i}.attention.query.weight";
-    names.attention_key =
-        "predictor.block.{i}.attention.key.weight";
-    names.attention_value =
-        "predictor.block.{i}.attention.value.weight";
-    names.attention_output =
-        "predictor.block.{i}.attention.output.weight";
-    names.attention_query_norm =
-        "predictor.block.{i}.attention.query_norm.weight";
-    names.attention_key_norm =
-        "predictor.block.{i}.attention.key_norm.weight";
-    names.ffn_norm =
-        "predictor.block.{i}.mlp.norm.weight";
+    names.attention_norm = "predictor.block.{i}.attention.norm.weight";
+    names.attention_query = "predictor.block.{i}.attention.query.weight";
+    names.attention_key = "predictor.block.{i}.attention.key.weight";
+    names.attention_value = "predictor.block.{i}.attention.value.weight";
+    names.attention_output = "predictor.block.{i}.attention.output.weight";
+    names.attention_query_norm = "predictor.block.{i}.attention.query_norm.weight";
+    names.attention_key_norm = "predictor.block.{i}.attention.key_norm.weight";
+    names.ffn_norm = "predictor.block.{i}.mlp.norm.weight";
     names.ffn_gate = "predictor.block.{i}.mlp.gate.weight";
     names.ffn_up = "predictor.block.{i}.mlp.up.weight";
     names.ffn_down = "predictor.block.{i}.mlp.down.weight";
     return names;
 }
 
-Qwen35ResolvedLayerNames Qwen35TensorNames::layer(
-    std::size_t index) const {
+Qwen35ResolvedLayerNames Qwen35TensorNames::layer(std::size_t index) const {
     return {
         format_layer_name(attention_norm, index),
         format_layer_name(attention_query, index),
@@ -282,9 +220,7 @@ Qwen35ResolvedLayerNames Qwen35TensorNames::layer(
     };
 }
 
-Qwen35TensorMetadata inspect_qwen35_tensor_metadata(
-    const MfqContainer& model,
-    const std::string& name) {
+Qwen35TensorMetadata inspect_qwen35_tensor_metadata(const MfqContainer& model, const std::string& name) {
     const auto& record = model.record(name);
     const auto prefix = read_record_prefix(model, name);
     PrefixCursor cursor(prefix);
@@ -309,8 +245,7 @@ Qwen35TensorMetadata inspect_qwen35_tensor_metadata(
         return metadata;
     }
     if (is_mx_dtype(record.dtype)) {
-        if (cursor.bytes(4, "MX magic") != "MXT1" ||
-            cursor.scalar<std::uint8_t>("MX version") != 1) {
+        if (cursor.bytes(4, "MX magic") != "MXT1" || cursor.scalar<std::uint8_t>("MX version") != 1) {
             throw std::runtime_error("invalid MX tensor header: " + name);
         }
         cursor.scalar<std::uint8_t>("MX kind");
@@ -329,154 +264,55 @@ Qwen35TensorMetadata inspect_qwen35_tensor_metadata(
         return metadata;
     }
 
-    if (is_dense_float_dtype(record.dtype) ||
-        record.dtype == "I32" ||
-        record.dtype == "I64") {
-        metadata.shape = read_shape(
-            cursor,
-            cursor.scalar<std::uint32_t>("dimension count"),
-            name);
+    if (is_dense_float_dtype(record.dtype) || record.dtype == "I32" || record.dtype == "I64") {
+        metadata.shape = read_shape(cursor, cursor.scalar<std::uint32_t>("dimension count"), name);
         return metadata;
     }
 
-    throw std::runtime_error(
-        "unsupported Qwen3.5 tensor dtype " +
-        record.dtype + ": " + name);
+    throw std::runtime_error("unsupported Qwen3.5 tensor dtype " + record.dtype + ": " + name);
 }
 
-void validate_qwen35_model_bindings(
-    const MfqContainer& model,
-    const Config& config,
-    const Qwen35TensorNames& names,
-    bool trained_readout) {
-    require_tensor(
-        model,
-        names.token_embedding,
-        {config.vocab_size, config.hidden_size},
-        false);
-    require_tensor(
-        model,
-        names.output_norm,
-        {config.hidden_size},
-        true);
+void validate_qwen35_model_bindings(const MfqContainer& model, const Config& config, const Qwen35TensorNames& names,
+                                    bool trained_readout) {
+    require_tensor(model, names.token_embedding, {config.vocab_size, config.hidden_size}, false);
+    require_tensor(model, names.output_norm, {config.hidden_size}, true);
     if (model.contains(names.output)) {
-        require_tensor(
-            model,
-            names.output,
-            {config.vocab_size, config.hidden_size},
-            false);
+        require_tensor(model, names.output, {config.vocab_size, config.hidden_size}, false);
     } else if (!config.tie_word_embeddings && !trained_readout) {
-        throw std::runtime_error(
-            "Qwen3.5 model is missing untied output tensor: " +
-            names.output);
+        throw std::runtime_error("Qwen3.5 model is missing untied output tensor: " + names.output);
     }
 
-    for (std::size_t index = 0;
-         index < config.layer_types.size();
-         ++index) {
+    for (std::size_t index = 0; index < config.layer_types.size(); ++index) {
         const auto layer = names.layer(config.weight_layer(index));
-        require_tensor(
-            model,
-            layer.attention_norm,
-            {config.hidden_size},
-            true);
-        require_tensor(
-            model,
-            layer.ffn_norm,
-            {config.hidden_size},
-            true);
-        require_tensor(
-            model,
-            layer.ffn_gate,
-            {config.intermediate_size, config.hidden_size},
-            false);
-        require_tensor(
-            model,
-            layer.ffn_up,
-            {config.intermediate_size, config.hidden_size},
-            false);
-        require_tensor(
-            model,
-            layer.ffn_down,
-            {config.hidden_size, config.intermediate_size},
-            false);
+        require_tensor(model, layer.attention_norm, {config.hidden_size}, true);
+        require_tensor(model, layer.ffn_norm, {config.hidden_size}, true);
+        require_tensor(model, layer.ffn_gate, {config.intermediate_size, config.hidden_size}, false);
+        require_tensor(model, layer.ffn_up, {config.intermediate_size, config.hidden_size}, false);
+        require_tensor(model, layer.ffn_down, {config.hidden_size, config.intermediate_size}, false);
 
         if (config.layer_types[index] == "full_attention") {
-            require_tensor(
-                model,
-                layer.attention_query,
-                {config.query_projection_size(), config.hidden_size},
-                false);
-            require_tensor(
-                model,
-                layer.attention_key,
-                {config.kv_size(), config.hidden_size},
-                false);
-            require_tensor(
-                model,
-                layer.attention_value,
-                {config.kv_size(), config.hidden_size},
-                false);
-            require_tensor(
-                model,
-                layer.attention_output,
-                {config.hidden_size, config.attention_size()},
-                false);
-            require_optional_tensor(
-                model,
-                layer.attention_query_norm,
-                {config.head_dim},
-                true);
-            require_optional_tensor(
-                model,
-                layer.attention_key_norm,
-                {config.head_dim},
-                true);
+            require_tensor(model, layer.attention_query, {config.query_projection_size(), config.hidden_size}, false);
+            require_tensor(model, layer.attention_key, {config.kv_size(), config.hidden_size}, false);
+            require_tensor(model, layer.attention_value, {config.kv_size(), config.hidden_size}, false);
+            require_tensor(model, layer.attention_output, {config.hidden_size, config.attention_size()}, false);
+            require_optional_tensor(model, layer.attention_query_norm, {config.head_dim}, true);
+            require_optional_tensor(model, layer.attention_key_norm, {config.head_dim}, true);
             continue;
         }
 
-        const bool split_input =
-            layer.linear_qk.has_value() &&
-            layer.linear_value.has_value() &&
-            model.contains(*layer.linear_qk) &&
-            model.contains(*layer.linear_value);
+        const bool split_input = layer.linear_qk.has_value() && layer.linear_value.has_value() &&
+                                 model.contains(*layer.linear_qk) && model.contains(*layer.linear_value);
         if (split_input) {
-            require_tensor(
-                model,
-                *layer.linear_qk,
-                {2 * config.linear_k_size(), config.hidden_size},
-                false);
-            require_tensor(
-                model,
-                *layer.linear_value,
-                {config.linear_v_size(), config.hidden_size},
-                false);
+            require_tensor(model, *layer.linear_qk, {2 * config.linear_k_size(), config.hidden_size}, false);
+            require_tensor(model, *layer.linear_value, {config.linear_v_size(), config.hidden_size}, false);
         } else {
-            require_tensor(
-                model,
-                layer.linear_qkv,
-                {config.linear_qkv_size(), config.hidden_size},
-                false);
+            require_tensor(model, layer.linear_qkv, {config.linear_qkv_size(), config.hidden_size}, false);
         }
-        require_tensor(
-            model,
-            layer.linear_z,
-            {config.linear_v_size(), config.hidden_size},
-            false);
-        require_tensor(
-            model,
-            layer.linear_alpha,
-            {config.linear_value_heads(), config.hidden_size},
-            false);
-        require_tensor(
-            model,
-            layer.linear_beta,
-            {config.linear_value_heads(), config.hidden_size},
-            false);
+        require_tensor(model, layer.linear_z, {config.linear_v_size(), config.hidden_size}, false);
+        require_tensor(model, layer.linear_alpha, {config.linear_value_heads(), config.hidden_size}, false);
+        require_tensor(model, layer.linear_beta, {config.linear_value_heads(), config.hidden_size}, false);
 
-        const auto conv = inspect_qwen35_tensor_metadata(
-            model,
-            layer.linear_conv);
+        const auto conv = inspect_qwen35_tensor_metadata(model, layer.linear_conv);
         const std::vector<std::int64_t> conv_2d = {
             config.linear_qkv_size(),
             config.linear_conv_kernel_dim,
@@ -486,51 +322,22 @@ void validate_qwen35_model_bindings(
             1,
             config.linear_conv_kernel_dim,
         };
-        if (!is_dense_float_dtype(conv.dtype) ||
-            (conv.shape != conv_2d && conv.shape != conv_3d)) {
-            throw std::runtime_error(
-                "Qwen3.5 tensor " + layer.linear_conv +
-                " has incompatible convolution shape/dtype");
+        if (!is_dense_float_dtype(conv.dtype) || (conv.shape != conv_2d && conv.shape != conv_3d)) {
+            throw std::runtime_error("Qwen3.5 tensor " + layer.linear_conv +
+                                     " has incompatible convolution shape/dtype");
         }
         if (layer.linear_conv_bias.has_value()) {
-            require_optional_tensor(
-                model,
-                *layer.linear_conv_bias,
-                {config.linear_qkv_size()},
-                true);
+            require_optional_tensor(model, *layer.linear_conv_bias, {config.linear_qkv_size()}, true);
         }
-        require_tensor(
-            model,
-            layer.linear_dt_bias,
-            {config.linear_value_heads()},
-            true);
-        require_tensor(
-            model,
-            layer.linear_a,
-            {config.linear_value_heads()},
-            true);
-        require_tensor(
-            model,
-            layer.linear_norm,
-            {config.linear_value_head_dim},
-            true);
-        require_tensor(
-            model,
-            layer.linear_output,
-            {config.hidden_size, config.linear_v_size()},
-            false);
+        require_tensor(model, layer.linear_dt_bias, {config.linear_value_heads()}, true);
+        require_tensor(model, layer.linear_a, {config.linear_value_heads()}, true);
+        require_tensor(model, layer.linear_norm, {config.linear_value_head_dim}, true);
+        require_tensor(model, layer.linear_output, {config.hidden_size, config.linear_v_size()}, false);
     }
 }
 
-MlxRmsNorm load_qwen35_rms_norm(
-    const MfqContainer& model,
-    const std::string& name,
-    double eps,
-    double weight_offset) {
-    return MlxRmsNorm(
-        load_norm_weight(model, name),
-        static_cast<float>(eps),
-        static_cast<float>(weight_offset));
+MlxRmsNorm load_qwen35_rms_norm(const MfqContainer& model, const std::string& name, double eps, double weight_offset) {
+    return MlxRmsNorm(load_norm_weight(model, name), static_cast<float>(eps), static_cast<float>(weight_offset));
 }
 
 } // namespace tyloi::metal

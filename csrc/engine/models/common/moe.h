@@ -26,7 +26,7 @@ struct RouteRows {
     std::int64_t total = 0;
 };
 
-Tensor moe(const Moe& weights, const Tensor& input, bool serial_experts = false,
-           const Tensor& ids = {}, const Tensor& router_bias = {}, RouteRows rows = {});
+Tensor moe(const Moe& weights, const Tensor& input, bool serial_experts = false, const Tensor& ids = {},
+           const Tensor& router_bias = {}, RouteRows rows = {});
 
 } // namespace tyloi::models

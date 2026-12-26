@@ -6,8 +6,12 @@ import { ModelLoadMemoryEstimate } from './ModelLoadMemoryEstimate';
 import { ModelLoadContextView } from '@shared/features/models/ModelLoadContextView';
 
 interface ModelLoadContextProps {
-  value: LoadContextDefaults; onChange(value: LoadContextDefaults): void; disabled?: boolean;
-  models?: ModelArtifact[]; runtime?: RuntimeStatus | null; deviceIds?: string[];
+  value: LoadContextDefaults;
+  onChange: (value: LoadContextDefaults) => void;
+  disabled?: boolean;
+  models?: ModelArtifact[];
+  runtime?: RuntimeStatus | null;
+  deviceIds?: string[];
   onReadyChange?: (ready: boolean) => void;
 }
 
@@ -24,11 +28,37 @@ export function ModelLoadContext({
   const model = models.length === 1 ? models[0] : undefined;
   useEffect(() => {
     let active = true;
-    if (model) void runtimeApi.contextPolicy().then(value => { if (active) setPolicy(value); }).catch(() => {});
-    return () => { active = false; };
+    if (model)
+      void runtimeApi
+        .contextPolicy()
+        .then((value) => {
+          if (active) setPolicy(value);
+        })
+        .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, [model?.id]);
-  return <ModelLoadContextView value={value} onChange={onChange} onReadyChange={onReadyChange} disabled={disabled} models={models}
-    runtime={runtime} policy={policy} renderEstimate={(context, valid, onSparseChange) =>
-      <ModelLoadMemoryEstimate models={models} runtime={runtime} deviceIds={deviceIds} value={context}
-        valid={valid} disabled={disabled} onSparseChange={onSparseChange} />} />;
+  return (
+    <ModelLoadContextView
+      value={value}
+      onChange={onChange}
+      onReadyChange={onReadyChange}
+      disabled={disabled}
+      models={models}
+      runtime={runtime}
+      policy={policy}
+      renderEstimate={(context, valid, onSparseChange) => (
+        <ModelLoadMemoryEstimate
+          models={models}
+          runtime={runtime}
+          deviceIds={deviceIds}
+          value={context}
+          valid={valid}
+          disabled={disabled}
+          onSparseChange={onSparseChange}
+        />
+      )}
+    />
+  );
 }

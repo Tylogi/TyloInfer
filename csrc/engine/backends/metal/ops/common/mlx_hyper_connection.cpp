@@ -13,8 +13,7 @@ using namespace mlx::core;
 namespace {
 array sinkhorn(array logits, int iterations) {
     if (logits.shape(-1) == 2 && default_device() == Device::gpu) {
-        static const auto kernel = fast::metal_kernel("hyper_connection_sinkhorn2",
-            {"logits"}, {"result"}, R"METAL(
+        static const auto kernel = fast::metal_kernel("hyper_connection_sinkhorn2", {"logits"}, {"result"}, R"METAL(
             const uint row = thread_position_in_grid.x;
             if (row >= uint(logits_shape[0])) return;
             const auto x = logits + row * 4;
@@ -35,9 +34,9 @@ array sinkhorn(array logits, int iterations) {
         const auto shape = logits.shape();
         const int rows = shape[0] * shape[1];
         logits = contiguous(reshape(logits, Shape{rows, 4}));
-        auto mixed = kernel({logits}, {logits.shape()}, {float32}, {rows, 1, 1},
-            {std::min(rows, 128), 1, 1}, {{"ITERATIONS", iterations}},
-            std::nullopt, false, {}).front();
+        auto mixed = kernel({logits}, {logits.shape()}, {float32}, {rows, 1, 1}, {std::min(rows, 128), 1, 1},
+                            {{"ITERATIONS", iterations}}, std::nullopt, false, {})
+                         .front();
         return reshape(mixed, shape);
     }
     for (int iteration = 0; iteration < iterations; ++iteration) {
@@ -68,15 +67,17 @@ struct DecodeProjection {
 };
 
 std::optional<DecodeProjection> decode_projection(const array& residual, const array& weight, float epsilon,
-    const DecodeGateEpilogue* epilogue, const DecodeResidualUpdate* update = nullptr) {
-    if (residual.ndim() != 4 || weight.ndim() != 2 || weight.dtype() != float32 ||
-        residual.shape(0) <= 0 || residual.shape(1) <= 0 || residual.shape(2) <= 0 ||
-        residual.shape(0) > (epilogue ? hy4_packed_decode_rows : 6) / residual.shape(1) || !std::isfinite(epsilon) || epsilon <= 0 ||
-        (residual.dtype() != float16 && residual.dtype() != bfloat16) || default_device() != Device::gpu)
+                                                  const DecodeGateEpilogue* epilogue,
+                                                  const DecodeResidualUpdate* update = nullptr) {
+    if (residual.ndim() != 4 || weight.ndim() != 2 || weight.dtype() != float32 || residual.shape(0) <= 0 ||
+        residual.shape(1) <= 0 || residual.shape(2) <= 0 ||
+        residual.shape(0) > (epilogue ? hy4_packed_decode_rows : 6) / residual.shape(1) || !std::isfinite(epsilon) ||
+        epsilon <= 0 || (residual.dtype() != float16 && residual.dtype() != bfloat16) ||
+        default_device() != Device::gpu)
         return std::nullopt;
     const int width = weight.shape(1), outputs = weight.shape(0);
-    if (width <= 0 || width % 1024 || width / residual.shape(2) != residual.shape(3) ||
-        width % residual.shape(2) || outputs <= 0 || outputs > 128)
+    if (width <= 0 || width % 1024 || width / residual.shape(2) != residual.shape(3) || width % residual.shape(2) ||
+        outputs <= 0 || outputs > 128)
         return std::nullopt;
     const int rows = residual.shape(0) * residual.shape(1);
     const int threads = width >= 8192 && rows <= 3 ? (rows == 1 ? 1024 : 512) : 256;
@@ -169,18 +170,21 @@ std::optional<DecodeProjection> decode_projection(const array& residual, const a
             inputs.insert(inputs.end(), {"branch", "post"});
             outputs.push_back("updated");
         }
-        if (update_norm) inputs.insert(inputs.end(), {"branch_weight", "branch_eps"});
-        std::string defines = update_residual ? "#define TYLOINFER_HC_UPDATE_RESIDUAL 1\n"
-                                              : "#define TYLOINFER_HC_UPDATE_RESIDUAL 0\n";
+        if (update_norm)
+            inputs.insert(inputs.end(), {"branch_weight", "branch_eps"});
+        std::string defines =
+            update_residual ? "#define TYLOINFER_HC_UPDATE_RESIDUAL 1\n" : "#define TYLOINFER_HC_UPDATE_RESIDUAL 0\n";
         defines += update_norm ? "#define TYLOINFER_HC_UPDATE_NORM 1\n" : "#define TYLOINFER_HC_UPDATE_NORM 0\n";
-        const char* name = update_norm ? "tyloinfer_hyper_norm_expand_collapse"
-            : update_residual ? "tyloinfer_hyper_expand_collapse" : "tyloinfer_hyper_decode_projection";
+        const char* name = update_norm       ? "tyloinfer_hyper_norm_expand_collapse"
+                           : update_residual ? "tyloinfer_hyper_expand_collapse"
+                                             : "tyloinfer_hyper_decode_projection";
         return fast::metal_kernel(name, inputs, outputs, source, defines, true, false, options);
     };
     static const auto projection_kernel = make_kernel(false, false);
     static const auto residual_kernel = make_kernel(true, false);
     static const auto normalized_kernel = make_kernel(true, true);
-    std::vector<array> inputs{contiguous(residual), contiguous(weight),
+    std::vector<array> inputs{
+        contiguous(residual), contiguous(weight),
         array({epsilon, epilogue ? epilogue->post_scale : 1.f, epilogue ? epilogue->gate_epsilon : 0.f}),
         epilogue ? epilogue->scale : weight, epilogue ? epilogue->bias : weight};
     std::vector<Shape> shapes{{residual.shape(0), residual.shape(1), outputs}};
@@ -191,14 +195,15 @@ std::optional<DecodeProjection> decode_projection(const array& residual, const a
         dtypes.push_back(residual.dtype());
     }
     const auto* norm = update ? update->norm : nullptr;
-    if (norm) inputs.insert(inputs.end(), {norm->weight(), array({norm->eps()}, float32)});
+    if (norm)
+        inputs.insert(inputs.end(), {norm->weight(), array({norm->eps()}, float32)});
     const auto& kernel = norm ? normalized_kernel : update ? residual_kernel : projection_kernel;
-    auto result = kernel(inputs, shapes, dtypes,
-        {rows * outputs * threads, 1, 1}, {threads, 1, 1},
-        {{"WIDTH", width}, {"OUTPUTS", outputs}, {"THREADS", threads}, {"GATES", epilogue != nullptr}},
-        std::nullopt, false, {});
+    auto result = kernel(inputs, shapes, dtypes, {rows * outputs * threads, 1, 1}, {threads, 1, 1},
+                         {{"WIDTH", width}, {"OUTPUTS", outputs}, {"THREADS", threads}, {"GATES", epilogue != nullptr}},
+                         std::nullopt, false, {});
     std::optional<array> updated;
-    if (update) updated = std::move(result[1]);
+    if (update)
+        updated = std::move(result[1]);
     return DecodeProjection{std::move(result[0]), std::move(updated)};
 }
 
@@ -206,7 +211,8 @@ array decode_collapse_norm(const array& residual, const array& pre, const MlxHyp
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Safe;
-        return fast::metal_kernel("hy4_ihc_collapse_norm_exact", {"residual", "pre", "weights", "eps"}, {"output"}, R"METAL(
+        return fast::metal_kernel("hy4_ihc_collapse_norm_exact", {"residual", "pre", "weights", "eps"}, {"output"},
+                                  R"METAL(
         {
         #pragma clang fp reassociate(off)
             const uint row = threadgroup_position_in_grid.x;
@@ -240,65 +246,63 @@ array decode_collapse_norm(const array& residual, const array& pre, const MlxHyp
             for (uint i = 0u; i < 4u; ++i)
                 output[row * 3072u + column + i] = bfloat((value[i] * inverse) * weights[column + i]);
         }
-        )METAL", "", true, false, options);
+        )METAL",
+                                  "", true, false, options);
     }();
     const int batch = residual.shape(0), tokens = residual.shape(1);
     return kernel({contiguous(residual), contiguous(pre), norm.weight(), array({norm.eps()}, float32)},
-        {{batch, tokens, 3072}}, {bfloat16}, {batch * tokens * 768, 1, 1}, {768, 1, 1},
-        {}, std::nullopt, false, {}).front();
+                  {{batch, tokens, 3072}}, {bfloat16}, {batch * tokens * 768, 1, 1}, {768, 1, 1}, {}, std::nullopt,
+                  false, {})
+        .front();
 }
 
 bool compact_hy4_residual(const array& residual, bool packed_decode) {
     return residual.ndim() == 4 && residual.shape(0) > 0 && residual.shape(1) > 0 &&
-        residual.shape(0) <= (packed_decode ? hy4_packed_decode_rows : 1) / residual.shape(1) &&
-        residual.shape(2) == 4 && residual.shape(3) == 3072 && residual.dtype() == bfloat16;
+           residual.shape(0) <= (packed_decode ? hy4_packed_decode_rows : 1) / residual.shape(1) &&
+           residual.shape(2) == 4 && residual.shape(3) == 3072 && residual.dtype() == bfloat16;
 }
 
 array collapse_branch(const array& residual, const array& pre, float scale, const MlxHyperNorm* branch_norm,
-    bool packed_decode) {
+                      bool packed_decode) {
     if (branch_norm && compact_hy4_residual(residual, packed_decode) &&
-        pre.shape() == Shape{residual.shape(0), residual.shape(1), 4} &&
-        branch_norm->width() == 3072 && scale == 1.f && default_device() == Device::gpu)
+        pre.shape() == Shape{residual.shape(0), residual.shape(1), 4} && branch_norm->width() == 3072 && scale == 1.f &&
+        default_device() == Device::gpu)
         return decode_collapse_norm(residual, pre, *branch_norm);
     auto branch = squeeze(matmul(expand_dims(astype(pre, residual.dtype()), -2), residual), -2);
-    if (scale != 1.f) branch = branch * array(scale, branch.dtype());
+    if (scale != 1.f)
+        branch = branch * array(scale, branch.dtype());
     return branch_norm ? (*branch_norm)(branch) : branch;
 }
-}  // namespace
+} // namespace
 
 std::optional<array> mlx_hyper_connection_decode_projection(const array& residual, const array& weight, float epsilon) {
-    if (auto projected = decode_projection(residual, weight, epsilon, nullptr)) return std::move(projected->values);
+    if (auto projected = decode_projection(residual, weight, epsilon, nullptr))
+        return std::move(projected->values);
     return std::nullopt;
 }
 
-MlxHyperConnection::MlxHyperConnection(array weight, array bias,
-    MlxHyperConnectionConfig config, std::optional<array> projection_scale)
-    : weight_(contiguous(astype(weight, float32))),
-      prefill_weight_(contiguous(transpose(weight_))),
-      bias_(astype(bias, float32)),
-      config_(config),
-      projection_scale_(std::move(projection_scale)) {
+MlxHyperConnection::MlxHyperConnection(array weight, array bias, MlxHyperConnectionConfig config,
+                                       std::optional<array> projection_scale)
+    : weight_(contiguous(astype(weight, float32))), prefill_weight_(contiguous(transpose(weight_))),
+      bias_(astype(bias, float32)), config_(config), projection_scale_(std::move(projection_scale)) {
     const int streams = config_.streams;
-    if (streams < 2 || streams > 32 || config_.sinkhorn_iterations < 0 ||
-        !std::isfinite(config_.norm_epsilon) || config_.norm_epsilon <= 0 ||
-        !std::isfinite(config_.gate_epsilon) || config_.gate_epsilon < 0 ||
+    if (streams < 2 || streams > 32 || config_.sinkhorn_iterations < 0 || !std::isfinite(config_.norm_epsilon) ||
+        config_.norm_epsilon <= 0 || !std::isfinite(config_.gate_epsilon) || config_.gate_epsilon < 0 ||
         !std::isfinite(config_.pre_scale) || !std::isfinite(config_.post_scale)) {
         throw std::invalid_argument("invalid hyper-connection parameters");
     }
     const int channels = 2 * streams + (config_.sinkhorn_iterations ? streams * streams : 0);
-    if (weight_.ndim() != 2 || weight_.shape(1) <= 0 || weight_.shape(1) % streams ||
-        weight_.shape(0) != channels || bias_.shape() != Shape{channels} ||
-        (projection_scale_ && projection_scale_->shape() != Shape{channels})) {
+    if (weight_.ndim() != 2 || weight_.shape(1) <= 0 || weight_.shape(1) % streams || weight_.shape(0) != channels ||
+        bias_.shape() != Shape{channels} || (projection_scale_ && projection_scale_->shape() != Shape{channels})) {
         throw std::invalid_argument("invalid hyper-connection projection geometry");
     }
     eval(weight_, prefill_weight_);
 }
 
 MlxHyperConnectionState MlxHyperConnection::collapse(const array& residual, const MlxHyperNorm* branch_norm,
-    bool packed_decode) const {
+                                                     bool packed_decode) const {
     const int streams = config_.streams;
-    if (residual.ndim() != 4 || residual.shape(0) <= 0 || residual.shape(1) <= 0 ||
-        residual.shape(2) != streams ||
+    if (residual.ndim() != 4 || residual.shape(0) <= 0 || residual.shape(1) <= 0 || residual.shape(2) != streams ||
         residual.shape(3) != weight_.shape(1) / streams) {
         throw std::invalid_argument("invalid hyper-connection residual geometry");
     }
@@ -311,12 +315,14 @@ MlxHyperConnectionState MlxHyperConnection::collapse(const array& residual, cons
     auto projected = decode_projection(residual, weight_, config_.norm_epsilon, epilogue ? &*epilogue : nullptr);
     const bool fused_gates = projected && epilogue;
     auto mixes = [&] {
-        if (projected) return std::move(projected->values);
+        if (projected)
+            return std::move(projected->values);
         const auto flat = reshape(astype(residual, float32), {batch, tokens, weight_.shape(1)});
         return matmul(fast::rms_norm(flat, std::nullopt, config_.norm_epsilon), prefill_weight_);
     }();
     if (!fused_gates) {
-        if (projection_scale_) mixes = mixes * *projection_scale_;
+        if (projection_scale_)
+            mixes = mixes * *projection_scale_;
         mixes = mixes + bias_;
     }
     auto pre = slice(mixes, {0, 0, 0}, {batch, tokens, streams});
@@ -333,20 +339,21 @@ MlxHyperConnectionState MlxHyperConnection::collapse(const array& residual, cons
 
     std::optional<array> combination;
     if (config_.sinkhorn_iterations) {
-        auto log_mix = reshape(slice(mixes, {0, 0, 2 * streams},
-            {batch, tokens, 2 * streams + streams * streams}), {batch, tokens, streams, streams});
+        auto log_mix = reshape(slice(mixes, {0, 0, 2 * streams}, {batch, tokens, 2 * streams + streams * streams}),
+                               {batch, tokens, streams, streams});
         combination = sinkhorn(std::move(log_mix), config_.sinkhorn_iterations);
     }
     return {std::move(branch), std::move(post), std::move(combination)};
 }
 
-std::pair<array, MlxHyperConnectionState> MlxHyperConnection::expand_and_collapse(
-    const array& residual, const array& branch, const MlxHyperConnectionState& state,
-    const MlxHyperNorm* branch_norm, bool packed_decode, const MlxHyperNorm* update_norm) const {
+std::pair<array, MlxHyperConnectionState>
+MlxHyperConnection::expand_and_collapse(const array& residual, const array& branch,
+                                        const MlxHyperConnectionState& state, const MlxHyperNorm* branch_norm,
+                                        bool packed_decode, const MlxHyperNorm* update_norm) const {
     if (update_norm && residual.shape(0) * residual.shape(1) > 1)
         return expand_and_collapse(residual, (*update_norm)(branch), state, branch_norm, packed_decode);
-    if (!state.combination && !config_.sinkhorn_iterations && projection_scale_ &&
-        config_.streams == 4 && weight_.shape(1) == 12288 && compact_hy4_residual(residual, packed_decode) &&
+    if (!state.combination && !config_.sinkhorn_iterations && projection_scale_ && config_.streams == 4 &&
+        weight_.shape(1) == 12288 && compact_hy4_residual(residual, packed_decode) &&
         branch.shape() == Shape{residual.shape(0), residual.shape(1), 3072} &&
         state.post.shape() == Shape{residual.shape(0), residual.shape(1), 4} && branch.dtype() == bfloat16 &&
         (!update_norm || (residual.shape(0) == 1 && residual.shape(1) == 1 && update_norm->width() == 3072))) {
@@ -366,12 +373,12 @@ std::pair<array, MlxHyperConnectionState> MlxHyperConnection::expand_and_collaps
     return {std::move(updated), std::move(collapsed)};
 }
 
-array MlxHyperConnection::expand(const array& residual, const array& branch,
-    const MlxHyperConnectionState& state) {
+array MlxHyperConnection::expand(const array& residual, const array& branch, const MlxHyperConnectionState& state) {
     if (state.combination && residual.ndim() == 4 && residual.size() > 0 &&
         residual.size() <= std::size_t(std::numeric_limits<int>::max()) && default_device() == Device::gpu &&
         residual.dtype() == branch.dtype() && (residual.dtype() == float16 || residual.dtype() == bfloat16) &&
-        state.combination->shape() == Shape{residual.shape(0), residual.shape(1), residual.shape(2), residual.shape(2)} &&
+        state.combination->shape() ==
+            Shape{residual.shape(0), residual.shape(1), residual.shape(2), residual.shape(2)} &&
         state.post.shape() == Shape{residual.shape(0), residual.shape(1), residual.shape(2)} &&
         branch.shape() == Shape{residual.shape(0), residual.shape(1), residual.shape(3)}) {
         const int streams = residual.shape(2), width = residual.shape(3);
@@ -379,7 +386,7 @@ array MlxHyperConnection::expand(const array& residual, const array& branch,
             CompileOptions options;
             options.math_mode = MathMode::Safe;
             return fast::metal_kernel("tyloinfer_hyper_connection_expand",
-                {"residual", "branch", "post", "combination"}, {"output"}, R"MSL(
+                                      {"residual", "branch", "post", "combination"}, {"output"}, R"MSL(
                 const uint i = thread_position_in_grid.x;
                 const ulong count = ulong(residual_shape[0]) * residual_shape[1] * STREAMS * WIDTH;
                 if (i >= count) return;
@@ -395,16 +402,17 @@ array MlxHyperConnection::expand(const array& residual, const array& branch,
                 const T gate = T(post[row * STREAMS + stream]);
                 const T delta = T(float(gate) * float(branch[row * WIDTH + channel]));
                 output[i] = T(float(T(mixed)) + float(delta));
-                )MSL", "", true, false, options);
+                )MSL",
+                                      "", true, false, options);
         }();
         const auto size = static_cast<int>(residual.size());
         return kernel({residual, branch, state.post, *state.combination}, {residual.shape()}, {residual.dtype()},
-            {size, 1, 1}, {std::min(size, 256), 1, 1},
-            {{"T", residual.dtype()}, {"WIDTH", width}, {"STREAMS", streams}},
-            std::nullopt, false, {}).front();
+                      {size, 1, 1}, {std::min(size, 256), 1, 1},
+                      {{"T", residual.dtype()}, {"WIDTH", width}, {"STREAMS", streams}}, std::nullopt, false, {})
+            .front();
     }
     const auto mixed = state.combination ? matmul(astype(*state.combination, residual.dtype()), residual) : residual;
     return mixed + expand_dims(astype(state.post, branch.dtype()), -1) * expand_dims(branch, -2);
 }
 
-}  // namespace tyloi::metal
+} // namespace tyloi::metal

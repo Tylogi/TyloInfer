@@ -36,7 +36,8 @@ inline bool chain_extension_pays(const GenerationStats& stats, std::size_t depth
         return true;
     const double cost = stats.measured_depth_ms[depth];
     const double extra = stats.measured_depth_ms[depth + 1] - cost;
-    if (!(cost > 0 && extra > 0)) return true;
+    if (!(cost > 0 && extra > 0))
+        return true;
     const double expected = 1.0 + double(stats.accepted_tokens) / stats.cycles;
     const double yield = double(stats.position_accepted[depth]) / trials;
     return yield * cost >= expected * extra;
@@ -48,18 +49,20 @@ struct ChainVerification {
     bool bonus = false;
 };
 
-inline int block_tail_depth(int available, int limit, std::int64_t context_room,
-                            bool greedy, bool full_seen) {
-    if (available >= limit || available <= 1) return available;
+inline int block_tail_depth(int available, int limit, std::int64_t context_room, bool greedy, bool full_seen) {
+    if (available >= limit || available <= 1)
+        return available;
     const int middle = greedy ? 3 : 2;
     // Reuse a verified width only if the whole window still fits in KV.
-    if (greedy && full_seen && available > middle && context_room >= limit) return limit;
+    if (greedy && full_seen && available > middle && context_room >= limit)
+        return limit;
     return available >= middle ? middle : 1;
 }
 
-inline void bound_verified_output(ChainVerification& result,
-        std::span<const std::int32_t> drafts, std::size_t remaining) {
-    if (!remaining) throw std::logic_error("no room for verified output");
+inline void bound_verified_output(ChainVerification& result, std::span<const std::int32_t> drafts,
+                                  std::size_t remaining) {
+    if (!remaining)
+        throw std::logic_error("no room for verified output");
     if (result.accepted_drafts >= remaining) {
         result = {remaining - 1, drafts[remaining - 1], false};
     }
@@ -76,9 +79,7 @@ inline void assign_tokens(std::vector<std::int32_t>& tokens, std::span<const std
     }
 }
 
-inline ChainVerification verify_greedy(
-        std::span<const int32_t> drafts,
-        std::span<const int32_t> targets) {
+inline ChainVerification verify_greedy(std::span<const int32_t> drafts, std::span<const int32_t> targets) {
     if (drafts.empty() || targets.size() != drafts.size() + 1) {
         throw std::invalid_argument("greedy MTP verification requires one bonus target");
     }
@@ -93,55 +94,58 @@ inline ChainVerification verify_greedy(
     };
 }
 
-
 struct InvalidLogits : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-inline std::vector<float> distribution(std::span<const float> logits,
-                                      double temperature, int top_k, double top_p) {
-    if (logits.empty() || !std::isfinite(temperature) || temperature <= 0. ||
-        top_k < 0 || top_k > 1024 || top_k > static_cast<int>(logits.size()) ||
-        !std::isfinite(top_p) || top_p <= 0. || top_p > 1.) {
+inline std::vector<float> distribution(std::span<const float> logits, double temperature, int top_k, double top_p) {
+    if (logits.empty() || !std::isfinite(temperature) || temperature <= 0. || top_k < 0 || top_k > 1024 ||
+        top_k > static_cast<int>(logits.size()) || !std::isfinite(top_p) || top_p <= 0. || top_p > 1.) {
         throw std::invalid_argument("invalid MTP sampling geometry");
     }
     // top_k=0 selects full softmax, without a nucleus cutoff.
-    if (top_k == 0) top_p = 1.;
+    if (top_k == 0)
+        top_p = 1.;
     const int vocab = static_cast<int>(logits.size());
     std::vector<int> order(vocab);
     std::iota(order.begin(), order.end(), 0);
     const auto value = [&](int token) {
         return std::isnan(logits[token]) ? -std::numeric_limits<float>::infinity() : logits[token];
     };
-    const auto before = [&](int a, int b) {
-        return value(a) > value(b) || (value(a) == value(b) && a < b);
-    };
+    const auto before = [&](int a, int b) { return value(a) > value(b) || (value(a) == value(b) && a < b); };
     const int selected = top_k > 0 ? top_k : vocab;
     if (top_k > 0) {
         std::partial_sort(order.begin(), order.begin() + selected, order.end(), before);
         order.resize(selected);
     }
     float maximum = -std::numeric_limits<float>::infinity();
-    for (int token : order) maximum = std::max(maximum, value(token));
-    if (!std::isfinite(maximum)) throw InvalidLogits("MTP logits have no finite maximum");
+    for (int token : order)
+        maximum = std::max(maximum, value(token));
+    if (!std::isfinite(maximum))
+        throw InvalidLogits("MTP logits have no finite maximum");
     std::vector<double> masses(selected);
     double total = 0.;
     for (int i = 0; i < selected; ++i) {
         masses[i] = std::exp((double(value(order[i])) - maximum) / temperature);
         total += masses[i];
     }
-    if (!(total > 0.) || !std::isfinite(total)) throw InvalidLogits("invalid MTP softmax mass");
+    if (!(total > 0.) || !std::isfinite(total))
+        throw InvalidLogits("invalid MTP softmax mass");
     int keep = selected;
     double kept_mass = total;
     if (top_p < 1.) {
         kept_mass = 0.;
         for (int i = 0; i < selected; ++i) {
             kept_mass += masses[i];
-            if (kept_mass >= top_p * total) { keep = i + 1; break; }
+            if (kept_mass >= top_p * total) {
+                keep = i + 1;
+                break;
+            }
         }
     }
     std::vector<float> probabilities(vocab, 0.f);
-    for (int i = 0; i < keep; ++i) probabilities[order[i]] = static_cast<float>(masses[i] / kept_mass);
+    for (int i = 0; i < keep; ++i)
+        probabilities[order[i]] = static_cast<float>(masses[i] / kept_mass);
     return probabilities;
 }
 
@@ -152,17 +156,14 @@ struct CompactDistribution {
     float probability(int32_t token) const {
         const auto found = std::lower_bound(tokens.begin(), tokens.end(), token);
         return found == tokens.end() || *found != token
-            ? 0.0f
-            : probabilities[static_cast<std::size_t>(found - tokens.begin())];
+                   ? 0.0f
+                   : probabilities[static_cast<std::size_t>(found - tokens.begin())];
     }
 };
 
-inline void validate_compact_distribution(
-        const CompactDistribution& distribution) {
-    if (distribution.tokens.empty() ||
-            distribution.tokens.size() != distribution.probabilities.size() ||
-            !std::is_sorted(
-                distribution.tokens.begin(), distribution.tokens.end())) {
+inline void validate_compact_distribution(const CompactDistribution& distribution) {
+    if (distribution.tokens.empty() || distribution.tokens.size() != distribution.probabilities.size() ||
+        !std::is_sorted(distribution.tokens.begin(), distribution.tokens.end())) {
         throw std::invalid_argument("invalid compact MTP distribution");
     }
     double total = 0.0;
@@ -173,18 +174,14 @@ inline void validate_compact_distribution(
         total += probability;
     }
     if (std::abs(total - 1.0) > 1.0e-5) {
-        throw std::invalid_argument(
-            "compact MTP distribution is not normalized");
+        throw std::invalid_argument("compact MTP distribution is not normalized");
     }
 }
 
-inline CompactDistribution compact_distribution_from_topk(
-        const float* values,
-        const int64_t* indices,
-        int count,
-        double temperature,
-        double top_p) {
-    if (count <= 0) throw std::invalid_argument("compact MTP needs a positive top-k");
+inline CompactDistribution compact_distribution_from_topk(const float* values, const int64_t* indices, int count,
+                                                          double temperature, double top_p) {
+    if (count <= 0)
+        throw std::invalid_argument("compact MTP needs a positive top-k");
     if (!std::isfinite(temperature) || temperature <= 0.0)
         throw std::invalid_argument("invalid compact MTP temperature");
     if (!std::isfinite(top_p) || top_p <= 0.0 || top_p > 1.0)
@@ -195,8 +192,8 @@ inline CompactDistribution compact_distribution_from_topk(
     std::vector<double> masses(static_cast<std::size_t>(count));
     double total = 0.0;
     for (int index = 0; index < count; ++index) {
-        masses[static_cast<std::size_t>(index)] = std::exp(
-            (static_cast<double>(values[index]) - values[0]) / temperature);
+        masses[static_cast<std::size_t>(index)] =
+            std::exp((static_cast<double>(values[index]) - values[0]) / temperature);
         total += masses[static_cast<std::size_t>(index)];
     }
     if (!(total > 0.0) || !std::isfinite(total)) {
@@ -217,10 +214,8 @@ inline CompactDistribution compact_distribution_from_topk(
     std::vector<std::pair<int32_t, float>> entries;
     entries.reserve(static_cast<std::size_t>(keep));
     for (int index = 0; index < keep; ++index) {
-        entries.emplace_back(
-            static_cast<int32_t>(indices[index]),
-            static_cast<float>(
-                masses[static_cast<std::size_t>(index)] / kept_mass));
+        entries.emplace_back(static_cast<int32_t>(indices[index]),
+                             static_cast<float>(masses[static_cast<std::size_t>(index)] / kept_mass));
     }
     std::sort(entries.begin(), entries.end());
     CompactDistribution result;
@@ -234,8 +229,7 @@ inline CompactDistribution compact_distribution_from_topk(
     return result;
 }
 
-inline int32_t sample_compact(
-        const CompactDistribution& distribution, double uniform) {
+inline int32_t sample_compact(const CompactDistribution& distribution, double uniform) {
     validate_compact_distribution(distribution);
     if (!std::isfinite(uniform)) {
         throw std::invalid_argument("invalid compact MTP sampling uniform");
@@ -244,17 +238,17 @@ inline int32_t sample_compact(
     double cumulative = 0.0;
     int32_t fallback = distribution.tokens.back();
     for (std::size_t index = 0; index < distribution.tokens.size(); ++index) {
-        if (distribution.probabilities[index] <= 0.0f) continue;
+        if (distribution.probabilities[index] <= 0.0f)
+            continue;
         fallback = distribution.tokens[index];
         cumulative += distribution.probabilities[index];
-        if (uniform < cumulative) return fallback;
+        if (uniform < cumulative)
+            return fallback;
     }
     return fallback;
 }
 
-inline CompactDistribution positive_residual(
-        const CompactDistribution& target,
-        const CompactDistribution& proposal) {
+inline CompactDistribution positive_residual(const CompactDistribution& target, const CompactDistribution& proposal) {
     validate_compact_distribution(target);
     validate_compact_distribution(proposal);
     CompactDistribution residual;
@@ -263,49 +257,42 @@ inline CompactDistribution positive_residual(
     std::size_t target_index = 0;
     std::size_t proposal_index = 0;
     double total = 0.0;
-    while (target_index < target.tokens.size() ||
-            proposal_index < proposal.tokens.size()) {
-        const int32_t token = proposal_index == proposal.tokens.size() ||
-                (target_index < target.tokens.size() &&
-                 target.tokens[target_index] < proposal.tokens[proposal_index])
-            ? target.tokens[target_index]
-            : proposal_index < proposal.tokens.size() &&
-                    (target_index == target.tokens.size() ||
-                     proposal.tokens[proposal_index] < target.tokens[target_index])
+    while (target_index < target.tokens.size() || proposal_index < proposal.tokens.size()) {
+        const int32_t token =
+            proposal_index == proposal.tokens.size() || (target_index < target.tokens.size() &&
+                                                         target.tokens[target_index] < proposal.tokens[proposal_index])
+                ? target.tokens[target_index]
+            : proposal_index < proposal.tokens.size() && (target_index == target.tokens.size() ||
+                                                          proposal.tokens[proposal_index] < target.tokens[target_index])
                 ? proposal.tokens[proposal_index]
                 : target.tokens[target_index];
-        const float probability = std::max(
-            0.0f, target.probability(token) - proposal.probability(token));
+        const float probability = std::max(0.0f, target.probability(token) - proposal.probability(token));
         if (probability > 0.0f) {
             residual.tokens.push_back(token);
             residual.probabilities.push_back(probability);
             total += probability;
         }
-        if (target_index < target.tokens.size() &&
-                target.tokens[target_index] == token) {
+        if (target_index < target.tokens.size() && target.tokens[target_index] == token) {
             ++target_index;
         }
-        if (proposal_index < proposal.tokens.size() &&
-                proposal.tokens[proposal_index] == token) {
+        if (proposal_index < proposal.tokens.size() && proposal.tokens[proposal_index] == token) {
             ++proposal_index;
         }
     }
-    if (!(total > 0.0) || !std::isfinite(total)) return target;
+    if (!(total > 0.0) || !std::isfinite(total))
+        return target;
     for (float& probability : residual.probabilities) {
         probability = static_cast<float>(probability / total);
     }
     return residual;
 }
 
-inline ChainVerification verify_compact_chain(
-        std::span<const int32_t> drafts,
-        const std::vector<CompactDistribution>& proposals,
-        const std::vector<CompactDistribution>& targets,
-        std::span<const double> acceptance_uniforms,
-        double sample_uniform) {
-    if (drafts.empty() || proposals.size() != drafts.size() ||
-            targets.size() != drafts.size() + 1 ||
-            acceptance_uniforms.size() != drafts.size()) {
+inline ChainVerification verify_compact_chain(std::span<const int32_t> drafts,
+                                              const std::vector<CompactDistribution>& proposals,
+                                              const std::vector<CompactDistribution>& targets,
+                                              std::span<const double> acceptance_uniforms, double sample_uniform) {
+    if (drafts.empty() || proposals.size() != drafts.size() || targets.size() != drafts.size() + 1 ||
+        acceptance_uniforms.size() != drafts.size()) {
         throw std::invalid_argument("compact MTP chain shapes are incompatible");
     }
     for (std::size_t position = 0; position < drafts.size(); ++position) {
@@ -314,30 +301,23 @@ inline ChainVerification verify_compact_chain(
         const double q = proposals[position].probability(drafts[position]);
         const double p = targets[position].probability(drafts[position]);
         if (!(q > 0.0) || !std::isfinite(acceptance_uniforms[position])) {
-            throw std::invalid_argument(
-                "compact MTP chain probability is invalid");
+            throw std::invalid_argument("compact MTP chain probability is invalid");
         }
         const double acceptance = std::min(1.0, p / q);
-        if (std::clamp(
-                acceptance_uniforms[position], 0.0,
-                std::nextafter(1.0, 0.0)) < acceptance) {
+        if (std::clamp(acceptance_uniforms[position], 0.0, std::nextafter(1.0, 0.0)) < acceptance) {
             continue;
         }
-        return {
-            position,
-            sample_compact(
-                positive_residual(targets[position], proposals[position]),
-                sample_uniform),
-            false};
+        return {position, sample_compact(positive_residual(targets[position], proposals[position]), sample_uniform),
+                false};
     }
-    return {
-        drafts.size(), sample_compact(targets.back(), sample_uniform), true};
+    return {drafts.size(), sample_compact(targets.back(), sample_uniform), true};
 }
 
 inline void validate_distribution(std::span<const float> probabilities) {
     double sum = 0.;
     for (float p : probabilities) {
-        if (!std::isfinite(p) || p < 0.f) throw std::invalid_argument("invalid MTP probability");
+        if (!std::isfinite(p) || p < 0.f)
+            throw std::invalid_argument("invalid MTP probability");
         sum += p;
     }
     if (probabilities.empty() || std::abs(sum - 1.) > 1.e-5)
@@ -346,15 +326,18 @@ inline void validate_distribution(std::span<const float> probabilities) {
 
 inline int32_t sample(std::span<const float> probabilities, double uniform) {
     validate_distribution(probabilities);
-    if (!std::isfinite(uniform)) throw std::invalid_argument("invalid MTP sampling uniform");
+    if (!std::isfinite(uniform))
+        throw std::invalid_argument("invalid MTP sampling uniform");
     uniform = std::clamp(uniform, 0., std::nextafter(1., 0.));
     double cumulative = 0.;
     int32_t fallback = -1;
     for (size_t i = 0; i < probabilities.size(); ++i) {
-        if (probabilities[i] <= 0.f) continue;
+        if (probabilities[i] <= 0.f)
+            continue;
         fallback = static_cast<int32_t>(i);
         cumulative += probabilities[i];
-        if (uniform < cumulative) return fallback;
+        if (uniform < cumulative)
+            return fallback;
     }
     return fallback;
 }
@@ -364,19 +347,19 @@ struct Verification {
     int32_t next_token;
 };
 
-inline Verification verify(int32_t draft, std::span<const float> proposal,
-                           std::span<const float> target, std::span<const float> bonus,
-                           double acceptance_uniform, double sample_uniform) {
-    if (proposal.size() != target.size() || target.size() != bonus.size() ||
-        draft < 0 || static_cast<size_t>(draft) >= proposal.size() ||
-        !std::isfinite(acceptance_uniform) || !std::isfinite(sample_uniform)) {
+inline Verification verify(int32_t draft, std::span<const float> proposal, std::span<const float> target,
+                           std::span<const float> bonus, double acceptance_uniform, double sample_uniform) {
+    if (proposal.size() != target.size() || target.size() != bonus.size() || draft < 0 ||
+        static_cast<size_t>(draft) >= proposal.size() || !std::isfinite(acceptance_uniform) ||
+        !std::isfinite(sample_uniform)) {
         throw std::invalid_argument("incompatible MTP verification inputs");
     }
     validate_distribution(proposal);
     validate_distribution(target);
     validate_distribution(bonus);
     const double q = proposal[draft], p = target[draft];
-    if (!(q > 0.)) throw std::invalid_argument("draft has zero proposal probability");
+    if (!(q > 0.))
+        throw std::invalid_argument("draft has zero proposal probability");
     const double accept = std::min(1., p / q);
     if (std::clamp(acceptance_uniform, 0., std::nextafter(1., 0.)) < accept)
         return {true, sample(bonus, sample_uniform)};
@@ -386,19 +369,18 @@ inline Verification verify(int32_t draft, std::span<const float> proposal,
         correction[i] = std::max(0.f, target[i] - proposal[i]);
         total += correction[i];
     }
-    if (!(total > 0.) || !std::isfinite(total)) return {false, sample(target, sample_uniform)};
-    for (auto& p_correct : correction) p_correct = static_cast<float>(p_correct / total);
+    if (!(total > 0.) || !std::isfinite(total))
+        return {false, sample(target, sample_uniform)};
+    for (auto& p_correct : correction)
+        p_correct = static_cast<float>(p_correct / total);
     return {false, sample(correction, sample_uniform)};
 }
 
-inline ChainVerification verify_stochastic_chain(
-        std::span<const int32_t> drafts,
-        const std::vector<std::vector<float>>& proposals,
-        const std::vector<std::vector<float>>& targets,
-        std::span<const double> acceptance_uniforms,
-        double sample_uniform) {
-    if (drafts.empty() || proposals.size() != drafts.size() ||
-        targets.size() != drafts.size() + 1 ||
+inline ChainVerification verify_stochastic_chain(std::span<const int32_t> drafts,
+                                                 const std::vector<std::vector<float>>& proposals,
+                                                 const std::vector<std::vector<float>>& targets,
+                                                 std::span<const double> acceptance_uniforms, double sample_uniform) {
+    if (drafts.empty() || proposals.size() != drafts.size() || targets.size() != drafts.size() + 1 ||
         acceptance_uniforms.size() != drafts.size()) {
         throw std::invalid_argument("stochastic MTP chain shapes are incompatible");
     }
@@ -418,9 +400,7 @@ inline ChainVerification verify_stochastic_chain(
             throw std::invalid_argument("stochastic MTP chain probability is invalid");
         }
         const double acceptance = std::min(1.0, p / q);
-        if (std::clamp(
-                acceptance_uniforms[position], 0.0,
-                std::nextafter(1.0, 0.0)) < acceptance) {
+        if (std::clamp(acceptance_uniforms[position], 0.0, std::nextafter(1.0, 0.0)) < acceptance) {
             continue;
         }
 
@@ -443,4 +423,4 @@ inline ChainVerification verify_stochastic_chain(
     return {drafts.size(), sample(targets.back(), sample_uniform), true};
 }
 
-}  // namespace tyloi::engine::mtp
+} // namespace tyloi::engine::mtp

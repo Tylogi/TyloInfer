@@ -19,46 +19,27 @@ namespace tyloi::metal {
 // one ungated shared expert) or a plain dense relu-squared MLP. Both read the
 // residual stream and return only their branch.
 class MlxNemotronHMoeBlock {
-public:
-    static MlxNemotronHMoeBlock load(
-        const MfqContainer& model,
-        const NemotronHConfig& config,
-        NemotronHMixer kind,
-        const std::string& tensor_root,
-        std::size_t layer_index);
+  public:
+    static MlxNemotronHMoeBlock load(const MfqContainer& model, const NemotronHConfig& config, NemotronHMixer kind,
+                                     const std::string& tensor_root, std::size_t layer_index);
 
     // Dense relu-squared MLP block.
-    MlxNemotronHMoeBlock(
-        NemotronHConfig config,
-        MlxRmsNorm ffn_norm,
-        MlxLinear up,
-        MlxLinear down);
+    MlxNemotronHMoeBlock(NemotronHConfig config, MlxRmsNorm ffn_norm, MlxLinear up, MlxLinear down);
 
     // Latent MoE block with either a dense expert bank or packed MFE records.
-    MlxNemotronHMoeBlock(
-        NemotronHConfig config,
-        MlxRmsNorm ffn_norm,
-        MlxLinear router,
-        std::optional<mlx::core::array> router_bias,
-        MlxLinear latent_in,
-        MlxLinear latent_out,
-        std::optional<MlxRoutedLinear> routed_up,
-        std::optional<MlxRoutedLinear> routed_down,
-        std::optional<mlx::core::array> dense_up,
-        std::optional<mlx::core::array> dense_down,
-        MlxLinear shared_up,
-        MlxLinear shared_down,
-        std::optional<MlxTqWeight> tq_up = std::nullopt,
-        std::optional<MlxTqWeight> tq_down = std::nullopt);
+    MlxNemotronHMoeBlock(NemotronHConfig config, MlxRmsNorm ffn_norm, MlxLinear router,
+                         std::optional<mlx::core::array> router_bias, MlxLinear latent_in, MlxLinear latent_out,
+                         std::optional<MlxRoutedLinear> routed_up, std::optional<MlxRoutedLinear> routed_down,
+                         std::optional<mlx::core::array> dense_up, std::optional<mlx::core::array> dense_down,
+                         MlxLinear shared_up, MlxLinear shared_down, std::optional<MlxTqWeight> tq_up = std::nullopt,
+                         std::optional<MlxTqWeight> tq_down = std::nullopt);
 
     // Returns the mixer branch, not the residual sum.
     mlx::core::array forward(const mlx::core::array& input) const;
 
-    bool is_moe() const noexcept {
-        return is_moe_;
-    }
+    bool is_moe() const noexcept { return is_moe_; }
 
-private:
+  private:
     void validate_components() const;
     mlx::core::array forward_moe(const mlx::core::array& input) const;
     mlx::core::array forward_dense(const mlx::core::array& input) const;

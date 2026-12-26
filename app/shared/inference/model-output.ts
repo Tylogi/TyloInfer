@@ -170,8 +170,11 @@ function parseCalls(body: string, dialect: Dialect, tools: Map<string, ObjectVal
         // additional newlines may be source code or an exact edit target.
         if (qwen && raw.length >= 2 && raw.startsWith('\n') && raw.endsWith('\n'))
           raw = raw.slice(1, -1);
-      } else if (raw.includes('<' + prefix + 'invoke ') || raw.includes('<' + prefix + 'parameter ') ||
-                 raw.includes(endInvoke)) {
+      } else if (
+        raw.includes('<' + prefix + 'invoke ') ||
+        raw.includes('<' + prefix + 'parameter ') ||
+        raw.includes(endInvoke)
+      ) {
         invalid('Nested DSML markup in an unfinished argument');
       }
       args.set(key, argument(raw, schema, key, flag));
@@ -258,7 +261,13 @@ function toolStream(dialect: Dialect, tools: Map<string, ObjectValue>) {
     }
     return visible;
   }
-  return { feed, calls, get insideCall() { return close !== ''; } };
+  return {
+    feed,
+    calls,
+    get insideCall() {
+      return close !== '';
+    },
+  };
 }
 
 // Preserve numeric IDs when the messages API serializes a tool input as an object.
@@ -291,20 +300,30 @@ export class ToolCallBatch {
     if (reason === 'length' || reason === 'cancelled') return [];
     if (!this.calls.size && reason === 'tool_calls')
       throw new ServerError(502, 'generation_protocol', 'Missing tool calls');
-    return [...this.calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => {
-      const { name, arguments: raw } = call.function;
-      if (!call.id.trim() || call.id.length > 256 || !name.trim() || name.length > 256)
-        throw new ServerError(502, 'generation_protocol', 'Missing or invalid tool name or ID');
-      let input: unknown;
-      try {
-        input = JSON.parse(raw, toolValue);
-      } catch {
-        throw new ServerError(502, 'invalid_tool_arguments', 'The model returned invalid tool arguments');
-      }
-      if (!object(input) || !raw.trimStart().startsWith('{'))
-        throw new ServerError(502, 'invalid_tool_arguments', 'Tool arguments must be a JSON object');
-      return { call, input };
-    });
+    return [...this.calls.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([, call]) => {
+        const { name, arguments: raw } = call.function;
+        if (!call.id.trim() || call.id.length > 256 || !name.trim() || name.length > 256)
+          throw new ServerError(502, 'generation_protocol', 'Missing or invalid tool name or ID');
+        let input: unknown;
+        try {
+          input = JSON.parse(raw, toolValue);
+        } catch {
+          throw new ServerError(
+            502,
+            'invalid_tool_arguments',
+            'The model returned invalid tool arguments',
+          );
+        }
+        if (!object(input) || !raw.trimStart().startsWith('{'))
+          throw new ServerError(
+            502,
+            'invalid_tool_arguments',
+            'Tool arguments must be a JSON object',
+          );
+        return { call, input };
+      });
   }
 }
 
@@ -328,8 +347,10 @@ export function modelOutput(dialect: Dialect, options: GenerationOptions) {
     if (reasoning) tagged = false;
     if (tagged) {
       const source = pending + content;
-      const keep = complete && (!truncated || source.length <= 2) ? 0
-        : Math.max(partial(source, '<think>'), partial(source, '</think>'));
+      const keep =
+        complete && (!truncated || source.length <= 2)
+          ? 0
+          : Math.max(partial(source, '<think>'), partial(source, '</think>'));
       pending = source.slice(source.length - keep);
       text = '';
       for (let part of source.slice(0, source.length - keep).split(/(<think>|<\/think>)/)) {

@@ -7,26 +7,12 @@
 
 namespace mfq::cuda::kernels {
 
-void silu_mul(
-    const TensorView& gate,
-    const TensorView& up,
-    const TensorView& output,
-    hipStream_t stream);
+void silu_mul(const TensorView& gate, const TensorView& up, const TensorView& output, hipStream_t stream);
 
-void gelu_mul(
-    const TensorView& gate,
-    const TensorView& up,
-    const TensorView& output,
-    hipStream_t stream);
+void gelu_mul(const TensorView& gate, const TensorView& up, const TensorView& output, hipStream_t stream);
 
-void linear_gate_beta(
-    const TensorView& alpha,
-    const TensorView& beta,
-    const TensorView& dt_bias,
-    const TensorView& a_log,
-    const TensorView& gate_t,
-    const TensorView& beta_t,
-    hipStream_t stream,
-    bool stable_softplus = false);
+void linear_gate_beta(const TensorView& alpha, const TensorView& beta, const TensorView& dt_bias,
+                      const TensorView& a_log, const TensorView& gate_t, const TensorView& beta_t, hipStream_t stream,
+                      bool stable_softplus = false);
 
-}  // namespace mfq::cuda::kernels
+} // namespace mfq::cuda::kernels

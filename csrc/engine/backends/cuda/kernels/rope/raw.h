@@ -7,7 +7,9 @@
 
 namespace tyloi::cuda::rope_raw {
 
-struct Layout { int64_t batch, token, head, column; };
+struct Layout {
+    int64_t batch, token, head, column;
+};
 
 struct Projection {
     const void* input;
@@ -33,7 +35,10 @@ struct Projection {
     double attention_factor = 1.0;
 };
 
-struct Group { Projection entries[3]; int count; };
+struct Group {
+    Projection entries[3];
+    int count;
+};
 
 enum class PoolType { f32, f16, affine };
 struct Pool {
@@ -59,18 +64,16 @@ bool share_angles(NumericType, bool grouped, bool uniform, int threads, int64_t 
 void angles(const Projection&, float2* output, int64_t count, cudaStream_t);
 void normalized(const Projection&, NumericType, cudaStream_t);
 void normalized_group(const Group&, int64_t rows, int threads, NumericType, cudaStream_t);
-void cached(const void*, const int32_t*, const float*, const int32_t*, void*, int64_t rows,
-    int heads, int tokens, int width, int pairs, int axes, int batches, int maximum,
-    double attention_factor, NumericType, cudaStream_t);
-void rope(const float*, const float*, float*, int rows, int tokens, int width, int dimension,
-    int axes, int batches, int s0, int s1, int s2, float base, cudaStream_t);
-void table(const float*, const int64_t*, const float*, const float*, float*, int rows,
-    int tokens, int width, int dimension, int length, int axes, int batches,
-    int s0, int s1, int s2, cudaStream_t);
-void table_bf16(const void*, const int64_t*, const float*, const float*, void*,
-    int rows, int tokens, int width, int dimension, int length, cudaStream_t);
-void minicpm(const void*, const void*, const void*, const int64_t*, const int64_t*,
-    const float*, const float*, void*, void*, void*, int batches, int query_heads,
-    int key_heads, int length, int capacity, cudaStream_t);
+void cached(const void*, const int32_t*, const float*, const int32_t*, void*, int64_t rows, int heads, int tokens,
+            int width, int pairs, int axes, int batches, int maximum, double attention_factor, NumericType,
+            cudaStream_t);
+void rope(const float*, const float*, float*, int rows, int tokens, int width, int dimension, int axes, int batches,
+          int s0, int s1, int s2, float base, cudaStream_t);
+void table(const float*, const int64_t*, const float*, const float*, float*, int rows, int tokens, int width,
+           int dimension, int length, int axes, int batches, int s0, int s1, int s2, cudaStream_t);
+void table_bf16(const void*, const int64_t*, const float*, const float*, void*, int rows, int tokens, int width,
+                int dimension, int length, cudaStream_t);
+void minicpm(const void*, const void*, const void*, const int64_t*, const int64_t*, const float*, const float*, void*,
+             void*, void*, int batches, int query_heads, int key_heads, int length, int capacity, cudaStream_t);
 
 } // namespace tyloi::cuda::rope_raw

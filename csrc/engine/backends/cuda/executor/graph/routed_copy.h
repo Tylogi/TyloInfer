@@ -16,20 +16,21 @@ struct RoutedCopyStream {
     int blocks = 0, threads = 0;
 
     void initialize(int device) {
-        if (owner.stream()) return;
+        if (owner.stream())
+            return;
         auto stream = std::make_shared<Stream>(device);
         owner = StreamHandle(device, stream->get(), stream);
         TYLOINFER_NATIVE_CUDA_CHECK(moe_mapped_copy_launch_geometry(&blocks, &threads));
         int multiprocessors = 0;
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(
-            &multiprocessors, cudaDevAttrMultiProcessorCount, device));
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&multiprocessors, cudaDevAttrMultiProcessorCount, device));
         // Leave execution capacity for the resident expert projections.
         blocks = std::min(blocks, multiprocessors);
         threads = std::min(threads, 128);
     }
 
     void reserve_plan(const DenseTensor& ids, std::size_t descriptors) {
-        if (!owner.stream()) return;
+        if (!owner.stream())
+            return;
         const auto words = static_cast<std::int64_t>(moe_staged_copy_plan_bytes(descriptors) / sizeof(std::uint64_t));
         if (!plan.defined() || plan.numel() < words)
             plan = cuda::empty({words}, ids.options().dtype(kInt64));
@@ -58,22 +59,26 @@ struct RoutedCopyPacket {
     }
 
     void append(const void* mapped_source, void* destination, std::size_t bytes, const void* host_source) {
-        if (!bytes) return;
+        if (!bytes)
+            return;
         auto* header = packet.data_ptr<std::uint64_t>();
-        if (header[0] >= capacity) throw std::logic_error("routed graph copy plan exceeded its capacity");
+        if (header[0] >= capacity)
+            throw std::logic_error("routed graph copy plan exceeded its capacity");
         auto* entry = header + 4 + 4 * header[0]++;
         entry[0] = reinterpret_cast<std::uintptr_t>(destination);
         entry[1] = reinterpret_cast<std::uintptr_t>(mapped_source);
         entry[2] = header[1];
         entry[3] = bytes;
         header[1] += (bytes + 15) & ~std::uint64_t(15);
-        if (host_source) copies.push_back({destination, host_source, bytes});
-        if (auto* profile = routed_replay_profile) profile->upload_bytes += bytes;
+        if (host_source)
+            copies.push_back({destination, host_source, bytes});
+        if (auto* profile = routed_replay_profile)
+            profile->upload_bytes += bytes;
     }
 
     void launch(int blocks, int threads, cudaStream_t stream) {
-        moe_copy_mapped(device_plan.data_ptr(), static_cast<const std::uint32_t*>(device_plan.data_ptr()) + 4,
-            blocks, threads, stream);
+        moe_copy_mapped(device_plan.data_ptr(), static_cast<const std::uint32_t*>(device_plan.data_ptr()) + 4, blocks,
+                        threads, stream);
         TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
         done.record(stream);
     }

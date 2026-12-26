@@ -17,39 +17,47 @@
 namespace tyloi::engine {
 
 class RouteHistory {
-public:
+  public:
     // A verification mask tracks the anchor and each draft independently.
     static constexpr int max_speculative_rows =
         static_cast<int>(max_continuous_batch_sequences) * (mtp::kMaximumReportedDraftDepth + 1);
     enum class HeatMode { count, unique, normalized, executed };
-    struct Bundle { int experts; bool verified; };
-    struct Route { std::size_t bundle; int32_t expert; };
-    struct Stats {
-        std::uint64_t observed = 0, windows = 0, committed = 0, discarded = 0,
-                      cancels = 0, heat_routes = 0;
+    struct Bundle {
+        int experts;
+        bool verified;
     };
-    struct Accepted { std::uint64_t routes = 0, heat_routes = 0; };
+    struct Route {
+        std::size_t bundle;
+        int32_t expert;
+    };
+    struct Stats {
+        std::uint64_t observed = 0, windows = 0, committed = 0, discarded = 0, cancels = 0, heat_routes = 0;
+    };
+    struct Accepted {
+        std::uint64_t routes = 0, heat_routes = 0;
+    };
 
     RouteHistory(const std::vector<Bundle>& layout, HeatMode mode, float retention)
         : mode_(mode), retention_(retention) {
         const auto mode_value = static_cast<int>(mode);
-        if (mode_value < static_cast<int>(HeatMode::count) ||
-            mode_value > static_cast<int>(HeatMode::executed) ||
+        if (mode_value < static_cast<int>(HeatMode::count) || mode_value > static_cast<int>(HeatMode::executed) ||
             !std::isfinite(retention) || retention < 0 || retention > 1)
             throw std::invalid_argument("invalid expert heat policy");
         histories_.reserve(layout.size());
-        for (const auto& bundle : layout) add_bundle(bundle);
+        for (const auto& bundle : layout)
+            add_bundle(bundle);
     }
 
     void add_bundle(Bundle bundle) {
         if (bundle.experts <= 0)
             throw std::invalid_argument("invalid expert history layout");
         histories_.push_back({bundle.verified,
-            std::vector<float>(std::size_t(bundle.experts)),
-            std::vector<float>(std::size_t(bundle.experts)), {},
-            std::vector<std::uint64_t>((std::size_t(bundle.experts) + 63) / 64),
-            {},
-            {}});
+                              std::vector<float>(std::size_t(bundle.experts)),
+                              std::vector<float>(std::size_t(bundle.experts)),
+                              {},
+                              std::vector<std::uint64_t>((std::size_t(bundle.experts) + 63) / 64),
+                              {},
+                              {}});
     }
 
     void begin(int rows) {
@@ -68,19 +76,17 @@ public:
     }
     bool pending() const noexcept { return pending_rows_ != 0; }
 
-    void observe(std::size_t bundle, std::span<const int32_t> ids, int rows,
-                 bool independent_sequences = false, int row_offset = 0,
-                 int row_total = 0, bool learning = true) {
+    void observe(std::size_t bundle, std::span<const int32_t> ids, int rows, bool independent_sequences = false,
+                 int row_offset = 0, int row_total = 0, bool learning = true) {
         auto& history = histories_.at(bundle);
         const bool deferred = pending() && history.verified;
-        if (deferred && (independent_sequences || rows < 1 || rows > pending_rows_ ||
-                         ids.size() % std::size_t(rows)))
+        if (deferred && (independent_sequences || rows < 1 || rows > pending_rows_ || ids.size() % std::size_t(rows)))
             throw std::logic_error("speculative routes do not describe one aligned sequence");
         validate_experts(history, ids);
         if (deferred) {
-            if (row_total == 0) row_total = pending_rows_;
-            if (row_offset < 0 || row_total != pending_rows_ ||
-                row_offset > row_total || rows > row_total - row_offset)
+            if (row_total == 0)
+                row_total = pending_rows_;
+            if (row_offset < 0 || row_total != pending_rows_ || row_offset > row_total || rows > row_total - row_offset)
                 throw std::logic_error("speculative route row coordinates are not aligned");
             const auto routes = ids.size() / std::size_t(rows);
             if (routes == 0 || routes > std::size_t(std::numeric_limits<int>::max()))
@@ -94,12 +100,11 @@ public:
             } else if (history.rows != row_total || history.routes != static_cast<int>(routes)) {
                 throw std::logic_error("speculative route publication geometry changed");
             }
-            std::copy(ids.begin(), ids.end(), history.ids.begin() +
-                std::size_t(row_offset) * routes);
-            std::fill(history.published.begin() + row_offset,
-                      history.published.begin() + row_offset + rows, std::uint8_t(1));
-            std::fill(history.learning.begin() + row_offset,
-                      history.learning.begin() + row_offset + rows, std::uint8_t(learning));
+            std::copy(ids.begin(), ids.end(), history.ids.begin() + std::size_t(row_offset) * routes);
+            std::fill(history.published.begin() + row_offset, history.published.begin() + row_offset + rows,
+                      std::uint8_t(1));
+            std::fill(history.learning.begin() + row_offset, history.learning.begin() + row_offset + rows,
+                      std::uint8_t(learning));
         } else if (learning) {
             for (const auto expert : ids)
                 history.observations[expert] += 1.0f;
@@ -112,10 +117,12 @@ public:
         validate_keep(keep);
         selected_.clear();
         for (int row = 0; row < pending_rows_; ++row) {
-            if (!keep[row]) continue;
+            if (!keep[row])
+                continue;
             for (std::size_t bundle = 0; bundle < histories_.size(); ++bundle) {
                 const auto& history = histories_[bundle];
-                if (row >= history.rows || !history.published[row] || !history.learning[row]) continue;
+                if (row >= history.rows || !history.published[row] || !history.learning[row])
+                    continue;
                 for (int route = 0; route < history.routes; ++route)
                     selected_.push_back({bundle, history.ids[std::size_t(row) * history.routes + route]});
             }
@@ -125,10 +132,10 @@ public:
 
     // A successful single-sequence verification retains recency for the
     // executed experts. A batched commit publishes only its kept rows.
-    template<class Touch>
-    void publish_recency(std::span<const std::uint8_t> keep, bool single_sequence, Touch touch) {
+    template <class Touch> void publish_recency(std::span<const std::uint8_t> keep, bool single_sequence, Touch touch) {
         validate_keep(keep);
-        if (!pending() || std::ranges::none_of(keep, [](auto row) { return row != 0; })) return;
+        if (!pending() || std::ranges::none_of(keep, [](auto row) { return row != 0; }))
+            return;
         for (std::size_t bundle = 0; bundle < histories_.size(); ++bundle) {
             const auto& history = histories_[bundle];
             recency_seen_.assign(history.seen.size(), std::uint64_t(0));
@@ -142,12 +149,14 @@ public:
                     const auto expert = history.ids[std::size_t(row) * history.routes + route];
                     auto& word = recency_seen_[unsigned(expert) / 64];
                     const auto bit = std::uint64_t(1) << (unsigned(expert) % 64);
-                    if (word & bit) continue;
+                    if (word & bit)
+                        continue;
                     word |= bit;
                     recency_.push_back(expert);
                 }
             }
-            for (auto expert = recency_.rbegin(); expert != recency_.rend(); ++expert) touch(bundle, *expert);
+            for (auto expert = recency_.rbegin(); expert != recency_.rend(); ++expert)
+                touch(bundle, *expert);
         }
     }
 
@@ -167,10 +176,12 @@ public:
                 std::fill(history.seen.begin(), history.seen.end(), std::uint64_t(0));
             std::size_t distinct = 0;
             for (int row = 0; row < pending_rows_; ++row) {
-                if (row >= history.rows || !history.published[std::size_t(row)]) continue;
-                if (keep[std::size_t(row)]) committed += std::size_t(history.routes);
-                if (!learning || !history.learning[std::size_t(row)] ||
-                    (!all_rows && !keep[std::size_t(row)])) continue;
+                if (row >= history.rows || !history.published[std::size_t(row)])
+                    continue;
+                if (keep[std::size_t(row)])
+                    committed += std::size_t(history.routes);
+                if (!learning || !history.learning[std::size_t(row)] || (!all_rows && !keep[std::size_t(row)]))
+                    continue;
                 for (int route = 0; route < history.routes; ++route) {
                     const auto expert = unsigned(history.ids[std::size_t(row) * history.routes + route]);
                     ++count;
@@ -182,16 +193,16 @@ public:
                         word |= bit;
                     }
                     ++distinct;
-                    if (!unique) history.observations[expert] += 1.0f;
+                    if (!unique)
+                        history.observations[expert] += 1.0f;
                 }
             }
             // Preserve total token heat while valuing each saved transfer equally.
-            const float weight = mode_ == HeatMode::normalized && distinct
-                ? float(count) / float(distinct) : 1.0f;
+            const float weight = mode_ == HeatMode::normalized && distinct ? float(count) / float(distinct) : 1.0f;
             for (int row = 0; unique && row < pending_rows_; ++row) {
-                if (row >= history.rows || !history.published[std::size_t(row)] ||
-                    !learning || !history.learning[std::size_t(row)] ||
-                    (!all_rows && !keep[std::size_t(row)])) continue;
+                if (row >= history.rows || !history.published[std::size_t(row)] || !learning ||
+                    !history.learning[std::size_t(row)] || (!all_rows && !keep[std::size_t(row)]))
+                    continue;
                 for (int route = 0; route < history.routes; ++route) {
                     const auto expert = unsigned(history.ids[std::size_t(row) * history.routes + route]);
                     if (unique) {
@@ -206,8 +217,9 @@ public:
             }
             result.routes += committed;
             result.heat_routes += distinct;
-            discarded_ += std::size_t(std::count(history.published.begin(), history.published.end(),
-                                                 std::uint8_t(1))) * history.routes - committed;
+            discarded_ += std::size_t(std::count(history.published.begin(), history.published.end(), std::uint8_t(1))) *
+                              history.routes -
+                          committed;
             observed_ += count;
         }
         committed_ += result.routes;
@@ -221,8 +233,8 @@ public:
         if (!pending())
             return;
         for (auto& history : histories_) {
-            discarded_ += std::size_t(std::count(history.published.begin(), history.published.end(),
-                                                 std::uint8_t(1))) * history.routes;
+            discarded_ += std::size_t(std::count(history.published.begin(), history.published.end(), std::uint8_t(1))) *
+                          history.routes;
             history.ids.clear();
             history.rows = 0;
             history.routes = 0;
@@ -251,7 +263,7 @@ public:
     }
 
     void prefill_counts(std::size_t bundle, std::span<const int32_t> counts, int rows, int routes,
-            std::span<const float> recent = {}, bool seed_decode = true) {
+                        std::span<const float> recent = {}, bool seed_decode = true) {
         auto& history = histories_.at(bundle);
         validate_prefill_counts(history, counts, rows, routes, recent);
         set_prefill_heat(history, counts, rows, recent, seed_decode);
@@ -262,7 +274,7 @@ public:
     // decode restores residency. Keep raw counts and each request's tail so
     // this gives the same scores as one packed prompt journal.
     void accept_prefill_counts(std::size_t bundle, std::span<const int32_t> counts, int rows, int routes,
-            std::span<const float> recent, bool seed_decode) {
+                               std::span<const float> recent, bool seed_decode) {
         auto& history = histories_.at(bundle);
         validate_prefill_counts(history, counts, rows, routes, recent);
         auto& accepted = history.accepted_prefill;
@@ -275,14 +287,16 @@ public:
         }
         // Freeze the mode for this boundary. A later request cannot clear a
         // sibling's accepted prompt if the decode history became warm.
-        if (!accepted.seed_decode) history.refill.reserve(counts.size());
+        if (!accepted.seed_decode)
+            history.refill.reserve(counts.size());
         accepted.rows += rows;
         for (std::size_t expert = 0; expert < counts.size(); ++expert) {
             accepted.counts[expert] += std::uint64_t(counts[expert]);
-            if (!recent.empty()) accepted.recent[expert] += recent[expert];
+            if (!recent.empty())
+                accepted.recent[expert] += recent[expert];
         }
-        set_prefill_heat(history, std::span<const std::uint64_t>{accepted.counts},
-            accepted.rows, accepted.recent, accepted.seed_decode);
+        set_prefill_heat(history, std::span<const std::uint64_t>{accepted.counts}, accepted.rows, accepted.recent,
+                         accepted.seed_decode);
     }
 
     void stage_prefill(std::size_t bundle, std::span<const int32_t> ids, int rows) {
@@ -313,12 +327,8 @@ public:
             for (float& heat : history.heat)
                 heat *= retention;
     }
-    float heat(std::size_t bundle, int expert) const {
-        return histories_.at(bundle).heat.at(std::size_t(expert));
-    }
-    std::span<const float> heat(std::size_t bundle) const {
-        return histories_.at(bundle).heat;
-    }
+    float heat(std::size_t bundle, int expert) const { return histories_.at(bundle).heat.at(std::size_t(expert)); }
+    std::span<const float> heat(std::size_t bundle) const { return histories_.at(bundle).heat; }
     float total_heat(std::size_t bundle, int expert) const {
         const auto& history = histories_.at(bundle);
         return history.heat.at(std::size_t(expert)) + history.observations.at(std::size_t(expert));
@@ -336,11 +346,11 @@ public:
         history.accepted_prefill.clear();
     }
     Stats stats() const noexcept {
-        return {observed_.load(), windows_.load(), committed_.load(), discarded_.load(),
-                cancels_.load(), heat_routes_.load()};
+        return {observed_.load(),  windows_.load(), committed_.load(),
+                discarded_.load(), cancels_.load(), heat_routes_.load()};
     }
 
-private:
+  private:
     struct AcceptedPrefill {
         std::vector<std::uint64_t> counts;
         std::vector<float> recent;
@@ -366,10 +376,10 @@ private:
         AcceptedPrefill accepted_prefill;
     };
 
-    static void validate_prefill_counts(const History& history, std::span<const int32_t> counts,
-            int rows, int routes, std::span<const float> recent) {
+    static void validate_prefill_counts(const History& history, std::span<const int32_t> counts, int rows, int routes,
+                                        std::span<const float> recent) {
         if (rows < 1 || routes < 1 || counts.size() != history.heat.size() ||
-                (!recent.empty() && recent.size() != counts.size()))
+            (!recent.empty() && recent.size() != counts.size()))
             throw std::invalid_argument("invalid prefill route geometry");
         const auto expected = std::uint64_t(rows) * std::uint64_t(routes);
         std::uint64_t total = 0;
@@ -378,12 +388,13 @@ private:
                 throw std::invalid_argument("invalid prefill route counts");
             total += std::uint64_t(count);
         }
-        if (total != expected) throw std::invalid_argument("invalid prefill route counts");
+        if (total != expected)
+            throw std::invalid_argument("invalid prefill route counts");
     }
 
-    template<class Count>
-    static void set_prefill_heat(History& history, std::span<const Count> counts,
-            int rows, std::span<const float> recent, bool seed_decode) {
+    template <class Count>
+    static void set_prefill_heat(History& history, std::span<const Count> counts, int rows,
+                                 std::span<const float> recent, bool seed_decode) {
         auto& scores = seed_decode ? history.heat : history.refill;
         scores.resize(counts.size());
         for (std::size_t expert = 0; expert < counts.size(); ++expert)
@@ -393,7 +404,8 @@ private:
         // Use the same replacement margin for vacant slots after either a
         // cold or warm prompt. Cold scores already reside in decode heat.
         history.refill_margin = expert_replacement_margin * expert_prefill_usage(1, rows);
-        if (!seed_decode) return;
+        if (!seed_decode)
+            return;
         history.refill.clear();
         std::fill(history.observations.begin(), history.observations.end(), 0.0f);
         history.prefill_reset = false;
@@ -442,8 +454,7 @@ private:
     HeatMode mode_;
     float retention_;
     int pending_rows_ = 0;
-    std::atomic<std::uint64_t> observed_{0}, windows_{0}, committed_{0}, discarded_{0},
-        cancels_{0}, heat_routes_{0};
+    std::atomic<std::uint64_t> observed_{0}, windows_{0}, committed_{0}, discarded_{0}, cancels_{0}, heat_routes_{0};
 };
 
 } // namespace tyloi::engine

@@ -14,7 +14,9 @@ function tensorCategory(name: string) {
   else if (name.includes('.mlp.shared_expert.')) category = 'shared_expert';
   else if (name.includes('.linear_attention.')) category = 'gdn';
   else if (name.includes('.attention.')) category = 'attention';
-  else if (['.position_embedding.', '.associative_memory.', '.engram.'].some((part) => name.includes(part)))
+  else if (
+    ['.position_embedding.', '.associative_memory.', '.engram.'].some((part) => name.includes(part))
+  )
     category = 'ple';
   else if (name.includes('.mlp.router.')) category = 'router';
   else if (name.includes('.mlp.')) category = 'ffn';
@@ -34,7 +36,13 @@ function labels(name: string): [string, string, number | null] {
     category === 'routed_experts' && expert?.[2]
       ? expert[2]
       : suffix.replace(/\.weight$/, '').replace(/\.bias$/, '');
-  for (const prefix of ['linear_attention.', 'attention.', 'mlp.shared_expert.', 'mlp.', 'model.']) {
+  for (const prefix of [
+    'linear_attention.',
+    'attention.',
+    'mlp.shared_expert.',
+    'mlp.',
+    'model.',
+  ]) {
     if (projection.startsWith(prefix)) {
       projection = projection.slice(prefix.length);
       break;
@@ -45,19 +53,23 @@ function labels(name: string): [string, string, number | null] {
 
 type Fields = Record<string, unknown>;
 function fields(value: unknown): Fields {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Fields : {};
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Fields) : {};
 }
 
 export function storedTensors(inspection: Fields): [string, Fields][] {
   const storage = fields(inspection.tensors);
-  return Object.entries(storage).filter(([name]) => {
-    const member = /^(.*\.mlp\.experts\.)\d+\.(.+)$/.exec(name);
-    return !member?.[1] || !member[2] || !Object.hasOwn(storage, member[1] + member[2]);
-  }).map(([name, tensor]) => [name, fields(tensor)]);
+  return Object.entries(storage)
+    .filter(([name]) => {
+      const member = /^(.*\.mlp\.experts\.)\d+\.(.+)$/.exec(name);
+      return !member?.[1] || !member[2] || !Object.hasOwn(storage, member[1] + member[2]);
+    })
+    .map(([name, tensor]) => [name, fields(tensor)]);
 }
 
 export function supportsYarnArchitecture(kind: unknown): boolean {
-  return typeof kind === 'string' && /^(?:qwen3_5(?:_moe)?|qwen4(?:_exp|_moe)?)(?:_text)?$/.test(kind);
+  return (
+    typeof kind === 'string' && /^(?:qwen3_5(?:_moe)?|qwen4(?:_exp|_moe)?)(?:_text)?$/.test(kind)
+  );
 }
 
 // Match configure_yarn in the native loader, including nested multimodal RoPE.
@@ -67,15 +79,26 @@ export function yarnLimits(config: Fields, architecture?: unknown) {
   const params = fields(text.rope_parameters ?? text.rope_scaling);
   const rope = fields(params.full_attention ?? params);
   const type = rope.rope_type ?? rope.type ?? 'default';
-  const context = type === 'yarn' ? rope.original_max_position_embeddings ?? text.max_position_embeddings
-    : text.max_position_embeddings;
-  const native = typeof context === 'number' && Number.isSafeInteger(context) && context > 0 ? context : null;
+  const context =
+    type === 'yarn'
+      ? (rope.original_max_position_embeddings ?? text.max_position_embeddings)
+      : text.max_position_embeddings;
+  const native =
+    typeof context === 'number' && Number.isSafeInteger(context) && context > 0 ? context : null;
   const factor = rope.factor ?? 4;
   const maximum = native && typeof factor === 'number' ? Math.floor(native * factor) : 0;
-  const supported = supportsYarnArchitecture(kind) &&
-    (type === 'default' || type === 'yarn') && native !== null && maximum > native && maximum <= 2147483647;
-  return { supported, native, maximum: supported ? maximum : native,
-    factor: supported && typeof factor === 'number' ? factor : 1 };
+  const supported =
+    supportsYarnArchitecture(kind) &&
+    (type === 'default' || type === 'yarn') &&
+    native !== null &&
+    maximum > native &&
+    maximum <= 2147483647;
+  return {
+    supported,
+    native,
+    maximum: supported ? maximum : native,
+    factor: supported && typeof factor === 'number' ? factor : 1,
+  };
 }
 
 // Registration only needs storage totals, never per-expert rows or a graph.
@@ -88,33 +111,55 @@ export function summarizeInspection(inspection: Fields, format?: string) {
   const components = format === 'gguf' ? undefined : modelComponents(inspection);
   const dtypes = new Set<string>();
   const weights = { dense: 0, experts: 0, embedding: 0 };
-  let pleBytes = 0, tensorCount = 0;
+  let pleBytes = 0,
+    tensorCount = 0;
   for (const [name, tensor] of tensors) {
     // Match the native MFQ analyzer's exclusion of non-weight records.
-    if (format === 'tq' && (tensor.dtype === 'I32' || tensor.dtype === 'I64' || tensor.dtype === 'BLOB')) continue;
+    if (
+      format === 'tq' &&
+      (tensor.dtype === 'I32' || tensor.dtype === 'I64' || tensor.dtype === 'BLOB')
+    )
+      continue;
     tensorCount++;
     if (typeof tensor.dtype === 'string') dtypes.add(tensor.dtype);
     const bytes = typeof tensor.nbytes === 'number' ? tensor.nbytes : 0;
     switch (tensorCategory(name)) {
-      case 'ple': pleBytes += bytes; break;
-      case 'routed_experts': weights.experts += bytes; break;
-      case 'embedding': weights.embedding += bytes; break;
-      case 'predictor': break;
-      default: weights.dense += bytes;
+      case 'ple':
+        pleBytes += bytes;
+        break;
+      case 'routed_experts':
+        weights.experts += bytes;
+        break;
+      case 'embedding':
+        weights.embedding += bytes;
+        break;
+      case 'predictor':
+        break;
+      default:
+        weights.dense += bytes;
     }
   }
   return {
     architecture: typeof architecture === 'string' ? architecture : '',
-    contextCapacity: typeof text.max_position_embeddings === 'number' ? text.max_position_embeddings : null,
+    contextCapacity:
+      typeof text.max_position_embeddings === 'number' ? text.max_position_embeddings : null,
     yarn: yarnLimits(config, architecture),
-    defaultContextSize: typeof inspection.default_context_size === 'number' ? inspection.default_context_size
-      : inspection.sparse_attention ? 262144 : 32768,
+    defaultContextSize:
+      typeof inspection.default_context_size === 'number'
+        ? inspection.default_context_size
+        : inspection.sparse_attention
+          ? 262144
+          : 32768,
     sparseAttention: inspection.sparse_attention === true,
     qsaCacheSupported: fields(inspection.qsa_cache_layout).tokens_per_block === 4,
     structuredDecisions: inspection.structured_decisions === true,
     ...(architecture === 'lfm3' ? { decisionInspected: true } : {}),
-    decisionMemory: inspection.structured_decisions ? decisionWeightMemory(config, inspection) : undefined,
-    assetKind: components?.component ?? (typeof inspection.asset_kind === 'string' ? inspection.asset_kind : undefined),
+    decisionMemory: inspection.structured_decisions
+      ? decisionWeightMemory(config, inspection)
+      : undefined,
+    assetKind:
+      components?.component ??
+      (typeof inspection.asset_kind === 'string' ? inspection.asset_kind : undefined),
     hasNativeMtp: components?.hasNativeMtp,
     draftTarget: typeof target === 'string' ? target : undefined,
     companionRequired: inspection.gguf_companion_required === true,
@@ -130,8 +175,7 @@ export type ModelSummary = ReturnType<typeof summarizeInspection>;
 
 function metadata(name: string, record: Record<string, unknown>) {
   const shape: number[] = Array.isArray(record.shape) ? record.shape : [];
-  const valid =
-    shape.length > 0 && shape.every((axis) => Number.isSafeInteger(axis) && axis > 0);
+  const valid = shape.length > 0 && shape.every((axis) => Number.isSafeInteger(axis) && axis > 0);
   const dtype = typeof record.dtype === 'string' ? record.dtype : undefined;
   const parameters =
     valid && !(dtype && INTEGER.has(dtype)) ? shape.reduce((total, axis) => total * axis, 1) : 0;

@@ -36,29 +36,41 @@ export class InferenceService {
       this.database = database = new Database(join(directory, 'server.sqlite'));
       this.media = new Media(database, join(directory, 'media'));
       this.downloads = new Downloads(database, join(directory, 'models'), {
-        onComplete: async path => { await this.models.discover(path); },
-        reclaimSpace: (path, required): Promise<void> => this.models.reclaimPrefixSpace(path, required),
+        onComplete: async (path) => {
+          await this.models.discover(path);
+        },
+        reclaimSpace: (path, required): Promise<void> =>
+          this.models.reclaimPrefixSpace(path, required),
       });
       this.voice = new Voice(database, this.downloads);
       if (options.executable && /^tyloi-host(?:\.exe)?$/i.test(basename(options.executable)))
         this.host = new NativeHost();
-      this.hardware = options.hardware ?? (() =>
-        this.host?.hardware() ?? standaloneHardware(options.executable, options.runtimeEnvironment));
+      this.hardware =
+        options.hardware ??
+        (() =>
+          this.host?.hardware() ??
+          standaloneHardware(options.executable, options.runtimeEnvironment));
       this.models = new Models(database, {
         ...options,
-        maxRequests: options.maxRequests ?? (process.platform === 'darwin' ? 8 : /hip/i.test(options.executable ?? '') ? 1 : 4),
+        maxRequests:
+          options.maxRequests ??
+          (process.platform === 'darwin' ? 8 : /hip/i.test(options.executable ?? '') ? 1 : 4),
         roots: options.roots?.length ? options.roots : [join(directory, 'models')],
         cacheDirectory: options.cacheDirectory ?? join(directory, 'cache'),
         profile: options.profile ?? profileFor,
-        realtime: options.realtime ?? (status => openAudio(this.host, () => this.voice.assets(), status)),
+        realtime:
+          options.realtime ?? ((status) => openAudio(this.host, () => this.voice.assets(), status)),
         host: this.host,
         hardware: this.hardware,
         media: this.media,
       });
       this.hub = new Hub({ database });
     } catch (error) {
-      try { database?.close(); }
-      finally { this.lock.release(); }
+      try {
+        database?.close();
+      } finally {
+        this.lock.release();
+      }
       throw error;
     }
   }
@@ -79,13 +91,20 @@ export class InferenceService {
   }
 
   close() {
-    return this.closing ??= (async () => {
+    return (this.closing ??= (async () => {
       const results = await Promise.allSettled([this.models.close(), this.downloads.close()]);
-      if (this.host) results.push(...await Promise.allSettled([this.host.close()]));
-      try { this.database.close(); }
-      finally { this.lock.release(); }
-      const failures = results.filter(result => result.status === 'rejected');
-      if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Could not close inference service');
-    })();
+      if (this.host) results.push(...(await Promise.allSettled([this.host.close()])));
+      try {
+        this.database.close();
+      } finally {
+        this.lock.release();
+      }
+      const failures = results.filter((result) => result.status === 'rejected');
+      if (failures.length)
+        throw new AggregateError(
+          failures.map((result) => result.reason),
+          'Could not close inference service',
+        );
+    })());
   }
 }

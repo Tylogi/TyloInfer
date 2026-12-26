@@ -1,11 +1,7 @@
-
-
-
 import { create } from 'zustand';
 import type { ToastOptions, ToastType, ToastItemData } from '@shared/types/toast';
 
 export type { ToastType, ToastItemData };
-
 
 export interface ShowToastOptions extends ToastOptions {
   type?: ToastType;
@@ -13,20 +9,9 @@ export interface ShowToastOptions extends ToastOptions {
 }
 
 interface ToastState {
-
   toasts: ToastItemData[];
 
-
-
-
-
-
   showToast: (options: ShowToastOptions) => string;
-
-
-
-
-
 
   dismissToast: (id: string, revision?: number) => void;
 
@@ -35,7 +20,6 @@ interface ToastState {
 
 let toastIdCounter = 0;
 let toastRevisionCounter = 0;
-
 
 export const useToastStore = create<ToastState>()((set) => ({
   toasts: [],
@@ -58,66 +42,36 @@ export const useToastStore = create<ToastState>()((set) => ({
   },
   dismissToast: (id, revision) => {
     set((state) => ({
-      toasts: state.toasts.filter((t) => t.id !== id || (revision !== undefined && t.revision !== revision)),
+      toasts: state.toasts.filter(
+        (t) => t.id !== id || (revision !== undefined && t.revision !== revision),
+      ),
     }));
   },
-  clearToasts: () => { set({ toasts: [] }); },
+  clearToasts: () => {
+    set({ toasts: [] });
+  },
 }));
 
-
-
-
 export const toast = {
-
-
-
-
-
-
   error: (message: string, options?: ToastOptions) =>
     useToastStore.getState().showToast({ ...options, type: 'error', message }),
-
-
-
-
-
-
 
   success: (message: string, options?: ToastOptions) =>
     useToastStore.getState().showToast({ ...options, type: 'success', message }),
 
-
-
-
-
-
-
   info: (message: string, options?: ToastOptions) =>
     useToastStore.getState().showToast({ ...options, type: 'info', message }),
-
-
-
-
-
-
 
   warning: (message: string, options?: ToastOptions) =>
     useToastStore.getState().showToast({ ...options, type: 'warning', message }),
 
-
-
-
-
-
   show: (options: ShowToastOptions) => useToastStore.getState().showToast(options),
 
+  dismiss: (id: string) => {
+    useToastStore.getState().dismissToast(id);
+  },
 
-
-
-
-
-  dismiss: (id: string) => { useToastStore.getState().dismissToast(id); },
-
-
-  clear: () => { useToastStore.getState().clearToasts(); },
+  clear: () => {
+    useToastStore.getState().clearToasts();
+  },
 };

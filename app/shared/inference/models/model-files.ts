@@ -37,8 +37,11 @@ export function tqSources(entry: string, paths: unknown): string[] | undefined {
     const part = tqShard(name);
     if (path === entry || !part || part.index < 2 || (main && main.total !== part.total)) continue;
     if (dirname(path) === folder && part.stem === stem) parts.add(path);
-    else if (isSharedTable(name) && stem.startsWith(part.stem.split(/-Engram-/i)[0]! + '-') &&
-             [folder, join(folder, 'Engram'), join(dirname(folder), 'Engram')].includes(dirname(path)))
+    else if (
+      isSharedTable(name) &&
+      stem.startsWith(part.stem.split(/-Engram-/i)[0]! + '-') &&
+      [folder, join(folder, 'Engram'), join(dirname(folder), 'Engram')].includes(dirname(path))
+    )
       parts.add(path);
   }
   return parts.size ? [...parts] : undefined;
@@ -51,7 +54,7 @@ export async function tqManifest(entry: FileEntry, parts?: string[], removable =
     throw new ServerError(409, 'model_shard_missing', 'TQ shard list no longer matches this model');
   for (const path of checked ?? []) {
     if (removable && isSharedTable(basename(path))) continue;
-    const info = await lstat(path).catch(error => {
+    const info = await lstat(path).catch((error) => {
       if (error.code === 'ENOENT' || error.code === 'ENOTDIR')
         throw new ServerError(409, 'model_shard_missing', 'One or more TQ shards are missing');
       throw error;
@@ -72,8 +75,23 @@ export interface FileEntry {
 
 export function storageUnavailable(error: unknown) {
   const code = (error as NodeJS.ErrnoException)?.code;
-  return !!code && ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ESTALE', 'ENODEV',
-    'ENXIO', 'ENOTCONN', 'ENETUNREACH', 'EHOSTUNREACH', 'ETIMEDOUT'].includes(code);
+  return (
+    !!code &&
+    [
+      'ENOENT',
+      'ENOTDIR',
+      'EACCES',
+      'EPERM',
+      'EIO',
+      'ESTALE',
+      'ENODEV',
+      'ENXIO',
+      'ENOTCONN',
+      'ENETUNREACH',
+      'EHOSTUNREACH',
+      'ETIMEDOUT',
+    ].includes(code)
+  );
 }
 
 export async function missing(path: string, kind: 'directory' | 'file') {
@@ -85,11 +103,19 @@ export async function missing(path: string, kind: 'directory' | 'file') {
     if (code !== 'ENOENT' && code !== 'ENOTDIR') return false;
     // An offline drive also reports ENOENT. Only prune a missing child when
     // the enclosing directory is still reachable.
-    return lstat(dirname(path)).then(parent => parent.isDirectory(), () => false);
+    return lstat(dirname(path)).then(
+      (parent) => parent.isDirectory(),
+      () => false,
+    );
   }
 }
 
-async function collect(path: string, info: Stats, files: Map<string, FileEntry>, weightsOnly = false) {
+async function collect(
+  path: string,
+  info: Stats,
+  files: Map<string, FileEntry>,
+  weightsOnly = false,
+) {
   if (info.isSymbolicLink())
     throw new ServerError(409, 'model_symlink', 'Model deletion does not follow symbolic links');
   if (info.isDirectory()) {
@@ -112,12 +138,15 @@ async function collect(path: string, info: Stats, files: Map<string, FileEntry>,
   const filename = (i: number) => {
     const index = String(i).padStart(width, '0');
     const suffix = index + '-of-' + shard.total;
-    return shard.raw ? shard.stem + shard.extension + '.part-' + suffix : shard.stem + '-' + suffix + shard.extension;
+    return shard.raw
+      ? shard.stem + shard.extension + '.part-' + suffix
+      : shard.stem + '-' + suffix + shard.extension;
   };
   // An unpadded series may be opened at its tenth or later part.
   if (shard.raw && width > 1 && !shard.digits.startsWith('0')) {
-    try { await lstat(join(dirname(path), filename(1))); }
-    catch (error) {
+    try {
+      await lstat(join(dirname(path), filename(1)));
+    } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       width = 1;
     }
@@ -125,11 +154,18 @@ async function collect(path: string, info: Stats, files: Map<string, FileEntry>,
   for (let i = 1; i <= shard.count; i++) {
     const name = filename(i);
     const part = join(dirname(path), name);
-    const item = part === path ? info : await lstat(part).catch(error => {
-      if (error.code === 'ENOENT')
-        throw new ServerError(409, 'model_shard_missing', 'One or more GGUF shards are missing');
-      throw error;
-    });
+    const item =
+      part === path
+        ? info
+        : await lstat(part).catch((error) => {
+            if (error.code === 'ENOENT')
+              throw new ServerError(
+                409,
+                'model_shard_missing',
+                'One or more GGUF shards are missing',
+              );
+            throw error;
+          });
     if (!item.isFile() || item.isSymbolicLink())
       throw new ServerError(409, 'model_shard_missing', 'Every GGUF shard must be a regular file');
     files.set(part, { path: part, bytes: item.size, modified: item.mtimeMs, inode: item.ino });
@@ -152,47 +188,69 @@ export async function checkpoint(path: string) {
   let info = await lstat(canonical);
   const tq = info.isFile() && tqShard(basename(canonical));
   if (tq && isSharedTable(basename(canonical)))
-    throw new ServerError(422, 'model_component', 'An Engram table must be loaded with its main model');
+    throw new ServerError(
+      422,
+      'model_component',
+      'An Engram table must be loaded with its main model',
+    );
   if (tq && tq.index !== 1) {
     const base = join(dirname(canonical), tq.stem);
     canonical = base + '-00001-of-' + tq.total + tq.extension;
-    try { info = await lstat(canonical); }
-    catch (error) {
+    try {
+      info = await lstat(canonical);
+    } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       canonical = base + tq.extension;
-      info = await lstat(canonical).catch(error => {
+      info = await lstat(canonical).catch((error) => {
         if (error.code !== 'ENOENT') throw error;
         throw new ServerError(409, 'model_shard_missing', 'Missing first TQ shard');
       });
     }
     if (!info.isFile() || info.isSymbolicLink())
-      throw new ServerError(409, 'model_shard_missing', 'The first TQ shard must be a regular file');
+      throw new ServerError(
+        409,
+        'model_shard_missing',
+        'The first TQ shard must be a regular file',
+      );
   }
   const extension = extname(canonical).toLowerCase();
   let format: 'gguf' | 'tq' | 'safetensors';
   if (info.isDirectory()) {
     const names = await readdir(canonical);
-    if (!names.includes('config.json') || !names.some(name => name.endsWith('.safetensors')))
+    if (!names.includes('config.json') || !names.some((name) => name.endsWith('.safetensors')))
       throw new ServerError(400, 'invalid_model', 'Expected a config.json and safetensors weights');
     format = 'safetensors';
-  } else if (info.isFile() && (extension === '.gguf' || ggufShard(basename(canonical))?.raw)) format = 'gguf';
+  } else if (info.isFile() && (extension === '.gguf' || ggufShard(basename(canonical))?.raw))
+    format = 'gguf';
   else if (info.isFile() && extension === '.tq') format = 'tq';
-  else throw new ServerError(400, 'invalid_model', 'Expected a TQ/GGUF file or a safetensors model directory');
+  else
+    throw new ServerError(
+      400,
+      'invalid_model',
+      'Expected a TQ/GGUF file or a safetensors model directory',
+    );
 
   const manifest = await manifestFor(canonical, info, info.isDirectory());
   const shard = format === 'gguf' ? ggufShard(basename(canonical)) : tq || null;
   return {
     path: shard ? manifest[0]!.path : canonical,
-    name: info.isDirectory() ? basename(canonical) : shard?.stem ?? basename(canonical, extname(canonical)),
-    format, manifest, selectedPart: selected !== canonical ? selected : undefined,
+    name: info.isDirectory()
+      ? basename(canonical)
+      : (shard?.stem ?? basename(canonical, extname(canonical))),
+    format,
+    manifest,
+    selectedPart: selected !== canonical ? selected : undefined,
   };
 }
 
 export async function validateConfig(directory: string) {
   const raw = await readFile(join(directory, 'config.json'), 'utf8');
   let config: unknown;
-  try { config = JSON.parse(raw); }
-  catch { throw new ServerError(400, 'invalid_model', 'Invalid model config JSON'); }
+  try {
+    config = JSON.parse(raw);
+  } catch {
+    throw new ServerError(400, 'invalid_model', 'Invalid model config JSON');
+  }
   if (!config || typeof config !== 'object' || Array.isArray(config))
     throw new ServerError(400, 'invalid_model', 'Model config must be an object');
 }
@@ -201,8 +259,13 @@ export async function removeModelFiles(path: string, files: FileEntry[]) {
   const directory = (await lstat(path)).isDirectory();
   for (const file of files) {
     const current = await lstat(file.path);
-    if (!current.isFile() || current.isSymbolicLink() || current.ino !== file.inode ||
-        current.mtimeMs !== file.modified || current.size !== file.bytes)
+    if (
+      !current.isFile() ||
+      current.isSymbolicLink() ||
+      current.ino !== file.inode ||
+      current.mtimeMs !== file.modified ||
+      current.size !== file.bytes
+    )
       throw new ServerError(409, 'deletion_changed', 'Model files changed during deletion');
     await rm(file.path);
   }

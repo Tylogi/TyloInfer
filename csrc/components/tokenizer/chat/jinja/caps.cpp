@@ -16,29 +16,26 @@ using json = nlohmann::ordered_json;
 namespace jinja {
 
 using caps_json_fn = std::function<json()>;
-using caps_ctx_fn = std::function<void(context &)>;
-using caps_analyze_fn = std::function<void(bool, value &, value &, const std::string &)>;
+using caps_ctx_fn = std::function<void(context&)>;
+using caps_analyze_fn = std::function<void(bool, value&, value&, const std::string&)>;
 
-void caps_apply_preserve_reasoning(jinja::context & ctx, bool enabled) {
-    ctx.set_val("preserve_thinking",         mk_val<value_bool>(enabled));
-    ctx.set_val("clear_thinking",            mk_val<value_bool>(!enabled));
+void caps_apply_preserve_reasoning(jinja::context& ctx, bool enabled) {
+    ctx.set_val("preserve_thinking", mk_val<value_bool>(enabled));
+    ctx.set_val("clear_thinking", mk_val<value_bool>(!enabled));
     ctx.set_val("truncate_history_thinking", mk_val<value_bool>(!enabled));
 }
 
-static void caps_try_execute(jinja::program & prog,
-                             const caps_json_fn & messages_fn,
-                             const caps_ctx_fn & ctx_fn,
-                             const caps_json_fn & tools_fn,
-                             const caps_analyze_fn & analyze_fn) {
+static void caps_try_execute(jinja::program& prog, const caps_json_fn& messages_fn, const caps_ctx_fn& ctx_fn,
+                             const caps_json_fn& tools_fn, const caps_analyze_fn& analyze_fn) {
     context ctx;
     ctx.is_get_stats = true;
-    jinja::global_from_json(ctx, json{
-        {"messages", messages_fn()},
-        {"tools", tools_fn ? tools_fn() : json::array()},
-        {"bos_token", ""},
-        {"eos_token", ""},
-        {"add_generation_prompt", true}
-    }, true);
+    jinja::global_from_json(ctx,
+                            json{{"messages", messages_fn()},
+                                 {"tools", tools_fn ? tools_fn() : json::array()},
+                                 {"bos_token", ""},
+                                 {"eos_token", ""},
+                                 {"add_generation_prompt", true}},
+                            true);
 
     if (ctx_fn) {
         ctx_fn(ctx);
@@ -55,7 +52,7 @@ static void caps_try_execute(jinja::program & prog,
         auto parts = jinja::runtime::gather_string_parts(results);
         result = parts->as_string().str();
         success = true;
-    } catch (const std::exception & e) {
+    } catch (const std::exception& e) {
         JJ_DEBUG("Exception during execution: %s", e.what());
         result = "";
         // ignore exceptions during capability analysis
@@ -65,16 +62,13 @@ static void caps_try_execute(jinja::program & prog,
 }
 
 // for debugging only
-static void caps_print_stats(value & v, const std::string & path) {
+static void caps_print_stats(value& v, const std::string& path) {
     std::string ops;
-    for (const auto & name : v->stats.ops) {
+    for (const auto& name : v->stats.ops) {
         ops += name + " ";
     }
-    JJ_DEBUG("Value %s, type: %s %s, ops: %s",
-                path.c_str(),
-                v->type().c_str(),
-                v->stats.used ? "(used)" : "",
-                ops.c_str());
+    JJ_DEBUG("Value %s, type: %s %s, ops: %s", path.c_str(), v->type().c_str(), v->stats.used ? "(used)" : "",
+             ops.c_str());
 }
 
 std::map<std::string, bool> caps::to_map() const {
@@ -95,17 +89,17 @@ std::map<std::string, bool> caps::to_map() const {
 std::string caps::to_string() const {
     std::ostringstream ss;
     ss << "Caps(\n";
-    for (const auto & [key, value] : to_map()) {
+    for (const auto& [key, value] : to_map()) {
         ss << "  " << key << "=" << (value ? "true" : "false") << "\n";
     }
     ss << ")";
     return ss.str();
 }
 
-caps caps_get(jinja::program & prog) {
+caps caps_get(jinja::program& prog) {
     caps result;
 
-    static const auto has_op = [](value & v, const std::string & op_name) {
+    static const auto has_op = [](value& v, const std::string& op_name) {
         return v->stats.ops.find(op_name) != v->stats.ops.end();
     };
 
@@ -116,17 +110,12 @@ caps caps_get(jinja::program & prog) {
         prog,
         [&]() {
             // messages
-            return json::array({
-                {
-                    {"role", "user"},
-                    {"content", "content"}
-                }
-            });
+            return json::array({{{"role", "user"}, {"content", "content"}}});
         },
         nullptr, // ctx_fn
         nullptr, // tools_fn
-        [&](bool success, value & messages, value &, const std::string &) {
-            auto & content = messages->at(0)->at("content");
+        [&](bool success, value& messages, value&, const std::string&) {
+            auto& content = messages->at(0)->at("content");
             caps_print_stats(content, "messages[0].content");
             if (has_op(content, "selectattr") || has_op(content, "array_access")) {
                 // accessed as an array
@@ -136,8 +125,7 @@ caps caps_get(jinja::program & prog) {
                 // failed to execute with content as string
                 result.supports_string_content = false;
             }
-        }
-    );
+        });
 
     JJ_DEBUG("%s\n", ">>> Running capability check: system prompt");
 
@@ -147,26 +135,19 @@ caps caps_get(jinja::program & prog) {
         [&]() {
             // messages
             return json::array({
-                {
-                    {"role", "system"},
-                    {"content", "System message"}
-                },
-                {
-                    {"role", "user"},
-                    {"content", "User message"}
-                },
+                {{"role", "system"}, {"content", "System message"}},
+                {{"role", "user"}, {"content", "User message"}},
             });
         },
         nullptr, // ctx_fn
         nullptr, // tools_fn
-        [&](bool, value & messages, value &, const std::string &) {
-            auto & content = messages->at(0)->at("content");
+        [&](bool, value& messages, value&, const std::string&) {
+            auto& content = messages->at(0)->at("content");
             caps_print_stats(content, "messages[0].content");
             if (!content->stats.used) {
                 result.supports_system_role = false;
             }
-        }
-    );
+        });
 
     JJ_DEBUG("%s\n", ">>> Running capability check: non-leading system prompt");
 
@@ -174,25 +155,16 @@ caps caps_get(jinja::program & prog) {
         prog,
         [&]() {
             return json::array({
-                {
-                    {"role", "user"},
-                    {"content", "User message"}
-                },
-                {
-                    {"role", "system"},
-                    {"content", "Late system message"}
-                },
+                {{"role", "user"}, {"content", "User message"}},
+                {{"role", "system"}, {"content", "Late system message"}},
             });
         },
-        nullptr,
-        nullptr,
-        [&](bool success, value & messages, value &, const std::string &) {
-            auto & content = messages->at(1)->at("content");
+        nullptr, nullptr,
+        [&](bool success, value& messages, value&, const std::string&) {
+            auto& content = messages->at(1)->at("content");
             caps_print_stats(content, "messages[1].content");
-            result.supports_non_leading_system =
-                success && content->stats.used;
-        }
-    );
+            result.supports_non_leading_system = success && content->stats.used;
+        });
 
     JJ_DEBUG("%s\n", ">>> Running capability check: multiple system prompts");
 
@@ -200,32 +172,20 @@ caps caps_get(jinja::program & prog) {
         prog,
         [&]() {
             return json::array({
-                {
-                    {"role", "system"},
-                    {"content", "First system message"}
-                },
-                {
-                    {"role", "system"},
-                    {"content", "Second system message"}
-                },
-                {
-                    {"role", "user"},
-                    {"content", "User message"}
-                },
+                {{"role", "system"}, {"content", "First system message"}},
+                {{"role", "system"}, {"content", "Second system message"}},
+                {{"role", "user"}, {"content", "User message"}},
             });
         },
-        nullptr,
-        nullptr,
-        [&](bool success, value & messages, value &, const std::string &) {
-            auto & first_content = messages->at(0)->at("content");
-            auto & second_content = messages->at(1)->at("content");
+        nullptr, nullptr,
+        [&](bool success, value& messages, value&, const std::string&) {
+            auto& first_content = messages->at(0)->at("content");
+            auto& second_content = messages->at(1)->at("content");
             caps_print_stats(first_content, "messages[0].content");
             caps_print_stats(second_content, "messages[1].content");
             result.supports_multiple_system_messages =
-                success && first_content->stats.used &&
-                second_content->stats.used;
-        }
-    );
+                success && first_content->stats.used && second_content->stats.used;
+        });
 
     JJ_DEBUG("%s\n", ">>> Running capability check: single tool with object arguments support");
 
@@ -239,31 +199,13 @@ caps caps_get(jinja::program & prog) {
                     {"role", "user"},
                     {"content", "User message"},
                 },
-                {
-                    {"role", "assistant"},
-                    {"content", ""}, // Some templates expect content to be empty with tool calls
-                    {"tool_calls", json::array({
-                        {
-                            {"id", "call00001"},
-                            {"type", "function"},
-                            {"function", {
-                                {"name", "tool1"},
-                                {"arguments", {
-                                    {"arg", "value"}
-                                }}
-                            }}
-                        }
-                    })}
-                },
-                {
-                    {"role", "tool"},
-                    {"content", "Tool response"},
-                    {"tool_call_id", "call00001"}
-                },
-                {
-                    {"role", "assistant"},
-                    {"content", "The tool response was 'tool response'"}
-                },
+                {{"role", "assistant"},
+                 {"content", ""}, // Some templates expect content to be empty with tool calls
+                 {"tool_calls", json::array({{{"id", "call00001"},
+                                              {"type", "function"},
+                                              {"function", {{"name", "tool1"}, {"arguments", {{"arg", "value"}}}}}}})}},
+                {{"role", "tool"}, {"content", "Tool response"}, {"tool_call_id", "call00001"}},
+                {{"role", "assistant"}, {"content", "The tool response was 'tool response'"}},
                 {
                     {"role", "user"},
                     {"content", "User message"},
@@ -277,49 +219,53 @@ caps caps_get(jinja::program & prog) {
                 {
                     {"name", "tool"},
                     {"type", "function"},
-                    {"function", {
-                        {"name", "tool1"},
-                        {"description", "Tool description"},
-                        {"parameters", {
-                            {"type", "object"},
-                            {"properties", {
-                                {"arg", {
-                                    {"type", "string"},
-                                    {"description", "Arg description"},
-                                }},
-                            }},
-                            {"required", json::array({ "arg" })},
-                        }},
-                    }},
+                    {"function",
+                     {
+                         {"name", "tool1"},
+                         {"description", "Tool description"},
+                         {"parameters",
+                          {
+                              {"type", "object"},
+                              {"properties",
+                               {
+                                   {"arg",
+                                    {
+                                        {"type", "string"},
+                                        {"description", "Arg description"},
+                                    }},
+                               }},
+                              {"required", json::array({"arg"})},
+                          }},
+                     }},
                 },
             });
         },
-        [&](bool success, value & messages, value & tools, const std::string &) {
+        [&](bool success, value& messages, value& tools, const std::string&) {
             if (!success) {
                 return; // Nothing can be inferred
             }
 
-            auto & tool_name = tools->at(0)->at("function")->at("name");
+            auto& tool_name = tools->at(0)->at("function")->at("name");
             caps_print_stats(tool_name, "tools[0].function.name");
             caps_print_stats(tools, "tools");
             if (!tool_name->stats.used) {
                 result.supports_tools = false;
             }
 
-            auto & tool_calls = messages->at(1)->at("tool_calls");;
+            auto& tool_calls = messages->at(1)->at("tool_calls");
+            ;
             caps_print_stats(tool_calls, "messages[1].tool_calls");
             if (!tool_calls->stats.used) {
                 result.supports_tool_calls = false;
                 return;
             }
 
-            auto & tool_arg = tool_calls->at(0)->at("function")->at("arguments")->at("arg");
+            auto& tool_arg = tool_calls->at(0)->at("function")->at("arguments")->at("arg");
             caps_print_stats(tool_arg, "messages[1].tool_calls[0].function.arguments.arg");
             if (tool_arg->stats.used) {
                 result.supports_object_arguments = true;
             }
-        }
-    );
+        });
 
     if (!result.supports_object_arguments) {
         JJ_DEBUG("%s\n", ">>> Running capability check: single tool with string arguments support");
@@ -334,29 +280,14 @@ caps caps_get(jinja::program & prog) {
                         {"role", "user"},
                         {"content", "User message"},
                     },
-                    {
-                        {"role", "assistant"},
-                        {"content", ""}, // Some templates expect content to be empty with tool calls
-                        {"tool_calls", json::array({
-                            {
-                                {"id", "call00001"},
-                                {"type", "function"},
-                                {"function", {
-                                    {"name", "tool1"},
-                                    {"arguments", R"({"arg": "value"})"}
-                                }}
-                            }
-                        })}
-                    },
-                    {
-                        {"role", "tool"},
-                        {"content", "Tool response"},
-                        {"tool_call_id", "call00001"}
-                    },
-                    {
-                        {"role", "assistant"},
-                        {"content", "The tool response was 'tool response'"}
-                    },
+                    {{"role", "assistant"},
+                     {"content", ""}, // Some templates expect content to be empty with tool calls
+                     {"tool_calls",
+                      json::array({{{"id", "call00001"},
+                                    {"type", "function"},
+                                    {"function", {{"name", "tool1"}, {"arguments", R"({"arg": "value"})"}}}}})}},
+                    {{"role", "tool"}, {"content", "Tool response"}, {"tool_call_id", "call00001"}},
+                    {{"role", "assistant"}, {"content", "The tool response was 'tool response'"}},
                     {
                         {"role", "user"},
                         {"content", "User message"},
@@ -370,45 +301,48 @@ caps caps_get(jinja::program & prog) {
                     {
                         {"name", "tool"},
                         {"type", "function"},
-                        {"function", {
-                            {"name", "tool1"},
-                            {"description", "Tool description"},
-                            {"parameters", {
-                                {"type", "object"},
-                                {"properties", {
-                                    {"arg", {
-                                        {"type", "string"},
-                                        {"description", "Arg description"},
-                                    }},
-                                }},
-                                {"required", json::array({ "arg" })},
-                            }},
-                        }},
+                        {"function",
+                         {
+                             {"name", "tool1"},
+                             {"description", "Tool description"},
+                             {"parameters",
+                              {
+                                  {"type", "object"},
+                                  {"properties",
+                                   {
+                                       {"arg",
+                                        {
+                                            {"type", "string"},
+                                            {"description", "Arg description"},
+                                        }},
+                                   }},
+                                  {"required", json::array({"arg"})},
+                              }},
+                         }},
                     },
                 });
             },
-            [&](bool success, value & messages, value & tools, const std::string &) {
+            [&](bool success, value& messages, value& tools, const std::string&) {
                 if (!success) {
                     result.supports_tool_calls = false;
                     result.supports_tools = false;
                     return;
                 }
 
-                auto & tool_name = tools->at(0)->at("function")->at("name");
+                auto& tool_name = tools->at(0)->at("function")->at("name");
                 caps_print_stats(tool_name, "tools[0].function.name");
                 caps_print_stats(tools, "tools");
                 if (!tool_name->stats.used) {
                     result.supports_tools = false;
                 }
 
-                auto & tool_calls = messages->at(1)->at("tool_calls");
+                auto& tool_calls = messages->at(1)->at("tool_calls");
                 caps_print_stats(tool_calls, "messages[1].tool_calls");
                 if (!tool_calls->stats.used) {
                     result.supports_tool_calls = false;
                     return;
                 }
-            }
-        );
+            });
     }
 
     JJ_DEBUG("%s\n", ">>> Running capability check: parallel tool support");
@@ -428,37 +362,16 @@ caps caps_get(jinja::program & prog) {
                     {"role", "user"},
                     {"content", "User message"},
                 },
-                {
-                    {"role", "assistant"},
-                    {"content", ""}, // Some templates expect content to be empty with tool calls
-                    {"tool_calls", json::array({
-                        {
-                            {"id", "call00001"},
-                            {"type", "function"},
-                            {"function", {
-                                {"name", "tool1"},
-                                {"arguments", args}
-                            }}
-                        },
-                        {
-                            {"id", "call00002"},
-                            {"type", "function"},
-                            {"function", {
-                                {"name", "tool1"},
-                                {"arguments", args}
-                            }}
-                        }
-                    })}
-                },
-                {
-                    {"role", "tool"},
-                    {"content", "Tool response"},
-                    {"tool_call_id", "call00001"}
-                },
-                {
-                    {"role", "assistant"},
-                    {"content", "The tool response was 'tool response'"}
-                },
+                {{"role", "assistant"},
+                 {"content", ""}, // Some templates expect content to be empty with tool calls
+                 {"tool_calls", json::array({{{"id", "call00001"},
+                                              {"type", "function"},
+                                              {"function", {{"name", "tool1"}, {"arguments", args}}}},
+                                             {{"id", "call00002"},
+                                              {"type", "function"},
+                                              {"function", {{"name", "tool1"}, {"arguments", args}}}}})}},
+                {{"role", "tool"}, {"content", "Tool response"}, {"tool_call_id", "call00001"}},
+                {{"role", "assistant"}, {"content", "The tool response was 'tool response'"}},
                 {
                     {"role", "user"},
                     {"content", "User message"},
@@ -472,40 +385,43 @@ caps caps_get(jinja::program & prog) {
                 {
                     {"name", "tool"},
                     {"type", "function"},
-                    {"function", {
-                        {"name", "tool1"},
-                        {"description", "Tool description"},
-                        {"parameters", {
-                            {"type", "object"},
-                            {"properties", {
-                                {"arg", {
-                                    {"type", "string"},
-                                    {"description", "Arg description"},
-                                }},
-                            }},
-                            {"required", json::array({ "arg" })},
-                        }},
-                    }},
+                    {"function",
+                     {
+                         {"name", "tool1"},
+                         {"description", "Tool description"},
+                         {"parameters",
+                          {
+                              {"type", "object"},
+                              {"properties",
+                               {
+                                   {"arg",
+                                    {
+                                        {"type", "string"},
+                                        {"description", "Arg description"},
+                                    }},
+                               }},
+                              {"required", json::array({"arg"})},
+                          }},
+                     }},
                 },
             });
         },
-        [&](bool success, value & messages, value &, const std::string &) {
+        [&](bool success, value& messages, value&, const std::string&) {
             if (!success) {
                 result.supports_parallel_tool_calls = false;
                 return;
             }
 
-            auto & tool_calls = messages->at(1)->at("tool_calls");
+            auto& tool_calls = messages->at(1)->at("tool_calls");
             caps_print_stats(tool_calls, "messages[1].tool_calls");
 
             // check for second tool call usage
-            auto & tool_call_1 = tool_calls->at(1)->at("function");
+            auto& tool_call_1 = tool_calls->at(1)->at("function");
             caps_print_stats(tool_call_1, "messages[1].tool_calls[1].function");
             if (!tool_call_1->stats.used) {
                 result.supports_parallel_tool_calls = false;
             }
-        }
-    );
+        });
 
     JJ_DEBUG("%s\n", ">>> Running capability check: preserve reasoning");
 
@@ -516,42 +432,25 @@ caps caps_get(jinja::program & prog) {
         [&]() {
             // messages
             return json::array({
-                {
-                    {"role", "user"},
-                    {"content", "User message"}
-                },
-                {
-                    {"role", "assistant"},
-                    {"content", "Assistant message"},
-                    // check of reasoning_content deeper in the history, not just the last assistant message
-                    {"reasoning_content", reasoning_placeholder}
-                },
-                {
-                    {"role", "user"},
-                    {"content", "User message"}
-                },
-                {
-                    {"role", "assistant"},
-                    {"content", "Assistant message"},
-                    {"reasoning_content", "Reasoning content"}
-                },
-                {
-                    {"role", "user"},
-                    {"content", "User message"}
-                },
+                {{"role", "user"}, {"content", "User message"}},
+                {{"role", "assistant"},
+                 {"content", "Assistant message"},
+                 // check of reasoning_content deeper in the history, not just the last assistant message
+                 {"reasoning_content", reasoning_placeholder}},
+                {{"role", "user"}, {"content", "User message"}},
+                {{"role", "assistant"}, {"content", "Assistant message"}, {"reasoning_content", "Reasoning content"}},
+                {{"role", "user"}, {"content", "User message"}},
             });
         },
-        [&](context & ctx) {
-            caps_apply_preserve_reasoning(ctx, true);
-        },
+        [&](context& ctx) { caps_apply_preserve_reasoning(ctx, true); },
         nullptr, // tools_fn
-        [&](bool, value &, value &, const std::string & output) {
-            // note: we cannot use stats here because the reasoning_content may be used for "if" condition test, but not actually outputted in the final result
+        [&](bool, value&, value&, const std::string& output) {
+            // note: we cannot use stats here because the reasoning_content may be used for "if" condition test, but not
+            // actually outputted in the final result
             if (output.find(reasoning_placeholder) != std::string::npos) {
                 result.supports_preserve_reasoning = true;
             }
-        }
-    );
+        });
 
     JJ_DEBUG("%s\n", result.to_string().c_str());
 

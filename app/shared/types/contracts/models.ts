@@ -1,5 +1,3 @@
-
-
 export interface ModelArtifact {
   id: string;
   name: string;
@@ -219,7 +217,8 @@ export interface HubModelSearchPage {
 
 export interface ModelConfigurationStatus {
   status: 'recommended' | 'warning' | 'unknown';
-  recommendation: 'three_stars' | 'two_stars' | 'one_star' | 'caution' | 'not_recommended' | 'unknown';
+  recommendation:
+    'three_stars' | 'two_stars' | 'one_star' | 'caution' | 'not_recommended' | 'unknown';
   required_memory_bytes?: number | null;
   available_memory_bytes?: number | null;
   reasons: string[];
@@ -283,7 +282,14 @@ export interface ModelParameterBreakdown {
 export interface ModelCacheProfile {
   max_context: number;
   fixed_bytes: number;
-  fixed_components?: Array<{ group: string; name: string; layers?: number | null; bytes: number; int8_bytes?: number; max_rows?: number }>;
+  fixed_components?: Array<{
+    group: string;
+    name: string;
+    layers?: number | null;
+    bytes: number;
+    int8_bytes?: number;
+    max_rows?: number;
+  }>;
   packed_kv_group?: number;
   components: {
     group?: string | null;
@@ -312,7 +318,14 @@ export interface ModelAttentionProfile {
 export interface HubModelInfo extends HubModelSummary {
   capabilities?: string[];
   revision: string;
-  files: { name: string; byte_size: number; sha256?: string | null; weight_bytes?: number | null; weight_bytes_by_dtype?: Record<string, number>; ssd_ple_bytes?: number | null }[];
+  files: {
+    name: string;
+    byte_size: number;
+    sha256?: string | null;
+    weight_bytes?: number | null;
+    weight_bytes_by_dtype?: Record<string, number>;
+    ssd_ple_bytes?: number | null;
+  }[];
   tags: string[];
   license?: string | null;
   library?: string | null;

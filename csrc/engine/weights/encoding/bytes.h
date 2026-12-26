@@ -6,8 +6,7 @@
 
 namespace tyloi::encoding {
 
-template <typename T>
-void append_little(std::vector<std::byte>& destination, T value) {
+template <typename T> void append_little(std::vector<std::byte>& destination, T value) {
     using Unsigned = std::make_unsigned_t<T>;
     const auto bits = static_cast<Unsigned>(value);
     for (std::size_t index = 0; index < sizeof(T); ++index) {

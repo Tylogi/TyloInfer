@@ -9,10 +9,15 @@ import { useSettings } from '../settings/SettingsProvider';
 import type { DownloadOrigin } from './ModelBrowser';
 import { useConnectionScope } from '../../app/useConnectionScope';
 
-export { isModelDownload, isActiveDownload, downloadProgress, downloadEtaSeconds } from '@shared/features/models/DownloadQueueView';
+export {
+  isModelDownload,
+  isActiveDownload,
+  downloadProgress,
+  downloadEtaSeconds,
+} from '@shared/features/models/DownloadQueueView';
 interface DownloadQueueProps {
   jobs: JobResource[];
-  onJobCreated(job: JobResource, origin: DownloadOrigin): void;
+  onJobCreated: (job: JobResource, origin: DownloadOrigin) => void;
 }
 
 export function DownloadQueue({ jobs, onJobCreated }: DownloadQueueProps) {
@@ -21,7 +26,6 @@ export function DownloadQueue({ jobs, onJobCreated }: DownloadQueueProps) {
   const addJob = useJobStore((state) => state.addJob);
   const [busyId, setBusyId] = useState<string | null>(null);
 
-
   async function act(job: JobResource, retry: boolean, origin: DownloadOrigin) {
     const current = connectionScope();
     if (busyId) return;
@@ -29,7 +33,8 @@ export function DownloadQueue({ jobs, onJobCreated }: DownloadQueueProps) {
     try {
       const next = retry ? await jobsApi.retryJob(job.id) : await jobsApi.cancelJob(job.id);
       if (!current()) return;
-      if (retry && next.id !== job.id) onJobCreated(next, origin); else addJob(next);
+      if (retry && next.id !== job.id) onJobCreated(next, origin);
+      else addJob(next);
     } catch (cause) {
       if (current()) toast.error(errorMessage(cause, tr));
     } finally {
@@ -44,10 +49,27 @@ export function DownloadQueue({ jobs, onJobCreated }: DownloadQueueProps) {
     try {
       await jobsApi.deleteJob(job.id);
       if (!current()) return;
-      useJobStore.getState().setJobs(useJobStore.getState().jobs.filter((item) => item.id !== job.id));
-    } catch (cause) { if (current()) toast.error(errorMessage(cause, tr)); }
-    finally { if (current()) setBusyId(null); }
+      useJobStore
+        .getState()
+        .setJobs(useJobStore.getState().jobs.filter((item) => item.id !== job.id));
+    } catch (cause) {
+      if (current()) toast.error(errorMessage(cause, tr));
+    } finally {
+      if (current()) setBusyId(null);
+    }
   }
 
-  return <DownloadQueueView jobs={jobs} busyId={busyId} onAction={(job, retry, origin) => { void act(job, retry, origin); }} onRemove={job => { void remove(job); }} tr={tr} />;
+  return (
+    <DownloadQueueView
+      jobs={jobs}
+      busyId={busyId}
+      onAction={(job, retry, origin) => {
+        void act(job, retry, origin);
+      }}
+      onRemove={(job) => {
+        void remove(job);
+      }}
+      tr={tr}
+    />
+  );
 }

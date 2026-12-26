@@ -14,7 +14,9 @@
 #include <utility>
 #include <vector>
 
-namespace tyloi::state::qsa { struct Session; }
+namespace tyloi::state::qsa {
+struct Session;
+}
 
 namespace tyloi::ops {
 
@@ -34,29 +36,29 @@ struct QsaWeights {
     bool split_indexer() const { return split_index_projection[0].defined(); }
     bool valid_input_projections() const {
         return split_indexer() == split_index_projection[1].defined() &&
-            input_projection.size() == 3u + !split_indexer() + has_gate;
+               input_projection.size() == 3u + !split_indexer() + has_gate;
     }
     Tensor project_indexer(const Tensor& input) const {
-        if (!split_indexer()) return projection.project(input, input_projection[3]);
+        if (!split_indexer())
+            return projection.project(input, input_projection[3]);
         const auto fp32 = cast(input, kFloat32);
-        const std::array<Tensor, 2> parts{
-            projection.project(fp32, split_index_projection[0]), projection.project(fp32, split_index_projection[1])};
+        const std::array<Tensor, 2> parts{projection.project(fp32, split_index_projection[0]),
+                                          projection.project(fp32, split_index_projection[1])};
         return cat(parts, -1);
     }
-    Tensor index_key(const Tensor& projected, std::int64_t query_width, std::int64_t width,
-                     double eps) const {
+    Tensor index_key(const Tensor& projected, std::int64_t query_width, std::int64_t width, double eps) const {
         return normalize_index_key(slice(projected, -1, query_width, query_width + width), eps);
     }
-    Tensor project_index_key(const Tensor& input, std::int64_t query_width, std::int64_t width,
-                             double eps) const {
-        if (!split_indexer()) return index_key(project_indexer(input), query_width, width, eps);
+    Tensor project_index_key(const Tensor& input, std::int64_t query_width, std::int64_t width, double eps) const {
+        if (!split_indexer())
+            return index_key(project_indexer(input), query_width, width, eps);
         return normalize_index_key(projection.project(cast(input, kFloat32), split_index_projection[1]), eps);
     }
 
-private:
+  private:
     Tensor normalize_index_key(const Tensor& key, double eps) const {
-        return index_pre_key_norm.defined()
-            ? rms_norm(contiguous(key), index_pre_key_norm, eps, 0.0, key.scalar_type()) : key;
+        return index_pre_key_norm.defined() ? rms_norm(contiguous(key), index_pre_key_norm, eps, 0.0, key.scalar_type())
+                                            : key;
     }
 };
 
@@ -76,17 +78,18 @@ struct QsaConfig {
 
 /** Execute pooled sparse attention using an independently owned request state. */
 class Qsa {
-public:
+  public:
     /** Own attention cache and backend resources for one request. */
     class State {
-    public:
+      public:
         explicit State(const Qsa& model);
         ~State();
         State(State&&) noexcept;
         State& operator=(State&&) noexcept;
         State(const State&) = delete;
         State& operator=(const State&) = delete;
-    private:
+
+      private:
         struct Impl;
         std::unique_ptr<Impl> impl_;
         friend class Qsa;
@@ -94,19 +97,20 @@ public:
 
     /** Keep staged operands valid across tiles of a single prefill layer. */
     class LayerPrefill {
-    public:
+      public:
         LayerPrefill(State& state, std::int64_t end);
         ~LayerPrefill();
         LayerPrefill(const LayerPrefill&) = delete;
         LayerPrefill& operator=(const LayerPrefill&) = delete;
-    private:
+
+      private:
         struct Impl;
         std::unique_ptr<Impl> impl_;
     };
 
     /** Keep host staging capacity borrowed during prefill, within the supplied states' lifetime. */
     class HostLoan {
-    public:
+      public:
         HostLoan(std::span<State* const> layers, std::size_t base_bytes, std::int64_t end, std::int64_t rows);
         ~HostLoan();
         HostLoan(const HostLoan&) = delete;
@@ -116,7 +120,8 @@ public:
         void prepare();
         /** Retire completed GPU images before returning the expert workspace. */
         void collect();
-    private:
+
+      private:
         struct Impl;
         std::unique_ptr<Impl> impl_;
         std::size_t bytes_;
@@ -124,7 +129,7 @@ public:
 
     /** Plan and prepare graph cache layouts for transient request states. */
     class Graph {
-    public:
+      public:
         /** Describe one request and its attention layers in execution order. */
         struct Request {
             std::vector<std::pair<const Qsa*, State*>> layers;
@@ -135,7 +140,11 @@ public:
             std::int64_t attention_rows = -1;
         };
         /** Describe a request's capacity, private unmanaged growth and pending append kind. */
-        struct Row { std::int64_t capacity = 0; std::size_t growth = 0; int pending_kind = 0; };
+        struct Row {
+            std::int64_t capacity = 0;
+            std::size_t growth = 0;
+            int pending_kind = 0;
+        };
         /** Borrow the supplied operators and states for this plan's lifetime. */
         Graph(std::vector<Request> requests, bool independent);
         ~Graph();
@@ -167,11 +176,12 @@ public:
         /** Inspect a pending append and borrow its storage until the cache is changed. */
         std::pair<int, std::vector<const DenseTensor*>> pending(std::int64_t tokens, std::int64_t offset = 0) const;
         /** Report per-device backing required by this plan without allocating it. */
-        std::vector<std::pair<Device, std::size_t>> growth(
-            std::vector<std::pair<Device, std::size_t>>* pinned_growth = nullptr) const;
+        std::vector<std::pair<Device, std::size_t>>
+        growth(std::vector<std::pair<Device, std::size_t>>* pinned_growth = nullptr) const;
         /** Add fresh per-window CPU indexer publication buffers, only before recording. */
         void add_indexer_capture_growth(std::vector<std::pair<Device, std::size_t>>& growth,
-            std::vector<std::pair<Device, std::size_t>>& pinned_growth, bool allow_mapped = false) const;
+                                        std::vector<std::pair<Device, std::size_t>>& pinned_growth,
+                                        bool allow_mapped = false) const;
         /** Materialize the managed backing after its growth has been admitted. */
         void materialize();
         /** Report whether single-request graph storage must be retired. */
@@ -191,15 +201,22 @@ public:
         void prepare(std::size_t request_index, std::size_t qsa_index, const Tensor& positions) const;
         /** Prepare all attention layers of a request in order. */
         void prepare(std::size_t request_index, const Tensor& positions) const;
-    private:
+
+      private:
         struct Impl;
         std::unique_ptr<Impl> impl_;
     };
 
     /** Own the attention state in a session snapshot. */
-    struct Snapshot { Tensor keys, values, index; std::shared_ptr<const tyloi::state::qsa::Session> ram; };
+    struct Snapshot {
+        Tensor keys, values, index;
+        std::shared_ptr<const tyloi::state::qsa::Session> ram;
+    };
     /** Describe one independently cached graph row. */
-    struct GraphRow { State* state; Tensor positions, cache_positions; };
+    struct GraphRow {
+        State* state;
+        Tensor positions, cache_positions;
+    };
 
     /** Construct attention from its immutable weights and geometry. */
     Qsa(QsaWeights weights, QsaConfig config);
@@ -260,8 +277,8 @@ public:
     /** Reset the request cache and graph views. */
     void reset(State&, bool retain_graph_storage = false) const;
     /** Prepare graph cache storage and pooled positions. */
-    void prepare_graph(State&, const Tensor& positions, std::int64_t capacity,
-        std::int64_t pending_tokens = 0, int host_mode = 0) const;
+    void prepare_graph(State&, const Tensor& positions, std::int64_t capacity, std::int64_t pending_tokens = 0,
+                       int host_mode = 0) const;
     /** Advance the request after a graph replay. */
     // Reports whether advancing the cache may have submitted post-replay device work.
     bool advance_graph(State&, std::int64_t tokens, std::int64_t attention_rows = -1) const;
@@ -272,13 +289,13 @@ public:
     /** Project attention output to model width. */
     Tensor project_output(const Tensor&) const;
     /** Execute attention using request-owned cache and optional projected inputs. */
-    Tensor forward(State&, const Tensor& hidden, const Tensor& positions, const Tensor& full_positions,
-        bool cache, std::vector<Tensor>* selection_trace = nullptr, std::vector<Tensor> projections = {},
-        bool project_output = true, bool history_only = false) const;
+    Tensor forward(State&, const Tensor& hidden, const Tensor& positions, const Tensor& full_positions, bool cache,
+                   std::vector<Tensor>* selection_trace = nullptr, std::vector<Tensor> projections = {},
+                   bool project_output = true, bool history_only = false) const;
     /** Execute attention using prepared graph cache storage. */
     Tensor forward_graph(State&, const Tensor& hidden, const Tensor& positions, const Tensor& cache_positions,
-        std::vector<Tensor> projections = {}, bool project_output = true, bool history_only = false,
-        bool query_tail = false, const Tensor& pool_positions = {}) const;
+                         std::vector<Tensor> projections = {}, bool project_output = true, bool history_only = false,
+                         bool query_tail = false, const Tensor& pool_positions = {}) const;
     /** Project and attend independently cached graph rows without the output projection. */
     Tensor forward_independent_graph(const Tensor& hidden, std::span<const GraphRow> rows) const;
     struct TreeRow {
@@ -289,10 +306,12 @@ public:
         std::int64_t position_delta = 0;
     };
     bool supports_tree(const State&, std::int64_t maximum_path) const noexcept;
-    std::vector<Tensor> forward_tree_batch(std::span<const TreeRow>, bool project_output = true,
-        int tuned_width = 0, std::span<const Tensor> packed_projections = {}, Tensor* packed_output = nullptr) const;
+    std::vector<Tensor> forward_tree_batch(std::span<const TreeRow>, bool project_output = true, int tuned_width = 0,
+                                           std::span<const Tensor> packed_projections = {},
+                                           Tensor* packed_output = nullptr) const;
     void resolve_tree(State&, int node) const;
-private:
+
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

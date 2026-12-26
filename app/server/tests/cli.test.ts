@@ -1,24 +1,24 @@
-import test from "node:test";
-import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { createInterface } from "node:readline";
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createInterface } from 'node:readline';
 
-const main = fileURLToPath(new URL("../main.ts", import.meta.url));
+const main = fileURLToPath(new URL('../main.ts', import.meta.url));
 async function start(directory: string) {
   const child = spawn(
     process.execPath,
-    [main, "--data-dir", directory, "--port", "0", "--exit-on-stdin-close"],
-    { stdio: "pipe" },
+    [main, '--data-dir', directory, '--port', '0', '--exit-on-stdin-close'],
+    { stdio: 'pipe' },
   );
-  const closed = once(child, "close");
+  const closed = once(child, 'close');
   const lines = createInterface({ input: child.stdout });
-  let error = "";
-  child.stderr.on("data", (chunk) => {
+  let error = '';
+  child.stderr.on('data', (chunk) => {
     error += chunk;
   });
   const listening = await new Promise<{
@@ -27,20 +27,20 @@ async function start(directory: string) {
     server: string;
   }>((resolve, reject) => {
     const timeout = setTimeout(() => {
-      child.kill("SIGKILL");
-      reject(new Error("Server startup timed out"));
+      child.kill('SIGKILL');
+      reject(new Error('Server startup timed out'));
     }, 10000);
-    child.once("error", reject);
-    child.once("close", (code) => {
+    child.once('error', reject);
+    child.once('close', (code) => {
       clearTimeout(timeout);
       reject(new Error(`Server exited ${code}: ${error}`));
     });
-    lines.once("line", (line) => {
+    lines.once('line', (line) => {
       clearTimeout(timeout);
       try {
         resolve(JSON.parse(line));
       } catch (e) {
-        reject(e);
+        reject(new Error('Invalid server startup message', { cause: e }));
       }
     });
   });
@@ -48,42 +48,33 @@ async function start(directory: string) {
   return { child, closed, listening };
 }
 
-test("CLI starts TS Server, refuses another owner, and recovers after process exit", async () => {
-  const home = await mkdtemp(join(tmpdir(), "tylo-cli-"));
-  const directory = join(home, ".tyloinfer");
+test('CLI starts TS Server, refuses another owner, and recovers after process exit', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'tylo-cli-'));
+  const directory = join(home, '.tyloinfer');
   let running: Awaited<ReturnType<typeof start>> | undefined;
   try {
-    const help = spawnSync(process.execPath, [main, "--help"], {
-      encoding: "utf8",
+    const help = spawnSync(process.execPath, [main, '--help'], {
+      encoding: 'utf8',
     });
     assert.equal(help.status, 0);
     assert.match(help.stdout, /TyloInfer TS Server/);
-    assert.notEqual(
-      spawnSync(process.execPath, [main, "--downloads", "disabled"]).status,
-      0,
-    );
+    assert.notEqual(spawnSync(process.execPath, [main, '--downloads', 'disabled']).status, 0);
     running = await start(directory);
-    const health = await fetch(
-      `http://${running.listening.host}:${running.listening.port}/health`,
-    );
+    const health = await fetch(`http://${running.listening.host}:${running.listening.port}/health`);
     const identity = await health.json();
     assert.equal(identity.server, running.listening.server);
     assert.equal(identity.pid, running.child.pid);
-    const duplicate = spawnSync(
-      process.execPath,
-      [main, "--port", "0"],
-      {
-        env: { ...process.env, HOME: home, USERPROFILE: home },
-        encoding: "utf8",
-        timeout: 10000,
-      },
-    );
+    const duplicate = spawnSync(process.execPath, [main, '--port', '0'], {
+      env: { ...process.env, HOME: home, USERPROFILE: home },
+      encoding: 'utf8',
+      timeout: 10000,
+    });
     assert.notEqual(duplicate.status, 0);
     assert.match(duplicate.stderr, /Another TyloInfer process/);
-    running.child.kill("SIGKILL");
+    running.child.kill('SIGKILL');
     await running.closed;
     running = await start(directory);
-    running.child.kill("SIGTERM");
+    running.child.kill('SIGTERM');
     const terminated = await running.closed;
     if (process.platform === 'win32') assert.equal(terminated[1], 'SIGTERM');
     else assert.equal(terminated[0], 0);
@@ -93,36 +84,59 @@ test("CLI starts TS Server, refuses another owner, and recovers after process ex
     assert.equal(code, 0);
   } finally {
     if (running?.child.exitCode === null && running.child.signalCode === null) {
-      running.child.kill("SIGKILL");
+      running.child.kill('SIGKILL');
       await running.closed;
     }
     await rm(home, { recursive: true, force: true });
   }
 });
 
-test("CLI stops during the initial scan without opening a listener or retaining the data directory", { timeout: 15_000 }, async t => {
-  const directory = await mkdtemp(join(tmpdir(), "tylo-cli-early-"));
-  const models = join(directory, "models");
-  await mkdir(models);
-  await writeFile(join(models, "fixture.tq"), "weights");
-  const inspector = join(directory, "inspect.mjs");
-  await writeFile(inspector, "setTimeout(() => console.log('{}'), 4000);");
-  const child = spawn(process.execPath, [main, "--data-dir", directory, "--port", "0",
-    "--runtime", process.execPath, "--runtime-argument", inspector, "--exit-on-stdin-close"], { stdio: "pipe" });
-  const closed = once(child, "close");
-  t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    await closed;
-    await rm(directory, { recursive: true, force: true });
-  });
-  let output = "", error = "";
-  child.stdout.on("data", data => { output += data; });
-  child.stderr.on("data", data => { error += data; });
-  child.stdin.end();
-  const [code] = await closed;
-  assert.equal(code, 0, error);
-  assert.equal(output, "");
-  const next = await start(directory);
-  next.child.stdin.end();
-  assert.equal((await next.closed)[0], 0);
-});
+test(
+  'CLI stops during the initial scan without opening a listener or retaining the data directory',
+  { timeout: 15_000 },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'tylo-cli-early-'));
+    const models = join(directory, 'models');
+    await mkdir(models);
+    await writeFile(join(models, 'fixture.tq'), 'weights');
+    const inspector = join(directory, 'inspect.mjs');
+    await writeFile(inspector, "setTimeout(() => console.log('{}'), 4000);");
+    const child = spawn(
+      process.execPath,
+      [
+        main,
+        '--data-dir',
+        directory,
+        '--port',
+        '0',
+        '--runtime',
+        process.execPath,
+        '--runtime-argument',
+        inspector,
+        '--exit-on-stdin-close',
+      ],
+      { stdio: 'pipe' },
+    );
+    const closed = once(child, 'close');
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await closed;
+      await rm(directory, { recursive: true, force: true });
+    });
+    let output = '',
+      error = '';
+    child.stdout.on('data', (data) => {
+      output += data;
+    });
+    child.stderr.on('data', (data) => {
+      error += data;
+    });
+    child.stdin.end();
+    const [code] = await closed;
+    assert.equal(code, 0, error);
+    assert.equal(output, '');
+    const next = await start(directory);
+    next.child.stdin.end();
+    assert.equal((await next.closed)[0], 0);
+  },
+);

@@ -24,9 +24,8 @@ Tensor as_embeddings(const Prepared& prompt, const Tensor& features, std::int64_
 
 } // namespace
 
-StepSequence<Prepared> encode_cached(StepSequence<Tensor> encoder, cache::Media& images,
-        std::string key, std::int64_t rows, std::int64_t width, Tensor& features,
-        bool multi_media) {
+StepSequence<Prepared> encode_cached(StepSequence<Tensor> encoder, cache::Media& images, std::string key,
+                                     std::int64_t rows, std::int64_t width, Tensor& features, bool multi_media) {
     if (!multi_media) {
         const std::array<std::string, 1> current{key};
         images.retain(current);
@@ -40,9 +39,12 @@ StepSequence<Prepared> encode_cached(StepSequence<Tensor> encoder, cache::Media&
     while (auto step = encoder.next()) {
         if (step.layer || step.graph)
             throw std::logic_error("vision encoding does not support layer or graph events");
-        if (step.workspace) co_yield *step.workspace;
-        else if (step.value) result = std::move(*step.value);
-        else co_yield step.state;
+        if (step.workspace)
+            co_yield *step.workspace;
+        else if (step.value)
+            result = std::move(*step.value);
+        else
+            co_yield step.state;
     }
     validate(result, rows, width);
     images.store(std::move(key), result);

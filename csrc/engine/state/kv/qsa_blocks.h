@@ -32,7 +32,7 @@ struct QsaKvStoreStats {
 };
 
 class QsaKvStore {
-public:
+  public:
     struct Block;
     using BlockPtr = std::shared_ptr<const Block>;
 
@@ -46,8 +46,12 @@ public:
     std::shared_ptr<const std::vector<std::uint8_t>> read(const BlockPtr& block);
     // Read into caller-owned storage without allocating or populating the
     // pageable read cache. Existing pending/hot images remain valid sources.
-    void read_into(const BlockPtr& block,std::uint8_t* destination,std::size_t bytes);
-    struct ReadRequest {BlockPtr block;std::uint8_t* destination;std::size_t bytes;};
+    void read_into(const BlockPtr& block, std::uint8_t* destination, std::size_t bytes);
+    struct ReadRequest {
+        BlockPtr block;
+        std::uint8_t* destination;
+        std::size_t bytes;
+    };
     // Independent destinations, with all blocks belonging to this store.
     // Sequential contiguous file/destination spans read directly into caller
     // storage. Scatter reads retain bounded workspace and amplification;
@@ -58,7 +62,7 @@ public:
     QsaKvStoreStats stats() const;
     const QsaKvStoreConfig& config() const noexcept;
 
-private:
+  private:
     struct Impl;
     std::shared_ptr<Impl> impl_;
 };

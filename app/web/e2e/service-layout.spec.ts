@@ -2,7 +2,9 @@ import { expect, test } from '@playwright/test';
 import { mockStudioServer, checkpoint } from './mockServer';
 for (const language of ['zh-CN', 'en'] as const) {
   const zh = language === 'zh-CN';
-  test(`service layout keeps the model, port, authentication and switches accessible (${language})`, async ({ page }, testInfo) => {
+  test(`service layout keeps the model, port, authentication and switches accessible (${language})`, async ({
+    page,
+  }, testInfo) => {
     const longName = 'Qwen3.8-Flash-Next-EWQ-MFQ-S4-L-MHC-NINT-LMHead8-MTP8';
     await mockStudioServer(page, { language, models: [{ ...checkpoint, name: longName }] });
     await page.goto('/runtime');
@@ -18,7 +20,9 @@ for (const language of ['zh-CN', 'en'] as const) {
         expect(rect!.x).toBeGreaterThanOrEqual(0);
         expect(rect!.x + rect!.width).toBeLessThanOrEqual(width);
       }
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+        true,
+      );
     }
     await panel.getByRole('button', { name: zh ? '别名映射' : 'Alias mapping' }).click();
     await expect(page.getByRole('dialog')).toBeVisible();

@@ -13,9 +13,8 @@ struct FFN {
     QuantLinearGroup gate_up;
     QuantLinear down;
     std::unique_ptr<FFN> important_neurons;
-    mutable std::shared_ptr<CudaIndependentBranchExecutor>
-        important_neuron_executor =
-            std::make_shared<CudaIndependentBranchExecutor>();
+    mutable std::shared_ptr<CudaIndependentBranchExecutor> important_neuron_executor =
+        std::make_shared<CudaIndependentBranchExecutor>();
     bool geglu = false;
     // Dense FFN and shared/routed experts share the explicit activation label.
     mfq::models::MlpActivation activation = mfq::models::MlpActivation::silu_gated;
@@ -57,41 +56,28 @@ struct FFN {
 
     bool uses_moe_expert_cache() const;
     bool tensor_parallel_dense_compatible() const;
-    mfq_tensor_backend::Tensor forward_tensor_parallel_dense(
-        CudaExecutionContext& execution,
-        mfq_tensor_backend::Tensor x) const;
+    mfq_tensor_backend::Tensor forward_tensor_parallel_dense(CudaExecutionContext& execution,
+                                                             mfq_tensor_backend::Tensor x) const;
     bool expert_parallel_moe_compatible() const;
-    mfq_tensor_backend::Tensor forward_expert_parallel_moe(
-        CudaExecutionContext& execution,
-        mfq_tensor_backend::Tensor x,
-        const MoeRoutePlan& route,
-        mfq_tensor_backend::Tensor route_weights) const;
-    mfq_tensor_backend::Tensor forward_dense_f32_down_kld(
-        CudaExecutionContext& execution,
-        mfq_tensor_backend::Tensor x) const;
-    mfq_tensor_backend::Tensor forward_impl(
-        CudaExecutionContext& execution,
-        mfq_tensor_backend::Tensor x,
-        MfqOptional<mfq_tensor_backend::Tensor> input_ids,
-        bool allow_important_neurons,
-        MfqOptional<mfq_tensor_backend::Tensor> router_bias = mfq_nullopt) const;
-    bool can_forward_fused_residual(
-        const CudaExecutionConfig& config,
-        const mfq_tensor_backend::Tensor& x,
-        const mfq_tensor_backend::Tensor& residual) const;
-    mfq_tensor_backend::Tensor forward_fused_residual(
-        CudaProfiler& profiler,
-        const CudaExecutionConfig& config,
-        mfq_tensor_backend::Tensor x,
-        mfq_tensor_backend::Tensor residual) const;
-    mfq_tensor_backend::Tensor forward_with_router_bias(
-        CudaExecutionContext& execution, mfq_tensor_backend::Tensor x,
-        mfq_tensor_backend::Tensor input_ids,
-        const mfq_tensor_backend::Tensor& bias) const;
-    mfq_tensor_backend::Tensor forward(
-        CudaExecutionContext& execution,
-        mfq_tensor_backend::Tensor x,
-        MfqOptional<mfq_tensor_backend::Tensor> input_ids = mfq_nullopt) const;
+    mfq_tensor_backend::Tensor forward_expert_parallel_moe(CudaExecutionContext& execution,
+                                                           mfq_tensor_backend::Tensor x, const MoeRoutePlan& route,
+                                                           mfq_tensor_backend::Tensor route_weights) const;
+    mfq_tensor_backend::Tensor forward_dense_f32_down_kld(CudaExecutionContext& execution,
+                                                          mfq_tensor_backend::Tensor x) const;
+    mfq_tensor_backend::Tensor forward_impl(CudaExecutionContext& execution, mfq_tensor_backend::Tensor x,
+                                            MfqOptional<mfq_tensor_backend::Tensor> input_ids,
+                                            bool allow_important_neurons,
+                                            MfqOptional<mfq_tensor_backend::Tensor> router_bias = mfq_nullopt) const;
+    bool can_forward_fused_residual(const CudaExecutionConfig& config, const mfq_tensor_backend::Tensor& x,
+                                    const mfq_tensor_backend::Tensor& residual) const;
+    mfq_tensor_backend::Tensor forward_fused_residual(CudaProfiler& profiler, const CudaExecutionConfig& config,
+                                                      mfq_tensor_backend::Tensor x,
+                                                      mfq_tensor_backend::Tensor residual) const;
+    mfq_tensor_backend::Tensor forward_with_router_bias(CudaExecutionContext& execution, mfq_tensor_backend::Tensor x,
+                                                        mfq_tensor_backend::Tensor input_ids,
+                                                        const mfq_tensor_backend::Tensor& bias) const;
+    mfq_tensor_backend::Tensor forward(CudaExecutionContext& execution, mfq_tensor_backend::Tensor x,
+                                       MfqOptional<mfq_tensor_backend::Tensor> input_ids = mfq_nullopt) const;
 };
 
 void prepare_ffn_workspaces(CudaExecutionContext& execution, FFN& ffn);

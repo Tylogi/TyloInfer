@@ -19,14 +19,12 @@ struct NgramHashes {
 
 // Unsigned mixing wraps modulo 2^64, then vocabulary reduction uses the signed
 // bit pattern. EOS starts a new segment, including across cached chunks.
-inline NgramHashes ngram_hashes(const int64_t *source, int64_t b, int64_t t, int64_t ngram_,
-                                int64_t heads_, int64_t eos_,
-                                const std::vector<int64_t> &multipliers_,
-                                const std::vector<int64_t> &offsets_,
-                                const std::vector<int64_t> &vocab_, const NgramContext &context_,
-                                bool cache) {
+inline NgramHashes ngram_hashes(const int64_t* source, int64_t b, int64_t t, int64_t ngram_, int64_t heads_,
+                                int64_t eos_, const std::vector<int64_t>& multipliers_,
+                                const std::vector<int64_t>& offsets_, const std::vector<int64_t>& vocab_,
+                                const NgramContext& context_, bool cache) {
     if (!(b > 0 && t > 0 && ngram_ > 1 && heads_ > 0 && multipliers_.size() == size_t(ngram_) &&
-        offsets_.size() == size_t((ngram_ - 1) * heads_) && vocab_.size() == offsets_.size()))
+          offsets_.size() == size_t((ngram_ - 1) * heads_) && vocab_.size() == offsets_.size()))
         throw std::runtime_error("invalid ngram hash geometry");
     for (auto size : vocab_)
         if (!(size > 0))

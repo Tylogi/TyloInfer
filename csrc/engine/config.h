@@ -16,7 +16,7 @@ namespace tyloi::engine {
 
 state::KvQuantization kv_quantization();
 state::KvPrecisionPolicy kv_precision_policy(std::optional<double> key_bits = {},
-    std::optional<double> value_bits = {});
+                                             std::optional<double> value_bits = {});
 std::string kv_quantization_tag();
 
 struct SessionCacheConfig {

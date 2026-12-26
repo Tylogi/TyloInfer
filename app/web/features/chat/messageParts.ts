@@ -1,27 +1,24 @@
-
 import type { ContentPart, Message } from '@shared/types/api';
-
 
 export function textParts(message: Message): { text: string; reasoning: string } {
   const text = message.parts
-    .filter((part) => part.type === "text" || part.type === "transcript")
+    .filter((part) => part.type === 'text' || part.type === 'transcript')
     .map((part) => part.text)
-    .join("");
+    .join('');
   const reasoning = message.parts
-    .filter((part) => part.type === "reasoning")
+    .filter((part) => part.type === 'reasoning')
     .map((part) => part.text)
-    .join("");
+    .join('');
   return { text, reasoning };
 }
 
-
 export function isMediaPart(
   part: ContentPart,
-): part is Extract<ContentPart, { type: "image" | "video" | "audio" | "generated_audio" }> {
+): part is Extract<ContentPart, { type: 'image' | 'video' | 'audio' | 'generated_audio' }> {
   return (
-    part.type === "image" ||
-    part.type === "video" ||
-    part.type === "audio" ||
-    part.type === "generated_audio"
+    part.type === 'image' ||
+    part.type === 'video' ||
+    part.type === 'audio' ||
+    part.type === 'generated_audio'
   );
 }

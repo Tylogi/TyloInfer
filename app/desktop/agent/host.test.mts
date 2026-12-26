@@ -6,17 +6,22 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { readyMessage, startHost } from './host.mts';
 
-test('Agent entry finishes loading while Electron readiness is still pending', { timeout: 5000 }, async t => {
-  const home = await mkdtemp(join(tmpdir(), 'tylo-agent-'));
-  const key = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
-  const previous = process.env[key];
-  process.env[key] = home;
-  t.after(async () => {
-    if (previous === undefined) delete process.env[key];
-    else process.env[key] = previous;
-    await rm(home, { recursive: true, force: true });
-  });
-  const electron = 'data:text/javascript,' + encodeURIComponent(`
+test(
+  'Agent entry finishes loading while Electron readiness is still pending',
+  { timeout: 5000 },
+  async (t) => {
+    const home = await mkdtemp(join(tmpdir(), 'tylo-agent-'));
+    const key = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+    const previous = process.env[key];
+    process.env[key] = home;
+    t.after(async () => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+      await rm(home, { recursive: true, force: true });
+    });
+    const electron =
+      'data:text/javascript,' +
+      encodeURIComponent(`
     export const BrowserWindow = class {}, dialog = {};
     export const app = {
       on() {}, setAppUserModelId() {},
@@ -24,18 +29,21 @@ test('Agent entry finishes loading while Electron readiness is still pending', {
       whenReady() { this.waiting = true; return new Promise(() => {}); }
     };
   `);
-  const hooks = registerHooks({
-    resolve(name, context, next) {
-      return name === 'electron' ? { url: electron, shortCircuit: true } : next(name, context);
-    },
-  });
-  t.after(() => { hooks.deregister(); });
-  await import('./main.mts');
-  const { app } = await import(electron);
-  assert.equal(app.waiting, true);
-  assert.equal(app.userData, join(home, '.tyloinfer', 'agent'));
-  assert.equal(app.sessionData, app.userData);
-});
+    const hooks = registerHooks({
+      resolve(name, context, next) {
+        return name === 'electron' ? { url: electron, shortCircuit: true } : next(name, context);
+      },
+    });
+    t.after(() => {
+      hooks.deregister();
+    });
+    await import('./main.mts');
+    const { app } = await import(electron);
+    assert.equal(app.waiting, true);
+    assert.equal(app.userData, join(home, '.tyloinfer', 'agent'));
+    assert.equal(app.sessionData, app.userData);
+  },
+);
 
 test('only the authenticated loopback announcement is accepted', () => {
   const prefix = 'tyloinfer-agent ready: ';
@@ -54,30 +62,44 @@ test('only the authenticated loopback announcement is accepted', () => {
     valid + '&token=other',
     valid + '#fragment',
     valid + '\n',
-  ]) assert.equal(readyMessage(announcement(invalid)), undefined, invalid);
+  ])
+    assert.equal(readyMessage(announcement(invalid)), undefined, invalid);
 });
 
-test('closing the host sends EOF and waits for a graceful exit', { skip: process.platform === 'win32' }, async () => {
-  const runtime = await mkdtemp(join(tmpdir(), 'tyloinfer agent '));
-  let host: ReturnType<typeof startHost> | undefined;
-  try {
-    await symlink(process.execPath, join(runtime, 'node'));
-    await writeFile(join(runtime, 'boot.mjs'), `
+test(
+  'closing the host sends EOF and waits for a graceful exit',
+  { skip: process.platform === 'win32' },
+  async () => {
+    const runtime = await mkdtemp(join(tmpdir(), 'tyloinfer agent '));
+    let host: ReturnType<typeof startHost> | undefined;
+    try {
+      await symlink(process.execPath, join(runtime, 'node'));
+      await writeFile(
+        join(runtime, 'boot.mjs'),
+        `
       import { writeFileSync } from 'node:fs';
       if (process.env.TYLOINFER_RUNTIME !== '/fixture/engine') throw new Error('Missing engine environment');
       process.stdin.once('end', () => writeFileSync(process.env.DSH_HOME + '/stopped', 'closed'));
       process.stdin.resume();
       console.error('host diagnostics');
       console.log('tyloinfer-agent ready: {"url":"http://127.0.0.1:4321/?token=fixture"}');
-    `);
-    const home = join(runtime, 'profile');
-    host = startHost(runtime, home, runtime, { ...process.env, TYLOINFER_RUNTIME: '/fixture/engine' });
-    assert.equal((await host.ready).url.port, '4321');
-    await host.stop();
-    assert.equal(await readFile(join(home, 'stopped'), 'utf8'), 'closed');
-    assert.equal((await readFile(join(home, 'agent-startup.log'), 'utf8')).trim(), 'host diagnostics');
-  } finally {
-    await host?.stop();
-    await rm(runtime, { recursive: true, force: true });
-  }
-});
+    `,
+      );
+      const home = join(runtime, 'profile');
+      host = startHost(runtime, home, runtime, {
+        ...process.env,
+        TYLOINFER_RUNTIME: '/fixture/engine',
+      });
+      assert.equal((await host.ready).url.port, '4321');
+      await host.stop();
+      assert.equal(await readFile(join(home, 'stopped'), 'utf8'), 'closed');
+      assert.equal(
+        (await readFile(join(home, 'agent-startup.log'), 'utf8')).trim(),
+        'host diagnostics',
+      );
+    } finally {
+      await host?.stop();
+      await rm(runtime, { recursive: true, force: true });
+    }
+  },
+);

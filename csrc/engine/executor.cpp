@@ -19,9 +19,7 @@ void Components::record(std::string_view component, double elapsed_ms) {
     ++timing.evaluations;
 }
 
-const std::map<std::string, Timing>& Components::timings() const noexcept {
-    return timings_;
-}
+const std::map<std::string, Timing>& Components::timings() const noexcept { return timings_; }
 
 double Components::evaluated_ms() const noexcept {
     double total = 0;
@@ -31,29 +29,17 @@ double Components::evaluated_ms() const noexcept {
     return total;
 }
 
-ProfileScope::ProfileScope(Components* profile) noexcept : previous_(active_) {
-    active_ = profile;
-}
+ProfileScope::ProfileScope(Components* profile) noexcept : previous_(active_) { active_ = profile; }
 
-ProfileScope::~ProfileScope() {
-    active_ = previous_;
-}
+ProfileScope::~ProfileScope() { active_ = previous_; }
 
-EvaluationScope::EvaluationScope(double* elapsed_ms) noexcept : previous_(active_) {
-    active_ = elapsed_ms;
-}
+EvaluationScope::EvaluationScope(double* elapsed_ms) noexcept : previous_(active_) { active_ = elapsed_ms; }
 
-EvaluationScope::~EvaluationScope() {
-    active_ = previous_;
-}
+EvaluationScope::~EvaluationScope() { active_ = previous_; }
 
-double evaluation_ms() noexcept {
-    return EvaluationScope::active_ ? *EvaluationScope::active_ : 0.0;
-}
+double evaluation_ms() noexcept { return EvaluationScope::active_ ? *EvaluationScope::active_ : 0.0; }
 
-bool active() noexcept {
-    return ProfileScope::active_ != nullptr;
-}
+bool active() noexcept { return ProfileScope::active_ != nullptr; }
 
 void mark(std::string_view component) {
     if (ProfileScope::active_ != nullptr) {

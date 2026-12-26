@@ -26,7 +26,9 @@
 
 namespace tyloi::cuda {
 
-namespace vmm { class VmmRange; }
+namespace vmm {
+class VmmRange;
+}
 
 void record_gpu_timestamp(uint64_t* timestamps, std::size_t index, cudaStream_t stream);
 
@@ -34,20 +36,20 @@ StreamHandle current_stream(int device = -1);
 StreamHandle stream_from_pool(bool high_priority = false, int device = -1);
 
 class StreamGuard final {
-public:
+  public:
     explicit StreamGuard(StreamHandle stream);
     ~StreamGuard() noexcept;
 
     StreamGuard(const StreamGuard&) = delete;
     StreamGuard& operator=(const StreamGuard&) = delete;
 
-private:
+  private:
     int device_ = 0;
     std::optional<StreamHandle> previous_;
 };
 
 class BlasHandle final {
-public:
+  public:
     explicit BlasHandle(int device);
     ~BlasHandle() noexcept;
 
@@ -60,7 +62,7 @@ public:
     void set_stream(cudaStream_t stream);
     void abandon() noexcept { handle_ = nullptr; }
 
-private:
+  private:
     int device_ = 0;
     cublasHandle_t handle_ = nullptr;
 };
@@ -83,7 +85,9 @@ struct AllocationHeadroom {
     std::size_t workspace_reusable = 0;
 };
 
-struct PhysicalDeviceMemoryStats { std::size_t total=0, free=0, used=0; };
+struct PhysicalDeviceMemoryStats {
+    std::size_t total = 0, free = 0, used = 0;
+};
 std::optional<PhysicalDeviceMemoryStats> physical_device_memory_stats(int device);
 
 class Context;
@@ -99,20 +103,21 @@ struct FailedGraphRetirement {
     std::unique_ptr<FailedGraphRetirement> next;
 };
 class FailedContextOwner {
-public:
+  public:
     FailedContextOwner() = default;
     FailedContextOwner(const FailedContextOwner&) = delete;
     FailedContextOwner& operator=(const FailedContextOwner&) = delete;
     virtual ~FailedContextOwner() noexcept = default;
     virtual void fence() {}
-private:
+
+  private:
     friend class Context;
     FailedContextOwner* next_ = nullptr;
 };
 
 // Records the ordinary preparation pass; materialization happens only after admission.
 class GraphAllocationPlan {
-public:
+  public:
     using Sizes = std::vector<std::pair<std::size_t, std::size_t>>;
     ~GraphAllocationPlan();
     struct Miss final : std::exception {
@@ -121,61 +126,75 @@ public:
         std::size_t bytes, required;
         Miss(std::shared_ptr<Context> owner, StreamHandle participant, std::size_t b, std::size_t n)
             : context(std::move(owner)), stream(std::move(participant)), bytes(b), required(n) {}
-        const char* what() const noexcept override {return "CUDA graph scratch plan is incomplete";}
+        const char* what() const noexcept override { return "CUDA graph scratch plan is incomplete"; }
     };
     void begin();
     void end() noexcept;
     void begin_warmup();
     void end_warmup() noexcept;
-    std::vector<std::pair<std::shared_ptr<Context>,StreamHandle>> participants() const;
+    std::vector<std::pair<std::shared_ptr<Context>, StreamHandle>> participants() const;
     void freeze();
-    void observe(Context& context,cudaStream_t stream,void* pointer,std::size_t bytes);
-    void release(int device,void* pointer) noexcept;
+    void observe(Context& context, cudaStream_t stream, void* pointer, std::size_t bytes);
+    void release(int device, void* pointer) noexcept;
     void add(const Miss& miss);
     Sizes sizes_for(const StreamHandle& stream) const;
     void seed(std::span<const Sizes::value_type> sizes, const std::shared_ptr<Context>& context,
-        const StreamHandle& stream);
+              const StreamHandle& stream);
     void discard_sizes() noexcept;
-    bool release_pool(int device,cudaStream_t stream) noexcept;
-    std::vector<std::pair<tyloi::Device,std::size_t>> growth() const;
+    bool release_pool(int device, cudaStream_t stream) noexcept;
+    std::vector<std::pair<tyloi::Device, std::size_t>> growth() const;
     void materialize();
     static GraphAllocationPlan* current() noexcept;
     static GraphAllocationPlan* warming() noexcept;
-private:
-    using Key=std::tuple<int,cudaStream_t,std::size_t>;
-    struct Bucket {std::shared_ptr<Context> context;std::size_t live=0,peak=0;};
-    struct Lifetime {Key key;std::size_t event;};
-    struct Event {Key key;std::size_t first;bool allocate,persistent=false;};
-    std::map<Key,Bucket> buckets_;
-    std::map<std::pair<int,cudaStream_t>,std::shared_ptr<Context>> owned_pools_;
-    std::map<std::pair<int,cudaStream_t>,StreamHandle> streams_;
-    void ensure_pool(const std::shared_ptr<Context>& context,const StreamHandle& stream);
-    std::map<std::pair<int,std::uintptr_t>,Lifetime> live_;
+
+  private:
+    using Key = std::tuple<int, cudaStream_t, std::size_t>;
+    struct Bucket {
+        std::shared_ptr<Context> context;
+        std::size_t live = 0, peak = 0;
+    };
+    struct Lifetime {
+        Key key;
+        std::size_t event;
+    };
+    struct Event {
+        Key key;
+        std::size_t first;
+        bool allocate, persistent = false;
+    };
+    std::map<Key, Bucket> buckets_;
+    std::map<std::pair<int, cudaStream_t>, std::shared_ptr<Context>> owned_pools_;
+    std::map<std::pair<int, cudaStream_t>, StreamHandle> streams_;
+    void ensure_pool(const std::shared_ptr<Context>& context, const StreamHandle& stream);
+    std::map<std::pair<int, std::uintptr_t>, Lifetime> live_;
     std::vector<Event> events_;
-    bool conservative_=false;
+    bool conservative_ = false;
 };
 
 class Context final : public std::enable_shared_from_this<Context> {
-public:
+  public:
     explicit Context(int device);
     ~Context() noexcept;
 
     int device() const noexcept { return device_; }
     Stream& stream() noexcept { return stream_; }
     const Stream& stream() const noexcept { return stream_; }
-    BlasHandle& blas() { check_failure(); return blas_; }
+    BlasHandle& blas() {
+        check_failure();
+        return blas_;
+    }
     BlasHandle& blas(cudaStream_t stream);
     std::size_t reusable_workspace_bytes() const;
     bool has_graph_pool(cudaStream_t stream) const;
     bool retain_graph_pool(cudaStream_t stream);
-    std::size_t graph_available(cudaStream_t stream,std::size_t bytes) const;
-    void graph_strict_warmup(cudaStream_t stream,bool enabled);
+    std::size_t graph_available(cudaStream_t stream, std::size_t bytes) const;
+    void graph_strict_warmup(cudaStream_t stream, bool enabled);
     std::shared_ptr<ParallelBatchMatmulContext> parallel_blas;
     void (*abandon_parallel_blas)(ParallelBatchMatmulContext*) noexcept = nullptr;
     cudaMemPool_t memory_pool() const noexcept { return pool_; }
     bool supports_async_allocations() const noexcept { return async_allocations_; }
     DeviceMemoryStats memory_stats() const noexcept;
-    std::pair<std::uint64_t,std::uint64_t> pool_memory_stats() const;
+    std::pair<std::uint64_t, std::uint64_t> pool_memory_stats() const;
     std::size_t local_memory_usage() const;
     // Process-owned pages, including idle allocator pages and CUDA libraries.
     std::size_t resident_memory_usage() const;
@@ -184,7 +203,7 @@ public:
     std::size_t available_memory() const;
     // Bound a freshly sampled CUDA free/resident pair using the same physical
     // and process limits. One telemetry call can reuse its own observations.
-    std::size_t available_memory(std::size_t cuda_free,std::size_t resident) const;
+    std::size_t available_memory(std::size_t cuda_free, std::size_t resident) const;
     // Quotes ResidentAllocationScope enabled and disabled, respectively,
     // preserving the current weight/prefill scopes without creating pools.
     AllocationHeadroom allocation_headroom() const;
@@ -192,8 +211,7 @@ public:
     void reclaim_idle_memory();
     // Temporarily reuse already charged expert-cache storage on one ordered
     // compute stream. Graph/resident allocations never enter this workspace.
-    void begin_workspace_loan(const std::vector<std::pair<void*,std::size_t>>& regions,
-                              cudaStream_t stream,
+    void begin_workspace_loan(const std::vector<std::pair<void*, std::size_t>>& regions, cudaStream_t stream,
                               std::shared_ptr<void> backing = {});
     void suspend_workspace_loan();
     bool resume_workspace_loan(cudaStream_t stream);
@@ -207,10 +225,9 @@ public:
     std::size_t workspace_available() const;
     std::size_t transient_workspace_available() const;
     std::size_t workspace_largest_available(cudaStream_t stream = nullptr) const;
-    bool workspace_allocations_fit(const std::vector<std::size_t>& allocations,
-                                   std::size_t ordinary,
+    bool workspace_allocations_fit(const std::vector<std::size_t>& allocations, std::size_t ordinary,
                                    cudaStream_t stream = nullptr) const;
-    std::vector<std::pair<void*,std::size_t>> workspace_touched_regions() const;
+    std::vector<std::pair<void*, std::size_t>> workspace_touched_regions() const;
     void check_memory_limit(std::size_t additional = 0) const;
     void set_memory_limit(std::size_t bytes);
 
@@ -218,10 +235,7 @@ public:
     void* try_allocate_routed_segment(std::size_t bytes, cudaStream_t stream);
     std::size_t routed_segment_bytes(void* base) const;
     void retire_routed_segment(void* pointer, cudaStream_t stream) noexcept;
-    void release(
-        void* pointer,
-        std::size_t bytes,
-        cudaStream_t stream = nullptr) noexcept;
+    void release(void* pointer, std::size_t bytes, cudaStream_t stream = nullptr) noexcept;
     void begin_graph_pool(cudaStream_t stream);
     void begin_graph_warmup(cudaStream_t stream);
     void end_graph_warmup(cudaStream_t stream) noexcept;
@@ -233,13 +247,11 @@ public:
     void check_failure() const;
     bool has_failed_retirements() const noexcept;
     std::exception_ptr retirement_cleanup_failure() const;
-    void retain_failed_graph(std::unique_ptr<FailedGraphRetirement> graph,
-        std::exception_ptr failure) noexcept;
-    void retain_failed_owner(std::unique_ptr<FailedContextOwner> owner,
-        std::exception_ptr failure) noexcept;
+    void retain_failed_graph(std::unique_ptr<FailedGraphRetirement> graph, std::exception_ptr failure) noexcept;
+    void retain_failed_owner(std::unique_ptr<FailedContextOwner> owner, std::exception_ptr failure) noexcept;
     void trim();
 
-private:
+  private:
     struct GraphPool {
         cudaMemPool_t memory = nullptr;
         std::size_t owners = 1;
@@ -284,18 +296,18 @@ private:
     mutable std::mutex graph_pool_mutex_;
     // A tensor may use a larger cached graph block and outlive its pool.
     // Account/free the allocation's capacity, not that tensor's logical bytes.
-    std::unordered_map<void*,std::size_t> graph_allocation_sizes_;
+    std::unordered_map<void*, std::size_t> graph_allocation_sizes_;
     struct WorkspaceLoan {
         ~WorkspaceLoan();
-        int device=-1;
-        cudaStream_t stream=nullptr;
+        int device = -1;
+        cudaStream_t stream = nullptr;
         std::thread::id thread;
-        bool enabled=true;
-        bool retiring=false;
-        bool transient_resident=false;
-        std::map<std::uintptr_t,std::size_t> free;
-        std::unordered_map<void*,std::size_t> live;
-        std::vector<std::pair<std::uintptr_t,std::size_t>> touched;
+        bool enabled = true;
+        bool retiring = false;
+        bool transient_resident = false;
+        std::map<std::uintptr_t, std::size_t> free;
+        std::unordered_map<void*, std::size_t> live;
+        std::vector<std::pair<std::uintptr_t, std::size_t>> touched;
         std::shared_ptr<void> backing;
         std::unique_ptr<vmm::VmmRange> alias;
         std::vector<std::uintptr_t> alias_origins;
@@ -306,18 +318,19 @@ private:
     void retire_loan_backing(std::unique_ptr<WorkspaceLoan> loan, cudaStream_t stream) noexcept;
     std::unordered_map<cudaStream_t, GraphPool> graph_pools_;
     std::mutex stream_blas_mutex_;
-    std::unordered_map<cudaStream_t,std::unique_ptr<BlasHandle>> stream_blas_;
+    std::unordered_map<cudaStream_t, std::unique_ptr<BlasHandle>> stream_blas_;
 };
 
 // One set belongs to one Engine; standalone tensor callers use a thread-local set.
 using ContextSet = std::unordered_map<int, std::shared_ptr<Context>>;
 class ContextGuard final {
-public:
+  public:
     explicit ContextGuard(ContextSet& contexts);
     ~ContextGuard() noexcept;
     ContextGuard(const ContextGuard&) = delete;
     ContextGuard& operator=(const ContextGuard&) = delete;
-private:
+
+  private:
     ContextSet* previous_;
     bool changed_;
     std::unordered_map<int, StreamHandle> streams_;
@@ -325,4 +338,4 @@ private:
 
 std::shared_ptr<Context> default_context(int device = 0);
 
-}  // namespace tyloi::cuda
+} // namespace tyloi::cuda

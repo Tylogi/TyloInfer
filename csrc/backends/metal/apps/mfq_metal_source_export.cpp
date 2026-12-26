@@ -8,7 +8,8 @@
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 2) throw std::invalid_argument("usage: mfq-metal-source-export OUTPUT_DIRECTORY");
+        if (argc != 2)
+            throw std::invalid_argument("usage: mfq-metal-source-export OUTPUT_DIRECTORY");
         const std::filesystem::path root(argv[1]);
         std::filesystem::create_directories(root);
         const std::pair<const char*, std::string (*)()> sources[]{
@@ -19,7 +20,8 @@ int main(int argc, char** argv) {
             {"tinfer_gguf_float", [] { return std::string(tyloi::metal::native_gguf::float_source); }},
             {"tinfer_gguf_repack", [] { return std::string(tyloi::metal::native_gguf::repack_source); }},
             {"tinfer_gguf_moe", [] { return std::string(tyloi::metal::native_gguf::moe_source); }},
-            {"tinfer_gguf_moe_projection", [] { return std::string(tyloi::metal::native_gguf::moe_projection_source); }},
+            {"tinfer_gguf_moe_projection",
+             [] { return std::string(tyloi::metal::native_gguf::moe_projection_source); }},
             {"tinfer_gguf_moe_pair", [] { return std::string(tyloi::metal::native_gguf::pair_moe_source); }},
             {"tinfer_gguf_vector", [] { return std::string(tyloi::metal::native_gguf::vector_source); }},
             {"tinfer_gguf_dense", [] { return std::string(tyloi::metal::native_gguf::dense_source); }},

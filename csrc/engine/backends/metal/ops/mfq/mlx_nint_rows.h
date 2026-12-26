@@ -6,13 +6,12 @@
 
 namespace tyloi::metal {
 class MlxMappedNintRows : public tyloi::NintRows {
-public:
-    explicit MlxMappedNintRows(std::span<const std::uint8_t> blob)
-        : NintRows(blob.data(), blob.size()) {}
+  public:
+    explicit MlxMappedNintRows(std::span<const std::uint8_t> blob) : NintRows(blob.data(), blob.size()) {}
 };
 
 class MlxNintRowBatch : public tyloi::NintRowBatch {
-public:
+  public:
     mlx::core::array decode(mlx::core::Dtype dtype = mlx::core::float16) const;
 };
 } // namespace tyloi::metal

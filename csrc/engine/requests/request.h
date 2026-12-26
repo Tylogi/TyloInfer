@@ -37,11 +37,8 @@ enum class InferenceInputErrorCode {
 };
 
 class InferenceInputError final : public std::runtime_error {
-public:
-    InferenceInputError(
-        InferenceInputErrorCode code,
-        std::string message,
-        std::string field = {});
+  public:
+    InferenceInputError(InferenceInputErrorCode code, std::string message, std::string field = {});
 
     InferenceInputErrorCode code;
     std::string field;
@@ -115,11 +112,19 @@ struct DecodeTokens {
     std::vector<std::int64_t> tokens;
     std::unordered_set<std::int64_t> excluded;
 };
-struct PrepareDuplex { std::string prompt; MfqDuplexSessionParams parameters; };
-struct PrepareDuplexStep { std::string text; MfqDuplexStepInput input; };
+struct PrepareDuplex {
+    std::string prompt;
+    MfqDuplexSessionParams parameters;
+};
+struct PrepareDuplexStep {
+    std::string text;
+    MfqDuplexStepInput input;
+};
 struct StopDuplex {};
 struct GetMetrics {};
-struct CountTokens { std::string prompt; };
+struct CountTokens {
+    std::string prompt;
+};
 struct ScoreText {
     std::string prompt;
     std::vector<std::string> continuations;
@@ -131,8 +136,7 @@ struct ScoreTokens {
     std::size_t prompt_tokens = 0;
     bool next_token = false;
 };
-using ControlRequest = std::variant<DecodeTokens, PrepareDuplex,
-    PrepareDuplexStep, MfqDuplexSessionParams, MfqDuplexStepInput, StopDuplex,
-    GetMetrics, CountTokens, ScoreText, ScoreTokens>;
+using ControlRequest = std::variant<DecodeTokens, PrepareDuplex, PrepareDuplexStep, MfqDuplexSessionParams,
+                                    MfqDuplexStepInput, StopDuplex, GetMetrics, CountTokens, ScoreText, ScoreTokens>;
 
 } // namespace tyloi::engine

@@ -45,32 +45,35 @@ array rotated(const array& value, int dimension, float theta, int offset) {
 int detail::dflash2_history_columns(int window, std::span<const int> positions) {
     // Until any lane wraps, the mask excludes the entire unused suffix.
     // Bucket the bound to keep SDPA shapes stable as the batch advances.
-    if (window != 2048 || positions.empty()) return window;
+    if (window != 2048 || positions.empty())
+        return window;
     const int used = *std::max_element(positions.begin(), positions.end());
-    if (used >= window) return window;
+    if (used >= window)
+        return window;
     return std::max(128, (used + 127) / 128 * 128);
 }
 
 std::optional<detail::DFlash2Tiles> detail::dflash2_tiles(std::span<const int> positions) {
     // A full ring and eight proposal tokens need at most 65 tiles.
     // The reduction visits up to three tiles per SIMD lane.
-    if (positions.empty() || positions.size() > 8 || mlx_metal_nax_disabled() ||
-        std::getenv("MLX_SDPA_BLOCKS") || !metal_supports_nax() || !metal_threadgroup_supported(128, 14 * 1024))
+    if (positions.empty() || positions.size() > 8 || mlx_metal_nax_disabled() || std::getenv("MLX_SDPA_BLOCKS") ||
+        !metal_supports_nax() || !metal_threadgroup_supported(128, 14 * 1024))
         return std::nullopt;
     const auto [first, last] = std::minmax_element(positions.begin(), positions.end());
-    if (*first < 0) return std::nullopt;
+    if (*first < 0)
+        return std::nullopt;
     const int count = (std::min(*last, 2048) + 8 + 31) / 32;
     std::array<int, 9> meta{count};
     std::copy(positions.begin(), positions.end(), meta.begin() + 1);
     return DFlash2Tiles{count, array(meta.begin(), {int(positions.size()) + 1}, uint32)};
 }
 
-array detail::DFlash2Tiles::attention(const array& q, const array& k, const array& v,
-    const std::vector<array>& keys, const std::vector<array>& values) const {
+array detail::DFlash2Tiles::attention(const array& q, const array& k, const array& v, const std::vector<array>& keys,
+                                      const std::vector<array>& values) const {
     const int batch = metadata.shape(0) - 1;
     if (q.shape() != Shape{batch, 16, 8, 128} || k.shape() != Shape{batch, 2, 8, 128} || v.shape() != k.shape() ||
-        q.dtype() != bfloat16 || k.dtype() != bfloat16 || v.dtype() != bfloat16 ||
-        keys.size() != std::size_t(batch) || values.size() != keys.size())
+        q.dtype() != bfloat16 || k.dtype() != bfloat16 || v.dtype() != bfloat16 || keys.size() != std::size_t(batch) ||
+        values.size() != keys.size())
         throw std::invalid_argument("DFlash2 tile attention geometry");
 
     // Group four heads and eight proposal tokens as in Splash's split
@@ -80,9 +83,10 @@ array detail::DFlash2Tiles::attention(const array& q, const array& k, const arra
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 using namespace mpp::tensor_ops;
 )METAL";
-    static const auto split = custom_kernel("dflash2_attn_split",
-        {"query", "key", "value", "k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7",
-         "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "meta"}, {"parts", "stats"}, R"METAL(
+    static const auto split =
+        custom_kernel("dflash2_attn_split", {"query", "key", "value", "k0", "k1", "k2", "k3", "k4", "k5", "k6",
+                                             "k7",    "v0",  "v1",    "v2", "v3", "v4", "v5", "v6", "v7", "meta"},
+                      {"parts", "stats"}, R"METAL(
         constexpr ushort M = 32, N = 32, D = 128;
         const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup;
         const uint3 group = threadgroup_position_in_grid;
@@ -160,9 +164,9 @@ using namespace mpp::tensor_ops;
         pv.run(pt, vt, acc);
         auto out = tensor(parts + slot * M * D, dextents<int, 2>{D, M}, array<int, 2>{1, D});
         acc.store(out.template slice<D, M>(0, 0));
-    )METAL", header);
-    static const auto reduce = custom_kernel("dflash2_attn_reduce",
-        {"parts", "stats", "meta"}, {"attended"}, R"METAL(
+    )METAL",
+                      header);
+    static const auto reduce = custom_kernel("dflash2_attn_reduce", {"parts", "stats", "meta"}, {"attended"}, R"METAL(
         constexpr uint M = 32, N = 32, D = 128;
         const uint3 g = threadgroup_position_in_grid;
         const uint lane = thread_index_in_simdgroup, row = g.x * 4u + simdgroup_index_in_threadgroup, b = g.z;
@@ -197,16 +201,18 @@ using namespace mpp::tensor_ops;
     std::vector<array> data{q, k, v};
     data.reserve(20);
     for (const auto* past : {&keys, &values})
-        for (int i = 0; i < 8; ++i) data.push_back((*past)[i < batch ? i : 0]);
+        for (int i = 0; i < 8; ++i)
+            data.push_back((*past)[i < batch ? i : 0]);
     data.push_back(metadata);
-    auto t = split(data, {{batch, 4, splits, 32, 128}, {batch, 4, splits, 32, 2}},
-        {float32, float32}, {128 * splits, 4, batch}, {128, 1, 1}, {}, std::nullopt, false, {});
-    return reduce({t[0], t[1], metadata}, {{batch, 8, 2048}}, {bfloat16},
-        {128 * 8, 4, batch}, {128, 1, 1}, {}, std::nullopt, false, {})[0];
+    auto t = split(data, {{batch, 4, splits, 32, 128}, {batch, 4, splits, 32, 2}}, {float32, float32},
+                   {128 * splits, 4, batch}, {128, 1, 1}, {}, std::nullopt, false, {});
+    return reduce({t[0], t[1], metadata}, {{batch, 8, 2048}}, {bfloat16}, {128 * 8, 4, batch}, {128, 1, 1}, {},
+                  std::nullopt, false, {})[0];
 }
 
 array detail::dflash2_ring_attention(const array& query, const array& key, const array& value,
-    const std::vector<array>& past_keys, const std::vector<array>& past_values, const array& positions) {
+                                     const std::vector<array>& past_keys, const std::vector<array>& past_values,
+                                     const array& positions) {
     const int lanes = query.shape(0);
     const int query_heads = query.shape(1), kv_heads = key.shape(1);
     const int blocks = lanes > 4 ? 32 : 128;
@@ -221,7 +227,8 @@ array detail::dflash2_ring_attention(const array& query, const array& key, const
         const auto make = [&](int slots) {
             std::vector<std::string> names{"query", "key", "value"};
             for (const auto* prefix : {"key", "value"})
-                for (int slot = 0; slot < slots; ++slot) names.push_back(prefix + std::to_string(slot));
+                for (int slot = 0; slot < slots; ++slot)
+                    names.push_back(prefix + std::to_string(slot));
             names.push_back("positions");
             std::string source = R"METAL(
       const uint3 group = threadgroup_position_in_grid;
@@ -290,13 +297,14 @@ array detail::dflash2_ring_attention(const array& query, const array& key, const
                 pointers += prefix + std::to_string(slots - 1) + ";\n";
             }
             source.replace(source.find("RING_POINTERS"), std::string_view("RING_POINTERS").size(), pointers);
-            return tyloi::metal::custom_kernel(slots == 4 ? "tinfer_draft_vector_ring_split" : "tinfer_draft_vector_ring_split_wide",
-                names, {"parts", "sums", "maxima"}, source, "", true, false, options);
+            return tyloi::metal::custom_kernel(slots == 4 ? "tinfer_draft_vector_ring_split"
+                                                          : "tinfer_draft_vector_ring_split_wide",
+                                               names, {"parts", "sums", "maxima"}, source, "", true, false, options);
         };
         return std::array{make(4), make(8)};
     }();
-    static const auto reduce = tyloi::metal::custom_kernel("tinfer_draft_vector_ring_reduce",
-        {"partials", "sums", "maxs"}, {"out"}, R"METAL(
+    static const auto reduce =
+        tyloi::metal::custom_kernel("tinfer_draft_vector_ring_reduce", {"partials", "sums", "maxs"}, {"out"}, R"METAL(
       constexpr uint D = 128, Rows = 8, Q = QueryHeads, BN = 32;
       const uint sg = simdgroup_index_in_threadgroup, lane = thread_index_in_simdgroup;
       const uint h = threadgroup_position_in_grid.x, row = threadgroup_position_in_grid.y;
@@ -326,7 +334,8 @@ array detail::dflash2_ring_attention(const array& query, const array& key, const
           const ulong base = (ulong(h / Q) * Rows * Q + ulong(row) * Q + h % Q) * D + sg * 4;
           for (uint j = 0; j < 4; ++j) out[base + j] = bfloat(o[j]);
       }
-)METAL", "", true, false, options);
+)METAL",
+                                    "", true, false, options);
     const bool wide = lanes > 4;
     const int slots = wide ? 8 : 4;
     std::vector<array> inputs{query, key, value};
@@ -337,20 +346,22 @@ array detail::dflash2_ring_attention(const array& query, const array& key, const
     inputs.push_back(positions);
     const Shape partial_shape{lanes, query_heads, 8, blocks, 128};
     const Shape statistics_shape{lanes, query_heads, 8, blocks};
-    const std::vector<std::pair<std::string, fast::TemplateArg>> parameters{{"Blocks", blocks}, {"QueryHeads", query_heads}, {"KVHeads", kv_heads}};
-    const auto partials = splits[wide](inputs, {partial_shape, statistics_shape, statistics_shape},
-        {bfloat16, float32, float32}, {query_heads / 4 * 32, lanes * 4, blocks * 8}, {32, 4, 8},
-        parameters, std::nullopt, false, {});
+    const std::vector<std::pair<std::string, fast::TemplateArg>> parameters{
+        {"Blocks", blocks}, {"QueryHeads", query_heads}, {"KVHeads", kv_heads}};
+    const auto partials =
+        splits[wide](inputs, {partial_shape, statistics_shape, statistics_shape}, {bfloat16, float32, float32},
+                     {query_heads / 4 * 32, lanes * 4, blocks * 8}, {32, 4, 8}, parameters, std::nullopt, false, {});
     return reduce(partials, {{lanes, 8, query_heads * 128}}, {bfloat16}, {lanes * query_heads * 1024, 8, 1},
-        {1024, 1, 1}, parameters, std::nullopt, false, {}).front();
+                  {1024, 1, 1}, parameters, std::nullopt, false, {})
+        .front();
 }
 
 namespace {
 
-array dynamic_convolution(const array& input, const array& dynamic, const array& base,
-    const array& residual, int group, bool finish) {
-    static const auto kernel = tyloi::metal::custom_kernel("tinfer_dflash2_dynamic_convolution",
-        {"input", "dynamic", "base", "residual", "params"}, {"output"}, R"METAL(
+array dynamic_convolution(const array& input, const array& dynamic, const array& base, const array& residual, int group,
+                          bool finish) {
+    static const auto kernel = tyloi::metal::custom_kernel(
+        "tinfer_dflash2_dynamic_convolution", {"input", "dynamic", "base", "residual", "params"}, {"output"}, R"METAL(
 uint index = thread_position_in_grid.x;
 uint hidden = params[0], rows = params[1], groups = hidden / params[2], stage = params[3];
 if (index >= hidden * rows) return;
@@ -365,14 +376,15 @@ if (stage != 0u) result += float(residual[index]);
 output[index] = bfloat(result);
 )METAL");
     const int hidden = input.shape(2), rows = input.shape(0) * input.shape(1);
-    return kernel({input, dynamic, base, residual,
-        array({uint32_t(hidden), uint32_t(rows), uint32_t(group), uint32_t(finish), uint32_t(input.shape(1))})},
+    return kernel(
+        {input, dynamic, base, residual,
+         array({uint32_t(hidden), uint32_t(rows), uint32_t(group), uint32_t(finish), uint32_t(input.shape(1))})},
         {input.shape()}, {bfloat16}, {hidden * rows, 1, 1}, {256, 1, 1}, {}, std::nullopt, false, {})[0];
 }
 
 std::pair<array, array> candidates(const array& logits, int rows, int vocabulary) {
-    static const auto kernel = tyloi::metal::custom_kernel("tinfer_dflash2_top16",
-        {"values", "ids", "params"}, {"scores", "tokens"}, R"METAL(
+    static const auto kernel =
+        tyloi::metal::custom_kernel("tinfer_dflash2_top16", {"values", "ids", "params"}, {"scores", "tokens"}, R"METAL(
 const uint lane = thread_index_in_simdgroup;
 const uint width = params[0], shards = params[1];
 const uint row = threadgroup_position_in_grid.x / (FIRST ? shards : 1u);
@@ -446,21 +458,23 @@ for (uint rank = 0; rank < 16; ++rank) {
     // One SIMD group per shard, then one sorted shard per lane in the merge.
     constexpr int shards = 32;
     const auto params = array({uint32_t(vocabulary), uint32_t(shards)});
-    auto partial = kernel({logits, zeros({1}, uint32), params},
-        {{rows, shards, 16}, {rows, shards, 16}}, {float32, uint32},
-        {rows * shards * 32, 1, 1}, {32, 1, 1}, {{"FIRST", 1}}, std::nullopt, false, {});
+    auto partial =
+        kernel({logits, zeros({1}, uint32), params}, {{rows, shards, 16}, {rows, shards, 16}}, {float32, uint32},
+               {rows * shards * 32, 1, 1}, {32, 1, 1}, {{"FIRST", 1}}, std::nullopt, false, {});
     auto result = kernel({partial[0], partial[1], params}, {{rows, 16}, {rows, 16}}, {float32, uint32},
-        {rows * shards, 1, 1}, {shards, 1, 1}, {{"FIRST", 0}}, std::nullopt, false, {});
+                         {rows * shards, 1, 1}, {shards, 1, 1}, {{"FIRST", 0}}, std::nullopt, false, {});
     return {std::move(result[0]), std::move(result[1])};
 }
 
-MlxDFlash2Proposal select_proposals(const array& logits, const array& hidden,
-    const array& predecessor, const array& successor, const array& anchors,
-    const array& offsets, int maximum_depth, const MlxDFlash2Config& config) {
+MlxDFlash2Proposal select_proposals(const array& logits, const array& hidden, const array& predecessor,
+                                    const array& successor, const array& anchors, const array& offsets,
+                                    int maximum_depth, const MlxDFlash2Config& config) {
     const auto batch = anchors.shape(0);
     auto [unary, ids] = candidates(contiguous(logits), logits.size() / config.vocabulary, config.vocabulary);
-    static const auto kernel = tyloi::metal::custom_kernel("tinfer_dflash2_select_chain",
-        {"unary", "ids", "hidden", "predecessor", "successor", "anchors", "offsets", "params"}, {"tokens", "confidence"}, R"METAL(
+    static const auto kernel = tyloi::metal::custom_kernel(
+        "tinfer_dflash2_select_chain",
+        {"unary", "ids", "hidden", "predecessor", "successor", "anchors", "offsets", "params"},
+        {"tokens", "confidence"}, R"METAL(
 uint lane = thread_index_in_simdgroup, candidate = simdgroup_index_in_threadgroup;
 const uint request = threadgroup_position_in_grid.x;
 const uint stride = params[0], vocab = params[1];
@@ -496,9 +510,9 @@ if (thread_index_in_threadgroup == 0u) for (uint row = steps; row < stride; ++ro
 }
 )METAL");
     auto output = kernel({unary, ids, contiguous(hidden), predecessor, successor, anchors, offsets,
-        array({uint32_t(maximum_depth), uint32_t(config.vocabulary)})},
-        {{batch, maximum_depth}, {batch, maximum_depth}}, {int32, float32},
-        {batch * 512, 1, 1}, {512, 1, 1}, {{"RANK", config.selector_rank}}, std::nullopt, false, {});
+                          array({uint32_t(maximum_depth), uint32_t(config.vocabulary)})},
+                         {{batch, maximum_depth}, {batch, maximum_depth}}, {int32, float32}, {batch * 512, 1, 1},
+                         {512, 1, 1}, {{"RANK", config.selector_rank}}, std::nullopt, false, {});
     return {std::move(output[0]), std::move(output[1])};
 }
 
@@ -517,15 +531,20 @@ struct Loader {
     array dense(const std::string& name, const Shape& shape, bool retain = true) {
         const auto& record = store.records().at(name);
         const auto& metadata = record.metadata;
-        if (metadata.dtype != "BF16" || !metadata.shape || std::vector<std::int64_t>(shape.begin(), shape.end()) != *metadata.shape)
+        if (metadata.dtype != "BF16" || !metadata.shape ||
+            std::vector<std::int64_t>(shape.begin(), shape.end()) != *metadata.shape)
             throw std::invalid_argument("DFlash2 tensor shape or precision differs: " + name);
         auto value = array(allocator::malloc(metadata.nbytes), shape, bfloat16);
         store.read(record.location.shard, record.location.offset,
-            reinterpret_cast<std::byte*>(value.data<std::uint8_t>()), std::size_t(metadata.nbytes));
+                   reinterpret_cast<std::byte*>(value.data<std::uint8_t>()), std::size_t(metadata.nbytes));
 #ifdef TYLOINFER_METAL_PAGED_PREFIX_CACHE
         fingerprint += tyloi::cache::block_hash_hex(tyloi::cache::sha256(value.data<std::uint8_t>(), metadata.nbytes));
 #endif
-        if (retain) { bytes += value.nbytes(); tyloi::metal::AllocationScope::record(value); allocations.push_back(value); }
+        if (retain) {
+            bytes += value.nbytes();
+            tyloi::metal::AllocationScope::record(value);
+            allocations.push_back(value);
+        }
         return value;
     }
     MlxLinear linear(const std::string& name, int rows, int columns) {
@@ -533,12 +552,15 @@ struct Loader {
         auto quantized = quantize(source, 64, 4, "affine");
         eval(quantized);
         for (const auto& value : quantized) {
-            bytes += value.nbytes(); tyloi::metal::AllocationScope::record(value); allocations.push_back(value);
+            bytes += value.nbytes();
+            tyloi::metal::AllocationScope::record(value);
+            allocations.push_back(value);
         }
         auto weight = MlxAffineWeight::from_arrays(quantized[0], quantized[1], quantized[2], 4, 64);
         weight.prepare_native(/*draft=*/true);
         MlxLinear result(std::move(weight));
-        bytes += result.affine_weight_ref()->packed_nbytes() - quantized[0].nbytes() - quantized[1].nbytes() - quantized[2].nbytes();
+        bytes += result.affine_weight_ref()->packed_nbytes() - quantized[0].nbytes() - quantized[1].nbytes() -
+                 quantized[2].nbytes();
         return result;
     }
 };
@@ -549,49 +571,64 @@ struct Layer {
     MlxProjectionBatch qkv, kv, ffn;
     Layer(Loader& loader, const MlxDFlash2Config& c, int index)
         : input_norm(loader.dense("layers." + std::to_string(index) + ".input_layernorm.weight", {c.hidden})),
-          attention_base(loader.dense("layers." + std::to_string(index) + ".attention_conv.base_kernel", {2, 2, c.hidden})),
+          attention_base(
+              loader.dense("layers." + std::to_string(index) + ".attention_conv.base_kernel", {2, 2, c.hidden})),
           q_norm(loader.dense("layers." + std::to_string(index) + ".self_attn.q_norm.weight", {c.head_dimension})),
           k_norm(loader.dense("layers." + std::to_string(index) + ".self_attn.k_norm.weight", {c.head_dimension})),
           post_norm(loader.dense("layers." + std::to_string(index) + ".post_attention_layernorm.weight", {c.hidden})),
           mlp_base(loader.dense("layers." + std::to_string(index) + ".mlp_conv.base_kernel", {2, 2, c.hidden})),
-          dynamic_attention(loader.linear("layers." + std::to_string(index) + ".attention_conv.kernel_projection", 4 * c.hidden / c.convolution_group, c.hidden)),
-          q(loader.linear("layers." + std::to_string(index) + ".self_attn.q_proj", c.query_heads * c.head_dimension, c.hidden)),
-          k(loader.linear("layers." + std::to_string(index) + ".self_attn.k_proj", c.kv_heads * c.head_dimension, c.hidden)),
-          v(loader.linear("layers." + std::to_string(index) + ".self_attn.v_proj", c.kv_heads * c.head_dimension, c.hidden)),
-          output(loader.linear("layers." + std::to_string(index) + ".self_attn.o_proj", c.hidden, c.query_heads * c.head_dimension)),
-          dynamic_mlp(loader.linear("layers." + std::to_string(index) + ".mlp_conv.kernel_projection", 4 * c.hidden / c.convolution_group, c.hidden)),
+          dynamic_attention(loader.linear("layers." + std::to_string(index) + ".attention_conv.kernel_projection",
+                                          4 * c.hidden / c.convolution_group, c.hidden)),
+          q(loader.linear("layers." + std::to_string(index) + ".self_attn.q_proj", c.query_heads * c.head_dimension,
+                          c.hidden)),
+          k(loader.linear("layers." + std::to_string(index) + ".self_attn.k_proj", c.kv_heads * c.head_dimension,
+                          c.hidden)),
+          v(loader.linear("layers." + std::to_string(index) + ".self_attn.v_proj", c.kv_heads * c.head_dimension,
+                          c.hidden)),
+          output(loader.linear("layers." + std::to_string(index) + ".self_attn.o_proj", c.hidden,
+                               c.query_heads * c.head_dimension)),
+          dynamic_mlp(loader.linear("layers." + std::to_string(index) + ".mlp_conv.kernel_projection",
+                                    4 * c.hidden / c.convolution_group, c.hidden)),
           gate(loader.linear("layers." + std::to_string(index) + ".mlp.gate_proj", c.intermediate, c.hidden)),
           up(loader.linear("layers." + std::to_string(index) + ".mlp.up_proj", c.intermediate, c.hidden)),
           down(loader.linear("layers." + std::to_string(index) + ".mlp.down_proj", c.hidden, c.intermediate)),
           qkv({&q, &k, &v}), kv({&k, &v}), ffn({&gate, &up}) {}
 };
 
-}
+} // namespace
 
 MlxDFlash2Config MlxDFlash2Config::load(const std::filesystem::path& directory) {
     std::ifstream input(directory / "config.json");
     nlohmann::json json;
-    if (!input || !(input >> json)) throw std::invalid_argument("DFlash2 config is unavailable");
+    if (!input || !(input >> json))
+        throw std::invalid_argument("DFlash2 config is unavailable");
     const auto& d = json.at("dflash_config");
     MlxDFlash2Config c;
-    c.hidden = json.at("hidden_size"); c.vocabulary = json.at("vocab_size");
-    c.layers = json.at("num_hidden_layers"); c.intermediate = json.at("intermediate_size");
-    c.query_heads = json.at("num_attention_heads"); c.kv_heads = json.at("num_key_value_heads");
-    c.head_dimension = json.at("head_dim"); c.window = json.at("sliding_window");
-    c.block_size = d.at("block_size"); c.convolution_group = d.at("conv_group_size");
-    c.selector_rank = d.at("selector_rank"); c.candidates = d.at("selector_top_k");
-    c.mask_token = d.at("mask_token_id"); c.target_layers = d.at("target_layer_ids").get<std::vector<int>>();
-    c.rope_theta = json.at("rope_parameters").at("rope_theta"); c.epsilon = json.at("rms_norm_eps");
-    if (c.hidden <= 0 || c.hidden % 64 || c.vocabulary < 16 || c.layers < 1 || c.layers > 64 ||
-        c.intermediate <= 0 || c.intermediate % 64 || c.query_heads <= 0 || c.kv_heads <= 0 ||
-        c.query_heads % c.kv_heads || c.head_dimension <= 0 || c.head_dimension % 2 ||
-        (std::int64_t(c.query_heads) * c.head_dimension) % 64 || c.window <= 0 ||
-        c.block_size != 8 || c.candidates != 16 || c.convolution_group <= 0 ||
-        c.hidden % c.convolution_group ||
-        c.selector_rank <= 0 || c.selector_rank % 32 || c.selector_rank > 256 ||
-        d.at("conv_kernel_size").get<int>() != 2 || c.target_layers.empty() ||
-        c.target_layers.front() < 0 || c.target_layers.size() > 32 ||
-        std::adjacent_find(c.target_layers.begin(), c.target_layers.end(), std::greater_equal<int>()) != c.target_layers.end() ||
+    c.hidden = json.at("hidden_size");
+    c.vocabulary = json.at("vocab_size");
+    c.layers = json.at("num_hidden_layers");
+    c.intermediate = json.at("intermediate_size");
+    c.query_heads = json.at("num_attention_heads");
+    c.kv_heads = json.at("num_key_value_heads");
+    c.head_dimension = json.at("head_dim");
+    c.window = json.at("sliding_window");
+    c.block_size = d.at("block_size");
+    c.convolution_group = d.at("conv_group_size");
+    c.selector_rank = d.at("selector_rank");
+    c.candidates = d.at("selector_top_k");
+    c.mask_token = d.at("mask_token_id");
+    c.target_layers = d.at("target_layer_ids").get<std::vector<int>>();
+    c.rope_theta = json.at("rope_parameters").at("rope_theta");
+    c.epsilon = json.at("rms_norm_eps");
+    if (c.hidden <= 0 || c.hidden % 64 || c.vocabulary < 16 || c.layers < 1 || c.layers > 64 || c.intermediate <= 0 ||
+        c.intermediate % 64 || c.query_heads <= 0 || c.kv_heads <= 0 || c.query_heads % c.kv_heads ||
+        c.head_dimension <= 0 || c.head_dimension % 2 || (std::int64_t(c.query_heads) * c.head_dimension) % 64 ||
+        c.window <= 0 || c.block_size != 8 || c.candidates != 16 || c.convolution_group <= 0 ||
+        c.hidden % c.convolution_group || c.selector_rank <= 0 || c.selector_rank % 32 || c.selector_rank > 256 ||
+        d.at("conv_kernel_size").get<int>() != 2 || c.target_layers.empty() || c.target_layers.front() < 0 ||
+        c.target_layers.size() > 32 ||
+        std::adjacent_find(c.target_layers.begin(), c.target_layers.end(), std::greater_equal<int>()) !=
+            c.target_layers.end() ||
         c.mask_token < 0 || c.mask_token >= c.vocabulary || json.value("hidden_act", "silu") != "silu" ||
         std::int64_t(c.hidden) * c.target_layers.size() > std::numeric_limits<int>::max() ||
         std::int64_t(c.hidden) * c.block_size > std::numeric_limits<int>::max() ||
@@ -613,13 +650,17 @@ struct MlxDFlash2::Impl {
     Impl(Loader& loader, MlxDFlash2Config c)
         : config(std::move(c)),
           context_projection(loader.linear("fc", config.hidden, config.hidden * int(config.target_layers.size()))),
-          selector_projection(loader.linear("candidate_selector.hidden_projection", config.selector_rank, config.hidden)),
+          selector_projection(
+              loader.linear("candidate_selector.hidden_projection", config.selector_rank, config.hidden)),
           hidden_norm(loader.dense("hidden_norm.weight", {config.hidden})),
           final_norm(loader.dense("norm.weight", {config.hidden})),
-          predecessor(loader.dense("candidate_selector.predecessor_codebook", {config.vocabulary, config.selector_rank})),
+          predecessor(
+              loader.dense("candidate_selector.predecessor_codebook", {config.vocabulary, config.selector_rank})),
           successor(loader.dense("candidate_selector.successor_codebook", {config.vocabulary, config.selector_rank})) {
-        for (int index = 0; index < config.layers; ++index) layers.push_back(std::make_unique<Layer>(loader, config, index));
-        if (loader.store.records().contains("mask_embedding")) mask_embedding = loader.dense("mask_embedding", {config.hidden});
+        for (int index = 0; index < config.layers; ++index)
+            layers.push_back(std::make_unique<Layer>(loader, config, index));
+        if (loader.store.records().contains("mask_embedding"))
+            mask_embedding = loader.dense("mask_embedding", {config.hidden});
         bytes = loader.bytes;
         allocations = std::move(loader.allocations);
 #ifdef TYLOINFER_METAL_PAGED_PREFIX_CACHE
@@ -631,10 +672,11 @@ struct MlxDFlash2::Impl {
             context.position > std::numeric_limits<int>::max() - config.block_size ||
             context.layers.size() != std::size_t(config.layers))
             throw std::invalid_argument("DFlash2 context state differs from checkpoint");
-        for (const auto& layer : context.layers) for (const auto* value : {&layer.keys, &layer.values})
-            if (!*value || (*value)->shape() != Shape{1, config.kv_heads, config.window, config.head_dimension} ||
-                (*value)->dtype() != bfloat16)
-                throw std::invalid_argument("DFlash2 context cache geometry differs from checkpoint");
+        for (const auto& layer : context.layers)
+            for (const auto* value : {&layer.keys, &layer.values})
+                if (!*value || (*value)->shape() != Shape{1, config.kv_heads, config.window, config.head_dimension} ||
+                    (*value)->dtype() != bfloat16)
+                    throw std::invalid_argument("DFlash2 context cache geometry differs from checkpoint");
     }
 };
 
@@ -656,16 +698,20 @@ void MlxDFlash2::track_weights() const {
             std::make_shared<MlxLinear>(linear), nullptr,
             std::vector<std::int64_t>{linear.output_size(), linear.input_size()})});
     };
-    record(impl_->context_projection); record(impl_->selector_projection);
+    record(impl_->context_projection);
+    record(impl_->selector_projection);
     for (const auto& layer : impl_->layers)
-        for (const auto* linear : {&layer->dynamic_attention, &layer->q, &layer->k, &layer->v,
-                &layer->output, &layer->dynamic_mlp, &layer->gate, &layer->up, &layer->down}) record(*linear);
+        for (const auto* linear : {&layer->dynamic_attention, &layer->q, &layer->k, &layer->v, &layer->output,
+                                   &layer->dynamic_mlp, &layer->gate, &layer->up, &layer->down})
+            record(*linear);
 }
 std::size_t MlxDFlash2Context::bytes() const noexcept {
     std::size_t result = 0;
     for (const auto& layer : layers) {
-        if (layer.keys) result += layer.keys->nbytes();
-        if (layer.values) result += layer.values->nbytes();
+        if (layer.keys)
+            result += layer.keys->nbytes();
+        if (layer.values)
+            result += layer.values->nbytes();
     }
     return result;
 }
@@ -674,9 +720,9 @@ void MlxDFlash2::reset(MlxDFlash2Context& context) const {
     const auto& c = config();
     MlxDFlash2Context next;
     next.owner = impl_.get();
-    for (int index = 0; index < c.layers; ++index) next.layers.push_back({
-        zeros({1, c.kv_heads, c.window, c.head_dimension}, bfloat16),
-        zeros({1, c.kv_heads, c.window, c.head_dimension}, bfloat16)});
+    for (int index = 0; index < c.layers; ++index)
+        next.layers.push_back({zeros({1, c.kv_heads, c.window, c.head_dimension}, bfloat16),
+                               zeros({1, c.kv_heads, c.window, c.head_dimension}, bfloat16)});
     context = std::move(next);
 }
 
@@ -692,13 +738,15 @@ void MlxDFlash2::restore_context(MlxDFlash2Context& context, const MlxDFlash2Con
     context = std::move(restored);
 }
 
-void MlxDFlash2::append_context(MlxDFlash2Context& context, const array& target_hidden, int start_position, bool submit) const {
+void MlxDFlash2::append_context(MlxDFlash2Context& context, const array& target_hidden, int start_position,
+                                bool submit) const {
     const ContextCommit commit{&context, target_hidden, start_position};
     append_context_batch({&commit, 1}, submit);
 }
 
 void MlxDFlash2::append_context_batch(std::span<const ContextCommit> commits, bool submit) const {
-    if (commits.empty()) return;
+    if (commits.empty())
+        return;
     const auto& c = config();
     struct Lane {
         int begin, retained, position, end_position;
@@ -710,7 +758,8 @@ void MlxDFlash2::append_context_batch(std::span<const ContextCommit> commits, bo
     std::unordered_set<MlxDFlash2Context*> seen;
     int begin = 0;
     for (const auto& [context, hidden, start] : commits) {
-        if (!context || !seen.insert(context).second) throw std::invalid_argument("invalid DFlash2 context lane");
+        if (!context || !seen.insert(context).second)
+            throw std::invalid_argument("invalid DFlash2 context lane");
         impl_->validate_context(*context);
         if (hidden.ndim() != 3 || hidden.shape(0) != 1 || hidden.shape(1) < 1 ||
             hidden.shape(2) != c.hidden * int(c.target_layers.size()) || start != context->position ||
@@ -731,9 +780,10 @@ void MlxDFlash2::append_context_batch(std::span<const ContextCommit> commits, bo
         begin += retained;
     }
     auto hidden = normalized(impl_->context_projection(features.size() == 1 ? features[0] : concatenate(features, 1)),
-        impl_->hidden_norm, c.epsilon);
+                             impl_->hidden_norm, c.epsilon);
     const auto part = [](const array& packed, const Lane& lane) {
-        if (!lane.begin && lane.retained == packed.shape(1)) return packed;
+        if (!lane.begin && lane.retained == packed.shape(1))
+            return packed;
         return slice(packed, {0, lane.begin, 0}, {1, lane.begin + lane.retained, packed.shape(2)});
     };
     // As in Splash's draft_context_kv_commit, normalize and rotate accepted
@@ -744,7 +794,8 @@ void MlxDFlash2::append_context_batch(std::span<const ContextCommit> commits, bo
         std::vector<int32_t> offsets;
         offsets.reserve(begin);
         for (const auto& lane : lanes)
-            for (int pos = lane.position; pos < lane.end_position; ++pos) offsets.push_back(pos);
+            for (int pos = lane.position; pos < lane.end_position; ++pos)
+                offsets.push_back(pos);
         key_positions.emplace(offsets.begin(), Shape{begin}, int32);
     }
     for (int layer = 0; layer < c.layers; ++layer) {
@@ -761,15 +812,16 @@ void MlxDFlash2::append_context_batch(std::span<const ContextCommit> commits, bo
             const Shape shape{1, lane.retained, c.kv_heads, c.head_dimension};
             auto key = transpose(reshape(part(projected[0], lane), shape), {0, 2, 1, 3});
             if (!key_positions)
-                key = rotated(normalized(key, impl_->layers[layer]->k_norm, c.epsilon),
-                    c.head_dimension, c.rope_theta, lane.position);
+                key = rotated(normalized(key, impl_->layers[layer]->k_norm, c.epsilon), c.head_dimension, c.rope_theta,
+                              lane.position);
             auto value = transpose(reshape(part(projected[1], lane), shape), {0, 2, 1, 3});
             // Accepted tree rows are a contiguous run in the ring except at wrap.
             const auto append = [&](const array& ring, const array& update) {
-                if (lane.index) return put_along_axis(ring, *lane.index, update, 2);
+                if (lane.index)
+                    return put_along_axis(ring, *lane.index, update, 2);
                 const int first = lane.position % c.window;
                 return slice_update(ring, update, {0, 0, first, 0},
-                    {1, c.kv_heads, first + lane.retained, c.head_dimension});
+                                    {1, c.kv_heads, first + lane.retained, c.head_dimension});
             };
             auto keys = append(*state.keys, key);
             auto values = append(*state.values, value);
@@ -778,7 +830,8 @@ void MlxDFlash2::append_context_batch(std::span<const ContextCommit> commits, bo
             lane.layers.push_back({std::move(keys), std::move(values)});
         }
     }
-    if (submit && !MlxKernelPreparation::collecting()) async_eval(outputs);
+    if (submit && !MlxKernelPreparation::collecting())
+        async_eval(outputs);
     for (std::size_t i = 0; i < lanes.size(); ++i) {
         auto& context = *commits[i].context;
         context.layers = std::move(lanes[i].layers);
@@ -786,9 +839,9 @@ void MlxDFlash2::append_context_batch(std::span<const ContextCommit> commits, bo
     }
 }
 
-MlxDFlash2Proposal MlxDFlash2::propose(const MlxDFlash2Context& context, int anchor,
-    const array& embeddings, const std::function<array(const array&)>& output_head,
-    const std::function<void(std::string_view, const array&)>& trace) const {
+MlxDFlash2Proposal MlxDFlash2::propose(const MlxDFlash2Context& context, int anchor, const array& embeddings,
+                                       const std::function<array(const array&)>& output_head,
+                                       const std::function<void(std::string_view, const array&)>& trace) const {
     const MlxDFlash2Context* lane = &context;
     const auto token = static_cast<std::int32_t>(anchor);
     auto result = propose_batch({&lane, 1}, {&token, 1}, embeddings, output_head, {}, trace);
@@ -801,15 +854,14 @@ struct MlxDFlash2::ProposalLattice {
     int maximum_depth;
 };
 
-MlxDFlash2::ProposalLattice MlxDFlash2::proposal_lattice(std::span<const MlxDFlash2Context* const> contexts,
-    std::span<const std::int32_t> anchors, const array& embeddings,
-    const std::function<array(const array&)>& output_head,
-    std::span<const int> depths,
-    const std::function<void(std::string_view, const array&)>& trace) const {
+MlxDFlash2::ProposalLattice
+MlxDFlash2::proposal_lattice(std::span<const MlxDFlash2Context* const> contexts, std::span<const std::int32_t> anchors,
+                             const array& embeddings, const std::function<array(const array&)>& output_head,
+                             std::span<const int> depths,
+                             const std::function<void(std::string_view, const array&)>& trace) const {
     const auto& c = config();
     if (contexts.empty() || contexts.size() != anchors.size() ||
-        contexts.size() > std::numeric_limits<int>::max() /
-            (c.block_size * std::int64_t(std::max(c.hidden, 1024))) ||
+        contexts.size() > std::numeric_limits<int>::max() / (c.block_size * std::int64_t(std::max(c.hidden, 1024))) ||
         (!depths.empty() && depths.size() != contexts.size()) || !output_head)
         throw std::invalid_argument("invalid DFlash2 proposal batch");
     const int batch = static_cast<int>(contexts.size());
@@ -819,10 +871,10 @@ MlxDFlash2::ProposalLattice MlxDFlash2::proposal_lattice(std::span<const MlxDFla
     std::vector<int> positions;
     std::vector<int> row_offsets{0};
     int maximum_depth = 0;
-    const bool direct_ring = batch >= 2 && batch <= 8 && c.block_size == 8 && c.window == 2048 &&
+    const bool direct_ring =
+        batch >= 2 && batch <= 8 && c.block_size == 8 && c.window == 2048 &&
         ((c.query_heads == 32 && c.kv_heads == 8) || (batch == 2 && c.query_heads == 16 && c.kv_heads == 2)) &&
-        c.head_dimension == 128 &&
-        metal_threadgroup_supported(1024,4096) && !std::getenv("MLX_SDPA_BLOCKS") &&
+        c.head_dimension == 128 && metal_threadgroup_supported(1024, 4096) && !std::getenv("MLX_SDPA_BLOCKS") &&
         std::all_of(contexts.begin(), contexts.end(), [&](const auto* context) {
             return context && (batch <= 4 ? context->position < c.window : context->position <= 512);
         });
@@ -832,19 +884,21 @@ MlxDFlash2::ProposalLattice MlxDFlash2::proposal_lattice(std::span<const MlxDFla
         const auto& context = *contexts[lane];
         impl_->validate_context(context);
         const int depth = depths.empty() ? c.block_size - 1 : depths[lane];
-        if (depth < 1 || depth >= c.block_size) throw std::invalid_argument("invalid DFlash2 proposal depth");
+        if (depth < 1 || depth >= c.block_size)
+            throw std::invalid_argument("invalid DFlash2 proposal depth");
         row_offsets.push_back(row_offsets.back() + depth);
         maximum_depth = std::max(maximum_depth, depth);
         positions.push_back(context.position);
     }
-    const auto tiles = c.query_heads == 16 && c.kv_heads == 2 && c.head_dimension == 128 &&
-        c.block_size == 8 && c.window == 2048 ? detail::dflash2_tiles(positions) : std::nullopt;
+    const auto tiles =
+        c.query_heads == 16 && c.kv_heads == 2 && c.head_dimension == 128 && c.block_size == 8 && c.window == 2048
+            ? detail::dflash2_tiles(positions)
+            : std::nullopt;
     const bool compact = !tiles && !direct_ring && c.head_dimension == 128 && c.block_size == 8 &&
-        ((c.query_heads == 16 && c.kv_heads == 2) || (c.query_heads == 32 && c.kv_heads == 8));
+                         ((c.query_heads == 16 && c.kv_heads == 2) || (c.query_heads == 32 && c.kv_heads == 8));
     const int columns = compact ? detail::dflash2_history_columns(c.window, positions) : c.window;
     const auto history = [&](const array& ring) {
-        return columns == c.window ? ring :
-            slice(ring, {0, 0, 0, 0}, {1, c.kv_heads, columns, c.head_dimension});
+        return columns == c.window ? ring : slice(ring, {0, 0, 0, 0}, {1, c.kv_heads, columns, c.head_dimension});
     };
     std::optional<array> mask;
     if (!tiles && !direct_ring) {
@@ -852,20 +906,27 @@ MlxDFlash2::ProposalLattice MlxDFlash2::proposal_lattice(std::span<const MlxDFla
         const auto proposal_mask = ones({c.block_size, c.block_size}, bool_);
         std::vector<array> masks;
         for (const int position : positions) {
-            auto logical = position < c.window ? slots : array(position - c.window, int32) +
-                remainder(slots - array(position % c.window, int32) + array(c.window, int32), array(c.window, int32));
-            auto lower = reshape(maximum(arange(c.block_size, int32) + array(position - (c.window - 1), int32),
-                array(0, int32)), {c.block_size, 1});
+            auto logical = position < c.window
+                               ? slots
+                               : array(position - c.window, int32) +
+                                     remainder(slots - array(position % c.window, int32) + array(c.window, int32),
+                                               array(c.window, int32));
+            auto lower =
+                reshape(maximum(arange(c.block_size, int32) + array(position - (c.window - 1), int32), array(0, int32)),
+                        {c.block_size, 1});
             auto past_mask = (expand_dims(logical, 0) >= lower) & (expand_dims(logical, 0) < array(position, int32));
-            masks.push_back(reshape(concatenate({past_mask, proposal_mask}, 1),
-                {1, 1, c.block_size, columns + c.block_size}));
+            masks.push_back(
+                reshape(concatenate({past_mask, proposal_mask}, 1), {1, 1, c.block_size, columns + c.block_size}));
         }
         mask = batch == 1 ? masks.front() : concatenate(masks, 0);
     }
     auto offsets = array(positions.begin(), {batch}, int32);
     auto hidden = astype(embeddings, bfloat16);
-    if (impl_->mask_embedding) hidden = concatenate({slice(hidden, {0, 0, 0}, {batch, 1, c.hidden}),
-        broadcast_to(reshape(*impl_->mask_embedding, {1, 1, c.hidden}), {batch, c.block_size - 1, c.hidden})}, 1);
+    if (impl_->mask_embedding)
+        hidden = concatenate(
+            {slice(hidden, {0, 0, 0}, {batch, 1, c.hidden}),
+             broadcast_to(reshape(*impl_->mask_embedding, {1, 1, c.hidden}), {batch, c.block_size - 1, c.hidden})},
+            1);
     for (int index = 0; index < c.layers; ++index) {
         const auto& layer = *impl_->layers[index];
         auto input = normalized(hidden, layer.input_norm, c.epsilon);
@@ -890,30 +951,34 @@ MlxDFlash2::ProposalLattice MlxDFlash2::proposal_lattice(std::span<const MlxDFla
             values.push_back(history(*context->layers[index].values));
         }
         auto attention = [&] {
-            if (tiles) return tiles->attention(query, key, value, keys, values);
-            if (direct_ring) return detail::dflash2_ring_attention(query, key, value, keys, values, offsets);
-            auto attended = fast::scaled_dot_product_attention(query,
-                concatenate({batch == 1 ? keys.front() : concatenate(keys, 0), key}, 2),
+            if (tiles)
+                return tiles->attention(query, key, value, keys, values);
+            if (direct_ring)
+                return detail::dflash2_ring_attention(query, key, value, keys, values, offsets);
+            auto attended = fast::scaled_dot_product_attention(
+                query, concatenate({batch == 1 ? keys.front() : concatenate(keys, 0), key}, 2),
                 concatenate({batch == 1 ? values.front() : concatenate(values, 0), value}, 2),
                 1.f / std::sqrt(float(c.head_dimension)), "", mask);
-            return reshape(transpose(attended, {0, 2, 1, 3}),
-                {batch, c.block_size, c.query_heads * c.head_dimension});
+            return reshape(transpose(attended, {0, 2, 1, 3}), {batch, c.block_size, c.query_heads * c.head_dimension});
         }();
         auto projected = layer.output(attention);
-        auto residual = dynamic_convolution(projected, dynamic, layer.attention_base, hidden, c.convolution_group, true);
+        auto residual =
+            dynamic_convolution(projected, dynamic, layer.attention_base, hidden, c.convolution_group, true);
         input = normalized(residual, layer.post_norm, c.epsilon);
         dynamic = layer.dynamic_mlp(input);
         convolved = dynamic_convolution(input, dynamic, layer.mlp_base, residual, c.convolution_group, false);
         projected = layer.down(layer.ffn.swiglu(convolved));
         hidden = dynamic_convolution(projected, dynamic, layer.mlp_base, residual, c.convolution_group, true);
-        if (trace) trace("layer_" + std::to_string(index), hidden);
+        if (trace)
+            trace("layer_" + std::to_string(index), hidden);
     }
     hidden = normalized(hidden, impl_->final_norm, c.epsilon);
     const auto pack = [&](const array& values) {
-        if (depths.empty()) return slice(values, {0, 1, 0}, {batch, c.block_size, values.shape(2)});
+        if (depths.empty())
+            return slice(values, {0, 1, 0}, {batch, c.block_size, values.shape(2)});
         std::vector<array> rows;
-        for (int lane = 0; lane < batch; ++lane) rows.push_back(slice(values,
-            {lane, 1, 0}, {lane + 1, 1 + depths[lane], values.shape(2)}));
+        for (int lane = 0; lane < batch; ++lane)
+            rows.push_back(slice(values, {lane, 1, 0}, {lane + 1, 1 + depths[lane], values.shape(2)}));
         return batch == 1 ? rows.front() : concatenate(rows, 1);
     };
     auto head_hidden = depths.empty() ? hidden : pack(hidden);
@@ -921,14 +986,18 @@ MlxDFlash2::ProposalLattice MlxDFlash2::proposal_lattice(std::span<const MlxDFla
     if (logits.shape() != Shape{head_hidden.shape(0), head_hidden.shape(1), c.vocabulary})
         throw std::invalid_argument("DFlash2 target output head vocabulary differs");
     auto selector = impl_->selector_projection(head_hidden);
-    if (trace) { trace("final_hidden", head_hidden); trace("logits", logits); trace("selector_hidden", selector); }
-    return {depths.empty() ? pack(logits) : logits, depths.empty() ? pack(selector) : selector,
-        std::move(row_offsets), maximum_depth};
+    if (trace) {
+        trace("final_hidden", head_hidden);
+        trace("logits", logits);
+        trace("selector_hidden", selector);
+    }
+    return {depths.empty() ? pack(logits) : logits, depths.empty() ? pack(selector) : selector, std::move(row_offsets),
+            maximum_depth};
 }
 
 MlxDFlash2Block MlxDFlash2::block(const MlxDFlash2Context& context, const array& embeddings,
-    const std::function<array(const array&)>& output_head,
-    const std::function<void(std::string_view, const array&)>& trace) const {
+                                  const std::function<array(const array&)>& output_head,
+                                  const std::function<void(std::string_view, const array&)>& trace) const {
     const MlxDFlash2Context* lane = &context;
     const std::int32_t anchor = 0;
     auto lattice = proposal_lattice({&lane, 1}, {&anchor, 1}, embeddings, output_head, {}, trace);
@@ -937,15 +1006,16 @@ MlxDFlash2Block MlxDFlash2::block(const MlxDFlash2Context& context, const array&
 }
 
 MlxDFlash2Proposal MlxDFlash2::select(const MlxDFlash2Block& block, const array& anchor) const {
-    if (anchor.size() != 1) throw std::invalid_argument("DFlash2 anchor must contain one token");
+    if (anchor.size() != 1)
+        throw std::invalid_argument("DFlash2 anchor must contain one token");
     const int depth = config().block_size - 1;
     auto result = select_proposals(block.logits, block.selector, impl_->predecessor, impl_->successor,
-        reshape(astype(anchor, int32), {1}), array({0, depth}, int32), depth, config());
+                                   reshape(astype(anchor, int32), {1}), array({0, depth}, int32), depth, config());
     return {reshape(result.tokens, {-1}), reshape(result.confidence, {-1})};
 }
 
 array MlxDFlash2::selector_logits(const MlxDFlash2Block& block, int row, const array& previous,
-        const array& logits) const {
+                                  const array& logits) const {
     const auto& c = config();
     if (row < 0 || row >= c.block_size - 1 || previous.size() != 1 || logits.size() != std::size_t(c.vocabulary))
         throw std::invalid_argument("DFlash2 selector row differs");
@@ -955,24 +1025,27 @@ array MlxDFlash2::selector_logits(const MlxDFlash2Block& block, int row, const a
     auto successor = take(impl_->successor, ids, 0);
     auto edge = sum(astype(successor, float32) * (astype(predecessor, float32) * astype(selector, float32)), -1);
     auto score = take(reshape(astype(logits, float32), {c.vocabulary}), ids, 0) + edge;
-    return reshape(put_along_axis(full({c.vocabulary}, -std::numeric_limits<float>::infinity(), float32), ids, score, 0), logits.shape());
+    return reshape(
+        put_along_axis(full({c.vocabulary}, -std::numeric_limits<float>::infinity(), float32), ids, score, 0),
+        logits.shape());
 }
 
 MlxDFlash2Proposal MlxDFlash2::propose_batch(std::span<const MlxDFlash2Context* const> contexts,
-    std::span<const std::int32_t> anchors, const array& embeddings,
-    const std::function<array(const array&)>& output_head, std::span<const int> depths,
-    const std::function<void(std::string_view, const array&)>& trace) const {
+                                             std::span<const std::int32_t> anchors, const array& embeddings,
+                                             const std::function<array(const array&)>& output_head,
+                                             std::span<const int> depths,
+                                             const std::function<void(std::string_view, const array&)>& trace) const {
     auto lattice = proposal_lattice(contexts, anchors, embeddings, output_head, depths, trace);
     return select_proposals(lattice.logits, lattice.selector, impl_->predecessor, impl_->successor,
-        array(anchors.begin(), {static_cast<int>(anchors.size())}, int32),
-        array(lattice.offsets.begin(), {static_cast<int>(lattice.offsets.size())}, int32),
-        lattice.maximum_depth, config());
+                            array(anchors.begin(), {static_cast<int>(anchors.size())}, int32),
+                            array(lattice.offsets.begin(), {static_cast<int>(lattice.offsets.size())}, int32),
+                            lattice.maximum_depth, config());
 }
 
-MlxDFlash2::TreeProposals MlxDFlash2::tree_proposals(
-    std::span<const MlxDFlash2Context* const> contexts, std::span<const std::int32_t> anchors,
-    const array& embeddings, const std::function<array(const array&)>& output_head,
-    std::span<const MlxDFlash2TreeInput> inputs) const {
+MlxDFlash2::TreeProposals MlxDFlash2::tree_proposals(std::span<const MlxDFlash2Context* const> contexts,
+                                                     std::span<const std::int32_t> anchors, const array& embeddings,
+                                                     const std::function<array(const array&)>& output_head,
+                                                     std::span<const MlxDFlash2TreeInput> inputs) const {
     if (inputs.size() != contexts.size() || inputs.size() != anchors.size())
         throw std::invalid_argument("DFlash2 tree batch geometry disagrees");
     constexpr int choices = 16;
@@ -986,7 +1059,8 @@ MlxDFlash2::TreeProposals MlxDFlash2::tree_proposals(
             input.lookup.size() != input.lookup_rates.size() ||
             std::any_of(input.lookup.begin(), input.lookup.end(), [vocab](auto id) { return id < 0 || id >= vocab; }) ||
             std::any_of(input.lookup_rates.begin(), input.lookup_rates.end(), [](const auto& rates) {
-                return std::any_of(rates.begin(), rates.end(), [](float p) { return !std::isfinite(p) || p < 0.f || p > 1.f; });
+                return std::any_of(rates.begin(), rates.end(),
+                                   [](float p) { return !std::isfinite(p) || p < 0.f || p > 1.f; });
             }))
             throw std::invalid_argument("invalid DFlash2 tree bounds or lookup chain");
         depths.push_back(input.depth);
@@ -998,9 +1072,9 @@ MlxDFlash2::TreeProposals MlxDFlash2::tree_proposals(
     auto draft = proposal_lattice(contexts, anchors, embeddings, output_head, depths, {});
     const int rows = draft.offsets.back();
     auto [unary, ids] = candidates(contiguous(draft.logits), rows, vocab);
-    static const auto kernel = tyloi::metal::custom_kernel("tinfer_dflash2_tree_edges",
-        {"unary", "ids", "features", "predecessor", "successor", "previous", "anchors", "params"},
-        {"edges"}, R"METAL(
+    static const auto kernel = tyloi::metal::custom_kernel(
+        "tinfer_dflash2_tree_edges",
+        {"unary", "ids", "features", "predecessor", "successor", "previous", "anchors", "params"}, {"edges"}, R"METAL(
 const uint pair = threadgroup_position_in_grid.x * 4u + simdgroup_index_in_threadgroup;
 const uint row = pair / 256u, candidate = pair % 16u, parent = (pair / 16u) % 16u;
 const uint lane = thread_index_in_simdgroup;
@@ -1021,17 +1095,18 @@ if (lane == 0u) edges[pair] = unary[16u * row + candidate] + edge;
 )METAL");
     const int groups = (rows * choices * choices + 3) / 4;
     auto edges = kernel({unary, ids, contiguous(draft.selector), impl_->predecessor, impl_->successor,
-        array(previous_rows.begin(), {rows}, int32), array(first_anchors.begin(), {rows}, int32),
-        array({static_cast<std::uint32_t>(rows), static_cast<std::uint32_t>(vocab)})},
-        {{rows, choices, choices}}, {float32}, {groups * 128, 1, 1}, {128, 1, 1},
-        {{"RANK", config().selector_rank}}, std::nullopt, false, {})[0];
+                         array(previous_rows.begin(), {rows}, int32), array(first_anchors.begin(), {rows}, int32),
+                         array({static_cast<std::uint32_t>(rows), static_cast<std::uint32_t>(vocab)})},
+                        {{rows, choices, choices}}, {float32}, {groups * 128, 1, 1}, {128, 1, 1},
+                        {{"RANK", config().selector_rank}}, std::nullopt, false, {})[0];
     return {std::move(ids), std::move(edges), std::move(draft.offsets)};
 }
 
-std::vector<MlxDFlash2Tree> MlxDFlash2::propose_tree_batch(
-    std::span<const MlxDFlash2Context* const> contexts, std::span<const std::int32_t> anchors,
-    const array& embeddings, const std::function<array(const array&)>& output_head,
-    std::span<const MlxDFlash2TreeInput> inputs) const {
+std::vector<MlxDFlash2Tree> MlxDFlash2::propose_tree_batch(std::span<const MlxDFlash2Context* const> contexts,
+                                                           std::span<const std::int32_t> anchors,
+                                                           const array& embeddings,
+                                                           const std::function<array(const array&)>& output_head,
+                                                           std::span<const MlxDFlash2TreeInput> inputs) const {
     constexpr int choices = 16;
     const auto draft = tree_proposals(contexts, anchors, embeddings, output_head, inputs);
     const auto& ids = draft.ids;
@@ -1063,7 +1138,8 @@ std::vector<MlxDFlash2Tree> MlxDFlash2::propose_tree_batch(
         int order = 0;
         const auto lookup_rate = [&](int position) {
             const auto* options = candidate_ids + (begin + position) * choices;
-            const auto* found = std::find(options, options + choices, static_cast<std::uint32_t>(input.lookup[position]));
+            const auto* found =
+                std::find(options, options + choices, static_cast<std::uint32_t>(input.lookup[position]));
             return input.lookup_rates[position][found == options ? 0 : found == options + choices ? 2 : 1];
         };
         const auto expand = [&](int parent, int position, int predecessor, float score) {
@@ -1082,89 +1158,102 @@ std::vector<MlxDFlash2Tree> MlxDFlash2::propose_tree_batch(
             float left = 1.f - reserved, bound = score;
             for (int child = 0; child < 4 && total > 0.f; ++child) {
                 auto ranked = std::max_element(weights.begin(), weights.end());
-                if (*ranked == 0.f) break;
+                if (*ranked == 0.f)
+                    break;
                 const int slot = static_cast<int>(ranked - weights.begin());
                 const float q = std::clamp(*ranked / total, 1.e-6f, 1.f - 1.e-6f);
                 *ranked = 0.f;
                 const bool joins = static_cast<int>(options[slot]) == lookup;
                 const float cap = left + (joins ? reserved : 0.f);
-                const float p = std::min(cap, 1.f / (1.f + std::exp(-(.7f * std::log(q / (1.f - q)) + intercept[position]))));
+                const float p =
+                    std::min(cap, 1.f / (1.f + std::exp(-(.7f * std::log(q / (1.f - q)) + intercept[position]))));
                 left = cap - (joins ? std::max(p, reserved) : p);
                 bound = std::min(bound, score * p);
-                if (bound > 0.f) frontier.push({bound, order++, parent, position, slot});
+                if (bound > 0.f)
+                    frontier.push({bound, order++, parent, position, slot});
             }
         };
         expand(0, 0, 0, 1.f);
-        if (chain) frontier.push({lookup_rate(0), order++, 0, 0, -1});
+        if (chain)
+            frontier.push({lookup_rate(0), order++, 0, 0, -1});
         while (!frontier.empty() && tree.tokens.size() < static_cast<std::size_t>(input.rows)) {
             const auto node = frontier.top();
             frontier.pop();
             const bool lookup = node.slot < 0;
-            const std::int64_t token = lookup ? input.lookup[node.position] :
-                candidate_ids[(begin + node.position) * choices + node.slot];
+            const std::int64_t token =
+                lookup ? input.lookup[node.position] : candidate_ids[(begin + node.position) * choices + node.slot];
             int row = 1;
             for (; row < static_cast<int>(tree.tokens.size()); ++row)
-                if (tree.parents[row] == node.parent && tree.tokens[row] == token) break;
+                if (tree.parents[row] == node.parent && tree.tokens[row] == token)
+                    break;
             if (row == static_cast<int>(tree.tokens.size())) {
                 tree.tokens.push_back(token);
                 tree.parents.push_back(node.parent);
                 tree.reach.push_back(node.score);
-                on_lookup[row] = on_lookup[node.parent] && node.position < chain && token == input.lookup[node.position];
+                on_lookup[row] =
+                    on_lookup[node.parent] && node.position < chain && token == input.lookup[node.position];
             }
             const int next = node.position + 1;
-            if (next >= input.depth) continue;
-            if (!lookup) expand(row, next, node.slot, node.score);
-            else if (next < chain) frontier.push({node.score * lookup_rate(next), order++, row, next, -1});
+            if (next >= input.depth)
+                continue;
+            if (!lookup)
+                expand(row, next, node.slot, node.score);
+            else if (next < chain)
+                frontier.push({node.score * lookup_rate(next), order++, row, next, -1});
         }
     }
     return result;
 }
 
 void MlxDFlash2::prepare(const std::function<array(const array&)>& output_head, bool tree_batch) const {
-    if (auto* preparation = MlxKernelPreparation::current()) preparation->collect([&] {
-        const auto& c = config();
-        MlxDFlash2Context context;
-        reset(context);
-        append_context(context, zeros({1, c.block_size, c.hidden * int(c.target_layers.size())}, bfloat16), 0);
-        auto proposal = propose(context, 0, zeros({1, c.block_size, c.hidden}, bfloat16), output_head);
-        preparation->add(proposal.tokens); preparation->add(proposal.confidence);
-        if (tree_batch) {
-            if (c.block_size == 8 && c.window == 2048 &&
-                c.query_heads == 32 && c.kv_heads == 8 && c.head_dimension == 128 &&
-                metal_threadgroup_supported(1024,4096) && !std::getenv("MLX_SDPA_BLOCKS")) {
-                const auto ring = zeros({1, c.kv_heads, 2048, 128}, bfloat16);
-                const std::vector<array> past(8, ring);
-                const auto kv = zeros({8, c.kv_heads, 8, 128}, bfloat16);
-                preparation->add(detail::dflash2_ring_attention(zeros({8, c.query_heads, 8, 128}, bfloat16), kv, kv,
-                    past, past, zeros({8}, int32)));
+    if (auto* preparation = MlxKernelPreparation::current())
+        preparation->collect([&] {
+            const auto& c = config();
+            MlxDFlash2Context context;
+            reset(context);
+            append_context(context, zeros({1, c.block_size, c.hidden * int(c.target_layers.size())}, bfloat16), 0);
+            auto proposal = propose(context, 0, zeros({1, c.block_size, c.hidden}, bfloat16), output_head);
+            preparation->add(proposal.tokens);
+            preparation->add(proposal.confidence);
+            if (tree_batch) {
+                if (c.block_size == 8 && c.window == 2048 && c.query_heads == 32 && c.kv_heads == 8 &&
+                    c.head_dimension == 128 && metal_threadgroup_supported(1024, 4096) &&
+                    !std::getenv("MLX_SDPA_BLOCKS")) {
+                    const auto ring = zeros({1, c.kv_heads, 2048, 128}, bfloat16);
+                    const std::vector<array> past(8, ring);
+                    const auto kv = zeros({8, c.kv_heads, 8, 128}, bfloat16);
+                    preparation->add(detail::dflash2_ring_attention(zeros({8, c.query_heads, 8, 128}, bfloat16), kv, kv,
+                                                                    past, past, zeros({8}, int32)));
+                }
+                // One gate/up pair prepares both plain and gated draft kernels
+                // for each matrix tile without allocating extra KV rings.
+                for (int lanes : {3, 6, 8})
+                    preparation->add(
+                        impl_->layers.front()->ffn.swiglu(zeros({lanes, c.block_size, c.hidden}, bfloat16)));
+                std::array<MlxDFlash2Context, 4> state;
+                std::array<const MlxDFlash2Context*, 4> contexts;
+                std::array<std::int32_t, 4> anchors{};
+                std::array<MlxDFlash2TreeInput, 4> inputs;
+                std::vector<ContextCommit> commits;
+                const auto features = zeros({1, c.block_size, c.hidden * int(c.target_layers.size())}, bfloat16);
+                const int depth = std::min(7, c.block_size - 1);
+                for (std::size_t lane = 0; lane < state.size(); ++lane) {
+                    reset(state[lane]);
+                    contexts[lane] = &state[lane];
+                    inputs[lane] = {depth, depth + 1, {}, {}};
+                    commits.push_back({&state[lane], features, 0});
+                }
+                append_context_batch(commits);
+                for (int lanes : {1, 2, 3, 4}) {
+                    const auto batch = tree_proposals(std::span(contexts).first(lanes), std::span(anchors).first(lanes),
+                                                      zeros({lanes, c.block_size, c.hidden}, bfloat16), output_head,
+                                                      std::span(inputs).first(lanes));
+                    preparation->add(batch.edges);
+                }
             }
-            // One gate/up pair prepares both plain and gated draft kernels
-            // for each matrix tile without allocating extra KV rings.
-            for (int lanes : {3, 6, 8})
-                preparation->add(impl_->layers.front()->ffn.swiglu(zeros({lanes, c.block_size, c.hidden}, bfloat16)));
-            std::array<MlxDFlash2Context, 4> state;
-            std::array<const MlxDFlash2Context*, 4> contexts;
-            std::array<std::int32_t, 4> anchors{};
-            std::array<MlxDFlash2TreeInput, 4> inputs;
-            std::vector<ContextCommit> commits;
-            const auto features = zeros({1, c.block_size, c.hidden * int(c.target_layers.size())}, bfloat16);
-            const int depth = std::min(7, c.block_size - 1);
-            for (std::size_t lane = 0; lane < state.size(); ++lane) {
-                reset(state[lane]);
-                contexts[lane] = &state[lane];
-                inputs[lane] = {depth, depth + 1, {}, {}};
-                commits.push_back({&state[lane], features, 0});
-            }
-            append_context_batch(commits);
-            for (int lanes : {1, 2, 3, 4}) {
-                const auto batch = tree_proposals(std::span(contexts).first(lanes), std::span(anchors).first(lanes),
-                    zeros({lanes, c.block_size, c.hidden}, bfloat16), output_head, std::span(inputs).first(lanes));
-                preparation->add(batch.edges);
-            }
-        }
-        for (const auto dtype : {float16, bfloat16, float32})
-            preparation->add(sample_greedy(zeros({c.block_size, c.vocabulary}, dtype)));
-    });
+            for (const auto dtype : {float16, bfloat16, float32})
+                preparation->add(sample_greedy(zeros({c.block_size, c.vocabulary}, dtype)));
+        });
 }
 
 } // namespace tyloi::metal

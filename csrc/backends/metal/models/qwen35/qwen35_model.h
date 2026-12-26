@@ -17,8 +17,7 @@
 
 namespace tyloi::metal {
 
-inline constexpr std::string_view kMfqModelConfigAsset =
-    "__mfq_asset__/model_config.json";
+inline constexpr std::string_view kMfqModelConfigAsset = "__mfq_asset__/model_config.json";
 
 using tyloi::models::qwen35::Config;
 
@@ -70,39 +69,26 @@ struct Qwen35TensorNames {
     std::string attention_key = "model.block.{i}.attention.key.weight";
     std::string attention_value = "model.block.{i}.attention.value.weight";
     std::string attention_output = "model.block.{i}.attention.output.weight";
-    std::string attention_query_norm =
-        "model.block.{i}.attention.query_norm.weight";
-    std::string attention_key_norm =
-        "model.block.{i}.attention.key_norm.weight";
+    std::string attention_query_norm = "model.block.{i}.attention.query_norm.weight";
+    std::string attention_key_norm = "model.block.{i}.attention.key_norm.weight";
     std::string ffn_norm = "model.block.{i}.mlp.norm.weight";
     std::string ffn_gate = "model.block.{i}.mlp.gate.weight";
     std::string ffn_up = "model.block.{i}.mlp.up.weight";
     std::string ffn_down = "model.block.{i}.mlp.down.weight";
     std::string output_norm = "model.output_norm.weight";
     std::string output = "model.output.weight";
-    std::string linear_qkv =
-        "model.block.{i}.linear_attention.qkv.weight";
-    std::optional<std::string> linear_qk =
-        "model.block.{i}.linear_attention.qk.weight";
-    std::optional<std::string> linear_value =
-        "model.block.{i}.linear_attention.value.weight";
-    std::string linear_z =
-        "model.block.{i}.linear_attention.gate.weight";
-    std::string linear_alpha =
-        "model.block.{i}.linear_attention.alpha.weight";
-    std::string linear_beta =
-        "model.block.{i}.linear_attention.beta.weight";
-    std::string linear_conv =
-        "model.block.{i}.linear_attention.conv.weight";
-    std::optional<std::string> linear_conv_bias =
-        "model.block.{i}.linear_attention.conv.bias";
-    std::string linear_dt_bias =
-        "model.block.{i}.linear_attention.dt_bias";
+    std::string linear_qkv = "model.block.{i}.linear_attention.qkv.weight";
+    std::optional<std::string> linear_qk = "model.block.{i}.linear_attention.qk.weight";
+    std::optional<std::string> linear_value = "model.block.{i}.linear_attention.value.weight";
+    std::string linear_z = "model.block.{i}.linear_attention.gate.weight";
+    std::string linear_alpha = "model.block.{i}.linear_attention.alpha.weight";
+    std::string linear_beta = "model.block.{i}.linear_attention.beta.weight";
+    std::string linear_conv = "model.block.{i}.linear_attention.conv.weight";
+    std::optional<std::string> linear_conv_bias = "model.block.{i}.linear_attention.conv.bias";
+    std::string linear_dt_bias = "model.block.{i}.linear_attention.dt_bias";
     std::string linear_a = "model.block.{i}.linear_attention.a";
-    std::string linear_norm =
-        "model.block.{i}.linear_attention.norm.weight";
-    std::string linear_output =
-        "model.block.{i}.linear_attention.output.weight";
+    std::string linear_norm = "model.block.{i}.linear_attention.norm.weight";
+    std::string linear_output = "model.block.{i}.linear_attention.output.weight";
 
     static Qwen35TensorNames canonical();
     static Qwen35TensorNames predictor();
@@ -110,20 +96,12 @@ struct Qwen35TensorNames {
     Qwen35ResolvedLayerNames layer(std::size_t index) const;
 };
 
-Qwen35TensorMetadata inspect_qwen35_tensor_metadata(
-    const MfqContainer& model,
-    const std::string& name);
+Qwen35TensorMetadata inspect_qwen35_tensor_metadata(const MfqContainer& model, const std::string& name);
 
-void validate_qwen35_model_bindings(
-    const MfqContainer& model,
-    const Config& config,
-    const Qwen35TensorNames& names,
-    bool trained_readout = false);
+void validate_qwen35_model_bindings(const MfqContainer& model, const Config& config, const Qwen35TensorNames& names,
+                                    bool trained_readout = false);
 
-MlxRmsNorm load_qwen35_rms_norm(
-    const MfqContainer& model,
-    const std::string& name,
-    double eps,
-    double weight_offset = 1.0);
+MlxRmsNorm load_qwen35_rms_norm(const MfqContainer& model, const std::string& name, double eps,
+                                double weight_offset = 1.0);
 
 } // namespace tyloi::metal

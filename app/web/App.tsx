@@ -51,7 +51,13 @@ export default function App() {
           }
         >
           <Routes>
-            <Route element={<ChatProvider><StudioShell /></ChatProvider>}>
+            <Route
+              element={
+                <ChatProvider>
+                  <StudioShell />
+                </ChatProvider>
+              }
+            >
               <Route index element={<Navigate to="/inference" replace />} />
               <Route path="inference" element={<OverviewPage />} />
               <Route path="chat" element={<ChatPage />} />

@@ -14,7 +14,7 @@
 namespace mfq::cuda {
 
 class MfeMxfp4Unsupported : public std::runtime_error {
-public:
+  public:
     using std::runtime_error::runtime_error;
 };
 
@@ -36,7 +36,7 @@ struct MfeMxfp4ExpertPart {
 // retains only metadata; expert payloads remain in the MFQ container until a
 // cache miss asks for their MXFP4 values and scales.
 class MfeMxfp4ExpertStore {
-public:
+  public:
     enum Field : std::size_t {
         values = 0,
         scales = 1,
@@ -53,21 +53,13 @@ public:
     std::uint64_t payload_bytes() const noexcept;
     const MfqRecordRange& record() const noexcept;
 
-    const MfeMxfp4ExpertPart& part(
-        int expert,
-        std::size_t field) const;
-    void read_part_into(
-        const MfeMxfp4ExpertPart& part,
-        std::span<std::uint8_t> destination) const;
+    const MfeMxfp4ExpertPart& part(int expert, std::size_t field) const;
+    void read_part_into(const MfeMxfp4ExpertPart& part, std::span<std::uint8_t> destination) const;
     std::vector<std::uint8_t> read_blob() const;
 
-private:
-    std::vector<std::uint8_t> read_range(
-        std::uint64_t offset,
-        std::uint64_t nbytes) const;
-    void read_range_into(
-        std::uint64_t offset,
-        std::span<std::uint8_t> destination) const;
+  private:
+    std::vector<std::uint8_t> read_range(std::uint64_t offset, std::uint64_t nbytes) const;
+    void read_range_into(std::uint64_t offset, std::span<std::uint8_t> destination) const;
 
     MfqRecordRange record_;
     int num_experts_ = 0;
@@ -95,7 +87,7 @@ struct MfeMxfp4ReadBatchStats {
 struct MfeMxfp4ReadState;
 
 class MfeMxfp4ReadTicket {
-public:
+  public:
     MfeMxfp4ReadTicket() = default;
     MfeMxfp4ReadTicket(MfeMxfp4ReadTicket&&) noexcept;
     MfeMxfp4ReadTicket& operator=(MfeMxfp4ReadTicket&&) noexcept;
@@ -107,9 +99,8 @@ public:
     bool valid() const noexcept;
     MfeMxfp4ReadBatchStats wait();
 
-private:
-    explicit MfeMxfp4ReadTicket(
-        std::shared_ptr<MfeMxfp4ReadState> state);
+  private:
+    explicit MfeMxfp4ReadTicket(std::shared_ptr<MfeMxfp4ReadState> state);
 
     std::shared_ptr<MfeMxfp4ReadState> state_;
 
@@ -117,7 +108,7 @@ private:
 };
 
 class MfeMxfp4ReadPool {
-public:
+  public:
     explicit MfeMxfp4ReadPool(std::size_t workers);
     ~MfeMxfp4ReadPool();
 
@@ -125,12 +116,10 @@ public:
     MfeMxfp4ReadPool& operator=(const MfeMxfp4ReadPool&) = delete;
 
     std::size_t workers() const noexcept;
-    MfeMxfp4ReadTicket submit(
-        std::span<const MfeMxfp4ReadRequest> requests);
-    MfeMxfp4ReadBatchStats read(
-        std::span<const MfeMxfp4ReadRequest> requests);
+    MfeMxfp4ReadTicket submit(std::span<const MfeMxfp4ReadRequest> requests);
+    MfeMxfp4ReadBatchStats read(std::span<const MfeMxfp4ReadRequest> requests);
 
-private:
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

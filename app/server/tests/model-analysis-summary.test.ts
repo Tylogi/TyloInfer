@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeInspection } from '../../shared/inference/models/analysis.ts';
@@ -8,11 +9,18 @@ test('non-TQ tensors keep the Python analysis behavior', () => {
     tensors: {
       'model.block.2.attention.wqkv.weight': { dtype: 'BF16', nbytes: 524288, shape: [512, 512] },
       'model.embed_tokens.weight': { dtype: 'BF16', nbytes: 1024, shape: [128, 4] },
-      'model.block.0.mlp.experts.gate_up.weight': { dtype: 'BF16', nbytes: 1024, shape: [4, 64, 32] },
+      'model.block.0.mlp.experts.gate_up.weight': {
+        dtype: 'BF16',
+        nbytes: 1024,
+        shape: [4, 64, 32],
+      },
       'model.block.0.mlp.router.e_score_correction_bias': { dtype: 'I32', nbytes: 32, shape: [8] },
     },
   });
-  const attention = result.tensors['model.block.2.attention.wqkv.weight'] as Record<string, unknown>;
+  const attention = result.tensors['model.block.2.attention.wqkv.weight'] as Record<
+    string,
+    unknown
+  >;
   assert.equal(attention.category, 'attention');
   assert.equal(attention.projection, 'wqkv');
   assert.equal(attention.layer, 2);
@@ -34,21 +42,18 @@ test('non-TQ tensors keep the Python analysis behavior', () => {
   ]);
   // Dense fused experts: estimated stored bytes, tensor granularity, like the Python non-TQ path.
   assert.equal(result.experts.length, 8);
-  assert.deepEqual(
-    result.experts[0],
-    {
-      tensor: 'model.block.0.mlp.experts.gate_up.weight',
-      layer: 0,
-      expert: 0,
-      projection: 'gate',
-      parameters: 32 * 32,
-      storedBytes: 1024 * 32 / (4 * 64),
-      bitsPerWeight: (8 * 128) / (32 * 32),
-      granularity: 'tensor',
-    },
-  );
-  assert.equal(result.experts[1].projection, 'up');
-  assert.equal(result.experts[1].expert, 0);
+  assert.deepEqual(result.experts[0], {
+    tensor: 'model.block.0.mlp.experts.gate_up.weight',
+    layer: 0,
+    expert: 0,
+    projection: 'gate',
+    parameters: 32 * 32,
+    storedBytes: (1024 * 32) / (4 * 64),
+    bitsPerWeight: (8 * 128) / (32 * 32),
+    granularity: 'tensor',
+  });
+  assert.equal(itemAt(result.experts, 1).projection, 'up');
+  assert.equal(itemAt(result.experts, 1).expert, 0);
 });
 
 test('native TQ tensors prefer expertBytes and granularity and strip internal fields', () => {
@@ -86,7 +91,7 @@ test('native TQ tensors prefer expertBytes and granularity and strip internal fi
       [1, 'up', 40],
     ],
   );
-  const gate = result.experts[0];
+  const gate = itemAt(result.experts, 0);
   assert.equal(gate.parameters, 4 * 16);
   assert.equal(gate.bitsPerWeight, (8 * 10) / 64);
   assert.equal(gate.granularity, 'row');
@@ -96,7 +101,12 @@ test('native TQ tensors prefer expertBytes and granularity and strip internal fi
 test('odd fused gate/up size warns instead of failing the analysis', () => {
   const result = analyzeInspection({
     tensors: {
-      'model.block.0.mlp.experts.gate_up.weight': { dtype: 'TQ', nbytes: 64, shape: [1, 3, 16], expertBytes: [1, 2, 3] },
+      'model.block.0.mlp.experts.gate_up.weight': {
+        dtype: 'TQ',
+        nbytes: 64,
+        shape: [1, 3, 16],
+        expertBytes: [1, 2, 3],
+      },
     },
   });
   assert.equal(result.experts.length, 0);

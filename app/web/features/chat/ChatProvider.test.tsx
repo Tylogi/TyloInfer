@@ -1,7 +1,5 @@
+import type * as sessionsModule from '../../shared/api/resources/sessions';
 import type { ChildrenProps } from '@shared/presentation';
-
-
-
 
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -66,7 +64,7 @@ vi.mock('../settings/SettingsProvider', () => ({
 }));
 
 vi.mock('../../shared/api/resources/sessions', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../shared/api/resources/sessions')>();
+  const actual = await importOriginal<typeof sessionsModule>();
   return {
     ...actual,
     sessionsApi: {
@@ -83,7 +81,9 @@ it('starts Chat on first visit and keeps its generation controller across naviga
   const controllers = new Set<ReturnType<typeof useChat>['generation']>();
   function Chat() {
     const { generation } = useChat();
-    useEffect(() => { controllers.add(generation); }, [generation]);
+    useEffect(() => {
+      controllers.add(generation);
+    }, [generation]);
     return <Link to="/inference">Overview</Link>;
   }
   render(
@@ -106,10 +106,18 @@ it('starts Chat on first visit and keeps its generation controller across naviga
 });
 
 describe('ChatProvider conversation deletion confirmation', () => {
-  const first = { id: 'a', title: 'First chat', model: 'model-a', mode: 'text', revision: 0 } as Session;
+  const first = {
+    id: 'a',
+    title: 'First chat',
+    model: 'model-a',
+    mode: 'text',
+    revision: 0,
+  } as Session;
   const second = { ...first, id: 'b', title: 'Second chat' };
   const wrapper = ({ children }: ChildrenProps) => (
-    <MemoryRouter initialEntries={['/chat']}><ChatProvider>{children}</ChatProvider></MemoryRouter>
+    <MemoryRouter initialEntries={['/chat']}>
+      <ChatProvider>{children}</ChatProvider>
+    </MemoryRouter>
   );
   beforeEach(() => {
     vi.clearAllMocks();
@@ -124,9 +132,13 @@ describe('ChatProvider conversation deletion confirmation', () => {
   it('cancelling confirmation preserves all conversations and drafts', async () => {
     vi.mocked(studioConfirm).mockResolvedValue(false);
     const { result } = renderHook(() => useChat(), { wrapper });
-    await waitFor(() => { expect(useConversationStore.getState().sessions).toHaveLength(2); });
+    await waitFor(() => {
+      expect(useConversationStore.getState().sessions).toHaveLength(2);
+    });
     useDraftStore.getState().setDraft(first.id, 'unsent');
-    await act(async () => { await result.current.deleteAllConversations(); });
+    await act(async () => {
+      await result.current.deleteAllConversations();
+    });
     expect(studioConfirm).toHaveBeenCalledWith(expect.stringContaining('cannot be undone'));
     expect(sessionsApi.deleteSession).not.toHaveBeenCalled();
     expect(useConversationStore.getState().sessions).toHaveLength(2);
@@ -135,9 +147,13 @@ describe('ChatProvider conversation deletion confirmation', () => {
 
   it('confirmed deletion clears conversations without creating a replacement', async () => {
     const { result } = renderHook(() => useChat(), { wrapper });
-    await waitFor(() => { expect(useConversationStore.getState().sessions).toHaveLength(2); });
+    await waitFor(() => {
+      expect(useConversationStore.getState().sessions).toHaveLength(2);
+    });
     useDraftStore.getState().setDraft(first.id, 'unsent');
-    await act(async () => { await result.current.deleteAllConversations(); });
+    await act(async () => {
+      await result.current.deleteAllConversations();
+    });
     expect(sessionsApi.deleteSession).toHaveBeenCalledTimes(2);
     expect(useConversationStore.getState().sessions).toEqual([]);
     expect(useConversationStore.getState().activeId).toBeNull();
@@ -146,16 +162,30 @@ describe('ChatProvider conversation deletion confirmation', () => {
 
   it('confirmation opened on the old connection cannot delete the new connection', async () => {
     let confirm!: (accepted: boolean) => void;
-    vi.mocked(studioConfirm).mockImplementationOnce(() => new Promise(resolve => { confirm = resolve; }));
+    vi.mocked(studioConfirm).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          confirm = resolve;
+        }),
+    );
     const { result, rerender } = renderHook(() => useChat(), { wrapper });
-    await waitFor(() => { expect(useConversationStore.getState().sessions).toHaveLength(2); });
+    await waitFor(() => {
+      expect(useConversationStore.getState().sessions).toHaveLength(2);
+    });
     let deletion!: Promise<void>;
-    act(() => { deletion = result.current.deleteAllConversations(); });
+    act(() => {
+      deletion = result.current.deleteAllConversations();
+    });
     mockRuntime.connectionRevision = 2;
     vi.mocked(sessionsApi.listSessions).mockResolvedValue([second]);
     rerender();
-    await waitFor(() => { expect(useConversationStore.getState().sessions).toEqual([second]); });
-    await act(async () => { confirm(true); await deletion; });
+    await waitFor(() => {
+      expect(useConversationStore.getState().sessions).toEqual([second]);
+    });
+    await act(async () => {
+      confirm(true);
+      await deletion;
+    });
     expect(sessionsApi.deleteSession).not.toHaveBeenCalled();
     expect(useConversationStore.getState().sessions).toEqual([second]);
   });
@@ -165,9 +195,17 @@ vi.mock('../../studio', () => ({
 }));
 
 describe('ChatProvider model-independent conversations', () => {
-  const session = { id: 'old-chat', title: 'Old chat', model: 'unloaded-model', mode: 'text', revision: 0 } as Session;
+  const session = {
+    id: 'old-chat',
+    title: 'Old chat',
+    model: 'unloaded-model',
+    mode: 'text',
+    revision: 0,
+  } as Session;
   const wrapper = ({ children }: ChildrenProps) => (
-    <MemoryRouter initialEntries={['/chat']}><ChatProvider>{children}</ChatProvider></MemoryRouter>
+    <MemoryRouter initialEntries={['/chat']}>
+      <ChatProvider>{children}</ChatProvider>
+    </MemoryRouter>
   );
   beforeEach(() => {
     vi.clearAllMocks();
@@ -184,15 +222,29 @@ describe('ChatProvider model-independent conversations', () => {
   it('sends using the selected model without replacing or rebinding an old conversation', async () => {
     const fork = vi.spyOn(sessionsApi, 'forkSession');
     const { result, rerender } = renderHook(() => useChat(), { wrapper });
-    await waitFor(() => { expect(result.current.conversation.conversationReady).toBe(true); });
+    await waitFor(() => {
+      expect(result.current.conversation.conversationReady).toBe(true);
+    });
     const start = vi.spyOn(result.current.generation, 'start').mockResolvedValue(undefined);
-    await act(async () => { await result.current.send('first message', vi.fn()); });
-    expect(start).toHaveBeenLastCalledWith('old-chat', expect.objectContaining({ model: 'model-a' }), expect.any(Function));
+    await act(async () => {
+      await result.current.send('first message', vi.fn());
+    });
+    expect(start).toHaveBeenLastCalledWith(
+      'old-chat',
+      expect.objectContaining({ model: 'model-a' }),
+      expect.any(Function),
+    );
     mockRuntime.selectedModel = 'model-b';
     mockRuntime.models = [...mockRuntime.models];
     rerender();
-    await act(async () => { await result.current.send('second message', vi.fn()); });
-    expect(start).toHaveBeenLastCalledWith('old-chat', expect.objectContaining({ model: 'model-b' }), expect.any(Function));
+    await act(async () => {
+      await result.current.send('second message', vi.fn());
+    });
+    expect(start).toHaveBeenLastCalledWith(
+      'old-chat',
+      expect.objectContaining({ model: 'model-b' }),
+      expect.any(Function),
+    );
     expect(useConversationStore.getState().sessions).toEqual([session]);
     expect(useConversationStore.getState().activeId).toBe('old-chat');
     expect(fork).not.toHaveBeenCalled();
@@ -202,11 +254,15 @@ describe('ChatProvider model-independent conversations', () => {
     mockRuntime.models = [];
     mockRuntime.selectedModel = '';
     const { result } = renderHook(() => useChat(), { wrapper });
-    await waitFor(() => { expect(result.current.conversation.historyReady).toBe(true); });
+    await waitFor(() => {
+      expect(result.current.conversation.historyReady).toBe(true);
+    });
     expect(result.current.conversation.conversationReady).toBe(false);
     const start = vi.spyOn(result.current.generation, 'start').mockResolvedValue(undefined);
     const accepted = vi.fn();
-    await act(async () => { await result.current.send('unsent', accepted); });
+    await act(async () => {
+      await result.current.send('unsent', accepted);
+    });
     expect(start).not.toHaveBeenCalled();
     expect(accepted).not.toHaveBeenCalled();
     expect(useConversationStore.getState().activeId).toBe('old-chat');
@@ -246,7 +302,9 @@ describe('ChatProvider Context 重渲染拦截与缓存', () => {
       const { busy, generationPhase, recoveryNeeded } = useChat();
       return (
         <>
-          <Profiler id="history" onRender={onRender}><History /></Profiler>
+          <Profiler id="history" onRender={onRender}>
+            <History />
+          </Profiler>
           <ChatComposer
             sessionId="profile-session"
             ready
@@ -259,39 +317,64 @@ describe('ChatProvider Context 重渲染拦截与缓存', () => {
             onSend={vi.fn()}
             onStop={vi.fn()}
             onError={vi.fn()}
-            toolbar={<Profiler id="toolbar" onRender={onRender}><ChatToolbar /></Profiler>}
+            toolbar={
+              <Profiler id="toolbar" onRender={onRender}>
+                <ChatToolbar />
+              </Profiler>
+            }
           />
         </>
       );
     }
     render(
       <MemoryRouter initialEntries={['/chat']}>
-        <TooltipProvider><ChatProvider><Surface /></ChatProvider></TooltipProvider>
+        <TooltipProvider>
+          <ChatProvider>
+            <Surface />
+          </ChatProvider>
+        </TooltipProvider>
       </MemoryRouter>,
     );
-    await act(async () => { await Promise.resolve(); });
+    await act(async () => {
+      await Promise.resolve();
+    });
     const baseline = { ...commits };
     await userEvent.setup().type(screen.getByRole('textbox', { name: 'Message' }), 'draft');
     expect(commits).toEqual(baseline);
 
     const message = {
-      id: 'history-1', role: 'user', parts: [{ type: 'text', text: 'saved' }], created_at: '2026-09-23T00:00:00Z',
+      id: 'history-1',
+      role: 'user',
+      parts: [{ type: 'text', text: 'saved' }],
+      created_at: '2026-09-23T00:00:00Z',
     } as Message;
-    act(() => { useConversationStore.getState().setMessages([message]); });
+    act(() => {
+      useConversationStore.getState().setMessages([message]);
+    });
     expect(commits.history).toBeGreaterThan(baseline.history);
     expect(commits.toolbar).toBe(baseline.toolbar);
 
     const afterHistory = { ...commits };
     for (let index = 1; index <= 10; index += 1)
-      act(() => { setVoiceLevel(index / 10); });
+      act(() => {
+        setVoiceLevel(index / 10);
+      });
     expect(commits.toolbar - afterHistory.toolbar).toBe(10);
     expect(commits.history).toBe(afterHistory.history);
 
     const afterVoice = { ...commits };
     for (let index = 1; index <= 10; index += 1)
-      act(() => { useJobStore.getState().setJobs([{
-        id: 'job-a', kind: 'quantization', status: 'running', payload: {}, progress: index / 10,
-      } as JobResource]); });
+      act(() => {
+        useJobStore.getState().setJobs([
+          {
+            id: 'job-a',
+            kind: 'quantization',
+            status: 'running',
+            payload: {},
+            progress: index / 10,
+          } as JobResource,
+        ]);
+      });
     expect(commits).toEqual(afterVoice);
   });
 
@@ -304,14 +387,18 @@ describe('ChatProvider Context 重渲染拦截与缓存', () => {
     }
     render(
       <MemoryRouter initialEntries={['/chat']}>
-        <ChatProvider><Commands /></ChatProvider>
+        <ChatProvider>
+          <Commands />
+        </ChatProvider>
       </MemoryRouter>,
     );
     await act(async () => {
       await Promise.resolve();
     });
     const before = renders;
-    act(() => { useConversationStore.getState().setMessages([]); });
+    act(() => {
+      useConversationStore.getState().setMessages([]);
+    });
     expect(renders).toBe(before);
   });
 
@@ -330,9 +417,7 @@ describe('ChatProvider Context 重渲染拦截与缓存', () => {
     const initialSelectMode = result.current.selectInteractionMode;
     const initialToggleVoice = result.current.toggleVoice;
 
-
     rerender();
-
 
     expect(result.current.send).toBe(initialSend);
     expect(result.current.clearActiveConversation).toBe(initialClear);

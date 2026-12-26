@@ -13,25 +13,16 @@ int main(int argc, char** argv) {
         tyloi::metal::detail::test_minicpmo45_gqa_reduction();
         if (argc == 2) {
             const tyloi::metal::MfqContainer model(argv[1]);
-            auto runtime = tyloi::metal::MlxMiniCPMO45Runtime::load(
-                model, 2048, true);
-            if (runtime.layer_count() != 36 ||
-                runtime.maximum_context() != 2048 ||
-                runtime.vocabulary_size() <= 0) {
-                throw std::runtime_error(
-                    "MiniCPM-o 4.5 full-model integration geometry mismatch");
+            auto runtime = tyloi::metal::MlxMiniCPMO45Runtime::load(model, 2048, true);
+            if (runtime.layer_count() != 36 || runtime.maximum_context() != 2048 || runtime.vocabulary_size() <= 0) {
+                throw std::runtime_error("MiniCPM-o 4.5 full-model integration geometry mismatch");
             }
-            std::cout
-                << "MFQ MiniCPM-o 4.5 full MLX composite loaded: layers="
-                << runtime.layer_count()
-                << " context=" << runtime.maximum_context()
-                << " vocab=" << runtime.vocabulary_size() << '\n';
+            std::cout << "MFQ MiniCPM-o 4.5 full MLX composite loaded: layers=" << runtime.layer_count()
+                      << " context=" << runtime.maximum_context() << " vocab=" << runtime.vocabulary_size() << '\n';
         } else if (argc != 1) {
-            throw std::runtime_error(
-                "usage: mfq-metal-minicpmo45-test [MODEL.mfq]");
+            throw std::runtime_error("usage: mfq-metal-minicpmo45-test [MODEL.mfq]");
         }
-        std::cout
-            << "MFQ MiniCPM-o 4.5 Qwen3 BF16/cache numerical tests passed\n";
+        std::cout << "MFQ MiniCPM-o 4.5 Qwen3 BF16/cache numerical tests passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

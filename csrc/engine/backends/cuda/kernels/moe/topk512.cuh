@@ -2,10 +2,10 @@
 #include <math_constants.h>
 // 512-expert, top-10, unbiased softmax routing. Keep MFQ's original
 // per-lane summation and shuffle-down normalization order.
-template <typename scalar_t, bool Sorted, bool Redux=false>
-__global__ void __launch_bounds__(32) topk512_specialized_kernel(
-        const scalar_t* __restrict__ logits, int32_t* __restrict__ ids,
-        float* __restrict__ weights, float floor, float scale) {
+template <typename scalar_t, bool Sorted, bool Redux = false>
+__global__ void __launch_bounds__(32)
+    topk512_specialized_kernel(const scalar_t* __restrict__ logits, int32_t* __restrict__ ids,
+                               float* __restrict__ weights, float floor, float scale) {
     const int lane = threadIdx.x;
     logits += size_t(blockIdx.x) * 512;
     ids += size_t(blockIdx.x) * 10;
@@ -32,7 +32,10 @@ __global__ void __launch_bounds__(32) topk512_specialized_kernel(
         values[slot] /= sum;
         expert_ids[slot] = lane + slot * 32;
         if constexpr (Sorted) {
-            if (isnan(values[slot])) { values[slot] = -CUDART_INF_F; expert_ids[slot] = INT_MAX; }
+            if (isnan(values[slot])) {
+                values[slot] = -CUDART_INF_F;
+                expert_ids[slot] = INT_MAX;
+            }
         }
     }
     if constexpr (Sorted) {
@@ -47,10 +50,14 @@ __global__ void __launch_bounds__(32) topk512_specialized_kernel(
                     const int peer = slot ^ stride;
                     if (peer > slot) {
                         const bool first = values[slot] > values[peer] ||
-                            (values[slot] == values[peer] && expert_ids[slot] < expert_ids[peer]);
+                                           (values[slot] == values[peer] && expert_ids[slot] < expert_ids[peer]);
                         if (((slot & width) == 0) ? !first : first) {
-                            const float v = values[slot]; values[slot] = values[peer]; values[peer] = v;
-                            const int e = expert_ids[slot]; expert_ids[slot] = expert_ids[peer]; expert_ids[peer] = e;
+                            const float v = values[slot];
+                            values[slot] = values[peer];
+                            values[peer] = v;
+                            const int e = expert_ids[slot];
+                            expert_ids[slot] = expert_ids[peer];
+                            expert_ids[peer] = e;
                         }
                     }
                 }
@@ -62,13 +69,16 @@ __global__ void __launch_bounds__(32) topk512_specialized_kernel(
     for (int rank = 0; rank < 10; ++rank) {
         float best = -CUDART_INF_F;
         int expert = INT_MAX;
-        if constexpr (Sorted) { best = values[0]; expert = expert_ids[0]; }
-        else {
+        if constexpr (Sorted) {
+            best = values[0];
+            expert = expert_ids[0];
+        } else {
 #pragma unroll
             for (int slot = 0; slot < 16; ++slot) {
                 const int id = lane + slot * 32;
                 if (values[slot] > best || (values[slot] == best && id < expert)) {
-                    best = values[slot]; expert = id;
+                    best = values[slot];
+                    expert = id;
                 }
             }
         }
@@ -88,27 +98,37 @@ __global__ void __launch_bounds__(32) topk512_specialized_kernel(
             for (int offset = 16; offset; offset >>= 1) {
                 const float other = __shfl_down_sync(0xffffffffu, best, offset);
                 const int other_id = __shfl_down_sync(0xffffffffu, expert, offset);
-                if (other > best || (other == best && other_id < expert)) { best = other; expert = other_id; }
+                if (other > best || (other == best && other_id < expert)) {
+                    best = other;
+                    expert = other_id;
+                }
             }
             best = __shfl_sync(0xffffffffu, best, 0);
             expert = __shfl_sync(0xffffffffu, expert, 0);
         }
-        if (lane == rank) { selected = best; ids[rank] = expert; }
+        if (lane == rank) {
+            selected = best;
+            ids[rank] = expert;
+        }
         if constexpr (Sorted) {
             if (expert != INT_MAX && lane == (expert & 31)) {
 #pragma unroll
                 for (int slot = 0; slot < 15; ++slot) {
-                    values[slot] = values[slot + 1]; expert_ids[slot] = expert_ids[slot + 1];
+                    values[slot] = values[slot + 1];
+                    expert_ids[slot] = expert_ids[slot + 1];
                 }
-                values[15] = -CUDART_INF_F; expert_ids[15] = INT_MAX;
+                values[15] = -CUDART_INF_F;
+                expert_ids[15] = INT_MAX;
             }
         } else {
 #pragma unroll
             for (int slot = 0; slot < 16; ++slot) {
-                if (expert == lane + slot * 32) values[slot] = -CUDART_INF_F;
+                if (expert == lane + slot * 32)
+                    values[slot] = -CUDART_INF_F;
             }
         }
     }
     const float denominator = fmaxf(warp_sum(selected), floor);
-    if (lane < 10) weights[lane] = (selected / denominator) * scale;
+    if (lane < 10)
+        weights[lane] = (selected / denominator) * scale;
 }

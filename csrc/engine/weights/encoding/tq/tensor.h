@@ -25,7 +25,7 @@ struct Tq {
 // payload. The format fields and their validation live here; the backing
 // buffer and its identity stay in the shared TensorStorage.
 class TqTensor final : public EncodedTensor {
-public:
+  public:
     TqTensor() = default;
 
     TqTensor(const DenseTensor& image, std::int64_t rows, std::int64_t columns, Tq layout);
@@ -49,11 +49,12 @@ public:
         return moved;
     }
     std::shared_ptr<TensorImpl> with_buffers(std::span<const DenseTensor> replacements) const override {
-        if (replacements.size() != 1) throw std::invalid_argument("TQ weight requires one image");
+        if (replacements.size() != 1)
+            throw std::invalid_argument("TQ weight requires one image");
         return std::make_shared<TqTensor>(replacements.front(), rows_, columns_, layout_);
     }
 
-private:
+  private:
     std::shared_ptr<EncodedTensor> cloned() const override { return std::make_shared<TqTensor>(*this); }
     const DenseTensor& primary() const override { return image_; }
     std::int64_t logical_rows() const override { return rows_; }
@@ -65,26 +66,22 @@ private:
     Tq layout_{};
 };
 
-inline TqTensor::TqTensor(
-    const DenseTensor& image, std::int64_t rows, std::int64_t columns, Tq layout) {
-    if (!image.defined() || image.is_encoded() || image.scalar_type() != kUInt8 ||
-        image.dim() != 1 || !image.is_contiguous() || rows < 1 || columns < 1 ||
-        layout.stored_columns < columns || layout.stored_columns > INT32_MAX || rows > INT32_MAX ||
-        layout.bytes > static_cast<std::size_t>(image.numel()) ||
-        image.byte_offset() > image.storage()->bytes ||
-        layout.bytes > image.storage()->bytes - image.byte_offset() ||
-        layout.bytes < 64 || static_cast<std::size_t>(rows) > (layout.bytes - 64) / 8 ||
-        layout.scales < 64 + static_cast<std::size_t>(rows) * 8 ||
-        layout.scales > layout.bytes || layout.scales_bytes > layout.bytes - layout.scales ||
-        layout.words > layout.bytes || layout.words_bytes > layout.bytes - layout.words ||
-        layout.words < layout.scales + layout.scales_bytes ||
-        layout.relative != layout.words + layout.words_bytes ||
-        layout.relative > layout.bytes || layout.bytes - layout.relative != 32 ||
-        layout.gslog < 0 || layout.gslog > 31)
+inline TqTensor::TqTensor(const DenseTensor& image, std::int64_t rows, std::int64_t columns, Tq layout) {
+    if (!image.defined() || image.is_encoded() || image.scalar_type() != kUInt8 || image.dim() != 1 ||
+        !image.is_contiguous() || rows < 1 || columns < 1 || layout.stored_columns < columns ||
+        layout.stored_columns > INT32_MAX || rows > INT32_MAX ||
+        layout.bytes > static_cast<std::size_t>(image.numel()) || image.byte_offset() > image.storage()->bytes ||
+        layout.bytes > image.storage()->bytes - image.byte_offset() || layout.bytes < 64 ||
+        static_cast<std::size_t>(rows) > (layout.bytes - 64) / 8 ||
+        layout.scales < 64 + static_cast<std::size_t>(rows) * 8 || layout.scales > layout.bytes ||
+        layout.scales_bytes > layout.bytes - layout.scales || layout.words > layout.bytes ||
+        layout.words_bytes > layout.bytes - layout.words || layout.words < layout.scales + layout.scales_bytes ||
+        layout.relative != layout.words + layout.words_bytes || layout.relative > layout.bytes ||
+        layout.bytes - layout.relative != 32 || layout.gslog < 0 || layout.gslog > 31)
         throw std::invalid_argument("invalid TQ tensor image or geometry");
     const auto base = reinterpret_cast<std::uintptr_t>(image.data_ptr());
-    if (!base || base > std::numeric_limits<std::uintptr_t>::max() - layout.bytes ||
-        (base + 64) % 8 || (base + layout.words) % 4)
+    if (!base || base > std::numeric_limits<std::uintptr_t>::max() - layout.bytes || (base + 64) % 8 ||
+        (base + layout.words) % 4)
         throw std::invalid_argument("unaligned TQ tensor image");
     image_ = image;
     rows_ = rows;
@@ -92,8 +89,7 @@ inline TqTensor::TqTensor(
     layout_ = std::move(layout);
 }
 
-inline TqTensor tq_tensor(
-    const DenseTensor& image, std::int64_t rows, std::int64_t columns, Tq layout) {
+inline TqTensor tq_tensor(const DenseTensor& image, std::int64_t rows, std::int64_t columns, Tq layout) {
     return TqTensor(image, rows, columns, std::move(layout));
 }
 

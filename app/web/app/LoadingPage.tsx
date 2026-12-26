@@ -1,7 +1,5 @@
-
 import { useSettings } from '../features/settings/SettingsProvider';
 import tyloInferMark from '@shared/assets/tylogi-ai-lab-mark.svg';
-
 
 export function LoadingPage() {
   const { tr } = useSettings();

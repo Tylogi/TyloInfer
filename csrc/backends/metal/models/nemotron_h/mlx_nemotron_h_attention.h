@@ -16,29 +16,16 @@ namespace tyloi::metal {
 // NoPE grouped-query attention mixer. Nemotron-H never rotates queries or
 // keys; positions only address the append-only KV history.
 class MlxNemotronHAttentionBlock {
-public:
-    static MlxNemotronHAttentionBlock load(
-        const MfqContainer& model,
-        const NemotronHConfig& config,
-        const std::string& tensor_root,
-        std::size_t layer_index);
+  public:
+    static MlxNemotronHAttentionBlock load(const MfqContainer& model, const NemotronHConfig& config,
+                                           const std::string& tensor_root, std::size_t layer_index);
 
-    MlxNemotronHAttentionBlock(
-        NemotronHConfig config,
-        MlxRmsNorm attention_norm,
-        MlxLinear query,
-        MlxLinear key,
-        MlxLinear value,
-        MlxLinear output);
+    MlxNemotronHAttentionBlock(NemotronHConfig config, MlxRmsNorm attention_norm, MlxLinear query, MlxLinear key,
+                               MlxLinear value, MlxLinear output);
 
     // Returns the mixer branch, not the residual sum.
-    mlx::core::array forward(
-        const mlx::core::array& input,
-        bool use_cache);
-    mlx::core::array forward(
-        const mlx::core::array& input,
-        int position_offset,
-        bool use_cache);
+    mlx::core::array forward(const mlx::core::array& input, bool use_cache);
+    mlx::core::array forward(const mlx::core::array& input, int position_offset, bool use_cache);
 
     void reset_cache(int batch, int initial_capacity = 16);
     void materialize_cache();
@@ -48,16 +35,11 @@ public:
     void trim_cache(int tokens);
 
     int cache_position() const noexcept;
-    int cache_batch() const noexcept {
-        return cache_batch_;
-    }
+    int cache_batch() const noexcept { return cache_batch_; }
 
-private:
+  private:
     void validate_components() const;
-    mlx::core::array forward_impl(
-        const mlx::core::array& input,
-        int position_offset,
-        bool use_cache);
+    mlx::core::array forward_impl(const mlx::core::array& input, int position_offset, bool use_cache);
 
     NemotronHConfig config_;
     MlxRmsNorm attention_norm_;

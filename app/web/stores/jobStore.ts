@@ -1,7 +1,3 @@
-
-
-
-
 import { create } from 'zustand';
 import { jobsApi } from '../shared/api/resources/jobs';
 import type { JobResource, JobEventResource } from '@shared/types/api';
@@ -19,11 +15,9 @@ const TERMINAL_STATUSES: ReadonlySet<JobResource['status']> = new Set([
   'interrupted',
 ]);
 
-
 function extractActiveJobIds(jobs: JobResource[]): string[] {
   return jobs.filter((job) => ACTIVE_STATUSES.has(job.status)).map((job) => job.id);
 }
-
 
 function haveSameElements(a: string[], b: string[]): boolean {
   if (a.length !== b.length) return false;
@@ -34,7 +28,6 @@ function haveSameElements(a: string[], b: string[]): boolean {
 }
 
 export interface WatchActiveJobsOptions {
-
   onTerminal?: (jobId: string, status: JobResource['status']) => void;
 
   onError?: (jobId: string, cause: unknown) => void;
@@ -45,7 +38,6 @@ export interface WatchActiveJobsOptions {
 }
 
 export interface StreamJobEventsOptions {
-
   onTerminal?: (job: JobResource) => void;
 
   onError?: (cause: unknown) => void;
@@ -56,61 +48,31 @@ export interface StreamJobEventsOptions {
 }
 
 export interface JobState {
-
   jobs: JobResource[];
 
   activeJobIds: string[];
 
-
-
-
-
   setJobs: (jobs: JobResource[]) => void;
-
-
-
-
 
   addJob: (job: JobResource) => void;
 
-
-
-
-
-
   updateJob: (id: string, patch: Partial<JobResource>) => void;
-
-
-
-
-
-
 
   streamJobEvents: (id: string, options?: StreamJobEventsOptions) => () => void;
 
-
-
-
-
-
   watchActiveJobs: (options?: WatchActiveJobsOptions) => () => void;
-
-
 
   clearJobStreams: () => void;
 }
 
-
 const activeStreams = new Map<string, AbortController>();
 const eventSequences = new Map<string, number>();
-
 
 function stopOwnedStream(id: string, controller: AbortController): void {
   if (activeStreams.get(id) !== controller) return;
   activeStreams.delete(id);
   controller.abort();
 }
-
 
 export const useJobStore = create<JobState>()((set, get) => ({
   jobs: [],
@@ -121,7 +83,11 @@ export const useJobStore = create<JobState>()((set, get) => ({
     const current = new Map(get().jobs.map((job) => [job.id, job]));
     const nextJobs = jobs.map((job) => {
       const previous = current.get(job.id);
-      return { ...(previous && Date.parse(previous.updated_at) > Date.parse(job.updated_at) ? previous : job) };
+      return {
+        ...(previous && Date.parse(previous.updated_at) > Date.parse(job.updated_at)
+          ? previous
+          : job),
+      };
     });
     const activeJobIds = extractActiveJobIds(nextJobs);
     set({ jobs: nextJobs, activeJobIds });
@@ -140,7 +106,8 @@ export const useJobStore = create<JobState>()((set, get) => ({
       let changed = false;
       const jobs = state.jobs.map((job) => {
         if (job.id !== id) return job;
-        if (patch.updated_at && Date.parse(job.updated_at) > Date.parse(patch.updated_at)) return job;
+        if (patch.updated_at && Date.parse(job.updated_at) > Date.parse(patch.updated_at))
+          return job;
         changed = true;
         return { ...job, ...patch };
       });
@@ -159,7 +126,9 @@ export const useJobStore = create<JobState>()((set, get) => ({
     if (activeStreams.has(id) || options?.signal?.aborted) return () => {};
     const controller = new AbortController();
     activeStreams.set(id, controller);
-    const stop = () => { stopOwnedStream(id, controller); };
+    const stop = () => {
+      stopOwnedStream(id, controller);
+    };
 
     if (options?.signal) {
       options.signal.addEventListener('abort', stop, { once: true, signal: controller.signal });
@@ -183,8 +152,12 @@ export const useJobStore = create<JobState>()((set, get) => ({
               ? (event.data.status as JobResource['status'])
               : null;
           get().updateJob(id, {
-            ...(event.type === 'state' && event.data.job && typeof event.data.job === 'object'
-              && (event.data.job as JobResource).id === id ? event.data.job : {}),
+            ...(event.type === 'state' &&
+            event.data.job &&
+            typeof event.data.job === 'object' &&
+            (event.data.job as JobResource).id === id
+              ? event.data.job
+              : {}),
             ...(status ? { status } : {}),
             ...(typeof event.progress === 'number' ? { progress: event.progress } : {}),
             ...(event.type === 'progress' ? { progress_data: event.data } : {}),
@@ -218,7 +191,8 @@ export const useJobStore = create<JobState>()((set, get) => ({
 
   watchActiveJobs: (options) => {
     const currentActive = get().activeJobIds;
-    for (const id of eventSequences.keys()) if (!currentActive.includes(id)) eventSequences.delete(id);
+    for (const id of eventSequences.keys())
+      if (!currentActive.includes(id)) eventSequences.delete(id);
     const ownedStreams = new Map<string, AbortController>();
 
     for (const id of currentActive) {
@@ -232,7 +206,6 @@ export const useJobStore = create<JobState>()((set, get) => ({
       const controller = activeStreams.get(id);
       if (controller) ownedStreams.set(id, controller);
     }
-
 
     for (const [id, controller] of activeStreams.entries()) {
       if (!currentActive.includes(id)) {

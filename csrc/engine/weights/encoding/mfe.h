@@ -10,12 +10,14 @@
 struct MixedNvqDispatch;
 struct MixedNintDispatch;
 class MoeCachedSource;
-namespace tyloi::weights { class MfqExpertImageSource; }
+namespace tyloi::weights {
+class MfqExpertImageSource;
+}
 
 namespace tyloi {
 
 class MfeTensor final : public TensorImpl, public weights::ExpertImageProvider {
-public:
+  public:
     struct Shard {
         int device = 0;
         std::int64_t expert_begin = 0, expert_end = 0;

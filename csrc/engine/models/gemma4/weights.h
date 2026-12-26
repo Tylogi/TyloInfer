@@ -13,7 +13,7 @@ struct LayerSpec {
     double rope_base;
 };
 
-inline LayerSpec layer_spec(const Config &c, std::string_view type) {
+inline LayerSpec layer_spec(const Config& c, std::string_view type) {
     if (!(type == "full_attention" || type == "sliding_attention"))
         throw std::runtime_error("unsupported Gemma4 layer type");
     const bool sliding = type == "sliding_attention";
@@ -30,7 +30,7 @@ inline LayerSpec layer_spec(const Config &c, std::string_view type) {
 }
 
 template <class Attention, class Layer, class Loader>
-void load_layer(Attention &a, Layer &b, Loader &ops, const Config &c, int layer, std::string_view type) {
+void load_layer(Attention& a, Layer& b, Loader& ops, const Config& c, int layer, std::string_view type) {
     const auto spec = layer_spec(c, type);
     a.layer = layer;
     b.gemma4_moe = spec.moe;
@@ -72,17 +72,17 @@ void load_layer(Attention &a, Layer &b, Loader &ops, const Config &c, int layer,
     b.gemma_moe_gate_up = ops.experts(mlp + "experts.gate_up.weight", layer, "gate_up");
     b.gemma_moe_down = ops.experts(mlp + "experts.down.weight", layer, "down");
     b.gemma_router = ops.router_parameter(mlp + "router.weight");
-    b.gemma_router_norm_scale = ops.normalized_router_parameter(mlp + "router.norm.weight",
-                                                                std::sqrt(double(c.hidden_size)));
+    b.gemma_router_norm_scale =
+        ops.normalized_router_parameter(mlp + "router.norm.weight", std::sqrt(double(c.hidden_size)));
     b.gemma_expert_scale = ops.router_parameter(mlp + "router.expert_scale");
     b.gemma_top_k = static_cast<int>(c.num_experts_per_tok);
     if (!(ops.expert_shape(b.gemma_moe_gate_up) ==
-        std::array<int64_t, 3>{c.num_experts, 2 * c.moe_intermediate_size, c.hidden_size} &&
-        ops.expert_shape(b.gemma_moe_down) ==
-        std::array<int64_t, 3>{c.num_experts, c.hidden_size, c.moe_intermediate_size} &&
-        ops.shape(b.gemma_router) == std::vector<int64_t>{c.num_experts, c.hidden_size} &&
-        ops.elements(b.gemma_router_norm_scale) == c.hidden_size &&
-        ops.elements(b.gemma_expert_scale) == c.num_experts))
+              std::array<int64_t, 3>{c.num_experts, 2 * c.moe_intermediate_size, c.hidden_size} &&
+          ops.expert_shape(b.gemma_moe_down) ==
+              std::array<int64_t, 3>{c.num_experts, c.hidden_size, c.moe_intermediate_size} &&
+          ops.shape(b.gemma_router) == std::vector<int64_t>{c.num_experts, c.hidden_size} &&
+          ops.elements(b.gemma_router_norm_scale) == c.hidden_size &&
+          ops.elements(b.gemma_expert_scale) == c.num_experts))
         throw std::runtime_error("Gemma4 MoE tensor shapes disagree with config");
 }
 

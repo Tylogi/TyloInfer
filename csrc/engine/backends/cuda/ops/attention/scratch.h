@@ -29,16 +29,15 @@ struct AttentionScratch {
 
     // Executor::storage() retains this per-stream arena for graph capture and replay.
     void ensure_meta(std::int64_t minimum, ::tyloi::Device device) {
-        if (!meta.defined() || meta.device() != device ||
-            meta.scalar_type() != ::tyloi::kFloat32 || meta.numel() < minimum)
-            meta = ::tyloi::cuda::empty(
-                {minimum}, ::tyloi::TensorOptions().device(device).dtype(::tyloi::kFloat32));
+        if (!meta.defined() || meta.device() != device || meta.scalar_type() != ::tyloi::kFloat32 ||
+            meta.numel() < minimum)
+            meta = ::tyloi::cuda::empty({minimum}, ::tyloi::TensorOptions().device(device).dtype(::tyloi::kFloat32));
     }
 
-    void split(std::int64_t rows, std::int64_t parts, std::int64_t width,
-               ::tyloi::Device device) {
+    void split(std::int64_t rows, std::int64_t parts, std::int64_t width, ::tyloi::Device device) {
         if (partial_o.defined() && partial_o.device() == device && partial_o.size(0) >= rows &&
-                partial_o.size(1) == parts && partial_o.size(2) == width) return;
+            partial_o.size(1) == parts && partial_o.size(2) == width)
+            return;
         const auto options = ::tyloi::TensorOptions().device(device).dtype(::tyloi::kFloat32);
         auto o = ::tyloi::cuda::empty({rows, parts, width}, options);
         auto m = ::tyloi::cuda::empty({rows, parts}, options);
@@ -48,8 +47,7 @@ struct AttentionScratch {
         partial_l = std::move(l);
     }
 
-    void mma(std::int64_t batch, std::int64_t kv_heads, std::int64_t width,
-             std::int64_t visible, std::int64_t tile,
+    void mma(std::int64_t batch, std::int64_t kv_heads, std::int64_t width, std::int64_t visible, std::int64_t tile,
              ::tyloi::Device device) {
         const auto tiles = (visible + tile - 1) / tile;
         const auto stride = tiles * tile;

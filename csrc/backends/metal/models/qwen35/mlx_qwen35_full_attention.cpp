@@ -15,136 +15,94 @@
 namespace tyloi::metal {
 namespace {
 
-using mlx::core::Shape;
 using mlx::core::array;
+using mlx::core::Shape;
 
-std::array<const MlxNativeGgufWeight*, 3> native_ffn_weights(
-    const MlxLinear& gate, const MlxLinear& up, const MlxLinear& down) {
+std::array<const MlxNativeGgufWeight*, 3> native_ffn_weights(const MlxLinear& gate, const MlxLinear& up,
+                                                             const MlxLinear& down) {
     std::array<const MlxNativeGgufWeight*, 3> weights{};
     const std::array projections{&gate, &up, &down};
     for (std::size_t i = 0; i < projections.size(); ++i) {
         const auto* gguf = projections[i]->gguf_weight_ref();
-        if (!gguf || gguf->has_hadamard() || !gguf->native_weight_ref()) return {};
+        if (!gguf || gguf->has_hadamard() || !gguf->native_weight_ref())
+            return {};
         weights[i] = gguf->native_weight_ref();
     }
     return weights;
 }
 
 int checked_int(std::int64_t value, const char* name) {
-    if (value <= 0 ||
-        value > static_cast<std::int64_t>(
-            std::numeric_limits<int>::max())) {
-        throw std::runtime_error(
-            std::string("invalid Qwen3.5 ") + name);
+    if (value <= 0 || value > static_cast<std::int64_t>(std::numeric_limits<int>::max())) {
+        throw std::runtime_error(std::string("invalid Qwen3.5 ") + name);
     }
     return static_cast<int>(value);
 }
 
-std::optional<MlxRmsNorm> load_optional_norm(
-    const MfqContainer& model,
-    const std::string& name,
-    const Config& config) {
+std::optional<MlxRmsNorm> load_optional_norm(const MfqContainer& model, const std::string& name, const Config& config) {
     if (!model.contains(name)) {
         return std::nullopt;
     }
-    return load_qwen35_rms_norm(
-        model,
-        name,
-        config.rms_norm_eps,
-        config.legacy_tensor_layout.norm_weight_offset);
+    return load_qwen35_rms_norm(model, name, config.rms_norm_eps, config.legacy_tensor_layout.norm_weight_offset);
 }
 
-void validate_position_shape(
-    const array& positions,
-    int tokens) {
+void validate_position_shape(const array& positions, int tokens) {
     const bool valid_rank =
-        positions.ndim() == 1 ||
-        (positions.ndim() == 2 &&
-         (positions.shape(0) == 1 ||
-          positions.shape(0) == 3));
+        positions.ndim() == 1 || (positions.ndim() == 2 && (positions.shape(0) == 1 || positions.shape(0) == 3));
     if (!valid_rank) {
-        throw std::runtime_error(
-            "Qwen3.5 RoPE positions must have [tokens], "
-            "[1,tokens], or [3,tokens] shape");
+        throw std::runtime_error("Qwen3.5 RoPE positions must have [tokens], "
+                                 "[1,tokens], or [3,tokens] shape");
     }
     if (positions.shape(-1) != tokens) {
-        throw std::runtime_error(
-            "Qwen3.5 RoPE position length must match the token count");
+        throw std::runtime_error("Qwen3.5 RoPE position length must match the token count");
     }
 }
 
 } // namespace
 
-MlxQwen35DenseSwiGlu MlxQwen35DenseSwiGlu::load(
-    const MfqContainer& model,
-    const Qwen35ResolvedLayerNames& names,
-    MlxLinear::GgufAccess gguf_access) {
+MlxQwen35DenseSwiGlu MlxQwen35DenseSwiGlu::load(const MfqContainer& model, const Qwen35ResolvedLayerNames& names,
+                                                MlxLinear::GgufAccess gguf_access) {
     const auto gate_high = names.ffn_gate + ".in_high";
     const auto up_high = names.ffn_up + ".in_high";
     const auto down_high = names.ffn_down + ".in_high";
     const bool has_gate = model.contains(gate_high);
     const bool has_up = model.contains(up_high);
     const bool has_down = model.contains(down_high);
-    if ((has_gate || has_up || has_down) &&
-        !(has_gate && has_up && has_down)) {
-        throw std::runtime_error(
-            "important-neuron FFN requires matching "
-            "gate/up/down .in_high records");
+    if ((has_gate || has_up || has_down) && !(has_gate && has_up && has_down)) {
+        throw std::runtime_error("important-neuron FFN requires matching "
+                                 "gate/up/down .in_high records");
     }
     std::shared_ptr<MlxQwen35DenseSwiGlu> high;
     if (has_gate) {
-        high = std::make_shared<MlxQwen35DenseSwiGlu>(
-            MlxLinear::load(model, gate_high, gguf_access),
-            MlxLinear::load(model, up_high, gguf_access),
-            MlxLinear::load(model, down_high, gguf_access));
+        high = std::make_shared<MlxQwen35DenseSwiGlu>(MlxLinear::load(model, gate_high, gguf_access),
+                                                      MlxLinear::load(model, up_high, gguf_access),
+                                                      MlxLinear::load(model, down_high, gguf_access));
     }
-    return MlxQwen35DenseSwiGlu(
-        MlxLinear::load(model, names.ffn_gate, gguf_access),
-        MlxLinear::load(model, names.ffn_up, gguf_access),
-        MlxLinear::load(model, names.ffn_down, gguf_access),
-        std::move(high));
+    return MlxQwen35DenseSwiGlu(MlxLinear::load(model, names.ffn_gate, gguf_access),
+                                MlxLinear::load(model, names.ffn_up, gguf_access),
+                                MlxLinear::load(model, names.ffn_down, gguf_access), std::move(high));
 }
 
-MlxQwen35DenseSwiGlu::MlxQwen35DenseSwiGlu(
-    MlxLinear gate,
-    MlxLinear up,
-    MlxLinear down,
-    std::shared_ptr<MlxQwen35DenseSwiGlu>
-        important_neurons)
-    : gate_(std::move(gate)),
-      up_(std::move(up)),
-      down_(std::move(down)),
-      gate_up_(std::vector<const MlxLinear*>{&gate_, &up_}),
-      important_neurons_(std::move(important_neurons)),
-      input_size_(gate_.input_size()),
-      intermediate_size_(gate_.output_size()),
-      output_size_(down_.output_size()) {
-    if (input_size_ <= 0 ||
-        intermediate_size_ <= 0 ||
-        output_size_ <= 0 ||
-        up_.input_size() != input_size_ ||
-        up_.output_size() != intermediate_size_ ||
-        down_.input_size() != intermediate_size_) {
-        throw std::runtime_error(
-            "incompatible Qwen3.5 SwiGLU projection dimensions");
+MlxQwen35DenseSwiGlu::MlxQwen35DenseSwiGlu(MlxLinear gate, MlxLinear up, MlxLinear down,
+                                           std::shared_ptr<MlxQwen35DenseSwiGlu> important_neurons)
+    : gate_(std::move(gate)), up_(std::move(up)), down_(std::move(down)),
+      gate_up_(std::vector<const MlxLinear*>{&gate_, &up_}), important_neurons_(std::move(important_neurons)),
+      input_size_(gate_.input_size()), intermediate_size_(gate_.output_size()), output_size_(down_.output_size()) {
+    if (input_size_ <= 0 || intermediate_size_ <= 0 || output_size_ <= 0 || up_.input_size() != input_size_ ||
+        up_.output_size() != intermediate_size_ || down_.input_size() != intermediate_size_) {
+        throw std::runtime_error("incompatible Qwen3.5 SwiGLU projection dimensions");
     }
     if (important_neurons_) {
-        if (important_neurons_->input_size() != input_size_ ||
-            important_neurons_->output_size() != output_size_) {
-            throw std::runtime_error(
-                "important-neuron FFN tensor shapes disagree "
-                "with the low branch");
+        if (important_neurons_->input_size() != input_size_ || important_neurons_->output_size() != output_size_) {
+            throw std::runtime_error("important-neuron FFN tensor shapes disagree "
+                                     "with the low branch");
         }
-        intermediate_size_ +=
-            important_neurons_->intermediate_size();
+        intermediate_size_ += important_neurons_->intermediate_size();
     }
 }
 
-array MlxQwen35DenseSwiGlu::operator()(
-    const array& input) const {
+array MlxQwen35DenseSwiGlu::operator()(const array& input) const {
     if (input.ndim() == 0 || input.shape(-1) != input_size_) {
-        throw std::runtime_error(
-            "Qwen3.5 SwiGLU input width mismatch");
+        throw std::runtime_error("Qwen3.5 SwiGLU input width mismatch");
     }
     auto output = forward_branch(input);
     if (important_neurons_) {
@@ -153,101 +111,70 @@ array MlxQwen35DenseSwiGlu::operator()(
     return output;
 }
 
-array MlxQwen35DenseSwiGlu::forward_branch(
-    const array& input) const {
+array MlxQwen35DenseSwiGlu::forward_branch(const array& input) const {
     const auto weights = native_ffn_weights(gate_, up_, down_);
-    if (weights[0]) return mlx_native_gguf_ffn(*weights[0], *weights[1], *weights[2], input);
+    if (weights[0])
+        return mlx_native_gguf_ffn(*weights[0], *weights[1], *weights[2], input);
     return down_(gate_up_.swiglu(input));
 }
 
 array MlxQwen35DenseSwiGlu::forward_normalized(const array& input, const MlxRmsNorm& norm) const {
-    if (!important_neurons_ && input.dtype() == mlx::core::float16 &&
-        input.ndim() >= 2 && input.shape(-1) == input_size_ && input.size() / input_size_ <= 8) {
+    if (!important_neurons_ && input.dtype() == mlx::core::float16 && input.ndim() >= 2 &&
+        input.shape(-1) == input_size_ && input.size() / input_size_ <= 8) {
         const auto weights = native_ffn_weights(gate_, up_, down_);
         if (weights[0])
-            return mlx_native_gguf_ffn(*weights[0], *weights[1], *weights[2], norm(input, mlx::core::bfloat16), input.dtype());
+            return mlx_native_gguf_ffn(*weights[0], *weights[1], *weights[2], norm(input, mlx::core::bfloat16),
+                                       input.dtype());
     }
     return (*this)(norm(input));
 }
 
-MlxQwen35FullAttentionBlock
-MlxQwen35FullAttentionBlock::load(
-    const MfqContainer& model,
-    const Config& config,
-    const Qwen35TensorNames& names,
-    std::size_t layer_index,
-    MlxLinear::GgufAccess gguf_access) {
-    const int layer_count =
-        checked_int(config.num_hidden_layers, "num_hidden_layers");
+MlxQwen35FullAttentionBlock MlxQwen35FullAttentionBlock::load(const MfqContainer& model, const Config& config,
+                                                              const Qwen35TensorNames& names, std::size_t layer_index,
+                                                              MlxLinear::GgufAccess gguf_access) {
+    const int layer_count = checked_int(config.num_hidden_layers, "num_hidden_layers");
     if (layer_index >= static_cast<std::size_t>(layer_count)) {
-        throw std::runtime_error(
-            "Qwen3.5 full-attention layer index is out of range");
+        throw std::runtime_error("Qwen3.5 full-attention layer index is out of range");
     }
-    if (!config.layer_types.empty() &&
-        config.layer_types.at(layer_index) != "full_attention") {
-        throw std::runtime_error(
-            "Qwen3.5 layer is not a full-attention layer");
+    if (!config.layer_types.empty() && config.layer_types.at(layer_index) != "full_attention") {
+        throw std::runtime_error("Qwen3.5 layer is not a full-attention layer");
     }
     const auto resolved = names.layer(layer_index);
-    return MlxQwen35FullAttentionBlock(
-        config,
-        load_qwen35_rms_norm(
-            model,
-            resolved.attention_norm,
-            config.rms_norm_eps,
-            config.legacy_tensor_layout.norm_weight_offset),
-        MlxLinear::load(model, resolved.attention_query, gguf_access),
-        MlxLinear::load(model, resolved.attention_key, gguf_access),
-        MlxLinear::load(model, resolved.attention_value, gguf_access),
-        MlxLinear::load(model, resolved.attention_output, gguf_access),
-        load_optional_norm(
-            model,
-            resolved.attention_query_norm,
-            config),
-        load_optional_norm(
-            model,
-            resolved.attention_key_norm,
-            config),
-        load_qwen35_rms_norm(
-            model,
-            resolved.ffn_norm,
-            config.rms_norm_eps,
-            config.legacy_tensor_layout.norm_weight_offset),
-        MlxQwen35DenseSwiGlu::load(model, resolved, gguf_access));
+    return MlxQwen35FullAttentionBlock(config,
+                                       load_qwen35_rms_norm(model, resolved.attention_norm, config.rms_norm_eps,
+                                                            config.legacy_tensor_layout.norm_weight_offset),
+                                       MlxLinear::load(model, resolved.attention_query, gguf_access),
+                                       MlxLinear::load(model, resolved.attention_key, gguf_access),
+                                       MlxLinear::load(model, resolved.attention_value, gguf_access),
+                                       MlxLinear::load(model, resolved.attention_output, gguf_access),
+                                       load_optional_norm(model, resolved.attention_query_norm, config),
+                                       load_optional_norm(model, resolved.attention_key_norm, config),
+                                       load_qwen35_rms_norm(model, resolved.ffn_norm, config.rms_norm_eps,
+                                                            config.legacy_tensor_layout.norm_weight_offset),
+                                       MlxQwen35DenseSwiGlu::load(model, resolved, gguf_access));
 }
 
-MlxQwen35FullAttentionBlock::MlxQwen35FullAttentionBlock(
-    Config config,
-    MlxRmsNorm attention_norm,
-    MlxLinear query,
-    MlxLinear key,
-    MlxLinear value,
-    MlxLinear output,
-    std::optional<MlxRmsNorm> query_norm,
-    std::optional<MlxRmsNorm> key_norm,
-    MlxRmsNorm ffn_norm,
-    MlxQwen35DenseSwiGlu ffn)
+MlxQwen35FullAttentionBlock::MlxQwen35FullAttentionBlock(Config config, MlxRmsNorm attention_norm, MlxLinear query,
+                                                         MlxLinear key, MlxLinear value, MlxLinear output,
+                                                         std::optional<MlxRmsNorm> query_norm,
+                                                         std::optional<MlxRmsNorm> key_norm, MlxRmsNorm ffn_norm,
+                                                         MlxQwen35DenseSwiGlu ffn)
     : config_(std::move(config)),
-      yarn_(qwen_yarn_scaling(
-          MlxYarnScaling{false, 1.0, config_.yarn.beta_fast, config_.yarn.beta_slow},
-          config_.yarn.original_context > 0 ? config_.yarn.original_context : config_.max_position_embeddings,
-          config_.max_position_embeddings, config_.yarn_max_factor)),
-      attention_norm_(std::move(attention_norm)),
-      query_(std::move(query)),
-      key_(std::move(key)),
-      value_(std::move(value)),
-      output_(std::move(output)),
-      query_norm_(std::move(query_norm)),
-      key_norm_(std::move(key_norm)),
-      ffn_norm_(std::move(ffn_norm)),
-      ffn_(std::move(ffn)) {
+      yarn_(qwen_yarn_scaling(MlxYarnScaling{false, 1.0, config_.yarn.beta_fast, config_.yarn.beta_slow},
+                              config_.yarn.original_context > 0 ? config_.yarn.original_context
+                                                                : config_.max_position_embeddings,
+                              config_.max_position_embeddings, config_.yarn_max_factor)),
+      attention_norm_(std::move(attention_norm)), query_(std::move(query)), key_(std::move(key)),
+      value_(std::move(value)), output_(std::move(output)), query_norm_(std::move(query_norm)),
+      key_norm_(std::move(key_norm)), ffn_norm_(std::move(ffn_norm)), ffn_(std::move(ffn)) {
     validate_components();
     qkv_.emplace(std::vector<const MlxLinear*>{
         &query_,
         &key_,
         &value_,
     });
-    if (auto* preparation = MlxKernelPreparation::current(); preparation && config_.head_dim == 256 &&
+    if (auto* preparation = MlxKernelPreparation::current();
+        preparation && config_.head_dim == 256 &&
         (config_.num_attention_heads / config_.num_key_value_heads == 6 ||
          config_.num_attention_heads / config_.num_key_value_heads == 8)) {
         preparation->collect([&] {
@@ -261,116 +188,71 @@ MlxQwen35FullAttentionBlock::MlxQwen35FullAttentionBlock(
 
 void MlxQwen35FullAttentionBlock::validate_components() const {
     const int hidden = checked_int(config_.hidden_size, "hidden_size");
-    const int intermediate =
-        checked_int(config_.intermediate_size, "intermediate_size");
-    const int query_heads =
-        checked_int(config_.num_attention_heads, "num_attention_heads");
-    const int kv_heads =
-        checked_int(config_.num_key_value_heads, "num_key_value_heads");
-    const int head_dimension =
-        checked_int(config_.head_dim, "head_dim");
-    const int rotary_dimension =
-        checked_int(config_.rotary_dim, "rotary_dim");
-    checked_int(
-        config_.max_position_embeddings,
-        "max_position_embeddings");
+    const int intermediate = checked_int(config_.intermediate_size, "intermediate_size");
+    const int query_heads = checked_int(config_.num_attention_heads, "num_attention_heads");
+    const int kv_heads = checked_int(config_.num_key_value_heads, "num_key_value_heads");
+    const int head_dimension = checked_int(config_.head_dim, "head_dim");
+    const int rotary_dimension = checked_int(config_.rotary_dim, "rotary_dim");
+    checked_int(config_.max_position_embeddings, "max_position_embeddings");
 
-    if (query_heads % kv_heads != 0 ||
-        rotary_dimension > head_dimension ||
-        rotary_dimension % 2 != 0 ||
-        !std::isfinite(config_.rope_base) ||
-        config_.rope_base <= 0.0 ||
-        !std::isfinite(config_.rms_norm_eps) ||
+    if (query_heads % kv_heads != 0 || rotary_dimension > head_dimension || rotary_dimension % 2 != 0 ||
+        !std::isfinite(config_.rope_base) || config_.rope_base <= 0.0 || !std::isfinite(config_.rms_norm_eps) ||
         config_.rms_norm_eps <= 0.0) {
-        throw std::runtime_error(
-            "invalid Qwen3.5 full-attention configuration");
+        throw std::runtime_error("invalid Qwen3.5 full-attention configuration");
     }
     if (!config_.mrope_sections.empty()) {
         if (config_.mrope_sections.size() != 3) {
-            throw std::runtime_error(
-                "Qwen3.5 MRoPE sections must have three entries");
+            throw std::runtime_error("Qwen3.5 MRoPE sections must have three entries");
         }
         std::int64_t section_sum = 0;
         for (const auto section : config_.mrope_sections) {
             if (section < 0) {
-                throw std::runtime_error(
-                    "Qwen3.5 MRoPE sections cannot be negative");
+                throw std::runtime_error("Qwen3.5 MRoPE sections cannot be negative");
             }
             section_sum += section;
         }
         if (section_sum != rotary_dimension / 2) {
-            throw std::runtime_error(
-                "Qwen3.5 MRoPE sections must sum to rotary_dim / 2");
+            throw std::runtime_error("Qwen3.5 MRoPE sections must sum to rotary_dim / 2");
         }
     }
 
-    const std::int64_t attention_size =
-        static_cast<std::int64_t>(query_heads) * head_dimension;
-    const std::int64_t kv_size =
-        static_cast<std::int64_t>(kv_heads) * head_dimension;
-    const std::int64_t query_output = attention_size *
-        (config_.attention_output_gate ? 2 : 1);
-    if (attention_size > std::numeric_limits<int>::max() ||
-        kv_size > std::numeric_limits<int>::max() ||
+    const std::int64_t attention_size = static_cast<std::int64_t>(query_heads) * head_dimension;
+    const std::int64_t kv_size = static_cast<std::int64_t>(kv_heads) * head_dimension;
+    const std::int64_t query_output = attention_size * (config_.attention_output_gate ? 2 : 1);
+    if (attention_size > std::numeric_limits<int>::max() || kv_size > std::numeric_limits<int>::max() ||
         query_output > std::numeric_limits<int>::max()) {
-        throw std::runtime_error(
-            "Qwen3.5 attention projection size exceeds int range");
+        throw std::runtime_error("Qwen3.5 attention projection size exceeds int range");
     }
 
-    if (attention_norm_.width() != hidden ||
-        ffn_norm_.width() != hidden ||
-        query_.input_size() != hidden ||
-        query_.output_size() != query_output ||
-        key_.input_size() != hidden ||
-        key_.output_size() != kv_size ||
-        value_.input_size() != hidden ||
-        value_.output_size() != kv_size ||
-        output_.input_size() != attention_size ||
-        output_.output_size() != hidden ||
-        ffn_.input_size() != hidden ||
-        ffn_.intermediate_size() != intermediate ||
+    if (attention_norm_.width() != hidden || ffn_norm_.width() != hidden || query_.input_size() != hidden ||
+        query_.output_size() != query_output || key_.input_size() != hidden || key_.output_size() != kv_size ||
+        value_.input_size() != hidden || value_.output_size() != kv_size || output_.input_size() != attention_size ||
+        output_.output_size() != hidden || ffn_.input_size() != hidden || ffn_.intermediate_size() != intermediate ||
         ffn_.output_size() != hidden) {
-        throw std::runtime_error(
-            "Qwen3.5 full-attention block projection size mismatch");
+        throw std::runtime_error("Qwen3.5 full-attention block projection size mismatch");
     }
     if ((query_norm_ && query_norm_->width() != head_dimension) ||
         (key_norm_ && key_norm_->width() != head_dimension)) {
-        throw std::runtime_error(
-            "Qwen3.5 Q/K norm width must equal head_dim");
+        throw std::runtime_error("Qwen3.5 Q/K norm width must equal head_dim");
     }
 }
 
-void MlxQwen35FullAttentionBlock::reset_cache(
-    int batch,
-    int initial_capacity) {
+void MlxQwen35FullAttentionBlock::reset_cache(int batch, int initial_capacity) {
     if (batch <= 0) {
-        throw std::runtime_error(
-            "Qwen3.5 KV cache batch must be positive");
+        throw std::runtime_error("Qwen3.5 KV cache batch must be positive");
     }
     if (initial_capacity < 0) {
-        throw std::runtime_error(
-            "Qwen3.5 KV cache initial capacity is invalid");
+        throw std::runtime_error("Qwen3.5 KV cache initial capacity is invalid");
     }
-    const int capacity = std::min(
-        initial_capacity,
-        checked_int(
-            config_.max_position_embeddings,
-            "max_position_embeddings"));
-    if (cache_ && cache_batch_ == batch &&
-        cache_->capacity() >= capacity) {
+    const int capacity =
+        std::min(initial_capacity, checked_int(config_.max_position_embeddings, "max_position_embeddings"));
+    if (cache_ && cache_batch_ == batch && cache_->capacity() >= capacity) {
         cache_->reset();
         return;
     }
-    cache_.emplace(
-        batch,
-        checked_int(
-            config_.num_key_value_heads,
-            "num_key_value_heads"),
-        checked_int(
-            config_.max_position_embeddings,
-            "max_position_embeddings"),
-        checked_int(config_.head_dim, "head_dim"),
-        capacity, mlx::core::float16, true);
+    cache_.emplace(batch, checked_int(config_.num_key_value_heads, "num_key_value_heads"),
+                   checked_int(config_.max_position_embeddings, "max_position_embeddings"),
+                   checked_int(config_.head_dim, "head_dim"), capacity, mlx::core::float16, true);
     cache_batch_ = batch;
 }
 
@@ -385,20 +267,16 @@ void MlxQwen35FullAttentionBlock::clear_cache() noexcept {
     cache_batch_ = 0;
 }
 
-MlxKvCacheSnapshot
-MlxQwen35FullAttentionBlock::snapshot_cache(bool detached) const {
+MlxKvCacheSnapshot MlxQwen35FullAttentionBlock::snapshot_cache(bool detached) const {
     if (!cache_ || cache_batch_ <= 0) {
-        throw std::runtime_error(
-            "Qwen3.5 full-attention cache is unavailable");
+        throw std::runtime_error("Qwen3.5 full-attention cache is unavailable");
     }
     return cache_->snapshot(detached);
 }
 
-void MlxQwen35FullAttentionBlock::restore_cache(
-    const MlxKvCacheSnapshot& snapshot) {
+void MlxQwen35FullAttentionBlock::restore_cache(const MlxKvCacheSnapshot& snapshot) {
     if (snapshot.batch <= 0 || snapshot.position <= 0) {
-        throw std::runtime_error(
-            "Qwen3.5 full-attention cache snapshot is invalid");
+        throw std::runtime_error("Qwen3.5 full-attention cache snapshot is invalid");
     }
     reset_cache(snapshot.batch, snapshot.capacity);
     cache_->restore_snapshot(snapshot);
@@ -407,22 +285,16 @@ void MlxQwen35FullAttentionBlock::restore_cache(
 
 void MlxQwen35FullAttentionBlock::trim_cache(int tokens) {
     if (!cache_ || cache_batch_ <= 0) {
-        throw std::runtime_error(
-            "Qwen3.5 full-attention cache is unavailable");
+        throw std::runtime_error("Qwen3.5 full-attention cache is unavailable");
     }
     cache_->trim(tokens);
 }
 
-int MlxQwen35FullAttentionBlock::cache_position() const noexcept {
-    return cache_ ? cache_->position() : 0;
-}
+int MlxQwen35FullAttentionBlock::cache_position() const noexcept { return cache_ ? cache_->position() : 0; }
 
-array MlxQwen35FullAttentionBlock::forward(
-    const array& input,
-    bool use_cache) {
+array MlxQwen35FullAttentionBlock::forward(const array& input, bool use_cache) {
     if (input.ndim() != 3) {
-        throw std::runtime_error(
-            "Qwen3.5 block input must have [batch,tokens,hidden] shape");
+        throw std::runtime_error("Qwen3.5 block input must have [batch,tokens,hidden] shape");
     }
     const int batch = input.shape(0);
     if (use_cache && !cache_) {
@@ -432,59 +304,33 @@ array MlxQwen35FullAttentionBlock::forward(
     return forward(input, offset, use_cache);
 }
 
-array MlxQwen35FullAttentionBlock::forward(
-    const array& input,
-    int position_offset,
-    bool use_cache) {
-    return forward_impl(
-        input,
-        nullptr,
-        position_offset,
-        use_cache);
+array MlxQwen35FullAttentionBlock::forward(const array& input, int position_offset, bool use_cache) {
+    return forward_impl(input, nullptr, position_offset, use_cache);
 }
 
-array MlxQwen35FullAttentionBlock::forward(
-    const array& input,
-    const array& positions,
-    bool use_cache) {
+array MlxQwen35FullAttentionBlock::forward(const array& input, const array& positions, bool use_cache) {
     if (input.ndim() != 3) {
-        throw std::runtime_error(
-            "Qwen3.5 block input must have [batch,tokens,hidden] shape");
+        throw std::runtime_error("Qwen3.5 block input must have [batch,tokens,hidden] shape");
     }
     const int batch = input.shape(0);
     if (use_cache && !cache_) {
         reset_cache(batch);
     }
     const int offset = use_cache ? cache_position() : 0;
-    return forward(
-        input,
-        positions,
-        offset,
-        use_cache);
+    return forward(input, positions, offset, use_cache);
 }
 
-array MlxQwen35FullAttentionBlock::forward(
-    const array& input,
-    const array& positions,
-    int position_offset,
-    bool use_cache) {
-    return forward_impl(
-        input,
-        &positions,
-        position_offset,
-        use_cache);
+array MlxQwen35FullAttentionBlock::forward(const array& input, const array& positions, int position_offset,
+                                           bool use_cache) {
+    return forward_impl(input, &positions, position_offset, use_cache);
 }
 
 array MlxQwen35FullAttentionBlock::forward_decision(const array& input, int state_tokens) {
     return forward_impl(input, nullptr, 0, false, state_tokens);
 }
 
-array MlxQwen35FullAttentionBlock::forward_impl(
-    const array& input,
-    const array* positions,
-    int position_offset,
-    bool use_cache,
-    int state_tokens) {
+array MlxQwen35FullAttentionBlock::forward_impl(const array& input, const array* positions, int position_offset,
+                                                bool use_cache, int state_tokens) {
     auto residual = input + forward_attention(input, positions, position_offset, use_cache, state_tokens);
     tyloi::metal::profile_eval("qwen35.full_attention.output", residual);
     residual = residual + forward_feed_forward(residual);
@@ -492,119 +338,87 @@ array MlxQwen35FullAttentionBlock::forward_impl(
     return residual;
 }
 
-array MlxQwen35FullAttentionBlock::forward_attention(
-    const array& input,
-    const array* positions,
-    int position_offset,
-    bool use_cache,
-    int state_tokens) {
-    if (input.ndim() != 3 ||
-        input.shape(0) <= 0 ||
-        input.shape(1) <= 0 ||
-        input.shape(2) != config_.hidden_size) {
-        throw std::runtime_error(
-            "Qwen3.5 block input must have non-empty "
-            "[batch,tokens,hidden] shape");
+array MlxQwen35FullAttentionBlock::forward_attention(const array& input, const array* positions, int position_offset,
+                                                     bool use_cache, int state_tokens) {
+    if (input.ndim() != 3 || input.shape(0) <= 0 || input.shape(1) <= 0 || input.shape(2) != config_.hidden_size) {
+        throw std::runtime_error("Qwen3.5 block input must have non-empty "
+                                 "[batch,tokens,hidden] shape");
     }
     const int batch = input.shape(0);
     const int tokens = input.shape(1);
     if (positions) {
         validate_position_shape(*positions, tokens);
     }
-    const int maximum_sequence =
-        checked_int(
-            config_.max_position_embeddings,
-            "max_position_embeddings");
-    if (position_offset < 0 ||
-        position_offset > maximum_sequence - tokens) {
-        throw std::runtime_error(
-            "Qwen3.5 position range exceeds maximum sequence length");
+    const int maximum_sequence = checked_int(config_.max_position_embeddings, "max_position_embeddings");
+    if (position_offset < 0 || position_offset > maximum_sequence - tokens) {
+        throw std::runtime_error("Qwen3.5 position range exceeds maximum sequence length");
     }
     if (use_cache) {
         if (!cache_) {
             if (position_offset != 0) {
-                throw std::runtime_error(
-                    "Qwen3.5 cache must start at position zero");
+                throw std::runtime_error("Qwen3.5 cache must start at position zero");
             }
             reset_cache(batch);
         }
         if (cache_batch_ != batch) {
-            throw std::runtime_error(
-                "Qwen3.5 KV cache batch mismatch");
+            throw std::runtime_error("Qwen3.5 KV cache batch mismatch");
         }
         if (position_offset != cache_->position()) {
-            throw std::runtime_error(
-                "Qwen3.5 KV cache position must be appended contiguously");
+            throw std::runtime_error("Qwen3.5 KV cache position must be appended contiguously");
         }
     }
 
-    const int query_heads =
-        static_cast<int>(config_.num_attention_heads);
-    const int kv_heads =
-        static_cast<int>(config_.num_key_value_heads);
-    const int head_dimension =
-        static_cast<int>(config_.head_dim);
-    const int attention_size =
-        static_cast<int>(config_.attention_size());
+    const int query_heads = static_cast<int>(config_.num_attention_heads);
+    const int kv_heads = static_cast<int>(config_.num_key_value_heads);
+    const int head_dimension = static_cast<int>(config_.head_dim);
+    const int attention_size = static_cast<int>(config_.attention_size());
 
     auto projected = qkv_->forward_normalized(input, attention_norm_);
     auto query_full = std::move(projected.at(0));
     auto key_full = std::move(projected.at(1));
     auto value_full = std::move(projected.at(2));
     if (tyloi::profiling::active()) {
-        tyloi::metal::profile_eval(
-            "qwen35.full_attention.qkv",
-            {query_full, key_full, value_full});
+        tyloi::metal::profile_eval("qwen35.full_attention.qkv", {query_full, key_full, value_full});
     }
 
     array query_raw = query_full;
     std::optional<array> query_gate;
     if (config_.attention_output_gate) {
-        const auto query_pair = mlx::core::reshape(
-            query_full,
-            Shape{
-                batch,
-                tokens,
-                query_heads,
-                head_dimension * 2,
-            });
+        const auto query_pair = mlx::core::reshape(query_full, Shape{
+                                                                   batch,
+                                                                   tokens,
+                                                                   query_heads,
+                                                                   head_dimension * 2,
+                                                               });
         auto parts = mlx::core::split(query_pair, 2, -1);
         query_raw = std::move(parts.at(0));
         query_gate = std::move(parts.at(1));
     } else {
-        query_raw = mlx::core::reshape(
-            query_full,
-            Shape{
-                batch,
-                tokens,
-                query_heads,
-                head_dimension,
-            });
+        query_raw = mlx::core::reshape(query_full, Shape{
+                                                       batch,
+                                                       tokens,
+                                                       query_heads,
+                                                       head_dimension,
+                                                   });
     }
 
-    auto query = mlx::core::transpose(
-        query_raw,
-        {0, 2, 1, 3});
-    auto key = mlx::core::transpose(
-        mlx::core::reshape(
-            key_full,
-            Shape{
-                batch,
-                tokens,
-                kv_heads,
-                head_dimension,
-            }),
-        {0, 2, 1, 3});
-    auto value = mlx::core::transpose(
-        mlx::core::reshape(
-            value_full,
-            Shape{
-                batch,
-                tokens,
-                kv_heads,
-                head_dimension,
-            }),
-        {0, 2, 1, 3});
+    auto query = mlx::core::transpose(query_raw, {0, 2, 1, 3});
+    auto key = mlx::core::transpose(mlx::core::reshape(key_full,
+                                                       Shape{
+                                                           batch,
+                                                           tokens,
+                                                           kv_heads,
+                                                           head_dimension,
+                                                       }),
+                                    {0, 2, 1, 3});
+    auto value = mlx::core::transpose(mlx::core::reshape(value_full,
+                                                         Shape{
+                                                             batch,
+                                                             tokens,
+                                                             kv_heads,
+                                                             head_dimension,
+                                                         }),
+                                      {0, 2, 1, 3});
 
     if (query_norm_) {
         query = (*query_norm_)(query);
@@ -613,31 +427,16 @@ array MlxQwen35FullAttentionBlock::forward_attention(
         key = (*key_norm_)(key);
     }
     if (positions) {
-        query = apply_rope(
-            query,
-            *positions,
-            static_cast<int>(config_.rotary_dim),
-            static_cast<float>(config_.rope_base),
-            config_.mrope_sections,
-            config_.mrope_interleaved, yarn_);
-        key = apply_rope(
-            key,
-            *positions,
-            static_cast<int>(config_.rotary_dim),
-            static_cast<float>(config_.rope_base),
-            config_.mrope_sections,
-            config_.mrope_interleaved, yarn_);
+        query =
+            apply_rope(query, *positions, static_cast<int>(config_.rotary_dim), static_cast<float>(config_.rope_base),
+                       config_.mrope_sections, config_.mrope_interleaved, yarn_);
+        key = apply_rope(key, *positions, static_cast<int>(config_.rotary_dim), static_cast<float>(config_.rope_base),
+                         config_.mrope_sections, config_.mrope_interleaved, yarn_);
     } else {
-        query = apply_rope(
-            query,
-            static_cast<int>(config_.rotary_dim),
-            static_cast<float>(config_.rope_base),
-            position_offset, yarn_);
-        key = apply_rope(
-            key,
-            static_cast<int>(config_.rotary_dim),
-            static_cast<float>(config_.rope_base),
-            position_offset, yarn_);
+        query = apply_rope(query, static_cast<int>(config_.rotary_dim), static_cast<float>(config_.rope_base),
+                           position_offset, yarn_);
+        key = apply_rope(key, static_cast<int>(config_.rotary_dim), static_cast<float>(config_.rope_base),
+                         position_offset, yarn_);
     }
 
     array key_cache = key;
@@ -654,32 +453,29 @@ array MlxQwen35FullAttentionBlock::forward_attention(
     auto attended = [&] {
         if (state_tokens == 0)
             return use_cache && cache_->quantized() ? mlx_kv_attention(query, cache_->storage(), cache_->position())
-                : scaled_dot_product_attention(query, key_cache, value_cache, true);
+                                                    : scaled_dot_product_attention(query, key_cache, value_cache, true);
         const auto bidirectional = [](const array& q, const array& k, const array& v) {
             const int dim = q.shape(3);
             const float scale = 1.0f / std::sqrt(float(dim));
             if (dim == 64 || dim == 96 || dim == 128 || dim == 256)
-                return mlx::core::fast::scaled_dot_product_attention(q, k, v, scale, "",
-                    std::nullopt, std::nullopt, true);
+                return mlx::core::fast::scaled_dot_product_attention(q, k, v, scale, "", std::nullopt, std::nullopt,
+                                                                     true);
             return scaled_dot_product_attention(q, k, v, false, scale);
         };
-        if (state_tokens < 0) return bidirectional(query, key, value);
+        if (state_tokens < 0)
+            return bidirectional(query, key, value);
         const auto rows = [](const array& x, int first, int last) {
             return mlx::core::slice(x, {0, 0, first, 0}, {x.shape(0), x.shape(1), last, x.shape(3)});
         };
-        auto state = bidirectional(rows(query, 0, state_tokens),
-            rows(key, 0, state_tokens), rows(value, 0, state_tokens));
+        auto state =
+            bidirectional(rows(query, 0, state_tokens), rows(key, 0, state_tokens), rows(value, 0, state_tokens));
         auto question = bidirectional(rows(query, state_tokens, tokens), key, value);
         return mlx::core::concatenate({state, question}, 2);
     }();
     tyloi::metal::profile_eval("qwen35.full_attention.sdpa", attended);
-    attended = mlx::core::reshape(
-        mlx::core::transpose(attended, {0, 2, 1, 3}),
-        Shape{batch, tokens, attention_size});
+    attended = mlx::core::reshape(mlx::core::transpose(attended, {0, 2, 1, 3}), Shape{batch, tokens, attention_size});
     if (query_gate) {
-        const auto gate = mlx::core::reshape(
-            *query_gate,
-            Shape{batch, tokens, attention_size});
+        const auto gate = mlx::core::reshape(*query_gate, Shape{batch, tokens, attention_size});
         attended = attended * mlx::core::sigmoid(gate);
     }
 

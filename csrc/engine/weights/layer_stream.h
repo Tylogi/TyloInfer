@@ -8,21 +8,26 @@
 #include <memory>
 #include <vector>
 
-namespace tyloi::cuda { class Executor; }
+namespace tyloi::cuda {
+class Executor;
+}
 
 namespace tyloi::weights {
 
 // Prepare immutable device views over staged host or file payloads.
 class LayerStream {
-public:
+  public:
     // Concatenated byte payloads retain codec boundaries only in their consumers.
-    struct Payload { Tensor* destination; std::vector<DenseTensor> parts; };
+    struct Payload {
+        Tensor* destination;
+        std::vector<DenseTensor> parts;
+    };
     using PackedLayers = std::vector<std::vector<Payload>>;
-    static std::shared_ptr<LayerStream> prepare_payloads(Device, bool prefetch,
-        const PackedLayers&, const LayerFileRanges&, bool transient = false);
-    template<class Layers>
+    static std::shared_ptr<LayerStream> prepare_payloads(Device, bool prefetch, const PackedLayers&,
+                                                         const LayerFileRanges&, bool transient = false);
+    template <class Layers>
     static std::shared_ptr<LayerStream> prepare(Device device, bool prefetch, Layers& layers,
-            const LayerFileRanges& files, bool transient = false) {
+                                                const LayerFileRanges& files, bool transient = false) {
         auto stream = std::shared_ptr<LayerStream>(new LayerStream(device, prefetch, files.empty()));
         std::vector<std::size_t> sizes;
         sizes.reserve(layers.size());
@@ -54,7 +59,7 @@ public:
     // before releasing views; the next stage recreates the same two-slot plan.
     void release();
 
-private:
+  private:
     friend class cuda::Executor;
     LayerStream(Device device, bool prefetch, bool pack_host);
     static void measure(const Tensor&, std::size_t& bytes);

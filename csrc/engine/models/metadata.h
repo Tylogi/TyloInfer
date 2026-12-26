@@ -72,9 +72,9 @@ struct CausalLmMetadata {
 };
 
 inline Info model_info(const CausalLmMetadata& metadata) {
-    return {metadata.vocab_size, metadata.max_position_embeddings, metadata.model_type,
-        std::size_t(metadata.hidden_size) * metadata.hc_mult * sizeof(float) * 8,
-        metadata.separate_projections, metadata.decode_graph_double_warmup};
+    return {metadata.vocab_size,           metadata.max_position_embeddings,
+            metadata.model_type,           std::size_t(metadata.hidden_size) * metadata.hc_mult * sizeof(float) * 8,
+            metadata.separate_projections, metadata.decode_graph_double_warmup};
 }
 
 } // namespace tyloi::models

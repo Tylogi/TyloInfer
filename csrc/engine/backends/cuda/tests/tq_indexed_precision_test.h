@@ -20,8 +20,7 @@
 namespace tyloi::cuda::test {
 namespace tq_indexed_precision_detail {
 
-inline encoding::TqTensor weight(int rows, int columns, bool column_scales,
-        unsigned seed, Device device) {
+inline encoding::TqTensor weight(int rows, int columns, bool column_scales, unsigned seed, Device device) {
     // The device tensor requires complete 256-value encoded rings. Keep
     // K=640 logical, with a stored K=768 ring and zero-padded activations.
     const int stored = (columns + 255) / 256 * 256;
@@ -30,30 +29,34 @@ inline encoding::TqTensor weight(int rows, int columns, bool column_scales,
     // independently of the output width so all FP16 results stay finite.
     for (int row = 0; row < rows; ++row) {
         const auto anchor = ggml_fp32_to_fp16(float(1 + row % 23) / 47.f);
-        fixture.descriptors[row] = (fixture.descriptors[row] & ~(std::uint64_t(0xffff) << 40)) |
-            (std::uint64_t(anchor) << 40);
+        fixture.descriptors[row] =
+            (fixture.descriptors[row] & ~(std::uint64_t(0xffff) << 40)) | (std::uint64_t(anchor) << 40);
     }
     return to_device_tq(fixture.wire(), columns, device.index);
 }
 
 inline DenseTensor input(int columns, int phase, Device device) {
     auto values = cuda::empty({10, columns}, TensorOptions{}.device(kCPU).dtype(kFloat32));
-    for (int row = 0; row < 10; ++row) for (int column = 0; column < columns; ++column) {
-        const auto integer = (column * 37 + row * 101 + phase * 149) % 2039 - 1019;
-        values.data_ptr<float>()[row * columns + column] = float(integer) / 701.f +
-            float((column + 3 * row + phase) % 11 - 5) / 997.f;
-    }
+    for (int row = 0; row < 10; ++row)
+        for (int column = 0; column < columns; ++column) {
+            const auto integer = (column * 37 + row * 101 + phase * 149) % 2039 - 1019;
+            values.data_ptr<float>()[row * columns + column] =
+                float(integer) / 701.f + float((column + 3 * row + phase) % 11 - 5) / 997.f;
+        }
     return values.to(kFloat16).to(device);
 }
 
-inline DenseTensor run(std::vector<TrellisIndexedProjectionJob>& jobs,
-        const DenseTensor& source, int outputs, int tile) {
+inline DenseTensor run(std::vector<TrellisIndexedProjectionJob>& jobs, const DenseTensor& source, int outputs,
+                       int tile) {
     const auto plan = cuda::from_blob(jobs.data(), {std::int64_t(jobs.size() * sizeof(jobs.front()))},
-        TensorOptions{}.device(kCPU).dtype(kUInt8)).to(source.device());
+                                      TensorOptions{}.device(kCPU).dtype(kUInt8))
+                          .to(source.device());
     auto output = cuda::full({8, outputs}, -37.f, source.options());
-    const auto status = mfq_tq_indexed(plan.data_ptr<TrellisIndexedProjectionJob>(), source.data_ptr(),
-        output.data_ptr(), int(jobs.size()), outputs, 0, tile, mfq_current_cuda_stream());
-    if (status) throw std::runtime_error("indexed precision launch failed: " + std::to_string(status));
+    const auto status =
+        mfq_tq_indexed(plan.data_ptr<TrellisIndexedProjectionJob>(), source.data_ptr(), output.data_ptr(),
+                       int(jobs.size()), outputs, 0, tile, mfq_current_cuda_stream());
+    if (status)
+        throw std::runtime_error("indexed precision launch failed: " + std::to_string(status));
     // Finish the operation before releasing its device job table.
     return output.cpu();
 }
@@ -104,7 +107,8 @@ inline void verify_tq_indexed_down_precision() {
                                 job.count = 0;
                             }
                         }
-                        if (job.count) grouped.push_back(job);
+                        if (job.count)
+                            grouped.push_back(job);
                     }
                     const auto actual = run(grouped, source, outputs, tile);
                     std::int64_t mismatch = 0, first_index = -1;
@@ -117,21 +121,24 @@ inline void verify_tq_indexed_down_precision() {
                             throw std::runtime_error("indexed precision fixture produced nonfinite FP16 output");
                         if (a != b) {
                             ++mismatch;
-                            if (first_index < 0) first_index = at;
+                            if (first_index < 0)
+                                first_index = at;
                             maximum_error = std::max(maximum_error, std::abs(av - bv));
                         }
                     }
                     ++cases;
-                    if (!mismatch) continue;
+                    if (!mismatch)
+                        continue;
                     ++failures;
                     std::ostringstream message;
                     message << "TQ indexed Down FP16 K=" << columns << " N=" << outputs << " T=" << tile
-                        << " scales=" << (column_scales ? "column" : "group") << " phase=" << phase
-                        << " mismatches=" << mismatch << '/' << expected.numel() << " max_abs=" << maximum_error
-                        << " first_slot=" << first_index / outputs << " first_row=" << first_index % outputs
-                        << " actual_bits=" << actual.data_ptr<std::uint16_t>()[first_index]
-                        << " M1_bits=" << expected.data_ptr<std::uint16_t>()[first_index];
-                    if (first_failure.empty()) first_failure = message.str();
+                            << " scales=" << (column_scales ? "column" : "group") << " phase=" << phase
+                            << " mismatches=" << mismatch << '/' << expected.numel() << " max_abs=" << maximum_error
+                            << " first_slot=" << first_index / outputs << " first_row=" << first_index % outputs
+                            << " actual_bits=" << actual.data_ptr<std::uint16_t>()[first_index]
+                            << " M1_bits=" << expected.data_ptr<std::uint16_t>()[first_index];
+                    if (first_failure.empty())
+                        first_failure = message.str();
                     std::cout << message.str() << '\n';
                 }
             }
@@ -142,7 +149,7 @@ inline void verify_tq_indexed_down_precision() {
         throw std::runtime_error(first_failure);
     }
     std::cout << "TQ indexed Down M2/3/4 vs M1: " << cases
-        << " exact cases PASS (mixed1..8bit, repeated expert/input offsets, permuted output offsets)\n";
+              << " exact cases PASS (mixed1..8bit, repeated expert/input offsets, permuted output offsets)\n";
 }
 
 } // namespace tyloi::cuda::test

@@ -31,8 +31,8 @@ struct caps {
     std::string to_string() const;
 };
 
-caps caps_get(jinja::program & prog);
+caps caps_get(jinja::program& prog);
 
-void caps_apply_preserve_reasoning(jinja::context & ctx, bool enabled);
+void caps_apply_preserve_reasoning(jinja::context& ctx, bool enabled);
 
 } // namespace jinja

@@ -39,15 +39,15 @@
 #define ANE_FFN_PEAK_FLOOR 0x1p-14f
 
 struct AneFfnRotateParams {
-  uint32_t hidden;
+    uint32_t hidden;
 };
 
 // Rotated rows [rows][hidden] as the channel-major int8 inputs
 // [channel, channel + 32 * grid.y) of the ANE, stride bytes per channel.
 struct AneFfnPackParams {
-  uint32_t hidden;
-  uint32_t channel;
-  uint32_t stride;
+    uint32_t hidden;
+    uint32_t channel;
+    uint32_t stride;
 };
 
 // Rotated int8 of a projection: its output rows [row, row + N) and inputs
@@ -55,22 +55,22 @@ struct AneFfnPackParams {
 // tensor of GGUF_FMT_* format), into rows of stride bytes and their scales
 // scale_stride halves apart.
 struct AneFfnWeightParams {
-  uint32_t groups;
-  uint32_t row;
-  uint32_t input;
-  uint32_t width;
-  uint32_t stride;
-  uint32_t scale_stride;
-  uint32_t format;
+    uint32_t groups;
+    uint32_t row;
+    uint32_t input;
+    uint32_t width;
+    uint32_t stride;
+    uint32_t scale_stride;
+    uint32_t format;
 };
 
 // output[t][c] += partial[c][t] * partial[hidden][t] * token_scale[t], in
 // fp32, for rows t < rows, setting a status word if one of those values is
 // not finite; stride halves per channel of the partial.
 struct AneFfnJoinParams {
-  uint32_t hidden;
-  uint32_t stride;
-  uint32_t rows;
+    uint32_t hidden;
+    uint32_t stride;
+    uint32_t rows;
 };
 
 static_assert(sizeof(AneFfnRotateParams) == 4, "ANE FFN rotate parameters are 4 bytes");

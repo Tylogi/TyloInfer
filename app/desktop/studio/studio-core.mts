@@ -2,18 +2,31 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { join, toNamespacedPath } from 'node:path';
 import { Database } from '../../shared/inference/db/database.ts';
-import { clientOriginForListener, isLoopbackHost, normalizeHost } from '../../shared/net/listener.ts';
+import {
+  clientOriginForListener,
+  isLoopbackHost,
+  normalizeHost,
+} from '../../shared/net/listener.ts';
 import type { Abortable } from 'node:events';
-import type { ChildProcess } from 'node:child_process';
-import { engineEnvironment, packagedRuntime, usableProgram, type FileSystemAccess, type RuntimeLookup } from '../../shared/desktop.ts';
+import type { ChildProcess, SpawnOptions } from 'node:child_process';
+import {
+  engineEnvironment,
+  packagedRuntime,
+  usableProgram,
+  type FileSystemAccess,
+  type RuntimeLookup,
+} from '../../shared/desktop.ts';
 import type { Writable } from 'node:stream';
-import type { StudioConfig, StudioStatus } from '../../web/shared/platform/studio.ts';
+import type { StudioConfig, StudioStatus } from '../../shared/studio.ts';
 
 export type ServerIdentity = NonNullable<StudioStatus['server']>;
 type ServerRequest = RequestInit & { signal: AbortSignal };
 type ServerFetch = (url: string, init: ServerRequest) => Promise<Response>;
 type ConfigStore = FileSystemAccess & { dataDir: string };
-interface ResourcePaths { execPath: string; resourceDir: string }
+interface ResourcePaths {
+  execPath: string;
+  resourceDir: string;
+}
 
 interface StudioState {
   lock: ReturnType<typeof createLock>;
@@ -23,10 +36,15 @@ interface StudioState {
   externalServer: { url: string; identity: ServerIdentity } | null;
 }
 
-interface StatusDependencies { state: StudioState; fetchImpl: ServerFetch; expectedVersion: string }
+interface StatusDependencies {
+  state: StudioState;
+  fetchImpl: ServerFetch;
+  expectedVersion: string;
+}
 
-export interface CoreDependencies extends StatusDependencies, Omit<RuntimeLookup, keyof ResourcePaths> {
-  spawn(program: string, args: string[], options: import('node:child_process').SpawnOptions): ChildProcess;
+export interface CoreDependencies
+  extends StatusDependencies, Omit<RuntimeLookup, keyof ResourcePaths> {
+  spawn: (program: string, args: string[], options: SpawnOptions) => ChildProcess;
   paths: ResourcePaths & { dataDir: string; serverDir?: string };
   env: NodeJS.ProcessEnv;
   randomUUID(): string;
@@ -47,7 +65,13 @@ export function defaultConfig(): StudioConfig {
 export function normalizedHttpUrl(value: unknown, field: string) {
   const trimmed = String(value).trim().replace(/\/+$/, '');
   let parsed;
-  try { parsed = new URL(trimmed); } catch (error) { throw new Error(`invalid ${field}: ${error instanceof Error ? error.message : String(error)}`); }
+  try {
+    parsed = new URL(trimmed);
+  } catch (error) {
+    throw new Error(`invalid ${field}: ${error instanceof Error ? error.message : String(error)}`, {
+      cause: error,
+    });
+  }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`${field} must be an HTTP or HTTPS URL`);
   }
@@ -67,9 +91,10 @@ export function validateConfig(config: StudioConfig) {
   return next;
 }
 
-type ConnectionDependencies = StatusDependencies & FileSystemAccess & {
-  paths: { dataDir: string; serverDir?: string };
-};
+type ConnectionDependencies = StatusDependencies &
+  FileSystemAccess & {
+    paths: { dataDir: string; serverDir?: string };
+  };
 
 function catalogPath({ paths }: ConnectionDependencies) {
   return join(paths.serverDir ?? paths.dataDir, 'server.sqlite');
@@ -83,15 +108,20 @@ function savedListenerHost(path: string) {
     const host = typeof row?.value === 'string' && JSON.parse(row.value)?.host;
     if (typeof host === 'string' && host.trim() && /^[a-z0-9.:[\]_-]+$/i.test(host.trim()))
       return normalizeHost(host);
-  } finally { database.close(); }
+  } finally {
+    database.close();
+  }
 }
 
 function serviceUrl(deps: ConnectionDependencies, config: StudioConfig) {
   if (config.mode === 'remote') return config.remote_url;
   if (deps.state.serverInput) return deps.state.serverInput.url;
   let host;
-  try { host = savedListenerHost(catalogPath(deps)); }
-  catch { /* A missing, busy or unreadable catalog must not prevent a status probe. */ }
+  try {
+    host = savedListenerHost(catalogPath(deps));
+  } catch {
+    /* A missing, busy or unreadable catalog must not prevent a status probe. */
+  }
   return clientOriginForListener(host ?? '127.0.0.1', config.local_service_port);
 }
 
@@ -99,11 +129,15 @@ export function saveLocalPort(deps: ConnectionDependencies, config: StudioConfig
   const database = new Database(catalogPath(deps));
   try {
     database.transaction(() => {
-      const { host } = database.getSetting('listener', { host: normalizeHost(new URL(liveUrl).hostname) });
+      const { host } = database.getSetting('listener', {
+        host: normalizeHost(new URL(liveUrl).hostname),
+      });
       database.setSetting('listener', { host, port: config.local_service_port });
       saveConfig({ fs: deps.fs, dataDir: deps.paths.dataDir }, config);
     });
-  } finally { database.close(); }
+  } finally {
+    database.close();
+  }
 }
 
 export function isLoopbackService(value: string) {
@@ -113,15 +147,27 @@ export function isLoopbackService(value: string) {
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function validateServerIdentity(value: unknown, expectedVersion: string): asserts value is ServerIdentity {
+export function validateServerIdentity(
+  value: unknown,
+  expectedVersion: string,
+): asserts value is ServerIdentity {
   const server = value as Partial<ServerIdentity> | null;
   if (server?.status !== 'ok' || server.version !== expectedVersion) {
     const version = server?.version || 'unknown';
-    throw new Error(`Incompatible TyloInfer Server (version ${version}). Update the server or stop it so Studio can start its bundled backend.`);
+    throw new Error(
+      `Incompatible TyloInfer Server (version ${version}). Update the server or stop it so Studio can start its bundled backend.`,
+    );
   }
-  if (typeof server.server !== 'string' || !UUID_PATTERN.test(server.server)
-    || typeof server.pid !== 'number' || !Number.isInteger(server.pid) || server.pid <= 0) {
-    throw new Error('TyloInfer Server returned an invalid instance identity. Update or restart the server.');
+  if (
+    typeof server.server !== 'string' ||
+    !UUID_PATTERN.test(server.server) ||
+    typeof server.pid !== 'number' ||
+    !Number.isInteger(server.pid) ||
+    server.pid <= 0
+  ) {
+    throw new Error(
+      'TyloInfer Server returned an invalid instance identity. Update or restart the server.',
+    );
   }
 }
 
@@ -136,7 +182,12 @@ export function saveConfig({ fs, dataDir }: ConfigStore, config: StudioConfig) {
   fs.writeFileSync(`${dataDir}/${CONFIG_FILE}`, `${JSON.stringify(config, null, 2)}\n`);
 }
 
-export function startupFailure({ fs }: FileSystemAccess, logPath: string, offset: number, summary: string) {
+export function startupFailure(
+  { fs }: FileSystemAccess,
+  logPath: string,
+  offset: number,
+  summary: string,
+) {
   let detail = '';
   try {
     const size = fs.statSync(logPath).size;
@@ -146,8 +197,12 @@ export function startupFailure({ fs }: FileSystemAccess, logPath: string, offset
       const buffer = Buffer.alloc(Math.min(8192, Math.max(0, size - start)));
       fs.readSync(handle, buffer, 0, buffer.length, start);
       detail = buffer.toString('utf8').trim();
-    } finally { fs.closeSync(handle); }
-  } catch { /* missing log keeps summary only */ }
+    } finally {
+      fs.closeSync(handle);
+    }
+  } catch {
+    /* missing log keeps summary only */
+  }
   if (!detail) return `${summary}\nServer log: ${logPath}`;
   return `${summary}\n\n${detail}\n\nServer log: ${logPath}`;
 }
@@ -159,21 +214,39 @@ export function openLog({ fs }: FileSystemAccess, path: string) {
       if (fs.existsSync(backup)) fs.rmSync(backup);
       fs.renameSync(path, backup);
     }
-  } catch { /* missing file is fine */ }
+  } catch {
+    /* missing file is fine */
+  }
   return fs.openSync(path, 'a');
 }
 
-export async function fetchJson(fetchImpl: ServerFetch, url: string, timeoutMs: number, init: RequestInit = {}) {
+export async function fetchJson(
+  fetchImpl: ServerFetch,
+  url: string,
+  timeoutMs: number,
+  init: RequestInit = {},
+) {
   return fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
 }
 
-interface ProbeOptions { timeoutMs: number; expectedVersion: string }
+interface ProbeOptions {
+  timeoutMs: number;
+  expectedVersion: string;
+}
 
-export async function probeServer(fetchImpl: ServerFetch, baseUrl: string, { timeoutMs, expectedVersion }: ProbeOptions) {
-  const response = await fetchJson(fetchImpl, `${baseUrl}/health`, timeoutMs, { redirect: 'error' }).catch(() => null);
+export async function probeServer(
+  fetchImpl: ServerFetch,
+  baseUrl: string,
+  { timeoutMs, expectedVersion }: ProbeOptions,
+) {
+  const response = await fetchJson(fetchImpl, `${baseUrl}/health`, timeoutMs, {
+    redirect: 'error',
+  }).catch(() => null);
   if (!response) return null;
   if (!response.ok) {
-    throw new Error(`The service at ${baseUrl} did not provide a healthy TyloInfer Server identity.`);
+    throw new Error(
+      `The service at ${baseUrl} did not provide a healthy TyloInfer Server identity.`,
+    );
   }
   const server: unknown = await response.json().catch(() => {
     throw new Error('TyloInfer Server returned an invalid instance identity.');
@@ -182,12 +255,18 @@ export async function probeServer(fetchImpl: ServerFetch, baseUrl: string, { tim
   return server;
 }
 
-export function resolveServerProgram({ fs, platform, execPath, resourceDir, development = false }: RuntimeLookup) {
+export function resolveServerProgram({
+  fs,
+  platform,
+  execPath,
+  resourceDir,
+  development = false,
+}: RuntimeLookup) {
   const suffix = platform === 'win32' ? '.exe' : '';
   const directory = `${resourceDir}/tyloinfer-server`;
   const program = `${directory}/node${suffix}`;
   const entry = `${directory}/dist/main.js`;
-  if ([program, entry].every(file => usableProgram({ fs }, file, execPath))) {
+  if ([program, entry].every((file) => usableProgram({ fs }, file, execPath))) {
     return { program, entry };
   }
   const source = `${resourceDir}/server/main.ts`;
@@ -201,9 +280,15 @@ export function createLock() {
     async use<T>(fn: () => T | Promise<T>) {
       const previous = tail;
       let release!: () => void;
-      tail = new Promise(done => { release = done; });
+      tail = new Promise((done) => {
+        release = done;
+      });
       await previous;
-      try { return await fn(); } finally { release(); }
+      try {
+        return await fn();
+      } finally {
+        release();
+      }
     },
   };
 }
@@ -219,22 +304,31 @@ export function createStudioState(): StudioState {
 }
 
 export function ownsServer(state: StudioState, server: ServerIdentity) {
-  return Boolean(state.serverInput
-    && server.pid === state.serverInput.pid
-    && server.server === state.serverInput.instanceId);
+  return Boolean(
+    state.serverInput &&
+    server.pid === state.serverInput.pid &&
+    server.server === state.serverInput.instanceId,
+  );
 }
 
 export function acceptsServer(state: StudioState, url: string, server: ServerIdentity) {
   const accepted = state.externalServer;
-  return Boolean(accepted && accepted.url === url
-    && accepted.identity.server === server.server
-    && accepted.identity.version === server.version
-    && accepted.identity.pid === server.pid);
+  return Boolean(
+    accepted &&
+    accepted.url === url &&
+    accepted.identity.server === server.server &&
+    accepted.identity.version === server.version &&
+    accepted.identity.pid === server.pid,
+  );
 }
 
 export function releaseServer(state: StudioState, pid: number | undefined) {
   if (state.serverInput && state.serverInput.pid === pid) {
-    try { state.serverInput.stdin.end(); } catch { /* already closed */ }
+    try {
+      state.serverInput.stdin.end();
+    } catch {
+      /* already closed */
+    }
     state.serverInput = null;
   }
 }
@@ -247,14 +341,20 @@ export function reapExitedServer(state: StudioState) {
   }
 }
 
-export async function statusFor(deps: ConnectionDependencies, config: StudioConfig): Promise<StudioStatus> {
+export async function statusFor(
+  deps: ConnectionDependencies,
+  config: StudioConfig,
+): Promise<StudioStatus> {
   const { state, fetchImpl, expectedVersion } = deps;
   reapExitedServer(state);
   const url = serviceUrl(deps, config);
   let server: ServerIdentity | null = null;
   let connectionError: string | null = null;
-  try { server = await probeServer(fetchImpl, url, { timeoutMs: 2000, expectedVersion }); }
-  catch (error) { connectionError = error instanceof Error ? error.message : String(error); }
+  try {
+    server = await probeServer(fetchImpl, url, { timeoutMs: 2000, expectedVersion });
+  } catch (error) {
+    connectionError = error instanceof Error ? error.message : String(error);
+  }
   const owned = server !== null && ownsServer(state, server);
   const accepted = server !== null && acceptsServer(state, url, server);
   let connection: StudioStatus['connection'] = 'offline';
@@ -266,7 +366,7 @@ export async function statusFor(deps: ConnectionDependencies, config: StudioConf
     config,
     service_url: url,
     reachable: owned || accepted,
-    managed_pid: owned ? server?.pid ?? null : null,
+    managed_pid: owned ? (server?.pid ?? null) : null,
     connection,
     server,
     connection_error: connectionError,
@@ -298,13 +398,22 @@ export async function studioFetchJson(
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (serverId) headers['X-TyloInfer-Server'] = serverId;
-  const init: RequestInit & { headers: Record<string, string> } = { method, headers, redirect: 'error' };
+  const init: RequestInit & { headers: Record<string, string> } = {
+    method,
+    headers,
+    redirect: 'error',
+  };
   if (body !== undefined) init.body = JSON.stringify(body);
   const response = await fetchJson(fetchImpl, url, timeoutMs, withCredential(init, token));
   return response;
 }
 
-function startupListener({ fs }: FileSystemAccess, path: string, offset: number, instanceId: string) {
+function startupListener(
+  { fs }: FileSystemAccess,
+  path: string,
+  offset: number,
+  instanceId: string,
+) {
   let partial = '';
   const buffer = Buffer.alloc(8192);
   return () => {
@@ -320,19 +429,33 @@ function startupListener({ fs }: FileSystemAccess, path: string, offset: number,
         for (const line of lines) {
           if (!line.startsWith('{')) continue;
           let message;
-          try { message = JSON.parse(line); } catch { continue; }
+          try {
+            message = JSON.parse(line);
+          } catch {
+            continue;
+          }
           if (message?.event !== 'listening' || message.server !== instanceId) continue;
-          if (typeof message.host !== 'string' || !message.host.trim() || !Number.isInteger(message.port) ||
-              message.port < 1 || message.port > 65535) throw new Error('Invalid server listening address');
+          if (
+            typeof message.host !== 'string' ||
+            !message.host.trim() ||
+            !Number.isInteger(message.port) ||
+            message.port < 1 ||
+            message.port > 65535
+          )
+            throw new Error('Invalid server listening address');
           return clientOriginForListener(message.host, message.port);
         }
       }
-    } finally { fs.closeSync(file); }
+    } finally {
+      fs.closeSync(file);
+    }
   };
 }
 
 export async function startLocal(
-  deps: CoreDependencies, config: StudioConfig, { signal }: Abortable = {},
+  deps: CoreDependencies,
+  config: StudioConfig,
+  { signal }: Abortable = {},
 ): Promise<StudioStatus> {
   const { fs, state, spawn, fetchImpl, expectedVersion, paths, platform } = deps;
   reapExitedServer(state);
@@ -341,32 +464,49 @@ export async function startLocal(
   const existing = await probeServer(fetchImpl, url, { timeoutMs: 500, expectedVersion });
   if (existing) {
     if (!ownsServer(state, existing)) {
-      throw new Error('An independently managed TyloInfer Server is already running. Connect to it explicitly, or stop it before starting Studio\u2019s backend.');
+      throw new Error(
+        'An independently managed TyloInfer Server is already running. Connect to it explicitly, or stop it before starting Studio\u2019s backend.',
+      );
     }
     return statusFor(deps, config);
   }
   if (state.serverInput) {
-    throw new Error('Studio\u2019s server is already starting or unavailable. Retry after it stops; a second backend will not be launched.');
+    throw new Error(
+      'Studio\u2019s server is already starting or unavailable. Retry after it stops; a second backend will not be launched.',
+    );
   }
 
   const dataDir = paths.serverDir ?? paths.dataDir;
   const { program, entry } = resolveServerProgram({
-    fs, platform, ...paths, development: deps.development,
+    fs,
+    platform,
+    ...paths,
+    development: deps.development,
   });
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const logPath = `${dataDir}/${LOG_FILE}`;
   const instanceId = deps.randomUUID();
-  const args = [entry,
-    '--exit-on-stdin-close', '--id', instanceId,
-    '--data-dir', dataDir,
-    '--port', String(config.local_service_port),
+  const args = [
+    entry,
+    '--exit-on-stdin-close',
+    '--id',
+    instanceId,
+    '--data-dir',
+    dataDir,
+    '--port',
+    String(config.local_service_port),
   ];
   if (deps.origin) args.push('--origin', deps.origin);
   const runtime = packagedRuntime({ fs, platform, ...paths, development: deps.development });
   if (runtime) args.push('--runtime', runtime);
   const env = engineEnvironment({
-    fs, platform, pathSeparator: deps.pathSeparator || ':', baseEnv: deps.env,
-    resourceDir: paths.resourceDir, execPath: paths.execPath, runtimePath: runtime,
+    fs,
+    platform,
+    pathSeparator: deps.pathSeparator || ':',
+    baseEnv: deps.env,
+    resourceDir: paths.resourceDir,
+    execPath: paths.execPath,
+    runtimePath: runtime,
   });
 
   const logFd = openLog({ fs }, logPath);
@@ -375,23 +515,32 @@ export async function startLocal(
   try {
     logOffset = fs.fstatSync(logFd).size;
     child = spawn(program, args, {
-      cwd: dataDir, env,
+      cwd: dataDir,
+      env,
       stdio: ['pipe', logFd, logFd],
       detached: true, // keep the server alive across Studio restarts; stdin EOF stops it
       windowsHide: true,
     });
-  } finally { fs.closeSync(logFd); }
+  } finally {
+    fs.closeSync(logFd);
+  }
   state.serverChild = child;
   state.serverExited = null;
   const stdin = child.stdin!;
   state.serverInput = { url, pid: child.pid, instanceId, stdin };
-  stdin.on('error', () => { /* EPIPE once the server exits: stdin EOF is the stop signal */ });
+  stdin.on('error', () => {
+    /* EPIPE once the server exits: stdin EOF is the stop signal */
+  });
   let failure: Error | undefined;
-  child.once('exit', code => {
+  function checkStartup() {
+    signal?.throwIfAborted();
+    if (failure) throw failure;
+  }
+  child.once('exit', (code) => {
     if (state.serverChild === child) state.serverExited = code ?? -1;
     failure = new Error(`TyloInfer Server could not start (exit ${code ?? -1}).`);
   });
-  child.on('error', error => {
+  child.on('error', (error) => {
     if (state.serverChild === child) state.serverExited = -1;
     failure = new Error(`failed to start TyloInfer Server: ${error.message}`);
   });
@@ -400,26 +549,33 @@ export async function startLocal(
     const deadline = Date.now() + STARTUP_TIMEOUT_MS;
     let announced = false;
     while (Date.now() < deadline) {
-      signal?.throwIfAborted();
-      if (failure) throw failure;
-      if (state.serverInput?.instanceId !== instanceId) throw new Error('TyloInfer Server stopped during startup.');
+      checkStartup();
+      if (state.serverInput?.instanceId !== instanceId)
+        throw new Error('TyloInfer Server stopped during startup.');
       if (!announced) {
         const origin = listening();
-        if (origin) { state.serverInput.url = origin; announced = true; }
+        if (origin) {
+          state.serverInput.url = origin;
+          announced = true;
+        }
       }
       // Older servers can be identified on the configured endpoint without a log event.
       const status = await statusFor(deps, config);
-      signal?.throwIfAborted();
-      if (failure) throw failure;
+      checkStartup();
       if (status.connection === 'managed') return status;
       if (announced && status.connection !== 'offline')
-        throw new Error(status.connection_error ?? 'Studio could not confirm the new server identity.');
+        throw new Error(
+          status.connection_error ?? 'Studio could not confirm the new server identity.',
+        );
       await delay(100, undefined, { signal });
     }
     throw new Error('TyloInfer Server did not become ready within 30 minutes.');
   } catch (error) {
     releaseServer(state, child.pid);
-    if (state.serverChild === child) { state.serverChild = null; state.serverExited = null; }
+    if (state.serverChild === child) {
+      state.serverChild = null;
+      state.serverExited = null;
+    }
     if (signal?.aborted || !(error instanceof Error)) throw error;
     throw new Error(startupFailure({ fs }, logPath, logOffset, error.message), { cause: error });
   }
@@ -430,14 +586,20 @@ export async function stopOwnedServer(state: StudioState, { timeoutMs = 30000 } 
   if (!child) return;
   releaseServer(state, child.pid);
   if (state.serverExited === null) {
-    await new Promise<void>(resolve => {
-      const done = () => { clearTimeout(timer); child.removeListener('exit', done); resolve(); };
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        child.removeListener('exit', done);
+        resolve();
+      };
       const timer = setTimeout(done, timeoutMs);
       child.once('exit', done);
     });
   }
   if (state.serverExited === null) {
-    throw new Error('TyloInfer Server did not stop within 30 seconds; finish active requests and retry');
+    throw new Error(
+      'TyloInfer Server did not stop within 30 seconds; finish active requests and retry',
+    );
   }
   state.serverChild = null;
   state.serverExited = null;
@@ -451,7 +613,9 @@ export async function connectExisting(deps: ConnectionDependencies, serverId: st
     const server = await probeServer(fetchImpl, url, { timeoutMs: 2000, expectedVersion });
     if (!server) throw new Error('The server stopped before connecting. Refresh and try again.');
     if (server.server !== serverId || server.pid !== pid) {
-      throw new Error('The server instance changed. Refresh and confirm the new server before connecting.');
+      throw new Error(
+        'The server instance changed. Refresh and confirm the new server before connecting.',
+      );
     }
     state.externalServer = { url, identity: server };
   });
@@ -463,10 +627,16 @@ export async function configure(deps: CoreDependencies, rawConfig: StudioConfig)
   return state.lock.use(async () => {
     const store = { fs, dataDir: deps.paths.dataDir };
     const previous = loadConfig(store);
-    if (config.mode === 'local' && previous.mode === 'local' && previous.local_service_port !== config.local_service_port) {
+    if (
+      config.mode === 'local' &&
+      previous.mode === 'local' &&
+      previous.local_service_port !== config.local_service_port
+    ) {
       const status = await statusFor(deps, previous);
       if (status.connection === 'external' || status.connection === 'confirmation_required')
-        throw new Error('This server is managed outside Studio. Change its port through its own service settings.');
+        throw new Error(
+          'This server is managed outside Studio. Change its port through its own service settings.',
+        );
       if (status.connection === 'managed') {
         saveLocalPort(deps, config, status.service_url);
         return { ...status, config };
@@ -474,25 +644,39 @@ export async function configure(deps: CoreDependencies, rawConfig: StudioConfig)
       if (state.serverChild) await stopOwnedServer(state);
     }
     let status = await statusFor(deps, config);
-    if (config.mode === 'local' && status.connection === 'offline') status = await startLocal(deps, config);
+    if (config.mode === 'local' && status.connection === 'offline')
+      status = await startLocal(deps, config);
     if (status.connection === 'managed') saveLocalPort(deps, config, status.service_url);
-    else if (config.mode === 'local' && status.connection === 'incompatible') return { ...status, config: previous };
+    else if (config.mode === 'local' && status.connection === 'incompatible')
+      return { ...status, config: previous };
     else saveConfig(store, config);
     return status;
   });
 }
 
 export const TRUSTED_EXTERNAL_HOSTS = new Set([
-  'github.com', 'www.github.com', 'huggingface.co', 'www.huggingface.co',
-  'modelscope.cn', 'www.modelscope.cn', 'www.deepseek.com', 'opencode.ai',
-  'code.claude.com', 'openclaw.ai',
+  'github.com',
+  'www.github.com',
+  'huggingface.co',
+  'www.huggingface.co',
+  'modelscope.cn',
+  'www.modelscope.cn',
+  'www.deepseek.com',
+  'opencode.ai',
+  'code.claude.com',
+  'openclaw.ai',
 ]);
 
 export function trustedExternalUrl(value: string) {
   const parsed = new URL(value);
   const host = parsed.hostname.toLowerCase();
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password
-    || (parsed.port && parsed.port !== '443') || !TRUSTED_EXTERNAL_HOSTS.has(host)) {
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username ||
+    parsed.password ||
+    (parsed.port && parsed.port !== '443') ||
+    !TRUSTED_EXTERNAL_HOSTS.has(host)
+  ) {
     throw new Error('external links are limited to trusted TyloInfer model and release hosts');
   }
   return parsed.toString();

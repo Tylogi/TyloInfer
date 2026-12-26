@@ -14,8 +14,7 @@ void require(bool ok, const char* message) {
         throw std::runtime_error(message);
 }
 size_t pixels(int w, int h) {
-    require(w > 0 && h > 0 && w <= 32768 && h <= 32768 && int64_t(w) * h <= 33554432,
-            "Invalid image dimensions");
+    require(w > 0 && h > 0 && w <= 32768 && h <= 32768 && int64_t(w) * h <= 33554432, "Invalid image dimensions");
     return size_t(w) * h * 3;
 }
 
@@ -39,7 +38,8 @@ template <typename T> Image resample(const Image& src, int extent, bool horizont
             weights.push_back(w);
             total += w;
         }
-        for (auto& w : weights) w /= total;
+        for (auto& w : weights)
+            w /= total;
         return first;
     };
     // PIL uses 22 fractional bits. ATen chooses the largest scale fitting int16 per axis.
@@ -50,14 +50,16 @@ template <typename T> Image resample(const Image& src, int extent, bool horizont
             kernel(i);
             largest = std::max(largest, *std::max_element(weights.begin(), weights.end()));
         }
-        while (precision > 0 && std::round(largest * (1 << precision)) >= 32768) --precision;
+        while (precision > 0 && std::round(largest * (1 << precision)) >= 32768)
+            --precision;
     }
     for (int i = 0; i < extent; ++i) {
         const int first = kernel(i);
         const int last = first + int(weights.size()) - 1;
         if constexpr (quantize) {
             const auto unit = 1 << precision;
-            for (auto& w : weights) w = std::round(w * unit) / unit;
+            for (auto& w : weights)
+                w = std::round(w * unit) / unit;
         }
         for (int line = 0; line < lines; ++line) {
             T sums[3]{};
@@ -120,8 +122,7 @@ std::vector<float> Input::audio() const {
 Output::Output(const fs::path& path, const std::string& token) {
     require(token.size() == 64 && token.find_first_not_of("0123456789abcdef") == std::string::npos,
             "Invalid media token");
-    require(fs::is_regular_file(fs::symlink_status(path)) && !fs::file_size(path) &&
-                fs::hard_link_count(path) == 1,
+    require(fs::is_regular_file(fs::symlink_status(path)) && !fs::file_size(path) && fs::hard_link_count(path) == 1,
             "Expected a private empty media file");
     file.exceptions(std::ios::badbit | std::ios::failbit);
     file.open(path, std::ios::binary);
@@ -149,13 +150,12 @@ void Output::write(const std::string& name, std::vector<int64_t> shape, const ch
     file.write(padding, pad);
     if (bytes)
         file.write(static_cast<const char*>(data), bytes);
-    tensors[name] = {
-        {"dtype", dtype}, {"shape", std::move(shape)}, {"data_offset", pos + pad}, {"data_length", bytes}};
+    tensors[name] = {{"dtype", dtype}, {"shape", std::move(shape)}, {"data_offset", pos + pad}, {"data_length", bytes}};
 }
 
-#define ADD_TENSOR(T, name)                                                                                  \
-    void Output::add(const std::string& key, std::vector<int64_t> shape, const std::vector<T>& data) {       \
-        write(key, std::move(shape), name, data.data(), data.size(), sizeof(T));                             \
+#define ADD_TENSOR(T, name)                                                                                            \
+    void Output::add(const std::string& key, std::vector<int64_t> shape, const std::vector<T>& data) {                 \
+        write(key, std::move(shape), name, data.data(), data.size(), sizeof(T));                                       \
     }
 ADD_TENSOR(float, "float32")
 ADD_TENSOR(int32_t, "int32")
@@ -164,10 +164,11 @@ ADD_TENSOR(uint8_t, "uint8")
 #undef ADD_TENSOR
 
 void Output::record_video(const Input& input, std::span<const float> pixels) {
-    if (!video_references) return;
+    if (!video_references)
+        return;
     video_hashes.push_back(input.cached_hash.empty()
-        ? cache::block_hash_hex(cache::sha256(pixels.data(), pixels.size_bytes()))
-        : input.cached_hash);
+                               ? cache::block_hash_hex(cache::sha256(pixels.data(), pixels.size_bytes()))
+                               : input.cached_hash);
 }
 
 void Output::finish() {
@@ -177,29 +178,49 @@ void Output::finish() {
 
 namespace {
 const Processor& processor_for(const std::string& name) {
-    static const std::vector<std::string_view> qwen = {
-        "<|vision_start|>", "<|image_pad|>", "<|video_pad|>", "<|vision_end|>"};
+    static const std::vector<std::string_view> qwen = {"<|vision_start|>", "<|image_pad|>", "<|video_pad|>",
+                                                       "<|vision_end|>"};
     static const std::map<std::string, Processor> processors = {
         {"qwen_image", {.prepare = qwen_grid, .reserved = qwen}},
-        {"qwen_grid", {.prepare = qwen_grid, .frames = qwen_frames, .reserved = qwen,
-                       .system_image = false, .interleaved_vision = true, .video_references = true}},
-        {"d3", {.prepare = d3_grid, .frames = d3_frames, .reserved = qwen,
-                 .system_image = false, .interleaved_vision = true}},
-        {"d1", {.prepare = d1_grid, .frames = qwen_frames,
-                 .reserved = {"<|vision_start|>", "<|image|>", "<|video|>", "<|vision_end|>"},
-                 .system_image = false, .interleaved_vision = true}},
+        {"qwen_grid",
+         {.prepare = qwen_grid,
+          .frames = qwen_frames,
+          .reserved = qwen,
+          .system_image = false,
+          .interleaved_vision = true,
+          .video_references = true}},
+        {"d3",
+         {.prepare = d3_grid,
+          .frames = d3_frames,
+          .reserved = qwen,
+          .system_image = false,
+          .interleaved_vision = true}},
+        {"d1",
+         {.prepare = d1_grid,
+          .frames = qwen_frames,
+          .reserved = {"<|vision_start|>", "<|image|>", "<|video|>", "<|vision_end|>"},
+          .system_image = false,
+          .interleaved_vision = true}},
         {"minicpm_mel", {.prepare = minicpm_mel, .audio = true}},
-        {"minicpm", {.prepare = minicpm, .frames = minicpm_frames, .separator = "\n",
-                     .reserved = {"<image_id>", "</image_id>", "<image>", "</image>", "<slice>", "</slice>",
-                                  "<audio>", "</audio>", "<|audio_start|>", "<|audio_end|>"},
-                     .audio = true}},
-        {"deepseek_v4", {.prepare = [](const auto& in, auto& out) { deepseek(false, in, out); },
-                         .separator = "\n\n", .reserved = {"<｜deepseek_image｜>"}}},
-        {"deepseek_v41", {.prepare = [](const auto& in, auto& out) { deepseek(true, in, out); },
-                          .separator = "\n\n", .reserved = {"<｜deepseek_image｜>"}}},
-        {"glm_grid", {.prepare = glm_grid,
-                      .reserved = {"<|image|>", "<|video|>", "<|begin_of_image|>", "<|end_of_image|>",
-                                   "<|begin_of_video|>", "<|end_of_video|>"}}},
+        {"minicpm",
+         {.prepare = minicpm,
+          .frames = minicpm_frames,
+          .separator = "\n",
+          .reserved = {"<image_id>", "</image_id>", "<image>", "</image>", "<slice>", "</slice>", "<audio>", "</audio>",
+                       "<|audio_start|>", "<|audio_end|>"},
+          .audio = true}},
+        {"deepseek_v4",
+         {.prepare = [](const auto& in, auto& out) { deepseek(false, in, out); },
+          .separator = "\n\n",
+          .reserved = {"<｜deepseek_image｜>"}}},
+        {"deepseek_v41",
+         {.prepare = [](const auto& in, auto& out) { deepseek(true, in, out); },
+          .separator = "\n\n",
+          .reserved = {"<｜deepseek_image｜>"}}},
+        {"glm_grid",
+         {.prepare = glm_grid,
+          .reserved = {"<|image|>", "<|video|>", "<|begin_of_image|>", "<|end_of_image|>", "<|begin_of_video|>",
+                       "<|end_of_video|>"}}},
         {"radio", {.prepare = radio, .reserved = {"<img>", "</img>", "<image>"}}},
     };
     const auto it = processors.find(name);
@@ -209,8 +230,8 @@ const Processor& processor_for(const std::string& name) {
 
 void validate(const Processor& processor, const std::string& type, size_t count) {
     require(type == "image_url" || (type == "input_audio" && processor.audio) ||
-            (type == "video_url" && processor.frames &&
-             (count == 1 || processor.interleaved_vision)), "Unsupported media for this model");
+                (type == "video_url" && processor.frames && (count == 1 || processor.interleaved_vision)),
+            "Unsupported media for this model");
 }
 } // namespace
 
@@ -228,23 +249,25 @@ Json plan(const Json& request) {
     const bool validate_only = request.value("validate_only", false);
     if (index != request.end()) {
         require(index->is_number_integer() && index->get<uint64_t>() < inputs.size(), "Invalid video index");
-        require(inputs[index->get<size_t>()].at("type") == "video_url",
-                "video_index must point to a video input");
+        require(inputs[index->get<size_t>()].at("type") == "video_url", "video_index must point to a video input");
     }
     for (size_t input_index = 0; input_index < inputs.size(); ++input_index) {
         const auto& item = inputs[input_index];
         const auto type = item.at("type").get<std::string>();
         validate(processor, type, inputs.size());
         require(item.at("role") != "system" || processor.system_image, "Unsupported system media");
-        if (type != "video_url") continue;
+        if (type != "video_url")
+            continue;
         require(item.at("role") == "user", "Video requires a user message");
-        if (validate_only) continue;
-        if (index != request.end() && input_index != index->get<size_t>()) continue;
+        if (validate_only)
+            continue;
+        if (index != request.end() && input_index != index->get<size_t>())
+            continue;
         require(!result.contains("indices"), "Multiple videos require video_index");
         const double fps = request.at("fps");
         const auto times = request.at("times").get<std::vector<double>>();
         require(std::isfinite(fps) && fps > 0 && !times.empty() && times.size() <= INT32_MAX &&
-                std::all_of(times.begin(), times.end(), [](double t) { return std::isfinite(t); }),
+                    std::all_of(times.begin(), times.end(), [](double t) { return std::isfinite(t); }),
                 "Invalid video timestamps");
         result["indices"] = processor.frames(times, fps);
     }
@@ -265,14 +288,14 @@ Json prepare(const Json& request) {
         Input input{item.at("type").get<std::string>(), path};
         if (item.contains("cached_hash")) {
             input.cached_hash = item.at("cached_hash").get<std::string>();
-            require(processor.video_references && input.type == "video_url" &&
-                    input.cached_hash.size() == 64 &&
-                    input.cached_hash.find_first_not_of("0123456789abcdef") == std::string::npos,
+            require(processor.video_references && input.type == "video_url" && input.cached_hash.size() == 64 &&
+                        input.cached_hash.find_first_not_of("0123456789abcdef") == std::string::npos,
                     "Invalid cached video digest");
         } else {
             require(fs::is_regular_file(fs::symlink_status(path)), "Invalid media input");
         }
-        if (input.type == "video_url") video_refs.push_back(input.cached_hash);
+        if (input.type == "video_url")
+            video_refs.push_back(input.cached_hash);
         if (input.type == "input_audio") {
             input.fixed_floor = item.value("fixed_floor", false);
         } else {
@@ -288,8 +311,8 @@ Json prepare(const Json& request) {
                     "Invalid frame metadata");
             if (!input.cached_hash.empty()) {
                 require(input.indices.front() >= 0 &&
-                        std::adjacent_find(input.indices.begin(), input.indices.end(),
-                                           std::greater_equal<int>()) == input.indices.end(),
+                            std::adjacent_find(input.indices.begin(), input.indices.end(), std::greater_equal<int>()) ==
+                                input.indices.end(),
                         "Invalid cached video frame indices");
             }
         }
@@ -298,14 +321,16 @@ Json prepare(const Json& request) {
     require(!inputs.empty(), "Missing media input");
     Output out(dir / "mfq-multimodal-input.bin", request.at("token").get<std::string>());
     out.video_references = processor.video_references;
-    for (const auto& input : inputs) validate(processor, input.type, inputs.size());
+    for (const auto& input : inputs)
+        validate(processor, input.type, inputs.size());
     processor.prepare(inputs, out);
     out.finish();
     require(out.placeholders.size() == inputs.size(), "Incorrect media placeholder count");
     if (std::any_of(video_refs.begin(), video_refs.end(), [](const auto& hash) { return !hash.empty(); }))
         out.tensors["cached_video_hashes"] = std::move(video_refs);
     Json result = {{"media", std::move(out.tensors)}, {"placeholders", std::move(out.placeholders)}};
-    if (!out.video_hashes.empty()) result["video_hashes"] = std::move(out.video_hashes);
+    if (!out.video_hashes.empty())
+        result["video_hashes"] = std::move(out.video_hashes);
     return result;
 }
 } // namespace tyloi::media

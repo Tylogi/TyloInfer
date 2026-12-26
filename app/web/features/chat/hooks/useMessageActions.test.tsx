@@ -1,3 +1,4 @@
+import { itemAt } from '../../../../shared/tests/itemAt.ts';
 
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -27,14 +28,33 @@ it('编辑保留媒体和文档，截断后续历史并使用回退版本继续�
   const setMessages = vi.fn();
   const setSessions = vi.fn();
   const setResponses = vi.fn();
-  const conversation = { active: session, activeIdRef: { current: session.id }, messages: [previous, edited, later], setMessages, setSessions, setResponses, setError: vi.fn() } as unknown as ReturnType<typeof useConversationSessions>;
-  const { result } = renderHook(() => useMessageActions({ conversation, blocked: false, generate, setBusy: vi.fn() }));
-  await act(async () => { expect(await result.current.saveEdit(edited, '  revised  ', vi.fn())).toBe(true); });
+  const conversation = {
+    active: session,
+    activeIdRef: { current: session.id },
+    messages: [previous, edited, later],
+    setMessages,
+    setSessions,
+    setResponses,
+    setError: vi.fn(),
+  } as unknown as ReturnType<typeof useConversationSessions>;
+  const { result } = renderHook(() =>
+    useMessageActions({ conversation, blocked: false, generate, setBusy: vi.fn() }),
+  );
+  await act(async () => {
+    expect(await result.current.saveEdit(edited, '  revised  ', vi.fn())).toBe(true);
+  });
   const parts = [{ type: 'text', text: 'revised' }, media, document];
-  expect(sessionsApi.rewindSession).toHaveBeenCalledExactlyOnceWith(session.id, session.revision, edited.id, false);
+  expect(sessionsApi.rewindSession).toHaveBeenCalledExactlyOnceWith(
+    session.id,
+    session.revision,
+    edited.id,
+    false,
+  );
   expect(setMessages).toHaveBeenCalledExactlyOnceWith([previous, { ...edited, parts }]);
-  expect(setSessions.mock.calls[0][0]([session])).toEqual([rewound]);
-  expect(setResponses.mock.calls[0][0]({ previous: 'keep', later: 'drop' })).toEqual({ previous: 'keep' });
+  expect(itemAt(setSessions.mock.calls, 0)[0]([session])).toEqual([rewound]);
+  expect(itemAt(setResponses.mock.calls, 0)[0]({ previous: 'keep', later: 'drop' })).toEqual({
+    previous: 'keep',
+  });
   expect(generate).toHaveBeenCalledExactlyOnceWith(rewound, parts, false);
 });
 
@@ -58,12 +78,20 @@ it('重新生成回退到目标回答前的用户消息，保留附件并使用�
     setResponses: vi.fn(),
     setError: vi.fn(),
   } as unknown as ReturnType<typeof useConversationSessions>;
-  const { result } = renderHook(() => useMessageActions({
-    conversation, blocked: false, generate, setBusy: vi.fn(),
-  }));
+  const { result } = renderHook(() =>
+    useMessageActions({
+      conversation,
+      blocked: false,
+      generate,
+      setBusy: vi.fn(),
+    }),
+  );
   await act(async () => result.current.regenerate(assistant));
   expect(sessionsApi.rewindSession).toHaveBeenCalledExactlyOnceWith(
-    session.id, session.revision, user.id, false,
+    session.id,
+    session.revision,
+    user.id,
+    false,
   );
   expect(setMessages).toHaveBeenCalledExactlyOnceWith([user]);
   expect(generate).toHaveBeenCalledExactlyOnceWith(rewound, user.parts, false);
@@ -84,9 +112,14 @@ it('重新生成回退失败时不修改历史也不发起生成', async () => {
     setResponses: vi.fn(),
     setError,
   } as unknown as ReturnType<typeof useConversationSessions>;
-  const { result } = renderHook(() => useMessageActions({
-    conversation, blocked: false, generate, setBusy: vi.fn(),
-  }));
+  const { result } = renderHook(() =>
+    useMessageActions({
+      conversation,
+      blocked: false,
+      generate,
+      setBusy: vi.fn(),
+    }),
+  );
   await act(async () => result.current.regenerate(assistant));
   expect(setMessages).not.toHaveBeenCalled();
   expect(generate).not.toHaveBeenCalled();
@@ -125,7 +158,9 @@ it('回退成功时立即结束编辑，不等待生成流完成', async () => {
   act(() => {
     pending = result.current.saveEdit(message, 'revised', onCommitted);
   });
-  await waitFor(() => { expect(onCommitted).toHaveBeenCalledOnce(); });
+  await waitFor(() => {
+    expect(onCommitted).toHaveBeenCalledOnce();
+  });
   expect(generate).toHaveBeenCalledOnce();
   await act(async () => {
     finishGeneration();

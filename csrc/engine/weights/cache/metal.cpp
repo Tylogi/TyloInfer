@@ -54,7 +54,8 @@ struct Cache::Resources {
 };
 
 Cache::SourceRegistration Cache::begin_source_registration() {
-    if (source_registration_active_) throw std::logic_error("source registration is already active");
+    if (source_registration_active_)
+        throw std::logic_error("source registration is already active");
     source_registration_active_ = true;
     return SourceRegistration(*this, std::nullopt, std::nullopt);
 }
@@ -70,32 +71,23 @@ std::size_t add(std::size_t a, std::size_t b) {
         throw std::overflow_error("Metal expert cache budget overflow");
     return a + b;
 }
-template <typename Visitor>
-decltype(auto) visit_cache(const MetalCachePolicy& cache, Visitor&& visitor) {
+template <typename Visitor> decltype(auto) visit_cache(const MetalCachePolicy& cache, Visitor&& visitor) {
     return std::visit(std::forward<Visitor>(visitor), cache);
 }
 std::size_t limit(const MetalCachePolicy& cache) {
-    return visit_cache(cache, [](const auto& value) {
-            return value->limit_bytes();
-    });
+    return visit_cache(cache, [](const auto& value) { return value->limit_bytes(); });
 }
 std::size_t resident(const MetalCachePolicy& cache) {
-    return visit_cache(cache, [](const auto& value) {
-            return value->resident_bytes();
-    });
+    return visit_cache(cache, [](const auto& value) { return value->resident_bytes(); });
 }
 std::size_t set_limit(const MetalCachePolicy& cache, std::size_t bytes) {
-    return visit_cache(cache, [&](const auto& value) {
-            return value->set_limit(bytes);
-    });
+    return visit_cache(cache, [&](const auto& value) { return value->set_limit(bytes); });
 }
 void clear(const MetalCachePolicy& cache) {
     visit_cache(cache, [](const auto& value) { value->clear(); });
 }
 void preload_cache(const MetalCachePolicy& cache) {
-    visit_cache(cache, [](const auto& value) {
-            value->preload();
-    });
+    visit_cache(cache, [](const auto& value) { value->preload(); });
 }
 void drain_cache(const MetalCachePolicy& cache) {
     visit_cache(cache, [](const auto& value) { value->drain(); });
@@ -106,38 +98,36 @@ void require_metal(Device device) {
 }
 } // namespace
 
-void prepare_experts(std::span<const Tensor> gate_up, const Tensor& down,
-                     std::int64_t top_k, double limit) {
-    if ((gate_up.size() != 1 && gate_up.size() != 2) || !down || down.dim() != 3 ||
-        top_k <= 0 || !std::isfinite(limit) || limit < 0)
+void prepare_experts(std::span<const Tensor> gate_up, const Tensor& down, std::int64_t top_k, double limit) {
+    if ((gate_up.size() != 1 && gate_up.size() != 2) || !down || down.dim() != 3 || top_k <= 0 ||
+        !std::isfinite(limit) || limit < 0)
         throw std::invalid_argument("incomplete Metal routed expert bank");
     for (const auto& bank : gate_up)
-        if (!bank || bank.dim() != 3 || !bank.is_metal() ||
-            bank.size(0) != down.size(0))
+        if (!bank || bank.dim() != 3 || !bank.is_metal() || bank.size(0) != down.size(0))
             throw std::invalid_argument("invalid Metal routed expert bank");
     if (!down.is_metal() || down.size(1) <= 0 || down.size(2) <= 0 ||
-        (gate_up.size() == 1 ? gate_up[0].size(1) != 2 * down.size(2) :
-         gate_up[0].size(1) != down.size(2) || gate_up[1].size(1) != down.size(2)) ||
+        (gate_up.size() == 1 ? gate_up[0].size(1) != 2 * down.size(2)
+                             : gate_up[0].size(1) != down.size(2) || gate_up[1].size(1) != down.size(2)) ||
         gate_up[0].size(2) <= 0)
         throw std::invalid_argument("invalid Metal routed expert bank geometry");
     const auto* gate = gate_up.front().representation<metal::ExpertBank>();
     const auto* up = gate_up.size() == 2 ? gate_up.back().representation<metal::ExpertBank>() : nullptr;
     const auto* down_bank = down.representation<metal::ExpertBank>();
-    if (!gate && !up && !down_bank) return;
+    if (!gate && !up && !down_bank)
+        return;
     const bool combined = gate_up.size() == 1 && gate && gate->role() == metal::ExpertRole::gate_up;
-    if (!gate || !down_bank || down_bank->role() != metal::ExpertRole::down ||
-        gate->cache() != down_bank->cache() || gate->layer() != down_bank->layer() ||
-        (!combined && (!up || gate->role() != metal::ExpertRole::gate ||
-            up->role() != metal::ExpertRole::up || gate->cache() != up->cache() ||
-            gate->layer() != up->layer())))
+    if (!gate || !down_bank || down_bank->role() != metal::ExpertRole::down || gate->cache() != down_bank->cache() ||
+        gate->layer() != down_bank->layer() ||
+        (!combined && (!up || gate->role() != metal::ExpertRole::gate || up->role() != metal::ExpertRole::up ||
+                       gate->cache() != up->cache() || gate->layer() != up->layer())))
         throw std::invalid_argument("incompatible Metal expert cache banks");
-    std::visit([&](const auto& cache) {
-        cache->validate_layer(gate->layer(), static_cast<int>(down.size(0)),
-                              static_cast<int>(gate_up.front().size(2)),
-                              static_cast<int>(down.size(2)));
-        cache->prepare_layer(gate->layer(), static_cast<int>(top_k),
-                             static_cast<float>(limit));
-    }, gate->cache());
+    std::visit(
+        [&](const auto& cache) {
+            cache->validate_layer(gate->layer(), static_cast<int>(down.size(0)),
+                                  static_cast<int>(gate_up.front().size(2)), static_cast<int>(down.size(2)));
+            cache->prepare_layer(gate->layer(), static_cast<int>(top_k), static_cast<float>(limit));
+        },
+        gate->cache());
 }
 
 Cache::Cache() : data_(std::make_unique<Resources>()) {}
@@ -148,30 +138,39 @@ bool Cache::has_borrowed_dense() const noexcept { return false; }
 std::size_t Cache::borrowed_dense_bytes(Device, std::uint64_t) const noexcept { return 0; }
 std::uint64_t Cache::dense_bytes_borrowed() const noexcept { return 0; }
 void Cache::borrow_dense(Device, std::size_t, std::size_t, const std::function<void(std::size_t)>&,
-    const std::filesystem::path&) {}
+                         const std::filesystem::path&) {}
 void Cache::restore_dense(Device, std::size_t, std::uint64_t) {}
 Cache::~Cache() {
-    try { retire(); } catch (...) { std::terminate(); }
+    try {
+        retire();
+    } catch (...) {
+        std::terminate();
+    }
 }
 void Cache::begin_load(bool) { retire(); }
-void Cache::configure(std::size_t bytes, const CachePolicy& policy, bool preload,
-                      const std::string& profile_path) {
-    if (!bytes) throw std::invalid_argument("Metal expert cache budget must be nonzero");
-    if (!profile_path.empty()) throw std::invalid_argument("Metal expert cache profiles are not supported");
-    if (!data_->groups.empty()) throw std::logic_error("cannot configure an active Metal expert cache");
+void Cache::configure(std::size_t bytes, const CachePolicy& policy, bool preload, const std::string& profile_path) {
+    if (!bytes)
+        throw std::invalid_argument("Metal expert cache budget must be nonzero");
+    if (!profile_path.empty())
+        throw std::invalid_argument("Metal expert cache profiles are not supported");
+    if (!data_->groups.empty())
+        throw std::logic_error("cannot configure an active Metal expert cache");
     data_->configured = bytes;
     data_->policy = policy;
     data_->preload = preload;
 }
 std::size_t Cache::budget() const {
-    if (data_->configured) return *data_->configured;
+    if (data_->configured)
+        return *data_->configured;
     std::size_t total = 0;
-    for (const auto& group : data_->groups) total = add(total, group.limit);
+    for (const auto& group : data_->groups)
+        total = add(total, group.limit);
     return total;
 }
 std::size_t Cache::minimum() const {
     std::size_t total = 0;
-    for (const auto& group : data_->groups) total = add(total, group.minimum);
+    for (const auto& group : data_->groups)
+        total = add(total, group.minimum);
     return total;
 }
 bool Cache::empty() const { return data_->groups.empty(); }
@@ -183,26 +182,31 @@ std::vector<std::pair<std::string, double>> Cache::metrics() const {
         visit_cache(group.cache, [&](const auto& cache) {
             {
                 const auto stats = cache->stats();
-                hits += stats.hits; misses += stats.misses; evictions += stats.evictions;
-                read += stats.bytes_read; calls += stats.read_calls;
+                hits += stats.hits;
+                misses += stats.misses;
+                evictions += stats.evictions;
+                read += stats.bytes_read;
+                calls += stats.read_calls;
             }
         });
     }
-    return {{"resident_expert_cache_bytes", double(bytes)}, {"expert_cache_budget_bytes", double(budget())},
-            {"expert_cache_hits", double(hits)}, {"expert_cache_misses", double(misses)},
-            {"expert_cache_evictions", double(evictions)}, {"ssd_expert_bytes_read", double(read)},
+    return {{"resident_expert_cache_bytes", double(bytes)},
+            {"expert_cache_budget_bytes", double(budget())},
+            {"expert_cache_hits", double(hits)},
+            {"expert_cache_misses", double(misses)},
+            {"expert_cache_evictions", double(evictions)},
+            {"ssd_expert_bytes_read", double(read)},
             {"ssd_expert_read_count", double(calls)}};
 }
 void Cache::report(std::ostream& output) const {
-    for (const auto& [name, value] : metrics()) output << name << '=' << value << ' ';
+    for (const auto& [name, value] : metrics())
+        output << name << '=' << value << ' ';
     output << '\n';
 }
 Cache::Activity Cache::activity() const {
     std::uint64_t bytes = 0;
     for (const auto& group : data_->groups)
-        visit_cache(group.cache, [&](const auto& cache) {
-            bytes += cache->stats().bytes_read;
-        });
+        visit_cache(group.cache, [&](const auto& cache) { bytes += cache->stats().bytes_read; });
     return {bytes, 0};
 }
 Cache::Routing Cache::routing() const { return {}; }
@@ -214,7 +218,8 @@ ExpertActivitySnapshot Cache::expert_activity() const {
         auto rows = visit_cache(group.cache, [](const auto& value) { return value->expert_activity(); });
         for (std::size_t i = 0; i < rows.size(); ++i) {
             // Cache slots are sorted by tensor prefix, not by model layer.
-            if (group.layer_ids[i] < 0) continue;
+            if (group.layer_ids[i] < 0)
+                continue;
             rows[i].id = group.prefixes[i];
             rows[i].layer = group.layer_ids[i];
             result.push_back(std::move(rows[i]));
@@ -230,12 +235,17 @@ Cache::PrefillReservation::PrefillReservation(Cache&, Device, std::size_t) {}
 Cache::PrefillReservation::~PrefillReservation() = default;
 
 void Cache::resize(std::size_t bytes) {
-    if (data_->groups.empty()) { data_->configured = bytes; return; }
+    if (data_->groups.empty()) {
+        data_->configured = bytes;
+        return;
+    }
     auto minimum_bytes = minimum();
-    if (bytes < minimum_bytes) throw std::invalid_argument("Metal expert cache budget is below its minimum");
+    if (bytes < minimum_bytes)
+        throw std::invalid_argument("Metal expert cache budget is below its minimum");
     std::vector<std::size_t> next;
     next.reserve(data_->groups.size());
-    for (const auto& group : data_->groups) next.push_back(group.minimum);
+    for (const auto& group : data_->groups)
+        next.push_back(group.minimum);
     auto remaining = bytes - minimum_bytes;
     constexpr bool has_mfe = false;
     if (has_mfe) {
@@ -248,13 +258,14 @@ void Cache::resize(std::size_t bytes) {
         for (const auto& group : data_->groups)
             total_room = add(total_room, group.maximum - group.minimum);
         const auto distributable = std::min(remaining, total_room);
-        if (total_room) for (std::size_t i = 0; i < data_->groups.size(); ++i) {
-            const auto room = data_->groups[i].maximum - next[i];
-            const auto grant = std::min(room, static_cast<std::size_t>(
-                static_cast<long double>(distributable) * room / total_room));
-            next[i] += grant;
-            remaining -= grant;
-        }
+        if (total_room)
+            for (std::size_t i = 0; i < data_->groups.size(); ++i) {
+                const auto room = data_->groups[i].maximum - next[i];
+                const auto grant = std::min(
+                    room, static_cast<std::size_t>(static_cast<long double>(distributable) * room / total_room));
+                next[i] += grant;
+                remaining -= grant;
+            }
         for (std::size_t i = 0; i < data_->groups.size() && remaining; ++i) {
             const auto room = data_->groups[i].maximum - next[i];
             const auto grant = std::min(room, remaining);
@@ -264,18 +275,25 @@ void Cache::resize(std::size_t bytes) {
     }
     std::vector<std::size_t> previous;
     previous.reserve(data_->groups.size());
-    for (const auto& group : data_->groups) previous.push_back(group.limit);
+    for (const auto& group : data_->groups)
+        previous.push_back(group.limit);
     try {
         for (std::size_t i = 0; i < next.size(); ++i)
-            if (next[i] < previous[i]) set_limit(data_->groups[i].cache, next[i]);
+            if (next[i] < previous[i])
+                set_limit(data_->groups[i].cache, next[i]);
         for (std::size_t i = 0; i < next.size(); ++i)
-            if (next[i] > previous[i]) set_limit(data_->groups[i].cache, next[i]);
+            if (next[i] > previous[i])
+                set_limit(data_->groups[i].cache, next[i]);
     } catch (...) {
         const auto failure = std::current_exception();
         for (std::size_t i = 0; i < previous.size(); ++i)
-            try { if (limit(data_->groups[i].cache) != previous[i]) set_limit(data_->groups[i].cache, previous[i]); }
-            catch (...) {}
-        for (auto& group : data_->groups) group.limit = limit(group.cache);
+            try {
+                if (limit(data_->groups[i].cache) != previous[i])
+                    set_limit(data_->groups[i].cache, previous[i]);
+            } catch (...) {
+            }
+        for (auto& group : data_->groups)
+            group.limit = limit(group.cache);
         std::rethrow_exception(failure);
     }
     for (std::size_t i = 0; i < next.size(); ++i) {
@@ -286,24 +304,31 @@ void Cache::resize(std::size_t bytes) {
 std::size_t Cache::Resources::shrink_experts(Cache& owner, std::size_t bytes) {
     const auto floor = owner.minimum();
     std::size_t current = 0;
-    for (const auto& group : groups) current = add(current, group.limit);
-    if (!bytes || current <= floor) return 0;
+    for (const auto& group : groups)
+        current = add(current, group.limit);
+    if (!bytes || current <= floor)
+        return 0;
     std::size_t before = 0;
-    for (const auto& group : groups) before = add(before, resident(group.cache));
+    for (const auto& group : groups)
+        before = add(before, resident(group.cache));
     const auto previous = configured;
     owner.resize(current - std::min(bytes, current - floor));
     configured = previous;
     std::size_t after = 0;
-    for (const auto& group : groups) after = add(after, resident(group.cache));
+    for (const auto& group : groups)
+        after = add(after, resident(group.cache));
     return before > after ? before - after : 0;
 }
 std::size_t Cache::reserve(std::size_t bytes) {
-    if (!bytes) return 0;
+    if (!bytes)
+        return 0;
     // This is a free host memory target. Even a few bytes of session
     // metadata would otherwise switch a full GGUF bank to streaming.
-    if (sample_host_memory().headroom() >= bytes) return 0;
+    if (sample_host_memory().headroom() >= bytes)
+        return 0;
     reclaim_host(bytes);
-    if (data_->groups.empty()) return 0;
+    if (data_->groups.empty())
+        return 0;
     const auto available = sample_host_memory().headroom();
     return available >= bytes ? 0 : data_->shrink_experts(*this, bytes - available);
 }
@@ -318,14 +343,16 @@ void Cache::workspace(std::size_t bytes) {
     }
 }
 void Cache::release_workspace(std::size_t bytes, const char*) {
-    if (bytes == std::numeric_limits<std::size_t>::max()) return;
+    if (bytes == std::numeric_limits<std::size_t>::max())
+        return;
     // Explicit device pressure can exist despite ample host headroom.
     reclaim_host(bytes);
     data_->shrink_experts(*this, bytes);
 }
 void Cache::clear_workspace() noexcept {}
 void Cache::drain() const {
-    if (data_->groups.empty()) return;
+    if (data_->groups.empty())
+        return;
     for (const auto& group : data_->groups)
         drain_cache(group.cache);
     mlx::core::synchronize();
@@ -341,17 +368,24 @@ void Cache::request(bool) { drain(); }
 std::size_t Cache::storage_workspace_reserve() const { return 0; }
 bool Cache::lend_decode_storage(std::size_t) { return false; }
 void Cache::prepare(Stage, Device device, const source::Source*, std::optional<std::size_t>) { require_metal(device); }
-void Cache::trace(const char*, bool wait, const source::Source*) { if (wait) drain(); }
+void Cache::trace(const char*, bool wait, const source::Source*) {
+    if (wait)
+        drain();
+}
 void Cache::bind(engine::Budget& budget, Device device, bool) {
     require_metal(device);
     data_->budget_executor = &metal::Executor::current();
     data_->budget = &budget;
 }
-void Cache::unbind() noexcept { data_->budget = nullptr; data_->budget_executor = nullptr; }
+void Cache::unbind() noexcept {
+    data_->budget = nullptr;
+    data_->budget_executor = nullptr;
+}
 void Cache::retire_decode() { drain(); }
 void Cache::retire() {
     drain();
-    for (const auto& group : data_->groups) clear(group.cache);
+    for (const auto& group : data_->groups)
+        clear(group.cache);
     data_->groups.clear();
     data_->source = nullptr;
     data_->ready = false;
@@ -359,8 +393,10 @@ void Cache::retire() {
     unbind();
 }
 void Cache::reset() noexcept {
-    try { retire(); }
-    catch (...) { /* Keep groups alive until an explicit drain or destruction. */ }
+    try {
+        retire();
+    } catch (...) { /* Keep groups alive until an explicit drain or destruction. */
+    }
 }
 
 // Metal expert caches own their pooled storage and do not lend it as KV or
@@ -375,16 +411,23 @@ void KvRegion::advance(std::int64_t) {}
 void KvRegion::protect(std::int64_t) {}
 std::size_t KvRegion::bytes() const { return 0; }
 bool Cache::supports_graph_residency_restore(Device) const { return false; }
-bool Cache::reserve_graph_residency(Device device, std::size_t, std::size_t) { require_metal(device); return false; }
+bool Cache::reserve_graph_residency(Device device, std::size_t, std::size_t) {
+    require_metal(device);
+    return false;
+}
 struct Cache::PinnedRecovery::Impl {};
 Cache::PinnedRecovery::PinnedRecovery(Cache&, Device) {}
 Cache::PinnedRecovery::~PinnedRecovery() = default;
 std::size_t Cache::reclaim_host_pinning(std::size_t) { return 0; }
 
 void Cache::reserve_host_pinning(Device, std::size_t pending) {
-    if (pending) throw std::invalid_argument("Metal Graph storage does not use CUDA host pinning");
+    if (pending)
+        throw std::invalid_argument("Metal Graph storage does not use CUDA host pinning");
 }
-bool Cache::restore_graph_residency(Device device, std::size_t) { require_metal(device); return false; }
+bool Cache::restore_graph_residency(Device device, std::size_t) {
+    require_metal(device);
+    return false;
+}
 void Cache::prepare_kv() {}
 KvRegion Cache::lend_kv(const Tensor&, std::int64_t, std::size_t, bool, std::int64_t) { return {}; }
 KvRegion Cache::lend_kv(const Tensor&) { return {}; }
@@ -392,31 +435,38 @@ void Cache::commit_kv() {}
 void Cache::protect_kv(std::int64_t) {}
 Cache::KvMetrics Cache::kv_metrics() const { return {}; }
 
-struct Loan::Impl { Cache& cache; };
+struct Loan::Impl {
+    Cache& cache;
+};
 Loan::Loan(Cache& cache) { cache.lend(*this); }
 Loan::Loan(Cache& cache, std::size_t bytes) : Loan(cache) { begin(bytes); }
 Loan::~Loan() = default;
 void Cache::lend(Loan& loan) { loan.impl_ = std::make_unique<Loan::Impl>(Loan::Impl{*this}); }
-std::size_t Loan::begin(std::size_t bytes, bool, std::size_t) { impl_->cache.workspace(bytes); return 0; }
-std::size_t Loan::predictor(std::size_t bytes) { impl_->cache.workspace(bytes); return 0; }
+std::size_t Loan::begin(std::size_t bytes, bool, std::size_t) {
+    impl_->cache.workspace(bytes);
+    return 0;
+}
+std::size_t Loan::predictor(std::size_t bytes) {
+    impl_->cache.workspace(bytes);
+    return 0;
+}
 std::size_t Loan::transfer_bytes() const { return 0; }
 void Loan::suspend() {}
 bool Loan::resume() { return false; }
-void Loan::set_route_hint(const std::shared_ptr<RoutedWeightPool>&,
-        std::shared_ptr<const PrefillRouteJournal>) {}
+void Loan::set_route_hint(const std::shared_ptr<RoutedWeightPool>&, std::shared_ptr<const PrefillRouteJournal>) {}
 void Loan::finish() {}
 void Loan::finish(Tensor& output) {
     Tensor* slot = &output;
     finish(std::span<Tensor* const>(&slot, 1));
 }
-void Loan::finish(std::span<Tensor* const> outputs) {
-    detach(outputs);
-}
+void Loan::finish(std::span<Tensor* const> outputs) { detach(outputs); }
 void Loan::detach(std::span<Tensor* const> outputs) {
     for (std::size_t i = 0; i < outputs.size(); ++i) {
-        if (!outputs[i]) throw std::invalid_argument("loan output slot is null");
+        if (!outputs[i])
+            throw std::invalid_argument("loan output slot is null");
         for (std::size_t j = 0; j < i; ++j)
-            if (outputs[i] == outputs[j]) throw std::invalid_argument("duplicate loan output slot");
+            if (outputs[i] == outputs[j])
+                throw std::invalid_argument("duplicate loan output slot");
     }
 }
 
@@ -435,42 +485,51 @@ void Cache::Routes::finish_prefill(std::span<const std::uint8_t>) {}
 void Cache::Routes::resolve(int, bool) {}
 void Cache::Routes::resolve(std::span<const std::uint8_t>) {}
 
-struct Cache::Warmup::Impl { Cache& cache; };
+struct Cache::Warmup::Impl {
+    Cache& cache;
+};
 Cache::Warmup::Warmup(Cache& cache, bool) : impl_(std::make_unique<Impl>(Impl{cache})) {}
 Cache::Warmup::~Warmup() = default;
 void Cache::Warmup::drain() { impl_->cache.drain(); }
-void Cache::Warmup::release(Device device, bool) { require_metal(device); drain(); }
+void Cache::Warmup::release(Device device, bool) {
+    require_metal(device);
+    drain();
+}
 
 struct Cache::Priority::Impl {};
 Cache::Priority::Priority(Cache&, int, int) : impl_(std::make_unique<Impl>()) {}
 Cache::Priority::~Priority() = default;
 void Cache::Priority::finish() {}
 
-Tensor Cache::experts(const source::Source& source, const std::string& name,
-                            int layer, const std::string&) {
+Tensor Cache::experts(const source::Source& source, const std::string& name, int layer, const std::string&) {
     const auto& record = require_tensor(source, name);
     using metal::ExpertRole;
     ExpertRole kind = ExpertRole::gate;
     std::string prefix;
-    for (const auto& [suffix_role, value] : std::array{
-            std::pair{"gate", ExpertRole::gate}, std::pair{"up", ExpertRole::up},
-            std::pair{"down", ExpertRole::down}, std::pair{"gate_up", ExpertRole::gate_up}}) {
+    for (const auto& [suffix_role, value] :
+         std::array{std::pair{"gate", ExpertRole::gate}, std::pair{"up", ExpertRole::up},
+                    std::pair{"down", ExpertRole::down}, std::pair{"gate_up", ExpertRole::gate_up}}) {
         const auto suffix = std::string(".mlp.experts.") + suffix_role + ".weight";
-        if (!name.ends_with(suffix)) continue;
+        if (!name.ends_with(suffix))
+            continue;
         prefix = name.substr(0, name.size() - suffix.size());
         kind = value;
         break;
     }
-    if (prefix.empty()) throw std::invalid_argument("unexpected Metal expert bank name: " + name);
+    if (prefix.empty())
+        throw std::invalid_argument("unexpected Metal expert bank name: " + name);
     if (data_->source && data_->source != &source)
         throw std::invalid_argument("Metal expert cache belongs to a different source");
 
     if (!data_->source) {
         enum class Format { tq, gguf, affine };
         const auto classify = [](const std::string& dtype) -> std::optional<Format> {
-            if (dtype == "TQ") return Format::tq;
-            if (dtype.compare(0, 5, "GGUF_") == 0) return Format::gguf;
-            if (dtype == "MLX-AFFINE") return Format::affine;
+            if (dtype == "TQ")
+                return Format::tq;
+            if (dtype.compare(0, 5, "GGUF_") == 0)
+                return Format::gguf;
+            if (dtype == "MLX-AFFINE")
+                return Format::affine;
             return std::nullopt;
         };
         std::map<Format, std::vector<std::string>> prefixes;
@@ -480,15 +539,18 @@ Tensor Cache::experts(const source::Source& source, const std::string& name,
         for (const auto& tensor : source.tensors()) {
             const bool combined = tensor.name.ends_with(combined_suffix);
             const auto& suffix = combined ? combined_suffix : gate_suffix;
-            if (tensor.name.size() <= suffix.size() || !tensor.name.ends_with(suffix)) continue;
-            if (tensor.dtype == "F32" || tensor.dtype == "F16" || tensor.dtype == "BF16") continue;
+            if (tensor.name.size() <= suffix.size() || !tensor.name.ends_with(suffix))
+                continue;
+            if (tensor.dtype == "F32" || tensor.dtype == "F16" || tensor.dtype == "BF16")
+                continue;
             const auto base = tensor.name.substr(0, tensor.name.size() - suffix.size());
             const auto format = classify(tensor.dtype);
-            if (!format) continue;
+            if (!format)
+                continue;
             if (combined && *format != Format::gguf)
                 throw std::invalid_argument("combined Metal expert banks require GGUF storage");
             if (combined && (source.find_tensor(base + ".mlp.experts.gate.weight") ||
-                    source.find_tensor(base + ".mlp.experts.up.weight")))
+                             source.find_tensor(base + ".mlp.experts.up.weight")))
                 throw std::invalid_argument("ambiguous Metal expert Gate/Up banks: " + base);
             const auto& up = combined ? tensor : require_tensor(source, base + ".mlp.experts.up.weight");
             const auto& down = require_tensor(source, base + ".mlp.experts.down.weight");
@@ -526,18 +588,21 @@ Tensor Cache::experts(const source::Source& source, const std::string& name,
             total_maximum = add(total_maximum, pending.back().maximum);
         }
         const auto budget = data_->configured.value_or(total_maximum);
-        if (budget < total_minimum) throw std::invalid_argument("Metal expert cache budget is below its minimum");
+        if (budget < total_minimum)
+            throw std::invalid_argument("Metal expert cache budget is below its minimum");
         if (!has_mfe) {
             auto remaining = budget - total_minimum;
             const auto room = total_maximum - total_minimum;
             const auto distributable = std::min(remaining, room);
-            if (room) for (auto& group : pending) {
-                const auto available = group.maximum - group.minimum;
-                const auto grant = std::min(available, static_cast<std::size_t>(
-                    static_cast<long double>(distributable) * available / room));
-                group.limit += grant;
-                remaining -= grant;
-            }
+            if (room)
+                for (auto& group : pending) {
+                    const auto available = group.maximum - group.minimum;
+                    const auto grant =
+                        std::min(available,
+                                 static_cast<std::size_t>(static_cast<long double>(distributable) * available / room));
+                    group.limit += grant;
+                    remaining -= grant;
+                }
             for (auto& group : pending) {
                 const auto grant = std::min(remaining, group.maximum - group.limit);
                 group.limit += grant;
@@ -564,8 +629,8 @@ Tensor Cache::experts(const source::Source& source, const std::string& name,
                 cache = std::shared_ptr<metal::MlxPackedExpertCache>(std::make_shared<metal::MlxAffineExpertCache>(
                     std::move(std::get<AffinePlan>(item.plan)), item.limit, data_->policy.io_workers));
             std::vector<int> layer_ids(item.prefixes.size(), -1);
-            prepared.push_back({std::move(cache), std::move(item.prefixes), std::move(layer_ids),
-                                item.minimum, item.maximum, item.limit});
+            prepared.push_back({std::move(cache), std::move(item.prefixes), std::move(layer_ids), item.minimum,
+                                item.maximum, item.limit});
         }
         data_->groups = std::move(prepared);
         data_->source = &source;
@@ -575,31 +640,38 @@ Tensor Cache::experts(const source::Source& source, const std::string& name,
     }
     if (!data_->ready) {
         std::size_t full = 0;
-        for (const auto& group : data_->groups) full = add(full, group.maximum);
+        for (const auto& group : data_->groups)
+            full = add(full, group.maximum);
         if (data_->preload && budget() < full)
             throw std::invalid_argument("Metal expert preload requires the complete cache budget");
         for (const auto& group : data_->groups) {
-            if (data_->preload || group.limit >= group.maximum) preload_cache(group.cache);
+            if (data_->preload || group.limit >= group.maximum)
+                preload_cache(group.cache);
         }
         data_->ready = true;
     }
     std::vector<std::int64_t> shape;
-    if (record.dtype == "TQ") shape = tq_shape(source, name);
-    else if (record.shape) shape = *record.shape;
+    if (record.dtype == "TQ")
+        shape = tq_shape(source, name);
+    else if (record.shape)
+        shape = *record.shape;
     else if (record.dtype == "MLX-AFFINE") {
         const auto header = source.read(name, 0, 8);
         const auto bytes = MlxAffineLayout::prefix_size(header.data(), header.size());
         const auto full = source.read(name, 0, bytes);
         shape = MlxAffineLayout::parse(full.data(), full.size()).shape;
     }
-    if (shape.size() != 3) throw std::invalid_argument("Metal expert bank requires rank-3 geometry: " + name);
+    if (shape.size() != 3)
+        throw std::invalid_argument("Metal expert bank requires rank-3 geometry: " + name);
     for (auto& group : data_->groups) {
         const auto found = std::lower_bound(group.prefixes.begin(), group.prefixes.end(), prefix);
-        if (found == group.prefixes.end() || *found != prefix) continue;
+        if (found == group.prefixes.end() || *found != prefix)
+            continue;
         const auto index = static_cast<std::size_t>(found - group.prefixes.begin());
-        if (layer >= 0) group.layer_ids[index] = layer;
+        if (layer >= 0)
+            group.layer_ids[index] = layer;
         return std::make_shared<metal::ExpertBank>(group.cache, index, kind,
-            std::array<std::int64_t, 3>{shape[0], shape[1], shape[2]});
+                                                   std::array<std::int64_t, 3>{shape[0], shape[1], shape[2]});
     }
     throw std::invalid_argument("Metal expert cache has no bank: " + name);
 }

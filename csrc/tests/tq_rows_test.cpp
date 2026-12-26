@@ -20,19 +20,22 @@ Bytes tensor(bool columns, std::uint32_t salt, unsigned width = 256, unsigned gs
     Bytes result(64 + rows * 8 + scale_bytes + packed_bytes, 0);
     std::memcpy(result.data(), "RTRELL05", 8);
     for (auto value : std::vector<std::pair<unsigned, unsigned>>{
-            {8, 5}, {12, rows}, {16, width}, {20, unsigned(columns)}, {24, gs}, {28, packed_bytes}})
+             {8, 5}, {12, rows}, {16, width}, {20, unsigned(columns)}, {24, gs}, {28, packed_bytes}})
         tyloi::TqLayout::integer(result.data() + value.first, value.second, 4);
     unsigned offset = 0;
     for (unsigned row = 0; row < rows; ++row) {
         tyloi::TqLayout::integer(result.data() + 64 + row * 8,
-            offset | (std::uint64_t(bits[row] - 1) << 32) | (std::uint64_t(0x3c00) << 40), 8);
+                                 offset | (std::uint64_t(bits[row] - 1) << 32) | (std::uint64_t(0x3c00) << 40), 8);
         offset += width * bits[row] / 32;
     }
     auto* scale = result.data() + 64 + rows * 8;
-    if (columns) for (unsigned col = 0; col < width; ++col)
-        tyloi::TqLayout::integer(scale + col * 2, 0x3800 + salt, 2);
-    else std::fill(scale, scale + scale_bytes, 0x89);
-    for (unsigned i = 0; i < packed_bytes; ++i) scale[scale_bytes + i] = std::uint8_t(i + salt);
+    if (columns)
+        for (unsigned col = 0; col < width; ++col)
+            tyloi::TqLayout::integer(scale + col * 2, 0x3800 + salt, 2);
+    else
+        std::fill(scale, scale + scale_bytes, 0x89);
+    for (unsigned i = 0; i < packed_bytes; ++i)
+        scale[scale_bytes + i] = std::uint8_t(i + salt);
     return result;
 }
 
@@ -53,7 +56,8 @@ Bytes bank(bool columns) {
 
 tyloi::TqRead reader(const Bytes& value, std::size_t& read_bytes) {
     return [&value, &read_bytes](std::uint64_t offset, std::byte* target, std::size_t size) {
-        if (offset > value.size() || size > value.size() - offset) throw std::out_of_range("test read");
+        if (offset > value.size() || size > value.size() - offset)
+            throw std::out_of_range("test read");
         read_bytes += size;
         std::memcpy(target, value.data() + offset, size);
     };
@@ -65,16 +69,18 @@ void check(bool columns) {
     auto parts = tyloi::tq_row_segments(value.size(), reader(value, bytes), 251);
     assert(parts.size() == 2 && bytes == 64 + 32 + 2 * 64);
     assert(parts[0]->layout().rows == 3 && parts[1]->layout().width == 256);
-    assert((tyloi::tq_tensor_shape(value.size(), reader(value, bytes)) ==
-        std::vector<std::int64_t>{2, 3, 251}));
+    assert((tyloi::tq_tensor_shape(value.size(), reader(value, bytes)) == std::vector<std::int64_t>{2, 3, 251}));
     const auto flat = tensor(columns, 3);
     assert((tyloi::tq_tensor_shape(flat.size(), reader(flat, bytes), {1, 3, 251}) ==
-        std::vector<std::int64_t>{1, 3, 251}));
+            std::vector<std::int64_t>{1, 3, 251}));
     for (const auto& shape : std::vector<std::vector<std::int64_t>>{
-            {3, 251}, {2, 2, 251}, {2, 3, 250}, {2, 3, 0}, {2, -3, 251}, {2, 3, 1, 251}}) {
+             {3, 251}, {2, 2, 251}, {2, 3, 250}, {2, 3, 0}, {2, -3, 251}, {2, 3, 1, 251}}) {
         bool rejected = false;
-        try { (void)tyloi::tq_tensor_shape(value.size(), reader(value, bytes), shape); }
-        catch (const std::invalid_argument&) { rejected = true; }
+        try {
+            (void)tyloi::tq_tensor_shape(value.size(), reader(value, bytes), shape);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
         assert(rejected);
     }
     for (unsigned expert = 0; expert < 2; ++expert) {
@@ -89,16 +95,26 @@ void check(bool columns) {
     }
     for (int mutation = 0; mutation < 7; ++mutation) {
         auto bad = value;
-        if (mutation == 0) bad[8] = 2;
-        if (mutation == 1) bad[24] = 8;
-        if (mutation == 2) bad[32] = 1;
-        if (mutation == 3) bad[64] = 95;
-        if (mutation == 4) bad.pop_back();
-        if (mutation == 5) bad[96 + 12] = 4;
-        if (mutation == 6) bad[20] = 250;
+        if (mutation == 0)
+            bad[8] = 2;
+        if (mutation == 1)
+            bad[24] = 8;
+        if (mutation == 2)
+            bad[32] = 1;
+        if (mutation == 3)
+            bad[64] = 95;
+        if (mutation == 4)
+            bad.pop_back();
+        if (mutation == 5)
+            bad[96 + 12] = 4;
+        if (mutation == 6)
+            bad[20] = 250;
         bool refused = false;
-        try { (void)tyloi::tq_row_segments(bad.size(), reader(bad, bytes), 251); }
-        catch (const std::exception&) { refused = true; }
+        try {
+            (void)tyloi::tq_row_segments(bad.size(), reader(bad, bytes), 251);
+        } catch (const std::exception&) {
+            refused = true;
+        }
         assert(refused);
     }
 }
@@ -107,22 +123,26 @@ void check_paired_shape() {
     auto wire = tensor(true, 7);
     std::size_t bytes = 0;
     auto read = reader(wire, bytes);
-    assert((tyloi::tq_tensor_shape(wire.size(), read, {6, 128}) ==
-        std::vector<std::int64_t>{6, 128}));
+    assert((tyloi::tq_tensor_shape(wire.size(), read, {6, 128}) == std::vector<std::int64_t>{6, 128}));
     // Ordinary 128-wide padding is still an ordinary table when row counts match.
-    assert((tyloi::tq_tensor_shape(wire.size(), read, {3, 128}) ==
-        std::vector<std::int64_t>{3, 128}));
-    for (const auto& shape : std::vector<std::vector<std::int64_t>>{
-            {5, 128}, {6, 127}, {6, 256}, {1, 6, 128}, {0, 128}}) {
+    assert((tyloi::tq_tensor_shape(wire.size(), read, {3, 128}) == std::vector<std::int64_t>{3, 128}));
+    for (const auto& shape :
+         std::vector<std::vector<std::int64_t>>{{5, 128}, {6, 127}, {6, 256}, {1, 6, 128}, {0, 128}}) {
         bool rejected = false;
-        try { (void)tyloi::tq_tensor_shape(wire.size(), read, shape); }
-        catch (const std::invalid_argument&) { rejected = true; }
+        try {
+            (void)tyloi::tq_tensor_shape(wire.size(), read, shape);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
         assert(rejected);
     }
     for (auto invalid : {tensor(false, 7), tensor(true, 7, 512)}) {
         bool rejected = false;
-        try { (void)tyloi::tq_tensor_shape(invalid.size(), reader(invalid, bytes), {6, 128}); }
-        catch (const std::invalid_argument&) { rejected = true; }
+        try {
+            (void)tyloi::tq_tensor_shape(invalid.size(), reader(invalid, bytes), {6, 128});
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
         assert(rejected);
     }
 }
@@ -154,18 +174,18 @@ void check_columns(bool columns, unsigned gs) {
             assert((descriptor >> 32) == (sliced >> 32) && std::uint32_t(sliced) * 4 == packed_end);
             const auto bytes = (end - begin) * bits / 8;
             assert(std::equal(part.begin() + layout.packed + packed_end,
-                part.begin() + layout.packed + packed_end + bytes,
-                value.begin() + original.packed + std::uint32_t(descriptor) * 4 + begin * bits / 8));
+                              part.begin() + layout.packed + packed_end + bytes,
+                              value.begin() + original.packed + std::uint32_t(descriptor) * 4 + begin * bits / 8));
             packed_end += bytes;
             for (unsigned col = 0; col < layout.width; ++col) {
                 if (columns) {
                     assert(tyloi::TqLayout::integer(part.data() + layout.scales + col * 2, 2) ==
-                        tyloi::TqLayout::integer(value.data() + original.scales + (begin + col) * 2, 2));
+                           tyloi::TqLayout::integer(value.data() + original.scales + (begin + col) * 2, 2));
                 } else {
                     const auto from = row * original.groups + (begin + col) / original.gs;
                     const auto to = row * layout.groups + col / layout.gs;
                     assert(((part[layout.scales + to / 2] >> ((to & 1) * 4)) & 15) ==
-                        ((value[original.scales + from / 2] >> ((from & 1) * 4)) & 15));
+                           ((value[original.scales + from / 2] >> ((from & 1) * 4)) & 15));
                 }
             }
         }
@@ -173,17 +193,23 @@ void check_columns(bool columns, unsigned gs) {
     }
     for (const auto [begin, end] : {std::pair<unsigned, unsigned>{1, 256}, {0, 257}, {256, 256}, {0, 1280}}) {
         bool rejected = false;
-        try { (void)source.slice_columns(begin, end); }
-        catch (const std::out_of_range&) { rejected = true; }
+        try {
+            (void)source.slice_columns(begin, end);
+        } catch (const std::out_of_range&) {
+            rejected = true;
+        }
         assert(rejected);
     }
     value[64] = 1;
     bool rejected = false;
-    try { (void)source.slice_columns(256, 512); }
-    catch (const std::invalid_argument&) { rejected = true; }
+    try {
+        (void)source.slice_columns(256, 512);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
     assert(rejected);
 }
-}
+} // namespace
 
 int main() {
     check_paired_shape();

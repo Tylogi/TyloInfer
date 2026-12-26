@@ -45,7 +45,7 @@ struct BatchSample {
 
 /** Own one request's numerical state independently of the batch scheduler. */
 class BatchState {
-public:
+  public:
     virtual ~BatchState() = default;
     /** Return the independent target state, when this row owns one. */
     virtual State* target() noexcept { return nullptr; }
@@ -79,8 +79,8 @@ struct BatchRow {
 
 inline bool batch_graph_has_runway(std::span<const BatchRow> rows, std::int64_t minimum) {
     return std::ranges::all_of(rows, [minimum](const auto& row) {
-        return !row.eligible || row.remaining >=
-            (row.short_continuation ? std::min<std::int64_t>(2, minimum) : minimum);
+        return !row.eligible ||
+               row.remaining >= (row.short_continuation ? std::min<std::int64_t>(2, minimum) : minimum);
     });
 }
 
@@ -95,7 +95,8 @@ struct VerificationRow {
 
 /** Return the number of consecutive requests that can share the first row's verification width. */
 inline std::size_t verification_group_size(std::span<const VerificationRow> rows) {
-    if (rows.empty()) return 0;
+    if (rows.empty())
+        return 0;
     const auto width = rows.front().tokens.size();
     const auto end = std::ranges::find_if(rows, [width](const auto& row) { return row.tokens.size() != width; });
     return static_cast<std::size_t>(end - rows.begin());
@@ -111,7 +112,7 @@ struct BatchGrowthRow {
 
 /** Own batch computation and graph state; request scheduling stays in the Engine. */
 class Batch {
-public:
+  public:
     /** Keep a model-specific graph layout alive between admission and execution. */
     struct Plan {
         virtual ~Plan() = default;
@@ -175,21 +176,19 @@ public:
     /** Persistent allocations and returned outputs support a scoped scratch loan. */
     virtual bool supports_prefill_workspace_loan() const { return false; }
     /** Compute independent prompt spans in row order, yielding resource boundaries. */
-    virtual StepSequence<std::vector<Decoded>> prefill(std::vector<BatchState*> states,
-        std::vector<Tensor> ids) = 0;
+    virtual StepSequence<std::vector<Decoded>> prefill(std::vector<BatchState*> states, std::vector<Tensor> ids) = 0;
     /** Compute ragged speculative target rows from host IDs. */
-    virtual StepSequence<std::vector<Decoded>> verify(std::vector<BatchState*>,
-        std::vector<Tensor>, std::span<const VerificationRow>) {
+    virtual StepSequence<std::vector<Decoded>> verify(std::vector<BatchState*>, std::vector<Tensor>,
+                                                      std::span<const VerificationRow>) {
         throw std::logic_error("batched MTP verification is unsupported");
     }
     /** Compute one ordinary decode step for each supplied row. */
-    virtual Tensor decode(std::span<const BatchRow> rows, Tensor ids,
-        const Tensor& host_ids) = 0;
+    virtual Tensor decode(std::span<const BatchRow> rows, Tensor ids, const Tensor& host_ids) = 0;
     /** Prepare an eligible graph layout without executing the numerical step. */
     virtual tyloi::StepSequence<std::unique_ptr<Plan>> plan(std::span<const BatchRow> rows, bool greedy) = 0;
     /** Execute an admitted graph, returning no result when ordinary decode is required. */
-    virtual StepSequence<std::optional<Tensor>> capture(std::span<const BatchRow> rows,
-        const Tensor& host_ids, bool greedy, const Plan& plan) = 0;
+    virtual StepSequence<std::optional<Tensor>> capture(std::span<const BatchRow> rows, const Tensor& host_ids,
+                                                        bool greedy, const Plan& plan) = 0;
     /** Report transient backing needed to leave the captured cache layout. */
     virtual BatchGrowth graph_exit_growth() const { return {}; }
     /** Release verification workspace after the last speculative step was committed. */

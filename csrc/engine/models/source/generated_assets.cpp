@@ -124,8 +124,7 @@ class NumpyPcg64 {
                 value ^= value >> 16;
                 (half == 0 ? low_word : high_word) = value;
             }
-            result[index] =
-                static_cast<std::uint64_t>(low_word) | (static_cast<std::uint64_t>(high_word) << 32);
+            result[index] = static_cast<std::uint64_t>(low_word) | (static_cast<std::uint64_t>(high_word) << 32);
         }
         return result;
     }
@@ -287,8 +286,7 @@ std::vector<std::byte> minicpmo45_resampler_position_asset(std::int64_t height, 
     return result;
 }
 
-std::vector<std::byte> deepseek_v41_engram_asset(std::string_view text_config,
-                                                 std::string_view tokenizer_json) {
+std::vector<std::byte> deepseek_v41_engram_asset(std::string_view text_config, std::string_view tokenizer_json) {
     const auto config = json::parse(text_config.begin(), text_config.end());
     const auto tokenizer = json::parse(tokenizer_json.begin(), tokenizer_json.end());
     if (!config.is_object())
@@ -313,11 +311,10 @@ std::vector<std::byte> deepseek_v41_engram_asset(std::string_view text_config,
         throw std::invalid_argument("unsupported DeepSeek-V4.1 tokenizer decoder: " + decoder);
     const auto tokens = engram_tokenizer_vocabulary(tokenizer);
     const auto vocabulary = static_cast<std::int64_t>(tokens.size());
-    if (layers.empty() || rows.size() != layers.size() || max_ngram < 2 || heads <= 0 || base <= 0 ||
-        compressed <= 0 || compressed > vocabulary || layers.size() > 4096 || heads > 1024 ||
-        max_ngram > 128 || base > INT32_MAX || layers.size() * heads * (max_ngram - 1) > 65536 ||
-        std::ranges::any_of(layers, [](auto id) { return id < 0 || id > INT32_MAX; }) || pad < 0 ||
-        pad >= vocabulary)
+    if (layers.empty() || rows.size() != layers.size() || max_ngram < 2 || heads <= 0 || base <= 0 || compressed <= 0 ||
+        compressed > vocabulary || layers.size() > 4096 || heads > 1024 || max_ngram > 128 || base > INT32_MAX ||
+        layers.size() * heads * (max_ngram - 1) > 65536 ||
+        std::ranges::any_of(layers, [](auto id) { return id < 0 || id > INT32_MAX; }) || pad < 0 || pad >= vocabulary)
         throw std::invalid_argument("DeepSeek-V4.1 Engram config geometry is invalid");
 
     std::int64_t current = base - 1;
@@ -347,8 +344,7 @@ std::vector<std::byte> deepseek_v41_engram_asset(std::string_view text_config,
     for (const auto layer : layers) {
         NumpyPcg64 rng(static_cast<std::uint64_t>(10007) * static_cast<std::uint64_t>(layer));
         for (std::int64_t order = 0; order < max_ngram; ++order)
-            multipliers.push_back(
-                static_cast<std::int64_t>(rng.bounded(static_cast<std::uint64_t>(bound))) * 2 + 1);
+            multipliers.push_back(static_cast<std::int64_t>(rng.bounded(static_cast<std::uint64_t>(bound))) * 2 + 1);
     }
 
     std::vector<std::int32_t> token_map(static_cast<std::size_t>(vocabulary));

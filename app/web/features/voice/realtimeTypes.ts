@@ -1,7 +1,4 @@
-
-
-export type VoiceState = "idle" | "connecting" | "listening" | "processing" | "error";
-
+export type VoiceState = 'idle' | 'connecting' | 'listening' | 'processing' | 'error';
 
 export interface RealtimeSessionConfig {
   model?: string;
@@ -13,7 +10,6 @@ export interface RealtimeSessionConfig {
   repetitionPenalty: number;
 }
 
-
 export interface VoiceTurn {
   id: string;
   sessionId: string;
@@ -21,13 +17,11 @@ export interface VoiceTurn {
   audio: Blob | null;
 }
 
-
 export interface VoiceInputTurn {
   id: string;
   sessionId: string;
   audio?: Blob | null;
 }
-
 
 export interface BufferedVoiceTurn {
   id: string;
@@ -38,9 +32,7 @@ export interface BufferedVoiceTurn {
   audioRate: number;
 }
 
-
 export interface RealtimeCallbacks {
-
   onState(state: VoiceState): void;
 
   onLevel(level: number): void;

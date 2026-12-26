@@ -24,30 +24,24 @@ struct string_part {
 struct string {
     std::vector<string_part> parts;
     string() = default;
-    string(const std::string & v, bool user_input = false) {
-        parts.push_back({user_input, v});
-    }
-    string(int v) {
-        parts.push_back({false, std::to_string(v)});
-    }
-    string(double v) {
-        parts.push_back({false, std::to_string(v)});
-    }
+    string(const std::string& v, bool user_input = false) { parts.push_back({user_input, v}); }
+    string(int v) { parts.push_back({false, std::to_string(v)}); }
+    string(double v) { parts.push_back({false, std::to_string(v)}); }
 
     // mark all parts as user input
     void mark_input();
 
     std::string str() const;
     size_t length() const;
-    void hash_update(hasher & hash) const noexcept;
+    void hash_update(hasher& hash) const noexcept;
     bool all_parts_are_input() const;
     bool is_uppercase() const;
     bool is_lowercase() const;
 
     // mark this string as input if other has ALL parts as input
-    void mark_input_based_on(const string & other);
+    void mark_input_based_on(const string& other);
 
-    string append(const string & other);
+    string append(const string& other);
 
     // in-place transformations
 

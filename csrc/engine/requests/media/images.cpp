@@ -9,8 +9,7 @@ namespace {
 using Channels = std::array<float, 3>;
 
 // The flattened patch order is row, column, channel, y, x.
-void append_patches(const Image& image, int patch, Channels mean, Channels stddev,
-                    std::vector<float>& pixels) {
+void append_patches(const Image& image, int patch, Channels mean, Channels stddev, std::vector<float>& pixels) {
     if (image.width % patch || image.height % patch)
         throw std::runtime_error("Invalid image patch dimensions");
     for (int top = 0; top < image.height; top += patch)
@@ -18,8 +17,7 @@ void append_patches(const Image& image, int patch, Channels mean, Channels stdde
             for (int c = 0; c < 3; ++c)
                 for (int y = top; y < top + patch; ++y)
                     for (int x = left; x < left + patch; ++x)
-                        pixels.push_back((image.rgb[3 * (y * image.width + x) + c] / 255.f - mean[c]) /
-                                         stddev[c]);
+                        pixels.push_back((image.rgb[3 * (y * image.width + x) + c] / 255.f - mean[c]) / stddev[c]);
 }
 
 struct Grid {
@@ -66,8 +64,7 @@ Image fit_image(const Image& src, int w, int h, bool stretch) {
     const double scale = std::min(double(w) / src.width, double(h) / src.height);
     const auto content = resize(src, std::max(1, int(std::nearbyint(src.width * scale))),
                                 std::max(1, int(std::nearbyint(src.height * scale))));
-    const int x = int(std::nearbyint((w - content.width) / 2.)),
-              y = int(std::nearbyint((h - content.height) / 2.));
+    const int x = int(std::nearbyint((w - content.width) / 2.)), y = int(std::nearbyint((h - content.height) / 2.));
     Image out{w, h, std::vector<float>(size_t(w) * h * 3, 127.f)};
     for (int i = 0; i < content.height; ++i)
         std::copy_n(content.rgb.begin() + 3 * i * content.width, 3 * content.width,
@@ -112,8 +109,7 @@ void radio(const std::vector<Input>& inputs, Output& output) {
     for (const auto& input : inputs) {
         if (input.type != "image_url")
             throw std::runtime_error("RADIO requires an image");
-        int rows = int(std::nearbyint(input.height / 16. + .5)),
-            cols = int(std::nearbyint(input.width / 16. + .5));
+        int rows = int(std::nearbyint(input.height / 16. + .5)), cols = int(std::nearbyint(input.width / 16. + .5));
         const double scale = std::min(1., std::sqrt(double(budget) / (rows * cols)));
         rows = int(rows * scale);
         cols = int(cols * scale);
@@ -132,8 +128,7 @@ void radio(const std::vector<Input>& inputs, Output& output) {
         if (pixels.size() + size_t(rows) * cols * 768 > (1u << 29))
             throw std::runtime_error("RADIO tensor exceeds 2 GiB");
         auto image = resize(input.frame(), cols * 16, rows * 16, Resize::tensor_float);
-        append_patches(image, 16, {.48145466f, .4578275f, .40821073f}, {.26862954f, .26130258f, .27577711f},
-                       pixels);
+        append_patches(image, 16, {.48145466f, .4578275f, .40821073f}, {.26862954f, .26130258f, .27577711f}, pixels);
         grids.insert(grids.end(), {1, rows, cols});
         std::string placeholder = "<img>";
         for (int j = 0; j < rows * cols / 4; ++j)

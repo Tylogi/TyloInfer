@@ -28,36 +28,37 @@ struct KvView {
         // Metal indexes physical rows; CUDA indexes chunks through pointer tables.
         if (paged() && physical_key.is_metal())
             return physical_value.is_metal() && page_table.defined();
-        return paged()
-            ? key_chunk_ptrs.defined() && value_chunk_ptrs.defined() && page_table.defined()
-            : physical_key.defined() && physical_value.defined();
+        return paged() ? key_chunk_ptrs.defined() && value_chunk_ptrs.defined() && page_table.defined()
+                       : physical_key.defined() && physical_value.defined();
     }
 };
 
-std::size_t kv_bytes(std::int64_t batch, std::int64_t heads, std::int64_t capacity,
-                     std::int64_t head_dim, bool ring, ScalarType dtype,
-                     KvQuantization settings = {});
+std::size_t kv_bytes(std::int64_t batch, std::int64_t heads, std::int64_t capacity, std::int64_t head_dim, bool ring,
+                     ScalarType dtype, KvQuantization settings = {});
 
 // Metal accepts zero capacity for an initially empty cache.
-KvView allocate_kv(std::int64_t batch, std::int64_t heads, std::int64_t capacity,
-                   std::int64_t head_dim, bool ring, Device device, ScalarType dtype,
-                   KvQuantization settings = {}, bool pinned = false);
+KvView allocate_kv(std::int64_t batch, std::int64_t heads, std::int64_t capacity, std::int64_t head_dim, bool ring,
+                   Device device, ScalarType dtype, KvQuantization settings = {}, bool pinned = false);
 
 // Returns independent larger storage with the first keep rows; the source is unchanged.
 KvView grow_kv(const KvView& cache, std::int64_t capacity, std::int64_t keep);
 
 // Changes ring capacity while preserving the live rows at their absolute positions.
-KvView resize_ring_kv(const KvView& cache, std::int64_t capacity,
-    std::int64_t end, std::int64_t keep);
+KvView resize_ring_kv(const KvView& cache, std::int64_t capacity, std::int64_t end, std::int64_t keep);
 
 // An append may need a wider ring than decode. Return its live tail to the
 // original backing so a retained decode graph can keep using its addresses.
 class RingKvAppend {
-public:
+  public:
     void preserve(KvView&, std::int64_t window);
     void finish(std::int64_t end);
-private:
-    struct Entry { KvView* current; KvView original; std::int64_t window; };
+
+  private:
+    struct Entry {
+        KvView* current;
+        KvView original;
+        std::int64_t window;
+    };
     std::vector<Entry> entries_;
 };
 

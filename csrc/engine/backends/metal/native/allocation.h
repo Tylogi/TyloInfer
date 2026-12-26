@@ -10,7 +10,7 @@
 namespace tyloi::metal {
 
 class AllocationScope {
-public:
+  public:
     struct Log {
         std::mutex mutex;
         std::vector<std::weak_ptr<mlx::core::array::Data>> allocations;
@@ -27,7 +27,7 @@ public:
     static Log* log() noexcept;
     static void record(const mlx::core::array& value);
 
-private:
+  private:
     static Log*& current() noexcept;
     Log* previous_;
 };

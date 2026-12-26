@@ -24,21 +24,19 @@
 namespace tyloi::metal {
 namespace {
 
+using mlx::core::array;
 using mlx::core::CompileOptions;
 using mlx::core::Dtype;
 using mlx::core::MathMode;
 using mlx::core::Shape;
-using mlx::core::array;
 
 const mlx::core::fast::CustomKernelFunction& gdn_output_norm_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Safe;
-        return mlx::core::fast::metal_kernel(
-            "mfq_cpp_gated_delta_output_norm",
-            {"recurrent", "gate", "weight", "epsilon"},
-            {"output"},
-            R"METAL(
+        return mlx::core::fast::metal_kernel("mfq_cpp_gated_delta_output_norm",
+                                             {"recurrent", "gate", "weight", "epsilon"}, {"output"},
+                                             R"METAL(
                 const uint TOKENS = uint(recurrent_shape[2]);
                 uint task = threadgroup_position_in_grid.x * 4u +
                     simdgroup_index_in_threadgroup;
@@ -68,10 +66,7 @@ const mlx::core::fast::CustomKernelFunction& gdn_output_norm_kernel() {
                     output[destination] = T(normalized * activation);
                 }
             )METAL",
-            "",
-            true,
-            false,
-            options);
+                                             "", true, false, options);
     }();
     return kernel;
 }
@@ -80,11 +75,9 @@ const mlx::core::fast::CustomKernelFunction& gdn_gates_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Safe;
-        return mlx::core::fast::metal_kernel(
-            "mfq_cpp_gated_delta_gates",
-            {"alpha", "beta", "bias", "decay"},
-            {"gate_out", "beta_out"},
-            R"METAL(
+        return mlx::core::fast::metal_kernel("mfq_cpp_gated_delta_gates", {"alpha", "beta", "bias", "decay"},
+                                             {"gate_out", "beta_out"},
+                                             R"METAL(
                 const uint TOKENS = uint(alpha_shape[1]);
                 uint index = thread_position_in_grid.x;
                 if (index >= uint(BATCH * TOKENS * HEADS)) return;
@@ -107,10 +100,7 @@ const mlx::core::fast::CustomKernelFunction& gdn_gates_kernel() {
                 float tail = 1.0f / (1.0f + metal::precise::exp(metal::abs(b)));
                 beta_out[output_index] = b < 0.0f ? tail : 1.0f - tail;
             )METAL",
-            "",
-            true,
-            false,
-            options);
+                                             "", true, false, options);
     }();
     return kernel;
 }
@@ -415,69 +405,66 @@ struct GdnStepConfig {
     int batch_size = 1;
 };
 
-std::string gdn_step_source(
-    const GdnStepConfig& config,
-    const std::string& kernel_name, int lanes) {
+std::string gdn_step_source(const GdnStepConfig& config, const std::string& kernel_name, int lanes) {
     const auto metal_type = [](Dtype dtype) {
-        if (dtype == mlx::core::float16) return "half";
-        if (dtype == mlx::core::bfloat16) return "bfloat";
-        if (dtype == mlx::core::float32) return "float";
+        if (dtype == mlx::core::float16)
+            return "half";
+        if (dtype == mlx::core::bfloat16)
+            return "bfloat";
+        if (dtype == mlx::core::float32)
+            return "float";
         throw std::invalid_argument("GDN requires floating projections");
     };
     std::string source = "#include <metal_stdlib>\nusing namespace metal;\n";
     source += "#define HK " + std::to_string(config.key_heads) + "\n";
     source += "#define HV " + std::to_string(config.value_heads) + "\n";
-    source += "#define D 128\n#define C " +
-        std::to_string((2 * config.key_heads + config.value_heads) * 128) + "\n";
-    source += "#define OUTPUT_GATE_SILU " +
-        std::to_string(static_cast<int>(config.silu)) + "\n";
+    source += "#define D 128\n#define C " + std::to_string((2 * config.key_heads + config.value_heads) * 128) + "\n";
+    source += "#define OUTPUT_GATE_SILU " + std::to_string(static_cast<int>(config.silu)) + "\n";
     source += "#define TYLOINFER_GDN_SEQUENCE " + std::to_string(static_cast<int>(config.sequence)) + "\n";
     source += "#define TYLOINFER_GDN_TILED_HEADS " + std::to_string(static_cast<int>(config.tiled_heads)) + "\n";
-    source += "#define TYLOINFER_GDN_TRANSPOSED_STATE " + std::to_string(static_cast<int>(config.transposed_state)) + "\n";
+    source +=
+        "#define TYLOINFER_GDN_TRANSPOSED_STATE " + std::to_string(static_cast<int>(config.transposed_state)) + "\n";
     source += "#define TYLOINFER_GDN_HEAD_SPLITS " + std::to_string(config.head_splits) + "\n";
     source += "#define OUTPUT_TYPE " + std::string(metal_type(config.output_dtype)) + "\n";
     source += "#define TYLOINFER_GDN_ROUND_FP16 " + std::to_string(config.round_fp16) + "\n";
     source += kGatedDeltaOutputNormSource;
     source += "kernel void " + kernel_name + "(";
-    const std::array<const char*, 5> projection_names{
-        "qk", "value", "output_gate", "alpha", "beta"};
+    const std::array<const char*, 5> projection_names{"qk", "value", "output_gate", "alpha", "beta"};
     for (int index = 0; index < 5; ++index) {
-        source += "device const " +
-            std::string(metal_type(config.projection_types[index])) + "* " +
-            projection_names[index] + " [[buffer(" +
-            std::to_string(index) + ")]], ";
+        source += "device const " + std::string(metal_type(config.projection_types[index])) + "* " +
+                  projection_names[index] + " [[buffer(" + std::to_string(index) + ")]], ";
     }
-    const std::array<const char*, 6> state_names{
-        "convolution_state", "recurrent_state", "convolution_weight",
-        "dt_bias", "decay_scale", "norm_weight"};
+    const std::array<const char*, 6> state_names{"convolution_state", "recurrent_state", "convolution_weight",
+                                                 "dt_bias",           "decay_scale",     "norm_weight"};
     for (int index = 0; index < 6; ++index) {
-        source += "device const float* " + std::string(state_names[index]) +
-            (lanes > 1 && index < 2 ? "0" : "") +
-            " [[buffer(" + std::to_string(index + 5) + ")]], ";
+        source += "device const float* " + std::string(state_names[index]) + (lanes > 1 && index < 2 ? "0" : "") +
+                  " [[buffer(" + std::to_string(index + 5) + ")]], ";
     }
-    source +=
-        "constant float* params [[buffer(11)]], ";
-    source += "device " + std::string(config.head_splits > 1 ? "float" : metal_type(config.output_dtype)) + "* output [[buffer(12)]], ";
+    source += "constant float* params [[buffer(11)]], ";
+    source += "device " + std::string(config.head_splits > 1 ? "float" : metal_type(config.output_dtype)) +
+              "* output [[buffer(12)]], ";
     const std::string state_suffix = lanes > 1 ? "0" : "";
     source += "device float* convolution_out" + state_suffix + " [[buffer(13)]], ";
     source += "device float* recurrent_out" + state_suffix + " [[buffer(14)]], ";
-    if (lanes > 1) for (int lane = 1; lane < lanes; ++lane) {
-        const auto suffix = std::to_string(lane);
-        const int slot = 15 + 4 * (lane - 1);
-        source += "device const float* convolution_state" + suffix + " [[buffer(" + std::to_string(slot) + ")]], ";
-        source += "device const float* recurrent_state" + suffix + " [[buffer(" + std::to_string(slot + 1) + ")]], ";
-        source += "device float* convolution_out" + suffix + " [[buffer(" + std::to_string(slot + 2) + ")]], ";
-        source += "device float* recurrent_out" + suffix + " [[buffer(" + std::to_string(slot + 3) + ")]], ";
-    }
-    if (config.sequence) source +=
-        "constant uint& tokens [[buffer(15)]], "
-        "device float* gate_out [[buffer(16)]], "
-        "device float* beta_out [[buffer(17)]], ";
-    if (lanes > 1) source += "constant uint* projection_strides [[buffer(27)]], ";
-    source +=
-        "uint thread_index_in_simdgroup [[thread_index_in_simdgroup]], "
-        "uint simdgroup_index_in_threadgroup [[simdgroup_index_in_threadgroup]], "
-        "uint3 threadgroup_position_in_grid [[threadgroup_position_in_grid]]) {\n";
+    if (lanes > 1)
+        for (int lane = 1; lane < lanes; ++lane) {
+            const auto suffix = std::to_string(lane);
+            const int slot = 15 + 4 * (lane - 1);
+            source += "device const float* convolution_state" + suffix + " [[buffer(" + std::to_string(slot) + ")]], ";
+            source +=
+                "device const float* recurrent_state" + suffix + " [[buffer(" + std::to_string(slot + 1) + ")]], ";
+            source += "device float* convolution_out" + suffix + " [[buffer(" + std::to_string(slot + 2) + ")]], ";
+            source += "device float* recurrent_out" + suffix + " [[buffer(" + std::to_string(slot + 3) + ")]], ";
+        }
+    if (config.sequence)
+        source += "constant uint& tokens [[buffer(15)]], "
+                  "device float* gate_out [[buffer(16)]], "
+                  "device float* beta_out [[buffer(17)]], ";
+    if (lanes > 1)
+        source += "constant uint* projection_strides [[buffer(27)]], ";
+    source += "uint thread_index_in_simdgroup [[thread_index_in_simdgroup]], "
+              "uint simdgroup_index_in_threadgroup [[simdgroup_index_in_threadgroup]], "
+              "uint3 threadgroup_position_in_grid [[threadgroup_position_in_grid]]) {\n";
     if (lanes > 1) {
         source += R"METAL(
 const uint row = threadgroup_position_in_grid.y;
@@ -500,37 +487,44 @@ output += row * uint(HV * D);
     source += "}\n";
     if (config.head_splits > 1) {
         source += "kernel void " + kernel_name + "_norm(device const float* values [[buffer(0)]], device const " +
-            std::string(metal_type(config.projection_types[2])) + "* gate [[buffer(1)]], "
-            "device const float* weight [[buffer(2)]], constant float* params [[buffer(3)]], device " +
-            std::string(metal_type(config.output_dtype)) + "* output [[buffer(4)]], "
-            "uint lane [[thread_index_in_simdgroup]], uint3 group [[threadgroup_position_in_grid]]) {\n"
-            "gated_delta_output_norm(values + (group.y * uint(HV) + group.z) * uint(D), gate, output, weight, params, lane, group.z, group.y);\n}\n";
+                  std::string(metal_type(config.projection_types[2])) +
+                  "* gate [[buffer(1)]], "
+                  "device const float* weight [[buffer(2)]], constant float* params [[buffer(3)]], device " +
+                  std::string(metal_type(config.output_dtype)) +
+                  "* output [[buffer(4)]], "
+                  "uint lane [[thread_index_in_simdgroup]], uint3 group [[threadgroup_position_in_grid]]) {\n"
+                  "gated_delta_output_norm(values + (group.y * uint(HV) + group.z) * uint(D), gate, output, weight, "
+                  "params, lane, group.z, group.y);\n}\n";
     }
     return source;
 }
 
 class GdnStepPrimitive final : public mlx::core::Primitive, public tyloi::metal::PreparableKernel {
-public:
+  public:
     GdnStepPrimitive(mlx::core::Stream stream, GdnStepConfig config)
-        : Primitive(stream), config_(config),
-          kernel_name_("mfq_gated_delta_decode_step") {
+        : Primitive(stream), config_(config), kernel_name_("mfq_gated_delta_decode_step") {
         for (auto dtype : config_.projection_types) {
             kernel_name_ += "_" + mlx::core::type_to_name(dtype);
         }
-        kernel_name_ += "_" + std::to_string(config_.key_heads) +
-            "_" + std::to_string(config_.value_heads) +
-            "_" + std::to_string(static_cast<int>(config_.silu));
-        if (config_.sequence) kernel_name_ += "_sequence";
-        if (config_.tiled_heads) kernel_name_ += "_tiled";
-        if (!config_.transposed_state) kernel_name_ += "_key_value";
-        if (config_.head_splits > 1) kernel_name_ += "_split4";
+        kernel_name_ += "_" + std::to_string(config_.key_heads) + "_" + std::to_string(config_.value_heads) + "_" +
+                        std::to_string(static_cast<int>(config_.silu));
+        if (config_.sequence)
+            kernel_name_ += "_sequence";
+        if (config_.tiled_heads)
+            kernel_name_ += "_tiled";
+        if (!config_.transposed_state)
+            kernel_name_ += "_key_value";
+        if (config_.head_splits > 1)
+            kernel_name_ += "_split4";
         if (config_.output_dtype != mlx::core::float32)
             kernel_name_ += "_out_" + mlx::core::type_to_name(config_.output_dtype);
-        if (config_.round_fp16) kernel_name_ += "_round_f16";
+        if (config_.round_fp16)
+            kernel_name_ += "_round_f16";
     }
 
     std::string preparation_key() const override {
-        if (config_.batch_size == 1) return kernel_name_;
+        if (config_.batch_size == 1)
+            return kernel_name_;
         auto key = kernel_name_;
         for (int remaining = config_.batch_size; remaining; remaining -= batch_lanes(remaining))
             key += "_rows" + std::to_string(batch_lanes(remaining));
@@ -542,7 +536,8 @@ public:
                 (void)prepared_kernel(false, batch_lanes(remaining));
         } else {
             (void)prepared_kernel();
-            if (config_.head_splits > 1) (void)prepared_kernel(true);
+            if (config_.head_splits > 1)
+                (void)prepared_kernel(true);
         }
     }
 
@@ -555,15 +550,11 @@ public:
         return device.get_kernel(normalize ? name + "_norm" : name, library);
     }
 
-    void eval_cpu(
-        const std::vector<array>&,
-        std::vector<array>&) override {
+    void eval_cpu(const std::vector<array>&, std::vector<array>&) override {
         throw std::runtime_error("GDN decode step requires Metal");
     }
 
-    void eval_gpu(
-        const std::vector<array>& inputs,
-        std::vector<array>& outputs) override {
+    void eval_gpu(const std::vector<array>& inputs, std::vector<array>& outputs) override {
         for (auto& output : outputs) {
             output.set_data(mlx::core::allocator::malloc(output.nbytes()));
         }
@@ -586,9 +577,10 @@ public:
                 encoder.set_input_array(inputs[4 + row * 7 + index], index);
             if (norm_kernel) {
                 temporaries.emplace_back(mlx::core::allocator::malloc(outputs[row * fields].size() * sizeof(float)),
-                    outputs[row * fields].shape(), mlx::core::float32);
+                                         outputs[row * fields].shape(), mlx::core::float32);
                 encoder.set_output_array(temporaries.back(), 12);
-            } else encoder.set_output_array(outputs[row * fields], 12);
+            } else
+                encoder.set_output_array(outputs[row * fields], 12);
             for (int index = 1; index < 3; ++index)
                 encoder.set_output_array(outputs[row * fields + index], index + 12);
             if (config_.sequence) {
@@ -596,9 +588,8 @@ public:
                 encoder.set_output_array(outputs[row * fields + 3], 16);
                 encoder.set_output_array(outputs[row * fields + 4], 17);
             }
-            encoder.dispatch_threadgroups(
-                MTL::Size(1, 1, config_.value_heads * config_.head_splits),
-                MTL::Size(32, 16 / config_.head_splits, 1));
+            encoder.dispatch_threadgroups(MTL::Size(1, 1, config_.value_heads * config_.head_splits),
+                                          MTL::Size(32, 16 / config_.head_splits, 1));
             if (norm_kernel) {
                 encoder.set_compute_pipeline_state(norm_kernel);
                 encoder.set_input_array(temporaries.back(), 0);
@@ -606,15 +597,17 @@ public:
                 encoder.set_input_array(inputs[3], 2);
                 encoder.set_bytes(config_.eps, 3);
                 encoder.set_output_array(outputs[row * fields], 4);
-                encoder.dispatch_threadgroups(MTL::Size(1, inputs[4 + row * 7].shape(1), config_.value_heads), MTL::Size(32, 1, 1));
+                encoder.dispatch_threadgroups(MTL::Size(1, inputs[4 + row * 7].shape(1), config_.value_heads),
+                                              MTL::Size(32, 1, 1));
             }
         }
-        if (!temporaries.empty()) encoder.add_temporaries(std::move(temporaries));
+        if (!temporaries.empty())
+            encoder.add_temporaries(std::move(temporaries));
     }
 
     const char* name() const override { return "GatedDeltaDecodeStep"; }
 
-private:
+  private:
     static int batch_lanes(int remaining) {
         // The fixed Metal buffer bindings fit four requests. Use groups of three
         // and two when five requests remain to avoid a singleton dispatch.
@@ -661,23 +654,27 @@ private:
 // Grouped input projections often share a buffer with padded rows. Resolve
 // their strides after MLX has materialized the lazy projection views.
 class GdnProjectionRows final : public mlx::core::Primitive {
-public:
+  public:
     GdnProjectionRows(const array& input, mlx::core::Stream stream)
         : Primitive(stream), copy_(mlx::core::contiguous(input, false, stream).primitive_ptr()) {}
     const char* name() const override { return "GdnProjectionRows"; }
     void eval_cpu(const std::vector<array>& inputs, std::vector<array>& outputs) override {
-        if (has_feature_rows(inputs.front())) outputs.front().copy_shared_buffer(inputs.front());
-        else copy_->eval_cpu(inputs, outputs);
+        if (has_feature_rows(inputs.front()))
+            outputs.front().copy_shared_buffer(inputs.front());
+        else
+            copy_->eval_cpu(inputs, outputs);
     }
     void eval_gpu(const std::vector<array>& inputs, std::vector<array>& outputs) override {
-        if (has_feature_rows(inputs.front())) outputs.front().copy_shared_buffer(inputs.front());
-        else copy_->eval_gpu(inputs, outputs);
+        if (has_feature_rows(inputs.front()))
+            outputs.front().copy_shared_buffer(inputs.front());
+        else
+            copy_->eval_gpu(inputs, outputs);
     }
-private:
+
+  private:
     static bool has_feature_rows(const array& input) {
         const auto& strides = input.strides();
-        return strides[2] == 1 && strides[1] >= 0 &&
-            strides[1] <= std::numeric_limits<uint32_t>::max();
+        return strides[2] == 1 && strides[1] >= 0 && strides[1] <= std::numeric_limits<uint32_t>::max();
     }
     std::shared_ptr<mlx::core::Primitive> copy_;
 };
@@ -1112,21 +1109,14 @@ constexpr const char* kLinearConvQkvSource = R"METAL(
 mlx::core::fast::CustomKernelFunction make_gdn_kernel(bool state_only = false) {
     CompileOptions options;
     options.math_mode = MathMode::Fast;
-    std::string source = state_only
-        ? "#define TYLOINFER_GDN_STATE_ONLY 1\n"
-        : "#define TYLOINFER_GDN_STATE_ONLY 0\n";
+    std::string source = state_only ? "#define TYLOINFER_GDN_STATE_ONLY 1\n" : "#define TYLOINFER_GDN_STATE_ONLY 0\n";
     source += kGatedDeltaNetSource;
-    return mlx::core::fast::metal_kernel(
-        state_only ? "mfq_cpp_gated_delta_net_state" : "mfq_cpp_gated_delta_net",
-        state_only ? std::vector<std::string>{"k", "v", "g", "beta", "state_in"}
-            : std::vector<std::string>{"q", "k", "v", "g", "beta", "state_in"},
-        state_only ? std::vector<std::string>{"state_out"}
-            : std::vector<std::string>{"out", "state_out"},
-        source,
-        "",
-        true,
-        false,
-        options);
+    return mlx::core::fast::metal_kernel(state_only ? "mfq_cpp_gated_delta_net_state" : "mfq_cpp_gated_delta_net",
+                                         state_only ? std::vector<std::string>{"k", "v", "g", "beta", "state_in"}
+                                                    : std::vector<std::string>{"q", "k", "v", "g", "beta", "state_in"},
+                                         state_only ? std::vector<std::string>{"state_out"}
+                                                    : std::vector<std::string>{"out", "state_out"},
+                                         source, "", true, false, options);
 }
 
 const mlx::core::fast::CustomKernelFunction& gdn_kernel() {
@@ -1143,15 +1133,9 @@ const mlx::core::fast::CustomKernelFunction& gdn_blocked_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return mlx::core::fast::metal_kernel(
-            "mfq_cpp_gated_delta_net_pipelined_v1",
-            {"q", "k", "v", "g", "beta", "state_in"},
-            {"out", "state_out"},
-            gdn_pipeline_source(),
-            "",
-            true,
-            false,
-            options);
+        return mlx::core::fast::metal_kernel("mfq_cpp_gated_delta_net_pipelined_v1",
+                                             {"q", "k", "v", "g", "beta", "state_in"}, {"out", "state_out"},
+                                             gdn_pipeline_source(), "", true, false, options);
     }();
     return kernel;
 }
@@ -1159,15 +1143,8 @@ const mlx::core::fast::CustomKernelFunction& gdn_blocked_kernel() {
 mlx::core::fast::CustomKernelFunction make_ssm_conv_kernel() {
     CompileOptions options;
     options.math_mode = MathMode::Fast;
-    return mlx::core::fast::metal_kernel(
-        "mfq_cpp_ssm_conv_silu",
-        {"x", "weight", "bias"},
-        {"out"},
-        kSsmConvSiluSource,
-        "",
-        true,
-        false,
-        options);
+    return mlx::core::fast::metal_kernel("mfq_cpp_ssm_conv_silu", {"x", "weight", "bias"}, {"out"}, kSsmConvSiluSource,
+                                         "", true, false, options);
 }
 
 const mlx::core::fast::CustomKernelFunction& ssm_conv_kernel() {
@@ -1175,20 +1152,13 @@ const mlx::core::fast::CustomKernelFunction& ssm_conv_kernel() {
     return kernel;
 }
 
-const mlx::core::fast::CustomKernelFunction&
-cached_depthwise_conv_decode_kernel() {
+const mlx::core::fast::CustomKernelFunction& cached_depthwise_conv_decode_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Safe;
         return mlx::core::fast::metal_kernel(
-            "mfq_cpp_cached_depthwise_conv_decode",
-            {"input", "weight", "bias", "state_in"},
-            {"output", "state_out"},
-            kCachedDepthwiseConvDecodeSource,
-            kCachedDepthwiseConvHeader,
-            true,
-            false,
-            options);
+            "mfq_cpp_cached_depthwise_conv_decode", {"input", "weight", "bias", "state_in"}, {"output", "state_out"},
+            kCachedDepthwiseConvDecodeSource, kCachedDepthwiseConvHeader, true, false, options);
     }();
     return kernel;
 }
@@ -1196,15 +1166,10 @@ cached_depthwise_conv_decode_kernel() {
 mlx::core::fast::CustomKernelFunction make_linear_conv_kernel() {
     CompileOptions options;
     options.math_mode = MathMode::Fast;
-    return mlx::core::fast::metal_kernel(
-        "mfq_cpp_linear_conv_qkv",
-        {"state_in", "qk", "v_in", "weight", "bias", "params"},
-        {"q_out", "k_out", "v_out", "state_out"},
-        kLinearConvQkvSource,
-        kCachedDepthwiseConvHeader,
-        false,
-        false,
-        options);
+    return mlx::core::fast::metal_kernel("mfq_cpp_linear_conv_qkv",
+                                         {"state_in", "qk", "v_in", "weight", "bias", "params"},
+                                         {"q_out", "k_out", "v_out", "state_out"}, kLinearConvQkvSource,
+                                         kCachedDepthwiseConvHeader, false, false, options);
 }
 
 const mlx::core::fast::CustomKernelFunction& linear_conv_kernel() {
@@ -1217,8 +1182,8 @@ const mlx::core::fast::CustomKernelFunction& linear_conv_head_prefill_kernel() {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
         return mlx::core::fast::metal_kernel("tinfer_linear_conv_head_prefill",
-            {"state_in", "qk", "v_in", "weight", "bias", "params"},
-            {"q_out", "k_out", "v_out", "state_out"}, R"METAL(
+                                             {"state_in", "qk", "v_in", "weight", "bias", "params"},
+                                             {"q_out", "k_out", "v_out", "state_out"}, R"METAL(
 const uint tokens = uint(qk_shape[1]), task = threadgroup_position_in_grid.x;
 const uint head = task % NK, token = task / NK % tokens, batch = task / (NK * tokens);
 const uint local = thread_index_in_threadgroup, lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
@@ -1272,7 +1237,8 @@ if (token == 0u) for (uint row = 0u; row < 3u; ++row) {
 };
 if (qk_strides[2] == 1 && v_in_strides[2] == 1) run(integral_constant<bool, true>{});
 else run(integral_constant<bool, false>{});
-)METAL", "", false, false, options);
+)METAL",
+                                             "", false, false, options);
     }();
     return kernel;
 }
@@ -1293,8 +1259,7 @@ array float32_contiguous(const array& value) {
 
 array floating_contiguous(const array& value) {
     auto result = value;
-    if (result.dtype() != mlx::core::float16 &&
-        result.dtype() != mlx::core::float32) {
+    if (result.dtype() != mlx::core::float16 && result.dtype() != mlx::core::float32) {
         result = mlx::core::astype(result, mlx::core::float16);
     }
     return projection_contiguous(result);
@@ -1302,8 +1267,7 @@ array floating_contiguous(const array& value) {
 
 array floating_strided(const array& value) {
     auto result = value;
-    if (result.dtype() != mlx::core::float16 &&
-        result.dtype() != mlx::core::bfloat16 &&
+    if (result.dtype() != mlx::core::float16 && result.dtype() != mlx::core::bfloat16 &&
         result.dtype() != mlx::core::float32) {
         result = mlx::core::astype(result, mlx::core::float16);
     }
@@ -1312,8 +1276,7 @@ array floating_strided(const array& value) {
 
 array real_contiguous(const array& value) {
     auto result = value;
-    if (result.dtype() != mlx::core::float16 &&
-        result.dtype() != mlx::core::bfloat16 &&
+    if (result.dtype() != mlx::core::float16 && result.dtype() != mlx::core::bfloat16 &&
         result.dtype() != mlx::core::float32) {
         result = mlx::core::astype(result, mlx::core::float16);
     }
@@ -1322,8 +1285,7 @@ array real_contiguous(const array& value) {
 
 int checked_int(std::int64_t value, const char* name) {
     if (value < 0 || value > std::numeric_limits<int>::max()) {
-        throw std::runtime_error(
-            std::string(name) + " exceeds MLX Metal grid limits");
+        throw std::runtime_error(std::string(name) + " exceeds MLX Metal grid limits");
     }
     return static_cast<int>(value);
 }
@@ -1333,33 +1295,23 @@ struct ConvWeight {
     int kernel;
 };
 
-ConvWeight normalize_conv_weight(
-    const array& weight,
-    int channels) {
+ConvWeight normalize_conv_weight(const array& weight, int channels) {
     auto source = float32_contiguous(weight);
     int kernel = 0;
-    if (source.ndim() == 3 &&
-        source.shape(0) == channels &&
-        source.shape(1) == 1) {
+    if (source.ndim() == 3 && source.shape(0) == channels && source.shape(1) == 1) {
         kernel = source.shape(2);
-        source = mlx::core::reshape(
-            source,
-            Shape{channels, kernel});
-    } else if (source.ndim() == 2 &&
-               source.shape(0) == channels) {
+        source = mlx::core::reshape(source, Shape{channels, kernel});
+    } else if (source.ndim() == 2 && source.shape(0) == channels) {
         kernel = source.shape(1);
-    } else if (source.ndim() == 2 &&
-               source.shape(1) == channels) {
+    } else if (source.ndim() == 2 && source.shape(1) == channels) {
         kernel = source.shape(0);
         source = mlx::core::transpose(source);
     } else {
-        throw std::runtime_error(
-            "SSM convolution weight must have [C,1,K], [C,K], "
-            "or [K,C] shape");
+        throw std::runtime_error("SSM convolution weight must have [C,1,K], [C,K], "
+                                 "or [K,C] shape");
     }
     if (kernel <= 0) {
-        throw std::runtime_error(
-            "SSM convolution kernel width must be positive");
+        throw std::runtime_error("SSM convolution kernel width must be positive");
     }
     return {
         mlx::core::contiguous(source),
@@ -1367,31 +1319,23 @@ ConvWeight normalize_conv_weight(
     };
 }
 
-ConvWeight normalize_cached_conv_weight(
-    const array& weight,
-    int channels) {
+ConvWeight normalize_cached_conv_weight(const array& weight, int channels) {
     auto source = real_contiguous(weight);
     int kernel = 0;
-    if (source.ndim() == 3 &&
-        source.shape(0) == channels &&
-        source.shape(1) == 1) {
+    if (source.ndim() == 3 && source.shape(0) == channels && source.shape(1) == 1) {
         kernel = source.shape(2);
         source = mlx::core::reshape(source, Shape{channels, kernel});
-    } else if (source.ndim() == 2 &&
-               source.shape(0) == channels) {
+    } else if (source.ndim() == 2 && source.shape(0) == channels) {
         kernel = source.shape(1);
-    } else if (source.ndim() == 2 &&
-               source.shape(1) == channels) {
+    } else if (source.ndim() == 2 && source.shape(1) == channels) {
         kernel = source.shape(0);
         source = mlx::core::transpose(source);
     } else {
-        throw std::runtime_error(
-            "cached depthwise convolution weight must have [C,1,K], "
-            "[C,K], or [K,C] shape");
+        throw std::runtime_error("cached depthwise convolution weight must have [C,1,K], "
+                                 "[C,K], or [K,C] shape");
     }
     if (kernel <= 0) {
-        throw std::runtime_error(
-            "cached depthwise convolution kernel width must be positive");
+        throw std::runtime_error("cached depthwise convolution kernel width must be positive");
     }
     return {mlx::core::contiguous(source), kernel};
 }
@@ -1401,9 +1345,7 @@ struct ConvBias {
     bool present;
 };
 
-ConvBias normalize_conv_bias(
-    const std::optional<array>& bias,
-    int channels) {
+ConvBias normalize_conv_bias(const std::optional<array>& bias, int channels) {
     if (!bias.has_value()) {
         return {
             mlx::core::zeros(Shape{channels}, mlx::core::float32),
@@ -1412,16 +1354,14 @@ ConvBias normalize_conv_bias(
     }
     auto result = float32_contiguous(*bias);
     if (result.ndim() != 1 || result.shape(0) != channels) {
-        throw std::runtime_error(
-            "SSM convolution bias width mismatch");
+        throw std::runtime_error("SSM convolution bias width mismatch");
     }
     return {std::move(result), true};
 }
 
 bool cached_depthwise_conv_fast_path_enabled() noexcept {
     static const bool enabled = [] {
-        const char* setting =
-            std::getenv("TYLOINFER_METAL_CACHED_DEPTHWISE_CONV_FAST");
+        const char* setting = std::getenv("TYLOINFER_METAL_CACHED_DEPTHWISE_CONV_FAST");
         return setting == nullptr || std::atoi(setting) != 0;
     }();
     return enabled;
@@ -1429,22 +1369,15 @@ bool cached_depthwise_conv_fast_path_enabled() noexcept {
 
 bool gdn_blocked_prefill_enabled() noexcept {
     static const bool enabled = [] {
-        const char* setting =
-            std::getenv("TYLOINFER_METAL_GDN_BLOCKED_PREFILL");
+        const char* setting = std::getenv("TYLOINFER_METAL_GDN_BLOCKED_PREFILL");
         return setting == nullptr || std::atoi(setting) != 0;
     }();
     return enabled;
 }
 
 std::vector<std::pair<std::string, mlx::core::fast::TemplateArg>>
-gdn_templates(
-    int batch,
-    int query_heads,
-    int value_heads,
-    int dimension,
-    bool key_decay_attention,
-    bool transposed_state,
-    bool tiled_heads) {
+gdn_templates(int batch, int query_heads, int value_heads, int dimension, bool key_decay_attention,
+              bool transposed_state, bool tiled_heads) {
     return {
         {"B", batch},
         {"HQ", query_heads},
@@ -1458,132 +1391,95 @@ gdn_templates(
 
 } // namespace
 
-MlxGatedDeltaGates gated_delta_gates(
-    const array& alpha,
-    const array& beta,
-    const array& dt_bias,
-    const array& decay_scale) {
+MlxGatedDeltaGates gated_delta_gates(const array& alpha, const array& beta, const array& dt_bias,
+                                     const array& decay_scale) {
     const auto floating = [](Dtype dtype) {
-        return dtype == mlx::core::float32 ||
-            dtype == mlx::core::float16 || dtype == mlx::core::bfloat16;
+        return dtype == mlx::core::float32 || dtype == mlx::core::float16 || dtype == mlx::core::bfloat16;
     };
-    if (alpha.ndim() != 3 || alpha.shape(0) <= 0 ||
-        alpha.shape(1) <= 0 || alpha.shape(2) <= 0 ||
-        beta.shape() != alpha.shape() || dt_bias.ndim() != 1 ||
-        decay_scale.ndim() != 1 || dt_bias.shape(0) != alpha.shape(2) ||
-        decay_scale.shape(0) != alpha.shape(2) ||
-        !floating(alpha.dtype()) || !floating(beta.dtype()) ||
-        !floating(dt_bias.dtype()) || !floating(decay_scale.dtype())) {
+    if (alpha.ndim() != 3 || alpha.shape(0) <= 0 || alpha.shape(1) <= 0 || alpha.shape(2) <= 0 ||
+        beta.shape() != alpha.shape() || dt_bias.ndim() != 1 || decay_scale.ndim() != 1 ||
+        dt_bias.shape(0) != alpha.shape(2) || decay_scale.shape(0) != alpha.shape(2) || !floating(alpha.dtype()) ||
+        !floating(beta.dtype()) || !floating(dt_bias.dtype()) || !floating(decay_scale.dtype())) {
         throw std::invalid_argument("Gated DeltaNet gate geometry/dtype mismatch");
     }
     const char* setting = std::getenv("TYLOINFER_METAL_GDN_GATES");
     if (setting != nullptr && std::string(setting) == "0") {
-        auto input = mlx::core::astype(alpha, mlx::core::float32) +
-            mlx::core::astype(dt_bias, mlx::core::float32);
-        auto softplus = mlx::core::maximum(input, array(0.0f)) +
-            mlx::core::log1p(mlx::core::exp(-mlx::core::abs(input)));
+        auto input = mlx::core::astype(alpha, mlx::core::float32) + mlx::core::astype(dt_bias, mlx::core::float32);
+        auto softplus =
+            mlx::core::maximum(input, array(0.0f)) + mlx::core::log1p(mlx::core::exp(-mlx::core::abs(input)));
         return {
-            mlx::core::transpose(
-                mlx::core::astype(decay_scale, mlx::core::float32) * softplus,
-                {0, 2, 1}),
-            mlx::core::transpose(
-                mlx::core::sigmoid(mlx::core::astype(beta, mlx::core::float32)),
-                {0, 2, 1}),
+            mlx::core::transpose(mlx::core::astype(decay_scale, mlx::core::float32) * softplus, {0, 2, 1}),
+            mlx::core::transpose(mlx::core::sigmoid(mlx::core::astype(beta, mlx::core::float32)), {0, 2, 1}),
         };
     }
     const Shape output_shape{alpha.shape(0), alpha.shape(2), alpha.shape(1)};
-    auto outputs = gdn_gates_kernel()(
-        {alpha, beta, dt_bias, decay_scale},
-        {output_shape, output_shape},
-        {mlx::core::float32, mlx::core::float32},
-        {checked_int(alpha.size(), "Gated DeltaNet gate grid"), 1, 1},
-        {256, 1, 1},
-        {
-            {"BATCH", alpha.shape(0)},
-            {"HEADS", alpha.shape(2)},
-        },
-        std::nullopt,
-        false,
-        {});
+    auto outputs = gdn_gates_kernel()({alpha, beta, dt_bias, decay_scale}, {output_shape, output_shape},
+                                      {mlx::core::float32, mlx::core::float32},
+                                      {checked_int(alpha.size(), "Gated DeltaNet gate grid"), 1, 1}, {256, 1, 1},
+                                      {
+                                          {"BATCH", alpha.shape(0)},
+                                          {"HEADS", alpha.shape(2)},
+                                      },
+                                      std::nullopt, false, {});
     return {std::move(outputs.at(0)), std::move(outputs.at(1))};
 }
 
-array gated_delta_output_norm(
-    const array& recurrent,
-    const array& gate,
-    const array& norm_weight,
-    float eps,
-    bool silu_gate,
-    Dtype output_dtype) {
+array gated_delta_output_norm(const array& recurrent, const array& gate, const array& norm_weight, float eps,
+                              bool silu_gate, Dtype output_dtype) {
     const auto floating = [](Dtype dtype) {
-        return dtype == mlx::core::float16 || dtype == mlx::core::bfloat16 ||
-            dtype == mlx::core::float32;
+        return dtype == mlx::core::float16 || dtype == mlx::core::bfloat16 || dtype == mlx::core::float32;
     };
-    if (recurrent.ndim() != 4 || recurrent.shape(0) <= 0 ||
-        recurrent.shape(1) <= 0 || recurrent.shape(2) <= 0 ||
+    if (recurrent.ndim() != 4 || recurrent.shape(0) <= 0 || recurrent.shape(1) <= 0 || recurrent.shape(2) <= 0 ||
         (recurrent.shape(3) != 32 && recurrent.shape(3) != 64 && recurrent.shape(3) != 128) ||
-        gate.shape() != Shape{recurrent.shape(0), recurrent.shape(2),
-            recurrent.shape(1) * recurrent.shape(3)} ||
-        norm_weight.shape() != Shape{recurrent.shape(3)} ||
-        !floating(recurrent.dtype()) || !floating(gate.dtype()) ||
-        !floating(norm_weight.dtype()) || !floating(output_dtype) ||
-        !std::isfinite(eps) || eps <= 0.0f) {
+        gate.shape() != Shape{recurrent.shape(0), recurrent.shape(2), recurrent.shape(1) * recurrent.shape(3)} ||
+        norm_weight.shape() != Shape{recurrent.shape(3)} || !floating(recurrent.dtype()) || !floating(gate.dtype()) ||
+        !floating(norm_weight.dtype()) || !floating(output_dtype) || !std::isfinite(eps) || eps <= 0.0f) {
         throw std::invalid_argument("Gated DeltaNet output norm geometry/dtype mismatch");
     }
-    const std::int64_t rows = static_cast<std::int64_t>(recurrent.shape(0)) *
-        recurrent.shape(1) * recurrent.shape(2);
-    return gdn_output_norm_kernel()(
-        {mlx::core::contiguous(recurrent), mlx::core::contiguous(gate),
-         float32_contiguous(norm_weight), array({eps}, Shape{1})},
-        {gate.shape()},
-        {output_dtype},
-        {checked_int(((rows + 3) / 4) * 128, "GDN output norm grid"), 1, 1},
-        {128, 1, 1},
-        {{"T", output_dtype}, {"B", recurrent.shape(0)},
-         {"HEADS", recurrent.shape(1)},
-         {"D", recurrent.shape(3)}, {"SILU_GATE", static_cast<int>(silu_gate)}},
-        std::nullopt,
-        false,
-        {}).front();
+    const std::int64_t rows = static_cast<std::int64_t>(recurrent.shape(0)) * recurrent.shape(1) * recurrent.shape(2);
+    return gdn_output_norm_kernel()({mlx::core::contiguous(recurrent), mlx::core::contiguous(gate),
+                                     float32_contiguous(norm_weight), array({eps}, Shape{1})},
+                                    {gate.shape()}, {output_dtype},
+                                    {checked_int(((rows + 3) / 4) * 128, "GDN output norm grid"), 1, 1}, {128, 1, 1},
+                                    {{"T", output_dtype},
+                                     {"B", recurrent.shape(0)},
+                                     {"HEADS", recurrent.shape(1)},
+                                     {"D", recurrent.shape(3)},
+                                     {"SILU_GATE", static_cast<int>(silu_gate)}},
+                                    std::nullopt, false, {})
+        .front();
 }
 
-MlxGatedDeltaDecodeResult gated_delta_decode_step(
-    const array& qk,
-    const array& value,
-    const array& output_gate,
-    const array& alpha,
-    const array& beta,
-    const array& convolution_state,
-    const array& recurrent_state,
-    const array& convolution_weight,
-    const array& dt_bias,
-    const array& decay_scale,
-    const array& norm_weight,
-    int key_heads,
-    int value_heads,
-    int dimension,
-    float convolution_eps,
-    float norm_eps,
-    bool output_gate_silu, bool tiled_heads, Dtype output_dtype, bool transposed_state, bool round_fp16) {
-    return gated_delta_decode_steps({{qk, value, output_gate, alpha, beta,
-        convolution_state, recurrent_state}}, convolution_weight, dt_bias,
-        decay_scale, norm_weight, key_heads, value_heads, dimension,
-        convolution_eps, norm_eps, output_gate_silu, tiled_heads, output_dtype, transposed_state, round_fp16).front();
+MlxGatedDeltaDecodeResult gated_delta_decode_step(const array& qk, const array& value, const array& output_gate,
+                                                  const array& alpha, const array& beta, const array& convolution_state,
+                                                  const array& recurrent_state, const array& convolution_weight,
+                                                  const array& dt_bias, const array& decay_scale,
+                                                  const array& norm_weight, int key_heads, int value_heads,
+                                                  int dimension, float convolution_eps, float norm_eps,
+                                                  bool output_gate_silu, bool tiled_heads, Dtype output_dtype,
+                                                  bool transposed_state, bool round_fp16) {
+    return gated_delta_decode_steps({{qk, value, output_gate, alpha, beta, convolution_state, recurrent_state}},
+                                    convolution_weight, dt_bias, decay_scale, norm_weight, key_heads, value_heads,
+                                    dimension, convolution_eps, norm_eps, output_gate_silu, tiled_heads, output_dtype,
+                                    transposed_state, round_fp16)
+        .front();
 }
 
-MlxGatedDeltaPackedTreeResult gated_delta_decode_packed_trees(
-    const std::vector<array>& projections, std::span<const MlxGatedDeltaTreeLane> lanes,
-    const array& convolution_weight, const array& dt_bias, const array& decay_scale,
-    const array& norm_weight, int key_heads, int value_heads,
-    float norm_eps, bool silu_gate, bool tiled_heads, Dtype output_dtype) {
+MlxGatedDeltaPackedTreeResult gated_delta_decode_packed_trees(const std::vector<array>& projections,
+                                                              std::span<const MlxGatedDeltaTreeLane> lanes,
+                                                              const array& convolution_weight, const array& dt_bias,
+                                                              const array& decay_scale, const array& norm_weight,
+                                                              int key_heads, int value_heads, float norm_eps,
+                                                              bool silu_gate, bool tiled_heads, Dtype output_dtype) {
     constexpr int dimension = 128;
-    if (lanes.empty() || lanes.size() > 4 || projections.size() != 5 ||
-        key_heads < 1 || value_heads < 1 || value_heads % key_heads)
+    if (lanes.empty() || lanes.size() > 4 || projections.size() != 5 || key_heads < 1 || value_heads < 1 ||
+        value_heads % key_heads)
         throw std::invalid_argument("invalid GDN verification tree geometry");
     const int key_width = key_heads * dimension, value_width = value_heads * dimension;
     const int channels = 2 * key_width + value_width;
     const auto weight = normalize_conv_weight(convolution_weight, channels);
-    if (weight.kernel != 4) throw std::invalid_argument("GDN verification tree requires four convolution taps");
+    if (weight.kernel != 4)
+        throw std::invalid_argument("GDN verification tree requires four convolution taps");
 
     std::vector<std::uint32_t> paths, layout;
     std::vector<int> taps;
@@ -1593,8 +1489,7 @@ MlxGatedDeltaPackedTreeResult gated_delta_decode_packed_trees(
     int longest = 0;
     for (const auto& lane : lanes) {
         const int rows = static_cast<int>(lane.parents.size());
-        if (rows < 1 || rows > 16 || lane.parents.front() != -1 ||
-            lane.convolution.shape() != Shape{1, 3, channels} ||
+        if (rows < 1 || rows > 16 || lane.parents.front() != -1 || lane.convolution.shape() != Shape{1, 3, channels} ||
             lane.recurrent.shape() != Shape{1, value_heads, dimension, dimension})
             throw std::invalid_argument("invalid GDN verification tree geometry");
         const auto begin = paths.size();
@@ -1614,7 +1509,8 @@ MlxGatedDeltaPackedTreeResult gated_delta_decode_packed_trees(
             int history = 2;
             for (int tap = 3; tap >= 0; --tap) {
                 taps[4 * (begin + node) + tap] = parent >= 0 ? 3 + parent : history--;
-                if (parent >= 0) parent = lane.parents[parent];
+                if (parent >= 0)
+                    parent = lane.parents[parent];
             }
         }
     }
@@ -1623,33 +1519,35 @@ MlxGatedDeltaPackedTreeResult gated_delta_decode_packed_trees(
     if (projections[0].shape() != Shape{1, total_rows, 2 * key_width} ||
         projections[1].shape() != Shape{1, total_rows, value_width} ||
         projections[2].shape() != projections[1].shape() ||
-        projections[3].shape() != Shape{1, total_rows, value_heads} ||
-        projections[4].shape() != projections[3].shape())
+        projections[3].shape() != Shape{1, total_rows, value_heads} || projections[4].shape() != projections[3].shape())
         throw std::invalid_argument("invalid GDN verification tree projections");
     const char* gates_setting = std::getenv("TYLOINFER_METAL_GDN_GATES");
     const bool allow_gates = !gates_setting || std::string_view(gates_setting) != "0";
     // One tree has only one workgroup per value head. Give each group
     // twice as many SIMD groups to cover the recurrent state columns.
-    const bool single = lanes.size() == 1 && allow_gates && key_heads == 16 && value_heads == 32 &&
-        metal_apple_gpu_core_count() >= 32;
+    const bool single =
+        lanes.size() == 1 && allow_gates && key_heads == 16 && value_heads == 32 && metal_apple_gpu_core_count() >= 32;
     const bool fuse_gates = single || (lanes.size() > 1 && allow_gates);
     const int threads = single ? 512 : 256;
-    auto gates = fuse_gates
-        ? MlxGatedDeltaGates{real_contiguous(projections[3]), real_contiguous(projections[4])}
-        : gated_delta_gates(projections[3], projections[4], dt_bias, decay_scale);
+    auto gates = fuse_gates ? MlxGatedDeltaGates{real_contiguous(projections[3]), real_contiguous(projections[4])}
+                            : gated_delta_gates(projections[3], projections[4], dt_bias, decay_scale);
     auto decay = fuse_gates ? gates.gate : mlx::core::exp(gates.gate);
     // As in Splash, a threadgroup verifies one value head of one request.
     // Keep its projected key/value and gate rows for the accepted-path fold.
     static const auto kernels = [] {
         const auto make_decode = [](bool wide) {
             std::vector<std::string> inputs{"qk", "value", "history0", "state0", "history1", "state1"};
-            if (wide) inputs.insert(inputs.end(), {"history2", "state2", "history3", "state3"});
-            inputs.insert(inputs.end(), {"weight", "taps", "paths", "alpha", "beta", "gate", "norm", "eps", "layout", "bias", "scale"});
-            const auto state_select = wide ? R"METAL(const device float* history = request < 2u ? (request == 0u ? history0 : history1)
+            if (wide)
+                inputs.insert(inputs.end(), {"history2", "state2", "history3", "state3"});
+            inputs.insert(inputs.end(), {"weight", "taps", "paths", "alpha", "beta", "gate", "norm", "eps", "layout",
+                                         "bias", "scale"});
+            const auto state_select =
+                wide ? R"METAL(const device float* history = request < 2u ? (request == 0u ? history0 : history1)
     : (request == 2u ? history2 : history3);
 const device float* state = request < 2u ? (request == 0u ? state0 : state1)
     : (request == 2u ? state2 : state3);
-)METAL" : R"METAL(const device float* history = request == 0u ? history0 : history1;
+)METAL"
+                     : R"METAL(const device float* history = request == 0u ? history0 : history1;
 const device float* state = request == 0u ? state0 : state1;
 )METAL";
             const auto source = std::string(R"METAL(
@@ -1766,7 +1664,7 @@ for (uint row = group; row < rows; row += groups) {
 }
 )METAL";
             return tyloi::metal::custom_kernel("tyloinfer_gdn_tree_decode", inputs,
-                {"output", "keys", "values", "decays", "betas"}, source);
+                                               {"output", "keys", "values", "decays", "betas"}, source);
         };
         return std::array{make_decode(false), make_decode(true)};
     }();
@@ -1780,17 +1678,23 @@ for (uint row = group; row < rows; row += groups) {
         inputs.push_back(float32_contiguous(lane.recurrent));
     }
     inputs.insert(inputs.end(), {weight.values, array(taps.begin(), {total_rows, 4}, mlx::core::int32),
-        array(paths.begin(), {total_rows}, mlx::core::uint32), decay, gates.beta,
-        real_contiguous(projections[2]), float32_contiguous(norm_weight), array({norm_eps}),
-        array(layout.begin(), {static_cast<int>(layout.size())}, mlx::core::uint32),
-        float32_contiguous(dt_bias), float32_contiguous(decay_scale)});
-    auto result = kernels[wide](inputs,
-        {projections[2].shape(), {total_rows * key_width}, {total_rows * value_width}, gate_tape, gate_tape},
+                                 array(paths.begin(), {total_rows}, mlx::core::uint32), decay, gates.beta,
+                                 real_contiguous(projections[2]), float32_contiguous(norm_weight), array({norm_eps}),
+                                 array(layout.begin(), {static_cast<int>(layout.size())}, mlx::core::uint32),
+                                 float32_contiguous(dt_bias), float32_contiguous(decay_scale)});
+    auto result = kernels[wide](
+        inputs, {projections[2].shape(), {total_rows * key_width}, {total_rows * value_width}, gate_tape, gate_tape},
         {output_dtype, mlx::core::float32, mlx::core::float32, mlx::core::float32, mlx::core::float32},
         {value_heads * threads, static_cast<int>(lanes.size()), 1}, {threads, 1, 1},
-        {{"HK", key_heads}, {"HV", value_heads}, {"TILED", static_cast<int>(tiled_heads)},
-         {"GROUPS", threads / 32}, {"CAP", longest <= 8 ? 8 : 16}, {"SILU", static_cast<int>(silu_gate)}, {"LANES", static_cast<int>(lanes.size())},
-         {"FUSE_GATES", static_cast<int>(fuse_gates)}, {"T", output_dtype}},
+        {{"HK", key_heads},
+         {"HV", value_heads},
+         {"TILED", static_cast<int>(tiled_heads)},
+         {"GROUPS", threads / 32},
+         {"CAP", longest <= 8 ? 8 : 16},
+         {"SILU", static_cast<int>(silu_gate)},
+         {"LANES", static_cast<int>(lanes.size())},
+         {"FUSE_GATES", static_cast<int>(fuse_gates)},
+         {"T", output_dtype}},
         std::nullopt, false, {});
     std::vector<MlxGatedDeltaTreeResult> tapes;
     tapes.reserve(lanes.size());
@@ -1799,44 +1703,47 @@ for (uint row = group; row < rows; row += groups) {
         const int rows = static_cast<int>(lane.parents.size()), end = begin + rows;
         const auto kv = [&](const array& tape, int heads, int width) {
             return mlx::core::reshape(mlx::core::slice(tape, {begin * width}, {end * width}),
-                {1, heads, rows, dimension});
+                                      {1, heads, rows, dimension});
         };
         const auto gate = [&](const array& tape) {
             return projection_contiguous(mlx::core::slice(tape, {0, 0, begin}, {1, value_heads, end}));
         };
         const auto gate_rows = [&](const array& fused, const array& separate) {
-            return fuse_gates
-                ? mlx::core::reshape(mlx::core::slice(fused, {begin * value_heads}, {end * value_heads}),
-                    {1, value_heads, rows})
-                : gate(separate);
+            return fuse_gates ? mlx::core::reshape(mlx::core::slice(fused, {begin * value_heads}, {end * value_heads}),
+                                                   {1, value_heads, rows})
+                              : gate(separate);
         };
         tapes.push_back({mlx::core::slice(result[0], {0, begin, 0}, {1, end, value_width}),
-            kv(result[1], key_heads, key_width), kv(result[2], value_heads, value_width),
-            gate_rows(result[3], decay), gate_rows(result[4], gates.beta)});
+                         kv(result[1], key_heads, key_width), kv(result[2], value_heads, value_width),
+                         gate_rows(result[3], decay), gate_rows(result[4], gates.beta)});
         begin = end;
     }
     return {std::move(result[0]), std::move(tapes)};
 }
 
-MlxGatedDeltaTreeResult gated_delta_decode_tree(const MlxGatedDeltaDecodeInput& input,
-    std::span<const int> parents, const array& convolution_weight, const array& dt_bias,
-    const array& decay_scale, const array& norm_weight, int key_heads, int value_heads,
-    float norm_eps, bool silu_gate, bool tiled_heads, Dtype output_dtype) {
+MlxGatedDeltaTreeResult gated_delta_decode_tree(const MlxGatedDeltaDecodeInput& input, std::span<const int> parents,
+                                                const array& convolution_weight, const array& dt_bias,
+                                                const array& decay_scale, const array& norm_weight, int key_heads,
+                                                int value_heads, float norm_eps, bool silu_gate, bool tiled_heads,
+                                                Dtype output_dtype) {
     const MlxGatedDeltaTreeLane lane{parents, input.convolution_state, input.recurrent_state};
-    return std::move(gated_delta_decode_packed_trees(
-        {input.qk, input.value, input.output_gate, input.alpha, input.beta}, std::span(&lane, 1),
-        convolution_weight, dt_bias, decay_scale, norm_weight, key_heads, value_heads,
-        norm_eps, silu_gate, tiled_heads, output_dtype).tapes.front());
+    return std::move(
+        gated_delta_decode_packed_trees({input.qk, input.value, input.output_gate, input.alpha, input.beta},
+                                        std::span(&lane, 1), convolution_weight, dt_bias, decay_scale, norm_weight,
+                                        key_heads, value_heads, norm_eps, silu_gate, tiled_heads, output_dtype)
+            .tapes.front());
 }
 
-MlxGatedDeltaDecodeState fold_gated_delta_tree(const MlxGatedDeltaDecodeState& state,
-    const array& qk, const array& value, const array& keys, const array& values,
-    const array& decay, const array& beta, const array& retained, bool tiled_heads) {
+MlxGatedDeltaDecodeState fold_gated_delta_tree(const MlxGatedDeltaDecodeState& state, const array& qk,
+                                               const array& value, const array& keys, const array& values,
+                                               const array& decay, const array& beta, const array& retained,
+                                               bool tiled_heads) {
     const int rows = qk.shape(1), key_heads = keys.shape(1), value_heads = values.shape(1);
     const int count = static_cast<int>(retained.size());
     // The accepted path folds the normalized tape in order and copies the
     // last three raw convolution rows. The rejected siblings are never read.
-    static const auto fold = tyloi::metal::custom_kernel("tyloinfer_gdn_tree_fold",
+    static const auto fold = tyloi::metal::custom_kernel(
+        "tyloinfer_gdn_tree_fold",
         {"history", "state", "qk", "value", "keys", "values", "decay", "beta", "retained", "width"},
         {"history_out", "state_out"}, R"METAL(
 const uint lane = thread_index_in_simdgroup, group = simdgroup_index_in_threadgroup;
@@ -1877,49 +1784,42 @@ for (uint base = group * 16u; base < (group + 1u) * 16u; base += 4u) {
             state_out[(head * 128u + base + v) * 128u + lane * 4u + i] = carry[v][i];
 }
 )METAL");
-    auto result = fold({float32_contiguous(state.convolution), float32_contiguous(state.recurrent),
-        real_contiguous(qk), real_contiguous(value), keys, values, decay, beta, retained,
-        array({static_cast<std::uint32_t>(rows), static_cast<std::uint32_t>(count)})},
-        {state.convolution.shape(), state.recurrent.shape()}, {mlx::core::float32, mlx::core::float32},
-        {value_heads * 256, 1, 1}, {256, 1, 1},
-        {{"HK", key_heads}, {"HV", value_heads}, {"TILED", static_cast<int>(tiled_heads)}}, std::nullopt, false, {});
+    auto result = fold({float32_contiguous(state.convolution), float32_contiguous(state.recurrent), real_contiguous(qk),
+                        real_contiguous(value), keys, values, decay, beta, retained,
+                        array({static_cast<std::uint32_t>(rows), static_cast<std::uint32_t>(count)})},
+                       {state.convolution.shape(), state.recurrent.shape()}, {mlx::core::float32, mlx::core::float32},
+                       {value_heads * 256, 1, 1}, {256, 1, 1},
+                       {{"HK", key_heads}, {"HV", value_heads}, {"TILED", static_cast<int>(tiled_heads)}}, std::nullopt,
+                       false, {});
     return {std::move(result[0]), std::move(result[1])};
 }
 
-std::vector<MlxGatedDeltaDecodeResult> gated_delta_decode_steps(
-    const std::vector<MlxGatedDeltaDecodeInput>& requests,
-    const array& convolution_weight, const array& dt_bias,
-    const array& decay_scale, const array& norm_weight,
-    int key_heads, int value_heads, int dimension,
-    float convolution_eps, float norm_eps, bool output_gate_silu, bool tiled_heads, Dtype output_dtype,
-    bool transposed_state, bool round_fp16) {
+std::vector<MlxGatedDeltaDecodeResult>
+gated_delta_decode_steps(const std::vector<MlxGatedDeltaDecodeInput>& requests, const array& convolution_weight,
+                         const array& dt_bias, const array& decay_scale, const array& norm_weight, int key_heads,
+                         int value_heads, int dimension, float convolution_eps, float norm_eps, bool output_gate_silu,
+                         bool tiled_heads, Dtype output_dtype, bool transposed_state, bool round_fp16) {
     auto bias_values = float32_contiguous(dt_bias);
     auto decay_values = float32_contiguous(decay_scale);
     auto norm_values = float32_contiguous(norm_weight);
 
-    if (requests.empty() || key_heads <= 0 || value_heads <= 0 ||
-        value_heads % key_heads != 0 || dimension != 128 ||
-        !std::isfinite(convolution_eps) || convolution_eps <= 0.0f ||
-        !std::isfinite(norm_eps) || norm_eps <= 0.0f ||
-        (output_dtype != mlx::core::float16 && output_dtype != mlx::core::bfloat16 && output_dtype != mlx::core::float32) ||
+    if (requests.empty() || key_heads <= 0 || value_heads <= 0 || value_heads % key_heads != 0 || dimension != 128 ||
+        !std::isfinite(convolution_eps) || convolution_eps <= 0.0f || !std::isfinite(norm_eps) || norm_eps <= 0.0f ||
+        (output_dtype != mlx::core::float16 && output_dtype != mlx::core::bfloat16 &&
+         output_dtype != mlx::core::float32) ||
         (round_fp16 && output_dtype != mlx::core::bfloat16)) {
-        throw std::invalid_argument(
-            "Gated DeltaNet decode-step geometry is unsupported");
+        throw std::invalid_argument("Gated DeltaNet decode-step geometry is unsupported");
     }
     const int qk_width = 2 * key_heads * dimension;
     const int value_width = value_heads * dimension;
     const int channels = qk_width + value_width;
-    if (bias_values.shape() != Shape{value_heads} ||
-        decay_values.shape() != Shape{value_heads} ||
+    if (bias_values.shape() != Shape{value_heads} || decay_values.shape() != Shape{value_heads} ||
         norm_values.shape() != Shape{dimension}) {
-        throw std::invalid_argument(
-            "Gated DeltaNet decode-step tensors disagree with geometry");
+        throw std::invalid_argument("Gated DeltaNet decode-step tensors disagree with geometry");
     }
-    const auto packed_weight =
-        normalize_conv_weight(convolution_weight, channels);
+    const auto packed_weight = normalize_conv_weight(convolution_weight, channels);
     if (packed_weight.kernel != 4) {
-        throw std::invalid_argument(
-            "Gated DeltaNet decode-step requires four convolution taps");
+        throw std::invalid_argument("Gated DeltaNet decode-step requires four convolution taps");
     }
 
     std::vector<array> inputs{packed_weight.values, bias_values, decay_values, norm_values};
@@ -1930,59 +1830,78 @@ std::vector<MlxGatedDeltaDecodeResult> gated_delta_decode_steps(
     });
     const int fields = sequence ? 5 : 3;
     shapes.reserve(requests.size() * fields);
-    GdnStepConfig config{{mlx::core::float32, mlx::core::float32, mlx::core::float32,
-        mlx::core::float32, mlx::core::float32}, key_heads, value_heads, output_gate_silu,
-        {convolution_eps, norm_eps}, sequence, tiled_heads, output_dtype, transposed_state};
+    GdnStepConfig config{
+        {mlx::core::float32, mlx::core::float32, mlx::core::float32, mlx::core::float32, mlx::core::float32},
+        key_heads,
+        value_heads,
+        output_gate_silu,
+        {convolution_eps, norm_eps},
+        sequence,
+        tiled_heads,
+        output_dtype,
+        transposed_state};
     const int cores = metal_apple_gpu_core_count();
     config.round_fp16 = round_fp16;
-    if (sequence && !transposed_state && cores > 0 && value_heads < cores * 2) config.head_splits = 4;
+    if (sequence && !transposed_state && cores > 0 && value_heads < cores * 2)
+        config.head_splits = 4;
     for (std::size_t row = 0; row < requests.size(); ++row) {
         const auto& request = requests[row];
         const int tokens = request.qk.ndim() == 3 ? request.qk.shape(1) : 0;
         if (tokens < 1 || tokens > 8)
             throw std::invalid_argument("Gated DeltaNet fused decode requires one to eight tokens per request");
-        const std::array<Shape, 7> expected{Shape{1, tokens, qk_width}, Shape{1, tokens, value_width},
-            Shape{1, tokens, value_width}, Shape{1, tokens, value_heads}, Shape{1, tokens, value_heads},
-            Shape{1, 3, channels}, Shape{1, value_heads, dimension, dimension}};
-        std::array<array, 7> values{real_contiguous(request.qk), real_contiguous(request.value),
-            real_contiguous(request.output_gate), real_contiguous(request.alpha),
-            real_contiguous(request.beta), float32_contiguous(request.convolution_state),
-            float32_contiguous(request.recurrent_state)};
+        const std::array<Shape, 7> expected{Shape{1, tokens, qk_width},
+                                            Shape{1, tokens, value_width},
+                                            Shape{1, tokens, value_width},
+                                            Shape{1, tokens, value_heads},
+                                            Shape{1, tokens, value_heads},
+                                            Shape{1, 3, channels},
+                                            Shape{1, value_heads, dimension, dimension}};
+        std::array<array, 7> values{real_contiguous(request.qk),
+                                    real_contiguous(request.value),
+                                    real_contiguous(request.output_gate),
+                                    real_contiguous(request.alpha),
+                                    real_contiguous(request.beta),
+                                    float32_contiguous(request.convolution_state),
+                                    float32_contiguous(request.recurrent_state)};
         for (int index = 0; index < 7; ++index) {
             if (values[index].shape() != expected[index] ||
                 (row && index < 5 && values[index].dtype() != config.projection_types[index]))
                 throw std::invalid_argument("Gated DeltaNet decode-step tensors disagree with geometry");
-            if (!row && index < 5) config.projection_types[index] = values[index].dtype();
+            if (!row && index < 5)
+                config.projection_types[index] = values[index].dtype();
             inputs.push_back(std::move(values[index]));
         }
         shapes.insert(shapes.end(), {Shape{1, tokens, value_width}, expected[5], expected[6]});
-        if (sequence) shapes.insert(shapes.end(), {Shape{1, value_heads, tokens}, Shape{1, value_heads, tokens}});
+        if (sequence)
+            shapes.insert(shapes.end(), {Shape{1, value_heads, tokens}, Shape{1, value_heads, tokens}});
     }
     std::vector<Dtype> output_types(shapes.size(), mlx::core::float32);
-    for (std::size_t row = 0; row < requests.size(); ++row) output_types[row * fields] = output_dtype;
-    auto outputs = array::make_arrays(shapes, output_types,
-        std::make_shared<GdnStepPrimitive>(
-            mlx::core::default_stream(mlx::core::default_device()), config),
+    for (std::size_t row = 0; row < requests.size(); ++row)
+        output_types[row * fields] = output_dtype;
+    auto outputs = array::make_arrays(
+        shapes, output_types,
+        std::make_shared<GdnStepPrimitive>(mlx::core::default_stream(mlx::core::default_device()), config),
         std::move(inputs));
     std::vector<MlxGatedDeltaDecodeResult> result;
     result.reserve(requests.size());
     for (std::size_t row = 0; row < requests.size(); ++row)
         result.push_back({std::move(outputs[row * fields]), std::move(outputs[row * fields + 1]),
-            std::move(outputs[row * fields + 2]),
-            sequence ? std::optional<array>(std::move(outputs[row * fields + 3])) : std::nullopt,
-            sequence ? std::optional<array>(std::move(outputs[row * fields + 4])) : std::nullopt});
+                          std::move(outputs[row * fields + 2]),
+                          sequence ? std::optional<array>(std::move(outputs[row * fields + 3])) : std::nullopt,
+                          sequence ? std::optional<array>(std::move(outputs[row * fields + 4])) : std::nullopt});
     return result;
 }
 
-MlxGatedDeltaBatchDecodeResult gated_delta_decode_batch(
-    const std::vector<array>& projections, const std::vector<MlxGatedDeltaDecodeState>& states,
-    const array& convolution_weight, const array& dt_bias, const array& decay_scale, const array& norm_weight,
-    int key_heads, int value_heads, float convolution_eps, float norm_eps,
-    bool output_gate_silu, bool tiled_heads, Dtype output_dtype) {
-    if (states.size() < 2 || states.size() > 8 || projections.size() != 5 ||
-        key_heads <= 0 || value_heads <= 0 || value_heads % key_heads ||
-        !std::isfinite(convolution_eps) || convolution_eps <= 0.f || !std::isfinite(norm_eps) || norm_eps <= 0.f ||
-        (output_dtype != mlx::core::float16 && output_dtype != mlx::core::bfloat16 && output_dtype != mlx::core::float32))
+MlxGatedDeltaBatchDecodeResult
+gated_delta_decode_batch(const std::vector<array>& projections, const std::vector<MlxGatedDeltaDecodeState>& states,
+                         const array& convolution_weight, const array& dt_bias, const array& decay_scale,
+                         const array& norm_weight, int key_heads, int value_heads, float convolution_eps,
+                         float norm_eps, bool output_gate_silu, bool tiled_heads, Dtype output_dtype) {
+    if (states.size() < 2 || states.size() > 8 || projections.size() != 5 || key_heads <= 0 || value_heads <= 0 ||
+        value_heads % key_heads || !std::isfinite(convolution_eps) || convolution_eps <= 0.f ||
+        !std::isfinite(norm_eps) || norm_eps <= 0.f ||
+        (output_dtype != mlx::core::float16 && output_dtype != mlx::core::bfloat16 &&
+         output_dtype != mlx::core::float32))
         throw std::invalid_argument("invalid Gated DeltaNet decode batch geometry");
     constexpr int dimension = 128;
     const int rows = static_cast<int>(states.size());
@@ -1992,13 +1911,20 @@ MlxGatedDeltaBatchDecodeResult gated_delta_decode_batch(
     auto decay = float32_contiguous(decay_scale);
     auto norm = float32_contiguous(norm_weight);
     const auto weight = normalize_conv_weight(convolution_weight, channels);
-    if (bias.shape() != Shape{value_heads} || decay.shape() != Shape{value_heads} ||
-        norm.shape() != Shape{dimension} || weight.kernel != 4)
+    if (bias.shape() != Shape{value_heads} || decay.shape() != Shape{value_heads} || norm.shape() != Shape{dimension} ||
+        weight.kernel != 4)
         throw std::invalid_argument("invalid Gated DeltaNet decode batch weights");
 
-    GdnStepConfig config{{mlx::core::float32, mlx::core::float32, mlx::core::float32,
-        mlx::core::float32, mlx::core::float32}, key_heads, value_heads, output_gate_silu, {convolution_eps, norm_eps},
-        false, tiled_heads, output_dtype, true};
+    GdnStepConfig config{
+        {mlx::core::float32, mlx::core::float32, mlx::core::float32, mlx::core::float32, mlx::core::float32},
+        key_heads,
+        value_heads,
+        output_gate_silu,
+        {convolution_eps, norm_eps},
+        false,
+        tiled_heads,
+        output_dtype,
+        true};
     config.batch_size = rows;
     std::vector<array> inputs{weight.values, std::move(bias), std::move(decay), std::move(norm)};
     inputs.reserve(9 + 2 * rows);
@@ -2010,7 +1936,7 @@ MlxGatedDeltaBatchDecodeResult gated_delta_decode_batch(
             throw std::invalid_argument("invalid Gated DeltaNet decode batch projection");
         config.projection_types[index] = value.dtype();
         inputs.emplace_back(value.shape(), value.dtype(), std::make_shared<GdnProjectionRows>(value, stream),
-            std::vector<array>{value});
+                            std::vector<array>{value});
     }
     const Shape convolution{1, 3, channels}, recurrent{1, value_heads, dimension, dimension};
     std::vector<Shape> shapes{{1, rows, value_width}};
@@ -2024,8 +1950,8 @@ MlxGatedDeltaBatchDecodeResult gated_delta_decode_batch(
     }
     std::vector<Dtype> dtypes(shapes.size(), mlx::core::float32);
     dtypes.front() = output_dtype;
-    auto outputs = array::make_arrays(shapes, dtypes,
-        std::make_shared<GdnStepPrimitive>(stream, config), std::move(inputs));
+    auto outputs =
+        array::make_arrays(shapes, dtypes, std::make_shared<GdnStepPrimitive>(stream, config), std::move(inputs));
     MlxGatedDeltaBatchDecodeResult result{std::move(outputs[0]), {}};
     result.states.reserve(rows);
     for (int row = 0; row < rows; ++row)
@@ -2035,45 +1961,31 @@ MlxGatedDeltaBatchDecodeResult gated_delta_decode_batch(
 
 namespace {
 
-MlxGatedDeltaNetResult gated_delta_net_impl(
-    const array& query,
-    const array& key,
-    const array& value,
-    const array& gate,
-    const array& beta,
-    const std::optional<array>& state,
-    bool transposed_state,
-    bool tiled_heads,
-    bool state_only) {
+MlxGatedDeltaNetResult gated_delta_net_impl(const array& query, const array& key, const array& value, const array& gate,
+                                            const array& beta, const std::optional<array>& state, bool transposed_state,
+                                            bool tiled_heads, bool state_only) {
     auto q = float32_contiguous(query);
     auto k = float32_contiguous(key);
     auto v = float32_contiguous(value);
     auto g = float32_contiguous(gate);
     auto beta_values = float32_contiguous(beta);
     if (q.ndim() != 4) {
-        throw std::runtime_error(
-            "GDN query must have [B,Hq,T,D] shape");
+        throw std::runtime_error("GDN query must have [B,Hq,T,D] shape");
     }
     const int batch = q.shape(0);
     const int query_heads = q.shape(1);
     const int tokens = q.shape(2);
     const int dimension = q.shape(3);
-    if (batch <= 0 || query_heads <= 0 || tokens < 0 ||
-        (dimension != 32 && dimension != 64 && dimension != 128)) {
-        throw std::runtime_error(
-            "GDN dimensions are invalid or unsupported");
+    if (batch <= 0 || query_heads <= 0 || tokens < 0 || (dimension != 32 && dimension != 64 && dimension != 128)) {
+        throw std::runtime_error("GDN dimensions are invalid or unsupported");
     }
     if (k.shape() != q.shape() || v.ndim() != 4) {
         throw std::runtime_error("GDN key/value shape mismatch");
     }
     const int value_heads = v.shape(1);
-    if (v.shape(0) != batch ||
-        v.shape(2) != tokens ||
-        v.shape(3) != dimension ||
-        value_heads <= 0 ||
+    if (v.shape(0) != batch || v.shape(2) != tokens || v.shape(3) != dimension || value_heads <= 0 ||
         value_heads % query_heads != 0) {
-        throw std::runtime_error(
-            "GDN value heads must be a multiple of query heads");
+        throw std::runtime_error("GDN value heads must be a multiple of query heads");
     }
 
     const bool key_decay_attention = g.ndim() == 4;
@@ -2088,8 +2000,7 @@ MlxGatedDeltaNetResult gated_delta_net_impl(
         tokens,
         dimension,
     };
-    if (g.shape() !=
-        (key_decay_attention ? vector_gate_shape : scalar_gate_shape)) {
+    if (g.shape() != (key_decay_attention ? vector_gate_shape : scalar_gate_shape)) {
         throw std::runtime_error("GDN gate shape mismatch");
     }
     if (beta_values.shape() != scalar_gate_shape) {
@@ -2102,9 +2013,8 @@ MlxGatedDeltaNetResult gated_delta_net_impl(
         dimension,
         dimension,
     };
-    auto state_values = state.has_value()
-        ? float32_contiguous(*state)
-        : mlx::core::zeros(state_shape, mlx::core::float32);
+    auto state_values =
+        state.has_value() ? float32_contiguous(*state) : mlx::core::zeros(state_shape, mlx::core::float32);
     if (state_values.shape() != state_shape) {
         throw std::runtime_error("GDN state shape mismatch");
     }
@@ -2122,26 +2032,18 @@ MlxGatedDeltaNetResult gated_delta_net_impl(
     // over a long prefill and avoid repeatedly streaming q/k/state per value
     // column in the old kernel.
     const bool use_blocked_prefill =
-        gdn_blocked_prefill_enabled() &&
-        !key_decay_attention && tokens >= 64 && dimension == 128;
+        gdn_blocked_prefill_enabled() && !key_decay_attention && tokens >= 64 && dimension == 128;
     if (use_blocked_prefill) {
-        auto blocked_state = transposed_state
-            ? state_values
-            : mlx::core::contiguous(mlx::core::transpose(
-                  state_values, {0, 1, 3, 2}));
+        auto blocked_state =
+            transposed_state ? state_values : mlx::core::contiguous(mlx::core::transpose(state_values, {0, 1, 3, 2}));
         const int cores = metal_apple_gpu_core_count();
-        const int value_rows = cores > 0 &&
-            std::int64_t(batch) * value_heads * (dimension / 32) >= std::int64_t(cores) * 2 ? 32 : 16;
+        const int value_rows =
+            cores > 0 && std::int64_t(batch) * value_heads * (dimension / 32) >= std::int64_t(cores) * 2 ? 32 : 16;
         const int threads = value_rows * 8, value_blocks = dimension / value_rows;
         auto outputs = gdn_blocked_kernel()(
-            {q, k, v, g, beta_values, blocked_state},
-            {v.shape(), state_shape},
+            {q, k, v, g, beta_values, blocked_state}, {v.shape(), state_shape},
             {mlx::core::float32, mlx::core::float32},
-            {checked_int(
-                 static_cast<std::int64_t>(value_blocks) * threads,
-                 "blocked GDN grid"),
-             value_heads,
-             batch},
+            {checked_int(static_cast<std::int64_t>(value_blocks) * threads, "blocked GDN grid"), value_heads, batch},
             {threads, 1, 1},
             {
                 {"B", batch},
@@ -2151,13 +2053,9 @@ MlxGatedDeltaNetResult gated_delta_net_impl(
                 {"TILED_HEADS", static_cast<int>(tiled_heads)},
                 {"VALUE_ROWS", value_rows},
             },
-            std::nullopt,
-            false,
-            {});
-        auto next_state = transposed_state
-            ? std::move(outputs.at(1))
-            : mlx::core::contiguous(mlx::core::transpose(
-                  outputs.at(1), {0, 1, 3, 2}));
+            std::nullopt, false, {});
+        auto next_state = transposed_state ? std::move(outputs.at(1))
+                                           : mlx::core::contiguous(mlx::core::transpose(outputs.at(1), {0, 1, 3, 2}));
         return {
             std::move(outputs.at(0)),
             std::move(next_state),
@@ -2165,163 +2063,98 @@ MlxGatedDeltaNetResult gated_delta_net_impl(
     }
 
     const int column_tiles = (dimension + 3) / 4;
-    const std::int64_t workgroups =
-        static_cast<std::int64_t>(batch) *
-        value_heads *
-        column_tiles;
+    const std::int64_t workgroups = static_cast<std::int64_t>(batch) * value_heads * column_tiles;
     const auto& kernel = state_only ? gdn_state_kernel() : gdn_kernel();
     auto outputs = kernel(
         state_only ? std::vector<array>{k, v, g, beta_values, state_values}
-            : std::vector<array>{q, k, v, g, beta_values, state_values},
-        state_only ? std::vector<Shape>{state_shape}
-            : std::vector<Shape>{v.shape(), state_shape},
+                   : std::vector<array>{q, k, v, g, beta_values, state_values},
+        state_only ? std::vector<Shape>{state_shape} : std::vector<Shape>{v.shape(), state_shape},
         state_only ? std::vector<Dtype>{mlx::core::float32}
-            : std::vector<Dtype>{mlx::core::float32, mlx::core::float32},
-        {checked_int(workgroups * 128, "GDN grid"), 1, 1},
-        {128, 1, 1},
-        gdn_templates(
-            batch,
-            query_heads,
-            value_heads,
-            dimension,
-            key_decay_attention,
-            transposed_state,
-            tiled_heads),
-        std::nullopt,
-        false,
-        {});
+                   : std::vector<Dtype>{mlx::core::float32, mlx::core::float32},
+        {checked_int(workgroups * 128, "GDN grid"), 1, 1}, {128, 1, 1},
+        gdn_templates(batch, query_heads, value_heads, dimension, key_decay_attention, transposed_state, tiled_heads),
+        std::nullopt, false, {});
     return {
-        state_only ? mlx::core::zeros(Shape{0}, mlx::core::float32)
-            : std::move(outputs.at(0)),
+        state_only ? mlx::core::zeros(Shape{0}, mlx::core::float32) : std::move(outputs.at(0)),
         std::move(outputs.at(state_only ? 0 : 1)),
     };
 }
 
 } // namespace
 
-MlxGatedDeltaNetResult gated_delta_net(
-    const array& query,
-    const array& key,
-    const array& value,
-    const array& gate,
-    const array& beta,
-    const std::optional<array>& state,
-    bool transposed_state,
-    bool tiled_heads) {
-    return gated_delta_net_impl(query, key, value, gate, beta, state,
-        transposed_state, tiled_heads, false);
+MlxGatedDeltaNetResult gated_delta_net(const array& query, const array& key, const array& value, const array& gate,
+                                       const array& beta, const std::optional<array>& state, bool transposed_state,
+                                       bool tiled_heads) {
+    return gated_delta_net_impl(query, key, value, gate, beta, state, transposed_state, tiled_heads, false);
 }
 
-array gated_delta_net_state(
-    const array& key,
-    const array& value,
-    const array& gate,
-    const array& beta,
-    const std::optional<array>& state,
-    bool transposed_state,
-    bool tiled_heads) {
-    return gated_delta_net_impl(key, key, value, gate, beta, state,
-        transposed_state, tiled_heads, true).state;
+array gated_delta_net_state(const array& key, const array& value, const array& gate, const array& beta,
+                            const std::optional<array>& state, bool transposed_state, bool tiled_heads) {
+    return gated_delta_net_impl(key, key, value, gate, beta, state, transposed_state, tiled_heads, true).state;
 }
 
-array ssm_conv_silu(
-    const array& input,
-    const array& weight,
-    int tokens,
-    const std::optional<array>& bias) {
+array ssm_conv_silu(const array& input, const array& weight, int tokens, const std::optional<array>& bias) {
     auto source = floating_contiguous(input);
     if (source.ndim() != 3) {
-        throw std::runtime_error(
-            "SSM convolution input must have [B,K-1+T,C] shape");
+        throw std::runtime_error("SSM convolution input must have [B,K-1+T,C] shape");
     }
     const int batch = source.shape(0);
     const int length = source.shape(1);
     const int channels = source.shape(2);
-    const auto packed_weight =
-        normalize_conv_weight(weight, channels);
-    const auto bias_values =
-        normalize_conv_bias(bias, channels);
-    if (batch <= 0 || tokens <= 0 || channels <= 0 ||
-        length != tokens + packed_weight.kernel - 1) {
-        throw std::runtime_error(
-            "SSM convolution input length must equal T+K-1");
+    const auto packed_weight = normalize_conv_weight(weight, channels);
+    const auto bias_values = normalize_conv_bias(bias, channels);
+    if (batch <= 0 || tokens <= 0 || channels <= 0 || length != tokens + packed_weight.kernel - 1) {
+        throw std::runtime_error("SSM convolution input length must equal T+K-1");
     }
-    const std::int64_t size =
-        static_cast<std::int64_t>(batch) *
-        tokens *
-        channels;
-    std::vector<std::pair<std::string, mlx::core::fast::TemplateArg>>
-        templates{
-            {"T", source.dtype()},
-            {"B", batch},
-            {"C", channels},
-            {"K", packed_weight.kernel},
-            {"HAS_BIAS", static_cast<int>(bias_values.present)},
-        };
-    auto outputs = ssm_conv_kernel()(
-        {source, packed_weight.values, bias_values.values},
-        {Shape{batch, tokens, channels}},
-        {mlx::core::float32},
-        {checked_int(size, "SSM convolution grid"), 1, 1},
-        {checked_int(std::min<std::int64_t>(256, size),
-                     "SSM convolution threadgroup"),
-         1,
-         1},
-        std::move(templates),
-        std::nullopt,
-        false,
-        {});
+    const std::int64_t size = static_cast<std::int64_t>(batch) * tokens * channels;
+    std::vector<std::pair<std::string, mlx::core::fast::TemplateArg>> templates{
+        {"T", source.dtype()},
+        {"B", batch},
+        {"C", channels},
+        {"K", packed_weight.kernel},
+        {"HAS_BIAS", static_cast<int>(bias_values.present)},
+    };
+    auto outputs =
+        ssm_conv_kernel()({source, packed_weight.values, bias_values.values}, {Shape{batch, tokens, channels}},
+                          {mlx::core::float32}, {checked_int(size, "SSM convolution grid"), 1, 1},
+                          {checked_int(std::min<std::int64_t>(256, size), "SSM convolution threadgroup"), 1, 1},
+                          std::move(templates), std::nullopt, false, {});
     return std::move(outputs.front());
 }
 
-MlxCachedDepthwiseConvResult cached_depthwise_conv_silu(
-    const array& input,
-    const array& weight,
-    const std::optional<array>& state,
-    int dilation,
-    const std::optional<array>& bias) {
+MlxCachedDepthwiseConvResult cached_depthwise_conv_silu(const array& input, const array& weight,
+                                                        const std::optional<array>& state, int dilation,
+                                                        const std::optional<array>& bias) {
     auto source = real_contiguous(input);
     if (source.ndim() != 3) {
-        throw std::runtime_error(
-            "cached depthwise convolution input must have [B,T,C] shape");
+        throw std::runtime_error("cached depthwise convolution input must have [B,T,C] shape");
     }
     const int batch = source.shape(0);
     const int tokens = source.shape(1);
     const int channels = source.shape(2);
     if (batch <= 0 || tokens <= 0 || channels <= 0 || dilation <= 0) {
-        throw std::runtime_error(
-            "cached depthwise convolution dimensions are invalid");
+        throw std::runtime_error("cached depthwise convolution dimensions are invalid");
     }
-    const auto packed_weight =
-        normalize_cached_conv_weight(weight, channels);
+    const auto packed_weight = normalize_cached_conv_weight(weight, channels);
     const auto bias_values = normalize_conv_bias(bias, channels);
-    const std::int64_t state_length_wide =
-        static_cast<std::int64_t>(packed_weight.kernel - 1) * dilation;
-    if (state_length_wide < 0 ||
-        state_length_wide > std::numeric_limits<int>::max()) {
-        throw std::runtime_error(
-            "cached depthwise convolution state length is invalid");
+    const std::int64_t state_length_wide = static_cast<std::int64_t>(packed_weight.kernel - 1) * dilation;
+    if (state_length_wide < 0 || state_length_wide > std::numeric_limits<int>::max()) {
+        throw std::runtime_error("cached depthwise convolution state length is invalid");
     }
     const int state_length = static_cast<int>(state_length_wide);
     const Shape state_shape{batch, state_length, channels};
-    auto state_values = state
-        ? (state->dtype() == source.dtype()
-               ? mlx::core::contiguous(*state)
-               : mlx::core::contiguous(
-                     mlx::core::astype(*state, source.dtype())))
-        : mlx::core::zeros(state_shape, source.dtype());
+    auto state_values =
+        state ? (state->dtype() == source.dtype() ? mlx::core::contiguous(*state)
+                                                  : mlx::core::contiguous(mlx::core::astype(*state, source.dtype())))
+              : mlx::core::zeros(state_shape, source.dtype());
     if (state_values.shape() != state_shape) {
-        throw std::runtime_error(
-            "cached depthwise convolution state shape mismatch");
+        throw std::runtime_error("cached depthwise convolution state shape mismatch");
     }
 
-    const bool fast_decode =
-        cached_depthwise_conv_fast_path_enabled() &&
-        tokens == 1 && packed_weight.kernel >= 2 &&
-        packed_weight.kernel <= 16 && state_length <= 64;
+    const bool fast_decode = cached_depthwise_conv_fast_path_enabled() && tokens == 1 && packed_weight.kernel >= 2 &&
+                             packed_weight.kernel <= 16 && state_length <= 64;
     if (fast_decode) {
-        const std::int64_t size =
-            static_cast<std::int64_t>(batch) * channels;
+        const std::int64_t size = static_cast<std::int64_t>(batch) * channels;
         auto outputs = cached_depthwise_conv_decode_kernel()(
             {
                 source,
@@ -2329,13 +2162,10 @@ MlxCachedDepthwiseConvResult cached_depthwise_conv_silu(
                 bias_values.values,
                 state_values,
             },
-            {source.shape(), state_shape},
-            {source.dtype(), source.dtype()},
+            {source.shape(), state_shape}, {source.dtype(), source.dtype()},
             {checked_int(size, "cached depthwise convolution grid"), 1, 1},
             {
-                checked_int(
-                    std::min<std::int64_t>(256, size),
-                    "cached depthwise convolution threadgroup"),
+                checked_int(std::min<std::int64_t>(256, size), "cached depthwise convolution threadgroup"),
                 1,
                 1,
             },
@@ -2348,9 +2178,7 @@ MlxCachedDepthwiseConvResult cached_depthwise_conv_silu(
                 {"STATE_LENGTH", state_length},
                 {"HAS_BIAS", static_cast<int>(bias_values.present)},
             },
-            std::nullopt,
-            false,
-            {});
+            std::nullopt, false, {});
         return {
             std::move(outputs.at(0)),
             std::move(outputs.at(1)),
@@ -2359,51 +2187,35 @@ MlxCachedDepthwiseConvResult cached_depthwise_conv_silu(
 
     auto combined = mlx::core::concatenate({state_values, source}, 1);
     array output = bias_values.present
-        ? mlx::core::broadcast_to(
-              mlx::core::reshape(
-                  bias_values.values, Shape{1, 1, channels}),
-              Shape{batch, tokens, channels})
-        : mlx::core::zeros(
-              Shape{batch, tokens, channels}, mlx::core::float32);
-    auto weight_float = mlx::core::astype(
-        packed_weight.values, mlx::core::float32);
+                       ? mlx::core::broadcast_to(mlx::core::reshape(bias_values.values, Shape{1, 1, channels}),
+                                                 Shape{batch, tokens, channels})
+                       : mlx::core::zeros(Shape{batch, tokens, channels}, mlx::core::float32);
+    auto weight_float = mlx::core::astype(packed_weight.values, mlx::core::float32);
     for (int tap = 0; tap < packed_weight.kernel; ++tap) {
-        auto tap_source = mlx::core::slice(
-            combined,
-            Shape{0, tap * dilation, 0},
-            Shape{batch, tap * dilation + tokens, channels});
-        auto coefficient = mlx::core::reshape(
-            mlx::core::slice(
-                weight_float,
-                Shape{0, tap},
-                Shape{channels, tap + 1}),
-            Shape{1, 1, channels});
-        output = output +
-            mlx::core::astype(tap_source, mlx::core::float32) * coefficient;
+        auto tap_source =
+            mlx::core::slice(combined, Shape{0, tap * dilation, 0}, Shape{batch, tap * dilation + tokens, channels});
+        auto coefficient = mlx::core::reshape(mlx::core::slice(weight_float, Shape{0, tap}, Shape{channels, tap + 1}),
+                                              Shape{1, 1, channels});
+        output = output + mlx::core::astype(tap_source, mlx::core::float32) * coefficient;
     }
     output = output * mlx::core::sigmoid(output);
-    auto next_state = state_length == 0
-        ? mlx::core::slice(
-              combined, Shape{0, 0, 0}, Shape{batch, 0, channels})
-        : mlx::core::slice(
-              combined,
-              Shape{0, combined.shape(1) - state_length, 0},
-              Shape{batch, combined.shape(1), channels});
+    auto next_state = state_length == 0 ? mlx::core::slice(combined, Shape{0, 0, 0}, Shape{batch, 0, channels})
+                                        : mlx::core::slice(combined, Shape{0, combined.shape(1) - state_length, 0},
+                                                           Shape{batch, combined.shape(1), channels});
     return {
         mlx::core::astype(output, source.dtype()),
         mlx::core::contiguous(next_state),
     };
 }
 
-array tree_depthwise_conv_silu(const array& input, const array& weight,
-    const array& history, const array& taps) {
+array tree_depthwise_conv_silu(const array& input, const array& weight, const array& history, const array& taps) {
     const int channels = input.shape(2), rows = input.shape(1);
     const auto packed = normalize_cached_conv_weight(weight, channels);
     if (taps.shape() != Shape{rows, packed.kernel} || history.shape(2) != channels)
         throw std::invalid_argument("Qwen4 PLE tree convolution geometry disagrees");
     // Adapted from Splash's dilated ancestor convolution in ngram_embedding.metal.
-    static const auto kernel = tyloi::metal::custom_kernel("tyloinfer_ple_tree_conv",
-        {"input", "weight", "history", "taps", "count"}, {"output"}, R"METAL(
+    static const auto kernel = tyloi::metal::custom_kernel(
+        "tyloinfer_ple_tree_conv", {"input", "weight", "history", "taps", "count"}, {"output"}, R"METAL(
 const uint i = thread_position_in_grid.x;
 if (i >= count[0]) return;
 const uint node = i / uint(C), channel = i % uint(C);
@@ -2418,114 +2230,76 @@ output[i] = T(sum / (1.0f + exp(-sum)));
 )METAL");
     const auto count = checked_int(static_cast<std::int64_t>(rows) * channels, "Qwen4 PLE tree grid");
     return kernel({real_contiguous(input), packed.values, real_contiguous(history), taps,
-        array({static_cast<std::uint32_t>(count)})}, {input.shape()}, {input.dtype()},
-        {count, 1, 1}, {std::min(256, count), 1, 1}, {{"C", channels}, {"K", packed.kernel}, {"T", input.dtype()}},
-        std::nullopt, false, {})[0];
+                   array({static_cast<std::uint32_t>(count)})},
+                  {input.shape()}, {input.dtype()}, {count, 1, 1}, {std::min(256, count), 1, 1},
+                  {{"C", channels}, {"K", packed.kernel}, {"T", input.dtype()}}, std::nullopt, false, {})[0];
 }
 
-MlxLinearConvQkvResult linear_conv_qkv(
-    const array& state,
-    const array& qk,
-    const array& value,
-    const array& weight,
-    int key_heads,
-    int value_heads,
-    int key_head_dimension,
-    int value_head_dimension,
-    const std::optional<array>& bias,
-    float eps) {
+MlxLinearConvQkvResult linear_conv_qkv(const array& state, const array& qk, const array& value, const array& weight,
+                                       int key_heads, int value_heads, int key_head_dimension, int value_head_dimension,
+                                       const std::optional<array>& bias, float eps) {
     auto qk_values = floating_strided(qk);
     auto value_values = floating_strided(value);
     auto state_values = float32_contiguous(state);
-    if (qk_values.ndim() != 3 ||
-        value_values.ndim() != 3 ||
-        state_values.ndim() != 3) {
-        throw std::runtime_error(
-            "linear_conv_qkv requires rank-three state, qk, and value");
+    if (qk_values.ndim() != 3 || value_values.ndim() != 3 || state_values.ndim() != 3) {
+        throw std::runtime_error("linear_conv_qkv requires rank-three state, qk, and value");
     }
     const int batch = qk_values.shape(0);
     const int tokens = qk_values.shape(1);
-    if (batch <= 0 || tokens <= 0 ||
-        key_heads <= 0 || value_heads <= 0 ||
-        key_head_dimension <= 0 ||
-        value_head_dimension <= 0 ||
-        value_heads % key_heads != 0) {
-        throw std::runtime_error(
-            "linear_conv_qkv dimensions are invalid");
+    if (batch <= 0 || tokens <= 0 || key_heads <= 0 || value_heads <= 0 || key_head_dimension <= 0 ||
+        value_head_dimension <= 0 || value_heads % key_heads != 0) {
+        throw std::runtime_error("linear_conv_qkv dimensions are invalid");
     }
-    const int expected_qk =
-        2 * key_heads * key_head_dimension;
-    const int expected_value =
-        value_heads * value_head_dimension;
-    if (qk_values.shape(2) != expected_qk ||
-        value_values.shape() !=
-            Shape{batch, tokens, expected_value}) {
-        throw std::runtime_error(
-            "linear_conv_qkv projection width mismatch");
+    const int expected_qk = 2 * key_heads * key_head_dimension;
+    const int expected_value = value_heads * value_head_dimension;
+    if (qk_values.shape(2) != expected_qk || value_values.shape() != Shape{batch, tokens, expected_value}) {
+        throw std::runtime_error("linear_conv_qkv projection width mismatch");
     }
     if (value_values.dtype() != qk_values.dtype()) {
-        const auto dtype = mlx::core::promote_types(
-            value_values.dtype(), qk_values.dtype());
+        const auto dtype = mlx::core::promote_types(value_values.dtype(), qk_values.dtype());
         qk_values = mlx::core::astype(qk_values, dtype);
         value_values = mlx::core::astype(value_values, dtype);
     }
 
     const int channels = expected_qk + expected_value;
-    if (state_values.shape(0) != batch ||
-        state_values.shape(2) != channels) {
-        throw std::runtime_error(
-            "linear_conv_qkv state width mismatch");
+    if (state_values.shape(0) != batch || state_values.shape(2) != channels) {
+        throw std::runtime_error("linear_conv_qkv state width mismatch");
     }
     const int kernel = state_values.shape(1) + 1;
     if (kernel <= 1) {
-        throw std::runtime_error(
-            "linear_conv_qkv requires convolution width at least two");
+        throw std::runtime_error("linear_conv_qkv requires convolution width at least two");
     }
-    const auto packed_weight =
-        normalize_conv_weight(weight, channels);
+    const auto packed_weight = normalize_conv_weight(weight, channels);
     if (packed_weight.kernel != kernel) {
-        throw std::runtime_error(
-            "linear_conv_qkv state and weight kernel widths differ");
+        throw std::runtime_error("linear_conv_qkv state and weight kernel widths differ");
     }
-    const auto bias_values =
-        normalize_conv_bias(bias, channels);
+    const auto bias_values = normalize_conv_bias(bias, channels);
     if (!std::isfinite(eps) || eps <= 0.0f) {
-        throw std::runtime_error(
-            "linear_conv_qkv epsilon must be finite and positive");
+        throw std::runtime_error("linear_conv_qkv epsilon must be finite and positive");
     }
 
-    const std::int64_t qk_tasks =
-        static_cast<std::int64_t>(batch) *
-        tokens *
-        2 *
-        key_heads;
+    const std::int64_t qk_tasks = static_cast<std::int64_t>(batch) * tokens * 2 * key_heads;
     const int value_groups = (expected_value + 31) / 32;
-    const std::int64_t value_tasks =
-        static_cast<std::int64_t>(batch) *
-        tokens *
-        value_groups;
-    const std::int64_t state_tasks =
-        (static_cast<std::int64_t>(state_values.size()) + 31) / 32;
+    const std::int64_t value_tasks = static_cast<std::int64_t>(batch) * tokens * value_groups;
+    const std::int64_t state_tasks = (static_cast<std::int64_t>(state_values.size()) + 31) / 32;
     const int simd_groups = tokens >= 64 ? 4 : 1;
     const int threads = simd_groups * 32;
-    const std::int64_t workgroups =
-        (qk_tasks + value_tasks + state_tasks + simd_groups - 1) / simd_groups;
+    const std::int64_t workgroups = (qk_tasks + value_tasks + state_tasks + simd_groups - 1) / simd_groups;
     const array parameters({eps}, Shape{1});
     const bool head_prefill = tokens >= 64 && kernel == 4 && key_head_dimension == 128 && value_head_dimension == 128;
-    std::vector<std::pair<std::string, mlx::core::fast::TemplateArg>>
-        templates{
-            {"T", qk_values.dtype()},
-            {"B", batch},
-            {"NK", key_heads},
-            {"NV", value_heads},
-            {"DK", key_head_dimension},
-            {"DV", value_head_dimension},
-            {"QKC", expected_qk},
-            {"C", channels},
-            {"K", kernel},
-            {"HAS_BIAS", static_cast<int>(bias_values.present)},
-            {"SIMD_GROUPS", simd_groups},
-        };
+    std::vector<std::pair<std::string, mlx::core::fast::TemplateArg>> templates{
+        {"T", qk_values.dtype()},
+        {"B", batch},
+        {"NK", key_heads},
+        {"NV", value_heads},
+        {"DK", key_head_dimension},
+        {"DV", value_head_dimension},
+        {"QKC", expected_qk},
+        {"C", channels},
+        {"K", kernel},
+        {"HAS_BIAS", static_cast<int>(bias_values.present)},
+        {"SIMD_GROUPS", simd_groups},
+    };
     auto outputs = (head_prefill ? linear_conv_head_prefill_kernel() : linear_conv_kernel())(
         {
             state_values,
@@ -2548,12 +2322,9 @@ MlxLinearConvQkvResult linear_conv_qkv(
             mlx::core::float32,
         },
         {head_prefill ? checked_int(std::int64_t(batch) * tokens * key_heads * 128, "linear_conv_head grid")
-                         : checked_int(workgroups * threads, "linear_conv_qkv grid"), 1, 1},
-        {head_prefill ? 128 : threads, 1, 1},
-        std::move(templates),
-        std::nullopt,
-        false,
-        {});
+                      : checked_int(workgroups * threads, "linear_conv_qkv grid"),
+         1, 1},
+        {head_prefill ? 128 : threads, 1, 1}, std::move(templates), std::nullopt, false, {});
     return {
         std::move(outputs.at(0)),
         std::move(outputs.at(1)),
@@ -2567,9 +2338,10 @@ namespace {
 using GatedDeltaCacheStep = std::function<std::vector<array>(const std::vector<array>&)>;
 
 const mlx::core::fast::CustomKernelFunction& fused_gdn_cache_replay_kernel() {
-    static const auto kernel = tyloi::metal::custom_kernel("mfq_cpp_gdn_cache_replay_fused_v1",
-        {"qk", "value", "convolution", "recurrent", "weight", "gate", "beta", "params"},
-        {"convolution_out", "recurrent_out"}, R"METAL(
+    static const auto kernel =
+        tyloi::metal::custom_kernel("mfq_cpp_gdn_cache_replay_fused_v1",
+                                    {"qk", "value", "convolution", "recurrent", "weight", "gate", "beta", "params"},
+                                    {"convolution_out", "recurrent_out"}, R"METAL(
 const uint lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
 const uint head = threadgroup_position_in_grid.x;
 const uint kh = TILED ? head % HK : head / (HV / HK);
@@ -2631,27 +2403,20 @@ for (uint token = 0; token < tokens; ++token) {
 }
 for (uint j = 0; j < 8; ++j)
     for (uint i = 0; i < 4; ++i) recurrent_out[offset(sg * 8 + j, lane + i * 32)] = state[j][i];
-)METAL", "", false, false, CompileOptions(static_cast<int>(MathMode::Fast)));
+)METAL",
+                                    "", false, false, CompileOptions(static_cast<int>(MathMode::Fast)));
     return kernel;
 }
 
-std::vector<array> gated_delta_cache_step(
-    const std::vector<array>& inputs,
-    const array& convolution_weight,
-    int key_heads,
-    int value_heads,
-    int key_head_dimension,
-    int value_head_dimension,
-    const std::optional<array>& convolution_bias,
-    float eps,
-    bool transposed_state,
-    bool tiled_heads) {
+std::vector<array> gated_delta_cache_step(const std::vector<array>& inputs, const array& convolution_weight,
+                                          int key_heads, int value_heads, int key_head_dimension,
+                                          int value_head_dimension, const std::optional<array>& convolution_bias,
+                                          float eps, bool transposed_state, bool tiled_heads) {
     const int tokens = inputs[2].shape(1);
     const std::int64_t channels = (std::int64_t(key_heads) * 2 + value_heads) * 128;
-    if (!convolution_bias && key_head_dimension == 128 && value_head_dimension == 128 &&
-        key_heads > 0 && value_heads > 0 && value_heads % key_heads == 0 &&
-        channels <= std::numeric_limits<int>::max() && tokens >= 1 && tokens <= 8 &&
-        inputs[0].shape() == Shape{1, 3, int(channels)} &&
+    if (!convolution_bias && key_head_dimension == 128 && value_head_dimension == 128 && key_heads > 0 &&
+        value_heads > 0 && value_heads % key_heads == 0 && channels <= std::numeric_limits<int>::max() && tokens >= 1 &&
+        tokens <= 8 && inputs[0].shape() == Shape{1, 3, int(channels)} &&
         inputs[1].shape() == Shape{1, value_heads, 128, 128} &&
         inputs[2].shape() == Shape{1, tokens, key_heads * 256} &&
         inputs[3].shape() == Shape{1, tokens, value_heads * 128} &&
@@ -2660,98 +2425,71 @@ std::vector<array> gated_delta_cache_step(
         const auto packed_weight = normalize_conv_weight(convolution_weight, int(channels));
         if (packed_weight.kernel == 4)
             return fused_gdn_cache_replay_kernel()(
-                {floating_strided(inputs[2]), floating_strided(inputs[3]), float32_contiguous(inputs[0]), float32_contiguous(inputs[1]),
-                 packed_weight.values, inputs[4], inputs[5], array({eps})},
+                {floating_strided(inputs[2]), floating_strided(inputs[3]), float32_contiguous(inputs[0]),
+                 float32_contiguous(inputs[1]), packed_weight.values, inputs[4], inputs[5], array({eps})},
                 {inputs[0].shape(), inputs[1].shape()}, {mlx::core::float32, mlx::core::float32},
                 {checked_int(std::int64_t(value_heads) * 512, "GDN replay grid"), 1, 1}, {512, 1, 1},
-                {{"HK", key_heads}, {"HV", value_heads}, {"TILED", int(tiled_heads)},
-                 {"TRANSPOSED", int(transposed_state)}}, std::nullopt, false, {});
+                {{"HK", key_heads},
+                 {"HV", value_heads},
+                 {"TILED", int(tiled_heads)},
+                 {"TRANSPOSED", int(transposed_state)}},
+                std::nullopt, false, {});
     }
-    auto convolved = linear_conv_qkv(
-        inputs[0], inputs[2], inputs[3], convolution_weight,
-        key_heads, value_heads, key_head_dimension, value_head_dimension,
-        convolution_bias, eps);
-    auto recurrent = gated_delta_net_state(
-        convolved.key, convolved.value, inputs[4], inputs[5],
-        inputs[1], transposed_state, tiled_heads);
+    auto convolved = linear_conv_qkv(inputs[0], inputs[2], inputs[3], convolution_weight, key_heads, value_heads,
+                                     key_head_dimension, value_head_dimension, convolution_bias, eps);
+    auto recurrent = gated_delta_net_state(convolved.key, convolved.value, inputs[4], inputs[5], inputs[1],
+                                           transposed_state, tiled_heads);
     return {std::move(convolved.state), std::move(recurrent)};
 }
 
-MlxGatedDeltaCacheState replay_gated_delta_speculative_prefix_impl(
-    const MlxGatedDeltaSpeculativeState& transaction,
-    int accepted_tokens,
-    const array& convolution_weight,
-    int key_heads,
-    int value_heads,
-    int key_head_dimension,
-    int value_head_dimension,
-    const std::optional<array>& convolution_bias,
-    float eps,
-    bool transposed_state,
-    bool tiled_heads,
-    const GatedDeltaCacheStep* cached_step) {
-    const int speculative_tokens =
-        transaction.total_tokens - transaction.confirmed_tokens;
-    if (transaction.batch <= 0 || transaction.position < 0 ||
-        transaction.confirmed_tokens <= 0 || speculative_tokens <= 0 ||
-        accepted_tokens < 0 || accepted_tokens > speculative_tokens ||
-        !transaction.qk || !transaction.value || !transaction.gate ||
-        !transaction.beta) {
-        throw std::runtime_error(
-            "Gated DeltaNet speculative replay transaction is invalid");
+MlxGatedDeltaCacheState replay_gated_delta_speculative_prefix_impl(const MlxGatedDeltaSpeculativeState& transaction,
+                                                                   int accepted_tokens, const array& convolution_weight,
+                                                                   int key_heads, int value_heads,
+                                                                   int key_head_dimension, int value_head_dimension,
+                                                                   const std::optional<array>& convolution_bias,
+                                                                   float eps, bool transposed_state, bool tiled_heads,
+                                                                   const GatedDeltaCacheStep* cached_step) {
+    const int speculative_tokens = transaction.total_tokens - transaction.confirmed_tokens;
+    if (transaction.batch <= 0 || transaction.position < 0 || transaction.confirmed_tokens <= 0 ||
+        speculative_tokens <= 0 || accepted_tokens < 0 || accepted_tokens > speculative_tokens || !transaction.qk ||
+        !transaction.value || !transaction.gate || !transaction.beta) {
+        throw std::runtime_error("Gated DeltaNet speculative replay transaction is invalid");
     }
     const int keep = transaction.confirmed_tokens + accepted_tokens;
     const auto& qk_source = *transaction.qk;
     const auto& value_source = *transaction.value;
     const auto& gate_source = *transaction.gate;
     const auto& beta_source = *transaction.beta;
-    if (qk_source.ndim() != 3 || value_source.ndim() != 3 ||
-        gate_source.ndim() < 3 || gate_source.ndim() > 4 ||
-        beta_source.ndim() != 3 ||
-        qk_source.shape(0) != transaction.batch ||
-        value_source.shape(0) != transaction.batch ||
-        gate_source.shape(0) != transaction.batch ||
-        beta_source.shape(0) != transaction.batch ||
-        qk_source.shape(1) != transaction.total_tokens ||
-        value_source.shape(1) != transaction.total_tokens ||
-        gate_source.shape(2) != transaction.total_tokens ||
+    if (qk_source.ndim() != 3 || value_source.ndim() != 3 || gate_source.ndim() < 3 || gate_source.ndim() > 4 ||
+        beta_source.ndim() != 3 || qk_source.shape(0) != transaction.batch ||
+        value_source.shape(0) != transaction.batch || gate_source.shape(0) != transaction.batch ||
+        beta_source.shape(0) != transaction.batch || qk_source.shape(1) != transaction.total_tokens ||
+        value_source.shape(1) != transaction.total_tokens || gate_source.shape(2) != transaction.total_tokens ||
         beta_source.shape(2) != transaction.total_tokens) {
-        throw std::runtime_error(
-            "Gated DeltaNet speculative replay tensors disagree");
+        throw std::runtime_error("Gated DeltaNet speculative replay tensors disagree");
     }
-    auto qk = mlx::core::slice(
-        qk_source,
-        Shape{0, 0, 0},
-        Shape{transaction.batch, keep, qk_source.shape(2)});
-    auto value = mlx::core::slice(
-        value_source,
-        Shape{0, 0, 0},
-        Shape{transaction.batch, keep, value_source.shape(2)});
-    auto gate = gate_source.ndim() == 3
-        ? mlx::core::slice(
-              gate_source,
-              Shape{0, 0, 0},
-              Shape{transaction.batch, gate_source.shape(1), keep})
-        : mlx::core::slice(
-              gate_source,
-              Shape{0, 0, 0, 0},
-              Shape{
-                  transaction.batch,
-                  gate_source.shape(1),
-                  keep,
-                  gate_source.shape(3),
-              });
-    auto beta = mlx::core::slice(
-        beta_source,
-        Shape{0, 0, 0},
-        Shape{transaction.batch, beta_source.shape(1), keep});
-    const std::vector<array> inputs{
-        transaction.convolution_state, transaction.recurrent_state,
-        std::move(qk), std::move(value), std::move(gate), std::move(beta)};
+    auto qk = mlx::core::slice(qk_source, Shape{0, 0, 0}, Shape{transaction.batch, keep, qk_source.shape(2)});
+    auto value = mlx::core::slice(value_source, Shape{0, 0, 0}, Shape{transaction.batch, keep, value_source.shape(2)});
+    auto gate = gate_source.ndim() == 3 ? mlx::core::slice(gate_source, Shape{0, 0, 0},
+                                                           Shape{transaction.batch, gate_source.shape(1), keep})
+                                        : mlx::core::slice(gate_source, Shape{0, 0, 0, 0},
+                                                           Shape{
+                                                               transaction.batch,
+                                                               gate_source.shape(1),
+                                                               keep,
+                                                               gate_source.shape(3),
+                                                           });
+    auto beta = mlx::core::slice(beta_source, Shape{0, 0, 0}, Shape{transaction.batch, beta_source.shape(1), keep});
+    const std::vector<array> inputs{transaction.convolution_state,
+                                    transaction.recurrent_state,
+                                    std::move(qk),
+                                    std::move(value),
+                                    std::move(gate),
+                                    std::move(beta)};
     auto output = cached_step ? (*cached_step)(inputs)
-        : gated_delta_cache_step(inputs, convolution_weight, key_heads, value_heads,
-            key_head_dimension, value_head_dimension, convolution_bias, eps,
-            transposed_state, tiled_heads);
+                              : gated_delta_cache_step(inputs, convolution_weight, key_heads, value_heads,
+                                                       key_head_dimension, value_head_dimension, convolution_bias, eps,
+                                                       transposed_state, tiled_heads);
     return {
         std::move(output[0]),
         std::move(output[1]),
@@ -2761,43 +2499,30 @@ MlxGatedDeltaCacheState replay_gated_delta_speculative_prefix_impl(
 
 } // namespace
 
-MlxGatedDeltaCacheState replay_gated_delta_speculative_prefix(
-    const MlxGatedDeltaSpeculativeState& transaction,
-    int accepted_tokens,
-    const array& convolution_weight,
-    int key_heads,
-    int value_heads,
-    int key_head_dimension,
-    int value_head_dimension,
-    const std::optional<array>& convolution_bias,
-    float eps,
-    bool transposed_state,
-    bool tiled_heads) {
-    return replay_gated_delta_speculative_prefix_impl(transaction, accepted_tokens,
-        convolution_weight, key_heads, value_heads, key_head_dimension,
-        value_head_dimension, convolution_bias, eps, transposed_state, tiled_heads, nullptr);
+MlxGatedDeltaCacheState replay_gated_delta_speculative_prefix(const MlxGatedDeltaSpeculativeState& transaction,
+                                                              int accepted_tokens, const array& convolution_weight,
+                                                              int key_heads, int value_heads, int key_head_dimension,
+                                                              int value_head_dimension,
+                                                              const std::optional<array>& convolution_bias, float eps,
+                                                              bool transposed_state, bool tiled_heads) {
+    return replay_gated_delta_speculative_prefix_impl(transaction, accepted_tokens, convolution_weight, key_heads,
+                                                      value_heads, key_head_dimension, value_head_dimension,
+                                                      convolution_bias, eps, transposed_state, tiled_heads, nullptr);
 }
 
-MlxGatedDeltaReplay compile_gated_delta_speculative_replay(
-    const array& convolution_weight,
-    int key_heads,
-    int value_heads,
-    int key_head_dimension,
-    int value_head_dimension,
-    const std::optional<array>& convolution_bias,
-    float eps,
-    bool transposed_state,
-    bool tiled_heads) {
+MlxGatedDeltaReplay compile_gated_delta_speculative_replay(const array& convolution_weight, int key_heads,
+                                                           int value_heads, int key_head_dimension,
+                                                           int value_head_dimension,
+                                                           const std::optional<array>& convolution_bias, float eps,
+                                                           bool transposed_state, bool tiled_heads) {
     auto step = mlx::core::compile([=](const std::vector<array>& inputs) {
-        return gated_delta_cache_step(inputs, convolution_weight, key_heads, value_heads,
-            key_head_dimension, value_head_dimension, convolution_bias, eps,
-            transposed_state, tiled_heads);
+        return gated_delta_cache_step(inputs, convolution_weight, key_heads, value_heads, key_head_dimension,
+                                      value_head_dimension, convolution_bias, eps, transposed_state, tiled_heads);
     });
-    return [=, step = std::move(step)](const MlxGatedDeltaSpeculativeState& transaction,
-        int accepted_tokens) {
-        return replay_gated_delta_speculative_prefix_impl(transaction, accepted_tokens,
-            convolution_weight, key_heads, value_heads, key_head_dimension,
-            value_head_dimension, convolution_bias, eps, transposed_state, tiled_heads, &step);
+    return [=, step = std::move(step)](const MlxGatedDeltaSpeculativeState& transaction, int accepted_tokens) {
+        return replay_gated_delta_speculative_prefix_impl(transaction, accepted_tokens, convolution_weight, key_heads,
+                                                          value_heads, key_head_dimension, value_head_dimension,
+                                                          convolution_bias, eps, transposed_state, tiled_heads, &step);
     };
 }
 

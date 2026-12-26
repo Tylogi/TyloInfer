@@ -28,7 +28,7 @@ struct CsaConfig {
 };
 /** Execute compressed sparse attention and own its numerical policy. */
 class Csa {
-public:
+  public:
     /** Own one layer's cache and transactional checkpoint as copyable tensor handles. */
     struct State {
         State() = default;
@@ -45,7 +45,8 @@ public:
         std::int64_t speculative_position = -1, speculative_compressed_length = 0, speculative_partial_length = 0;
         std::int64_t prefilled_global_end = -1;
         bool speculative_pending = false, replay_local_window = false;
-    private:
+
+      private:
         friend class Csa;
         std::vector<Tensor> failed;
     };
@@ -80,9 +81,10 @@ public:
     /** Publish compressed source values for causal encoder prefill. */
     void publish_compressed(State&, Shared&, const Tensor& input, std::int64_t position) const;
     /** Run attention and advance numerical cache state. */
-    Tensor forward(State&, Shared&, const Tensor& input, const Tensor& positions,
-        std::int64_t position, const Tensor& sequence_lengths = {}, bool truncated_local = false) const;
-private:
+    Tensor forward(State&, Shared&, const Tensor& input, const Tensor& positions, std::int64_t position,
+                   const Tensor& sequence_lengths = {}, bool truncated_local = false) const;
+
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

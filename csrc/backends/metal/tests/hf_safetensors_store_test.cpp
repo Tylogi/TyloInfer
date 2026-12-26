@@ -59,8 +59,7 @@ void write_fixture(const std::filesystem::path& root) {
     json weight_map = json::object();
     std::uint64_t offset = 0;
     for (const auto& part : kParts) {
-        const auto name = "layers.0.ffn.experts.0." +
-            std::string(part.suffix);
+        const auto name = "layers.0.ffn.experts.0." + std::string(part.suffix);
         header[name] = {
             {"dtype", part.dtype},
             {"shape", {part.shape[0], part.shape[1]}},
@@ -80,10 +79,7 @@ void write_fixture(const std::filesystem::path& root) {
     shard.write(header_text.data(), static_cast<std::streamsize>(header_text.size()));
     std::vector<char> chunk(1 << 20);
     for (const auto& part : kParts) {
-        std::fill(
-            chunk.begin(),
-            chunk.end(),
-            static_cast<char>(std::to_integer<unsigned char>(part.fill)));
+        std::fill(chunk.begin(), chunk.end(), static_cast<char>(std::to_integer<unsigned char>(part.fill)));
         std::size_t remaining = part.bytes;
         while (remaining != 0) {
             const auto count = std::min(remaining, chunk.size());
@@ -97,16 +93,12 @@ void write_fixture(const std::filesystem::path& root) {
         {"metadata", {{"total_size", offset}}},
         {"weight_map", std::move(weight_map)},
     };
-    std::ofstream index_stream(
-        root / "model.safetensors.index.json",
-        std::ios::binary);
+    std::ofstream index_stream(root / "model.safetensors.index.json", std::ios::binary);
     index_stream << index.dump();
     require(static_cast<bool>(index_stream), "cannot write Safetensors index fixture");
 }
 
-void check_part(
-    std::span<const std::byte> part,
-    const Part& expected) {
+void check_part(std::span<const std::byte> part, const Part& expected) {
     require(part.size() == expected.bytes, "expert part size mismatch");
     require(!part.empty(), "expert part is empty");
     require(part.front() == expected.fill, "expert part prefix mismatch");
@@ -116,41 +108,37 @@ void check_part(
 } // namespace
 
 int main() {
-    auto root = std::filesystem::temp_directory_path() /
-        ("mfq-hf-store-test-" + std::to_string(::getpid()));
+    auto root = std::filesystem::temp_directory_path() / ("mfq-hf-store-test-" + std::to_string(::getpid()));
     try {
         write_fixture(root);
         auto checkpoint = std::make_shared<tyloi::metal::HfSafetensorStore>(root);
         tyloi::metal::MlxNativeMxfp4ExpertStore store(
-            checkpoint,
-            std::vector<std::string>{"model.block.0"},
-            1,
-            4096,
-            2048,
-            [](std::string_view canonical) {
+            checkpoint, std::vector<std::string>{"model.block.0"}, 1, 4096, 2048, [](std::string_view canonical) {
                 const auto expert = canonical.find(".mlp.experts.0.");
                 if (expert == std::string_view::npos) {
                     return std::string(canonical);
                 }
-                const auto suffix = canonical.substr(
-                    expert + std::string_view(".mlp.experts.0.").size());
+                const auto suffix = canonical.substr(expert + std::string_view(".mlp.experts.0.").size());
                 const auto source = [&]() -> std::string_view {
-                    if (suffix == "gate.weight_scale") return "w1.scale";
-                    if (suffix == "down.weight_scale") return "w2.scale";
-                    if (suffix == "up.weight_scale") return "w3.scale";
-                    if (suffix == "gate.weight") return "w1.weight";
-                    if (suffix == "down.weight") return "w2.weight";
-                    if (suffix == "up.weight") return "w3.weight";
+                    if (suffix == "gate.weight_scale")
+                        return "w1.scale";
+                    if (suffix == "down.weight_scale")
+                        return "w2.scale";
+                    if (suffix == "up.weight_scale")
+                        return "w3.scale";
+                    if (suffix == "gate.weight")
+                        return "w1.weight";
+                    if (suffix == "down.weight")
+                        return "w2.weight";
+                    if (suffix == "up.weight")
+                        return "w3.weight";
                     return {};
                 }();
-                return source.empty()
-                    ? std::string(canonical)
-                    : "layers.0.ffn.experts.0." + std::string(source);
+                return source.empty() ? std::string(canonical) : "layers.0.ffn.experts.0." + std::string(source);
             });
         require(store.checkpoint().shard_count() == 1, "shard count mismatch");
         require(store.checkpoint().tensor_count() == 6, "tensor count mismatch");
-        const auto expected_bytes = 3 * (2048 * 128) +
-            2 * (2048 * 2048) + 4096 * 1024;
+        const auto expected_bytes = 3 * (2048 * 128) + 2 * (2048 * 2048) + 4096 * 1024;
         require(store.slot_bytes() == expected_bytes, "slot byte count mismatch");
 
         std::vector<std::byte> slot(store.slot_bytes());
@@ -169,14 +157,15 @@ int main() {
         for (std::size_t part = 0; part < scattered.size(); ++part) {
             scattered[part].resize(kParts[part].bytes);
         }
-        const auto scatter_stats = store.load_scatter(0, 0, {
-            .w1_scale = scattered[0],
-            .w2_scale = scattered[1],
-            .w3_scale = scattered[2],
-            .w1_weight = scattered[3],
-            .w2_weight = scattered[4],
-            .w3_weight = scattered[5],
-        });
+        const auto scatter_stats = store.load_scatter(0, 0,
+                                                      {
+                                                          .w1_scale = scattered[0],
+                                                          .w2_scale = scattered[1],
+                                                          .w3_scale = scattered[2],
+                                                          .w1_weight = scattered[3],
+                                                          .w2_weight = scattered[4],
+                                                          .w3_weight = scattered[5],
+                                                      });
         require(scatter_stats.bytes == slot.size(), "scatter byte count mismatch");
         require(scatter_stats.read_calls == 2, "scatter load was not coalesced");
         for (std::size_t part = 0; part < scattered.size(); ++part) {
@@ -196,16 +185,10 @@ int main() {
         const auto gate_stats = store.load_gate_scatter(0, 0, phased);
         const auto up_stats = store.load_up_scatter(0, 0, phased);
         const auto down_stats = store.load_down_scatter(0, 0, phased);
-        require(
-            scale_stats.read_calls + gate_stats.read_calls +
-                    up_stats.read_calls + down_stats.read_calls ==
-                4,
-            "phased expert read count mismatch");
-        require(
-            scale_stats.bytes + gate_stats.bytes + up_stats.bytes +
-                    down_stats.bytes ==
-                slot.size(),
-            "phased expert byte count mismatch");
+        require(scale_stats.read_calls + gate_stats.read_calls + up_stats.read_calls + down_stats.read_calls == 4,
+                "phased expert read count mismatch");
+        require(scale_stats.bytes + gate_stats.bytes + up_stats.bytes + down_stats.bytes == slot.size(),
+                "phased expert byte count mismatch");
         for (std::size_t part = 0; part < scattered.size(); ++part) {
             check_part(scattered[part], kParts[part]);
         }
@@ -215,8 +198,7 @@ int main() {
         return 0;
     } catch (const std::exception& error) {
         std::filesystem::remove_all(root);
-        std::cerr << "HF Safetensors SSD expert store failed: "
-                  << error.what() << '\n';
+        std::cerr << "HF Safetensors SSD expert store failed: " << error.what() << '\n';
         return 1;
     }
 }

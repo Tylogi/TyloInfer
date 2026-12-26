@@ -36,10 +36,7 @@ struct MlxQuantizedRowStoreStats {
     std::size_t cache_limit_bytes = 0;
 
     double hit_rate() const noexcept {
-        return row_requests == 0
-            ? 0.0
-            : static_cast<double>(cache_hits) /
-                static_cast<double>(row_requests);
+        return row_requests == 0 ? 0.0 : static_cast<double>(cache_hits) / static_cast<double>(row_requests);
     }
 };
 
@@ -50,14 +47,9 @@ struct MlxQuantizedRowStoreStats {
 // LRU lock across I/O. NINT keeps only selectors, rank checkpoints and selected
 // packed rows; the common row kernel decodes the requested batch on the GPU.
 class MlxQuantizedRowStore {
-public:
-    MlxQuantizedRowStore(
-        const MfqContainer& model,
-        std::string record,
-        std::int64_t expected_rows,
-        int expected_width,
-        std::size_t cache_rows,
-        std::size_t io_workers = 8);
+  public:
+    MlxQuantizedRowStore(const MfqContainer& model, std::string record, std::int64_t expected_rows, int expected_width,
+                         std::size_t cache_rows, std::size_t io_workers = 8);
     ~MlxQuantizedRowStore();
 
     MlxQuantizedRowStore(const MlxQuantizedRowStore&) = delete;
@@ -74,7 +66,7 @@ public:
     MlxQuantizedRowStoreStats stats() const;
     void clear();
 
-private:
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

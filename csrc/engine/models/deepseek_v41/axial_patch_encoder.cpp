@@ -17,43 +17,50 @@ namespace tyloi::cuda::axial_patch_vision {
 namespace {
 using vision::RmsNorm;
 
-weights::BiasWeight affine(const ::tyloi::weights::Loader& loader,
-              const std::string& prefix, std::int64_t input, std::int64_t output) {
+weights::BiasWeight affine(const ::tyloi::weights::Loader& loader, const std::string& prefix, std::int64_t input,
+                           std::int64_t output) {
     auto result = loader.affine(prefix + ".weight", prefix + ".bias");
     if (!(result.weight.size(1) == input && result.weight.size(0) == output))
         throw std::runtime_error("axial patch vision affine geometry mismatch: " + prefix);
     return result;
 }
 
-RmsNorm norm(const ::tyloi::weights::Loader& loader,
-             const std::string& name, std::int64_t width, double epsilon) {
+RmsNorm norm(const ::tyloi::weights::Loader& loader, const std::string& name, std::int64_t width, double epsilon) {
     return RmsNorm{loader.norm(name, width), epsilon};
 }
 
 struct BlockWeights {
     RmsNorm norm1, norm2;
     weights::BiasWeight qkv, output, gate_up, down;
-    template<class F> void visit_tensors(F visit) const {
-        norm1.visit_tensors(visit); norm2.visit_tensors(visit);
-        ::tyloi::weights::fields::tensors(qkv, visit); ::tyloi::weights::fields::tensors(output, visit);
-        ::tyloi::weights::fields::tensors(gate_up, visit); ::tyloi::weights::fields::tensors(down, visit);
+    template <class F> void visit_tensors(F visit) const {
+        norm1.visit_tensors(visit);
+        norm2.visit_tensors(visit);
+        ::tyloi::weights::fields::tensors(qkv, visit);
+        ::tyloi::weights::fields::tensors(output, visit);
+        ::tyloi::weights::fields::tensors(gate_up, visit);
+        ::tyloi::weights::fields::tensors(down, visit);
     }
     void to_device(::tyloi::Device device) {
-        norm1.to_device(device); norm2.to_device(device);
-        ::tyloi::weights::fields::to_device(qkv, device); ::tyloi::weights::fields::to_device(output, device);
-        ::tyloi::weights::fields::to_device(gate_up, device); ::tyloi::weights::fields::to_device(down, device);
+        norm1.to_device(device);
+        norm2.to_device(device);
+        ::tyloi::weights::fields::to_device(qkv, device);
+        ::tyloi::weights::fields::to_device(output, device);
+        ::tyloi::weights::fields::to_device(gate_up, device);
+        ::tyloi::weights::fields::to_device(down, device);
     }
 };
 
 struct AlignerWeights {
     RmsNorm norm;
     weights::BiasWeight input, output;
-    template<class F> void visit_tensors(F visit) const {
-        norm.visit_tensors(visit); ::tyloi::weights::fields::tensors(input, visit);
+    template <class F> void visit_tensors(F visit) const {
+        norm.visit_tensors(visit);
+        ::tyloi::weights::fields::tensors(input, visit);
         ::tyloi::weights::fields::tensors(output, visit);
     }
     void to_device(::tyloi::Device device) {
-        norm.to_device(device); ::tyloi::weights::fields::to_device(input, device);
+        norm.to_device(device);
+        ::tyloi::weights::fields::to_device(input, device);
         ::tyloi::weights::fields::to_device(output, device);
     }
 };
@@ -68,8 +75,8 @@ StepSequence<Tensor> Encoder::encode(Tensor patches, int height, int width) cons
     if (!patches || !patches.defined())
         throw std::invalid_argument("axial patch vision patch geometry mismatch");
     if (patches.dim() == 4) {
-        if (patches.size(0) != count || patches.size(1) != 3 ||
-            patches.size(2) != config_.patch_size || patches.size(3) != config_.patch_size)
+        if (patches.size(0) != count || patches.size(1) != 3 || patches.size(2) != config_.patch_size ||
+            patches.size(3) != config_.patch_size)
             throw std::invalid_argument("axial patch vision expects [patches, 3, size, size]");
         patches = tyloi::ops::reshape(patches, {count, config_.patch_width()});
     }
@@ -78,8 +85,9 @@ StepSequence<Tensor> Encoder::encode(Tensor patches, int height, int width) cons
     const auto host = loader_.for_layer(::tyloi::Device(::tyloi::kCPU));
     if (patches.scalar_type() != ::tyloi::kFloat16)
         patches = tyloi::ops::cast(patches, ::tyloi::kFloat16);
-    const auto activations = std::size_t(count) * std::size_t(std::max(6 * hidden, 2 * config_.intermediate)) * sizeof(float)
-        + (std::size_t(32) << 20);
+    const auto activations =
+        std::size_t(count) * std::size_t(std::max(6 * hidden, 2 * config_.intermediate)) * sizeof(float) +
+        (std::size_t(32) << 20);
     ::tyloi::Tensor value;
     {
         auto patch = affine(host, "vision.patch_embedding", config_.patch_width(), hidden);
@@ -98,17 +106,17 @@ StepSequence<Tensor> Encoder::encode(Tensor patches, int height, int width) cons
     positions.reserve(std::size_t(count) * 2);
     for (int row = 0; row < height; ++row)
         for (int column = 0; column < width; ++column) {
-            positions.push_back(row); positions.push_back(column);
+            positions.push_back(row);
+            positions.push_back(column);
         }
     for (std::int64_t layer = 0; layer < config_.layers; ++layer) {
         const auto prefix = "vision.block." + std::to_string(layer);
-        BlockWeights block{
-            norm(host, prefix + ".norm1.weight", hidden, config_.rms_eps),
-            norm(host, prefix + ".norm2.weight", hidden, config_.rms_eps),
-            affine(host, prefix + ".attention.qkv", hidden, 3 * hidden),
-            affine(host, prefix + ".attention.output", hidden, hidden),
-            affine(host, prefix + ".mlp.gate_up", hidden, 2 * config_.intermediate),
-            affine(host, prefix + ".mlp.down", config_.intermediate, hidden)};
+        BlockWeights block{norm(host, prefix + ".norm1.weight", hidden, config_.rms_eps),
+                           norm(host, prefix + ".norm2.weight", hidden, config_.rms_eps),
+                           affine(host, prefix + ".attention.qkv", hidden, 3 * hidden),
+                           affine(host, prefix + ".attention.output", hidden, hidden),
+                           affine(host, prefix + ".mlp.gate_up", hidden, 2 * config_.intermediate),
+                           affine(host, prefix + ".mlp.down", config_.intermediate, hidden)};
         co_yield tyloi::Workspace{::tyloi::weights::fields::bytes(block) + activations};
         ::tyloi::Tensor output;
         {
@@ -145,10 +153,9 @@ StepSequence<Tensor> Encoder::encode(Tensor patches, int height, int width) cons
         const auto ratio = int(config_.downsample_ratio);
         const auto grid = tyloi::models::axial_patch_vision::aligned_grid(height, width, ratio);
         const auto indices = tyloi::models::axial_patch_vision::gather_indices(height, width, ratio);
-        AlignerWeights weights{
-            norm(host, "vision.output_norm.weight", hidden, config_.rms_eps),
-            affine(host, "vision.aligner.input", hidden * ratio * ratio, config_.output_hidden),
-            affine(host, "vision.aligner.output", config_.output_hidden, config_.output_hidden)};
+        AlignerWeights weights{norm(host, "vision.output_norm.weight", hidden, config_.rms_eps),
+                               affine(host, "vision.aligner.input", hidden * ratio * ratio, config_.output_hidden),
+                               affine(host, "vision.aligner.output", config_.output_hidden, config_.output_hidden)};
         co_yield tyloi::Workspace{::tyloi::weights::fields::bytes(weights) + activations};
         ::tyloi::Tensor output;
         {
@@ -178,7 +185,7 @@ StepSequence<Tensor> Encoder::encode(Tensor patches, int height, int width) cons
 Encoder Encoder::load(const weights::Loader& loader, const Config& config) {
     config.validate();
     for (const auto* name : {"vision.patch_embedding.weight", "vision.output_norm.weight",
-            "vision.aligner.input.weight", "vision.aligner.output.weight"}) {
+                             "vision.aligner.input.weight", "vision.aligner.output.weight"}) {
         if (!loader.has(name))
             throw std::runtime_error(std::string("axial patch vision tensor missing: ") + name);
     }

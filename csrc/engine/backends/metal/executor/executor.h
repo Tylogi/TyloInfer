@@ -7,7 +7,7 @@ namespace tyloi::metal {
 class Stream;
 
 class Executor final : public tyloi::Executor {
-public:
+  public:
     explicit Executor(std::shared_ptr<Stream> stream);
     ~Executor() override = default;
     Executor(const Executor&) = delete;
@@ -27,7 +27,7 @@ public:
     Stream& stream() const noexcept { return *stream_; }
     static Executor& current();
 
-private:
+  private:
     void require_current(const char* operation) const;
     std::shared_ptr<Stream> stream_;
 };

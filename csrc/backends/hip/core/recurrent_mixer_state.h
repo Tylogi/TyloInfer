@@ -20,9 +20,7 @@ struct RecurrentMixerState {
     mfq_tensor_backend::Tensor speculative_recurrent;
     bool speculative_pending = false;
 
-    bool defined() const noexcept {
-        return convolution.defined() && recurrent.defined();
-    }
+    bool defined() const noexcept { return convolution.defined() && recurrent.defined(); }
 
     // Zero the warmed state for a new batch, reallocating when its geometry
     // changed. Native graph warmup keeps the storage addresses stable.
@@ -39,8 +37,7 @@ struct RecurrentMixerState {
 
     // Snapshot the confirmed state before a speculative window is evaluated.
     void checkpoint() {
-        speculative_convolution =
-            snapshot(std::move(speculative_convolution), convolution);
+        speculative_convolution = snapshot(std::move(speculative_convolution), convolution);
         speculative_recurrent = snapshot(std::move(speculative_recurrent), recurrent);
         speculative_pending = true;
     }
@@ -50,8 +47,7 @@ struct RecurrentMixerState {
     // The owner commits or discards that result; restore() applies only to
     // the full snapshot produced by checkpoint().
     void checkpoint_convolution() {
-        speculative_convolution =
-            snapshot(std::move(speculative_convolution), convolution);
+        speculative_convolution = snapshot(std::move(speculative_convolution), convolution);
         speculative_recurrent = mfq_tensor_backend::Tensor();
         speculative_pending = true;
     }
@@ -70,10 +66,9 @@ struct RecurrentMixerState {
     }
 
   private:
-    static mfq_tensor_backend::Tensor
-    snapshot(mfq_tensor_backend::Tensor saved, const mfq_tensor_backend::Tensor& state) {
-        if (!saved.defined() || saved.sizes() != state.sizes() ||
-            saved.scalar_type() != state.scalar_type())
+    static mfq_tensor_backend::Tensor snapshot(mfq_tensor_backend::Tensor saved,
+                                               const mfq_tensor_backend::Tensor& state) {
+        if (!saved.defined() || saved.sizes() != state.sizes() || saved.scalar_type() != state.scalar_type())
             return state.clone();
         saved.copy_(state);
         return saved;

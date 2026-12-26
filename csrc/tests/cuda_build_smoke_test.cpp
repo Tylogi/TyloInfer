@@ -27,9 +27,7 @@ void check_deterministic_mode() {
     namespace mtp = engine::mtp;
     models::qwen4::Predictor predictor;
     mtp::PolicyState state;
-    const auto policy = [&](int maximum) {
-        return mtp::make_depth_policy(predictor, maximum, state, {});
-    };
+    const auto policy = [&](int maximum) { return mtp::make_depth_policy(predictor, maximum, state, {}); };
     cuda::env_clear(cuda::deterministic_option);
     cuda::env_clear("TYLOINFER_MTP_FIXED_DRAFT_DEPTH");
     cuda::env_set("TYLOINFER_MOE_RAM_PCIE_FRACTION", "0.5");
@@ -52,8 +50,13 @@ void check_deterministic_mode() {
     for (const auto* bad : {"-1", "8", "2x", "999999999999"}) {
         cuda::env_set("TYLOINFER_MTP_FIXED_DRAFT_DEPTH", bad);
         bool rejected = false;
-        try { (void)policy(1); } catch (const std::invalid_argument&) { rejected = true; }
-        if (!rejected) throw std::runtime_error("invalid fixed depth accepted");
+        try {
+            (void)policy(1);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        if (!rejected)
+            throw std::runtime_error("invalid fixed depth accepted");
     }
 
     cuda::env_clear("TYLOINFER_MTP_FIXED_DRAFT_DEPTH");
@@ -70,7 +73,7 @@ void check_deterministic_mode() {
 void check_probes() {
     using namespace tyloi;
     const auto dir = std::filesystem::temp_directory_path() /
-        ("tyloi-d1-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+                     ("tyloi-d1-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     struct ProbeGuard {
         const std::filesystem::path& dir;
         std::optional<std::string> mode;
@@ -78,22 +81,28 @@ void check_probes() {
             std::error_code error;
             std::filesystem::remove_all(dir, error);
             try {
-                if (mode) cuda::env_set("TYLOINFER_QSA_CACHE_MODE", mode->c_str());
-                else cuda::env_clear("TYLOINFER_QSA_CACHE_MODE");
-            } catch (const std::exception& e) { std::cerr << e.what() << '\n'; }
+                if (mode)
+                    cuda::env_set("TYLOINFER_QSA_CACHE_MODE", mode->c_str());
+                else
+                    cuda::env_clear("TYLOINFER_QSA_CACHE_MODE");
+            } catch (const std::exception& e) {
+                std::cerr << e.what() << '\n';
+            }
         }
     };
     const auto* mode = cuda::env_lookup("TYLOINFER_QSA_CACHE_MODE");
-    if (!std::filesystem::create_directory(dir)) throw std::runtime_error("D1 probe directory already exists");
+    if (!std::filesystem::create_directory(dir))
+        throw std::runtime_error("D1 probe directory already exists");
     ProbeGuard guard{dir, mode ? std::optional<std::string>(mode) : std::nullopt};
     const auto cfg = dir / "config.json";
     const auto other = dir / "other.mfq";
     std::ofstream(other) << "MFQ";
-    const std::string valid = R"({"architectures":["D1Model"],"model_type":"lfm3_vl","text_config":{"model_type":"lfm3"}})";
-    for (const auto& bad : {std::string(1u << 20, ' ') + valid, std::string("{"),
-            std::string(R"({"architectures":["D1Model"],"model_type":null})"),
-            std::string(R"({"architectures":null})"),
-            std::string(R"({"architectures":["D1Model"],"model_type":"lfm3_vl","text_config":{"model_type":null}})")}) {
+    const std::string valid =
+        R"({"architectures":["D1Model"],"model_type":"lfm3_vl","text_config":{"model_type":"lfm3"}})";
+    for (const auto& bad :
+         {std::string(1u << 20, ' ') + valid, std::string("{"),
+          std::string(R"({"architectures":["D1Model"],"model_type":null})"), std::string(R"({"architectures":null})"),
+          std::string(R"({"architectures":["D1Model"],"model_type":"lfm3_vl","text_config":{"model_type":null}})")}) {
         std::ofstream(cfg) << bad;
         if (models::lfm3::d1::has_model_config(dir) || models::lfm3::d1::has_model_config(other))
             throw std::runtime_error("invalid D1 probe matched");
@@ -102,7 +111,8 @@ void check_probes() {
     if (!models::lfm3::d1::has_model_config(dir) || models::lfm3::d1::has_model_config(other))
         throw std::runtime_error("D1 probe ignored checkpoint identity");
     cuda::env_set("TYLOINFER_QSA_CACHE_MODE", "");
-    if (cuda::qsa_fixed_cache_precision(8)) throw std::runtime_error("empty QSA mode forced precision");
+    if (cuda::qsa_fixed_cache_precision(8))
+        throw std::runtime_error("empty QSA mode forced precision");
     const std::int64_t layers[]{1};
     const auto plan = models::qwen4::target_tap_plan;
     models::TargetTaps taps(layers, plan.streams(4), Device(kCPU));
@@ -116,7 +126,8 @@ int main() try {
     check_deterministic_mode();
     check_probes();
     int devices = 0;
-    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) return 77;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0)
+        return 77;
     tyloi::cuda::Executor executor({}, 0);
     auto scope = executor.enter();
     const auto options = tyloi::TensorOptions().device(tyloi::Device(tyloi::kCUDA, 0)).dtype(tyloi::kFloat32);
@@ -135,7 +146,8 @@ int main() try {
     for (float v : {-INFINITY, INFINITY, NAN}) {
         auto invalid = tyloi::cuda::tensor(std::vector<float>{v, v}, options).reshape({1, 2});
         auto token = sample_softmax_cuda(invalid, tyloi::cuda::zeros({1}, options), 1).cpu().item<std::int64_t>();
-        if (token < 0 || token >= 2) throw std::runtime_error("invalid softmax fallback");
+        if (token < 0 || token >= 2)
+            throw std::runtime_error("invalid softmax fallback");
     }
     auto q = tyloi::cuda::ones({1, 1, 1, 32}, options);
     auto gate = tyloi::cuda::zeros({1, 1, 1}, options);

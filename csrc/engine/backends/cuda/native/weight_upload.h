@@ -17,7 +17,7 @@ namespace tyloi::cuda {
 // The caller owns the device destination and the submission stream. Each
 // host slot remains live through its last DMA read.
 class WeightUploadStaging {
-public:
+  public:
     static constexpr std::size_t chunk_bytes = 4u << 20;
 
     explicit WeightUploadStaging(int device) : device_(device) {}
@@ -25,14 +25,19 @@ public:
     WeightUploadStaging& operator=(const WeightUploadStaging&) = delete;
 
     ~WeightUploadStaging() {
-        for (auto& slot : slots_) if (slot.pending) {
-            // Preserve the original exception if a reader failed during upload.
-            try { slot.copied->synchronize(); } catch (const Error&) {}
-        }
+        for (auto& slot : slots_)
+            if (slot.pending) {
+                // Preserve the original exception if a reader failed during upload.
+                try {
+                    slot.copied->synchronize();
+                } catch (const Error&) {
+                }
+            }
     }
 
     void prepare(std::size_t maximum) {
-        if (slot_count_ || !maximum) return;
+        if (slot_count_ || !maximum)
+            return;
         const DeviceGuard guard(device_);
         const auto size = static_cast<std::int64_t>(std::min(maximum, chunk_bytes));
         const auto options = TensorOptions{}.device(kCPU).dtype(kUInt8);
@@ -40,23 +45,24 @@ public:
             for (auto& slot : slots_)
                 slot.bytes = cuda::empty({size}, options.pinned_memory(true));
         } catch (const ResourceExhausted&) {
-            for (auto& slot : slots_) slot.bytes = {};
+            for (auto& slot : slots_)
+                slot.bytes = {};
             slots_.front().bytes = cuda::empty({size}, options);
             slot_count_ = 1;
             return;
         }
-        for (auto& slot : slots_) slot.copied.emplace();
+        for (auto& slot : slots_)
+            slot.copied.emplace();
         slot_count_ = slots_.size();
     }
 
-    std::size_t allocated_bytes() const {
-        return slot_count_ ? slot_count_ * slots_.front().bytes.nbytes() : 0;
-    }
+    std::size_t allocated_bytes() const { return slot_count_ ? slot_count_ * slots_.front().bytes.nbytes() : 0; }
 
-    template<class Read>
-    void upload(std::byte* destination, std::size_t bytes, cudaStream_t stream, Read read) {
-        if (!bytes) return;
-        if (!slot_count_) throw std::logic_error("weight upload staging is not prepared");
+    template <class Read> void upload(std::byte* destination, std::size_t bytes, cudaStream_t stream, Read read) {
+        if (!bytes)
+            return;
+        if (!slot_count_)
+            throw std::logic_error("weight upload staging is not prepared");
         const DeviceGuard guard(device_);
         const auto chunk = slots_.front().bytes.nbytes();
         for (std::size_t offset = 0; offset < bytes;) {
@@ -66,11 +72,12 @@ public:
             wait(slot);
             auto* input = slot.bytes.data_ptr<std::byte>();
             read(offset, input, count);
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(
-                destination + offset, input, count, cudaMemcpyHostToDevice, stream));
+            TYLOINFER_NATIVE_CUDA_CHECK(
+                cudaMemcpyAsync(destination + offset, input, count, cudaMemcpyHostToDevice, stream));
             if (slot.copied) {
-                try { slot.copied->record(stream); }
-                catch (...) {
+                try {
+                    slot.copied->record(stream);
+                } catch (...) {
                     (void)cudaStreamSynchronize(stream);
                     throw;
                 }
@@ -83,16 +90,18 @@ public:
     }
 
     void finish() {
-        for (auto& slot : slots_) wait(slot);
+        for (auto& slot : slots_)
+            wait(slot);
     }
 
     void reset() {
         finish();
-        for (auto& slot : slots_) slot = {};
+        for (auto& slot : slots_)
+            slot = {};
         slot_count_ = next_ = 0;
     }
 
-private:
+  private:
     struct Slot {
         DenseTensor bytes;
         std::optional<Event> copied;
@@ -100,7 +109,8 @@ private:
     };
 
     static void wait(Slot& slot) {
-        if (!slot.pending) return;
+        if (!slot.pending)
+            return;
         slot.copied->synchronize();
         slot.pending = false;
     }

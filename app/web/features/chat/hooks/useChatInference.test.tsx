@@ -9,12 +9,17 @@ const context = vi.hoisted(() => {
   return {
     runtime,
     instances: [{ model: 'model', state: 'ready', mtp_supported: true, mtp_available: true }],
-    selectedModel: 'model', models: [], capabilities: null, realtime: null,
+    selectedModel: 'model',
+    models: [],
+    capabilities: null,
+    realtime: null,
   };
 });
 const settings = { ...DEFAULT_SETTINGS };
 vi.mock('../../../app/RuntimeProvider', () => ({ useRuntime: () => context }));
-vi.mock('../../settings/SettingsProvider', () => ({ useSettings: () => ({ settings, updateSettings: vi.fn() }) }));
+vi.mock('../../settings/SettingsProvider', () => ({
+  useSettings: () => ({ settings, updateSettings: vi.fn() }),
+}));
 
 beforeEach(() => {
   Object.assign(settings, DEFAULT_SETTINGS);
@@ -46,17 +51,25 @@ it('never forwards an unavailable or hidden effort after switching models', () =
   settings.inheritModelDefaults = false;
   settings.enableThinking = true;
   settings.reasoningEffort = 'max';
-  context.runtime = { model: 'model', chat_template_capabilities: {
-    thinking: { supported: false }, reasoning_effort: { supported: true, values: ['high', 'max'] },
-  } };
+  context.runtime = {
+    model: 'model',
+    chat_template_capabilities: {
+      thinking: { supported: false },
+      reasoning_effort: { supported: true, values: ['high', 'max'] },
+    },
+  };
   const view = renderHook(() => useChatInference('text'));
   expect(view.result.current.sampling.reasoning_effort).toBe('max');
   context.runtime = { ...context.runtime, model: 'previous' };
   view.rerender();
   expect(view.result.current.sampling.reasoning_effort).toBeNull();
-  context.runtime = { model: 'model', chat_template_capabilities: {
-    thinking: { supported: true }, reasoning_effort: { values: ['medium', 'high'] },
-  } };
+  context.runtime = {
+    model: 'model',
+    chat_template_capabilities: {
+      thinking: { supported: true },
+      reasoning_effort: { values: ['medium', 'high'] },
+    },
+  };
   view.rerender();
   expect(view.result.current.sampling.reasoning_effort).toBeNull();
   expect(settings.reasoningEffort).toBe('max');

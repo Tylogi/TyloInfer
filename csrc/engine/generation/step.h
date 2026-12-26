@@ -17,13 +17,22 @@ template <class Release> struct ExecutionCleanup {
     Release release;
     bool pending = true;
     void finish() {
-        if (!std::exchange(pending, false)) return;
-        try { release(); }
-        catch (...) { failure = std::current_exception(); throw; }
+        if (!std::exchange(pending, false))
+            return;
+        try {
+            release();
+        } catch (...) {
+            failure = std::current_exception();
+            throw;
+        }
     }
-    ~ExecutionCleanup() { try { finish(); } catch (...) {} }
+    ~ExecutionCleanup() {
+        try {
+            finish();
+        } catch (...) {
+        }
+    }
 };
-template <class Release>
-ExecutionCleanup(std::exception_ptr&, Release) -> ExecutionCleanup<Release>;
+template <class Release> ExecutionCleanup(std::exception_ptr&, Release) -> ExecutionCleanup<Release>;
 
 } // namespace tyloi::engine

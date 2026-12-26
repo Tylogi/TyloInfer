@@ -9,7 +9,7 @@
 // implementation adopted from src/unicode.cpp
 
 size_t common_utf8_sequence_length(unsigned char first_byte) {
-    const size_t lookup[] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 4 };
+    const size_t lookup[] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 4};
     uint8_t highbits = static_cast<uint8_t>(first_byte) >> 4;
     return lookup[highbits];
 }
@@ -58,10 +58,12 @@ utf8_parse_result common_parse_utf8_codepoint(std::string_view input, size_t off
         if (offset + 3 >= input.size()) {
             return utf8_parse_result(utf8_parse_result::INCOMPLETE);
         }
-        if ((input[offset + 1] & 0xc0) != 0x80 || (input[offset + 2] & 0xc0) != 0x80 || (input[offset + 3] & 0xc0) != 0x80) {
+        if ((input[offset + 1] & 0xc0) != 0x80 || (input[offset + 2] & 0xc0) != 0x80 ||
+            (input[offset + 3] & 0xc0) != 0x80) {
             return utf8_parse_result(utf8_parse_result::INVALID);
         }
-        auto result = ((input[offset] & 0x07) << 18) | ((input[offset + 1] & 0x3f) << 12) | ((input[offset + 2] & 0x3f) << 6) | (input[offset + 3] & 0x3f);
+        auto result = ((input[offset] & 0x07) << 18) | ((input[offset + 1] & 0x3f) << 12) |
+                      ((input[offset + 2] & 0x3f) << 6) | (input[offset + 3] & 0x3f);
         return utf8_parse_result(utf8_parse_result::SUCCESS, result, 4);
     }
 
@@ -69,7 +71,7 @@ utf8_parse_result common_parse_utf8_codepoint(std::string_view input, size_t off
     return utf8_parse_result(utf8_parse_result::INVALID);
 }
 
-bool common_utf8_is_complete(const std::string & s) {
+bool common_utf8_is_complete(const std::string& s) {
     if (s.empty()) {
         return true;
     }
@@ -83,7 +85,7 @@ bool common_utf8_is_complete(const std::string & s) {
     return false;
 }
 
-std::string common_unicode_cpts_to_utf8(const std::vector<uint32_t> & cps) {
+std::string common_unicode_cpts_to_utf8(const std::vector<uint32_t>& cps) {
     std::string result;
     for (size_t i = 0; i < cps.size(); ++i) {
         result.append(common_unicode_cpt_to_utf8(cps[i]));
@@ -119,6 +121,3 @@ std::string common_unicode_cpt_to_utf8(uint32_t cpt) {
 
     throw std::invalid_argument("invalid codepoint");
 }
-
-
-

@@ -27,18 +27,19 @@ namespace tq_rebinding_detail {
 struct Layer {
     Tensor weight;
 
-    template<class Visit>
-    void visit_tensors(const Visit& visit) { visit(weight); }
+    template <class Visit> void visit_tensors(const Visit& visit) { visit(weight); }
 };
 } // namespace tq_rebinding_detail
 
 inline void verify_tq_weight_rebinding(const TqTable& table, Executor& executor) {
     const auto require = [](bool condition, const char* message) {
-        if (!condition) throw std::runtime_error(message);
+        if (!condition)
+            throw std::runtime_error(message);
     };
     const auto get_tq = [](const Tensor& tensor) -> const encoding::TqTensor& {
         const auto* weight = tensor.representation<encoding::TqTensor>();
-        if (!weight) throw std::runtime_error("rebound projection lost its TQ geometry");
+        if (!weight)
+            throw std::runtime_error("rebound projection lost its TQ geometry");
         return *weight;
     };
     const Device device(kCUDA, mfq_current_cuda_device());
@@ -66,9 +67,8 @@ inline void verify_tq_weight_rebinding(const TqTable& table, Executor& executor)
     projections->down = Tensor(encoded->with_buffers(std::span(&replacement, 1)));
     require(get_tq(projections->down).storage() == replacement.storage() &&
                 get_tq(projections->down).storage() != source_weight.storage() &&
-                get_tq(projections->down).byte_offset() == 0 &&
-                projections->down.size(0) == rows && projections->down.size(1) == width &&
-                projections->down.scalar_type() == kFloat16 &&
+                get_tq(projections->down).byte_offset() == 0 && projections->down.size(0) == rows &&
+                projections->down.size(1) == width && projections->down.scalar_type() == kFloat16 &&
                 get_tq(projections->down).layout().words == source_weight.layout().words,
             "TQ buffer replacement changed the layout or retained the old address");
     bool rejected = false;
@@ -86,8 +86,7 @@ inline void verify_tq_weight_rebinding(const TqTable& table, Executor& executor)
     const auto expected = output(original).to(kCPU, kFloat32);
     const auto compare = [&](const DenseTensor& value, const DenseTensor& reference) {
         const auto actual = value.to(kCPU, kFloat32);
-        require(std::equal(actual.data_ptr<float>(), actual.data_ptr<float>() + rows,
-                           reference.data_ptr<float>()),
+        require(std::equal(actual.data_ptr<float>(), actual.data_ptr<float>() + rows, reference.data_ptr<float>()),
                 "TQ projection changed output after its image was replaced");
     };
     compare(output(projections->down), expected);
@@ -112,8 +111,7 @@ inline void verify_tq_weight_rebinding(const TqTable& table, Executor& executor)
             replacement = {};
             borrow();
             require(cache.borrowed_dense_bytes(device) == bytes &&
-                        get_tq(projections->down).storage()->device.is_cpu() &&
-                        projections->down.device() == device,
+                        get_tq(projections->down).storage()->device.is_cpu() && projections->down.device() == device,
                     "unaliased TQ backing could not be loaned as an ordinary encoded projection");
             context->set_memory_limit(old_limit);
             compare(output(projections->down), expected);
@@ -135,10 +133,14 @@ inline void verify_tq_weight_rebinding(const TqTable& table, Executor& executor)
                 output_mailbox.copy_(output(projections->down));
                 warm = capture->finish();
             } catch (...) {
-                if (!capture->retry(std::current_exception())) throw;
+                if (!capture->retry(std::current_exception()))
+                    throw;
                 warm = true;
             }
-            if (warm) { capture->pause(); capture->resume(); }
+            if (warm) {
+                capture->pause();
+                capture->resume();
+            }
         }
         capture->complete();
         capture.reset();
@@ -157,11 +159,13 @@ inline void verify_tq_weight_rebinding(const TqTable& table, Executor& executor)
         weights::Cache cache;
         cache.register_dense(group);
         std::size_t bytes = group->down.backing_nbytes();
-        for (const auto& weight : group->gate_up) bytes += weight.backing_nbytes();
+        for (const auto& weight : group->gate_up)
+            bytes += weight.backing_nbytes();
         const auto input = cuda::full({3, width}, .125, gpu);
         const auto run = [&] {
             return tyloi::ops::Ffn::dense(Tensor(input), group->gate_up, group->down,
-                tyloi::ops::MlpActivation::silu_gated, 0).dense();
+                                          tyloi::ops::MlpActivation::silu_gated, 0)
+                .dense();
         };
         const auto oracle = run().cpu();
         const auto require_same = [&](const DenseTensor& value, const char* message) {
@@ -193,31 +197,33 @@ inline void verify_tq_weight_rebinding(const TqTable& table, Executor& executor)
                     mailbox.copy_(run());
                     repeat = capture->finish();
                 } catch (...) {
-                    if (!capture->retry(std::current_exception())) throw;
+                    if (!capture->retry(std::current_exception()))
+                        throw;
                     repeat = true;
                 }
-                if (repeat) { capture->pause(); capture->resume(); }
+                if (repeat) {
+                    capture->pause();
+                    capture->resume();
+                }
             }
             capture->complete();
             capture.reset();
             if (check_loan) {
                 borrow();
-                require(!cache.has_borrowed_dense(),
-                    "live TQ group Graph lost its two weight owners");
+                require(!cache.has_borrowed_dense(), "live TQ group Graph lost its two weight owners");
             }
             window.run();
-            require_same(mailbox, check_loan ? "live TQ group Graph changed before loan" :
-                "TQ FFN Graph changed after loan restoration");
+            require_same(mailbox, check_loan ? "live TQ group Graph changed before loan"
+                                             : "TQ FFN Graph changed after loan restoration");
         };
         try {
             capture_and_compare(true);
             executor.drain();
             borrow();
-            require(cache.borrowed_dense_bytes(device) == bytes &&
-                    get_tq(group->down).storage()->device.is_cpu() &&
-                    get_tq(group->gate_up[0]).storage()->device.is_cpu() &&
-                    get_tq(group->gate_up[1]).storage()->device.is_cpu(),
-                "idle TQ group plan retained one or more borrowable FFN images");
+            require(cache.borrowed_dense_bytes(device) == bytes && get_tq(group->down).storage()->device.is_cpu() &&
+                        get_tq(group->gate_up[0]).storage()->device.is_cpu() &&
+                        get_tq(group->gate_up[1]).storage()->device.is_cpu(),
+                    "idle TQ group plan retained one or more borrowable FFN images");
             require_same(run(), "mapped TQ group used stale device descriptors");
             cache.restore_dense(device, 0);
             require(!cache.has_borrowed_dense(), "grouped TQ FFN weights were not restored");
@@ -232,8 +238,7 @@ inline void verify_tq_weight_rebinding(const TqTable& table, Executor& executor)
     const auto second_expected = output(second.relocated(device)).to(kCPU, kFloat32);
     std::array<tq_rebinding_detail::Layer, 2> layers{{{host}, {second}}};
     const auto stream = weights::LayerStream::prepare(device, true, layers, {});
-    require(stream->host_bytes() >= host.backing_nbytes() &&
-                get_tq(layers[0].weight).storage()->device == device,
+    require(stream->host_bytes() >= host.backing_nbytes() && get_tq(layers[0].weight).storage()->device == device,
             "TQ streaming did not install device views of the host images");
     for (const auto index : {0, 1, 0}) {
         executor.stage_layer(index);

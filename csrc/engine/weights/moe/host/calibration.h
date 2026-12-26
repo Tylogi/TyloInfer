@@ -10,11 +10,8 @@
 
 namespace tyloi {
 
-inline void start_moe_cpu_calibration(
-    MoeCpuCalibrationState& state,
-    MoeCpuCostModel::Key key,
-    std::function<void()> work,
-    double preparation_ns = 0) {
+inline void start_moe_cpu_calibration(MoeCpuCalibrationState& state, MoeCpuCostModel::Key key,
+                                      std::function<void()> work, double preparation_ns = 0) {
     if (state.busy()) {
         throw std::logic_error("CPU calibration already has pending work");
     }
@@ -24,13 +21,10 @@ inline void start_moe_cpu_calibration(
 }
 
 // An unfinished measurement occupies the CPU; it cannot precede inference.
-inline bool collect_moe_cpu_calibration(
-    MoeCpuCalibrationState& state,
-    MoeCpuCostModel& model,
-    bool wait) {
-    if (!state.busy()) return false;
-    if (!wait && state.pending.wait_for(std::chrono::seconds(0)) !=
-            std::future_status::ready) {
+inline bool collect_moe_cpu_calibration(MoeCpuCalibrationState& state, MoeCpuCostModel& model, bool wait) {
+    if (!state.busy())
+        return false;
+    if (!wait && state.pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
         return true;
     }
     const auto elapsed = state.pending.get();
@@ -40,9 +34,7 @@ inline bool collect_moe_cpu_calibration(
     return false;
 }
 
-inline void reset_moe_cpu_calibration(
-    MoeCpuCalibrationState& state,
-    MoeCpuCostModel& model) {
+inline void reset_moe_cpu_calibration(MoeCpuCalibrationState& state, MoeCpuCostModel& model) {
     collect_moe_cpu_calibration(state, model, true);
     state.jobs_total = 0;
     state.observations_total = 0;

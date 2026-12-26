@@ -15,6 +15,5 @@ bool loaded(std::string_view id);
 std::vector<std::string> loaded_packages();
 // Serialize the final install with library loading; mapped code cannot be replaced.
 bool replace_installation(std::string_view id, const std::function<void()>& commit);
-bool compatible(const TyloInferPluginV1* plugin, std::string_view id,
-    const TyloInferPluginHostV1& host) noexcept;
-}
+bool compatible(const TyloInferPluginV1* plugin, std::string_view id, const TyloInferPluginHostV1& host) noexcept;
+} // namespace tyloi::plugins

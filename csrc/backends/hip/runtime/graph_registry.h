@@ -9,7 +9,7 @@
 
 namespace mfq::cuda {
 class CapturedGraph {
-public:
+  public:
     ~CapturedGraph();
     CapturedGraph(CapturedGraph&&) noexcept;
     CapturedGraph& operator=(CapturedGraph&&) noexcept;
@@ -19,7 +19,8 @@ public:
     bool wait_ms(int timeout_ms) const;
     std::size_t nodes() const;
     bool valid() const;
-private:
+
+  private:
     friend class GraphRegistry;
     CapturedGraph(void* stream, const std::function<void()>& body);
     struct Impl;
@@ -27,18 +28,18 @@ private:
 };
 
 class GraphRegistry {
-public:
+  public:
     explicit GraphRegistry(void* stream) : stream_(stream) {}
-    bool record(std::uint64_t identity, int tokens,
-                const std::function<void()>& body, std::string& error);
+    bool record(std::uint64_t identity, int tokens, const std::function<void()>& body, std::string& error);
     const CapturedGraph* find(std::uint64_t identity, int tokens) const;
     bool launch(std::uint64_t identity, int tokens, int timeout_ms, std::string& error) const;
     std::size_t size() const { return graphs_.size(); }
     std::size_t captures() const { return captures_; }
     void clear() { graphs_.clear(); }
-private:
+
+  private:
     void* stream_;
     std::map<std::pair<std::uint64_t, int>, CapturedGraph> graphs_;
     std::size_t captures_ = 0;
 };
-}
+} // namespace mfq::cuda

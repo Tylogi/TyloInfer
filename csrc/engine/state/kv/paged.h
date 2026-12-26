@@ -14,7 +14,7 @@ namespace tyloi::state {
 class PagedKv {
     struct Identity {};
 
-public:
+  public:
     struct Layout {
         tyloi::Device device{tyloi::DeviceType::cuda, 0};
         int64_t heads = 0;
@@ -29,7 +29,7 @@ public:
         Sequence(Sequence&&) noexcept = default;
         Sequence& operator=(Sequence&&) noexcept = default;
 
-    private:
+      private:
         friend class PagedKv;
         std::vector<std::int32_t> physical_pages_;
         std::vector<std::uint64_t> page_generations_;
@@ -57,15 +57,14 @@ public:
         int64_t table_updates = 0;
     };
 
-    PagedKv(const std::vector<Layout>& layers, int64_t context, int32_t sequences,
-            bool preallocate);
+    PagedKv(const std::vector<Layout>& layers, int64_t context, int32_t sequences, bool preallocate);
     PagedKv(const PagedKv&) = delete;
     PagedKv& operator=(const PagedKv&) = delete;
 
     using Growth = std::vector<std::pair<Device, std::size_t>>;
     using Requirements = std::vector<std::pair<const Sequence*, int64_t>>;
-    static Growth construction_growth(const std::vector<Layout>& layers, int64_t context,
-                                      int32_t sequences, bool preallocate);
+    static Growth construction_growth(const std::vector<Layout>& layers, int64_t context, int32_t sequences,
+                                      bool preallocate);
     Growth ensure_growth(const Requirements& sequences) const;
 
     bool ensure_tokens(Sequence& sequence, int64_t tokens);
@@ -79,14 +78,12 @@ public:
     tyloi::state::KvView view(size_t layer, const Sequence& sequence) const;
     // Read or write packed logical KV pages without dequantizing or invoking
     // an attention kernel. The tensors have shape [1, heads, tokens, width].
-    std::pair<::tyloi::Tensor, ::tyloi::Tensor>
-    read(const Sequence& sequence, size_t layer, int64_t tokens) const;
-    void write(const Sequence& sequence, size_t layer,
-               const ::tyloi::Tensor& key, const ::tyloi::Tensor& value,
+    std::pair<::tyloi::Tensor, ::tyloi::Tensor> read(const Sequence& sequence, size_t layer, int64_t tokens) const;
+    void write(const Sequence& sequence, size_t layer, const ::tyloi::Tensor& key, const ::tyloi::Tensor& value,
                int64_t tokens) const;
     Stats stats() const noexcept;
 
-private:
+  private:
     static constexpr int64_t kPageSize = 16;
     static constexpr int64_t kPagesPerChunk = 64;
 
@@ -104,8 +101,8 @@ private:
     };
 
     static size_t checked_maximum_pages(int32_t sequences, int64_t pages_per_sequence);
-    static Growth storage_growth(const std::vector<Layout>& layers, size_t maximum_pages,
-                                 size_t current_pages, size_t required_pages);
+    static Growth storage_growth(const std::vector<Layout>& layers, size_t maximum_pages, size_t current_pages,
+                                 size_t required_pages);
     bool validate(const Sequence& sequence) const noexcept;
     KvView layer_view(size_t layer, const Sequence& sequence) const;
     void publish_allocator_metrics() noexcept;

@@ -136,14 +136,14 @@
 #define QUANT_FP8_VALUES 4u
 
 struct QuantFormat {
-  uint32_t ggml_type;      // GGUF tensor type, or a loader's (QUANT_AFFINE_TYPE, QUANT_NVFP4_TYPE, QUANT_FP8_TYPE)
-  uint32_t block_elements; // elements per native block
-  uint32_t block_bytes;    // bytes per native block
-  uint32_t plane0_bytes;   // per row and group of 32
-  uint32_t plane1_bytes;   // per row and group of 32
-  uint32_t meta_bytes;     // per row and meta unit
-  uint32_t meta_groups;    // groups of 32 per meta unit
-  char name[8];            // kernel name suffix
+    uint32_t ggml_type;      // GGUF tensor type, or a loader's (QUANT_AFFINE_TYPE, QUANT_NVFP4_TYPE, QUANT_FP8_TYPE)
+    uint32_t block_elements; // elements per native block
+    uint32_t block_bytes;    // bytes per native block
+    uint32_t plane0_bytes;   // per row and group of 32
+    uint32_t plane1_bytes;   // per row and group of 32
+    uint32_t meta_bytes;     // per row and meta unit
+    uint32_t meta_groups;    // groups of 32 per meta unit
+    char name[8];            // kernel name suffix
 };
 
 QUANT_CONSTANT QuantFormat kQuantFormats[GGUF_FMT_COUNT] = {
@@ -186,34 +186,35 @@ QUANT_CONSTANT QuantFormat kQuantFormats[GGUF_FMT_COUNT] = {
     {QUANT_AFFINE_TYPE(8, 64), 64, 68, 32, 0, 4, 2, "af8g64"},
     {QUANT_AFFINE_TYPE(8, 128), 128, 132, 32, 0, 4, 4, "af8g128"},
     // The loader's native blocks of 256 elements.
-    {QUANT_NVFP4_TYPE, 256, 148, 16, 0, 20, 8, "nvfp4"},   // meta: the 16 E4M3 scales, g
-    {QUANT_FP8_TYPE, 256, 260, 32, 0, 4, 8, "fp8"},        // meta: g
+    {QUANT_NVFP4_TYPE, 256, 148, 16, 0, 20, 8, "nvfp4"}, // meta: the 16 E4M3 scales, g
+    {QUANT_FP8_TYPE, 256, 260, 32, 0, 4, 8, "fp8"},      // meta: g
     // Q5_K's planes with Q4_0's and Q4_1's meta.
-    {6, 32, 22, 16, 4, 2, 1, "q50"},      // plane1: fifth bits; meta: d
-    {7, 32, 24, 16, 4, 4, 1, "q51"},      // plane1: fifth bits; meta: d, m
+    {6, 32, 22, 16, 4, 2, 1, "q50"}, // plane1: fifth bits; meta: d
+    {7, 32, 24, 16, 4, 4, 1, "q51"}, // plane1: fifth bits; meta: d, m
     // 16-bit floats in native blocks of 256 GGUF values; meta: g, which the repack writes.
     {30, 256, 512, 64, 0, 4, 8, "bf16"},
     {1, 256, 512, 64, 0, 4, 8, "f16"},
-    {42, 64, 18, 8, 0, 2, 2, "q20"},      // GGUF's block_q2_0, one d per 64 elements; meta: d
+    {42, 64, 18, 8, 0, 2, 2, "q20"}, // GGUF's block_q2_0, one d per 64 elements; meta: d
 };
 
 // The format that stores a GGUF tensor type (or a loader's);
 // GGUF_FMT_COUNT when none does.
 inline constexpr uint32_t gguf_format_of(uint32_t ggml_type) {
-  for (uint32_t format = 0; format < GGUF_FMT_COUNT; ++format)
-    if (kQuantFormats[format].ggml_type == ggml_type) return format;
-  return GGUF_FMT_COUNT;
+    for (uint32_t format = 0; format < GGUF_FMT_COUNT; ++format)
+        if (kQuantFormats[format].ggml_type == ggml_type)
+            return format;
+    return GGUF_FMT_COUNT;
 }
 
 // Whether a format is MLX affine, and its code bits.
 inline constexpr bool quant_affine_format(uint32_t format) {
-  return format >= GGUF_FMT_AF2G32 && format <= GGUF_FMT_AF8G128;
+    return format >= GGUF_FMT_AF2G32 && format <= GGUF_FMT_AF8G128;
 }
 inline constexpr uint32_t quant_affine_bits(uint32_t format) { return (kQuantFormats[format].ggml_type >> 8) & 0xFF; }
 // Whether a format's native block is the loader's rather than a GGUF type's:
 // the MLX affine formats, NVFP4 and FP8.
 inline constexpr bool quant_loader_format(uint32_t format) {
-  return quant_affine_format(format) || format == GGUF_FMT_NVFP4 || format == GGUF_FMT_FP8;
+    return quant_affine_format(format) || format == GGUF_FMT_NVFP4 || format == GGUF_FMT_FP8;
 }
 // Whether a format's values enter a bf16 matrix multiply exactly, as the
 // Apple9 register tile takes them (kernels/decode/linear_gguf_sgmatrix.metal):
@@ -222,7 +223,7 @@ inline constexpr bool quant_register_format(uint32_t format) { return format != 
 // The MLX affine format of b bits in groups of g; GGUF_FMT_COUNT when none
 // (QUANT_AFFINE_TYPE holds b and g in a byte each).
 inline constexpr uint32_t quant_affine_format_of(uint32_t bits, uint32_t group) {
-  return bits <= 0xFF && group <= 0xFF ? gguf_format_of(QUANT_AFFINE_TYPE(bits, group)) : GGUF_FMT_COUNT;
+    return bits <= 0xFF && group <= 0xFF ? gguf_format_of(QUANT_AFFINE_TYPE(bits, group)) : GGUF_FMT_COUNT;
 }
 
 // The chunk order slot of element e (0..31) of a group.
@@ -237,34 +238,32 @@ inline constexpr uint32_t quant_slot(uint32_t e) { return 8 * ((e >> 2) & 3) + 4
 // tables for a block that fits in one (32 or 64 elements: Q2_0's 64 and the
 // MLX affine formats' groups of 64 too), else a whole 256-input superblock
 // (PQ2_0's 128-input blocks and the groups of 128 too).
-inline constexpr uint32_t quant_column_unit(uint32_t block_elements) {
-  return block_elements > 64 ? 256 : 64;
-}
+inline constexpr uint32_t quant_column_unit(uint32_t block_elements) { return block_elements > 64 ? 256 : 64; }
 
 // Whether the Apple9 register tile (kernels/decode/linear_gguf_sgmatrix.metal)
 // takes a tensor of `columns` inputs in `format`: a format it takes in rows
 // of whole coefficient units, which for a format of several groups per meta
 // unit span four 64-input spans (Q2_K's two), so 256 columns.
 inline constexpr bool quant_register_tensor(uint32_t format, uint64_t columns) {
-  return quant_register_format(format) && columns % (kQuantFormats[format].meta_groups > 1 ? 256 : 64) == 0;
+    return quant_register_format(format) && columns % (kQuantFormats[format].meta_groups > 1 ? 256 : 64) == 0;
 }
 // The inputs of the register tile's coefficient unit in `format`, of which
 // each K partition takes whole ones: one 64-input span for a format of one
 // group per meta unit, else four, and Q2_K's two, whose coefficients per span
 // take twice Q4_K's storage.
 inline constexpr uint32_t quant_register_unit(uint32_t format) {
-  return kQuantFormats[format].meta_groups == 1 ? 64 : format == GGUF_FMT_Q2K ? 128 : 256;
+    return kQuantFormats[format].meta_groups == 1 ? 64 : format == GGUF_FMT_Q2K ? 128 : 256;
 }
 
 // Whether a format stores at least four bits per weight.
 inline constexpr bool quant_four_bits(uint32_t format) {
-  return 2 * kQuantFormats[format].block_bytes >= kQuantFormats[format].block_elements;
+    return 2 * kQuantFormats[format].block_bytes >= kQuantFormats[format].block_elements;
 }
 
 // Index of (row, block) in a [rows / T][blocks][T] plane (blocks = G) or meta
 // plane (blocks = meta units per row).
 inline constexpr uint64_t quant_tile_index(uint32_t row, uint32_t block, uint32_t blocks) {
-  return (uint64_t(row / QUANT_TILE_ROWS) * blocks + block) * QUANT_TILE_ROWS + row % QUANT_TILE_ROWS;
+    return (uint64_t(row / QUANT_TILE_ROWS) * blocks + block) * QUANT_TILE_ROWS + row % QUANT_TILE_ROWS;
 }
 
 #undef QUANT_CONSTANT

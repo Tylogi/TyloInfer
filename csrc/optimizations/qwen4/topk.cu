@@ -11,8 +11,7 @@
 #include <string>
 namespace tyloi::optimizations::qwen4 {
 namespace {
-template<int Count=32>
-__device__ __forceinline__ float warp_sum(float value) {
+template <int Count = 32> __device__ __forceinline__ float warp_sum(float value) {
 #pragma unroll
     for (int offset = Count / 2; offset > 0; offset >>= 1) {
         value += __shfl_down_sync(0xffffffffu, value, offset);
@@ -35,22 +34,19 @@ __device__ __forceinline__ float warp_max(float value) {
 #endif
 }
 
-template <typename scalar_t>
-__device__ __forceinline__ float load_float(const scalar_t * ptr, int index) {
+template <typename scalar_t> __device__ __forceinline__ float load_float(const scalar_t* ptr, int index) {
     return static_cast<float>(ptr[index]);
 }
 
-template <>
-__device__ __forceinline__ float load_float<__half>(const __half * ptr, int index) {
-    return __half2float(*reinterpret_cast<const __half *>(ptr + index));
+template <> __device__ __forceinline__ float load_float<__half>(const __half* ptr, int index) {
+    return __half2float(*reinterpret_cast<const __half*>(ptr + index));
 }
 
 // 256-expert, top-8, unbiased softmax routing. Keep MFQ's original
 // per-lane summation and shuffle-down normalization order.
-template <typename scalar_t, typename Id=int32_t>
-__global__ void __launch_bounds__(32) topk256_kernel(
-        const scalar_t* __restrict__ logits, Id* __restrict__ ids,
-        float* __restrict__ weights, float floor, float scale) {
+template <typename scalar_t, typename Id = int32_t>
+__global__ void __launch_bounds__(32) topk256_kernel(const scalar_t* __restrict__ logits, Id* __restrict__ ids,
+                                                     float* __restrict__ weights, float floor, float scale) {
     cuda::dependent_wait();
     cuda::dependent_release();
     const int lane = threadIdx.x;
@@ -106,7 +102,8 @@ __global__ void __launch_bounds__(32) topk256_kernel(
         for (int offset = 16; offset; offset >>= 1) {
             const unsigned peer = __shfl_xor_sync(0xffffffffu, best, offset);
             const int id = __shfl_xor_sync(0xffffffffu, low, offset);
-            if (peer > best || (peer == best && id < low)) low = id;
+            if (peer > best || (peer == best && id < low))
+                low = id;
             best = max(best, peer);
         }
 #endif
@@ -117,42 +114,47 @@ __global__ void __launch_bounds__(32) topk256_kernel(
         }
 #pragma unroll
         for (int pair = 0; pair < 4; ++pair) {
-            if (expert == pair * 64 + lane) even[pair] = 0;
-            if (expert == pair * 64 + lane + 32) odd[pair] = 0;
+            if (expert == pair * 64 + lane)
+                even[pair] = 0;
+            if (expert == pair * 64 + lane + 32)
+                odd[pair] = 0;
         }
     }
     const float denominator = fmaxf(warp_sum<8>(selected), floor);
-    if (lane < 8) weights[lane] = (selected / denominator) * scale;
+    if (lane < 8)
+        weights[lane] = (selected / denominator) * scale;
 }
 
-}
-template<typename Id>
-static bool select_rows(const void* logits, bool half_input, Id* ids, float* weights,
-        int rows, float scale, cudaStream_t stream) {
-    if (!logits || !ids || !weights || rows < 1 || !std::isfinite(scale)) return false;
+} // namespace
+template <typename Id>
+static bool select_rows(const void* logits, bool half_input, Id* ids, float* weights, int rows, float scale,
+                        cudaStream_t stream) {
+    if (!logits || !ids || !weights || rows < 1 || !std::isfinite(scale))
+        return false;
     if (half_input)
-        launch_dependent(topk256_kernel<__half, Id>, rows, 32, 0, stream,
-            static_cast<const __half*>(logits), ids, weights, 1e-20f, scale);
+        launch_dependent(topk256_kernel<__half, Id>, rows, 32, 0, stream, static_cast<const __half*>(logits), ids,
+                         weights, 1e-20f, scale);
     else
-        launch_dependent(topk256_kernel<float, Id>, rows, 32, 0, stream,
-            static_cast<const float*>(logits), ids, weights, 1e-20f, scale);
+        launch_dependent(topk256_kernel<float, Id>, rows, 32, 0, stream, static_cast<const float*>(logits), ids,
+                         weights, 1e-20f, scale);
     if (cuda::dispatch_trace::enabled()) {
         const void* kernel = half_input ? reinterpret_cast<const void*>(topk256_kernel<__half, Id>)
                                         : reinterpret_cast<const void*>(topk256_kernel<float, Id>);
         cuda::dispatch_trace::record(stream, "qwen4_package_topk", kernel,
-            "rows=" + std::to_string(rows) + " id_bytes=" + std::to_string(sizeof(Id)));
+                                     "rows=" + std::to_string(rows) + " id_bytes=" + std::to_string(sizeof(Id)));
     }
     return true;
 }
-bool topk256_rows_cuda(const void* logits, bool half_input, int32_t* ids, float* weights,
-        int rows, float scale, cudaStream_t stream) {
+bool topk256_rows_cuda(const void* logits, bool half_input, int32_t* ids, float* weights, int rows, float scale,
+                       cudaStream_t stream) {
     return select_rows(logits, half_input, ids, weights, rows, scale, stream);
 }
 bool topk256_cuda(const void* logits, bool half_input, int32_t* ids, float* weights, float scale, cudaStream_t stream) {
     return select_rows(logits, half_input, ids, weights, 1, scale, stream);
 }
-bool topk256_wide_cuda(const void* logits, bool half_input, int64_t* ids, float* weights, float scale, cudaStream_t stream) {
+bool topk256_wide_cuda(const void* logits, bool half_input, int64_t* ids, float* weights, float scale,
+                       cudaStream_t stream) {
     return select_rows(logits, half_input, ids, weights, 1, scale, stream);
 }
 
-}
+} // namespace tyloi::optimizations::qwen4

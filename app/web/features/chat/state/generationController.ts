@@ -1,4 +1,3 @@
-
 import { sessionsApi } from '../../../shared/api/resources/sessions';
 import { ApiError } from '../../../shared/api/client';
 import { streamResponse } from '../../../shared/api/responses';
@@ -49,7 +48,6 @@ interface GenerationServices {
 }
 
 export interface GenerationCallbacks {
-
   onSynchronized: (snapshot: ConversationSnapshot) => void;
 
   onSessionState: (sessionId: string, state: Session['state'], revision: number) => void;
@@ -72,7 +70,8 @@ interface GenerationRun {
 
 const services: GenerationServices = {
   stream: streamResponse,
-  cancel: (sessionId, requestId, signal) => sessionsApi.cancelResponse(sessionId, requestId, signal),
+  cancel: (sessionId, requestId, signal) =>
+    sessionsApi.cancelResponse(sessionId, requestId, signal),
   synchronize: async (sessionId, signal) => {
     const history = sessionsApi.listMessages(sessionId, signal);
     const [session, messages, responses] = await Promise.all([
@@ -88,13 +87,11 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-
 export function isGenerationBusy(phase: GenerationPhase): boolean {
   return (
     phase === 'submitting' || phase === 'streaming' || phase === 'stopping' || phase === 'syncing'
   );
 }
-
 
 export class GenerationController {
   private snapshot: GenerationSnapshot = {
@@ -108,11 +105,13 @@ export class GenerationController {
   private active: GenerationRun | null = null;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(
-    private callbacks: GenerationCallbacks,
-    private dependencies: GenerationServices = services,
-  ) {}
+  private callbacks: GenerationCallbacks;
+  private dependencies: GenerationServices;
 
+  constructor(callbacks: GenerationCallbacks, dependencies: GenerationServices = services) {
+    this.callbacks = callbacks;
+    this.dependencies = dependencies;
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -121,15 +120,15 @@ export class GenerationController {
     };
   };
 
-
   getSnapshot = (): GenerationSnapshot => this.snapshot;
-
 
   getPhase = (): GenerationPhase => this.snapshot.phase;
 
   private publish(update: Partial<GenerationSnapshot>): void {
     this.snapshot = { ...this.snapshot, ...update };
-    this.listeners.forEach((listener) => { listener(); });
+    this.listeners.forEach((listener) => {
+      listener();
+    });
   }
 
   private flush(run: GenerationRun): void {
@@ -156,7 +155,9 @@ export class GenerationController {
         (run.output.tools[payload.index] ?? '') + payload.arguments_delta;
     } else return;
     if (this.snapshot.phase === 'submitting') this.publish({ phase: 'streaming' });
-    this.flushTimer ??= setTimeout(() => { this.flush(run); }, 32);
+    this.flushTimer ??= setTimeout(() => {
+      this.flush(run);
+    }, 32);
   }
 
   private accept(run: GenerationRun): void {
@@ -164,7 +165,6 @@ export class GenerationController {
     run.accepted = true;
     run.onAccepted?.();
   }
-
 
   async start(sessionId: string, request: StreamRequest, onAccepted?: () => void): Promise<void> {
     if (isGenerationBusy(this.snapshot.phase) || this.snapshot.recoveryNeeded) {
@@ -196,9 +196,13 @@ export class GenerationController {
       await this.dependencies.stream(
         sessionId,
         request,
-        (frame) => { this.receive(run, frame); },
+        (frame) => {
+          this.receive(run, frame);
+        },
         run.controller.signal,
-        () => { this.accept(run); },
+        () => {
+          this.accept(run);
+        },
       );
     } catch (error) {
       if (!run.cancelled) run.error = describeError(error);
@@ -210,7 +214,6 @@ export class GenerationController {
       }
     }
   }
-
 
   stop = async (): Promise<void> => {
     const run = this.active;
@@ -225,14 +228,16 @@ export class GenerationController {
     run.cancelPromise = (async () => {
       const controller = new AbortController();
       run.cancellation = controller;
-      const timer = setTimeout(
-        () => { controller.abort(new DOMException('Cancellation timed out', 'TimeoutError')); },
-        5000,
-      );
+      const timer = setTimeout(() => {
+        controller.abort(new DOMException('Cancellation timed out', 'TimeoutError'));
+      }, 5000);
       try {
         await this.dependencies.cancel(run.sessionId, run.id, controller.signal);
       } catch (error) {
-        if (!(error instanceof ApiError && (error.status === 409 || error.code === 'generation_not_found')))
+        if (!(
+          error instanceof ApiError &&
+          (error.status === 409 || error.code === 'generation_not_found')
+        ))
           run.error = describeError(error);
       } finally {
         clearTimeout(timer);
@@ -248,10 +253,9 @@ export class GenerationController {
     this.publish({ phase: 'syncing' });
     const controller = new AbortController();
     run.synchronization = controller;
-    const timer = setTimeout(
-      () => { controller.abort(new DOMException('History synchronization timed out', 'TimeoutError')); },
-      10000,
-    );
+    const timer = setTimeout(() => {
+      controller.abort(new DOMException('History synchronization timed out', 'TimeoutError'));
+    }, 10000);
     try {
       const persisted = await this.dependencies.synchronize(run.sessionId, controller.signal);
       if (this.active !== run) return;
@@ -299,13 +303,11 @@ export class GenerationController {
     }
   }
 
-
   retrySynchronization = async (): Promise<void> => {
     if (this.active && this.snapshot.recoveryNeeded && !isGenerationBusy(this.snapshot.phase)) {
       await this.synchronize(this.active);
     }
   };
-
 
   reset = (): void => {
     const previous = this.active;

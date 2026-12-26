@@ -5,7 +5,9 @@
 #include <array>
 #include <filesystem>
 
-namespace tyloi::cuda { class DecodeStream; }
+namespace tyloi::cuda {
+class DecodeStream;
+}
 
 namespace tyloi::models::dflash2 {
 
@@ -50,7 +52,7 @@ struct State final : MtpState {
 };
 
 class Draft : public Mtp, public ConditionalBlockDraft {
-public:
+  public:
     Draft(const CausalModel& target, Config config, Device device)
         : target(target), config(std::move(config)), device(device) {}
 
@@ -80,8 +82,8 @@ public:
     std::span<const std::int64_t> target_layers() const noexcept override { return config.target_layers; }
     std::int64_t target_context_window() const noexcept override { return config.window; }
     MtpSessionState capture_session_state(const MtpState&, std::int64_t, const Tensor&) const override;
-    std::optional<MtpSessionState> capture_host_session_state(
-        const MtpState&, std::int64_t, const Tensor&) const override;
+    std::optional<MtpSessionState> capture_host_session_state(const MtpState&, std::int64_t,
+                                                              const Tensor&) const override;
     void seed_target_context(MtpState&, const Tensor&, std::int64_t) const override;
     void append_target_context(MtpState&, const Tensor&, std::int64_t) const override;
     bool batches_target_context() const noexcept override { return true; }
@@ -101,16 +103,16 @@ public:
     DenseTensor hidden_norm, final_norm, predecessor, successor, mask_embedding;
     std::vector<Layer> layers;
 
-protected:
+  protected:
     virtual Tensor greedy_window(MtpState&, const Tensor&, int depth) const;
 
-private:
+  private:
     Tensor walk(MtpState&, const Tensor&, int depth, bool probabilities) const;
     StepSequence<Tensor> draft_hidden(MtpState&, const Tensor&, int, bool graph, const Tensor& context) const;
     MtpSessionState capture_snapshot(const MtpState&, std::int64_t, const Tensor&, Device) const;
 };
 
-std::unique_ptr<Draft> load(const CausalModel&, const std::filesystem::path&,
-    Device, std::int64_t hidden, std::int64_t vocabulary, std::int64_t target_layers);
+std::unique_ptr<Draft> load(const CausalModel&, const std::filesystem::path&, Device, std::int64_t hidden,
+                            std::int64_t vocabulary, std::int64_t target_layers);
 
 } // namespace tyloi::models::dflash2

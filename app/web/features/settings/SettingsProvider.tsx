@@ -30,11 +30,13 @@ interface SettingsContextValue {
 
 const SettingsContext = createContext<SettingsContextValue | null>(null);
 
-
 export function SettingsProvider({ children }: ChildrenProps) {
-  return <SettingsContexts><SharedDisplay>{children}</SharedDisplay></SettingsContexts>;
+  return (
+    <SettingsContexts>
+      <SharedDisplay>{children}</SharedDisplay>
+    </SettingsContexts>
+  );
 }
-
 
 function SettingsContexts({ children }: ChildrenProps) {
   const [settings, replaceSettings] = useState(loadSettings);
@@ -44,10 +46,9 @@ function SettingsContexts({ children }: ChildrenProps) {
     settings.language === 'en' ||
     (settings.language === 'system' && !navigator.language.toLowerCase().startsWith('zh'));
   const tr = useCallback((zh: string, en: string) => (english ? en : zh), [english]);
-  const updateSettings = useCallback(
-    (patch: Partial<GenerationSettings>) => { replaceSettings((current) => ({ ...current, ...patch })); },
-    [],
-  );
+  const updateSettings = useCallback((patch: Partial<GenerationSettings>) => {
+    replaceSettings((current) => ({ ...current, ...patch }));
+  }, []);
 
   useEffect(() => {
     try {
@@ -68,12 +69,20 @@ function SettingsContexts({ children }: ChildrenProps) {
   }, [settings]);
 
   const value = useMemo(
-    () => ({ settings, persistenceError, replaceSettings, updateSettings, english, tr, contextSize, setContextSize }),
+    () => ({
+      settings,
+      persistenceError,
+      replaceSettings,
+      updateSettings,
+      english,
+      tr,
+      contextSize,
+      setContextSize,
+    }),
     [settings, persistenceError, updateSettings, english, tr, contextSize],
   );
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;
 }
-
 
 export function useSettings() {
   const context = useContext(SettingsContext);

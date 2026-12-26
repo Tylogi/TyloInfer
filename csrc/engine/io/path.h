@@ -24,11 +24,14 @@ inline std::string path_to_utf8(const std::filesystem::path& path) {
 // Keep cache suffixes usable without a Windows long-path manifest.
 inline std::filesystem::path native_path(const std::filesystem::path& path) {
 #ifdef _WIN32
-    if (path.empty()) return path;
+    if (path.empty())
+        return path;
     auto absolute = std::filesystem::absolute(path).lexically_normal();
     const auto& text = absolute.native();
-    if (text.rfind(LR"(\\?\)", 0) == 0 || text.rfind(LR"(\\.\)", 0) == 0) return absolute;
-    if (text.rfind(LR"(\\)", 0) == 0) return std::filesystem::path(LR"(\\?\UNC\)" + text.substr(2));
+    if (text.rfind(LR"(\\?\)", 0) == 0 || text.rfind(LR"(\\.\)", 0) == 0)
+        return absolute;
+    if (text.rfind(LR"(\\)", 0) == 0)
+        return std::filesystem::path(LR"(\\?\UNC\)" + text.substr(2));
     return std::filesystem::path(LR"(\\?\)" + text);
 #else
     return path;
@@ -36,8 +39,7 @@ inline std::filesystem::path native_path(const std::filesystem::path& path) {
 }
 
 // Windows canonicalization can strip the extended-length prefix needed for subsequent I/O.
-inline std::filesystem::path canonical_native_path(
-        const std::filesystem::path& path, std::error_code& error) {
+inline std::filesystem::path canonical_native_path(const std::filesystem::path& path, std::error_code& error) {
     const auto resolved = std::filesystem::canonical(native_path(path), error);
     return error ? resolved : native_path(resolved);
 }

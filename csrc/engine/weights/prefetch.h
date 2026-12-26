@@ -14,12 +14,12 @@ void submit_weight_prefetch(std::packaged_task<void()> job);
 // still owns its individual result and can consume it in any order.
 // Submit the group before collecting or replacing its reads.
 class RowPrefetchGroup {
-public:
+  public:
     void require_new_reader(const void* reader) const;
     void add(const void* reader, std::packaged_task<void()> job);
     std::size_t submit();
 
-private:
+  private:
     struct Read {
         const void* reader;
         std::packaged_task<void()> run;

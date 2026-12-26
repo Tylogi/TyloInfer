@@ -29,16 +29,16 @@ std::string env_text(const char* name, std::string when_unset);
 // working in frozen mode; the memo entry for that name is dropped.
 void env_freeze();
 bool env_frozen() noexcept;
-void env_set(const char* name, const char* value);   // throws if the process environment rejects it
+void env_set(const char* name, const char* value); // throws if the process environment rejects it
 void env_clear(const char* name);
 
 struct EnvKnob {
     std::string name;
-    std::string value;  // empty when the name is not set
+    std::string value; // empty when the name is not set
 };
 
 // Knobs in first-lookup order.  env_dump() lists only the ones that are set.
 std::vector<EnvKnob> env_snapshot();
 std::string env_dump();
 
-}  // namespace tyloi::cuda
+} // namespace tyloi::cuda

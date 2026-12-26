@@ -16,16 +16,10 @@ struct MoeRoutePlan;
 
 MoeRoutePlan build_moe_route_plan(::tyloi::DenseTensor ids, int n_experts, bool prefill = false);
 
-const MoeRoutePlan& moe_route_to_device(
-    tyloi::cuda::Collectives& collectives,
-    const MoeRoutePlan& route,
-    int device);
-int select_nint_prefill_route_tile(
-    const MoeRoutePlan& route, int tokens, int routes, int experts);
-const ::tyloi::DenseTensor& nint_route_tile_bounds(
-    const MoeRoutePlan& route, int tile_m);
-const ::tyloi::DenseTensor& nint_route_tile_experts(
-    const MoeRoutePlan& route, int tile_m);
+const MoeRoutePlan& moe_route_to_device(tyloi::cuda::Collectives& collectives, const MoeRoutePlan& route, int device);
+int select_nint_prefill_route_tile(const MoeRoutePlan& route, int tokens, int routes, int experts);
+const ::tyloi::DenseTensor& nint_route_tile_bounds(const MoeRoutePlan& route, int tile_m);
+const ::tyloi::DenseTensor& nint_route_tile_experts(const MoeRoutePlan& route, int tile_m);
 
 struct MoeRoutePlan {
     ::tyloi::DenseTensor ids;
@@ -49,10 +43,7 @@ struct MoeRoutePlan {
     int wide_tile_m = 8;
     bool map_ready = false;
     uint64_t generation = 0;
-    mutable std::shared_ptr<std::vector<int32_t>>
-        host_unique_experts;
-    mutable std::shared_ptr<std::unordered_map<
-        int, std::shared_ptr<MoeRoutePlan>>> device_replicas =
-            std::make_shared<std::unordered_map<
-                int, std::shared_ptr<MoeRoutePlan>>>();
+    mutable std::shared_ptr<std::vector<int32_t>> host_unique_experts;
+    mutable std::shared_ptr<std::unordered_map<int, std::shared_ptr<MoeRoutePlan>>> device_replicas =
+        std::make_shared<std::unordered_map<int, std::shared_ptr<MoeRoutePlan>>>();
 };

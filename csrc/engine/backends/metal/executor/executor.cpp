@@ -21,14 +21,13 @@ void require_device(Device device) {
 }
 
 class ExecutorScope final : public tyloi::Executor::Scope {
-public:
-    explicit ExecutorScope(Executor& executor)
-        : binding_(executor.stream()), previous_(active_executor) {
+  public:
+    explicit ExecutorScope(Executor& executor) : binding_(executor.stream()), previous_(active_executor) {
         active_executor = &executor;
     }
     ~ExecutorScope() override { active_executor = previous_; }
 
-private:
+  private:
     StreamGuard binding_;
     Executor* previous_;
 };
@@ -36,11 +35,13 @@ private:
 } // namespace
 
 Executor::Executor(std::shared_ptr<Stream> stream) : stream_(std::move(stream)) {
-    if (!stream_) throw std::invalid_argument("Metal executor requires a stream");
+    if (!stream_)
+        throw std::invalid_argument("Metal executor requires a stream");
 }
 
 Executor& Executor::current() {
-    if (!active_executor) throw std::logic_error("no active Metal executor scope");
+    if (!active_executor)
+        throw std::logic_error("no active Metal executor scope");
     return *active_executor;
 }
 
@@ -49,9 +50,7 @@ void Executor::require_current(const char* operation) const {
         throw std::logic_error(std::string("Metal executor is not active for ") + operation);
 }
 
-std::unique_ptr<tyloi::Executor::Scope> Executor::enter() {
-    return std::make_unique<ExecutorScope>(*this);
-}
+std::unique_ptr<tyloi::Executor::Scope> Executor::enter() { return std::make_unique<ExecutorScope>(*this); }
 
 std::unique_ptr<tyloi::Executor::Timer> Executor::timer() {
     require_current("timer");
@@ -63,17 +62,17 @@ std::unique_ptr<tyloi::Executor::Profile> Executor::profile(const char* name) {
     return metal::profile(stream_, name);
 }
 
-std::unique_ptr<tyloi::Executor::Graph> Executor::graph() {
-    return {};
-}
+std::unique_ptr<tyloi::Executor::Graph> Executor::graph() { return {}; }
 
 void Executor::submit(std::span<const Tensor> outputs) {
     require_current("submit");
     std::vector<mlx::core::array> values;
     values.reserve(outputs.size());
     for (const auto& output : outputs) {
-        if (!output.defined()) continue;
-        if (output.is_encoded()) throw std::invalid_argument("cannot submit encoded tensor");
+        if (!output.defined())
+            continue;
+        if (output.is_encoded())
+            throw std::invalid_argument("cannot submit encoded tensor");
         if (output.device() == Device{DeviceType::cpu, 0}) {
             if (!output.representation<DenseTensor>())
                 throw std::invalid_argument("unsupported CPU tensor representation");
@@ -83,14 +82,17 @@ void Executor::submit(std::span<const Tensor> outputs) {
             throw std::invalid_argument("Metal submission requires CPU:0 or Metal:0 tensors");
         values.push_back(metal::as_array(output));
     }
-    if (!values.empty()) metal::submit(std::move(values));
+    if (!values.empty())
+        metal::submit(std::move(values));
 }
 
 std::vector<tyloi::Executor::Memory> Executor::memory(std::span<const Device> devices) const {
     require_current("memory");
     for (const auto device : devices)
-        if (device != Device{DeviceType::cpu, 0}) require_device(device);
-    if (devices.empty()) return {};
+        if (device != Device{DeviceType::cpu, 0})
+            require_device(device);
+    if (devices.empty())
+        return {};
     const auto snapshot = metal::memory();
     const auto unlimited = std::numeric_limits<std::size_t>::max();
     if (snapshot.active > unlimited - snapshot.cache)
@@ -102,8 +104,8 @@ std::vector<tyloi::Executor::Memory> Executor::memory(std::span<const Device> de
     result.reserve(devices.size());
     for (const auto device : devices)
         result.push_back({device, snapshot.active, reserved, snapshot.available, snapshot.total,
-            snapshot.limit == unlimited ? 0 : snapshot.limit, resident,
-            std::min(snapshot.available, headroom), 0, Device{DeviceType::metal, 0}, snapshot.wired});
+                          snapshot.limit == unlimited ? 0 : snapshot.limit, resident,
+                          std::min(snapshot.available, headroom), 0, Device{DeviceType::metal, 0}, snapshot.wired});
     return result;
 }
 

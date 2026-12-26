@@ -8,24 +8,20 @@
 #include <unordered_map>
 #include <vector>
 
-namespace tyloi { class ModelSource; }
+namespace tyloi {
+class ModelSource;
+}
 
 namespace tyloi {
 
-inline constexpr std::string_view kModelGraphAsset =
-    "__mfq_asset__/model_graph.json";
-inline constexpr std::string_view kHfSourceMapAsset =
-    "__mfq_asset__/hf/source_tensor_map.json";
-inline constexpr std::string_view kCanonicalTensorNamespace =
-    "mfq.tensor";
-inline constexpr std::string_view kGridVisionInputContract =
-    "grid_vision";
-inline constexpr std::string_view kGridMropePositionPolicy =
-    "grid_mrope";
+inline constexpr std::string_view kModelGraphAsset = "__mfq_asset__/model_graph.json";
+inline constexpr std::string_view kHfSourceMapAsset = "__mfq_asset__/hf/source_tensor_map.json";
+inline constexpr std::string_view kCanonicalTensorNamespace = "mfq.tensor";
+inline constexpr std::string_view kGridVisionInputContract = "grid_vision";
+inline constexpr std::string_view kGridMropePositionPolicy = "grid_mrope";
 // Cropped-position-embedding towers (RADIO) take normalized row-major patches
 // and expose no multimodal position policy.
-inline constexpr std::string_view kRadioCpeInputContract =
-    "radio_cpe";
+inline constexpr std::string_view kRadioCpeInputContract = "radio_cpe";
 
 struct ModelGraphTopology {
     std::int64_t text_layers = 0;
@@ -59,12 +55,10 @@ struct ModelGraph {
     static ModelGraph from_json(std::string_view payload);
     // GGUF and other sources without model_graph.json describe components implicitly.
     static ModelGraph infer(std::string_view architecture, std::string_view config_json,
-        const std::function<bool(std::string_view)>& contains_tensor);
+                            const std::function<bool(std::string_view)>& contains_tensor);
 
     const ModelGraphComponent* component(std::string_view kind) const noexcept;
-    bool has_component(std::string_view kind) const noexcept {
-        return component(kind) != nullptr;
-    }
+    bool has_component(std::string_view kind) const noexcept { return component(kind) != nullptr; }
     bool has_capability(std::string_view capability) const noexcept;
 };
 

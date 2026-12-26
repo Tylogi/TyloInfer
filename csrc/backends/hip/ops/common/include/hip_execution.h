@@ -22,22 +22,24 @@
 #include <vector>
 
 #ifndef TYLOINFER_CUDA_CHECK
-#define TYLOINFER_CUDA_CHECK(expr) do { \
-    hipError_t err__ = (expr); \
-    if (err__ != hipSuccess) { \
-        throw std::runtime_error(std::string("CUDA error: ") + hipGetErrorString(err__)); \
-    } \
-} while (0)
+#define TYLOINFER_CUDA_CHECK(expr)                                                                                     \
+    do {                                                                                                               \
+        hipError_t err__ = (expr);                                                                                     \
+        if (err__ != hipSuccess) {                                                                                     \
+            throw std::runtime_error(std::string("CUDA error: ") + hipGetErrorString(err__));                          \
+        }                                                                                                              \
+    } while (0)
 #endif
 
 #ifdef TYLOINFER_HAVE_NCCL
 #ifndef TYLOINFER_NCCL_CHECK
-#define TYLOINFER_NCCL_CHECK(expr) do { \
-    ncclResult_t err__ = (expr); \
-    if (err__ != ncclSuccess) { \
-        throw std::runtime_error(std::string("NCCL error: ") + ncclGetErrorString(err__)); \
-    } \
-} while (0)
+#define TYLOINFER_NCCL_CHECK(expr)                                                                                     \
+    do {                                                                                                               \
+        ncclResult_t err__ = (expr);                                                                                   \
+        if (err__ != ncclSuccess) {                                                                                    \
+            throw std::runtime_error(std::string("NCCL error: ") + ncclGetErrorString(err__));                         \
+        }                                                                                                              \
+    } while (0)
 #endif
 #endif
 
@@ -46,7 +48,7 @@ class MoeExpertCache;
 namespace mfq::cuda::internal {
 
 class PrefillCudaTimer {
-public:
+  public:
     PrefillCudaTimer();
     ~PrefillCudaTimer();
 
@@ -56,7 +58,7 @@ public:
     hipEvent_t finished_event() const;
     double elapsed_ms() const;
 
-private:
+  private:
     hipStream_t stream_ = nullptr;
     hipEvent_t started_ = nullptr;
     hipEvent_t finished_ = nullptr;
@@ -73,8 +75,7 @@ struct CudaPreparedPrompt {
     mfq_tensor_backend::Tensor image_mask;
 
     bool transformed() const noexcept {
-        return embeddings.defined() || positions.defined() ||
-            decode_position_delta != 0;
+        return embeddings.defined() || positions.defined() || decode_position_delta != 0;
     }
 };
 
@@ -101,9 +102,9 @@ struct CudaProfiler {
     bool selected(const std::string& name) const;
     void reset();
 
-    template <typename Fn>
-    auto measure(const std::string & name, Fn && fn) -> decltype(fn()) {
-        if (!enabled || !selected(name)) return fn();
+    template <typename Fn> auto measure(const std::string& name, Fn&& fn) -> decltype(fn()) {
+        if (!enabled || !selected(name))
+            return fn();
         hipEvent_t start, stop;
         hipEventCreate(&start);
         hipEventCreate(&stop);
@@ -149,8 +150,7 @@ struct KlMmqState {
     int64_t fallback_calls = 0;
     int64_t kv_cache_capacity = 0;
 
-    mfq_tensor_backend::Tensor prepare_activation(
-        mfq_tensor_backend::Tensor input);
+    mfq_tensor_backend::Tensor prepare_activation(mfq_tensor_backend::Tensor input);
     void reset() noexcept;
 };
 
@@ -165,13 +165,9 @@ struct ParallelConfig {
     std::vector<double> split;
     bool allow_duplicate_devices = false;
 
-    bool enabled() const {
-        return devices.size() > 1;
-    }
+    bool enabled() const { return devices.size() > 1; }
 
-    int primary_device() const {
-        return devices.empty() ? 0 : devices.front();
-    }
+    int primary_device() const { return devices.empty() ? 0 : devices.front(); }
 };
 
 struct ModelParallelCollectiveRuntime {
@@ -189,9 +185,7 @@ struct ModelParallelCollectiveRuntime {
 
     ~ModelParallelCollectiveRuntime();
     void reset() noexcept;
-    void configure(
-        const std::vector<int>& requested_devices,
-        bool allow_duplicate_devices);
+    void configure(const std::vector<int>& requested_devices, bool allow_duplicate_devices);
 };
 
 struct LayerPlacementConfig {
@@ -200,13 +194,9 @@ struct LayerPlacementConfig {
     std::vector<int> layer_devices;
     int load_device = -1;
 
-    bool enabled() const {
-        return devices.size() > 1;
-    }
+    bool enabled() const { return devices.size() > 1; }
 
-    int primary_device() const {
-        return devices.empty() ? 0 : devices.front();
-    }
+    int primary_device() const { return devices.empty() ? 0 : devices.front(); }
 
     void prepare(int64_t layers);
     int device_for_layer(int64_t layer) const;
@@ -337,8 +327,7 @@ struct CudaExecutionContext {
     bool continuous_batch_cache_serial = false;
     int moe_cache_registration_min_slots = 8;
     int gemma_trace_layer = -1;
-    std::vector<std::pair<std::string, mfq_tensor_backend::Tensor>>*
-        gemma_stage_trace = nullptr;
+    std::vector<std::pair<std::string, mfq_tensor_backend::Tensor>>* gemma_stage_trace = nullptr;
     ParallelConfig tensor_parallel;
     ParallelConfig expert_parallel;
     ModelParallelCollectiveRuntime model_parallel_collectives;
@@ -352,36 +341,20 @@ struct CudaExecutionContext {
 
 void mfq_release_host_allocator_cache() noexcept;
 bool model_parallel_enabled(const CudaExecutionContext& execution);
-const ParallelConfig& model_parallel_config(
-    const CudaExecutionContext& execution);
-const ParallelConfig& moe_parallel_config(
-    const CudaExecutionContext& execution);
+const ParallelConfig& model_parallel_config(const CudaExecutionContext& execution);
+const ParallelConfig& moe_parallel_config(const CudaExecutionContext& execution);
 int model_parallel_primary_device(const CudaExecutionContext& execution);
 bool model_parallel_cuda_graph_enabled(const CudaExecutionContext& execution);
-size_t model_parallel_launch_index(
-    const CudaExecutionConfig& config,
-    size_t launch_position,
-    size_t shard_count);
+size_t model_parallel_launch_index(const CudaExecutionConfig& config, size_t launch_position, size_t shard_count);
 int active_weight_load_device(const CudaExecutionContext& execution);
 const char* kl_mmq_mode_name(KlMmqMode mode);
-void record_moe_route_stats(
-    CudaExecutionContext& execution,
-    int layer,
-    const mfq_tensor_backend::Tensor& ids,
-    const mfq_tensor_backend::Tensor& weights,
-    const mfq_tensor_backend::Tensor& output,
-    int n_experts);
-void write_moe_route_stats(
-    const CudaExecutionConfig& config,
-    const std::unordered_map<int, MoeRouteLayerStats>& stats);
-void trace_gemma_stage(
-    CudaExecutionContext& execution,
-    int layer,
-    const char* name,
-    const mfq_tensor_backend::Tensor& value);
-void report_cuda_memory(
-    const CudaExecutionConfig& config,
-    const char* stage);
+void record_moe_route_stats(CudaExecutionContext& execution, int layer, const mfq_tensor_backend::Tensor& ids,
+                            const mfq_tensor_backend::Tensor& weights, const mfq_tensor_backend::Tensor& output,
+                            int n_experts);
+void write_moe_route_stats(const CudaExecutionConfig& config, const std::unordered_map<int, MoeRouteLayerStats>& stats);
+void trace_gemma_stage(CudaExecutionContext& execution, int layer, const char* name,
+                       const mfq_tensor_backend::Tensor& value);
+void report_cuda_memory(const CudaExecutionConfig& config, const char* stage);
 
 struct KlMmqScope {
     KlMmqState& state;
@@ -395,8 +368,7 @@ struct KlKvCacheCapacityScope {
     KlMmqState& state;
     int64_t previous_capacity;
 
-    KlKvCacheCapacityScope(
-        int64_t capacity, KlMmqState& state);
+    KlKvCacheCapacityScope(int64_t capacity, KlMmqState& state);
     ~KlKvCacheCapacityScope();
 };
 
@@ -404,31 +376,20 @@ struct DecodeGraphBranchScope {
     bool& setting;
     bool previous;
 
-    explicit DecodeGraphBranchScope(bool& value)
-        : setting(value), previous(value) {
-        setting = true;
-    }
-    ~DecodeGraphBranchScope() {
-        setting = previous;
-    }
+    explicit DecodeGraphBranchScope(bool& value) : setting(value), previous(value) { setting = true; }
+    ~DecodeGraphBranchScope() { setting = previous; }
 };
 
 struct DecodeGraphTpProjectionScope {
     bool& setting;
     bool previous;
 
-    explicit DecodeGraphTpProjectionScope(bool& value)
-        : setting(value), previous(value) {
-        setting = true;
-    }
-    ~DecodeGraphTpProjectionScope() {
-        setting = previous;
-    }
+    explicit DecodeGraphTpProjectionScope(bool& value) : setting(value), previous(value) { setting = true; }
+    ~DecodeGraphTpProjectionScope() { setting = previous; }
 };
 
 struct CudaIndependentBranchExecutor {
-    using Stream =
-        decltype(mfq_get_stream_from_pool(false));
+    using Stream = decltype(mfq_get_stream_from_pool(false));
 
     int device = -1;
     hipEvent_t ready = nullptr;
@@ -446,7 +407,7 @@ struct CudaIndependentBranchExecutor {
         }
     }
 
-    bool ensure(size_t branches, const Stream & parent) {
+    bool ensure(size_t branches, const Stream& parent) {
         const int parent_device = parent.device_index();
         if (device >= 0 && device != parent_device) {
             return false;
@@ -454,61 +415,46 @@ struct CudaIndependentBranchExecutor {
         if (streams.size() >= branches) {
             return true;
         }
-        hipStreamCaptureStatus capture_status =
-            hipStreamCaptureStatusNone;
-        TYLOINFER_CUDA_CHECK(hipStreamIsCapturing(
-            parent.stream(), &capture_status));
+        hipStreamCaptureStatus capture_status = hipStreamCaptureStatusNone;
+        TYLOINFER_CUDA_CHECK(hipStreamIsCapturing(parent.stream(), &capture_status));
         if (capture_status != hipStreamCaptureStatusNone) {
             return false;
         }
         device = parent_device;
         if (ready == nullptr) {
-            TYLOINFER_CUDA_CHECK(hipEventCreateWithFlags(
-                &ready, hipEventDisableTiming));
+            TYLOINFER_CUDA_CHECK(hipEventCreateWithFlags(&ready, hipEventDisableTiming));
         }
         while (streams.size() < branches) {
-            streams.push_back(
-                mfq_get_stream_from_pool(false, device));
+            streams.push_back(mfq_get_stream_from_pool(false, device));
             hipEvent_t event = nullptr;
-            TYLOINFER_CUDA_CHECK(hipEventCreateWithFlags(
-                &event, hipEventDisableTiming));
+            TYLOINFER_CUDA_CHECK(hipEventCreateWithFlags(&event, hipEventDisableTiming));
             completed.push_back(event);
         }
         return true;
     }
 
-    template <typename Fn>
-    bool run(
-            size_t branches,
-            Fn && fn,
-            std::vector<mfq_tensor_backend::Tensor> & outputs) {
+    template <typename Fn> bool run(size_t branches, Fn&& fn, std::vector<mfq_tensor_backend::Tensor>& outputs) {
         if (branches < 2) {
             return false;
         }
-        const Stream parent =
-            mfq_get_current_cuda_stream();
+        const Stream parent = mfq_get_current_cuda_stream();
         if (!ensure(branches, parent)) {
             return false;
         }
 
         outputs.resize(branches);
-        TYLOINFER_CUDA_CHECK(hipEventRecord(
-            ready, parent.stream()));
+        TYLOINFER_CUDA_CHECK(hipEventRecord(ready, parent.stream()));
         for (size_t index = 0; index < branches; ++index) {
             const Stream branch_stream = streams[index];
-            TYLOINFER_CUDA_CHECK(hipStreamWaitEvent(
-                branch_stream.stream(), ready, 0));
+            TYLOINFER_CUDA_CHECK(hipStreamWaitEvent(branch_stream.stream(), ready, 0));
             {
-                MfqCudaStreamGuard guard(
-                    branch_stream);
+                MfqCudaStreamGuard guard(branch_stream);
                 outputs[index] = fn(index);
             }
-            TYLOINFER_CUDA_CHECK(hipEventRecord(
-                completed[index], branch_stream.stream()));
+            TYLOINFER_CUDA_CHECK(hipEventRecord(completed[index], branch_stream.stream()));
         }
         for (size_t index = 0; index < branches; ++index) {
-            TYLOINFER_CUDA_CHECK(hipStreamWaitEvent(
-                parent.stream(), completed[index], 0));
+            TYLOINFER_CUDA_CHECK(hipStreamWaitEvent(parent.stream(), completed[index], 0));
             if (outputs[index].defined()) {
                 mfq_hip_record_stream(outputs[index], parent);
             }

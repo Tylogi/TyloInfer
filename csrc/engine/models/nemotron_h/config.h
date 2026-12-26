@@ -45,9 +45,7 @@ struct Config : ModelConfig {
     std::int64_t mamba_inner_size() const noexcept { return mamba_heads * mamba_head_dim; }
 
     // Width of the depthwise convolution input: x followed by grouped B and C.
-    std::int64_t mamba_conv_width() const noexcept {
-        return mamba_inner_size() + 2 * mamba_groups * ssm_state_size;
-    }
+    std::int64_t mamba_conv_width() const noexcept { return mamba_inner_size() + 2 * mamba_groups * ssm_state_size; }
 
     // Rows of the fused in_proj: z, xBC and the per-head time step.
     std::int64_t mamba_projection_width() const noexcept {

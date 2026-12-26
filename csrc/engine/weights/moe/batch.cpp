@@ -29,17 +29,15 @@ std::shared_ptr<const MfeTensor> cpu_expert(const std::shared_ptr<const MfeTenso
 
 } // namespace
 
-ExpertBatch::ExpertBatch(std::span<const Tensor> banks, const Tensor& down, const Tensor& ids,
-                         std::int64_t row_offset, std::int64_t row_total,
-                         ops::MlpActivation activation, bool prefill)
+ExpertBatch::ExpertBatch(std::span<const Tensor> banks, const Tensor& down, const Tensor& ids, std::int64_t row_offset,
+                         std::int64_t row_total, ops::MlpActivation activation, bool prefill)
     : impl_(std::make_unique<Impl>()) {
-    if ((banks.size() != 1 && banks.size() != 2) || !down || !ids ||
-        ids.dim() != 2 || !ids.representation<DenseTensor>() || !ids.is_cuda() || (ids.scalar_type() != kInt32 && ids.scalar_type() != kInt64) ||
-        !ids.is_contiguous() || ids.size(0) <= 0 || ids.size(1) <= 0 ||
-        ids.size(0) > INT_MAX / ids.size(1))
+    if ((banks.size() != 1 && banks.size() != 2) || !down || !ids || ids.dim() != 2 ||
+        !ids.representation<DenseTensor>() || !ids.is_cuda() ||
+        (ids.scalar_type() != kInt32 && ids.scalar_type() != kInt64) || !ids.is_contiguous() || ids.size(0) <= 0 ||
+        ids.size(1) <= 0 || ids.size(0) > INT_MAX / ids.size(1))
         throw std::invalid_argument("invalid selected expert banks or route IDs");
-    if (row_offset < 0 || row_total <= 0 || row_offset > row_total ||
-        ids.size(0) > row_total - row_offset)
+    if (row_offset < 0 || row_total <= 0 || row_offset > row_total || ids.size(0) > row_total - row_offset)
         throw std::invalid_argument("invalid packed MoE route row coordinates");
     const bool ungated = activation == ops::MlpActivation::relu_squared && banks.size() == 1;
     validate_expert_geometry(banks, down, ungated);
@@ -75,38 +73,37 @@ ExpertBatch::ExpertBatch(std::span<const Tensor> banks, const Tensor& down, cons
     b.cpu_gate_up = cpu_expert(b.gate_up);
     b.cpu_down = cpu_expert(b.down);
     b.sharded = !b.split && expert_parallel(banks[0], down);
-    b.ggml = down.representation<GgmlExpertBank>() &&
-        std::all_of(banks.begin(), banks.end(), [](const Tensor& bank) {
-            return bank.representation<GgmlExpertBank>() != nullptr;
-        });
-    const bool fused_tq = b.split && b.tq.gate && b.tq.up && b.tq.down &&
-        activation == ops::MlpActivation::silu_gated;
+    b.ggml = down.representation<GgmlExpertBank>() && std::all_of(banks.begin(), banks.end(), [](const Tensor& bank) {
+                 return bank.representation<GgmlExpertBank>() != nullptr;
+             });
+    const bool fused_tq = b.split && b.tq.gate && b.tq.up && b.tq.down && activation == ops::MlpActivation::silu_gated;
     const auto image_projection = [&](const Tensor& bank) {
         return expert_images(bank, ids.device()) &&
-            (fused_tq || cuda::supports_indexed_experts(bank, ids.size(0), ids.size(1)) ||
-             bool(cuda::expert_prefill_operator(bank, ids.device()).project));
+               (fused_tq || cuda::supports_indexed_experts(bank, ids.size(0), ids.size(1)) ||
+                bool(cuda::expert_prefill_operator(bank, ids.device()).project));
     };
-    const bool image_projections = image_projection(down) &&
-        std::all_of(banks.begin(), banks.end(), image_projection);
+    const bool image_projections = image_projection(down) && std::all_of(banks.begin(), banks.end(), image_projection);
     // The fused operator consumes route IDs directly. Other image-backed
     // projections also build a shared grouped row plan from the same IDs.
     const bool ungated_tq = ungated && b.tq.up && b.tq.down && !b.tq.gate;
     b.indexed_images = image_projections && !fused_tq;
-    if (b.indexed_images && !ungated_tq) b.tq = {};
+    if (b.indexed_images && !ungated_tq)
+        b.tq = {};
     if (b.ggml && row_total > INT_MAX)
         throw std::invalid_argument("GGML route sample row count exceeds the route history limit");
-    for (const auto& bank : banks) if (!b.indexed_images)
-        if ((bank.representation<GgmlExpertBank>() != nullptr) != b.ggml ||
-            (b.ggml && (bank.device() != ids.device() || down.device() != ids.device())))
-            throw std::invalid_argument("GGUF routed banks must share an encoding family and route device");
+    for (const auto& bank : banks)
+        if (!b.indexed_images)
+            if ((bank.representation<GgmlExpertBank>() != nullptr) != b.ggml ||
+                (b.ggml && (bank.device() != ids.device() || down.device() != ids.device())))
+                throw std::invalid_argument("GGUF routed banks must share an encoding family and route device");
     const bool tq_routed = bool(b.tq.gate || b.tq.up || b.tq.down);
-    if (!b.indexed_images && !b.ggml && ((tq_routed && (b.ungated ? (b.split || b.tq.gate || !b.tq.up || !b.tq.down)
+    if (!b.indexed_images && !b.ggml &&
+        ((tq_routed && (b.ungated ? (b.split || b.tq.gate || !b.tq.up || !b.tq.down)
                                   : (!b.split || !b.tq.gate || !b.tq.up || !b.tq.down))) ||
-        (!tq_routed && b.split && !((b.gate && b.up && b.down) ||
-                                    (b.dense_gate && b.dense_up && b.dense_down))) ||
-        (!tq_routed && !b.split &&
-            (b.ungated ? !((b.up && b.down) || (b.dense_up && b.dense_down))
-                       : !((b.gate_up && b.down) || (b.dense_gate_up && b.dense_down))))))
+         (!tq_routed && b.split && !((b.gate && b.up && b.down) || (b.dense_gate && b.dense_up && b.dense_down))) ||
+         (!tq_routed && !b.split &&
+          (b.ungated ? !((b.up && b.down) || (b.dense_up && b.dense_down))
+                     : !((b.gate_up && b.down) || (b.dense_gate_up && b.dense_down))))))
         throw std::invalid_argument("unsupported selected expert bank representations");
 
     for (const auto& weight : {b.dense_gate, b.dense_up, b.dense_gate_up, b.dense_down}) {
@@ -124,15 +121,17 @@ ExpertBatch::ExpertBatch(std::span<const Tensor> banks, const Tensor& down, cons
     if (!tq_routed && !b.indexed_images) {
         b.route = executor.profiler().measure("moe.route_map", [&] {
             return build_moe_route_plan(b.ids.dense(), static_cast<int>(banks[0].size(0)),
-                prefill && bool(b.down && b.down->cached_source));
+                                        prefill && bool(b.down && b.down->cached_source));
         });
     }
     b.route.row_offset = row_offset;
     b.route.row_total = row_total;
     b.route.prefill = prefill;
     if (!cuda::Executor::current_ffn().batch_serial) {
-        if (b.indexed_images || (image_projections && b.tq.slices.empty())) b.start_route_readback();
-        if (!b.indexed_images) b.prepare();
+        if (b.indexed_images || (image_projections && b.tq.slices.empty()))
+            b.start_route_readback();
+        if (!b.indexed_images)
+            b.prepare();
     }
 }
 
@@ -141,7 +140,8 @@ ExpertBatch::ExpertBatch(ExpertBatch&&) noexcept = default;
 ExpertBatch& ExpertBatch::operator=(ExpertBatch&&) noexcept = default;
 
 ExpertBatch::Impl::~Impl() {
-    if (route_readback) route_readback->drain();
+    if (route_readback)
+        route_readback->drain();
 }
 
 bool ExpertBatch::Impl::resident_routes() const {
@@ -149,26 +149,30 @@ bool ExpertBatch::Impl::resident_routes() const {
 }
 
 void ExpertBatch::Impl::start_route_readback() {
-    if (route.prefill || !cuda::Executor::current().options().ffn.delayed_readback ||
-            resident_routes() || cuda::DecodeWindow::recording()) return;
+    if (route.prefill || !cuda::Executor::current().options().ffn.delayed_readback || resident_routes() ||
+        cuda::DecodeWindow::recording())
+        return;
     const auto& source = ids.dense();
     const cuda::DeviceGuard guard(source.device().index);
     const auto stream = cuda::current_stream(source.device().index);
     cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
     TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream.stream(), &capture));
-    if (capture != cudaStreamCaptureStatusNone) return;
+    if (capture != cudaStreamCaptureStatusNone)
+        return;
 
     try {
         route_readback = cuda::Executor::current().route_readbacks().acquire(stream);
         route_readback->submit(source, true);
     } catch (const ResourceExhausted&) {
-        if (route_readback) route_readback->drain();
+        if (route_readback)
+            route_readback->drain();
         route_readback.reset();
     }
 }
 
 void ExpertBatch::Impl::prepare() {
-    if (prepared) return;
+    if (prepared)
+        return;
     if (indexed_images) {
         if (route_readback) {
             route_readback->wait();
@@ -184,7 +188,8 @@ void ExpertBatch::Impl::prepare() {
 }
 
 void ExpertBatch::Impl::ready() {
-    if (readied) return;
+    if (readied)
+        return;
     prepare();
     readied = true;
 }
@@ -192,12 +197,13 @@ void ExpertBatch::Impl::ready() {
 void ExpertBatch::Impl::retire() {
     if (indexed_rows && indexed_rows->host_ids.defined()) {
         observe_expert_routes(gate_up_weights, down_weight, ids.device(), indexed_rows->host_ids,
-            static_cast<int>(route.row_offset), static_cast<int>(route.row_total), route.prefill, 0, 1);
+                              static_cast<int>(route.row_offset), static_cast<int>(route.row_total), route.prefill, 0,
+                              1);
     }
 }
 
-std::shared_ptr<const MfeTensor> ExpertBatch::Impl::stage(
-        const std::shared_ptr<const MfeTensor>& source, const char* label) {
+std::shared_ptr<const MfeTensor> ExpertBatch::Impl::stage(const std::shared_ptr<const MfeTensor>& source,
+                                                          const char* label) {
     (void)source;
     (void)label;
     throw std::runtime_error("MFE CPU staging requires a compatibility build");

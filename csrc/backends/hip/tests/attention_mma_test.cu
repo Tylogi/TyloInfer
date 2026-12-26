@@ -13,8 +13,7 @@
 namespace {
 using namespace mfq_tensor_backend;
 
-Tensor input(std::initializer_list<int64_t> shape, ScalarType dtype,
-             std::mt19937& generator) {
+Tensor input(std::initializer_list<int64_t> shape, ScalarType dtype, std::mt19937& generator) {
     auto host = empty(shape, TensorOptions{}.dtype(kFloat32));
     std::uniform_real_distribution<float> distribution(-1.0f, 1.0f);
     for (int64_t i = 0; i < host.numel(); ++i) {
@@ -65,11 +64,9 @@ void check_attention(int B, int T, int ratio) {
                 for (int d = 0; d < D; ++d) {
                     double expected = 0.0;
                     for (int s = 0; s <= t; ++s) {
-                        expected += weights[s] *
-                            v_values[(kv_head * T + s) * D + d] / sum;
+                        expected += weights[s] * v_values[(kv_head * T + s) * D + d] / sum;
                     }
-                    const double difference =
-                        got[((b * T + t) * Hq + h) * D + d] - expected;
+                    const double difference = got[((b * T + t) * Hq + h) * D + d] - expected;
                     if (!std::isfinite(difference)) {
                         throw std::runtime_error("attention MMA output is not finite");
                     }
@@ -81,8 +78,7 @@ void check_attention(int B, int T, int ratio) {
         }
     }
     const double relative_error = std::sqrt(error_squared / reference_squared);
-    std::cout << "B=" << B << " T=" << T << " GQA=" << ratio
-              << " relative_error=" << relative_error
+    std::cout << "B=" << B << " T=" << T << " GQA=" << ratio << " relative_error=" << relative_error
               << " max_error=" << max_error << '\n';
     if (relative_error > 0.003 || max_error > 0.003) {
         throw std::runtime_error("attention MMA numerical mismatch");
@@ -104,16 +100,19 @@ void check_unsupported_config() {
     }
     throw std::runtime_error("unsupported attention MMA tile was accepted");
 }
-}  // namespace
+} // namespace
 
 int main() {
     int count = 0;
-    if (hipGetDeviceCount(&count) != hipSuccess || count == 0) return 77;
+    if (hipGetDeviceCount(&count) != hipSuccess || count == 0)
+        return 77;
     hipDeviceProp_t properties{};
-    if (hipGetDeviceProperties(&properties, 0) != hipSuccess) return 77;
+    if (hipGetDeviceProperties(&properties, 0) != hipSuccess)
+        return 77;
     const std::string arch(properties.gcnArchName);
-    if (arch.rfind("gfx908", 0) != 0 && arch.rfind("gfx90a", 0) != 0 &&
-        arch.rfind("gfx942", 0) != 0 && arch.rfind("gfx950", 0) != 0) return 77;
+    if (arch.rfind("gfx908", 0) != 0 && arch.rfind("gfx90a", 0) != 0 && arch.rfind("gfx942", 0) != 0 &&
+        arch.rfind("gfx950", 0) != 0)
+        return 77;
     try {
         check_unsupported_config();
         for (int ratio : {4, 8}) {

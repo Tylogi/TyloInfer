@@ -9,14 +9,16 @@
 
 int main() try {
     int devices = 0;
-    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) return 77;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0)
+        return 77;
     tyloi::cuda::Executor executor({}, 0);
     auto scope = executor.enter();
     using namespace tyloi;
     const Device device{kCUDA, 0};
     constexpr std::int64_t tokens = 41, prefix = 34, heads = 2, width = 256;
     std::vector<float> q(heads * tokens * width), k(tokens * width), v(k.size());
-    for (std::size_t i = 0; i < q.size(); ++i) q[i] = std::sin(float(i) * .137f);
+    for (std::size_t i = 0; i < q.size(); ++i)
+        q[i] = std::sin(float(i) * .137f);
     for (std::size_t i = 0; i < k.size(); ++i) {
         k[i] = std::cos(float(i) * .171f);
         v[i] = std::sin(float(i) * .071f);
@@ -32,19 +34,22 @@ int main() try {
     context->transfer_workspace_loan(lender, lender.stream().get());
     lender.transfer_workspace_loan(*context, cuda::current_stream(0).stream(), true);
     std::vector<float> reference(q.size());
-    for (std::int64_t h = 0; h < heads; ++h) for (std::int64_t t = 0; t < tokens; ++t) {
-        const auto end = t < prefix ? prefix : tokens;
-        std::vector<double> probabilities(end);
-        for (std::int64_t s = 0; s < end; ++s)
-            for (std::int64_t d = 0; d < width; ++d)
-                probabilities[s] += double(q[(h * tokens + t) * width + d]) * k[s * width + d] / std::sqrt(double(width));
-        const auto peak = *std::max_element(probabilities.begin(), probabilities.end());
-        double total = 0;
-        for (auto& probability : probabilities) total += probability = std::exp(probability - peak);
-        for (std::int64_t d = 0; d < width; ++d)
+    for (std::int64_t h = 0; h < heads; ++h)
+        for (std::int64_t t = 0; t < tokens; ++t) {
+            const auto end = t < prefix ? prefix : tokens;
+            std::vector<double> probabilities(end);
             for (std::int64_t s = 0; s < end; ++s)
-                reference[(h * tokens + t) * width + d] += float(probabilities[s] / total * v[s * width + d]);
-    }
+                for (std::int64_t d = 0; d < width; ++d)
+                    probabilities[s] +=
+                        double(q[(h * tokens + t) * width + d]) * k[s * width + d] / std::sqrt(double(width));
+            const auto peak = *std::max_element(probabilities.begin(), probabilities.end());
+            double total = 0;
+            for (auto& probability : probabilities)
+                total += probability = std::exp(probability - peak);
+            for (std::int64_t d = 0; d < width; ++d)
+                for (std::int64_t s = 0; s < end; ++s)
+                    reference[(h * tokens + t) * width + d] += float(probabilities[s] / total * v[s * width + d]);
+        }
     for (const double bits : {0., 8.}) {
         auto cache = state::allocate_kv(1, 1, tokens, width, false, device, kFloat16, {bits});
         auto visible = ops::append_kv(cache, key, value, positions, 0, true);
@@ -64,22 +69,26 @@ int main() try {
                 input.cache_position = first;
                 input.bidirectional_prefix = prefix;
                 input.complete_kv_length = tokens;
-                if (chunk < tokens) input.window = &window;
+                if (chunk < tokens)
+                    input.window = &window;
                 auto output = ops::attention(input, cache, {});
-                if (output.token_major) throw std::runtime_error("unexpected attention output layout");
+                if (output.token_major)
+                    throw std::runtime_error("unexpected attention output layout");
                 pieces.push_back(output.value);
             }
             const auto output = ops::read_floats(ops::cat(pieces, 2));
             float reference_error = 0, tile_error = 0;
             for (std::size_t i = 0; i < output.size(); ++i) {
                 reference_error = std::max(reference_error, std::abs(output[i] - reference[i]));
-                if (!whole.empty()) tile_error = std::max(tile_error, std::abs(output[i] - whole[i]));
+                if (!whole.empty())
+                    tile_error = std::max(tile_error, std::abs(output[i] - whole[i]));
             }
             if (reference_error > (bits ? .02f : .002f) || tile_error > .002f)
                 throw std::runtime_error("bidirectional tiled attention differs from the dense reference");
-            if (whole.empty()) whole = output;
+            if (whole.empty())
+                whole = output;
             std::cout << "bits=" << bits << " tile=" << chunk << " reference_error=" << reference_error
-                << " tile_error=" << tile_error << '\n';
+                      << " tile_error=" << tile_error << '\n';
         }
     }
     {
@@ -98,8 +107,7 @@ int main() try {
         layer.attention_output_gate = true;
         layer.attn_norm = ops::tensor(std::vector<float>(hidden, 1.f), device);
         layer.q_norm = layer.k_norm = ops::tensor(std::vector<float>(width, 1.f), device);
-        layer.qkv = {tensor(heads * width * 2, hidden, .1f),
-            tensor(width, hidden, .2f), tensor(width, hidden, .3f)};
+        layer.qkv = {tensor(heads * width * 2, hidden, .1f), tensor(width, hidden, .2f), tensor(width, hidden, .3f)};
         layer.o = tensor(hidden, heads * width, .4f);
         const auto hidden_rows = ops::reshape(tensor(tokens, hidden, .5f), {1, tokens, hidden});
         const auto rope = ops::make_rope(tokens, width, 10000., device, {}, false, false);
@@ -113,21 +121,22 @@ int main() try {
             for (std::int64_t first = 0; first < tokens; first += 7) {
                 const auto last = std::min(first + 7, tokens);
                 layer.forward(ops::contiguous(ops::slice(hidden_rows, 1, first, last)),
-                    models::prefill_row_step(step, first, last), staged, rope, nullptr, true);
+                              models::prefill_row_step(step, first, last), staged, rope, nullptr, true);
             }
             ops::AttentionWindow window;
             auto result = models::map_prefill_rows(hidden_rows, 7,
-                [&](const Tensor& rows, std::int64_t first, std::int64_t last) {
-                    auto tile = models::prefill_row_step(step, first, last, tokens);
-                    tile.window = &window;
-                    return layer.forward(rows, tile, staged, rope)[1];
-                });
+                                                   [&](const Tensor& rows, std::int64_t first, std::int64_t last) {
+                                                       auto tile = models::prefill_row_step(step, first, last, tokens);
+                                                       tile.window = &window;
+                                                       return layer.forward(rows, tile, staged, rope)[1];
+                                                   });
             const auto actual = ops::read_floats(result);
             float error = 0;
             for (std::size_t i = 0; i < actual.size(); ++i)
                 error = std::max(error, std::abs(actual[i] - expected[i]));
             std::cout << "staged_projection bits=" << bits << " error=" << error << '\n';
-            if (error > .002f) throw std::runtime_error("staged QKV projection changed attention output");
+            if (error > .002f)
+                throw std::runtime_error("staged QKV projection changed attention output");
         }
     }
     executor.drain();

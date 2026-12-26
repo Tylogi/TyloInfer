@@ -13,9 +13,10 @@ struct LayerSnapshot {
     bool ring = false;
     state::KvOffloadSequence::Bookmark backing;
 
-    template<class Visit> void tensors(const Visit& visit) const {
+    template <class Visit> void tensors(const Visit& visit) const {
         for (const auto* value : {&kv, &records, &pending_values, &pending_logits, &selection})
-            if (*value) visit(*value);
+            if (*value)
+                visit(*value);
     }
 };
 
@@ -24,8 +25,9 @@ struct Snapshot {
     std::vector<std::int64_t> engram_context;
     Device device;
 
-    template<class Visit> void tensors(const Visit& visit) const {
-        for (const auto& layer : layers) layer.tensors(visit);
+    template <class Visit> void tensors(const Visit& visit) const {
+        for (const auto& layer : layers)
+            layer.tensors(visit);
     }
 };
 

@@ -5,13 +5,7 @@ export interface JobProgress {
   id: string;
   kind: string;
   status:
-    | 'queued'
-    | 'running'
-    | 'cancelling'
-    | 'succeeded'
-    | 'failed'
-    | 'cancelled'
-    | 'interrupted';
+    'queued' | 'running' | 'cancelling' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
   payload: Record<string, unknown>;
   progress: number;
   progress_data?: {

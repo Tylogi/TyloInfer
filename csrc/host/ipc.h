@@ -56,10 +56,11 @@ class Reader {
     HANDLE wake = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 #endif
 
-public:
+  public:
     explicit Reader(int fd) : fd(fd) {
 #ifdef _WIN32
-        if (!wake) throw std::runtime_error("Cannot create IPC interrupt event");
+        if (!wake)
+            throw std::runtime_error("Cannot create IPC interrupt event");
 #endif
     }
     Reader(const Reader&) = delete;
@@ -138,7 +139,7 @@ class Writer {
     bool stopped = false, overflow = false;
     std::thread thread;
 
-public:
+  public:
     Writer(int fd, std::function<void()> disconnected)
         : thread([this, fd, disconnected] {
               std::unique_lock lock(mutex);
@@ -172,7 +173,8 @@ public:
                       disconnected();
                       return;
                   }
-                  if (--count == 0) ready.notify_all();
+                  if (--count == 0)
+                      ready.notify_all();
               }
           }) {}
     ~Writer() { stop(); }
@@ -186,7 +188,8 @@ public:
             stopped = true;
         }
         ready.notify_all();
-        if (thread.joinable()) thread.join();
+        if (thread.joinable())
+            thread.join();
     }
     bool send(const json& frame, std::string line = {}) {
         if (line.empty())
@@ -225,8 +228,7 @@ public:
             auto error = json{
                 {"id", id},
                 {"type", "error"},
-                {"error",
-                 {{"code", "runtime_backpressure"}, {"message", "Output queue full"}, {"status_code", 503}}}};
+                {"error", {{"code", "runtime_backpressure"}, {"message", "Output queue full"}, {"status_code", 503}}}};
             if (frame.contains("instance_id"))
                 error["instance_id"] = frame.at("instance_id");
             line = error.dump();

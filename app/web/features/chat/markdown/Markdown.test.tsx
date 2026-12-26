@@ -1,6 +1,3 @@
-
-
-
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Markdown } from './Markdown';
@@ -78,7 +75,6 @@ describe('Markdown', () => {
 
     const view = render(<Markdown text={sample} />);
 
-
     const tsPre = view.container.querySelector('pre[data-language="typescript"]');
     expect(tsPre).not.toBeNull();
     expect(tsPre?.className).toContain('code-block');
@@ -88,19 +84,16 @@ describe('Markdown', () => {
     expect(tsPre?.querySelector('.token.builtin')?.textContent).toBe('number');
     expect(tsPre?.querySelector('.token.number')?.textContent).toBe('42');
 
-
     const pyPre = view.container.querySelector('pre[data-language="python"]');
     expect(pyPre).not.toBeNull();
     expect(pyPre?.querySelector('.code-lang')?.textContent).toBe('python');
     expect(pyPre?.querySelector('.token.keyword')?.textContent).toBe('def');
     expect(pyPre?.querySelector('.token.function')?.textContent).toBe('greet');
 
-
     const bashPre = view.container.querySelector('pre[data-language="bash"]');
     expect(bashPre).not.toBeNull();
     expect(bashPre?.querySelector('.code-lang')?.textContent).toBe('bash');
     expect(bashPre?.querySelector('.token.string')?.textContent).toBe('"status ok"');
-
 
     const jsonPre = view.container.querySelector('pre[data-language="json"]');
     expect(jsonPre).not.toBeNull();
@@ -108,11 +101,9 @@ describe('Markdown', () => {
     expect(jsonPre?.querySelector('.token.property')?.textContent).toBe('"status"');
     expect(jsonPre?.querySelector('.token.number')?.textContent).toBe('200');
 
-
     const rustPre = view.container.querySelector('pre[data-language="rust"]');
     expect(rustPre).not.toBeNull();
     expect(rustPre?.querySelector('.token.keyword')?.textContent).toBe('fn');
-
 
     const cppPre = view.container.querySelector('pre[data-language="cpp"]');
     expect(cppPre).not.toBeNull();
@@ -133,13 +124,11 @@ describe('Markdown', () => {
 
     const view = render(<Markdown text={rawMarkdown} />);
 
-
     const textPre = view.container.querySelector('pre[data-language="text"]');
     expect(textPre).not.toBeNull();
     expect(textPre?.querySelector('.code-lang')?.textContent).toBe('text');
     expect(textPre?.querySelector('script')).toBeNull();
     expect(textPre?.textContent).toContain('<script>alert(1)</script>');
-
 
     const unknownPre = view.container.querySelector('pre[data-language="unknownlang"]');
     expect(unknownPre).not.toBeNull();
@@ -158,7 +147,7 @@ describe('Markdown', () => {
       },
     });
 
-    const view = render(<Markdown text={'```ts\nconst greeting = "hello";\n```'} />);
+    render(<Markdown text={'```ts\nconst greeting = "hello";\n```'} />);
     const copyButton = screen.getByRole('button', { name: 'Copy' });
     expect(copyButton).toBeInTheDocument();
 

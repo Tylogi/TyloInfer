@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import * as fixture from '../../plugins/client/tests/page-fixtures';
 import type { PageView, PageValues } from '../../plugins/client/page-api';
 import { artifactView } from '@shared/views/nativeViews';
@@ -44,14 +45,20 @@ it('blocks a second write until an unknown result has been refreshed and acknowl
     void result.current.run(() => pending.promise);
   });
   rerender(1);
-  await act(async () => { pending.reject(new RpcError('tyloinfer/outcome-unknown', 'Timeout')); });
-  act(() => { result.current.acknowledge(); });
+  await act(async () => {
+    pending.reject(new RpcError('tyloinfer/outcome-unknown', 'Timeout'));
+  });
+  act(() => {
+    result.current.acknowledge();
+  });
   await act(async () => {
     await result.current.run(next);
   });
   expect(next).not.toHaveBeenCalled();
   rerender(2);
-  act(() => { result.current.acknowledge(); });
+  act(() => {
+    result.current.acknowledge();
+  });
   await act(async () => {
     await result.current.run(next);
   });
@@ -69,7 +76,9 @@ it('reads the plugin model page on entry and explicit refresh only', async () =>
       await vi.advanceTimersByTimeAsync(15000);
     });
     expect(api.page).toHaveBeenCalledTimes(1);
-    await act(async () => { rerender(1); });
+    await act(async () => {
+      rerender(1);
+    });
     expect(api.page).toHaveBeenCalledTimes(2);
   } finally {
     vi.useRealTimers();
@@ -95,15 +104,19 @@ it('ignores a late response after switching models', async () => {
   const { result, rerender } = renderHook((model) => usePageRead(api, 'overview', 0, model), {
     initialProps: 'first',
   });
-  const signal = page.mock.calls[0][2];
-  await act(async () => { rerender('second'); });
+  const signal = itemAt(page.mock.calls, 0)[2];
+  await act(async () => {
+    rerender('second');
+  });
   expect(signal?.aborted).toBe(true);
   expect(page).toHaveBeenLastCalledWith(
     'overview',
     { status: { model: 'second' } },
     expect.any(AbortSignal),
   );
-  await act(async () => { first.resolve({}); });
+  await act(async () => {
+    first.resolve({});
+  });
   expect(result.current.values.status?.value?.model).toBe('second');
 });
 
@@ -121,7 +134,9 @@ it('shares the catalog across pages and shows it while the next read is pending'
   });
   await act(async () => {});
   expect(result.current.values.catalog?.value).toBe(catalog);
-  await act(async () => { rerender('analysis'); });
+  await act(async () => {
+    rerender('analysis');
+  });
   expect(call).toHaveBeenCalledTimes(3);
   expect(result.current.values).toEqual({ catalog: { value: catalog } });
 
@@ -131,7 +146,9 @@ it('shares the catalog across pages and shows it while the next read is pending'
   expect(result.current.loading).toBe(true);
   expect(result.current.values.catalog?.value).toBe(catalog);
   const updated = { data: [] };
-  await act(async () => { next.resolve(updated); });
+  await act(async () => {
+    next.resolve(updated);
+  });
   expect(result.current.loading).toBe(false);
   expect(result.current.values.catalog?.value).toBe(updated);
 

@@ -16,8 +16,8 @@
 
 namespace tyloi::models::qwen35 {
 
-inline std::int64_t kv_capacity_for(bool sliding, std::int64_t capacity,
-                                    std::int64_t end, std::int64_t requested) noexcept {
+inline std::int64_t kv_capacity_for(bool sliding, std::int64_t capacity, std::int64_t end,
+                                    std::int64_t requested) noexcept {
     return sliding || requested <= 0 ? capacity : std::max(end, requested);
 }
 
@@ -59,7 +59,7 @@ struct Layout {
 };
 
 class State : public tyloi::models::State {
-public:
+  public:
     struct Restore {
         ~Restore();
         Restore() = default;
@@ -81,12 +81,11 @@ public:
 
     void preallocate() override;
     std::vector<std::pair<tyloi::Device, std::size_t>> preallocate_growth() const override;
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth(
-        const tyloi::models::Input&, const tyloi::models::ForwardOptions&) const override;
+    std::vector<std::pair<tyloi::Device, std::size_t>> growth(const tyloi::models::Input&,
+                                                              const tyloi::models::ForwardOptions&) const override;
     engine::PrefillWorkspaceBytes prefill_workspace_bytes(std::int64_t tokens) const override;
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth_for(
-        std::int64_t batch, std::int64_t tokens,
-        const tyloi::models::ForwardOptions&) const;
+    std::vector<std::pair<tyloi::Device, std::size_t>> growth_for(std::int64_t batch, std::int64_t tokens,
+                                                                  const tyloi::models::ForwardOptions&) const;
     void reset(std::int64_t new_batch) override;
     void release_graphs() noexcept override;
     tyloi::engine::Metrics metrics() const override;
@@ -121,10 +120,9 @@ public:
     bool supports_paged_text_session_state() const override;
     bool supports_host_text_session_state() const noexcept override;
     TextSessionState capture_host_text_session_state(const std::vector<std::int64_t>& tokens) const override;
-    TextSessionState capture_text_session_state(
-        const std::vector<std::int64_t>& tokens) const override;
-    std::unique_ptr<tyloi::models::Restore> prepare_restore(
-        const TextSessionState& state, const tyloi::models::Mtp* predictor_model = nullptr) override;
+    TextSessionState capture_text_session_state(const std::vector<std::int64_t>& tokens) const override;
+    std::unique_ptr<tyloi::models::Restore>
+    prepare_restore(const TextSessionState& state, const tyloi::models::Mtp* predictor_model = nullptr) override;
     Restore prepare(const TextSessionState& state) const;
     void stage(Restore& restore, const TextSessionState& state) const;
     void publish(Restore&& restore) noexcept;
@@ -142,12 +140,12 @@ public:
     std::int64_t speculative_confirmed = 0;
     std::int64_t batch = 0;
 
-private:
+  private:
     friend class Batch;
     TextSessionState capture_session(const std::vector<std::int64_t>& tokens, bool host) const;
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth_for(
-        std::int64_t batch, std::int64_t tokens, const tyloi::models::Input&,
-        const tyloi::models::ForwardOptions&, tyloi::state::PagedKv::Requirements* shared_pages = nullptr) const;
+    std::vector<std::pair<tyloi::Device, std::size_t>>
+    growth_for(std::int64_t batch, std::int64_t tokens, const tyloi::models::Input&,
+               const tyloi::models::ForwardOptions&, tyloi::state::PagedKv::Requirements* shared_pages = nullptr) const;
     const Model* owner_;
     std::vector<Layout> layout_;
     std::int64_t max_position_embeddings_;

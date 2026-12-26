@@ -11,16 +11,19 @@ struct ProjectionOverride {
     GroupFunction group_function = nullptr;
 
     Tensor project(const Tensor& input, const Tensor& weight) const {
-        if (function) if (auto result = function(input, weight)) return result;
+        if (function)
+            if (auto result = function(input, weight))
+                return result;
         return ops::project(input, weight);
     }
-    std::vector<Tensor> group(const Tensor& input, std::span<const Tensor> weights,
-            std::size_t prefix) const {
+    std::vector<Tensor> group(const Tensor& input, std::span<const Tensor> weights, std::size_t prefix) const {
         if (group_function) {
-            auto result=group_function(input,weights,prefix);
-            if(!result.empty())return result;
+            auto result = group_function(input, weights, prefix);
+            if (!result.empty())
+                return result;
         }
-        if (!function) return ops::project_group(input, weights, prefix);
+        if (!function)
+            return ops::project_group(input, weights, prefix);
         if (prefix < 1 || prefix > weights.size())
             throw std::invalid_argument("invalid projection override joined prefix");
         std::vector<Tensor> result(weights.size());
@@ -29,9 +32,11 @@ struct ProjectionOverride {
             result[i] = function(input, weights[i]);
             matched |= bool(result[i]);
         }
-        if (!matched) return ops::project_group(input, weights, prefix);
+        if (!matched)
+            return ops::project_group(input, weights, prefix);
         for (std::size_t i = 0; i < weights.size(); ++i)
-            if (!result[i]) result[i] = ops::project(input, weights[i]);
+            if (!result[i])
+                result[i] = ops::project(input, weights[i]);
         if (prefix > 1) {
             auto joined = ops::cat(std::span<const Tensor>(result.data(), prefix), -1);
             result.erase(result.begin(), result.begin() + prefix);

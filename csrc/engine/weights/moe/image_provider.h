@@ -6,7 +6,7 @@ namespace tyloi::weights {
 
 // A representation exposes byte storage independently of its matrix operator.
 class ExpertImageProvider {
-public:
+  public:
     virtual ~ExpertImageProvider() = default;
     virtual const RoutedExpertBank* expert_images(Device device) const = 0;
 };

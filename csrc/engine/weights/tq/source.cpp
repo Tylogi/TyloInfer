@@ -11,17 +11,18 @@
 namespace tyloi {
 namespace {
 
-std::vector<std::string> row_parts(
-        const tyloi::source::Source& source, std::string_view name) {
+std::vector<std::string> row_parts(const tyloi::source::Source& source, std::string_view name) {
     const auto tensor_name = std::string(name);
     for (const auto* key : {"tq_row_shards", "tq.segments"}) {
         const auto entry = source.metadata().find(key);
-        if (entry == source.metadata().end()) continue;
+        if (entry == source.metadata().end())
+            continue;
         const auto tables = nlohmann::json::parse(entry->second);
         if (!tables.is_object()) {
             throw std::invalid_argument("invalid TQ row-shard manifest");
         }
-        if (!tables.contains(tensor_name)) continue;
+        if (!tables.contains(tensor_name))
+            continue;
         if (std::string_view(key) == "tq_row_shards" && source.find_tensor(name)) {
             throw std::invalid_argument("ambiguous TQ row table: " + tensor_name);
         }
@@ -34,14 +35,12 @@ std::vector<std::string> row_parts(
     return {tensor_name};
 }
 
-std::uint64_t expected_rows(const std::vector<std::int64_t>& shape,
-                            std::string_view name) {
+std::uint64_t expected_rows(const std::vector<std::int64_t>& shape, std::string_view name) {
     std::uint64_t rows = 1;
     for (std::size_t index = 0; index + 1 < shape.size(); ++index) {
         const auto dimension = static_cast<std::uint64_t>(shape[index]);
         if (rows > UINT64_MAX / dimension) {
-            throw std::overflow_error("TQ logical row count exceeds bounds: " +
-                                      std::string(name));
+            throw std::overflow_error("TQ logical row count exceeds bounds: " + std::string(name));
         }
         rows *= dimension;
     }
@@ -50,8 +49,7 @@ std::uint64_t expected_rows(const std::vector<std::int64_t>& shape,
 
 } // namespace
 
-std::vector<std::int64_t> tq_shape(
-        const tyloi::source::Source& source, std::string_view name) {
+std::vector<std::int64_t> tq_shape(const tyloi::source::Source& source, std::string_view name) {
     const auto* record = source.find_tensor(name);
     const auto tensor_name = std::string(name);
     if (record && record->dtype != "TQ") {
@@ -61,7 +59,8 @@ std::vector<std::int64_t> tq_shape(
     bool found = false;
     for (const auto* key : {"tq_shapes", "tensor_shapes"}) {
         const auto metadata = source.metadata().find(key);
-        if (metadata == source.metadata().end()) continue;
+        if (metadata == source.metadata().end())
+            continue;
         const auto shapes = nlohmann::json::parse(metadata->second);
         if (!shapes.is_object()) {
             throw std::invalid_argument("invalid TQ shape metadata");
@@ -72,28 +71,25 @@ std::vector<std::int64_t> tq_shape(
             break;
         }
     }
-    if (!found && record && record->shape) shape = *record->shape;
+    if (!found && record && record->shape)
+        shape = *record->shape;
     if (shape.empty() && record) {
-        return tyloi::tq_tensor_shape(
-            record->nbytes, source.tensor_reader(name));
+        return tyloi::tq_tensor_shape(record->nbytes, source.tensor_reader(name));
     }
     if (shape.size() != 2 && shape.size() != 3) {
-        throw std::invalid_argument(
-            "TQ logical tensor shape must have rank 2 or 3: " + std::string(name));
+        throw std::invalid_argument("TQ logical tensor shape must have rank 2 or 3: " + std::string(name));
     }
     std::uint64_t count = 1;
     for (const auto dimension : shape) {
         if (dimension < 1 || count > UINT64_MAX / std::uint64_t(dimension)) {
-            throw std::invalid_argument(
-                "invalid TQ logical tensor shape: " + std::string(name));
+            throw std::invalid_argument("invalid TQ logical tensor shape: " + std::string(name));
         }
         count *= std::uint64_t(dimension);
     }
     return shape;
 }
 
-std::shared_ptr<TqTable> tq_table(
-        const tyloi::source::Source& source, std::string_view name) {
+std::shared_ptr<TqTable> tq_table(const tyloi::source::Source& source, std::string_view name) {
     const auto shape = tq_shape(source, name);
     const auto columns = shape.back();
     const auto names = row_parts(source, name);
@@ -111,7 +107,8 @@ std::shared_ptr<TqTable> tq_table(
         auto reader = shape.size() == 2 ? source.mapped_tensor_reader(part) : source::Source::TensorReader{};
         parallel_reads = parallel_reads && (bool(reader) || source.supports_parallel_tensor_reads());
         auto batch = reader ? source.mapped_tensor_batch_reader(part) : source.tensor_batch_reader(part);
-        if (!reader) reader = source.tensor_reader(part);
+        if (!reader)
+            reader = source.tensor_reader(part);
         auto physical = tyloi::tq_row_segments(record->nbytes, reader, columns);
         const auto origin = readers.size();
         readers.push_back({std::move(reader), std::move(batch)});
@@ -119,31 +116,32 @@ std::shared_ptr<TqTable> tq_table(
             throw std::overflow_error("TQ row table size exceeds bounds");
         }
         storage_bytes += record->nbytes;
-        for (auto& rows : physical) { segments.push_back(std::move(rows)); origins.push_back(origin); }
+        for (auto& rows : physical) {
+            segments.push_back(std::move(rows));
+            origins.push_back(origin);
+        }
     }
-    auto table = std::make_shared<TqTable>(
-        std::move(segments), columns, expected_rows(shape, name), storage_bytes,
-        std::move(readers), std::move(origins), parallel_reads);
+    auto table = std::make_shared<TqTable>(std::move(segments), columns, expected_rows(shape, name), storage_bytes,
+                                           std::move(readers), std::move(origins), parallel_reads);
     if (table->paired_rows() && shape.size() != 2)
         throw std::invalid_argument("paired TQ rows require a logical matrix: " + std::string(name));
     return table;
 }
 
-bool is_tq_table(
-        const tyloi::source::Source& source, std::string_view name) {
+bool is_tq_table(const tyloi::source::Source& source, std::string_view name) {
     const auto* record = source.find_tensor(name);
     const auto tensor_name = std::string(name);
     for (const auto* key : {"tq_row_shards", "tq.segments"}) {
         const auto entry = source.metadata().find(key);
-        if (entry == source.metadata().end()) continue;
+        if (entry == source.metadata().end())
+            continue;
         const auto tables = nlohmann::json::parse(entry->second);
         if (!tables.is_object()) {
             throw std::invalid_argument("invalid TQ row-shard manifest");
         }
         if (tables.contains(tensor_name)) {
             if (std::string_view(key) == "tq_row_shards" && record) {
-                throw std::invalid_argument(
-                    "ambiguous TQ row table: " + std::string(name));
+                throw std::invalid_argument("ambiguous TQ row table: " + std::string(name));
             }
             return true;
         }
@@ -151,12 +149,10 @@ bool is_tq_table(
     return record && record->dtype == "TQ";
 }
 
-std::array<std::int64_t, 2> tq_projection_shape(
-        const tyloi::source::Source& source, std::string_view name) {
+std::array<std::int64_t, 2> tq_projection_shape(const tyloi::source::Source& source, std::string_view name) {
     const auto shape = tq_shape(source, name);
     if (shape.size() != 2) {
-        throw std::invalid_argument(
-            "ordinary TQ projection must be a matrix: " + std::string(name));
+        throw std::invalid_argument("ordinary TQ projection must be a matrix: " + std::string(name));
     }
     const auto* record = source.find_tensor(name);
     if (!record) {
@@ -165,8 +161,7 @@ std::array<std::int64_t, 2> tq_projection_shape(
         (void)tq_table(source, name);
         return {shape[0], shape[1]};
     }
-    (void)tyloi::tq_tensor_shape(
-        record->nbytes, source.tensor_reader(name), shape);
+    (void)tyloi::tq_tensor_shape(record->nbytes, source.tensor_reader(name), shape);
     return {shape[0], shape[1]};
 }
 

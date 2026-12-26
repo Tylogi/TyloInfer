@@ -8,12 +8,14 @@
 #include <string>
 #include <vector>
 
-namespace tyloi::source { class Source; }
+namespace tyloi::source {
+class Source;
+}
 
 namespace tyloi::weights {
 
 class GgufRows {
-public:
+  public:
     GgufRows(const source::Source& source, const std::string& name, bool prefer_mapping = false);
     ~GgufRows();
 
@@ -29,7 +31,7 @@ public:
     void read_staged_rows(const std::vector<ReadSpan>& rows) const;
     void decode_row(std::int64_t row, float* output) const;
 
-private:
+  private:
     struct Cache;
     std::unique_ptr<Cache> cache_;
     std::int64_t rows_ = 0;

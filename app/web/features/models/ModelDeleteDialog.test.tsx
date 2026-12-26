@@ -4,11 +4,24 @@ import { expect, it, vi } from 'vitest';
 import type { useModelCatalog } from './useModelCatalog';
 import { ModelDeleteDialog } from '@shared/features/models/ModelDeleteDialog';
 
-vi.mock('../settings/SettingsProvider', () => ({ useSettings: () => ({ tr: (_zh: string, en: string) => en }) }));
+vi.mock('../settings/SettingsProvider', () => ({
+  useSettings: () => ({ tr: (_zh: string, en: string) => en }),
+}));
 
 function fixture() {
-  return { modelDeletion: { model_id: 'model', name: 'Test model', files: ['/models/model-00001-of-00002.tq', '/models/model-00002-of-00002.tq'], total_bytes: 2 ** 30, token: 'a'.repeat(64) },
-    busy: false, cancelModelDeletion: vi.fn(), confirmModelDeletion: vi.fn(), deletionTriggerRef: { current: null } } as unknown as ReturnType<typeof useModelCatalog>;
+  return {
+    modelDeletion: {
+      model_id: 'model',
+      name: 'Test model',
+      files: ['/models/model-00001-of-00002.tq', '/models/model-00002-of-00002.tq'],
+      total_bytes: 2 ** 30,
+      token: 'a'.repeat(64),
+    },
+    busy: false,
+    cancelModelDeletion: vi.fn(),
+    confirmModelDeletion: vi.fn(),
+    deletionTriggerRef: { current: null },
+  } as unknown as ReturnType<typeof useModelCatalog>;
 }
 
 it('shows the actual files and irreversible warning; only confirmation deletes', async () => {

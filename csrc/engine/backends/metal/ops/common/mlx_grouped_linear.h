@@ -14,12 +14,10 @@ namespace tyloi::metal {
 // A projection which can participate in the ordinary grouped Q/K/V or
 // gate/up Metal kernel. MlxGroupedLinear retains MLX array handles, so both
 // packed and dense storage remain shared with the source weight.
-using MlxGroupedLinearWeightRef = std::variant<
-    const MlxMxWeight*,
-    const mlx::core::array*>;
+using MlxGroupedLinearWeightRef = std::variant<const MlxMxWeight*, const mlx::core::array*>;
 
 class MlxGroupedLinearUnsupported : public std::runtime_error {
-public:
+  public:
     using std::runtime_error::runtime_error;
 };
 
@@ -31,38 +29,25 @@ public:
 // established formats may retain their format-level grouped paths.
 // Expert-shaped/rotated NEPQ belongs to the MoE path and is rejected here.
 class MlxGroupedLinear {
-public:
-    static constexpr int max_rows() noexcept {
-        return 16;
-    }
+  public:
+    static constexpr int max_rows() noexcept { return 16; }
 
-    explicit MlxGroupedLinear(
-        std::vector<MlxGroupedLinearWeightRef> weights);
+    explicit MlxGroupedLinear(std::vector<MlxGroupedLinearWeightRef> weights);
 
     bool supports(const mlx::core::array& input) const noexcept;
 
-    std::vector<mlx::core::array> matmul(
-        const mlx::core::array& input) const;
+    std::vector<mlx::core::array> matmul(const mlx::core::array& input) const;
 
     // Decode-only two-projection SwiGLU. NINT reuses its metadata-driven
     // decoder, including adaptive q/k rows; MXFP8 retains its native path.
-    bool supports_single_row_swiglu(
-        const mlx::core::array& input) const noexcept;
-    mlx::core::array single_row_swiglu(
-        const mlx::core::array& input,
-        float limit) const;
+    bool supports_single_row_swiglu(const mlx::core::array& input) const noexcept;
+    mlx::core::array single_row_swiglu(const mlx::core::array& input, float limit) const;
 
     // MXFP8 verifier counterpart to single_row_swiglu. It retains the same
     // two 16-lane reduction trees for each of M=2..6 independent rows.
-    bool supports_small_m_swiglu(
-        const mlx::core::array& input) const noexcept;
-    mlx::core::array small_m_swiglu(
-        const mlx::core::array& input,
-        float limit) const;
-    std::vector<mlx::core::array> operator()(
-        const mlx::core::array& input) const {
-        return matmul(input);
-    }
+    bool supports_small_m_swiglu(const mlx::core::array& input) const noexcept;
+    mlx::core::array small_m_swiglu(const mlx::core::array& input, float limit) const;
+    std::vector<mlx::core::array> operator()(const mlx::core::array& input) const { return matmul(input); }
 
     int input_size() const noexcept;
     int total_output_size() const noexcept;
@@ -93,12 +78,9 @@ public:
     // projection-fused decode kernel.
     bool has_single_row_mxfp8_fast_path() const noexcept;
 
-private:
-    mlx::core::array run_nint_projection_group(
-        const mlx::core::array& source,
-        std::size_t rows,
-        bool swiglu,
-        float limit) const;
+  private:
+    mlx::core::array run_nint_projection_group(const mlx::core::array& source, std::size_t rows, bool swiglu,
+                                               float limit) const;
 
     struct Impl;
     std::shared_ptr<Impl> impl_;

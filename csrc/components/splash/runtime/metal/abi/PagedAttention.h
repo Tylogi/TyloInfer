@@ -12,21 +12,19 @@
 // stride: rows of one KV head's (and one query group's) chunk staging;
 // equals the store's chunk_stride.
 struct FullPrefillParams {
-  uint32_t tokens;
-  uint32_t stride;
+    uint32_t tokens;
+    uint32_t stride;
 };
 
-static_assert(sizeof(FullPrefillParams) == 8,
-              "Full attention prefill parameters are 8 bytes on both sides");
+static_assert(sizeof(FullPrefillParams) == 8, "Full attention prefill parameters are 8 bytes on both sides");
 
 // Each lane holds SPLASH_TARGET_VERIFY_ROWS rows in a chunk staging of
 // SPLASH_VERIFY_CHUNK_STRIDE rows.
 struct FullDecodeBatchParams {
-  uint32_t lanes;
+    uint32_t lanes;
 };
 
-static_assert(sizeof(FullDecodeBatchParams) == 4,
-              "Full attention verify parameters are 4 bytes on both sides");
+static_assert(sizeof(FullDecodeBatchParams) == 4, "Full attention verify parameters are 4 bytes on both sides");
 
 // One full-attention layer's paged KV. Every current row is written directly
 // into its final page slot before attention. Prefill and verify both read
@@ -35,15 +33,14 @@ static_assert(sizeof(FullDecodeBatchParams) == 4,
 // slots. Page tables hold one SplashKvPage per logical page, and kv places the
 // layer in the pool's extents; the host sets it for each layer it encodes.
 struct SplashChunkedPrefillParams {
-  uint32_t committed_tokens;
-  uint32_t chunk_tokens;
-  uint32_t chunk_stride;
-  uint32_t page_table_entries;
-  SplashKvLayer kv;
+    uint32_t committed_tokens;
+    uint32_t chunk_tokens;
+    uint32_t chunk_stride;
+    uint32_t page_table_entries;
+    SplashKvLayer kv;
 };
 
-static_assert(sizeof(SplashChunkedPrefillParams) == 24,
-              "Chunked store parameters are 24 bytes on both sides");
+static_assert(sizeof(SplashChunkedPrefillParams) == 24, "Chunked store parameters are 24 bytes on both sides");
 
 // The parts a dense paged-attention tile of a GQA group of `group` query heads
 // per KV head runs in (kernels/common/paged_attention_tile.h
@@ -56,8 +53,7 @@ static_assert(sizeof(SplashChunkedPrefillParams) == 24,
 // smaller threadgroups keep more of the GPU busy. Splitting further, a group
 // of eight into two parts or sixteen into four, was slower again at long
 // histories.
-#define SPLASH_ATTENTION_TILE_PARTS(group) \
-  ((group) <= 8u ? 1u : (group) <= 16u ? 2u : (group) <= 32u ? 4u : 8u)
+#define SPLASH_ATTENTION_TILE_PARTS(group) ((group) <= 8u ? 1u : (group) <= 16u ? 2u : (group) <= 32u ? 4u : 8u)
 
 // Sparse attention (kernels/shared/sparse_attention.metal,
 // ops::AttentionBlocks): a query row attends only to the blocks of
@@ -107,18 +103,18 @@ static_assert(SPLASH_TARGET_KV_BLOCK_TOKENS / SPLASH_ATTENTION_BLOCK_TOKENS ==
 // SPLASH_ATTENTION_BLOCK_LIST_THREADS threads lists one tile.
 #define SPLASH_ATTENTION_BLOCK_LIST_THREADS 256u
 struct SplashAttentionBlockListSequence {
-  uint32_t mask_row;
-  uint32_t rows;
-  uint32_t first_position;
-  uint32_t list;
+    uint32_t mask_row;
+    uint32_t rows;
+    uint32_t first_position;
+    uint32_t list;
 };
 
 struct SplashAttentionBlockListParams {
-  uint32_t tile_rows;
-  uint32_t mask_words;
-  uint32_t stride;
-  uint32_t sequences;
-  SplashAttentionBlockListSequence sequence[SPLASH_MAXIMUM_BATCH_WIDTH];
+    uint32_t tile_rows;
+    uint32_t mask_words;
+    uint32_t stride;
+    uint32_t sequences;
+    SplashAttentionBlockListSequence sequence[SPLASH_MAXIMUM_BATCH_WIDTH];
 };
 
 static_assert(sizeof(SplashAttentionBlockListParams) == 16 + 16 * SPLASH_MAXIMUM_BATCH_WIDTH,
@@ -128,36 +124,34 @@ static_assert(sizeof(SplashAttentionBlockListParams) == 16 + 16 * SPLASH_MAXIMUM
 // loop its visible Page32 pages, a sparse split its block list in whole
 // partition units. Split and reduce use the same count and partition rule.
 struct SplashPrefillAttentionParams {
-  uint32_t committed_tokens;
-  uint32_t rows;
-  uint32_t chunk_stride;
-  uint32_t page_table_entries;
-  SplashKvLayer kv;
-  uint32_t split_count;
-  uint32_t block_stride;
-  uint32_t block_list;
+    uint32_t committed_tokens;
+    uint32_t rows;
+    uint32_t chunk_stride;
+    uint32_t page_table_entries;
+    SplashKvLayer kv;
+    uint32_t split_count;
+    uint32_t block_stride;
+    uint32_t block_list;
 };
 
-static_assert(sizeof(SplashPrefillAttentionParams) == 36,
-              "Prefill attention parameters are 36 bytes on both sides");
+static_assert(sizeof(SplashPrefillAttentionParams) == 36, "Prefill attention parameters are 36 bytes on both sides");
 
 // A verify lane attends all its SPLASH_TARGET_VERIFY_ROWS rows, which its
 // queries and output hold in SPLASH_VERIFY_CHUNK_STRIDE rows per KV head.
 struct SplashVerifyAttentionParams {
-  uint32_t committed_tokens;
-  uint32_t page_table_entries;
-  SplashKvLayer kv;
-  // Filled from the plan: this lane's history-scaled split count and the
-  // plan-wide slot stride that every lane's partials use.
-  uint32_t split_count;
-  uint32_t slot_splits;
-  // The lane's block list, which its sparse split and reduce read.
-  uint32_t block_stride;
-  uint32_t block_list;
+    uint32_t committed_tokens;
+    uint32_t page_table_entries;
+    SplashKvLayer kv;
+    // Filled from the plan: this lane's history-scaled split count and the
+    // plan-wide slot stride that every lane's partials use.
+    uint32_t split_count;
+    uint32_t slot_splits;
+    // The lane's block list, which its sparse split and reduce read.
+    uint32_t block_stride;
+    uint32_t block_list;
 };
 
-static_assert(sizeof(SplashVerifyAttentionParams) == 32,
-              "Verify attention parameters are 32 bytes on both sides");
+static_assert(sizeof(SplashVerifyAttentionParams) == 32, "Verify attention parameters are 32 bytes on both sides");
 
 // A prefill whose history has pages that hold only their index reads one
 // layer's history staged (kernels/shared/kv_stage.metal, ops::PagedAttention::
@@ -168,12 +162,11 @@ static_assert(sizeof(SplashVerifyAttentionParams) == 32,
 // scale_bytes are a page's bytes of one tensor of the layer (zero scale bytes
 // for BF16).
 struct SplashKvStageParams {
-  SplashKvLayer pool;
-  SplashKvLayer staged;
-  uint32_t first_page;
-  uint32_t data_bytes;
-  uint32_t scale_bytes;
+    SplashKvLayer pool;
+    SplashKvLayer staged;
+    uint32_t first_page;
+    uint32_t data_bytes;
+    uint32_t scale_bytes;
 };
 
-static_assert(sizeof(SplashKvStageParams) == 28,
-              "KV stage parameters are 28 bytes on both sides");
+static_assert(sizeof(SplashKvStageParams) == 28, "KV stage parameters are 28 bytes on both sides");

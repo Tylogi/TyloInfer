@@ -2,7 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { installAssetRecovery, isAssetLoadError } from './assetRecovery';
 
 let remove: (() => void) | undefined;
-const failure = (message = 'Failed to fetch dynamically imported module: /assets/Overview-old.js') => {
+const failure = (
+  message = 'Failed to fetch dynamically imported module: /assets/Overview-old.js',
+) => {
   const event = new Event('vite:preloadError', { cancelable: true });
   Object.assign(event, { payload: new TypeError(message) });
   window.dispatchEvent(event);
@@ -13,7 +15,11 @@ beforeEach(() => {
   sessionStorage.clear();
   vi.spyOn(Date, 'now').mockReturnValue(100_000);
 });
-afterEach(() => { remove?.(); remove = undefined; vi.restoreAllMocks(); });
+afterEach(() => {
+  remove?.();
+  remove = undefined;
+  vi.restoreAllMocks();
+});
 
 it.each([
   'Failed to fetch dynamically imported module: /assets/page.js',
@@ -22,13 +28,16 @@ it.each([
   'Unable to preload CSS for /assets/page.css',
   'Loading chunk 5 failed.',
   'ChunkLoadError: page',
-])('recognizes asset loading failures: %s', message => {
+])('recognizes asset loading failures: %s', (message) => {
   expect(isAssetLoadError(new Error(message))).toBe(true);
 });
 
-it.each(['ChatProvider is missing', 'page render failed', 'http_500', null, undefined])('does not reload for ordinary application errors: %s', error => {
-  expect(isAssetLoadError(error)).toBe(false);
-});
+it.each(['ChatProvider is missing', 'page render failed', 'http_500', null, undefined])(
+  'does not reload for ordinary application errors: %s',
+  (error) => {
+    expect(isAssetLoadError(error)).toBe(false);
+  },
+);
 
 it('reloads once for a missing route asset and cancels the preload error', () => {
   const reload = vi.fn();
@@ -57,7 +66,9 @@ it('keeps error handling available while offline or session storage is blocked',
   const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
   expect(failure().defaultPrevented).toBe(false);
   online.mockReturnValue(true);
-  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new Error('blocked');
+  });
   expect(failure().defaultPrevented).toBe(false);
   expect(reload).not.toHaveBeenCalled();
 });

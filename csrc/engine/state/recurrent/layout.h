@@ -12,8 +12,7 @@ struct RecurrentLayout {
     std::size_t bytes;
 };
 
-RecurrentLayout recurrent_layout(std::int64_t batch, std::int64_t channels,
-    std::int64_t kernel, std::int64_t heads, std::int64_t key_dim,
-    std::int64_t value_dim, bool transposed = true);
+RecurrentLayout recurrent_layout(std::int64_t batch, std::int64_t channels, std::int64_t kernel, std::int64_t heads,
+                                 std::int64_t key_dim, std::int64_t value_dim, bool transposed = true);
 
 } // namespace tyloi::state

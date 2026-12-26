@@ -486,7 +486,6 @@ constexpr const char* kFp8SqMatmul = R"METAL(
     }
 )METAL";
 
-
 // One metadata-driven packed input-gradient kernel body is compiled under
 // separate MXFP8-SQ and FP8-128SQ entry points.  It consumes q=1..8 rows
 // directly and never materializes a dense dequantized weight matrix.
@@ -622,76 +621,51 @@ constexpr const char* kFp8SqBackwardMatrix = R"METAL(
     }
 )METAL";
 
-mlx::core::fast::CustomKernelFunction make_kernel(
-    std::string name,
-    const char* source,
-    bool matmul) {
+mlx::core::fast::CustomKernelFunction make_kernel(std::string name, const char* source, bool matmul) {
     CompileOptions options;
     options.math_mode = MathMode::Fast;
     return mlx::core::fast::metal_kernel(
         std::move(name),
-        matmul
-            ? std::vector<std::string>{
-                  "blob", "row_q", "row_symbol_byte_offsets", "x",
-                  "expert_ids", "expert_map", "palette_values", "palette_quads", "palette_pairs"}
-            : std::vector<std::string>{
-                  "blob", "row_q", "row_symbol_byte_offsets"},
-        {"y"},
-        source,
-        kFp8SqHeader,
-        true,
-        false,
-        options);
+        matmul ? std::vector<std::string>{"blob", "row_q", "row_symbol_byte_offsets", "x", "expert_ids", "expert_map",
+                                          "palette_values", "palette_quads", "palette_pairs"}
+               : std::vector<std::string>{"blob", "row_q", "row_symbol_byte_offsets"},
+        {"y"}, source, kFp8SqHeader, true, false, options);
 }
 
-mlx::core::fast::CustomKernelFunction make_backward_kernel(
-    std::string name) {
+mlx::core::fast::CustomKernelFunction make_backward_kernel(std::string name) {
     CompileOptions options;
     options.math_mode = MathMode::Fast;
-    return mlx::core::fast::metal_kernel(
-        std::move(name),
-        {"blob", "row_q", "row_symbol_byte_offsets", "x"},
-        {"y"},
-        kFp8SqBackwardMatrix,
-        kFp8SqHeader,
-        true,
-        false,
-        options);
+    return mlx::core::fast::metal_kernel(std::move(name), {"blob", "row_q", "row_symbol_byte_offsets", "x"}, {"y"},
+                                         kFp8SqBackwardMatrix, kFp8SqHeader, true, false, options);
 }
 
 const mlx::core::fast::CustomKernelFunction& mxfp8_dequantize_kernel() {
-    static const auto kernel = make_kernel(
-        "mfq_cpp_mxfp8_sq_dequantize", kFp8SqDequantize, false);
+    static const auto kernel = make_kernel("mfq_cpp_mxfp8_sq_dequantize", kFp8SqDequantize, false);
     return kernel;
 }
 
 const mlx::core::fast::CustomKernelFunction& fp8_128_dequantize_kernel() {
-    static const auto kernel = make_kernel(
-        "mfq_cpp_fp8_128_sq_dequantize", kFp8SqDequantize, false);
+    static const auto kernel = make_kernel("mfq_cpp_fp8_128_sq_dequantize", kFp8SqDequantize, false);
     return kernel;
 }
 
 const mlx::core::fast::CustomKernelFunction& mxfp8_matmul_kernel() {
-    static const auto kernel = make_kernel(
-        "mfq_cpp_mxfp8_sq_matmul", kFp8SqMatmul, true);
+    static const auto kernel = make_kernel("mfq_cpp_mxfp8_sq_matmul", kFp8SqMatmul, true);
     return kernel;
 }
 
 const mlx::core::fast::CustomKernelFunction& fp8_128_matmul_kernel() {
-    static const auto kernel = make_kernel(
-        "mfq_cpp_fp8_128_sq_matmul", kFp8SqMatmul, true);
+    static const auto kernel = make_kernel("mfq_cpp_fp8_128_sq_matmul", kFp8SqMatmul, true);
     return kernel;
 }
 
 const mlx::core::fast::CustomKernelFunction& mxfp8_backward_kernel() {
-    static const auto kernel = make_backward_kernel(
-        "mfq_cpp_mxfp8_sq_backward_matrix");
+    static const auto kernel = make_backward_kernel("mfq_cpp_mxfp8_sq_backward_matrix");
     return kernel;
 }
 
 const mlx::core::fast::CustomKernelFunction& fp8_128_backward_kernel() {
-    static const auto kernel = make_backward_kernel(
-        "mfq_cpp_fp8_128_sq_backward_matrix");
+    static const auto kernel = make_backward_kernel("mfq_cpp_fp8_128_sq_backward_matrix");
     return kernel;
 }
 
@@ -703,15 +677,16 @@ int checked_int(std::size_t value, const char* name) {
 }
 
 unsigned maximum_fast_q(unsigned q_mask, bool grouped = false) {
-    if (grouped && (q_mask & (q_mask - 1u)) != 0u) return (q_mask & 4u) != 0u ? 3 : 0;
+    if (grouped && (q_mask & (q_mask - 1u)) != 0u)
+        return (q_mask & 4u) != 0u ? 3 : 0;
     for (unsigned bits = 6; bits >= 3; --bits) {
-        if ((q_mask & (1u << (bits - 1))) != 0) return bits;
+        if ((q_mask & (1u << (bits - 1))) != 0)
+            return bits;
     }
     return 0;
 }
 
-std::vector<std::pair<std::string, mlx::core::fast::TemplateArg>>
-templates(const MlxFp8SqWeight& weight, Dtype dtype) {
+std::vector<std::pair<std::string, mlx::core::fast::TemplateArg>> templates(const MlxFp8SqWeight& weight, Dtype dtype) {
     const auto& layout = weight.wire_layout();
     return {
         {"T", dtype},
@@ -719,9 +694,7 @@ templates(const MlxFp8SqWeight& weight, Dtype dtype) {
         {"FAST_Q_MAX", static_cast<int>(maximum_fast_q(weight.descriptor().q_mask))},
         {"K", layout.width},
         {"OUT", layout.outputs},
-        {"WEIGHTS", checked_int(
-            static_cast<std::size_t>(layout.width) * layout.outputs,
-            "weight count")},
+        {"WEIGHTS", checked_int(static_cast<std::size_t>(layout.width) * layout.outputs, "weight count")},
         {"PALETTES_OFFSET", checked_int(layout.palettes, "palette offset")},
         {"SYMBOLS_OFFSET", checked_int(layout.symbols, "symbol offset")},
         {"SCALES_OFFSET", checked_int(layout.scales, "scale offset")},
@@ -732,34 +705,22 @@ templates(const MlxFp8SqWeight& weight, Dtype dtype) {
     };
 }
 
-const mlx::core::fast::CustomKernelFunction& dequantize_kernel(
-    const MlxFp8SqWeight& weight) {
-    return weight.dtype() == "MXFP8-SQ"
-        ? mxfp8_dequantize_kernel()
-        : fp8_128_dequantize_kernel();
+const mlx::core::fast::CustomKernelFunction& dequantize_kernel(const MlxFp8SqWeight& weight) {
+    return weight.dtype() == "MXFP8-SQ" ? mxfp8_dequantize_kernel() : fp8_128_dequantize_kernel();
 }
 
-const mlx::core::fast::CustomKernelFunction& matmul_kernel(
-    const MlxFp8SqWeight& weight) {
-    return weight.dtype() == "MXFP8-SQ"
-        ? mxfp8_matmul_kernel()
-        : fp8_128_matmul_kernel();
+const mlx::core::fast::CustomKernelFunction& matmul_kernel(const MlxFp8SqWeight& weight) {
+    return weight.dtype() == "MXFP8-SQ" ? mxfp8_matmul_kernel() : fp8_128_matmul_kernel();
 }
 
-const mlx::core::fast::CustomKernelFunction& backward_kernel(
-    const MlxFp8SqWeight& weight) {
-    return weight.dtype() == "MXFP8-SQ"
-        ? mxfp8_backward_kernel()
-        : fp8_128_backward_kernel();
+const mlx::core::fast::CustomKernelFunction& backward_kernel(const MlxFp8SqWeight& weight) {
+    return weight.dtype() == "MXFP8-SQ" ? mxfp8_backward_kernel() : fp8_128_backward_kernel();
 }
 
-std::vector<std::string> projection_group_input_names(
-    std::size_t projections) {
+std::vector<std::string> projection_group_input_names(std::size_t projections) {
     std::vector<std::string> names;
     names.reserve(projections * 6 + 1);
-    for (std::size_t projection = 0;
-         projection < projections;
-         ++projection) {
+    for (std::size_t projection = 0; projection < projections; ++projection) {
         const auto suffix = std::to_string(projection);
         names.push_back("blob_" + suffix);
         names.push_back("row_q_" + suffix);
@@ -792,29 +753,41 @@ std::string make_projection_group_source(std::size_t projections) {
         accum[local] = 0.0f;
     }
 )METAL";
-    for (std::size_t projection = 0;
-         projection < projections;
-         ++projection) {
+    for (std::size_t projection = 0; projection < projections; ++projection) {
         const auto suffix = std::to_string(projection);
         source += projection == 0 ? "    if (" : "    else if (";
         source += "logical_output < uint(P" + suffix + "_END)) {\n";
-        source += "        uint local_output = logical_output - uint(P" + suffix
-            + "_OFFSET);\n";
-        source +=
-            "            mfq_fp8_sq_dot<uint(K), uint(TILE_M), uint(K_LANES), bool(P" + suffix
-            + "_HAS_LOW_Q), uint(P" + suffix + "_FAST_Q_MAX)>(\n"
-            "                blob_" + suffix + ", row_q_" + suffix
-            + ", row_symbol_byte_offsets_" + suffix + ", palette_values_" + suffix
-            + ", palette_quads_" + suffix + ", palette_pairs_" + suffix + ",\n"
-            "                x, local_output, first_row, uint(M), 1u, lane,\n"
-            "                uint(P" + suffix + "_PALETTES_OFFSET),\n"
-            "                uint(P" + suffix + "_SYMBOLS_OFFSET),\n"
-            "                uint(P" + suffix + "_SCALES_OFFSET),\n"
-            "                uint(P" + suffix + "_SCALE_KIND),\n"
-            "                uint(P" + suffix + "_BLOCK_ROWS),\n"
-            "                uint(P" + suffix + "_BLOCK_COLUMNS),\n"
-            "                uint(P" + suffix + "_SCALE_COLUMNS), accum);\n"
-            "        }\n";
+        source += "        uint local_output = logical_output - uint(P" + suffix + "_OFFSET);\n";
+        source += "            mfq_fp8_sq_dot<uint(K), uint(TILE_M), uint(K_LANES), bool(P" + suffix +
+                  "_HAS_LOW_Q), uint(P" + suffix +
+                  "_FAST_Q_MAX)>(\n"
+                  "                blob_" +
+                  suffix + ", row_q_" + suffix + ", row_symbol_byte_offsets_" + suffix + ", palette_values_" + suffix +
+                  ", palette_quads_" + suffix + ", palette_pairs_" + suffix +
+                  ",\n"
+                  "                x, local_output, first_row, uint(M), 1u, lane,\n"
+                  "                uint(P" +
+                  suffix +
+                  "_PALETTES_OFFSET),\n"
+                  "                uint(P" +
+                  suffix +
+                  "_SYMBOLS_OFFSET),\n"
+                  "                uint(P" +
+                  suffix +
+                  "_SCALES_OFFSET),\n"
+                  "                uint(P" +
+                  suffix +
+                  "_SCALE_KIND),\n"
+                  "                uint(P" +
+                  suffix +
+                  "_BLOCK_ROWS),\n"
+                  "                uint(P" +
+                  suffix +
+                  "_BLOCK_COLUMNS),\n"
+                  "                uint(P" +
+                  suffix +
+                  "_SCALE_COLUMNS), accum);\n"
+                  "        }\n";
     }
     source += R"METAL(
     for (uint local = 0u; local < uint(TILE_M); ++local) {
@@ -835,16 +808,10 @@ std::string make_projection_group_source(std::size_t projections) {
     return source;
 }
 
-mlx::core::fast::CustomKernelFunction projection_group_kernel(
-    std::string_view dtype,
-    std::size_t projections) {
+mlx::core::fast::CustomKernelFunction projection_group_kernel(std::string_view dtype, std::size_t projections) {
     static std::mutex mutex;
-    static std::unordered_map<
-        std::string,
-        mlx::core::fast::CustomKernelFunction> kernels;
-    const std::string family = dtype == "MXFP8-SQ"
-        ? "mxfp8"
-        : "fp8_128";
+    static std::unordered_map<std::string, mlx::core::fast::CustomKernelFunction> kernels;
+    const std::string family = dtype == "MXFP8-SQ" ? "mxfp8" : "fp8_128";
     const auto key = family + "_p" + std::to_string(projections);
     std::lock_guard<std::mutex> lock(mutex);
     if (const auto found = kernels.find(key); found != kernels.end()) {
@@ -852,79 +819,55 @@ mlx::core::fast::CustomKernelFunction projection_group_kernel(
     }
     CompileOptions options;
     options.math_mode = MathMode::Fast;
-    auto kernel = mlx::core::fast::metal_kernel(
-        "mfq_cpp_" + family + "_sq_projection_group_p"
-            + std::to_string(projections),
-        projection_group_input_names(projections),
-        {"y"},
-        make_projection_group_source(projections),
-        kFp8SqHeader,
-        true,
-        false,
-        options);
+    auto kernel =
+        mlx::core::fast::metal_kernel("mfq_cpp_" + family + "_sq_projection_group_p" + std::to_string(projections),
+                                      projection_group_input_names(projections), {"y"},
+                                      make_projection_group_source(projections), kFp8SqHeader, true, false, options);
     kernels.emplace(key, kernel);
     return kernel;
 }
 
 } // namespace
 
-bool is_fp8_sq_dtype(std::string_view dtype) noexcept {
-    return tyloi::fp8sq::is_dtype(dtype);
-}
+bool is_fp8_sq_dtype(std::string_view dtype) noexcept { return tyloi::fp8sq::is_dtype(dtype); }
 
-MlxFp8SqWeight::MlxFp8SqWeight(
-    std::string dtype,
-    array blob,
-    array row_q,
-    array row_symbol_byte_offsets,
-    array palette_values,
-    array palette_quads,
-    array palette_pairs,
-    tyloi::fp8sq::Layout layout,
-    Fp8SqDescriptor descriptor)
-    : dtype_(std::move(dtype)),
-      blob_(std::move(blob)),
-      row_q_(std::move(row_q)),
-      row_symbol_byte_offsets_(std::move(row_symbol_byte_offsets)),
-      palette_values_(std::move(palette_values)),
-      palette_quads_(std::move(palette_quads)),
-      palette_pairs_(std::move(palette_pairs)),
-      layout_(std::move(layout)),
+MlxFp8SqWeight::MlxFp8SqWeight(std::string dtype, array blob, array row_q, array row_symbol_byte_offsets,
+                               array palette_values, array palette_quads, array palette_pairs,
+                               tyloi::fp8sq::Layout layout, Fp8SqDescriptor descriptor)
+    : dtype_(std::move(dtype)), blob_(std::move(blob)), row_q_(std::move(row_q)),
+      row_symbol_byte_offsets_(std::move(row_symbol_byte_offsets)), palette_values_(std::move(palette_values)),
+      palette_quads_(std::move(palette_quads)), palette_pairs_(std::move(palette_pairs)), layout_(std::move(layout)),
       descriptor_(descriptor) {
-    for (const auto* value : {&blob_, &row_q_, &row_symbol_byte_offsets_, &palette_values_, &palette_quads_, &palette_pairs_})
+    for (const auto* value :
+         {&blob_, &row_q_, &row_symbol_byte_offsets_, &palette_values_, &palette_quads_, &palette_pairs_})
         tyloi::weights::observe_weight(tyloi::metal::tensor(*value));
 }
 
-MlxFp8SqWeight MlxFp8SqWeight::from_blob(
-    std::string_view dtype,
-    const std::vector<std::uint8_t>& blob) {
+MlxFp8SqWeight MlxFp8SqWeight::from_blob(std::string_view dtype, const std::vector<std::uint8_t>& blob) {
     return from_blob(dtype, std::span<const std::uint8_t>(blob));
 }
 
-MlxFp8SqWeight MlxFp8SqWeight::from_blob(
-    std::string_view dtype,
-    std::span<const std::uint8_t> blob) {
+MlxFp8SqWeight MlxFp8SqWeight::from_blob(std::string_view dtype, std::span<const std::uint8_t> blob) {
     const auto layout = tyloi::fp8sq::parse(dtype, blob.data(), blob.size());
-    if (blob.size() > static_cast<std::size_t>(
-            std::numeric_limits<int>::max())) {
+    if (blob.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         throw std::runtime_error("FP8-SQ payload exceeds MLX limits");
     }
     const auto rows = tyloi::fp8sq::row_metadata(blob.data(), layout);
     std::array<float, tyloi::fp8sq::kPaletteBytes + 256> palette_values{};
     for (std::size_t index = 0; index < palette_values.size(); ++index) {
-        const auto code = index < tyloi::fp8sq::kPaletteBytes ? blob[layout.palettes + index]
-            : static_cast<std::uint8_t>(index - tyloi::fp8sq::kPaletteBytes);
+        const auto code = index < tyloi::fp8sq::kPaletteBytes
+                              ? blob[layout.palettes + index]
+                              : static_cast<std::uint8_t>(index - tyloi::fp8sq::kPaletteBytes);
         const int exponent = (code & 127u) >> 3u;
         const int mantissa = code & 7u;
-        const auto magnitude = exponent == 0 ? float(mantissa) * 0x1p-9f
-            : std::ldexp(1.0f + float(mantissa) / 8.0f, exponent - 7);
+        const auto magnitude =
+            exponent == 0 ? float(mantissa) * 0x1p-9f : std::ldexp(1.0f + float(mantissa) / 8.0f, exponent - 7);
         palette_values[index] = (code & 128u) != 0u ? -magnitude : magnitude;
     }
     Fp8SqDescriptor descriptor;
     descriptor.format_version = layout.version;
-    descriptor.aggregate_bpw = static_cast<double>(
-        layout.bytes - tyloi::fp8sq::kHeaderBytes) * 8.0 /
-        (static_cast<double>(layout.outputs) * layout.width);
+    descriptor.aggregate_bpw = static_cast<double>(layout.bytes - tyloi::fp8sq::kHeaderBytes) * 8.0 /
+                               (static_cast<double>(layout.outputs) * layout.width);
     std::array<std::size_t, 8> q_counts{};
     for (const auto q : rows.q) {
         descriptor.q_mask |= 1u << (q - 1);
@@ -957,8 +900,7 @@ MlxFp8SqWeight MlxFp8SqWeight::from_blob(
         for (unsigned bits = 3; bits <= maximum_q; ++bits) {
             const unsigned palette = (1u << bits) - 2u;
             for (unsigned code = 0; code < (1u << (2u * bits)); ++code) {
-                palette_pairs.push_back(mlx::core::float16_t(
-                    palette_values[palette + (code & ((1u << bits) - 1u))]));
+                palette_pairs.push_back(mlx::core::float16_t(palette_values[palette + (code & ((1u << bits) - 1u))]));
                 palette_pairs.push_back(mlx::core::float16_t(palette_values[palette + (code >> bits)]));
             }
         }
@@ -966,15 +908,11 @@ MlxFp8SqWeight MlxFp8SqWeight::from_blob(
         palette_pairs.push_back(mlx::core::float16_t(0.0f));
     }
     return MlxFp8SqWeight(
-        std::string(dtype),
-        array(blob.begin(), Shape{static_cast<int>(blob.size())}),
-        array(rows.q.begin(), Shape{layout.outputs}),
-        array(rows.symbol_byte_offsets.begin(), Shape{layout.outputs}),
+        std::string(dtype), array(blob.begin(), Shape{static_cast<int>(blob.size())}),
+        array(rows.q.begin(), Shape{layout.outputs}), array(rows.symbol_byte_offsets.begin(), Shape{layout.outputs}),
         array(palette_values.begin(), Shape{static_cast<int>(palette_values.size())}),
         array(palette_quads.begin(), Shape{static_cast<int>(palette_quads.size())}),
-        array(palette_pairs.begin(), Shape{static_cast<int>(palette_pairs.size())}),
-        layout,
-        descriptor);
+        array(palette_pairs.begin(), Shape{static_cast<int>(palette_pairs.size())}), layout, descriptor);
 }
 
 array MlxFp8SqWeight::dequantize(Dtype dtype) const {
@@ -986,16 +924,10 @@ array MlxFp8SqWeight::dequantize(Dtype dtype) const {
     constexpr int threads = 256;
     const auto work = (count + 1) / 2;
     const auto grid = (work + threads - 1) / threads * threads;
-    auto outputs = dequantize_kernel(*this)(
-        {blob_, row_q_, row_symbol_byte_offsets_},
-        {Shape{output_size(), input_size()}},
-        {dtype},
-        {checked_int(grid, "dequantization grid"), 1, 1},
-        {threads, 1, 1},
-        templates(*this, dtype),
-        std::nullopt,
-        false,
-        {});
+    auto outputs =
+        dequantize_kernel(*this)({blob_, row_q_, row_symbol_byte_offsets_}, {Shape{output_size(), input_size()}},
+                                 {dtype}, {checked_int(grid, "dequantization grid"), 1, 1}, {threads, 1, 1},
+                                 templates(*this, dtype), std::nullopt, false, {});
     return std::move(outputs.front());
 }
 
@@ -1008,31 +940,26 @@ array MlxFp8SqWeight::matmul(const array& input) const {
         throw std::runtime_error("FP8-SQ input width does not match packed weight");
     }
     const auto rows = input.size() / static_cast<std::size_t>(input_size());
-    if (rows == 0 || rows > static_cast<std::size_t>(
-            std::numeric_limits<int>::max())) {
+    if (rows == 0 || rows > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         throw std::runtime_error("unsupported FP8-SQ input row count");
     }
     Shape output_shape = input.shape();
     output_shape.back() = output_size();
     auto source = input;
-    if (source.dtype() != mlx::core::float16 &&
-        source.dtype() != mlx::core::float32) {
+    if (source.dtype() != mlx::core::float16 && source.dtype() != mlx::core::float32) {
         source = mlx::core::astype(source, mlx::core::float16);
     }
-    source = mlx::core::reshape(
-        source, Shape{static_cast<int>(rows), input_size()});
+    source = mlx::core::reshape(source, Shape{static_cast<int>(rows), input_size()});
     if (rows > 48 || source.dtype() == mlx::core::float32) {
-        auto result = mlx::core::matmul(
-            source,
-            mlx::core::transpose(dequantize(source.dtype())));
+        auto result = mlx::core::matmul(source, mlx::core::transpose(dequantize(source.dtype())));
         return mlx::core::reshape(std::move(result), std::move(output_shape));
     }
     const int tile_rows = rows <= 6 ? static_cast<int>(rows) : 8;
     const auto row_tiles = (rows + tile_rows - 1) / tile_rows;
     const int k_lanes = has_uniform_q() && (descriptor_.q_mask & 7u) != 0 ? 16 : 32;
     const int outputs_per_simd = 32 / k_lanes;
-    const auto workgroups = row_tiles * ((static_cast<std::size_t>(output_size())
-        + outputs_per_simd - 1) / outputs_per_simd);
+    const auto workgroups =
+        row_tiles * ((static_cast<std::size_t>(output_size()) + outputs_per_simd - 1) / outputs_per_simd);
     auto arguments = templates(*this, source.dtype());
     arguments.emplace_back("K_LANES", k_lanes);
     arguments.emplace_back("TILE_M", tile_rows);
@@ -1043,36 +970,26 @@ array MlxFp8SqWeight::matmul(const array& input) const {
     arguments.emplace_back("OUT_PER_EXPERT", output_size());
     arguments.emplace_back("LOGICAL_OUT", output_size());
     const auto unused = mlx::core::zeros(Shape{1}, mlx::core::int32);
-    auto outputs = matmul_kernel(*this)(
-        {blob_, row_q_, row_symbol_byte_offsets_, source, unused, unused, palette_values_, palette_quads_, palette_pairs_},
-        {Shape{static_cast<int>(rows), output_size()}},
-        {source.dtype()},
-        {checked_int(workgroups * 32, "matmul grid"), 1, 1},
-        {32, 1, 1},
-        std::move(arguments),
-        std::nullopt,
-        false,
-        {});
+    auto outputs = matmul_kernel(*this)({blob_, row_q_, row_symbol_byte_offsets_, source, unused, unused,
+                                         palette_values_, palette_quads_, palette_pairs_},
+                                        {Shape{static_cast<int>(rows), output_size()}}, {source.dtype()},
+                                        {checked_int(workgroups * 32, "matmul grid"), 1, 1}, {32, 1, 1},
+                                        std::move(arguments), std::nullopt, false, {});
     return mlx::core::reshape(std::move(outputs.front()), std::move(output_shape));
 }
 
-std::vector<array> MlxFp8SqWeight::projection_group_matmul(
-    std::span<const MlxFp8SqWeight> weights,
-    const array& input) {
+std::vector<array> MlxFp8SqWeight::projection_group_matmul(std::span<const MlxFp8SqWeight> weights,
+                                                           const array& input) {
     if (weights.size() < 2 || weights.size() > 10) {
-        throw std::invalid_argument(
-            "FP8-SQ projection group requires two through ten weights");
+        throw std::invalid_argument("FP8-SQ projection group requires two through ten weights");
     }
     const int input_size = weights.front().input_size();
     const auto& dtype = weights.front().dtype();
     if (input.ndim() == 0 || input.shape(-1) != input_size) {
-        throw std::invalid_argument(
-            "FP8-SQ projection group input width mismatch");
+        throw std::invalid_argument("FP8-SQ projection group input width mismatch");
     }
-    if (input.dtype() != mlx::core::float16 &&
-        input.dtype() != mlx::core::float32) {
-        throw std::invalid_argument(
-            "FP8-SQ projection group requires FP16 or FP32 input");
+    if (input.dtype() != mlx::core::float16 && input.dtype() != mlx::core::float32) {
+        throw std::invalid_argument("FP8-SQ projection group requires FP16 or FP32 input");
     }
 
     std::vector<int> output_sizes;
@@ -1080,46 +997,38 @@ std::vector<array> MlxFp8SqWeight::projection_group_matmul(
     int total_output = 0;
     for (const auto& weight : weights) {
         if (weight.input_size() != input_size || weight.dtype() != dtype) {
-            throw std::invalid_argument(
-                "FP8-SQ projection group requires one width and scale family");
+            throw std::invalid_argument("FP8-SQ projection group requires one width and scale family");
         }
-        total_output = checked_int(
-            static_cast<std::size_t>(total_output) +
-                static_cast<std::size_t>(weight.output_size()),
-            "projection-group output width");
+        total_output =
+            checked_int(static_cast<std::size_t>(total_output) + static_cast<std::size_t>(weight.output_size()),
+                        "projection-group output width");
         output_sizes.push_back(weight.output_size());
     }
 
     const auto rows = input.size() / static_cast<std::size_t>(input_size);
     if (rows < 1 || rows > 16) {
-        throw std::invalid_argument(
-            "FP8-SQ projection group supports one through sixteen rows");
+        throw std::invalid_argument("FP8-SQ projection group supports one through sixteen rows");
     }
     Shape prefix(input.shape().begin(), input.shape().end() - 1);
-    auto source = mlx::core::contiguous(mlx::core::reshape(
-        input,
-        Shape{checked_int(rows, "projection-group row count"), input_size}));
+    auto source = mlx::core::contiguous(
+        mlx::core::reshape(input, Shape{checked_int(rows, "projection-group row count"), input_size}));
     const int tile_rows = rows <= 6 ? static_cast<int>(rows) : 8;
-    const auto row_tiles = (rows + static_cast<std::size_t>(tile_rows) - 1) /
-        static_cast<std::size_t>(tile_rows);
+    const auto row_tiles = (rows + static_cast<std::size_t>(tile_rows) - 1) / static_cast<std::size_t>(tile_rows);
 
     std::vector<array> inputs;
     inputs.reserve(weights.size() * 6 + 1);
-    const int k_lanes = std::all_of(weights.begin(), weights.end(), [](const auto& weight) {
-        return weight.has_uniform_q() && (weight.descriptor().q_mask & 7u) != 0;
-    }) ? 16 : 32;
+    const int k_lanes =
+        std::all_of(weights.begin(), weights.end(),
+                    [](const auto& weight) { return weight.has_uniform_q() && (weight.descriptor().q_mask & 7u) != 0; })
+            ? 16
+            : 32;
     const int outputs_per_simd = 32 / k_lanes;
     std::vector<std::pair<std::string, mlx::core::fast::TemplateArg>> arguments{
-        {"T", source.dtype()},
-        {"K_LANES", k_lanes},
-        {"TILE_M", tile_rows},
-        {"K", input_size},
-        {"TOTAL_OUT", total_output},
+        {"T", source.dtype()}, {"K_LANES", k_lanes},        {"TILE_M", tile_rows},
+        {"K", input_size},     {"TOTAL_OUT", total_output},
     };
     int output_offset = 0;
-    for (std::size_t projection = 0;
-         projection < weights.size();
-         ++projection) {
+    for (std::size_t projection = 0; projection < weights.size(); ++projection) {
         const auto& weight = weights[projection];
         const auto& layout = weight.layout_;
         const auto prefix_name = "P" + std::to_string(projection) + "_";
@@ -1131,41 +1040,26 @@ std::vector<array> MlxFp8SqWeight::projection_group_matmul(
         inputs.push_back(weight.palette_pairs_);
         arguments.emplace_back(prefix_name + "HAS_LOW_Q", (weight.descriptor().q_mask & 6u) != 0);
         arguments.emplace_back(prefix_name + "FAST_Q_MAX",
-            static_cast<int>(maximum_fast_q(weight.descriptor().q_mask, true)));
+                               static_cast<int>(maximum_fast_q(weight.descriptor().q_mask, true)));
         arguments.emplace_back(prefix_name + "OFFSET", output_offset);
         output_offset += weight.output_size();
         arguments.emplace_back(prefix_name + "END", output_offset);
-        arguments.emplace_back(
-            prefix_name + "PALETTES_OFFSET",
-            checked_int(layout.palettes, "palette offset"));
-        arguments.emplace_back(
-            prefix_name + "SYMBOLS_OFFSET",
-            checked_int(layout.symbols, "symbol offset"));
-        arguments.emplace_back(
-            prefix_name + "SCALES_OFFSET",
-            checked_int(layout.scales, "scale offset"));
-        arguments.emplace_back(
-            prefix_name + "SCALE_KIND",
-            static_cast<int>(layout.scale_kind));
+        arguments.emplace_back(prefix_name + "PALETTES_OFFSET", checked_int(layout.palettes, "palette offset"));
+        arguments.emplace_back(prefix_name + "SYMBOLS_OFFSET", checked_int(layout.symbols, "symbol offset"));
+        arguments.emplace_back(prefix_name + "SCALES_OFFSET", checked_int(layout.scales, "scale offset"));
+        arguments.emplace_back(prefix_name + "SCALE_KIND", static_cast<int>(layout.scale_kind));
         arguments.emplace_back(prefix_name + "BLOCK_ROWS", layout.block_rows);
-        arguments.emplace_back(
-            prefix_name + "BLOCK_COLUMNS", layout.block_columns);
-        arguments.emplace_back(
-            prefix_name + "SCALE_COLUMNS", layout.scale_columns);
+        arguments.emplace_back(prefix_name + "BLOCK_COLUMNS", layout.block_columns);
+        arguments.emplace_back(prefix_name + "SCALE_COLUMNS", layout.scale_columns);
     }
     inputs.push_back(source);
-    const auto workgroups = row_tiles * ((static_cast<std::size_t>(total_output)
-        + outputs_per_simd - 1) / outputs_per_simd);
+    const auto workgroups =
+        row_tiles * ((static_cast<std::size_t>(total_output) + outputs_per_simd - 1) / outputs_per_simd);
     auto combined = projection_group_kernel(dtype, weights.size())(
-        std::move(inputs),
-        {Shape{checked_int(rows, "projection-group row count"), total_output}},
-        {source.dtype()},
-        {checked_int(workgroups * 32, "projection-group Metal grid"), 1, 1},
-        {32, 1, 1},
-        std::move(arguments),
-        std::nullopt,
-        false,
-        {}).front();
+                        std::move(inputs), {Shape{checked_int(rows, "projection-group row count"), total_output}},
+                        {source.dtype()}, {checked_int(workgroups * 32, "projection-group Metal grid"), 1, 1},
+                        {32, 1, 1}, std::move(arguments), std::nullopt, false, {})
+                        .front();
 
     std::vector<array> outputs;
     outputs.reserve(output_sizes.size());
@@ -1173,48 +1067,37 @@ std::vector<array> MlxFp8SqWeight::projection_group_matmul(
     for (const int width : output_sizes) {
         auto shape = prefix;
         shape.push_back(width);
-        outputs.push_back(mlx::core::reshape(
-            mlx::core::slice(
-                combined,
-                Shape{0, offset},
-                Shape{checked_int(rows, "projection-group row count"),
-                      offset + width}),
-            std::move(shape)));
+        outputs.push_back(
+            mlx::core::reshape(mlx::core::slice(combined, Shape{0, offset},
+                                                Shape{checked_int(rows, "projection-group row count"), offset + width}),
+                               std::move(shape)));
         offset += width;
     }
     return outputs;
 }
 
-array MlxFp8SqWeight::routed_matmul(
-    const array& input,
-    const array& expert_ids,
-    const array& expert_map,
-    int out_per_expert) const {
+array MlxFp8SqWeight::routed_matmul(const array& input, const array& expert_ids, const array& expert_map,
+                                    int out_per_expert) const {
     if (out_per_expert <= 0 || output_size() % out_per_expert != 0) {
         throw std::invalid_argument("FP8-SQ routed output width is inconsistent");
     }
-    if (expert_ids.ndim() != 2 || expert_map.ndim() != 1 ||
-        expert_ids.dtype() != mlx::core::int32 ||
+    if (expert_ids.ndim() != 2 || expert_map.ndim() != 1 || expert_ids.dtype() != mlx::core::int32 ||
         expert_map.dtype() != mlx::core::int32) {
         throw std::invalid_argument("FP8-SQ routing metadata must be int32");
     }
     const int tokens = expert_ids.shape(0);
     const int routes = expert_ids.shape(1);
-    const bool shared_input = input.ndim() == 2 &&
-        input.shape(0) == tokens && input.shape(1) == input_size();
-    if (!shared_input && (input.ndim() != 3 || input.shape(0) != tokens ||
-        input.shape(1) != routes || input.shape(2) != input_size())) {
-        throw std::invalid_argument(
-            "FP8-SQ routed input must be [tokens,K] or [tokens,routes,K]");
+    const bool shared_input = input.ndim() == 2 && input.shape(0) == tokens && input.shape(1) == input_size();
+    if (!shared_input &&
+        (input.ndim() != 3 || input.shape(0) != tokens || input.shape(1) != routes || input.shape(2) != input_size())) {
+        throw std::invalid_argument("FP8-SQ routed input must be [tokens,K] or [tokens,routes,K]");
     }
     const auto route_count = static_cast<std::size_t>(tokens) * routes;
     const Shape output_shape{tokens, routes, out_per_expert};
     if (route_count == 0) {
         return mlx::core::zeros(output_shape, mlx::core::float16);
     }
-    auto source = input.dtype() == mlx::core::float16
-        ? input
-        : mlx::core::astype(input, mlx::core::float16);
+    auto source = input.dtype() == mlx::core::float16 ? input : mlx::core::astype(input, mlx::core::float16);
     source = mlx::core::contiguous(source);
     auto ids = mlx::core::contiguous(expert_ids);
     auto map = mlx::core::contiguous(expert_map);
@@ -1229,61 +1112,40 @@ array MlxFp8SqWeight::routed_matmul(
     arguments.emplace_back("EXPERT_MAP_SIZE", expert_map.shape(0));
     arguments.emplace_back("OUT_PER_EXPERT", out_per_expert);
     arguments.emplace_back("LOGICAL_OUT", out_per_expert);
-    const auto workgroups = route_count * ((static_cast<std::size_t>(out_per_expert)
-        + outputs_per_simd - 1) / outputs_per_simd);
+    const auto workgroups =
+        route_count * ((static_cast<std::size_t>(out_per_expert) + outputs_per_simd - 1) / outputs_per_simd);
     auto outputs = matmul_kernel(*this)(
         {blob_, row_q_, row_symbol_byte_offsets_, source, ids, map, palette_values_, palette_quads_, palette_pairs_},
-        {Shape{checked_int(route_count, "route count"), out_per_expert}},
-        {mlx::core::float16},
-        {checked_int(workgroups * 32, "routed matmul grid"), 1, 1},
-        {32, 1, 1},
-        std::move(arguments),
-        std::nullopt,
-        false,
-        {});
+        {Shape{checked_int(route_count, "route count"), out_per_expert}}, {mlx::core::float16},
+        {checked_int(workgroups * 32, "routed matmul grid"), 1, 1}, {32, 1, 1}, std::move(arguments), std::nullopt,
+        false, {});
     return mlx::core::reshape(std::move(outputs.front()), output_shape);
 }
 
 array MlxFp8SqWeight::backward_input(const array& output_gradient) const {
-    if (output_gradient.ndim() == 0 ||
-        output_gradient.shape(-1) != output_size()) {
-        throw std::runtime_error(
-            "FP8-SQ output-gradient width does not match packed weight");
+    if (output_gradient.ndim() == 0 || output_gradient.shape(-1) != output_size()) {
+        throw std::runtime_error("FP8-SQ output-gradient width does not match packed weight");
     }
     Shape output_shape = output_gradient.shape();
     output_shape.back() = input_size();
     auto source = output_gradient;
-    if (source.dtype() != mlx::core::float16 &&
-        source.dtype() != mlx::core::float32) {
+    if (source.dtype() != mlx::core::float16 && source.dtype() != mlx::core::float32) {
         source = mlx::core::astype(source, mlx::core::float16);
     }
     const auto rows = source.size() / static_cast<std::size_t>(output_size());
-    if (rows == 0 || rows > static_cast<std::size_t>(
-            std::numeric_limits<int>::max())) {
+    if (rows == 0 || rows > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         throw std::runtime_error("unsupported FP8-SQ backward row count");
     }
-    source = mlx::core::reshape(
-        source, Shape{checked_int(rows, "backward row count"), output_size()});
+    source = mlx::core::reshape(source, Shape{checked_int(rows, "backward row count"), output_size()});
     if (rows <= 8 && source.dtype() == mlx::core::float16) {
         auto arguments = templates(*this, source.dtype());
         arguments.emplace_back("M", static_cast<int>(rows));
-        const auto column_blocks =
-            (static_cast<std::size_t>(input_size()) + 31) / 32;
+        const auto column_blocks = (static_cast<std::size_t>(input_size()) + 31) / 32;
         auto outputs = backward_kernel(*this)(
-            {blob_, row_q_, row_symbol_byte_offsets_, source},
-            {Shape{static_cast<int>(rows), input_size()}},
-            {source.dtype()},
-            {checked_int(column_blocks * 128, "backward grid"),
-             (static_cast<int>(rows) + 7) / 8,
-             1},
-            {128, 1, 1},
-            std::move(arguments),
-            std::nullopt,
-            false,
-            {});
-        return mlx::core::reshape(
-            std::move(outputs.front()),
-            std::move(output_shape));
+            {blob_, row_q_, row_symbol_byte_offsets_, source}, {Shape{static_cast<int>(rows), input_size()}},
+            {source.dtype()}, {checked_int(column_blocks * 128, "backward grid"), (static_cast<int>(rows) + 7) / 8, 1},
+            {128, 1, 1}, std::move(arguments), std::nullopt, false, {});
+        return mlx::core::reshape(std::move(outputs.front()), std::move(output_shape));
     }
     auto result = mlx::core::matmul(source, dequantize(source.dtype()));
     return mlx::core::reshape(std::move(result), std::move(output_shape));
@@ -1291,7 +1153,8 @@ array MlxFp8SqWeight::backward_input(const array& output_gradient) const {
 
 std::vector<std::shared_ptr<tyloi::TensorStorage>> MlxFp8SqWeight::backings() const {
     std::vector<std::shared_ptr<tyloi::TensorStorage>> result;
-    for (const auto* value : {&blob_, &row_q_, &row_symbol_byte_offsets_, &palette_values_, &palette_quads_, &palette_pairs_}) {
+    for (const auto* value :
+         {&blob_, &row_q_, &row_symbol_byte_offsets_, &palette_values_, &palette_quads_, &palette_pairs_}) {
         auto storages = tyloi::metal::backings(*value);
         result.insert(result.end(), storages.begin(), storages.end());
     }

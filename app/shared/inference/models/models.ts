@@ -8,7 +8,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { Optimizations } from './optimizations.ts';
 import { RequestLifetime, waitWithSignal } from '../wait.ts';
-import { Database } from '../db/database.ts';
+import type { Database } from '../db/database.ts';
 import { errorMessage, ServerError } from '../errors.ts';
 import { Model, mergeLoadSettings, type LoadOptions, type ModelDescription } from './model.ts';
 import { validateLoadOptions } from './load-options.ts';
@@ -22,7 +22,19 @@ import type {
   NativeRuntimeStatus,
 } from './types.ts';
 import type { Hardware } from '../hardware.ts';
-import { checkpoint, checkpointEntry, checkpointFile, missing, tqManifest, tqSources, modelFiles, removeModelFiles, storageUnavailable, validateConfig, type FileEntry } from './model-files.ts';
+import {
+  checkpoint,
+  checkpointEntry,
+  checkpointFile,
+  missing,
+  tqManifest,
+  tqSources,
+  modelFiles,
+  removeModelFiles,
+  storageUnavailable,
+  validateConfig,
+  type FileEntry,
+} from './model-files.ts';
 import { summarizeInspection, supportsYarnArchitecture, type ModelSummary } from './analysis.ts';
 import { modelAliasPattern } from './alias.ts';
 import { modelComponents } from './components.ts';
@@ -38,12 +50,19 @@ export interface RealtimeAdapter {
 
 export interface ModelsOptions {
   roots: string[];
-  profile?(record: ModelRecord, inspection: Record<string, unknown>, cuda: boolean): Promise<CacheProfile | null>;
+  profile?(
+    record: ModelRecord,
+    inspection: Record<string, unknown>,
+    cuda: boolean,
+  ): Promise<CacheProfile | null>;
   realtime?(status: NativeRuntimeStatus): Promise<RealtimeAdapter>;
   media?: {
     get(id: string): { mimeType: string; size: number };
     read(id: string, signal?: AbortSignal): Promise<Buffer>;
-    extractDocument(id: string, options?: { signal?: AbortSignal; verifyCached?: boolean }): Promise<{ text: string }>;
+    extractDocument(
+      id: string,
+      options?: { signal?: AbortSignal; verifyCached?: boolean },
+    ): Promise<{ text: string }>;
   };
   executable?: string;
   host?: NativeHost;
@@ -96,7 +115,10 @@ export interface ModelProfile {
 }
 
 function localModelId(path: string) {
-  return createHash('sha256').update('local:' + path).digest('hex').slice(0, 24);
+  return createHash('sha256')
+    .update('local:' + path)
+    .digest('hex')
+    .slice(0, 24);
 }
 
 // Older catalogs registered shared tables and non-entry shards as models.
@@ -112,29 +134,57 @@ function isPublicRecord(record: ModelRecord) {
 function skipUnavailable(error: unknown) {
   if (storageUnavailable(error)) return;
   const code = (error as NodeJS.ErrnoException).code;
-  if (code && [
-    'model_shard_missing', 'model_component', 'catalog_entry_removed',
-    'model_directory_depth', 'model_file_type', 'model_symlink', 'invalid_model',
-  ].includes(code)) return;
+  if (
+    code &&
+    [
+      'model_shard_missing',
+      'model_component',
+      'catalog_entry_removed',
+      'model_directory_depth',
+      'model_file_type',
+      'model_symlink',
+      'invalid_model',
+    ].includes(code)
+  )
+    return;
   throw error;
 }
 
 function inspectionFailed(error: unknown) {
-  return error instanceof RangeError || error instanceof ServerError && error.code === 'model_inspection_failed';
+  return (
+    error instanceof RangeError ||
+    (error instanceof ServerError && error.code === 'model_inspection_failed')
+  );
 }
 
-interface ModelListOptions { refresh?: boolean; includeComponents?: boolean }
+interface ModelListOptions {
+  refresh?: boolean;
+  includeComponents?: boolean;
+}
 type RemoteNodeInput = Omit<RemoteNode, 'id' | 'health'> & Partial<Pick<RemoteNode, 'id'>>;
 const metricSums = [
-  'requests', 'promptTokens', 'completionTokens', 'decodeTokens', 'prefillTokens',
-  'cachedTokens', 'timedPrefillTokens', 'timedDecodeTokens', 'prefillMs', 'decodeMs', 'ttftSum', 'ttftCount',
+  'requests',
+  'promptTokens',
+  'completionTokens',
+  'decodeTokens',
+  'prefillTokens',
+  'cachedTokens',
+  'timedPrefillTokens',
+  'timedDecodeTokens',
+  'prefillMs',
+  'decodeMs',
+  'ttftSum',
+  'ttftCount',
 ] as const;
-type MetricWindow = Record<typeof metricSums[number], number> & {
-  startedAt: string | null; lastId: number;
+type MetricWindow = Record<(typeof metricSums)[number], number> & {
+  startedAt: string | null;
+  lastId: number;
 };
 
 export class Models {
-  private readonly metricWindows: Partial<Record<'all' | 'since', MetricWindow & { since?: string }>> = {};
+  private readonly metricWindows: Partial<
+    Record<'all' | 'since', MetricWindow & { since?: string }>
+  > = {};
   readonly policy: ModelPolicy;
   readonly inputBudget = new InputBudget();
   readonly database: Database;
@@ -152,16 +202,21 @@ export class Models {
   private initialized = false;
   private closed = false;
   private remoteActive = new Map<string, number>();
-  private readonly nodeRefreshes = new Map<string, { scope: RequestLifetime; pending: Promise<void> }>();
+  private readonly nodeRefreshes = new Map<
+    string,
+    { scope: RequestLifetime; pending: Promise<void> }
+  >();
   private remoteHealth = new Map<string, RemoteNode['health']>();
 
   constructor(database: Database, options: ModelsOptions) {
     this.database = database;
-    this.configuredRoots = new Set(options.roots.map(root => resolve(root)));
+    this.configuredRoots = new Set(options.roots.map((root) => resolve(root)));
     this.optimizations = new Optimizations(options);
     this.options = {
       ...options,
-      roots: [...new Set([...this.configuredRoots, ...database.getSetting<string[]>('modelRoots', [])])],
+      roots: [
+        ...new Set([...this.configuredRoots, ...database.getSetting<string[]>('modelRoots', [])]),
+      ],
     };
     for (const [name, value] of Object.entries({
       maxInstances: options.maxInstances,
@@ -170,9 +225,8 @@ export class Models {
       if (value !== undefined && (!Number.isSafeInteger(value) || value < 1))
         throw new ServerError(400, 'invalid_configuration', `${name} must be a positive integer`);
     }
-    if (
-      options.maxRequests !== undefined && options.maxRequests > 32
-    ) throw new ServerError(400, 'invalid_configuration', 'maxRequests must be 1–32');
+    if (options.maxRequests !== undefined && options.maxRequests > 32)
+      throw new ServerError(400, 'invalid_configuration', 'maxRequests must be 1–32');
     if (
       options.memoryBudgetBytes !== undefined &&
       (!Number.isSafeInteger(options.memoryBudgetBytes) || options.memoryBudgetBytes < 0)
@@ -199,13 +253,15 @@ export class Models {
     if (!this.initialized || options.refresh) await this.refresh(signal);
     signal?.throwIfAborted();
     return this.records()
-      .filter(record => options.includeComponents ? !secondaryShard(record) : isPublicRecord(record))
+      .filter((record) =>
+        options.includeComponents ? !secondaryShard(record) : isPublicRecord(record),
+      )
       .map((record) => this.object(record).describe())
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   }
 
   private publicCatalog() {
-    const records = new Map(this.records().map(record => [record.id, record]));
+    const records = new Map(this.records().map((record) => [record.id, record]));
     // Null marks a selector claimed by different targets, including legacy or discovered records.
     const names = new Map<string, ModelRecord | null>();
     const add = (name: string, record?: ModelRecord) => {
@@ -223,7 +279,8 @@ export class Models {
     signal?.throwIfAborted();
     if (!this.initialized) await this.refresh(signal);
     signal?.throwIfAborted();
-    return [...this.publicCatalog()].flatMap(([name, record]) => record ? [name] : [])
+    return [...this.publicCatalog()]
+      .flatMap(([name, record]) => (record ? [name] : []))
       .sort((a, b) => a.localeCompare(b) || (a < b ? -1 : a > b ? 1 : 0));
   }
 
@@ -231,14 +288,19 @@ export class Models {
     if (this.closed) throw new ServerError(503, 'models_closed', 'Models are shutting down');
   }
 
-  async get(selector: string, signal?: AbortSignal, scope: 'internal' | 'public' = 'internal'): Promise<Model> {
+  async get(
+    selector: string,
+    signal?: AbortSignal,
+    scope: 'internal' | 'public' = 'internal',
+  ): Promise<Model> {
     this.assertOpen();
     signal?.throwIfAborted();
     if (!this.initialized) await this.refresh(signal);
     signal?.throwIfAborted();
     const exact = scope === 'internal' ? this.record(selector) : undefined;
     const record = exact ?? this.publicCatalog().get(selector);
-    if (record === null) throw new ServerError(409, 'ambiguous_model', 'Use a unique model name or alias');
+    if (record === null)
+      throw new ServerError(409, 'ambiguous_model', 'Use a unique model name or alias');
     if (!record) throw new ServerError(404, 'model_not_found', `Unknown model: ${selector}`);
     if (secondaryShard(record))
       throw new ServerError(422, 'model_component', 'Load the main checkpoint for this TQ shard');
@@ -256,13 +318,15 @@ export class Models {
 
   private records(): ModelRecord[] {
     const rows = this.database.connection.prepare('SELECT record FROM models').all();
-    return rows.map(row => JSON.parse(row.record as string) as ModelRecord);
+    return rows.map((row) => JSON.parse(row.record as string) as ModelRecord);
   }
 
   private writeRecord(record: ModelRecord): void {
-    this.database.connection.prepare(
-      'INSERT INTO models(id,record) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record',
-    ).run(record.id, JSON.stringify(record));
+    this.database.connection
+      .prepare(
+        'INSERT INTO models(id,record) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record',
+      )
+      .run(record.id, JSON.stringify(record));
   }
 
   private saveRecord(record: ModelRecord): void {
@@ -297,7 +361,10 @@ export class Models {
     signal?.throwIfAborted();
     while (this.refreshJob?.scope.signal.aborted) {
       // Let the abandoned scan finish its current write before retrying.
-      await waitWithSignal(this.refreshJob.pending.catch(() => {}), signal);
+      await waitWithSignal(
+        this.refreshJob.pending.catch(() => {}),
+        signal,
+      );
       this.assertOpen();
       signal?.throwIfAborted();
     }
@@ -314,7 +381,8 @@ export class Models {
     try {
       await waitWithSignal(job.pending, signal);
     } finally {
-      if (!--job.readers && signal?.aborted && job === this.refreshJob) job.scope.abort(signal.reason);
+      if (!--job.readers && signal?.aborted && job === this.refreshJob)
+        job.scope.abort(signal.reason);
     }
   }
 
@@ -329,17 +397,29 @@ export class Models {
       if (await missing(root, 'directory')) removed.add(root);
     }
     if (removed.size) {
-      this.saveRoots(this.database.getSetting<string[]>('modelRoots', []).filter(root => !removed.has(root)));
+      this.saveRoots(
+        this.database.getSetting<string[]>('modelRoots', []).filter((root) => !removed.has(root)),
+      );
     }
     const removedRoots = [...removed];
     for (const record of this.records()) {
       const path = record.path;
-      if (!path || (!removedRoots.some(root => inside(root, path)) &&
-          !await missing(path, record.format === 'safetensors' ? 'directory' : 'file'))) continue;
+      if (
+        !path ||
+        (!removedRoots.some((root) => inside(root, path)) &&
+          !(await missing(path, record.format === 'safetensors' ? 'directory' : 'file')))
+      )
+        continue;
       const model = this.instances.get(record.id);
       const state = model?.describe();
-      if (model?.transitioning || state?.activeRequests || (state && !['unloaded', 'failed'].includes(state.state))) continue;
-      const result = this.database.connection.prepare('DELETE FROM models WHERE id=? AND record=?')
+      if (
+        model?.transitioning ||
+        state?.activeRequests ||
+        (state && !['unloaded', 'failed'].includes(state.state))
+      )
+        continue;
+      const result = this.database.connection
+        .prepare('DELETE FROM models WHERE id=? AND record=?')
         .run(record.id, JSON.stringify(record));
       if (result.changes) this.forget(record.id);
     }
@@ -359,9 +439,9 @@ export class Models {
     // A file registered directly need not belong to a discovery root.
     for (const { path } of this.records()) {
       if (this.closed) return;
-      if (!path || this.options.roots.some(root => inside(root, path))) continue;
+      if (!path || this.options.roots.some((root) => inside(root, path))) continue;
       signal.throwIfAborted();
-      if (await realpath(path).catch(() => null) === path)
+      if ((await realpath(path).catch(() => null)) === path)
         await this.registerFile(path, undefined, signal).catch(skipUnavailable);
     }
     // A completed write may finish as shutdown begins. Do not start a new
@@ -390,15 +470,27 @@ export class Models {
       .map((record) => this.object(record).describe());
   }
 
-  private async scanDirectory(directory: string, depth: number, automatic = false, signal = this.lifetime.signal): Promise<void> {
+  private async scanDirectory(
+    directory: string,
+    depth: number,
+    automatic = false,
+    signal = this.lifetime.signal,
+  ): Promise<void> {
     signal.throwIfAborted();
     if (depth > 32)
-      throw new ServerError(400, 'model_directory_depth', 'Model directory nesting exceeds 32 levels');
+      throw new ServerError(
+        400,
+        'model_directory_depth',
+        'Model directory nesting exceeds 32 levels',
+      );
     const entries = await readdir(directory, { withFileTypes: true });
-    if (entries.some(e => e.isFile() && e.name === 'config.json') &&
-        entries.some(e => e.isFile() && e.name.endsWith('.safetensors'))) {
-      try { await this.registerFile(directory, undefined, signal); }
-      catch (error) {
+    if (
+      entries.some((e) => e.isFile() && e.name === 'config.json') &&
+      entries.some((e) => e.isFile() && e.name.endsWith('.safetensors'))
+    ) {
+      try {
+        await this.registerFile(directory, undefined, signal);
+      } catch (error) {
         if (!automatic) throw error;
         skipUnavailable(error);
       }
@@ -430,17 +522,35 @@ export class Models {
   }
 
   private needsYarnInspection(summary: ModelSummary): boolean {
-    return !!this.options.executable && !Object.hasOwn(summary, 'yarn') && supportsYarnArchitecture(summary.architecture);
+    return (
+      !!this.options.executable &&
+      !Object.hasOwn(summary, 'yarn') &&
+      supportsYarnArchitecture(summary.architecture)
+    );
   }
 
-  private async registerFile(path: string, name: string | undefined, signal: AbortSignal,
-    { explicit = false, retry = true }: { explicit?: boolean; retry?: boolean } = {}): Promise<Model> {
+  private async registerFile(
+    path: string,
+    name: string | undefined,
+    signal: AbortSignal,
+    { explicit = false, retry = true }: { explicit?: boolean; retry?: boolean } = {},
+  ): Promise<Model> {
     signal.throwIfAborted();
-    const { path: canonical, name: defaultName, format, manifest, selectedPart } = await checkpoint(path);
+    const {
+      path: canonical,
+      name: defaultName,
+      format,
+      manifest,
+      selectedPart,
+    } = await checkpoint(path);
     const id = localModelId(canonical);
     const checkSelection = (record: ModelRecord) => {
       if (selectedPart && !record.tqParts?.includes(selectedPart))
-        throw new ServerError(409, 'model_shard_missing', 'Selected shard does not belong to this TQ checkpoint');
+        throw new ServerError(
+          409,
+          'model_shard_missing',
+          'Selected shard does not belong to this TQ checkpoint',
+        );
     };
     const previous = this.record(id);
     // Inspection can overlap a refresh, a manual registration or removal.
@@ -454,16 +564,33 @@ export class Models {
     const publish = (record: ModelRecord, save = true) => {
       const current = this.record(id);
       if (JSON.stringify(current) !== before) {
-        if (!current) throw new ServerError(409, 'catalog_entry_removed', 'Model was removed during inspection');
+        if (!current)
+          throw new ServerError(
+            409,
+            'catalog_entry_removed',
+            'Model was removed during inspection',
+          );
         // Reinspect a conflicting revision once. Companion-only updates belong to the current row.
-        if (retry && (current.signature !== record.signature ||
-            JSON.stringify(current.summary) !== JSON.stringify(record.summary)))
-          return this.registerFile(path, current.name === (previous?.name ?? defaultName) ? name : undefined, signal, { explicit, retry: false });
+        if (
+          retry &&
+          (current.signature !== record.signature ||
+            JSON.stringify(current.summary) !== JSON.stringify(record.summary))
+        )
+          return this.registerFile(
+            path,
+            current.name === (previous?.name ?? defaultName) ? name : undefined,
+            signal,
+            { explicit, retry: false },
+          );
         checkSelection(current);
         // A scan may have registered this same revision while the explicit
         // import was reading it. Preserve a concurrent manual rename.
-        if (name?.trim() && current.signature === record.signature &&
-            current.name === (previous?.name ?? defaultName) && current.name !== name.trim()) {
+        if (
+          name?.trim() &&
+          current.signature === record.signature &&
+          current.name === (previous?.name ?? defaultName) &&
+          current.name !== name.trim()
+        ) {
           current.name = name.trim();
           checkName(current);
           this.saveRecord(current);
@@ -475,36 +602,53 @@ export class Models {
       if (save) this.saveRecord(record);
       return this.object(record);
     };
-    const digest = (files: FileEntry[]) => createHash('sha256').update(JSON.stringify(files)).digest('hex');
+    const digest = (files: FileEntry[]) =>
+      createHash('sha256').update(JSON.stringify(files)).digest('hex');
     let signature = digest(manifest);
-    let unavailablePart: unknown;
+    let unavailablePart: Error | undefined;
     if (format === 'tq' && previous?.tqParts) {
-      try { signature = digest(await tqManifest(manifest[0]!, previous.tqParts)); }
-      catch (error) {
+      try {
+        signature = digest(await tqManifest(manifest[0]!, previous.tqParts));
+      } catch (error) {
         skipUnavailable(error);
         // Inspection can locate a moved shared table. Preserve the last complete
         // manifest if it cannot resolve all parts this time.
-        unavailablePart = error;
+        unavailablePart =
+          error instanceof Error ? error : new Error('Model part unavailable', { cause: error });
       }
     }
     const modelName = name?.trim() || previous?.name || defaultName;
     // Older inspectors classified D1 as a generative LFM3 despite unchanged files.
-    const staleDecision = previous?.summary?.architecture === 'lfm3' &&
-      !previous.summary.structuredDecisions && !previous.summary.decisionInspected && !!this.options.executable;
-    if (previous?.signature === signature && previous.summary && !staleDecision && !this.needsYarnInspection(previous.summary)) {
+    const staleDecision =
+      previous?.summary?.architecture === 'lfm3' &&
+      !previous.summary.structuredDecisions &&
+      !previous.summary.decisionInspected &&
+      !!this.options.executable;
+    if (
+      previous?.signature === signature &&
+      previous.summary &&
+      !staleDecision &&
+      !this.needsYarnInspection(previous.summary)
+    ) {
       if (previous.name !== modelName) return publish({ ...previous, name: modelName });
       return publish(previous, false);
     }
     if (format === 'safetensors') await validateConfig(canonical);
     const record: ModelRecord = {
-      id, signature, name: modelName, path: canonical, source: 'local', format,
+      id,
+      signature,
+      name: modelName,
+      path: canonical,
+      source: 'local',
+      format,
       bytes: manifest.reduce((sum, file) => sum + file.bytes, 0),
     };
     if (unavailablePart && !this.options.executable) throw unavailablePart;
     if (this.options.executable) {
       try {
         const inspection = await this.inspect(record, false, {}, signal);
-        if (format === 'gguf') record.gguf = { shards: manifest.length, ...modelComponents(inspection) };
+        if (format === 'gguf')
+          record.gguf = { shards: manifest.length, ...modelComponents(inspection) };
         if (format === 'tq') {
           record.tqParts = tqSources(canonical, inspection.paths);
           if (record.tqParts) {
@@ -527,7 +671,7 @@ export class Models {
     signal.throwIfAborted();
     for (const { model, mtpIds, projectors } of companionCandidates(this.records())) {
       const candidate = projectors.length === 1 ? projectors[0] : undefined;
-      const projector = candidate && await this.projectorSummary(model, candidate, signal);
+      const projector = candidate && (await this.projectorSummary(model, candidate, signal));
       const gguf = {
         ...model.gguf,
         mtpIds: mtpIds.length ? mtpIds : undefined,
@@ -537,18 +681,32 @@ export class Models {
       const before = JSON.stringify(model);
       const after = JSON.stringify(updated);
       if (before === after) continue;
-      const result = this.database.connection.prepare('UPDATE models SET record=? WHERE id=? AND record=?')
+      const result = this.database.connection
+        .prepare('UPDATE models SET record=? WHERE id=? AND record=?')
         .run(after, model.id, before);
       if (result.changes) this.instances.get(model.id)?.updateRecord(updated);
     }
   }
 
-  private async projectorSummary(model: ModelRecord, projector: LocalProjector, signal: AbortSignal) {
+  private async projectorSummary(
+    model: ModelRecord,
+    projector: LocalProjector,
+    signal: AbortSignal,
+  ) {
     const signature = projector.signature;
-    if (!signature || await realpath(projector.path).catch(() => null) !== projector.path) return;
-    if (model.projector?.signature === signature && !this.needsYarnInspection(model.projector.summary)) return model.projector;
+    if (!signature || (await realpath(projector.path).catch(() => null)) !== projector.path) return;
+    if (
+      model.projector?.signature === signature &&
+      !this.needsYarnInspection(model.projector.summary)
+    )
+      return model.projector;
     try {
-      const inspection = await this.inspect(model, false, { companionPaths: [projector.path] }, signal);
+      const inspection = await this.inspect(
+        model,
+        false,
+        { companionPaths: [projector.path] },
+        signal,
+      );
       const config = inspection.config as Record<string, unknown> | undefined;
       if (config?.vision_config && model.gguf) {
         const summary = summarizeInspection(inspection, model.format);
@@ -556,7 +714,11 @@ export class Models {
       }
     } catch (error) {
       // The optional projector may disappear during a rescan.
-      if (!inspectionFailed(error) && !(error instanceof ServerError && error.code === 'companion_missing')) throw error;
+      if (
+        !inspectionFailed(error) &&
+        !(error instanceof ServerError && error.code === 'companion_missing')
+      )
+        throw error;
     }
   }
 
@@ -568,10 +730,17 @@ export class Models {
 
   private checkIdentity(name: string, id: string, code: string) {
     const records = this.records();
-    const publicIds = new Set(records.filter(isPublicRecord).map(item => item.id));
-    if (name === id || records.some(item => item.id === name ||
-        (publicIds.has(item.id) && item.name === name && item.id !== id)) ||
-        this.aliases().some(item => item.alias === name && item.modelId !== id && publicIds.has(item.modelId)))
+    const publicIds = new Set(records.filter(isPublicRecord).map((item) => item.id));
+    if (
+      name === id ||
+      records.some(
+        (item) =>
+          item.id === name || (publicIds.has(item.id) && item.name === name && item.id !== id),
+      ) ||
+      this.aliases().some(
+        (item) => item.alias === name && item.modelId !== id && publicIds.has(item.modelId),
+      )
+    )
       throw new ServerError(409, code, 'Name or alias conflicts with a model identity');
   }
 
@@ -629,8 +798,17 @@ export class Models {
     for (const model of this.instances.values()) {
       const state = model.describe();
       if (state.source !== 'local') continue;
-      if (model.transitioning || state.activeRequests || state.state === 'loading' || state.state === 'unloading')
-        throw new ServerError(409, 'models_busy', 'Wait for active model work before changing memory settings');
+      if (
+        model.transitioning ||
+        state.activeRequests ||
+        state.state === 'loading' ||
+        state.state === 'unloading'
+      )
+        throw new ServerError(
+          409,
+          'models_busy',
+          'Wait for active model work before changing memory settings',
+        );
       if (state.state === 'loaded') targets.push(model);
     }
     return targets;
@@ -657,8 +835,16 @@ export class Models {
       );
     validateLoadOptions(next.defaults);
     for (const key of ['maxModels', 'maxRequests'] as const)
-      if (!Number.isSafeInteger(next[key]) || next[key] < 1 || next[key] > (key === 'maxRequests' ? 32 : 1024))
-        throw new ServerError(400, 'invalid_configuration', `${key} must be 1–${key === 'maxRequests' ? 32 : 1024}`);
+      if (
+        !Number.isSafeInteger(next[key]) ||
+        next[key] < 1 ||
+        next[key] > (key === 'maxRequests' ? 32 : 1024)
+      )
+        throw new ServerError(
+          400,
+          'invalid_configuration',
+          `${key} must be 1–${key === 'maxRequests' ? 32 : 1024}`,
+        );
     if (
       next.memoryBudgetBytes !== null &&
       (!Number.isSafeInteger(next.memoryBudgetBytes) || next.memoryBudgetBytes < 1)
@@ -686,7 +872,11 @@ export class Models {
     return next;
   }
 
-  effectiveSettings(id: string, saved: LoadOptions = this.settings(id), policyDefaults = this.policy.defaults()): LoadOptions {
+  effectiveSettings(
+    id: string,
+    saved: LoadOptions = this.settings(id),
+    policyDefaults = this.policy.defaults(),
+  ): LoadOptions {
     return mergeLoadSettings({ ...policyDefaults, ...this.configuration().defaults }, saved);
   }
 
@@ -763,30 +953,48 @@ export class Models {
   ): Promise<Record<string, unknown>> {
     if (!record.path)
       throw new ServerError(409, 'remote_model', 'File analysis is available for local models');
-    using inspection = cancel && cancel !== this.lifetime.signal
-      ? new RequestLifetime(cancel, this.lifetime.signal) : undefined;
+    using inspection =
+      cancel && cancel !== this.lifetime.signal
+        ? new RequestLifetime(cancel, this.lifetime.signal)
+        : undefined;
     const signal = inspection?.signal ?? this.lifetime.signal;
     signal.throwIfAborted();
     const { executable, host, runtimeArguments: args = [], runtimeEnvironment } = this.options;
     if (!executable)
-      throw new ServerError(503, 'engine_unconfigured', 'Configure a native engine executable for model analysis');
+      throw new ServerError(
+        503,
+        'engine_unconfigured',
+        'Configure a native engine executable for model analysis',
+      );
     try {
-      const companions = resolved ?? await this.companionArguments(record, settings, signal);
+      const companions = resolved ?? (await this.companionArguments(record, settings, signal));
       if (host) {
         const config = args.indexOf('--config');
-        return await host.request('model.inspect', {
-          path: record.path, include_tensors: true, analysis,
-          companions: companions.paths,
-          config: config >= 0 ? args[config + 1] : undefined,
-        }, undefined, undefined, signal);
+        return await host.request(
+          'model.inspect',
+          {
+            path: record.path,
+            include_tensors: true,
+            analysis,
+            companions: companions.paths,
+            config: config >= 0 ? args[config + 1] : undefined,
+          },
+          undefined,
+          undefined,
+          signal,
+        );
       }
-      const { stdout } = await execute(executable, [...args, '--model', record.path, '--inspect-model-json', ...companions.args], {
-        env: { ...process.env, ...runtimeEnvironment },
-        maxBuffer: 16 * 1024 * 1024,
-        signal,
-        timeout: 30_000,
-        windowsHide: true,
-      });
+      const { stdout } = await execute(
+        executable,
+        [...args, '--model', record.path, '--inspect-model-json', ...companions.args],
+        {
+          env: { ...process.env, ...runtimeEnvironment },
+          maxBuffer: 16 * 1024 * 1024,
+          signal,
+          timeout: 30_000,
+          windowsHide: true,
+        },
+      );
       const value: unknown = JSON.parse(stdout);
       if (!value || typeof value !== 'object' || Array.isArray(value))
         throw new Error('Inspector returned invalid metadata');
@@ -800,28 +1008,50 @@ export class Models {
 
   async companionArguments(record: ModelRecord, settings: LoadOptions, signal?: AbortSignal) {
     const { paths, detached } = await this.companionPaths(record, settings, signal);
-    return { paths, args: paths.flatMap(path => ['--gguf-companion', path]), detached };
+    return { paths, args: paths.flatMap((path) => ['--gguf-companion', path]), detached };
   }
 
   private async companionPaths(record: ModelRecord, settings: LoadOptions, signal?: AbortSignal) {
     let detached: ModelRecord | undefined;
-    const projector = record.gguf?.projectorId && settings.companionPaths === undefined
-      ? this.record(record.gguf.projectorId) : undefined;
+    const projector =
+      record.gguf?.projectorId && settings.companionPaths === undefined
+        ? this.record(record.gguf.projectorId)
+        : undefined;
     const companions = settings.companionPaths ?? (projector?.path ? [projector.path] : []);
     if (!companions.length && !settings.mtpModelId) return { paths: [], detached };
     if (record.format !== 'gguf')
-      throw new ServerError(422, 'companion_unsupported', 'External GGUF companions require a GGUF model');
+      throw new ServerError(
+        422,
+        'companion_unsupported',
+        'External GGUF companions require a GGUF model',
+      );
     const paths = new Set<string>();
     if (settings.mtpModelId) {
       if (settings.draftModelId)
-        throw new ServerError(400, 'conflicting_drafts', 'Select either native MTP or an external draft model');
+        throw new ServerError(
+          400,
+          'conflicting_drafts',
+          'Select either native MTP or an external draft model',
+        );
       const head = this.record(settings.mtpModelId);
       if (!head?.path || head.source !== 'local' || head.format !== 'gguf' || head.id === record.id)
-        throw new ServerError(400, 'invalid_mtp_model', 'Native MTP requires a separate registered GGUF head');
+        throw new ServerError(
+          400,
+          'invalid_mtp_model',
+          'Native MTP requires a separate registered GGUF head',
+        );
       if (record.gguf?.hasNativeMtp)
-        throw new ServerError(409, 'conflicting_drafts', 'This checkpoint already contains a native MTP head');
+        throw new ServerError(
+          409,
+          'conflicting_drafts',
+          'This checkpoint already contains a native MTP head',
+        );
       if (modelComponents(await this.inspect(head, false, {}, signal)).component !== 'mtp')
-        throw new ServerError(422, 'invalid_mtp_model', 'The selected checkpoint is not a native MTP head');
+        throw new ServerError(
+          422,
+          'invalid_mtp_model',
+          'The selected checkpoint is not a native MTP head',
+        );
       paths.add(await realpath(head.path));
     }
     for (const path of companions) {
@@ -833,19 +1063,27 @@ export class Models {
       } catch (error) {
         if (!storageUnavailable(error)) throw error;
         if (!projector)
-          throw new ServerError(404, 'companion_missing', 'Selected model companion is unavailable');
+          throw new ServerError(
+            404,
+            'companion_missing',
+            'Selected model companion is unavailable',
+          );
         // Do not unlink a projector when the entire checkpoint volume disappeared.
         if (record.path) {
-          try { await stat(record.path); }
-          catch (cause) {
+          try {
+            await stat(record.path);
+          } catch (cause) {
             if (!storageUnavailable(cause)) throw cause;
             throw new ServerError(404, 'model_file_missing', 'Model storage is unavailable');
           }
         }
         signal?.throwIfAborted();
         const current = this.record(record.id);
-        if (current?.gguf?.projectorId === projector.id && current.signature === record.signature &&
-            current.projector?.signature === record.projector?.signature) {
+        if (
+          current?.gguf?.projectorId === projector.id &&
+          current.signature === record.signature &&
+          current.projector?.signature === record.projector?.signature
+        ) {
           detached = current;
           delete current.gguf.projectorId;
           delete current.projector;
@@ -853,21 +1091,35 @@ export class Models {
         }
         continue;
       }
-      const registered = this.records().find(item => item.path && inside(item.path, canonical));
+      const registered = this.records().find((item) => item.path && inside(item.path, canonical));
       if (!registered) {
-        const roots = await Promise.all(this.options.roots.map(root => realpath(root).catch(() => undefined)));
-        if (!roots.some(root => root && inside(root, canonical)))
-          throw new ServerError(403, 'companion_unregistered', 'Register the table model or its directory before using it as a companion');
+        const roots = await Promise.all(
+          this.options.roots.map((root) => realpath(root).catch(() => undefined)),
+        );
+        if (!roots.some((root) => root && inside(root, canonical)))
+          throw new ServerError(
+            403,
+            'companion_unregistered',
+            'Register the table model or its directory before using it as a companion',
+          );
       }
       if (record.gguf?.hasNativeMtp && registered?.gguf?.component === 'mtp')
-        throw new ServerError(409, 'conflicting_drafts', 'This checkpoint already contains a native MTP head');
+        throw new ServerError(
+          409,
+          'conflicting_drafts',
+          'This checkpoint already contains a native MTP head',
+        );
       if (canonical === record.path)
         throw new ServerError(400, 'invalid_companion', 'Model cannot be its own table companion');
       if (info.isDirectory()) {
         if (!(await readdir(canonical)).some((name) => /\.(safetensors|tq)$/.test(name)))
           throw new ServerError(400, 'invalid_companion', 'Companion folder has no table files');
       } else if (!info.isFile() || !checkpointFile(basename(canonical)))
-        throw new ServerError(400, 'invalid_companion', 'Select a GGUF table, TQ shard, or table folder');
+        throw new ServerError(
+          400,
+          'invalid_companion',
+          'Select a GGUF table, TQ shard, or table folder',
+        );
       paths.add(canonical);
     }
     return { paths: [...paths], detached };
@@ -904,18 +1156,37 @@ export class Models {
     const actual = Buffer.from(token);
     if (actual.length !== expected.length || !timingSafeEqual(expected, actual))
       throw new ServerError(409, 'deletion_changed', 'Deletion confirmation is stale');
-    const overlaps = (path: string) => plan.files.some(file => inside(path, file.path));
+    const overlaps = (path: string) => plan.files.some((file) => inside(path, file.path));
     for (const other of this.records()) {
       if (other.id === record.id) continue;
       if ((other.path && overlaps(other.path)) || other.tqParts?.some(overlaps))
-        throw new ServerError(409, 'model_files_shared', 'Other registered models reference these files');
+        throw new ServerError(
+          409,
+          'model_files_shared',
+          'Other registered models reference these files',
+        );
       const settings = this.effectiveSettings(other.id);
-      if ([other.gguf?.projectorId, settings.jevModelId, settings.draftModelId, settings.mtpModelId].includes(record.id))
-        throw new ServerError(409, 'model_files_shared', 'Remove the model pairing before deleting these files');
+      if (
+        [
+          other.gguf?.projectorId,
+          settings.jevModelId,
+          settings.draftModelId,
+          settings.mtpModelId,
+        ].includes(record.id)
+      )
+        throw new ServerError(
+          409,
+          'model_files_shared',
+          'Remove the model pairing before deleting these files',
+        );
       for (const companion of settings.companionPaths ?? []) {
         const path = await realpath(companion).catch(() => undefined);
         if (path && overlaps(path))
-          throw new ServerError(409, 'model_files_shared', 'Another model uses these companion tables');
+          throw new ServerError(
+            409,
+            'model_files_shared',
+            'Another model uses these companion tables',
+          );
       }
     }
     await removeModelFiles(record.path!, plan.files);
@@ -925,7 +1196,9 @@ export class Models {
 
   private storedNodes(): RemoteNode[] {
     return (
-      this.database.connection.prepare('SELECT record FROM model_nodes').all() as { record: string }[]
+      this.database.connection.prepare('SELECT record FROM model_nodes').all() as {
+        record: string;
+      }[]
     ).map((row) => JSON.parse(row.record) as RemoteNode);
   }
 
@@ -936,7 +1209,11 @@ export class Models {
   > {
     this.assertOpen();
     if (refresh) {
-      await Promise.all(this.storedNodes().filter(node => node.enabled).map(node => this.refreshNode(node)));
+      await Promise.all(
+        this.storedNodes()
+          .filter((node) => node.enabled)
+          .map((node) => this.refreshNode(node)),
+      );
       this.assertOpen();
     }
     const nodes = this.storedNodes();
@@ -1024,7 +1301,10 @@ export class Models {
     const modelIds = this.records()
       .filter((record) => record.nodeId === id)
       .map((record) => record.id);
-    if (this.remoteActive.has(id) || modelIds.some(key => this.instances.get(key)?.describe().activeRequests))
+    if (
+      this.remoteActive.has(id) ||
+      modelIds.some((key) => this.instances.get(key)?.describe().activeRequests)
+    )
       throw new ServerError(409, 'node_busy', 'Remote node has active requests');
     this.database.transaction(() => {
       for (const modelId of modelIds)
@@ -1096,7 +1376,13 @@ export class Models {
       for (const item of items) {
         // Peers also list their own imports. Only discover checkpoints they serve directly.
         if (item?.source === 'remote') continue;
-        if (!item || typeof item.id !== 'string' || !item.id || typeof item.name !== 'string' || !item.name)
+        if (
+          !item ||
+          typeof item.id !== 'string' ||
+          !item.id ||
+          typeof item.name !== 'string' ||
+          !item.name
+        )
           throw new Error('Remote model identity is invalid');
         const record: ModelRecord = {
           id: createHash('sha256')
@@ -1112,8 +1398,12 @@ export class Models {
         if (current.has(record.id)) throw new Error('Remote model identities are duplicated');
         current.set(record.id, record);
       }
-      const removed = this.records().filter(item => item.nodeId === node.id && !current.has(item.id) &&
-        !this.instances.get(item.id)?.describe().activeRequests);
+      const removed = this.records().filter(
+        (item) =>
+          item.nodeId === node.id &&
+          !current.has(item.id) &&
+          !this.instances.get(item.id)?.describe().activeRequests,
+      );
       this.database.transaction(() => {
         for (const record of current.values()) this.writeRecord(record);
         const remove = this.database.connection.prepare('DELETE FROM models WHERE id=?');
@@ -1135,10 +1425,14 @@ export class Models {
   candidates(id: string): Array<{ node: RemoteNode; modelId: string }> {
     const { preferRemote, localFallback } = this.configuration();
     if (!preferRemote) return [];
-    const mapped = this.storedNodes().filter(node => node.enabled && node.models?.[id]);
-    const available = mapped.filter(node => this.remoteHealth.get(node.id)?.healthy !== false);
+    const mapped = this.storedNodes().filter((node) => node.enabled && node.models?.[id]);
+    const available = mapped.filter((node) => this.remoteHealth.get(node.id)?.healthy !== false);
     if (mapped.length && !available.length && !localFallback)
-      throw new ServerError(503, 'no_healthy_node', 'No configured node is available for this model');
+      throw new ServerError(
+        503,
+        'no_healthy_node',
+        'No configured node is available for this model',
+      );
     return available
       .sort((a, b) => (this.remoteActive.get(a.id) ?? 0) - (this.remoteActive.get(b.id) ?? 0))
       .map((node) => ({ node, modelId: node.models![id]! }));
@@ -1201,8 +1495,12 @@ export class Models {
     for (const entry of await this.list()) {
       if (required <= 0) break;
       if (entry.source !== 'local' || !['unloaded', 'failed'].includes(entry.state)) continue;
-      try { required -= (await (await this.get(entry.id)).purgeCache(undefined, required)).releasedBytes; }
-      catch (error) { if (!(error instanceof ServerError && error.code === 'model_busy')) throw error; }
+      try {
+        required -= (await (await this.get(entry.id)).purgeCache(undefined, required))
+          .releasedBytes;
+      } catch (error) {
+        if (!(error instanceof ServerError && error.code === 'model_busy')) throw error;
+      }
     }
   }
 
@@ -1219,7 +1517,9 @@ export class Models {
     const previous = cached?.since === since ? cached : undefined;
     // Usage-only responses still count towards totals, but cannot contribute
     // tokens to a rate whose elapsed time came from other requests.
-    const row = this.database.connection.prepare(`WITH samples AS (
+    const row = this.database.connection
+      .prepare(
+        `WITH samples AS (
       SELECT created_at,
         COALESCE(json_extract(usage, '$.prompt_tokens'), 0) AS prompt,
         COALESCE(json_extract(usage, '$.completion_tokens'), 0) AS completion,
@@ -1247,7 +1547,8 @@ export class Models {
       COALESCE(SUM(tg) FILTER (WHERE tg > 0), 0) AS decodeMs,
       COALESCE(SUM(ttft), 0) AS ttftSum, COUNT(ttft) AS ttftCount,
       (SELECT COALESCE(MAX(id),0) FROM model_metrics) AS lastId
-      FROM counts`)
+      FROM counts`,
+      )
       .get(previous?.lastId ?? 0, since ?? null, since ?? null) as MetricWindow;
     if (previous) {
       for (const field of metricSums) row[field] += previous[field];
@@ -1255,7 +1556,7 @@ export class Models {
         row.startedAt = previous.startedAt;
     }
     if (!this.database.connection.isTransaction) this.metricWindows[key] = { ...row, since };
-    const { lastId, ttftCount, ttftSum, ...totals } = row;
+    const { lastId: _lastId, ttftCount, ttftSum, ...totals } = row;
     return { ...totals, ttftMs: ttftCount ? ttftSum / ttftCount : null };
   }
 
@@ -1292,11 +1593,15 @@ export class Models {
     // Let admitted inspections finish writing before the owner closes SQLite.
     const results = await Promise.allSettled([
       this.optimizations.close(),
-      ...[...this.instances.values()].map(model => model.unload({ force: true })),
+      ...[...this.instances.values()].map((model) => model.unload({ force: true })),
     ]);
     await Promise.allSettled(this.catalogWrites);
-    const failures = results.filter(result => result.status === 'rejected');
-    if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Could not close models');
+    const failures = results.filter((result) => result.status === 'rejected');
+    if (failures.length)
+      throw new AggregateError(
+        failures.map((result) => result.reason),
+        'Could not close models',
+      );
   }
 }
 

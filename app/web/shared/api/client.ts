@@ -1,4 +1,3 @@
-
 import type { ApiErrorBody } from '@shared/types/api';
 import { ApiError } from '@shared/types/ApiError';
 export { ApiError } from '@shared/types/ApiError';
@@ -7,7 +6,9 @@ let apiBaseUrl = '';
 let apiToken = '';
 let apiServerInstance = '';
 let connectionRevision = 0;
-export function apiConnectionRevision(): number { return connectionRevision; }
+export function apiConnectionRevision(): number {
+  return connectionRevision;
+}
 
 export function assertApiConnection(revision: number, signal?: AbortSignal) {
   signal?.throwIfAborted();
@@ -21,12 +22,16 @@ let browserUrlOverride: string | undefined;
 
 export function onAuthenticationRequired(listener: () => void): () => void {
   authenticationListeners.add(listener);
-  return () => { authenticationListeners.delete(listener); };
+  return () => {
+    authenticationListeners.delete(listener);
+  };
 }
 
 export function onServerInstanceChanged(listener: () => void): () => void {
   instanceChangeListeners.add(listener);
-  return () => { instanceChangeListeners.delete(listener); };
+  return () => {
+    instanceChangeListeners.delete(listener);
+  };
 }
 
 export function setApiServerInstance(value: string): void {
@@ -51,8 +56,12 @@ export function browserServiceUrl(): string {
     const value = localStorage.getItem(BROWSER_SERVICE_KEY) ?? '';
     if (!value) return '';
     const url = new URL(value);
-    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? value : '';
-  } catch { return ''; }
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
+      ? value
+      : '';
+  } catch {
+    return '';
+  }
 }
 
 export function setBrowserServiceUrl(value: string): void {
@@ -60,14 +69,14 @@ export function setBrowserServiceUrl(value: string): void {
     if (value) localStorage.setItem(BROWSER_SERVICE_KEY, value);
     else localStorage.removeItem(BROWSER_SERVICE_KEY);
     browserUrlOverride = undefined;
-  } catch { browserUrlOverride = value; }
+  } catch {
+    browserUrlOverride = value;
+  }
 }
-
 
 export function getApiToken(): string {
   return apiToken;
 }
-
 
 export function setApiBaseUrl(value: string): void {
   const base = value.trim().replace(/\/+$/, '');
@@ -75,23 +84,19 @@ export function setApiBaseUrl(value: string): void {
   apiBaseUrl = base;
 }
 
-
 export function setApiToken(value: string): void {
   const token = value.trim();
   if (apiToken !== token) connectionRevision++;
   apiToken = token;
 }
 
-
 export function getApiBaseUrl(): string {
   return apiBaseUrl;
 }
 
-
 export function apiUrl(path: string): string {
   return `${apiBaseUrl}${path}`;
 }
-
 
 export function runtimeRealtimeUrl(modelId: string): string {
   const base = apiBaseUrl || window.location.origin;
@@ -102,10 +107,12 @@ export function runtimeRealtimeUrl(modelId: string): string {
 
 export function runtimeRealtimeProtocols(): string[] {
   if (!apiToken) return ['tyloinfer'];
-  const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(apiToken))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(apiToken)))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
   return ['tyloinfer', `auth.${encoded}`];
 }
-
 
 export async function errorFromResponse(response: Response): Promise<ApiError> {
   try {
@@ -122,10 +129,9 @@ export async function errorFromResponse(response: Response): Promise<ApiError> {
   }
 }
 
-
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const revision = connectionRevision;
-  const result = await (await requestResponse(path, init)).json() as T;
+  const result = (await (await requestResponse(path, init)).json()) as T;
   // A completed read must not advance a multi-step operation on a new server.
   assertApiConnection(revision);
   return result;
@@ -144,14 +150,12 @@ export async function requestResponse(path: string, init?: RequestInit): Promise
     if (revision === connectionRevision && !init?.signal?.aborted) {
       if (error.code === 'server_instance_changed' || error.code === 'server_changed')
         instanceChangeListeners.forEach((listener) => listener());
-      else if (error.status === 401)
-        authenticationListeners.forEach((listener) => listener());
+      else if (error.status === 401) authenticationListeners.forEach((listener) => listener());
     }
     throw error;
   }
   return response;
 }
-
 
 export function authorizedHeaders(headers?: HeadersInit): Headers {
   const result = new Headers(headers);

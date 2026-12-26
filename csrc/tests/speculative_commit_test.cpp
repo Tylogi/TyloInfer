@@ -10,13 +10,17 @@ using tyloi::Tensor;
 using tyloi::state::Recurrent;
 
 void check(bool condition, const char* message) {
-    if (!condition) throw std::runtime_error(message);
+    if (!condition)
+        throw std::runtime_error(message);
 }
 
-template<class F>
-void rejects(F run, const char* message) {
+template <class F> void rejects(F run, const char* message) {
     bool rejected = false;
-    try { run(); } catch (const std::exception&) { rejected = true; }
+    try {
+        run();
+    } catch (const std::exception&) {
+        rejected = true;
+    }
     check(rejected, message);
 }
 
@@ -26,9 +30,7 @@ void set(Recurrent::State& state, float convolution, float recurrent) {
 }
 
 bool values(const Recurrent::State& state, float convolution, float recurrent) {
-    const auto scalar = [](const Tensor& tensor) {
-        return tensor.dense().data_ptr<float>()[0];
-    };
+    const auto scalar = [](const Tensor& tensor) { return tensor.dense().data_ptr<float>()[0]; };
     return scalar(state.convolution) == convolution && scalar(state.recurrent) == recurrent;
 }
 
@@ -62,7 +64,7 @@ void replay_failure() {
     auto copied = state.snapshot();
     state.begin(3, 1, 4, copied);
     check(state.checkpoint().state.convolution.dense().data_ptr() == copied.convolution.dense().data_ptr(),
-        "prebuilt checkpoints were copied instead of being retained");
+          "prebuilt checkpoints were copied instead of being retained");
     set(state.view(), 6, 7);
     check(state.rewind(5) == 2, "rollback returned the wrong accepted span");
     set(state.view(), 8, 9);
@@ -81,9 +83,9 @@ void teardown_failure() {
     std::exception_ptr failure;
     {
         tyloi::engine::ExecutionCleanup cleanup{failure, [&] {
-            ++releases;
-            throw std::runtime_error("teardown failed");
-        }};
+                                                    ++releases;
+                                                    throw std::runtime_error("teardown failed");
+                                                }};
         rejects([&] { cleanup.finish(); }, "explicit release swallowed its error");
     }
     check(releases == 1 && bool(failure), "resource was freed twice or lost its failure");
@@ -91,13 +93,13 @@ void teardown_failure() {
     failure = {};
     {
         tyloi::engine::ExecutionCleanup cleanup{failure, [&] {
-            ++releases;
-            throw std::runtime_error("destruction failed");
-        }};
+                                                    ++releases;
+                                                    throw std::runtime_error("destruction failed");
+                                                }};
     }
     check(releases == 1 && bool(failure), "destruction failed to preserve its cleanup error");
 }
-}
+} // namespace
 
 int main() try {
     accept_and_rewind();

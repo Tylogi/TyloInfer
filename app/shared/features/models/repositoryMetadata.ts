@@ -3,9 +3,21 @@ import type { HubModelInfo, OfficialModelSource } from '@shared/types/api';
 type Source = Pick<OfficialModelSource, 'provider' | 'repo_id' | 'revision'> & {
   available?: boolean;
 };
-type Load = (provider: Source['provider'], repo: string, revision?: string, signal?: AbortSignal) => Promise<HubModelInfo>;
-interface Task { source: Source; key: string; background: boolean; controller: AbortController;
-  promise: Promise<HubModelInfo>; resolve(info: HubModelInfo): void; reject(error: unknown): void }
+type Load = (
+  provider: Source['provider'],
+  repo: string,
+  revision?: string,
+  signal?: AbortSignal,
+) => Promise<HubModelInfo>;
+interface Task {
+  source: Source;
+  key: string;
+  background: boolean;
+  controller: AbortController;
+  promise: Promise<HubModelInfo>;
+  resolve(info: HubModelInfo): void;
+  reject(error: unknown): void;
+}
 
 export function repositoryKey(source: Source) {
   return `${source.provider}:${source.repo_id}:${source.revision || (source.provider === 'modelscope' ? 'master' : 'main')}`;
@@ -19,7 +31,9 @@ export class RepositoryMetadata {
   private active = 0;
 
   private readonly load: Load;
-  constructor(load: Load) { this.load = load; }
+  constructor(load: Load) {
+    this.load = load;
+  }
 
   peek(source: Source) {
     const cached = this.cache.get(repositoryKey(source));
@@ -32,13 +46,27 @@ export class RepositoryMetadata {
     const key = repositoryKey(source);
     const existing = this.pending.get(key);
     if (existing && !existing.controller.signal.aborted) {
-      if (!background) { existing.background = false; this.pump(); }
+      if (!background) {
+        existing.background = false;
+        this.pump();
+      }
       return existing.promise;
     }
     let resolve!: Task['resolve'];
     let reject!: Task['reject'];
-    const promise = new Promise<HubModelInfo>((done, fail) => { resolve = done; reject = fail; });
-    const task = { source, key, background, controller: new AbortController(), promise, resolve, reject };
+    const promise = new Promise<HubModelInfo>((done, fail) => {
+      resolve = done;
+      reject = fail;
+    });
+    const task = {
+      source,
+      key,
+      background,
+      controller: new AbortController(),
+      promise,
+      resolve,
+      reject,
+    };
     this.pending.set(key, task);
     this.queue.push(task);
     this.pump();
@@ -47,7 +75,11 @@ export class RepositoryMetadata {
 
   preload(sources: Source[]) {
     for (const source of sources) {
-      if (source.available === false || (this.retryAfter.get(repositoryKey(source)) ?? 0) > Date.now()) continue;
+      if (
+        source.available === false ||
+        (this.retryAfter.get(repositoryKey(source)) ?? 0) > Date.now()
+      )
+        continue;
       void this.read(source, true).catch(() => {});
     }
   }
@@ -63,7 +95,7 @@ export class RepositoryMetadata {
 
   private pump() {
     while (this.active < 3) {
-      let index = this.queue.findIndex(task => !task.background);
+      let index = this.queue.findIndex((task) => !task.background);
       if (index < 0) index = this.active < 2 && this.queue.length ? 0 : -1;
       if (index < 0) return;
       const task = this.queue.splice(index, 1)[0]!;
@@ -74,7 +106,12 @@ export class RepositoryMetadata {
 
   private async run(task: Task) {
     try {
-      const info = await this.load(task.source.provider, task.source.repo_id, task.source.revision || undefined, task.controller.signal);
+      const info = await this.load(
+        task.source.provider,
+        task.source.repo_id,
+        task.source.revision || undefined,
+        task.controller.signal,
+      );
       if (task.controller.signal.aborted) return;
       if (this.cache.size >= 64) this.cache.delete(this.cache.keys().next().value!);
       this.cache.set(task.key, { info, expires: Date.now() + 5 * 60_000 });

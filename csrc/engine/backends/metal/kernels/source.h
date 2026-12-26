@@ -9,4 +9,4 @@ std::string sparse_attention_source();
 std::string sdpa_decode_source();
 std::string dsv4_mxfp4_blocks_source();
 
-}
+} // namespace tyloi::metal

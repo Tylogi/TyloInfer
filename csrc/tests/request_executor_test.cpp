@@ -18,10 +18,13 @@ namespace {
 using namespace tyloi::engine;
 using namespace std::chrono_literals;
 
-template<class F>
-void rejects(F run) {
+template <class F> void rejects(F run) {
     bool rejected = false;
-    try { run(); } catch (const std::exception&) { rejected = true; }
+    try {
+        run();
+    } catch (const std::exception&) {
+        rejected = true;
+    }
     assert(rejected);
 }
 
@@ -35,7 +38,7 @@ EngineRequest request(std::string id, std::string session = {}) {
 }
 
 class TestEngine final : public ScheduledEngine {
-public:
+  public:
     explicit TestEngine(int context) : context_(context) { start(); }
     ~TestEngine() override { shutdown(); }
 
@@ -60,7 +63,7 @@ public:
     bool paused() const { return paused_; }
     void allow_pause(bool allowed) { pausable_ = allowed; }
 
-protected:
+  protected:
     EngineInfo describe() const override {
         EngineInfo info;
         info.max_requests = 2;
@@ -86,17 +89,22 @@ protected:
         auto& output = *item.output;
         ++live_;
         ExecutionCleanup cleanup{output.cleanup_failure, [&] {
-            --live_;
-            ++released_;
-            if (id == "wait-cleanup-error") throw std::runtime_error("test cleanup failed");
-        }};
-        if (id == "invalid") throw InferenceInputError(InferenceInputErrorCode::Invalid, "test invalid input");
-        if (id == "invalid-logits") throw mtp::InvalidLogits("invalid target");
-        if (id == "backend-error") throw std::runtime_error("test backend failed");
+                                     --live_;
+                                     ++released_;
+                                     if (id == "wait-cleanup-error")
+                                         throw std::runtime_error("test cleanup failed");
+                                 }};
+        if (id == "invalid")
+            throw InferenceInputError(InferenceInputErrorCode::Invalid, "test invalid input");
+        if (id == "invalid-logits")
+            throw mtp::InvalidLogits("invalid target");
+        if (id == "backend-error")
+            throw std::runtime_error("test backend failed");
         if (id == "long-prefill") {
             const auto deadline = Clock::now() + 3s;
             while (Clock::now() < deadline) {
-                if (output.prefill_cancelled()) co_return;
+                if (output.prefill_cancelled())
+                    co_return;
                 std::this_thread::sleep_for(1ms);
             }
             throw std::runtime_error("cancellation did not reach the active prefill");
@@ -108,7 +116,8 @@ protected:
             assert(executions_ == prefill_execution && output.metrics.saw_prefill);
         }
         if (id.starts_with("wait")) {
-            while (!output.stopped()) co_yield StepState::waiting;
+            while (!output.stopped())
+                co_yield StepState::waiting;
         } else {
             while (!output.stopped()) {
                 std::vector<std::int64_t> tokens{10 + output.result.completion_tokens};
@@ -129,12 +138,14 @@ protected:
         throw std::invalid_argument("unsupported test control");
     }
     SessionResult session_command(const SessionCommand& command) override {
-        if (command.kind == SessionCommand::Kind::clear) return {std::exchange(sessions_, 0), {}};
-        if (command.kind == SessionCommand::Kind::metrics) return {0, {{"sessions", double(sessions_)}}};
+        if (command.kind == SessionCommand::Kind::clear)
+            return {std::exchange(sessions_, 0), {}};
+        if (command.kind == SessionCommand::Kind::metrics)
+            return {0, {{"sessions", double(sessions_)}}};
         throw std::invalid_argument("unsupported test cache operation");
     }
 
-private:
+  private:
     std::atomic<int> context_;
     std::atomic<bool> ready_{true};
     std::atomic<int> live_{0}, released_{0};
@@ -178,7 +189,8 @@ void check_engine_lifecycle() {
     assert(normal.size() >= 3 && std::holds_alternative<PrefillProgress>(normal.front().data));
     assert(std::get<OutputDelta>(normal[1].data).token_ids == std::vector<std::int64_t>{10});
     const auto& result = std::get<Completed>(normal.back().data);
-    assert((result.finish_reason == "length" && result.usage.completion_tokens == 2 && result.metrics.prefill_tokens == 5));
+    assert((result.finish_reason == "length" && result.usage.completion_tokens == 2 &&
+            result.metrics.prefill_tokens == 5));
     assert(first.released() == 2 && first.live() == 0);
 
     rejects([&] { first.reload(48); });
@@ -226,9 +238,11 @@ void check_prefill_cancellation() {
     for (int mode = 0; mode < 3; ++mode) {
         auto box = engine.submit(request("long-prefill", "session"));
         const auto deadline = Clock::now() + 2s;
-        while (!engine.live() && Clock::now() < deadline) std::this_thread::sleep_for(1ms);
+        while (!engine.live() && Clock::now() < deadline)
+            std::this_thread::sleep_for(1ms);
         assert(engine.live() == 1);
-        if (mode == 0) engine.cancel_async("long-prefill");
+        if (mode == 0)
+            engine.cancel_async("long-prefill");
         if (mode == 1) {
             const auto cancelled = engine.cancel_session("session");
             assert(cancelled);
@@ -302,14 +316,18 @@ struct Environment {
     const char* name;
     std::optional<std::string> previous;
     Environment(const char* name, const char* value) : name(name) {
-        if (const char* old = std::getenv(name)) previous = old;
+        if (const char* old = std::getenv(name))
+            previous = old;
         set(value);
     }
     void set(const char* value) {
 #ifdef _WIN32
         _putenv_s(name, value ? value : "");
 #else
-        if (value) setenv(name, value, 1); else unsetenv(name);
+        if (value)
+            setenv(name, value, 1);
+        else
+            unsetenv(name);
 #endif
     }
     ~Environment() { set(previous ? previous->c_str() : nullptr); }
@@ -401,7 +419,7 @@ void check_prefix_boundary() {
     require_cached_prefix(4, 4);
     rejects([] { require_cached_prefix(4, 3); });
 }
-}
+} // namespace
 
 int main() {
     check_cooperative_execution();

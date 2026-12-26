@@ -22,4 +22,8 @@ export interface HubModel extends HubReference {
   license?: string;
 }
 export type HubSummary = Omit<HubModel, 'files' | 'revision'>;
-export interface OfficialModels { models: HubSummary[]; fetchedAt: string | null; errors: string[] }
+export interface OfficialModels {
+  models: HubSummary[];
+  fetchedAt: string | null;
+  errors: string[];
+}

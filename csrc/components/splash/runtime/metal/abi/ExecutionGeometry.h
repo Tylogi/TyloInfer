@@ -9,10 +9,8 @@
 // which holds the most context YaRN serves them
 // (QwenTargetDimensions::yarnContextTokens).
 #define SPLASH_MAXIMUM_CONTEXT_TOKENS 1048576u
-#define SPLASH_SPECULATIVE_SCRATCH_TOKENS                                  \
-  (SPLASH_TARGET_VERIFY_ROWS - 1u)
-#define SPLASH_MAXIMUM_PHYSICAL_KV_TOKENS                                  \
-  (SPLASH_MAXIMUM_CONTEXT_TOKENS + SPLASH_SPECULATIVE_SCRATCH_TOKENS)
+#define SPLASH_SPECULATIVE_SCRATCH_TOKENS (SPLASH_TARGET_VERIFY_ROWS - 1u)
+#define SPLASH_MAXIMUM_PHYSICAL_KV_TOKENS (SPLASH_MAXIMUM_CONTEXT_TOKENS + SPLASH_SPECULATIVE_SCRATCH_TOKENS)
 #define SPLASH_MAXIMUM_BATCH_WIDTH 4u
 #define SPLASH_PREFILL_TOKEN_BUDGET 2048u
 #define SPLASH_DRAFT_SLIDING_WINDOW 2048u
@@ -38,8 +36,7 @@
 #define SPLASH_TARGET_VOCABULARY_GROUPS 8u
 // The ranges of the vocabulary such a row's draw sums: one per simdgroup of
 // the row's groups.
-#define SPLASH_TARGET_VOCABULARY_RANGES                                    \
-  (SPLASH_TARGET_VOCABULARY_GROUPS * (SPLASH_TARGET_VOCABULARY_THREADS / 32u))
+#define SPLASH_TARGET_VOCABULARY_RANGES (SPLASH_TARGET_VOCABULARY_GROUPS * (SPLASH_TARGET_VOCABULARY_THREADS / 32u))
 #define SPLASH_DRAFT_SAMPLING_SHARDS 8u
 // Candidates the draft selector keeps per proposal position; acceptance and
 // the sampled draw read them.

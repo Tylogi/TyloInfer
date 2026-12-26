@@ -17,7 +17,8 @@ namespace tyloi::cuda::test {
 inline void verify_target_mlp_loan() {
     using models::DenseFfnRole;
     const auto require = [](bool condition, const char* message) {
-        if (!condition) throw std::runtime_error(message);
+        if (!condition)
+            throw std::runtime_error(message);
     };
     TestExecution execution;
     const auto device = execution.device;
@@ -28,7 +29,8 @@ inline void verify_target_mlp_loan() {
     const auto header = dense::prefix({width, width});
     for (const auto* name : {"mlp.gate.weight", "mlp.up.weight", "mlp.down.weight"}) {
         RoutedLoaderSource::Bytes bytes;
-        for (auto byte : header) bytes.push_back(static_cast<std::uint8_t>(byte));
+        for (auto byte : header)
+            bytes.push_back(static_cast<std::uint8_t>(byte));
         bytes.insert(bytes.end(), width * width * sizeof(std::uint16_t), 0);
         for (auto index = header.size() + 1; index < bytes.size(); index += sizeof(std::uint16_t))
             bytes[index] = 0x1c;
@@ -55,7 +57,8 @@ inline void verify_target_mlp_loan() {
     const auto gpu = TensorOptions{}.device(device).dtype(kFloat16);
     auto target = load(DenseFfnRole::target_layer, device);
     require(cache.has_dense_projections(), "CUDA target MLP was not registered by the common loader");
-    if (!can_map) return;
+    if (!can_map)
+        return;
 
     auto retained = target.gate_up();
     retained.push_back(target.down());
@@ -69,8 +72,7 @@ inline void verify_target_mlp_loan() {
     const auto reference = output();
     const auto assert_output = [&] {
         const auto result = output();
-        require(std::equal(reference.data_ptr<float>(), reference.data_ptr<float>() + width,
-                           result.data_ptr<float>()),
+        require(std::equal(reference.data_ptr<float>(), reference.data_ptr<float>() + width, result.data_ptr<float>()),
                 "target MLP produced different output after its backing moved");
     };
 
@@ -82,12 +84,10 @@ inline void verify_target_mlp_loan() {
         const auto weight_bytes = target.down().buffers().front()->nbytes();
         context->set_memory_limit(live + weight_bytes / 2);
         const auto borrow = [&] {
-            cache.borrow_dense(device, context->available_memory() + weight_bytes / 2, 0,
-                [](std::size_t) {});
+            cache.borrow_dense(device, context->available_memory() + weight_bytes / 2, 0, [](std::size_t) {});
         };
         borrow();
-        require(!cache.has_borrowed_dense(),
-                "dense loan replaced a retained tensor or a sliced backing");
+        require(!cache.has_borrowed_dense(), "dense loan replaced a retained tensor or a sliced backing");
         retained.clear();
         borrow();
         require(cache.has_borrowed_dense(), "released target MLP did not lend a device backing");

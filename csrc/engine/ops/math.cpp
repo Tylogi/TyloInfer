@@ -19,25 +19,27 @@ namespace tyloi::ops {
 namespace {
 const DenseTensor& dense(const Tensor& value) {
     const auto* result = value.representation<DenseTensor>();
-    if (!result || result->is_encoded()) throw std::invalid_argument("operation requires a dense tensor");
+    if (!result || result->is_encoded())
+        throw std::invalid_argument("operation requires a dense tensor");
     return *result;
 }
 DenseTensor& dense(Tensor& value) {
     auto* result = value.representation<DenseTensor>();
-    if (!result || result->is_encoded()) throw std::invalid_argument("operation requires a dense tensor");
+    if (!result || result->is_encoded())
+        throw std::invalid_argument("operation requires a dense tensor");
     return *result;
 }
-Tensor owner(DenseTensor value) {
-    return std::make_shared<DenseTensor>(std::move(value));
-}
+Tensor owner(DenseTensor value) { return std::make_shared<DenseTensor>(std::move(value)); }
 void device(Device value) {
     if (!value.is_cpu() && !value.is_cuda())
         throw std::invalid_argument("unsupported tensor device");
-    if (value.is_cuda()) (void)cuda::Executor::current();
+    if (value.is_cuda())
+        (void)cuda::Executor::current();
 }
 void input(const Tensor& value_tensor) {
     const auto& value = dense(value_tensor);
-    if (!value.defined()) throw std::invalid_argument("undefined tensor");
+    if (!value.defined())
+        throw std::invalid_argument("undefined tensor");
     value.require_dense();
     device(value.device());
 }
@@ -51,7 +53,8 @@ void compatible(const Tensor& left_tensor, const Tensor& right_tensor) {
 }
 void require_cuda(const Tensor& value_tensor) {
     const auto& value = ::tyloi::ops::dense(value_tensor);
-    if (!value.device().is_cuda()) throw std::invalid_argument("operation requires a CUDA tensor");
+    if (!value.device().is_cuda())
+        throw std::invalid_argument("operation requires a CUDA tensor");
 }
 } // namespace
 #endif
@@ -107,7 +110,8 @@ Tensor matmul(const Tensor& left_tensor, const Tensor& right_tensor) {
 #endif
 }
 
-Tensor rms_norm(const Tensor& value_tensor, const Tensor& weight_tensor, double eps, double offset, ScalarType output_type) {
+Tensor rms_norm(const Tensor& value_tensor, const Tensor& weight_tensor, double eps, double offset,
+                ScalarType output_type) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()) ||
         (weight_tensor.defined() && weight_tensor.device().is_metal()))
@@ -118,16 +122,13 @@ Tensor rms_norm(const Tensor& value_tensor, const Tensor& weight_tensor, double 
     const auto& weight = ::tyloi::ops::dense(weight_tensor);
     input(value);
     input(weight);
-    if (value.device() != weight.device() || value.dim() == 0 || weight.dim() == 0 ||
-        value.size(-1) <= 0 || weight.numel() != value.size(-1) ||
-        weight.size(-1) != value.size(-1))
+    if (value.device() != weight.device() || value.dim() == 0 || weight.dim() == 0 || value.size(-1) <= 0 ||
+        weight.numel() != value.size(-1) || weight.size(-1) != value.size(-1))
         throw std::invalid_argument("rms_norm input and weight are incompatible");
-    if (output_type != ScalarType::float32 && output_type != ScalarType::float16 &&
-        output_type != ScalarType::bfloat16)
+    if (output_type != ScalarType::float32 && output_type != ScalarType::float16 && output_type != ScalarType::bfloat16)
         throw std::invalid_argument("unsupported rms_norm output type");
     if (!value.is_cuda()) {
-        auto normalized = qwen_rms_norm(value.reshape({-1, value.size(-1)}).to(kFloat32),
-                                        weight_tensor, eps, offset);
+        auto normalized = qwen_rms_norm(value.reshape({-1, value.size(-1)}).to(kFloat32), weight_tensor, eps, offset);
         return owner(normalized.to(output_type).contiguous().reshape(value.sizes()));
     }
     return owner(cuda::ops::rms_norm(value, weight, eps, offset, output_type));
@@ -149,8 +150,8 @@ Tensor layer_norm(const Tensor& value_tensor, const Tensor& weight_tensor, const
     const auto& bias = ::tyloi::ops::dense(bias_tensor);
     compatible(value, weight);
     compatible(value, bias);
-    if (value.dim() == 0 || weight.dim() != 1 || bias.dim() != 1 ||
-        weight.size(0) != value.size(-1) || bias.size(0) != value.size(-1))
+    if (value.dim() == 0 || weight.dim() != 1 || bias.dim() != 1 || weight.size(0) != value.size(-1) ||
+        bias.size(0) != value.size(-1))
         throw std::invalid_argument("layer_norm input and weights are incompatible");
     require_cuda(value);
     return owner(cuda::ops::layer_norm(value, weight, bias, epsilon));
@@ -212,7 +213,8 @@ Tensor softcap(const Tensor& value_tensor, double cap) {
 #if TYLOINFER_HAS_CUDA
     const auto& value = ::tyloi::ops::dense(value_tensor);
     input(value);
-    if (cap > 0.0) require_cuda(value);
+    if (cap > 0.0)
+        require_cuda(value);
     return owner(cuda::ops::softcap(value, cap));
 #else
     throw std::invalid_argument("softcap is not supported on this device");
@@ -299,9 +301,11 @@ Tensor mean_groups(const Tensor& value, std::int64_t groups, ScalarType output_t
         (output_type != kFloat16 && output_type != kBFloat16 && output_type != kFloat32))
         throw std::invalid_argument("invalid grouped mean geometry or output type");
 #if TYLOINFER_HAS_METAL
-    if (value.is_metal()) return metal::ops::mean_groups(value, groups, output_type);
+    if (value.is_metal())
+        return metal::ops::mean_groups(value, groups, output_type);
 #endif
-    if (groups == 1) return cast(value, output_type);
+    if (groups == 1)
+        return cast(value, output_type);
     auto source = reshape(cast(value, kFloat32), {value.size(0), value.size(1), groups, -1});
     return cast(mean(source, 2), output_type);
 }
@@ -760,8 +764,8 @@ void index_fill(Tensor& value_tensor, std::int64_t dim, const Tensor& indices_te
 #endif
 }
 
-std::array<Tensor, 3> qkv_norm(std::array<Tensor, 3> values, std::array<Tensor, 3> weights,
-                               double eps, double offset, ScalarType output_type) {
+std::array<Tensor, 3> qkv_norm(std::array<Tensor, 3> values, std::array<Tensor, 3> weights, double eps, double offset,
+                               ScalarType output_type) {
 #if TYLOINFER_HAS_METAL
     bool on_metal = false;
     for (std::size_t i = 0; i < values.size(); ++i)
@@ -773,9 +777,10 @@ std::array<Tensor, 3> qkv_norm(std::array<Tensor, 3> values, std::array<Tensor, 
         for (std::size_t i = 0; i < values.size(); ++i) {
             if (!values[i].defined() || values[i].is_encoded())
                 throw std::invalid_argument("qkv_norm requires all values to be unencoded");
-            if (!weights[i].defined()) continue;
-            if (values[i].dim() == 0 || weights[i].dim() == 0 || weights[i].is_encoded() ||
-                values[i].size(-1) <= 0 || weights[i].numel() != values[i].size(-1))
+            if (!weights[i].defined())
+                continue;
+            if (values[i].dim() == 0 || weights[i].dim() == 0 || weights[i].is_encoded() || values[i].size(-1) <= 0 ||
+                weights[i].numel() != values[i].size(-1))
                 throw std::invalid_argument("qkv_norm input and weight are incompatible");
             auto weight = metal::ops::reshape(weights[i], std::array{values[i].size(-1)});
             values[i] = metal::ops::rms_norm(values[i], weight, eps, offset, output_type);
@@ -788,18 +793,20 @@ std::array<Tensor, 3> qkv_norm(std::array<Tensor, 3> values, std::array<Tensor, 
         throw std::invalid_argument("unsupported qkv_norm output type");
     std::array<const DenseTensor*, 3> dense_weights{};
     for (std::size_t i = 0; i < values.size(); ++i) {
-        if (!values[i].defined()) throw std::invalid_argument("qkv_norm requires all values");
+        if (!values[i].defined())
+            throw std::invalid_argument("qkv_norm requires all values");
         input(values[i]);
         if (weights[i].defined()) {
             dense_weights[i] = &dense(weights[i]);
             compatible(values[i], weights[i]);
-            if (values[i].dim() == 0 || weights[i].dim() == 0 ||
-                values[i].size(-1) <= 0 || weights[i].numel() != values[i].size(-1))
+            if (values[i].dim() == 0 || weights[i].dim() == 0 || values[i].size(-1) <= 0 ||
+                weights[i].numel() != values[i].size(-1))
                 throw std::invalid_argument("qkv_norm input and weight are incompatible");
         }
     }
     for (std::size_t i = 0; i < values.size(); ++i)
-        if (weights[i].defined()) require_cuda(values[i]);
+        if (weights[i].defined())
+            require_cuda(values[i]);
     (void)cuda::Executor::current();
     std::array<DenseTensor, 3> dense_values{dense(values[0]), dense(values[1]), dense(values[2])};
     auto result = cuda::ops::qkv_norm(std::move(dense_values), dense_weights, eps, offset, output_type);
@@ -814,7 +821,8 @@ std::array<Tensor, 3> qkv_norm(std::array<Tensor, 3> values, std::array<Tensor, 
 namespace tyloi::ops {
 Tensor log_negative(const Tensor& value) {
 #if TYLOINFER_HAS_METAL
-    if (value.defined() && value.is_metal()) return metal::ops::log_negative(value);
+    if (value.defined() && value.is_metal())
+        return metal::ops::log_negative(value);
 #endif
 #if TYLOINFER_HAS_CUDA
     input(value);
@@ -823,17 +831,17 @@ Tensor log_negative(const Tensor& value) {
     throw std::invalid_argument("log_negative requires a compiled device");
 #endif
 }
-TwoStreamMix mix_two_streams(const Tensor& streams, const Tensor& function, const Tensor& bias,
-        float pre_scale, int iterations, bool fixed_identity) {
+TwoStreamMix mix_two_streams(const Tensor& streams, const Tensor& function, const Tensor& bias, float pre_scale,
+                             int iterations, bool fixed_identity) {
 #if TYLOINFER_HAS_METAL
     if (streams.defined() && streams.is_metal())
         return metal::ops::mix_two_streams(streams, function, bias, pre_scale, iterations, fixed_identity);
 #endif
 #if TYLOINFER_HAS_CUDA
-    auto mix = cuda::two_stream_mhc_prepare(dense(streams), dense(function), dense(bias),
-        1e-6f, pre_scale, iterations, fixed_identity);
+    auto mix = cuda::two_stream_mhc_prepare(dense(streams), dense(function), dense(bias), 1e-6f, pre_scale, iterations,
+                                            fixed_identity);
     return {owner(std::move(mix.branch)), owner(std::move(mix.post)),
-        mix.combination.defined() ? owner(std::move(mix.combination)) : Tensor{}};
+            mix.combination.defined() ? owner(std::move(mix.combination)) : Tensor{}};
 #else
     throw std::invalid_argument("two-stream mHC requires a compiled accelerator");
 #endif
@@ -845,8 +853,9 @@ Tensor merge_two_streams(const Tensor& streams, const Tensor& branch, const TwoS
         return metal::ops::merge_two_streams(streams, branch, mix);
 #endif
 #if TYLOINFER_HAS_CUDA
-    return owner(cuda::two_stream_mhc_merge(dense(streams), dense(branch),
-        {{}, dense(mix.post), mix.combination ? dense(mix.combination) : DenseTensor{}}));
+    return owner(
+        cuda::two_stream_mhc_merge(dense(streams), dense(branch),
+                                   {{}, dense(mix.post), mix.combination ? dense(mix.combination) : DenseTensor{}}));
 #else
     throw std::invalid_argument("two-stream mHC requires a compiled accelerator");
 #endif

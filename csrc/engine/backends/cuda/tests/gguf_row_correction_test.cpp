@@ -30,7 +30,8 @@ namespace gguf = cuda::gguf;
 constexpr std::int64_t width = 256;
 
 void require(bool ok, const char* message) {
-    if (!ok) throw std::runtime_error(message);
+    if (!ok)
+        throw std::runtime_error(message);
 }
 
 void close(const DenseTensor& value, const DenseTensor& reference, const char* message) {
@@ -49,11 +50,12 @@ void close(const DenseTensor& value, const DenseTensor& reference, const char* m
 }
 
 MemoryTensorSource make_source(const char* name, ggml_type type, std::vector<std::int64_t> shape,
-        std::shared_ptr<const RowResidualFile> residual, double phase = 0, bool rotated = false) {
+                               std::shared_ptr<const RowResidualFile> residual, double phase = 0,
+                               bool rotated = false) {
     MemoryTensorSource source;
     auto dtype = "GGUF_" + std::string(ggml_type_name(type));
     std::transform(dtype.begin(), dtype.end(), dtype.begin(),
-        [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
     const auto stride = ggml_row_size(type, width);
     const auto rows = shape[0] * (shape.size() == 3 ? shape[1] : 1);
     source.bytes.resize(static_cast<std::size_t>(rows) * stride);
@@ -69,7 +71,8 @@ MemoryTensorSource make_source(const char* name, ggml_type type, std::vector<std
         } else if (type == GGML_TYPE_Q8_0) {
             quantize_row_q8_0_ref(values.data(), reinterpret_cast<block_q8_0*>(bytes), width);
         } else {
-            for (std::size_t i = 0; i < stride; ++i) bytes[i] = std::uint8_t(i * 29 + row * 17 + 7);
+            for (std::size_t i = 0; i < stride; ++i)
+                bytes[i] = std::uint8_t(i * 29 + row * 17 + 7);
             for (std::size_t i = 0; i < stride; i += ggml_type_size(type)) {
                 bytes[i] = 0;
                 bytes[i + 1] = 0x30;
@@ -81,8 +84,7 @@ MemoryTensorSource make_source(const char* name, ggml_type type, std::vector<std
         for (int column = 0; column < width; ++column)
             signs += (column % 3 ? "1," : "-1,");
         signs.pop_back();
-        source.meta["gguf_hadamard"] = "{\"" + std::string(name) +
-            "\":{\"block_size\":128,\"signs\":[" + signs + "]}}";
+        source.meta["gguf_hadamard"] = "{\"" + std::string(name) + "\":{\"block_size\":128,\"signs\":[" + signs + "]}}";
         source.meta["gguf_requires_hadamard"] = "true";
     }
     return source;
@@ -90,20 +92,21 @@ MemoryTensorSource make_source(const char* name, ggml_type type, std::vector<std
 
 DenseTensor activations(std::int64_t rows, Device device) {
     std::vector<float> values(rows * width);
-    for (std::size_t i = 0; i < values.size(); ++i) values[i] = .1f * std::sin(float(i) * .17f);
+    for (std::size_t i = 0; i < values.size(); ++i)
+        values[i] = .1f * std::sin(float(i) * .17f);
     return cuda::tensor(values, TensorOptions{}.device(device).dtype(kFloat32)).reshape({rows, width});
 }
 
 void check_rows(const MemoryTensorSource& source, const DenseTensor& all, Device device, std::int64_t rows) {
     auto table = std::make_shared<weights::GgufRows>(source, "weight");
-    weights::RowReader reader(weights::RowReader::source(
-        {Tensor(std::make_shared<weights::Rows>(table))}, rows));
+    weights::RowReader reader(weights::RowReader::source({Tensor(std::make_shared<weights::Rows>(table))}, rows));
     const std::vector<std::int64_t> shape{3}, ids{rows - 1, 0, rows / 2};
     const auto selected = [&](const auto& indices) {
         return ops::index_select(Tensor(all), 0, ops::tensor(indices, device)).dense();
     };
     close(reader.collect(ids, shape, Device(kCPU)).dense(), selected(ids), "CPU row lookup omitted the correction");
-    close(reader.collect(ids, shape, device).dense(), selected(ids).to(kFloat16), "GPU row lookup omitted the correction");
+    close(reader.collect(ids, shape, device).dense(), selected(ids).to(kFloat16),
+          "GPU row lookup omitted the correction");
     auto stage = reader.stage(shape, device);
     stage->upload(ids, shape);
     stage->decode();
@@ -139,10 +142,11 @@ void check_dense(TestExecution& execution, std::shared_ptr<const RowResidualFile
             const auto auxiliary_source = make_source("auxiliary", type, {rows, width}, {}, .71);
             auto loader = execution.weights.loader(source, {}, {.target = device});
             const auto weight = loader.weight("weight");
-            const auto auxiliary = execution.weights.loader(auxiliary_source, {}, {.target = device}).weight("auxiliary");
+            const auto auxiliary =
+                execution.weights.loader(auxiliary_source, {}, {.target = device}).weight("auxiliary");
             const auto* correction = weight.representation<GgmlQuantizedTensor>();
             require(correction && correction->correction && bool(correction->rotation) == rotation,
-                "GGUF weight loader did not attach the correction or rotation");
+                    "GGUF weight loader did not attach the correction or rotation");
             auto base = std::make_shared<GgmlQuantizedTensor>(*correction);
             base->correction.reset();
             const auto delta = gguf::dequantize_correction(*correction->correction, device.index);
@@ -150,48 +154,49 @@ void check_dense(TestExecution& execution, std::shared_ptr<const RowResidualFile
             close(dequantized, gguf::dequantize(*base) + delta, "GGUF corrected weights differ from base plus delta");
             const auto cpu = loader.for_layer(Device(kCPU)).weight("weight");
             close(gguf::dequantize(*cpu.representation<GgmlQuantizedTensor>()), dequantized,
-                "CPU and CUDA corrected weights differ");
+                  "CPU and CUDA corrected weights differ");
 
             for (const int tokens : {1, 2, 3, 4, 33}) {
                 for (const auto dtype : {kFloat16, kFloat32}) {
                     const auto input = activations(tokens, device).to(dtype);
                     const auto expected = (gguf::project(*base, input).to(kFloat32) +
-                        cuda::matmul(input.to(kFloat32), delta.transpose(0, 1))).to(dtype);
-                    close(ops::project(Tensor(input), weight).dense(), expected, "GGUF projection lost a row correction");
+                                           cuda::matmul(input.to(kFloat32), delta.transpose(0, 1)))
+                                              .to(dtype);
+                    close(ops::project(Tensor(input), weight).dense(), expected,
+                          "GGUF projection lost a row correction");
                     if (tokens <= 4) {
                         const std::array weights{weight, auxiliary};
                         const auto group = ops::project_group(Tensor(input), weights);
                         require(group.size() == weights.size(), "GGUF correction changed projection grouping");
                         close(group[0].dense(), expected, "Grouped projection lost a row correction");
                         close(group[1].dense(), ops::project(Tensor(input), auxiliary).dense(),
-                            "A correction changed the neighboring projection");
+                              "A correction changed the neighboring projection");
                     }
                 }
             }
             const std::array<std::int64_t, 3> indices{rows - 1, 0, rows / 2};
             const auto ids = ops::tensor(indices, device);
             close(ops::embedding(ids, weight).dense(), ops::index_select(Tensor(dequantized), 0, ids).dense(),
-                "GGUF embedding lost a row correction");
-            if (!rotation) check_rows(source, dequantized, device, rows);
+                  "GGUF embedding lost a row correction");
+            if (!rotation)
+                check_rows(source, dequantized, device, rows);
             require(source.bytes == original, "GGUF correction modified base checkpoint bytes");
         }
     }
 }
 
-void check_routed(TestExecution& execution, std::shared_ptr<const RowResidualFile> residual,
-        bool predictor = false) {
+void check_routed(TestExecution& execution, std::shared_ptr<const RowResidualFile> residual, bool predictor = false) {
     constexpr int experts = 3, routes = 3;
     require(residual->row_count() >= experts * width && residual->columns() == width,
-        "routed GGUF correction fixture has the wrong shape");
+            "routed GGUF correction fixture has the wrong shape");
     const auto device = execution.device;
     const std::vector<std::int64_t> shape{experts, width, width};
     const std::array sources{
-        make_source(predictor ? "predictor.block.0.mlp.experts.gate.weight" : "gate",
-            GGML_TYPE_Q8_0, shape, residual, .12),
-        make_source(predictor ? "predictor.block.0.mlp.experts.up.weight" : "up",
-            GGML_TYPE_Q8_0, shape, residual, .37),
-        make_source(predictor ? "predictor.block.0.mlp.experts.down.weight" : "down",
-            GGML_TYPE_Q8_0, shape, residual, .70),
+        make_source(predictor ? "predictor.block.0.mlp.experts.gate.weight" : "gate", GGML_TYPE_Q8_0, shape, residual,
+                    .12),
+        make_source(predictor ? "predictor.block.0.mlp.experts.up.weight" : "up", GGML_TYPE_Q8_0, shape, residual, .37),
+        make_source(predictor ? "predictor.block.0.mlp.experts.down.weight" : "down", GGML_TYPE_Q8_0, shape, residual,
+                    .70),
     };
     execution.weights.begin_load(false);
     std::array<Tensor, 3> banks;
@@ -206,8 +211,7 @@ void check_routed(TestExecution& execution, std::shared_ptr<const RowResidualFil
     std::array<const weights::RoutedExpertBank*, 3> sources_in_cache;
     for (std::size_t role = 0; role < banks.size(); ++role) {
         const auto* stored = banks[role].representation<GgmlExpertBank>();
-        require(stored && !stored->resident.defined(),
-            "corrected expert image bypassed the shared cache");
+        require(stored && !stored->resident.defined(), "corrected expert image bypassed the shared cache");
         sources_in_cache[role] = stored;
     }
     weights::RoutedExpertCache::ResidentViews resident;
@@ -217,13 +221,15 @@ void check_routed(TestExecution& execution, std::shared_ptr<const RowResidualFil
         execution.executor.drain();
         resident = gate->cache->pin_resident_views(sources_in_cache);
         require(resident.residency != nullptr,
-            "automatic corrected predictor expert images did not become fully resident");
+                "automatic corrected predictor expert images did not become fully resident");
     }
     const auto payload_bytes = [&] {
         std::array<double, 2> result{};
         for (const auto& [name, count] : gate->cache->metrics()) {
-            if (name == "expert_logical_transfer_bytes") result[0] = count;
-            if (name == "ssd_expert_bytes_read") result[1] = count;
+            if (name == "expert_logical_transfer_bytes")
+                result[0] = count;
+            if (name == "ssd_expert_bytes_read")
+                result[1] = count;
         }
         return result;
     };
@@ -239,13 +245,15 @@ void check_routed(TestExecution& execution, std::shared_ptr<const RowResidualFil
 
         const auto grouped = weights::group_expert_rows(ids.dense(), experts);
         std::vector<std::int64_t> distinct;
-        for (const auto& group : grouped.groups) distinct.push_back(group.expert);
+        for (const auto& group : grouped.groups)
+            distinct.push_back(group.expert);
         const auto project = [&](const Tensor& bank, const DenseTensor& values) {
             const auto& weight = *bank.representation<GgmlExpertBank>();
             require(weight.image.correction.has_value(), "Missing routed projection correction");
             auto prepared = weights::prepare_indexed_projection(weight, distinct);
             prepared.wait();
-            for (auto& image : prepared.ggml) image.correction.reset();
+            for (auto& image : prepared.ggml)
+                image.correction.reset();
             auto raw = cuda::empty({tokens * routes, width}, values.options());
             gguf::project_routed(prepared.ggml, grouped, 0, values, raw);
             auto output = raw.to(kCPU, kFloat32).contiguous();
@@ -268,19 +276,21 @@ void check_routed(TestExecution& execution, std::shared_ptr<const RowResidualFil
         auto gate_values = cuda::clamp_max(project(banks[0], input).to(kFloat32), .2);
         auto up_values = cuda::clamp(project(banks[1], input).to(kFloat32), -.2, .2);
         const auto hidden = ((gate_values * cuda::sigmoid(gate_values)) * up_values)
-            .to(input.scalar_type()).reshape({tokens, routes, width});
+                                .to(input.scalar_type())
+                                .reshape({tokens, routes, width});
         const auto down = project(banks[2], hidden).reshape({tokens, routes, width}).to(kFloat32);
         const auto expected = (down * scores.unsqueeze(-1)).sum(1).to(input.scalar_type());
 
         for (bool prefill : {false, true}) {
             const auto before = predictor ? payload_bytes() : std::array<double, 2>{};
             weights::ExpertBatch batch(std::span{banks}.first(2), banks[2], ids, 0, tokens,
-                ops::MlpActivation::silu_gated, prefill);
+                                       ops::MlpActivation::silu_gated, prefill);
             const auto fused = ops::Ffn::routed(Tensor(input), Tensor(scores), batch, {.swiglu_limit = .2});
             const auto result = ops::Ffn::combine(fused, Tensor(scores), {}).dense();
             close(result, expected, "Routed GGUF corrections differ from independent projection corrections");
             if (predictor)
-                require(payload_bytes() == before, "resident corrected experts moved weight payload during FFN execution");
+                require(payload_bytes() == before,
+                        "resident corrected experts moved weight payload during FFN execution");
         }
     }
 }

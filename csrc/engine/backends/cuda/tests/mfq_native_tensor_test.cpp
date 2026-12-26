@@ -11,18 +11,18 @@
 
 int main() {
     using namespace tyloi::cuda;
-using namespace tyloi;
+    using namespace tyloi;
 
-    const auto before=tensor_host_bytes.load();
+    const auto before = tensor_host_bytes.load();
     DenseTensor retained_view;
     {
-        auto storage=empty({16},TensorOptions{}.dtype(kFloat32));
-        retained_view=storage.narrow(0,3,4);
-        assert(tensor_host_bytes.load()==before+16*sizeof(float));
+        auto storage = empty({16}, TensorOptions{}.dtype(kFloat32));
+        retained_view = storage.narrow(0, 3, 4);
+        assert(tensor_host_bytes.load() == before + 16 * sizeof(float));
     }
-    assert(tensor_host_bytes.load()==before+16*sizeof(float));
-    retained_view={};
-    assert(tensor_host_bytes.load()==before);
+    assert(tensor_host_bytes.load() == before + 16 * sizeof(float));
+    retained_view = {};
+    assert(tensor_host_bytes.load() == before);
 
     auto values = zeros({2, 3, 4}, TensorOptions{}.dtype(kFloat32));
     assert(values.defined());
@@ -32,15 +32,13 @@ using namespace tyloi;
     values.fill_(3.0);
     assert(values.data_ptr<float>()[17] == 3.0f);
 
-    auto empty_blob = from_blob(
-        static_cast<void*>(nullptr), {0}, TensorOptions{}.dtype(kFloat32));
+    auto empty_blob = from_blob(static_cast<void*>(nullptr), {0}, TensorOptions{}.dtype(kFloat32));
     assert(empty_blob.defined());
     assert(empty_blob.numel() == 0);
     assert(empty_blob.clone().numel() == 0);
     bool rejected_null_nonempty = false;
     try {
-        (void)from_blob(
-            static_cast<void*>(nullptr), {1}, TensorOptions{}.dtype(kFloat32));
+        (void)from_blob(static_cast<void*>(nullptr), {1}, TensorOptions{}.dtype(kFloat32));
     } catch (const std::invalid_argument&) {
         rejected_null_nonempty = true;
     }
@@ -101,41 +99,48 @@ using namespace tyloi;
 
     // A live narrow view must keep its block out of the idle pool, even
     // when the original tensor is released and another worker allocates.
-    const auto fixed_host_bytes=tensor_host_bytes.load();
-    const auto options=TensorOptions{}.dtype(kUInt8);
-    constexpr std::int64_t large_bytes=(2u<<20)+17;
-    auto large=empty({large_bytes},options);
-    auto* original=large.data_ptr<std::uint8_t>();
-    original[0]=71;original[large_bytes-1]=93;
-    auto retained=large.narrow(0,0,large_bytes);
-    large={};
-    auto separate=empty({large_bytes},options);
-    assert(separate.data_ptr()!=original && retained.data_ptr<std::uint8_t>()[0]==71);
-    retained={};
-    auto reused=empty({large_bytes},options);
-    assert(reused.data_ptr()==original && reused.nbytes()==large_bytes);
-    assert(reused.data_ptr<std::uint8_t>()[large_bytes-1]==93);
-    reused={};separate={};
+    const auto fixed_host_bytes = tensor_host_bytes.load();
+    const auto options = TensorOptions{}.dtype(kUInt8);
+    constexpr std::int64_t large_bytes = (2u << 20) + 17;
+    auto large = empty({large_bytes}, options);
+    auto* original = large.data_ptr<std::uint8_t>();
+    original[0] = 71;
+    original[large_bytes - 1] = 93;
+    auto retained = large.narrow(0, 0, large_bytes);
+    large = {};
+    auto separate = empty({large_bytes}, options);
+    assert(separate.data_ptr() != original && retained.data_ptr<std::uint8_t>()[0] == 71);
+    retained = {};
+    auto reused = empty({large_bytes}, options);
+    assert(reused.data_ptr() == original && reused.nbytes() == large_bytes);
+    assert(reused.data_ptr<std::uint8_t>()[large_bytes - 1] == 93);
+    reused = {};
+    separate = {};
 
     std::vector<std::future<void>> workers;
-    for(int worker=0;worker<8;++worker)workers.push_back(std::async(std::launch::async,[&,worker] {
-        for(int repeat=0;repeat<24;++repeat) {
-            auto value=empty({large_bytes},options);
-            auto* bytes=value.data_ptr<std::uint8_t>();
-            bytes[0]=std::uint8_t(worker);bytes[large_bytes-1]=std::uint8_t(repeat);
-            auto view=value.narrow(0,0,large_bytes);value={};
-            assert(view.data_ptr<std::uint8_t>()[0]==worker &&
-                   view.data_ptr<std::uint8_t>()[large_bytes-1]==repeat);
-        }
-    }));
-    for(auto& worker:workers)worker.get();
+    for (int worker = 0; worker < 8; ++worker)
+        workers.push_back(std::async(std::launch::async, [&, worker] {
+            for (int repeat = 0; repeat < 24; ++repeat) {
+                auto value = empty({large_bytes}, options);
+                auto* bytes = value.data_ptr<std::uint8_t>();
+                bytes[0] = std::uint8_t(worker);
+                bytes[large_bytes - 1] = std::uint8_t(repeat);
+                auto view = value.narrow(0, 0, large_bytes);
+                value = {};
+                assert(view.data_ptr<std::uint8_t>()[0] == worker &&
+                       view.data_ptr<std::uint8_t>()[large_bytes - 1] == repeat);
+            }
+        }));
+    for (auto& worker : workers)
+        worker.get();
     {
         std::vector<DenseTensor> allocations;
-        for(int i=0;i<20;++i)allocations.push_back(empty({4u<<20},options));
+        for (int i = 0; i < 20; ++i)
+            allocations.push_back(empty({4u << 20}, options));
     }
     // Background retirement remains charged until its physical free ends.
     // Pressure trim must release all idle storage without touching live views.
-    assert(tensor_host_bytes.load()<=fixed_host_bytes+(64u<<20));
+    assert(tensor_host_bytes.load() <= fixed_host_bytes + (64u << 20));
     tyloi::trim_host_cache();
-    assert(tensor_host_bytes.load()==fixed_host_bytes);
+    assert(tensor_host_bytes.load() == fixed_host_bytes);
 }

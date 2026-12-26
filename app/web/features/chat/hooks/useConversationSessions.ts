@@ -1,4 +1,3 @@
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { sessionsApi } from '../../../shared/api/resources/sessions';
 import type { SessionMode } from '@shared/types/api';
@@ -7,10 +6,8 @@ import { errorMessage } from '@shared/formatters';
 import { useConversationStore } from '../state/conversationStore';
 import { useDraftStore } from '../state/draftStore';
 
-
 export function useConversationSessions(enabled: boolean, generationBusy: boolean) {
-  const { ready, connectionRevision, selectedModel, models, instances } =
-    useRuntime();
+  const { ready, connectionRevision, selectedModel, models, instances } = useRuntime();
   const sessions = useConversationStore((state) => state.sessions);
   const activeId = useConversationStore((state) => state.activeId);
   const messages = useConversationStore((state) => state.messages);
@@ -33,9 +30,13 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
       (instance) => instance.model === selectedModel && ['ready', 'busy'].includes(instance.state),
     );
   useEffect(() => {
-    const refresh = () => { setImportRevision((current) => current + 1); };
+    const refresh = () => {
+      setImportRevision((current) => current + 1);
+    };
     window.addEventListener('mfq:sessions-imported', refresh);
-    return () => { window.removeEventListener('mfq:sessions-imported', refresh); };
+    return () => {
+      window.removeEventListener('mfq:sessions-imported', refresh);
+    };
   }, []);
 
   useEffect(() => {
@@ -46,10 +47,14 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
     setError(null);
     setTransitioning(false);
     if (!ready || !enabled) return;
-  void sessionsApi
+    void sessionsApi
       .listSessions()
       .then((next) => {
-        if (request !== version.current || !useConversationStore.getState().loadSessions(epoch, next)) return;
+        if (
+          request !== version.current ||
+          !useConversationStore.getState().loadSessions(epoch, next)
+        )
+          return;
       })
       .catch((cause) => {
         if (request === version.current) setError(errorMessage(cause));
@@ -67,10 +72,7 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
     store.beginHistory(activeId);
     const controller = new AbortController();
     const history = sessionsApi.listMessages(activeId, controller.signal);
-    void Promise.all([
-      history,
-      sessionsApi.listResponses(activeId, controller.signal, history),
-    ])
+    void Promise.all([history, sessionsApi.listResponses(activeId, controller.signal, history)])
       .then(([nextMessages, nextResponses]) => {
         if (controller.signal.aborted) return;
         useConversationStore.getState().applyHistory(epoch, activeId, nextMessages, nextResponses);
@@ -80,20 +82,24 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
           !controller.signal.aborted &&
           epoch === useConversationStore.getState().epoch &&
           activeId === useConversationStore.getState().activeId
-        ) setError(errorMessage(cause));
+        )
+          setError(errorMessage(cause));
       });
-    return () => { controller.abort(); };
+    return () => {
+      controller.abort();
+    };
   }, [activeId, connectionRevision]);
 
   const selectSession = useCallback(
     (id: string) => {
-      const session = useConversationStore.getState().sessions.find((candidate) => candidate.id === id);
+      const session = useConversationStore
+        .getState()
+        .sessions.find((candidate) => candidate.id === id);
       if (!session || transitioning) return;
       setActiveId(id);
     },
     [transitioning, setActiveId],
   );
-
 
   const createSession = useCallback(
     async (mode: SessionMode = 'text') => {
@@ -107,7 +113,8 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
         setSessions((current) => [created, ...current]);
         setActiveId(created.id);
       } catch (cause) {
-        if (request === version.current && epoch === useConversationStore.getState().epoch) setError(errorMessage(cause));
+        if (request === version.current && epoch === useConversationStore.getState().epoch)
+          setError(errorMessage(cause));
       } finally {
         if (request === version.current) setTransitioning(false);
       }
@@ -115,33 +122,42 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
     [ready, generationBusy, transitioning, setSessions, setActiveId],
   );
 
-  const removeSessions = useCallback((ids: string[]) => {
-    const deleted = new Set(ids);
-    const state = useConversationStore.getState();
-    const remaining = state.sessions.filter((session) => !deleted.has(session.id));
-    setSessions(remaining);
-    for (const id of ids) useDraftStore.getState().setDraft(id, '');
-    if (state.activeId && deleted.has(state.activeId)) {
-      const next = remaining[0];
-      setActiveId(next?.id ?? null);
-    }
-  }, [setSessions, setActiveId]);
-
+  const removeSessions = useCallback(
+    (ids: string[]) => {
+      const deleted = new Set(ids);
+      const state = useConversationStore.getState();
+      const remaining = state.sessions.filter((session) => !deleted.has(session.id));
+      setSessions(remaining);
+      for (const id of ids) useDraftStore.getState().setDraft(id, '');
+      if (state.activeId && deleted.has(state.activeId)) {
+        const next = remaining[0];
+        setActiveId(next?.id ?? null);
+      }
+    },
+    [setSessions, setActiveId],
+  );
 
   const deleteSession = useCallback(
     async (id: string): Promise<boolean> => {
-      if (generationBusy || transitioning || !useConversationStore.getState().sessions.some((session) => session.id === id)) return false;
+      if (
+        generationBusy ||
+        transitioning ||
+        !useConversationStore.getState().sessions.some((session) => session.id === id)
+      )
+        return false;
       const request = version.current;
       const epoch = useConversationStore.getState().epoch;
       setTransitioning(true);
       setError(null);
       try {
         await sessionsApi.deleteSession(id);
-        if (request !== version.current || epoch !== useConversationStore.getState().epoch) return false;
+        if (request !== version.current || epoch !== useConversationStore.getState().epoch)
+          return false;
         removeSessions([id]);
         return true;
       } catch (cause) {
-        if (request === version.current && epoch === useConversationStore.getState().epoch) setError(errorMessage(cause));
+        if (request === version.current && epoch === useConversationStore.getState().epoch)
+          setError(errorMessage(cause));
         return false;
       } finally {
         if (request === version.current) setTransitioning(false);
@@ -151,10 +167,12 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
   );
 
   const deleteAllSessions = useCallback(async (): Promise<string[]> => {
-    if (generationBusy || transitioning || !useConversationStore.getState().sessions.length) return [];
+    if (generationBusy || transitioning || !useConversationStore.getState().sessions.length)
+      return [];
     const request = version.current;
     const epoch = useConversationStore.getState().epoch;
-    const isCurrent = () => request === version.current && epoch === useConversationStore.getState().epoch;
+    const isCurrent = () =>
+      request === version.current && epoch === useConversationStore.getState().epoch;
     const deleted: string[] = [];
     setTransitioning(true);
     setError(null);
@@ -185,27 +203,32 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
     return isCurrent() ? deleted : [];
   }, [generationBusy, transitioning, removeSessions]);
 
-  const renameSession = useCallback(async (id: string, title: string): Promise<boolean> => {
-    const name = title.trim();
-    const session = useConversationStore.getState().sessions.find((item) => item.id === id);
-    if (generationBusy || transitioning || !session || !name || name.length > 512) return false;
-    if (name === session.title) return true;
-    const request = version.current;
-    const epoch = useConversationStore.getState().epoch;
-    setTransitioning(true);
-    setError(null);
-    try {
-      const updated = await sessionsApi.updateSession(id, { title: name });
-      if (request !== version.current || epoch !== useConversationStore.getState().epoch) return false;
-      setSessions((current) => current.map((item) => item.id === id ? updated : item));
-      return true;
-    } catch (cause) {
-      if (request === version.current && epoch === useConversationStore.getState().epoch) setError(errorMessage(cause));
-      return false;
-    } finally {
-      if (request === version.current) setTransitioning(false);
-    }
-  }, [generationBusy, transitioning, setSessions]);
+  const renameSession = useCallback(
+    async (id: string, title: string): Promise<boolean> => {
+      const name = title.trim();
+      const session = useConversationStore.getState().sessions.find((item) => item.id === id);
+      if (generationBusy || transitioning || !session || !name || name.length > 512) return false;
+      if (name === session.title) return true;
+      const request = version.current;
+      const epoch = useConversationStore.getState().epoch;
+      setTransitioning(true);
+      setError(null);
+      try {
+        const updated = await sessionsApi.updateSession(id, { title: name });
+        if (request !== version.current || epoch !== useConversationStore.getState().epoch)
+          return false;
+        setSessions((current) => current.map((item) => (item.id === id ? updated : item)));
+        return true;
+      } catch (cause) {
+        if (request === version.current && epoch === useConversationStore.getState().epoch)
+          setError(errorMessage(cause));
+        return false;
+      } finally {
+        if (request === version.current) setTransitioning(false);
+      }
+    },
+    [generationBusy, transitioning, setSessions],
+  );
 
   return {
     sessions,

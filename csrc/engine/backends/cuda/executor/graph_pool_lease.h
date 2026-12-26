@@ -10,15 +10,18 @@ class GraphPoolLease {
     cudaStream_t stream_;
     GraphPoolLease(std::shared_ptr<Context> context, cudaStream_t stream, GraphAllocationPlan* plan)
         : context_(std::move(context)), stream_(stream) {
-        if (plan && plan->release_pool(context_->device(), stream_)) return;
-        if (!context_->retain_graph_pool(stream_)) context_->begin_graph_pool(stream_);
+        if (plan && plan->release_pool(context_->device(), stream_))
+            return;
+        if (!context_->retain_graph_pool(stream_))
+            context_->begin_graph_pool(stream_);
     }
-public:
-    GraphPoolLease(const GraphPoolLease&)=delete;
-    GraphPoolLease& operator=(const GraphPoolLease&)=delete;
+
+  public:
+    GraphPoolLease(const GraphPoolLease&) = delete;
+    GraphPoolLease& operator=(const GraphPoolLease&) = delete;
     ~GraphPoolLease() { context_->end_graph_pool(stream_); }
-    static std::shared_ptr<GraphPoolLease> acquire(std::shared_ptr<Context> context,
-            cudaStream_t stream, GraphAllocationPlan* plan = nullptr) {
+    static std::shared_ptr<GraphPoolLease> acquire(std::shared_ptr<Context> context, cudaStream_t stream,
+                                                   GraphAllocationPlan* plan = nullptr) {
         return std::shared_ptr<GraphPoolLease>(new GraphPoolLease(std::move(context), stream, plan));
     }
 };

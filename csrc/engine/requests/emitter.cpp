@@ -19,7 +19,8 @@ struct Utf8Step {
 // are rejected. An invalid step covers one maximal subpart.
 Utf8Step utf8_step(const std::string& value, std::size_t i, std::size_t limit) {
     const unsigned char lead = static_cast<unsigned char>(value[i]);
-    if (lead < 0x80u) return {1, true, false};
+    if (lead < 0x80u)
+        return {1, true, false};
     std::size_t width = 0;
     unsigned char low = 0x80u;
     unsigned char high = 0xBFu;
@@ -27,17 +28,22 @@ Utf8Step utf8_step(const std::string& value, std::size_t i, std::size_t limit) {
         width = 2;
     } else if (lead >= 0xE0u && lead <= 0xEFu) {
         width = 3;
-        if (lead == 0xE0u) low = 0xA0u;
-        if (lead == 0xEDu) high = 0x9Fu;
+        if (lead == 0xE0u)
+            low = 0xA0u;
+        if (lead == 0xEDu)
+            high = 0x9Fu;
     } else if (lead >= 0xF0u && lead <= 0xF4u) {
         width = 4;
-        if (lead == 0xF0u) low = 0x90u;
-        if (lead == 0xF4u) high = 0x8Fu;
+        if (lead == 0xF0u)
+            low = 0x90u;
+        if (lead == 0xF4u)
+            high = 0x8Fu;
     } else {
         return {1, false, false};
     }
     for (std::size_t j = 1; j < width; ++j) {
-        if (i + j >= limit) return {j, false, true};
+        if (i + j >= limit)
+            return {j, false, true};
         const unsigned char next = static_cast<unsigned char>(value[i + j]);
         if (next < (j == 1 ? low : 0x80u) || next > (j == 1 ? high : 0xBFu)) {
             return {j, false, false};
@@ -53,9 +59,12 @@ std::size_t append_utf8_prefix(const std::string& value, std::size_t limit, bool
     std::size_t i = 0;
     while (i < limit) {
         const Utf8Step step = utf8_step(value, i, limit);
-        if (step.truncated && !at_end) break;
-        if (step.valid) out.append(value, i, step.width);
-        else out += kReplacement;
+        if (step.truncated && !at_end)
+            break;
+        if (step.valid)
+            out.append(value, i, step.width);
+        else
+            out += kReplacement;
         i += step.width;
     }
     return i;
@@ -63,24 +72,24 @@ std::size_t append_utf8_prefix(const std::string& value, std::size_t limit, bool
 
 } // namespace
 
-TextEmitter::TextEmitter(std::vector<std::string> stops)
-    : stops_(std::move(stops)) {
+TextEmitter::TextEmitter(std::vector<std::string> stops) : stops_(std::move(stops)) {
     stops_.erase(std::remove(stops_.begin(), stops_.end(), std::string{}), stops_.end());
 }
 
 bool TextEmitter::append(const std::string& piece) {
-    if (stopped_) return false;
+    if (stopped_)
+        return false;
     pending_ += piece;
     std::size_t stop_pos = std::string::npos;
     for (const auto& stop : stops_) {
         const std::size_t pos = pending_.find(stop);
-        if (pos != std::string::npos &&
-            (stop_pos == std::string::npos || pos < stop_pos)) {
+        if (pos != std::string::npos && (stop_pos == std::string::npos || pos < stop_pos)) {
             stop_pos = pos;
         }
     }
     if (stop_pos != std::string::npos) {
-        if (!emit_prefix(stop_pos, true)) return false;
+        if (!emit_prefix(stop_pos, true))
+            return false;
         pending_.clear();
         stopped_ = true;
         return false;
@@ -98,9 +107,7 @@ bool TextEmitter::append(const std::string& piece) {
     return emit_prefix(pending_.size() - retain);
 }
 
-bool TextEmitter::flush() {
-    return emit_prefix(pending_.size(), true);
-}
+bool TextEmitter::flush() { return emit_prefix(pending_.size(), true); }
 
 bool TextEmitter::emit_prefix(std::size_t limit, bool at_end) {
     pending_.erase(0, append_utf8_prefix(pending_, limit, at_end, output_));

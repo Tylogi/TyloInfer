@@ -27,28 +27,23 @@
 
 namespace {
 
+using mlx::core::array;
+using mlx::core::Shape;
+using tyloi::metal::deepseek_v4_image_visibility;
 using tyloi::metal::DeepseekV4Config;
 using tyloi::metal::MlxDeepseekV4Attention;
 using tyloi::metal::MlxDeepseekV4AttentionComponents;
 using tyloi::metal::MlxDeepseekV4LayerState;
 using tyloi::metal::MlxDeepseekV4PoolState;
 using tyloi::metal::MlxLinear;
-using tyloi::metal::deepseek_v4_image_visibility;
-using mlx::core::Shape;
-using mlx::core::array;
 
-void require(
-    bool condition,
-    const std::string& message) {
+void require(bool condition, const std::string& message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
 }
 
-template <typename Function>
-void require_invalid(
-    Function&& function,
-    const std::string& message) {
+template <typename Function> void require_invalid(Function&& function, const std::string& message) {
     bool rejected = false;
     try {
         function();
@@ -58,17 +53,11 @@ void require_invalid(
     require(rejected, message);
 }
 
-array float_array(
-    const std::vector<float>& values,
-    Shape shape) {
-    return array(values.begin(), std::move(shape));
-}
+array float_array(const std::vector<float>& values, Shape shape) { return array(values.begin(), std::move(shape)); }
 
 std::vector<float> evaluated_float(array value) {
     if (value.dtype() != mlx::core::float32) {
-        value = mlx::core::astype(
-            value,
-            mlx::core::float32);
+        value = mlx::core::astype(value, mlx::core::float32);
     }
     value = mlx::core::contiguous(value);
     value.eval();
@@ -80,9 +69,7 @@ std::vector<float> evaluated_float(array value) {
 
 std::vector<std::int32_t> evaluated_int(array value) {
     if (value.dtype() != mlx::core::int32) {
-        value = mlx::core::astype(
-            value,
-            mlx::core::int32);
+        value = mlx::core::astype(value, mlx::core::int32);
     }
     value.eval();
     return {
@@ -91,31 +78,17 @@ std::vector<std::int32_t> evaluated_int(array value) {
     };
 }
 
-void require_close(
-    const std::vector<float>& actual,
-    const std::vector<float>& expected,
-    float tolerance,
-    const std::string& label) {
-    require(
-        actual.size() == expected.size(),
-        label + " size mismatch");
-    for (std::size_t index = 0;
-         index < actual.size();
-         ++index) {
+void require_close(const std::vector<float>& actual, const std::vector<float>& expected, float tolerance,
+                   const std::string& label) {
+    require(actual.size() == expected.size(), label + " size mismatch");
+    for (std::size_t index = 0; index < actual.size(); ++index) {
         if (actual[index] == expected[index]) {
             continue;
         }
-        if (!std::isfinite(actual[index]) ||
-            !std::isfinite(expected[index]) ||
-            std::fabs(actual[index] - expected[index]) >
-                tolerance) {
-            throw std::runtime_error(
-                label + " mismatch at " +
-                std::to_string(index) +
-                ": actual=" +
-                std::to_string(actual[index]) +
-                " expected=" +
-                std::to_string(expected[index]));
+        if (!std::isfinite(actual[index]) || !std::isfinite(expected[index]) ||
+            std::fabs(actual[index] - expected[index]) > tolerance) {
+            throw std::runtime_error(label + " mismatch at " + std::to_string(index) + ": actual=" +
+                                     std::to_string(actual[index]) + " expected=" + std::to_string(expected[index]));
         }
     }
 }
@@ -136,36 +109,22 @@ void test_image_visibility_starts_at_image_start() {
             vocab + 0,
             vocab + 4,
         },
-        vocab,
-        384);
-    require(
-        evaluated_int(visibility.left) ==
-            std::vector<std::int32_t>{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 1},
-        "image visibility included pre-start alignment padding");
-    require(
-        evaluated_int(visibility.right) ==
-            std::vector<std::int32_t>{0, 0, 0, 4, 3, 2, 1, 0, 0, 1, 0},
-        "image visibility right distances mismatch");
-    require_invalid(
-        [&] {
-            (void)deepseek_v4_image_visibility(
-                {vocab, 3}, vocab, 384);
-        },
-        "unterminated image visibility span was accepted");
+        vocab, 384);
+    require(evaluated_int(visibility.left) == std::vector<std::int32_t>{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 1},
+            "image visibility included pre-start alignment padding");
+    require(evaluated_int(visibility.right) == std::vector<std::int32_t>{0, 0, 0, 4, 3, 2, 1, 0, 0, 1, 0},
+            "image visibility right distances mismatch");
+    require_invalid([&] { (void)deepseek_v4_image_visibility({vocab, 3}, vocab, 384); },
+                    "unterminated image visibility span was accepted");
 }
 
-array token_slice(
-    const array& input,
-    int begin,
-    int end) {
-    return mlx::core::slice(
-        input,
-        Shape{0, begin, 0},
-        Shape{
-            input.shape(0),
-            end,
-            input.shape(2),
-        });
+array token_slice(const array& input, int begin, int end) {
+    return mlx::core::slice(input, Shape{0, begin, 0},
+                            Shape{
+                                input.shape(0),
+                                end,
+                                input.shape(2),
+                            });
 }
 
 DeepseekV4Config test_config() {
@@ -206,70 +165,37 @@ DeepseekV4Config test_config() {
     return config;
 }
 
-array dense_weight(
-    int rows,
-    int columns,
-    const std::vector<std::pair<int, float>>& entries = {}) {
-    std::vector<float> values(
-        static_cast<std::size_t>(rows) * columns,
-        0.0f);
+array dense_weight(int rows, int columns, const std::vector<std::pair<int, float>>& entries = {}) {
+    std::vector<float> values(static_cast<std::size_t>(rows) * columns, 0.0f);
     for (const auto& [index, value] : entries) {
         values.at(index) = value;
     }
-    return float_array(
-        values,
-        Shape{rows, columns});
+    return float_array(values, Shape{rows, columns});
 }
 
-MlxDeepseekV4AttentionComponents components(
-    const DeepseekV4Config& config,
-    int ratio) {
-    const int hidden =
-        static_cast<int>(config.hidden);
-    const int heads =
-        static_cast<int>(config.n_heads);
-    const int head_dim =
-        static_cast<int>(config.head_dim);
+MlxDeepseekV4AttentionComponents components(const DeepseekV4Config& config, int ratio) {
+    const int hidden = static_cast<int>(config.hidden);
+    const int heads = static_cast<int>(config.n_heads);
+    const int head_dim = static_cast<int>(config.head_dim);
     const int attention = heads * head_dim;
-    const int groups =
-        static_cast<int>(config.o_groups);
-    const int rank =
-        static_cast<int>(config.o_lora_rank);
+    const int groups = static_cast<int>(config.o_groups);
+    const int rank = static_cast<int>(config.o_lora_rank);
     const int group_width = attention / groups;
 
-    auto kv_weight = dense_weight(
-        head_dim,
-        hidden,
-        {{0, 1.0f}});
+    auto kv_weight = dense_weight(head_dim, hidden, {{0, 1.0f}});
     std::vector<std::pair<int, float>> wo_a_entries;
     for (int group = 0; group < groups; ++group) {
-        wo_a_entries.emplace_back(
-            group * group_width,
-            1.0f);
+        wo_a_entries.emplace_back(group * group_width, 1.0f);
     }
     MlxDeepseekV4AttentionComponents result{
         MlxLinear(dense_weight(1, hidden)),
         MlxLinear(std::move(kv_weight)),
         MlxLinear(dense_weight(attention, 1)),
-        MlxLinear(
-            dense_weight(
-                groups * rank,
-                group_width,
-                wo_a_entries)),
-        MlxLinear(
-            dense_weight(
-                hidden,
-                groups * rank,
-                {{0, 1.0f}})),
-        mlx::core::ones(
-            Shape{1},
-            mlx::core::float32),
-        mlx::core::ones(
-            Shape{head_dim},
-            mlx::core::float32),
-        mlx::core::zeros(
-            Shape{heads},
-            mlx::core::float32),
+        MlxLinear(dense_weight(groups * rank, group_width, wo_a_entries)),
+        MlxLinear(dense_weight(hidden, groups * rank, {{0, 1.0f}})),
+        mlx::core::ones(Shape{1}, mlx::core::float32),
+        mlx::core::ones(Shape{head_dim}, mlx::core::float32),
+        mlx::core::zeros(Shape{heads}, mlx::core::float32),
         std::nullopt,
         std::nullopt,
         std::nullopt,
@@ -282,119 +208,58 @@ MlxDeepseekV4AttentionComponents components(
         std::nullopt,
     };
     if (ratio != 0) {
-        const int width =
-            head_dim * (ratio == 4 ? 2 : 1);
+        const int width = head_dim * (ratio == 4 ? 2 : 1);
         std::vector<std::pair<int, float>> entries;
         entries.reserve(width);
         for (int row = 0; row < width; ++row) {
-            entries.emplace_back(
-                row * hidden,
-                0.5f);
+            entries.emplace_back(row * hidden, 0.5f);
         }
-        result.main_kv.emplace(
-            dense_weight(
-                width,
-                hidden,
-                entries));
-        result.main_gate.emplace(
-            dense_weight(width, hidden));
-        result.main_ape = mlx::core::zeros(
-            Shape{ratio, width},
-            mlx::core::float32);
-        result.main_norm = mlx::core::ones(
-            Shape{head_dim},
-            mlx::core::float32);
+        result.main_kv.emplace(dense_weight(width, hidden, entries));
+        result.main_gate.emplace(dense_weight(width, hidden));
+        result.main_ape = mlx::core::zeros(Shape{ratio, width}, mlx::core::float32);
+        result.main_norm = mlx::core::ones(Shape{head_dim}, mlx::core::float32);
     }
     if (ratio == 4) {
-        const int index_heads =
-            static_cast<int>(config.index_n_heads);
-        const int index_dim =
-            static_cast<int>(config.index_head_dim);
-        const int index_width =
-            index_heads * index_dim;
+        const int index_heads = static_cast<int>(config.index_n_heads);
+        const int index_dim = static_cast<int>(config.index_head_dim);
+        const int index_width = index_heads * index_dim;
         const int compressor_width = 2 * index_dim;
         std::vector<std::pair<int, float>> entries;
         entries.reserve(compressor_width);
-        for (int row = 0;
-             row < compressor_width;
-             ++row) {
-            entries.emplace_back(
-                row * hidden,
-                0.5f);
+        for (int row = 0; row < compressor_width; ++row) {
+            entries.emplace_back(row * hidden, 0.5f);
         }
-        result.index_q_b.emplace(
-            dense_weight(index_width, 1));
-        result.index_kv.emplace(
-            dense_weight(
-                compressor_width,
-                hidden,
-                entries));
-        result.index_gate.emplace(
-            dense_weight(
-                compressor_width,
-                hidden));
-        result.index_weights.emplace(
-            dense_weight(index_heads, hidden));
-        result.index_ape = mlx::core::zeros(
-            Shape{4, compressor_width},
-            mlx::core::float32);
-        result.index_norm = mlx::core::ones(
-            Shape{index_dim},
-            mlx::core::float32);
+        result.index_q_b.emplace(dense_weight(index_width, 1));
+        result.index_kv.emplace(dense_weight(compressor_width, hidden, entries));
+        result.index_gate.emplace(dense_weight(compressor_width, hidden));
+        result.index_weights.emplace(dense_weight(index_heads, hidden));
+        result.index_ape = mlx::core::zeros(Shape{4, compressor_width}, mlx::core::float32);
+        result.index_norm = mlx::core::ones(Shape{index_dim}, mlx::core::float32);
     }
     return result;
 }
 
-MlxDeepseekV4Attention attention(
-    const DeepseekV4Config& config,
-    int layer,
-    int ratio,
-    int max_context) {
-    auto base =
-        tyloi::metal::mlx_yarn_tables(
-            static_cast<int>(
-                config.qk_rope_head_dim),
-            max_context,
-            static_cast<float>(config.rope_theta));
-    auto compressed =
-        tyloi::metal::mlx_yarn_tables(
-            static_cast<int>(
-                config.qk_rope_head_dim),
-            max_context,
-            static_cast<float>(
-                config.compress_rope_theta));
-    return MlxDeepseekV4Attention(
-        config,
-        layer,
-        ratio,
-        max_context,
-        components(config, ratio),
-        std::move(base),
-        std::move(compressed));
+MlxDeepseekV4Attention attention(const DeepseekV4Config& config, int layer, int ratio, int max_context) {
+    auto base = tyloi::metal::mlx_yarn_tables(static_cast<int>(config.qk_rope_head_dim), max_context,
+                                              static_cast<float>(config.rope_theta));
+    auto compressed = tyloi::metal::mlx_yarn_tables(static_cast<int>(config.qk_rope_head_dim), max_context,
+                                                    static_cast<float>(config.compress_rope_theta));
+    return MlxDeepseekV4Attention(config, layer, ratio, max_context, components(config, ratio), std::move(base),
+                                  std::move(compressed));
 }
 
-array input_tokens(
-    const std::vector<float>& first_feature);
+array input_tokens(const std::vector<float>& first_feature);
 
 void test_attention_copy_move_lifetime_stress() {
     const auto config = test_config();
     constexpr int iterations = 128;
-    for (int iteration = 0;
-         iteration < iterations;
-         ++iteration) {
+    for (int iteration = 0; iteration < iterations; ++iteration) {
         const int schedule = iteration % 3;
-        const int layer =
-            schedule == 0 ? 0 : schedule == 1 ? 1 : 2;
-        const int ratio =
-            schedule == 0 ? 0 : schedule == 1 ? 4 : 128;
-        const int max_context =
-            ratio == 0 ? 4 : ratio == 4 ? 8 : 128;
+        const int layer = schedule == 0 ? 0 : schedule == 1 ? 1 : 2;
+        const int ratio = schedule == 0 ? 0 : schedule == 1 ? 4 : 128;
+        const int max_context = ratio == 0 ? 4 : ratio == 4 ? 8 : 128;
 
-        auto operation = attention(
-            config,
-            layer,
-            ratio,
-            max_context);
+        auto operation = attention(config, layer, ratio, max_context);
 
         // Reallocation moves the public wrapper while all projection-batch
         // pointers must continue to target the address-stable shared Impl.
@@ -403,50 +268,30 @@ void test_attention_copy_move_lifetime_stress() {
         owners.push_back(std::move(operation));
         auto survivor = std::move(owners.back());
         owners.clear();
-        require(
-            survivor.layer() == layer &&
-                survivor.ratio() == ratio &&
-                survivor.max_context() == max_context,
-            "attention copy/move lifetime metadata mismatch");
+        require(survivor.layer() == layer && survivor.ratio() == ratio && survivor.max_context() == max_context,
+                "attention copy/move lifetime metadata mismatch");
 
         // Periodically execute after every other wrapper has been destroyed.
         // The four sampled iterations cover ratio 0, 4, and 128.
         if (iteration % 32 == 0) {
-            auto state =
-                MlxDeepseekV4LayerState::allocate(
-                    config,
-                    ratio,
-                    1,
-                    max_context);
-            auto output = survivor(
-                input_tokens({0.25f}),
-                state,
-                0);
+            auto state = MlxDeepseekV4LayerState::allocate(config, ratio, 1, max_context);
+            auto output = survivor(input_tokens({0.25f}), state, 0);
             output.eval();
-            require(
-                output.shape() == Shape{1, 1, 4},
-                "attention copy/move lifetime output mismatch");
+            require(output.shape() == Shape{1, 1, 4}, "attention copy/move lifetime output mismatch");
         }
     }
 }
 
-array input_tokens(
-    const std::vector<float>& first_feature) {
-    std::vector<float> values(
-        first_feature.size() * 4,
-        0.0f);
-    for (std::size_t token = 0;
-         token < first_feature.size();
-         ++token) {
+array input_tokens(const std::vector<float>& first_feature) {
+    std::vector<float> values(first_feature.size() * 4, 0.0f);
+    for (std::size_t token = 0; token < first_feature.size(); ++token) {
         values[token * 4] = first_feature[token];
     }
-    return float_array(
-        values,
-        Shape{
-            1,
-            static_cast<int>(first_feature.size()),
-            4,
-        });
+    return float_array(values, Shape{
+                                   1,
+                                   static_cast<int>(first_feature.size()),
+                                   4,
+                               });
 }
 
 void materialize_state(const MlxDeepseekV4LayerState& state) {
@@ -455,95 +300,64 @@ void materialize_state(const MlxDeepseekV4LayerState& state) {
         values.push_back(pool.pool());
         values.push_back(pool.state_kv());
         values.push_back(pool.state_gate());
-        if (pool.prev_kv()) values.push_back(*pool.prev_kv());
-        if (pool.prev_gate()) values.push_back(*pool.prev_gate());
+        if (pool.prev_kv())
+            values.push_back(*pool.prev_kv());
+        if (pool.prev_gate())
+            values.push_back(*pool.prev_gate());
         if (pool.pool_prefix_backup()) {
             values.push_back(*pool.pool_prefix_backup());
         }
     };
-    if (state.main()) append_pool(*state.main());
-    if (state.indexer()) append_pool(*state.indexer());
-    for (auto value : values) value.eval();
+    if (state.main())
+        append_pool(*state.main());
+    if (state.indexer())
+        append_pool(*state.indexer());
+    for (auto value : values)
+        value.eval();
 }
 
-void require_pool_state_close(
-    const MlxDeepseekV4PoolState& actual,
-    const MlxDeepseekV4PoolState& expected,
-    const std::string& label) {
-    require(
-        actual.pool_len() == expected.pool_len() &&
-            actual.remainder() == expected.remainder(),
-        label + " metadata mismatch");
-    require_close(
-        evaluated_float(actual.state_kv()),
-        evaluated_float(expected.state_kv()),
-        2e-4f,
-        label + " KV tail");
-    require_close(
-        evaluated_float(actual.state_gate()),
-        evaluated_float(expected.state_gate()),
-        2e-4f,
-        label + " gate tail");
+void require_pool_state_close(const MlxDeepseekV4PoolState& actual, const MlxDeepseekV4PoolState& expected,
+                              const std::string& label) {
+    require(actual.pool_len() == expected.pool_len() && actual.remainder() == expected.remainder(),
+            label + " metadata mismatch");
+    require_close(evaluated_float(actual.state_kv()), evaluated_float(expected.state_kv()), 2e-4f, label + " KV tail");
+    require_close(evaluated_float(actual.state_gate()), evaluated_float(expected.state_gate()), 2e-4f,
+                  label + " gate tail");
     if (actual.pool_len() > 0) {
         const auto live = [](const MlxDeepseekV4PoolState& pool) {
-            return mlx::core::slice(
-                pool.pool(),
-                Shape{0, 0, 0},
-                Shape{
-                    pool.batch(),
-                    pool.pool_len(),
-                    pool.head_dim(),
-                });
+            return mlx::core::slice(pool.pool(), Shape{0, 0, 0},
+                                    Shape{
+                                        pool.batch(),
+                                        pool.pool_len(),
+                                        pool.head_dim(),
+                                    });
         };
-        require_close(
-            evaluated_float(live(actual)),
-            evaluated_float(live(expected)),
-            2e-4f,
-            label + " live pool");
+        require_close(evaluated_float(live(actual)), evaluated_float(live(expected)), 2e-4f, label + " live pool");
     }
-    require(
-        static_cast<bool>(actual.prev_kv()) ==
-                static_cast<bool>(expected.prev_kv()) &&
-            static_cast<bool>(actual.prev_gate()) ==
-                static_cast<bool>(expected.prev_gate()),
-        label + " overlap state mismatch");
+    require(static_cast<bool>(actual.prev_kv()) == static_cast<bool>(expected.prev_kv()) &&
+                static_cast<bool>(actual.prev_gate()) == static_cast<bool>(expected.prev_gate()),
+            label + " overlap state mismatch");
     if (actual.prev_kv()) {
-        require_close(
-            evaluated_float(*actual.prev_kv()),
-            evaluated_float(*expected.prev_kv()),
-            2e-4f,
-            label + " previous KV");
-        require_close(
-            evaluated_float(*actual.prev_gate()),
-            evaluated_float(*expected.prev_gate()),
-            2e-4f,
-            label + " previous gate");
+        require_close(evaluated_float(*actual.prev_kv()), evaluated_float(*expected.prev_kv()), 2e-4f,
+                      label + " previous KV");
+        require_close(evaluated_float(*actual.prev_gate()), evaluated_float(*expected.prev_gate()), 2e-4f,
+                      label + " previous gate");
     }
 }
 
-void require_layer_state_close(
-    const MlxDeepseekV4LayerState& actual,
-    const MlxDeepseekV4LayerState& expected,
-    const std::string& label) {
+void require_layer_state_close(const MlxDeepseekV4LayerState& actual, const MlxDeepseekV4LayerState& expected,
+                               const std::string& label) {
     require(actual.position() == expected.position(), label + " position");
-    require_close(
-        evaluated_float(actual.local_state()),
-        evaluated_float(expected.local_state()),
-        2e-4f,
-        label + " local ring");
-    require(
-        static_cast<bool>(actual.main()) ==
-                static_cast<bool>(expected.main()) &&
-            static_cast<bool>(actual.indexer()) ==
-                static_cast<bool>(expected.indexer()),
-        label + " topology mismatch");
+    require_close(evaluated_float(actual.local_state()), evaluated_float(expected.local_state()), 2e-4f,
+                  label + " local ring");
+    require(static_cast<bool>(actual.main()) == static_cast<bool>(expected.main()) &&
+                static_cast<bool>(actual.indexer()) == static_cast<bool>(expected.indexer()),
+            label + " topology mismatch");
     if (actual.main()) {
-        require_pool_state_close(
-            *actual.main(), *expected.main(), label + " main");
+        require_pool_state_close(*actual.main(), *expected.main(), label + " main");
     }
     if (actual.indexer()) {
-        require_pool_state_close(
-            *actual.indexer(), *expected.indexer(), label + " indexer");
+        require_pool_state_close(*actual.indexer(), *expected.indexer(), label + " indexer");
     }
 }
 
@@ -556,16 +370,11 @@ void test_speculative_cache_transaction() {
         auto expected_operation = attention(config, layer, ratio, context);
         auto actual_operation = attention(config, layer, ratio, context);
         auto reference_operation = attention(config, layer, ratio, context);
-        auto expected = MlxDeepseekV4LayerState::allocate(
-            config, ratio, 1, context);
-        auto actual = MlxDeepseekV4LayerState::allocate(
-            config, ratio, 1, context);
-        auto reference = MlxDeepseekV4LayerState::allocate(
-            config, ratio, 1, context);
-        const std::vector<float> prefix = ratio == 4
-            ? std::vector<float>{
-                  0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f}
-            : std::vector<float>{0.2f, 0.4f};
+        auto expected = MlxDeepseekV4LayerState::allocate(config, ratio, 1, context);
+        auto actual = MlxDeepseekV4LayerState::allocate(config, ratio, 1, context);
+        auto reference = MlxDeepseekV4LayerState::allocate(config, ratio, 1, context);
+        const std::vector<float> prefix =
+            ratio == 4 ? std::vector<float>{0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f} : std::vector<float>{0.2f, 0.4f};
         const int start = static_cast<int>(prefix.size());
         expected_operation(input_tokens(prefix), expected, 0).eval();
         actual_operation(input_tokens(prefix), actual, 0).eval();
@@ -576,77 +385,47 @@ void test_speculative_cache_transaction() {
 
         actual.begin_speculative(1, 3);
         const auto& checkpoint = actual.speculative_checkpoint();
-        require(
-            checkpoint.local_state().shape(1) == 3,
-            "speculative checkpoint copied the full local ring");
+        require(checkpoint.local_state().shape(1) == 3, "speculative checkpoint copied the full local ring");
         if (checkpoint.main()) {
-            require(
-                !checkpoint.main()->pool_prefix_backup(),
-                "speculative checkpoint copied the main pool prefix");
+            require(!checkpoint.main()->pool_prefix_backup(), "speculative checkpoint copied the main pool prefix");
         }
         if (checkpoint.indexer()) {
-            require(
-                !checkpoint.indexer()->pool_prefix_backup(),
-                "speculative checkpoint copied the indexer pool prefix");
+            require(!checkpoint.indexer()->pool_prefix_backup(),
+                    "speculative checkpoint copied the indexer pool prefix");
         }
         materialize_state(checkpoint);
         require(checkpoint.local_state().buffer().ptr() != actual.local_state().buffer().ptr(),
-            "speculative gathered checkpoint aliases the live local ring");
-        auto speculative_output = actual_operation(
-            input_tokens({0.7f, 0.8f, 0.9f}), actual, start);
-        auto reference_output = reference_operation(
-            input_tokens({0.7f, 0.8f, 0.9f}), reference, start);
+                "speculative gathered checkpoint aliases the live local ring");
+        auto speculative_output = actual_operation(input_tokens({0.7f, 0.8f, 0.9f}), actual, start);
+        auto reference_output = reference_operation(input_tokens({0.7f, 0.8f, 0.9f}), reference, start);
         const auto speculative_values = evaluated_float(speculative_output);
-        require_close(
-            speculative_values,
-            evaluated_float(reference_output),
-            3e-4f,
-            "speculative direct sparse-attention output");
+        require_close(speculative_values, evaluated_float(reference_output), 3e-4f,
+                      "speculative direct sparse-attention output");
         materialize_state(actual);
         actual.restart_speculative_attempt();
         materialize_state(actual);
-        auto retried_output = actual_operation(
-            input_tokens({0.7f, 0.8f, 0.9f}), actual, start);
-        require_close(
-            evaluated_float(retried_output),
-            speculative_values,
-            3e-4f,
-            "restarted speculative attention output");
+        auto retried_output = actual_operation(input_tokens({0.7f, 0.8f, 0.9f}), actual, start);
+        require_close(evaluated_float(retried_output), speculative_values, 3e-4f,
+                      "restarted speculative attention output");
         materialize_state(actual);
         actual_operation.rollback_speculative(actual, 1);
         materialize_state(actual);
 
-        expected_operation(
-            input_tokens({0.7f, 0.8f}), expected, start).eval();
+        expected_operation(input_tokens({0.7f, 0.8f}), expected, start).eval();
         materialize_state(expected);
-        require_layer_state_close(
-            actual,
-            expected,
-            "speculative compressed-cache rollback");
+        require_layer_state_close(actual, expected, "speculative compressed-cache rollback");
 
-        auto expected_next = expected_operation(
-            input_tokens({1.0f}), expected, start + 2);
-        auto actual_next = actual_operation(
-            input_tokens({1.0f}), actual, start + 2);
-        require_close(
-            evaluated_float(actual_next),
-            evaluated_float(expected_next),
-            3e-4f,
-            "post-rollback attention output");
+        auto expected_next = expected_operation(input_tokens({1.0f}), expected, start + 2);
+        auto actual_next = actual_operation(input_tokens({1.0f}), actual, start + 2);
+        require_close(evaluated_float(actual_next), evaluated_float(expected_next), 3e-4f,
+                      "post-rollback attention output");
     }
 }
 
-float normalized_kv(
-    float value,
-    float eps) {
-    const float normalized = value /
-        std::sqrt(
-            value * value / 512.0f + eps);
-    const float raw_scale =
-        std::max(std::fabs(normalized), 1.0e-4f) /
-        448.0f;
-    const float scale = std::exp2(
-        std::ceil(std::log2(raw_scale)));
+float normalized_kv(float value, float eps) {
+    const float normalized = value / std::sqrt(value * value / 512.0f + eps);
+    const float raw_scale = std::max(std::fabs(normalized), 1.0e-4f) / 448.0f;
+    const float scale = std::exp2(std::ceil(std::log2(raw_scale)));
     const float magnitude = std::fabs(normalized / scale);
     float quantized = 0.0f;
     if (magnitude < std::exp2(-6.0f)) {
@@ -654,115 +433,53 @@ float normalized_kv(
     } else {
         const float exponent = std::floor(std::log2(magnitude));
         const float step = std::exp2(exponent - 3.0f);
-        quantized = std::min(
-            std::rint(magnitude / step) * step,
-            448.0f);
+        quantized = std::min(std::rint(magnitude / step) * step, 448.0f);
     }
     return std::copysign(quantized * scale, normalized);
 }
 
-std::vector<float> local_attention_reference(
-    const std::vector<float>& inputs,
-    int window,
-    float eps) {
+std::vector<float> local_attention_reference(const std::vector<float>& inputs, int window, float eps) {
     std::vector<float> result(inputs.size() * 4, 0.0f);
     std::vector<float> normalized(inputs.size());
-    for (std::size_t token = 0;
-         token < inputs.size();
-         ++token) {
-        normalized[token] = normalized_kv(
-            inputs[token],
-            eps);
+    for (std::size_t token = 0; token < inputs.size(); ++token) {
+        normalized[token] = normalized_kv(inputs[token], eps);
     }
-    for (std::size_t token = 0;
-         token < inputs.size();
-         ++token) {
-        const std::size_t begin =
-            token + 1 >
-                    static_cast<std::size_t>(window)
-            ? token + 1 - window
-            : 0;
+    for (std::size_t token = 0; token < inputs.size(); ++token) {
+        const std::size_t begin = token + 1 > static_cast<std::size_t>(window) ? token + 1 - window : 0;
         float sum = 0.0f;
-        for (std::size_t item = begin;
-             item <= token;
-             ++item) {
+        for (std::size_t item = begin; item <= token; ++item) {
             sum += normalized[item];
         }
-        result[token * 4] =
-            sum /
-            static_cast<float>(token - begin + 2);
+        result[token * 4] = sum / static_cast<float>(token - begin + 2);
     }
     return result;
 }
 
 void test_yarn_rope_and_rms() {
-    auto tables =
-        tyloi::metal::mlx_yarn_tables(
-            4,
-            3,
-            100.0f);
+    auto tables = tyloi::metal::mlx_yarn_tables(4, 3, 100.0f);
     const auto cosine = evaluated_float(tables.first);
     const auto sine = evaluated_float(tables.second);
     const std::vector<float> frequencies{1.0f, 0.1f};
     for (int position = 0; position < 3; ++position) {
         for (int pair = 0; pair < 2; ++pair) {
-            const float angle =
-                position * frequencies[pair];
-            require(
-                std::fabs(
-                    cosine[position * 2 + pair] -
-                    std::cos(angle)) < 1e-6f,
-                "Yarn cosine mismatch");
-            require(
-                std::fabs(
-                    sine[position * 2 + pair] -
-                    std::sin(angle)) < 1e-6f,
-                "Yarn sine mismatch");
+            const float angle = position * frequencies[pair];
+            require(std::fabs(cosine[position * 2 + pair] - std::cos(angle)) < 1e-6f, "Yarn cosine mismatch");
+            require(std::fabs(sine[position * 2 + pair] - std::sin(angle)) < 1e-6f, "Yarn sine mismatch");
         }
     }
 
-    const auto value = float_array(
-        {1.0f, 2.0f, 3.0f, 4.0f},
-        Shape{1, 4});
+    const auto value = float_array({1.0f, 2.0f, 3.0f, 4.0f}, Shape{1, 4});
     const float angle0 = 0.3f;
     const float angle1 = -0.2f;
-    const auto cos_pair = float_array(
-        {std::cos(angle0), std::cos(angle1)},
-        Shape{1, 2});
-    const auto sin_pair = float_array(
-        {std::sin(angle0), std::sin(angle1)},
-        Shape{1, 2});
-    const auto rotated =
-        tyloi::metal::mlx_rope_adjacent(
-            value,
-            cos_pair,
-            sin_pair);
-    const auto restored =
-        tyloi::metal::mlx_rope_adjacent(
-            rotated,
-            cos_pair,
-            sin_pair,
-            true);
-    require_close(
-        evaluated_float(restored),
-        {1.0f, 2.0f, 3.0f, 4.0f},
-        2e-6f,
-        "adjacent inverse RoPE");
+    const auto cos_pair = float_array({std::cos(angle0), std::cos(angle1)}, Shape{1, 2});
+    const auto sin_pair = float_array({std::sin(angle0), std::sin(angle1)}, Shape{1, 2});
+    const auto rotated = tyloi::metal::mlx_rope_adjacent(value, cos_pair, sin_pair);
+    const auto restored = tyloi::metal::mlx_rope_adjacent(rotated, cos_pair, sin_pair, true);
+    require_close(evaluated_float(restored), {1.0f, 2.0f, 3.0f, 4.0f}, 2e-6f, "adjacent inverse RoPE");
 
-    const auto rms =
-        tyloi::metal::deepseek_v4_unweighted_rms(
-            float_array(
-                {3.0f, 4.0f},
-                Shape{1, 2}),
-            1e-6f);
-    const float inverse =
-        1.0f /
-        std::sqrt(12.5f + 1e-6f);
-    require_close(
-        evaluated_float(rms),
-        {3.0f * inverse, 4.0f * inverse},
-        1e-6f,
-        "unweighted RMS");
+    const auto rms = tyloi::metal::deepseek_v4_unweighted_rms(float_array({3.0f, 4.0f}, Shape{1, 2}), 1e-6f);
+    const float inverse = 1.0f / std::sqrt(12.5f + 1e-6f);
+    require_close(evaluated_float(rms), {3.0f * inverse, 4.0f * inverse}, 1e-6f, "unweighted RMS");
 
     tyloi::metal::MlxYarnScaling scaled;
     scaled.enabled = true;
@@ -770,16 +487,8 @@ void test_yarn_rope_and_rms() {
     scaled.beta_fast = 32.0;
     scaled.beta_slow = 1.0;
     scaled.original_max_position_embeddings = 64;
-    auto scaled_tables =
-        tyloi::metal::mlx_yarn_tables(
-            64,
-            4,
-            10'000.0f,
-            scaled);
-    require(
-        scaled_tables.first.shape() ==
-            Shape{4, 32},
-        "scaled Yarn table shape mismatch");
+    auto scaled_tables = tyloi::metal::mlx_yarn_tables(64, 4, 10'000.0f, scaled);
+    require(scaled_tables.first.shape() == Shape{4, 32}, "scaled Yarn table shape mismatch");
 }
 
 void test_v41_fused_window_kv_matches_composition() {
@@ -790,8 +499,7 @@ void test_v41_fused_window_kv_matches_composition() {
     std::vector<float> input_values(batch * tokens * width);
     for (std::size_t index = 0; index < input_values.size(); ++index) {
         input_values[index] =
-            std::sin(static_cast<float>(index) * 0.013f) * 1.7f +
-            std::cos(static_cast<float>(index) * 0.003f) * 0.2f;
+            std::sin(static_cast<float>(index) * 0.013f) * 1.7f + std::cos(static_cast<float>(index) * 0.003f) * 0.2f;
     }
     std::vector<float> norm_values(width);
     for (int index = 0; index < width; ++index) {
@@ -801,94 +509,98 @@ void test_v41_fused_window_kv_matches_composition() {
     std::vector<float> sine_values(tokens * rotary / 2);
     for (int token = 0; token < tokens; ++token) {
         for (int pair = 0; pair < rotary / 2; ++pair) {
-            const float angle =
-                static_cast<float>((token + 1) * (pair + 1)) * 0.002f;
+            const float angle = static_cast<float>((token + 1) * (pair + 1)) * 0.002f;
             const auto index = token * rotary / 2 + pair;
             cosine_values[index] = std::cos(angle);
             sine_values[index] = std::sin(angle);
         }
     }
-    const auto input = mlx::core::astype(
-        float_array(
-            input_values,
-            Shape{batch, tokens, width}),
-        mlx::core::float16);
+    const auto input = mlx::core::astype(float_array(input_values, Shape{batch, tokens, width}), mlx::core::float16);
     const auto norm = float_array(norm_values, Shape{width});
-    const auto cosine = float_array(
-        cosine_values,
-        Shape{tokens, rotary / 2});
-    const auto sine = float_array(
-        sine_values,
-        Shape{tokens, rotary / 2});
+    const auto cosine = float_array(cosine_values, Shape{tokens, rotary / 2});
+    const auto sine = float_array(sine_values, Shape{tokens, rotary / 2});
 
     ::setenv("TYLOINFER_METAL_FUSED_KV_PREP", "0", 1);
-    const auto reference = evaluated_float(
-        tyloi::metal::mlx_weighted_rms_rope_mxfp8_sim(
-            input, norm, 1.0e-6f, rotary, cosine, sine));
+    const auto reference =
+        evaluated_float(tyloi::metal::mlx_weighted_rms_rope_mxfp8_sim(input, norm, 1.0e-6f, rotary, cosine, sine));
     ::setenv("TYLOINFER_METAL_FUSED_KV_PREP", "1", 1);
-    const auto fused = evaluated_float(
-        tyloi::metal::mlx_weighted_rms_rope_mxfp8_sim(
-            input, norm, 1.0e-6f, rotary, cosine, sine));
+    const auto fused =
+        evaluated_float(tyloi::metal::mlx_weighted_rms_rope_mxfp8_sim(input, norm, 1.0e-6f, rotary, cosine, sine));
     ::unsetenv("TYLOINFER_METAL_FUSED_KV_PREP");
-    require_close(
-        fused,
-        reference,
-        0.03125f,
-        "V4.1 fused window KV preparation");
+    require_close(fused, reference, 0.03125f, "V4.1 fused window KV preparation");
 }
 
 void test_weighted_rms() {
     using namespace mlx::core;
-    for (auto dtype : {float16, bfloat16, float32}) for (auto weight_dtype : {float16, bfloat16, float32})
-        for (int width : {513, 1536, 5120}) for (int rows : {1, 6, 257}) for (bool row_gap : {false, true}) {
-            auto input = row_gap ? slice(astype(reshape(sin(arange(rows * (width + 17), float32) * .7919f),
-                {rows, width + 17}), dtype), {0, 1}, {rows, width + 1})
-                : transpose(astype(reshape(sin(arange(rows * width, float32) * .7919f), {width, rows}), dtype));
-            auto weight = astype(cos(arange(width, float32) * .1791f) + 1.1f, weight_dtype);
-            auto source = astype(input, float32);
-            auto expected = astype(source * rsqrt(mean(source * source, -1, true) + 1e-6f)
-                * astype(weight, float32), dtype);
-            auto actual = tyloi::metal::mlx_weighted_rms(input, weight, 1e-6f);
-            require_close(evaluated_float(actual), evaluated_float(expected), 0.f,
-                std::string("weighted RMS strided inputs and native norm precision; dtype=")
-                + (dtype == float16 ? "f16" : dtype == bfloat16 ? "bf16" : "f32")
-                + ", weight=" + (weight_dtype == float16 ? "f16" : weight_dtype == bfloat16 ? "bf16" : "f32")
-                + ", K=" + std::to_string(width)
-                + ", rows=" + std::to_string(rows) + ", row_gap=" + std::to_string(row_gap));
-        }
+    for (auto dtype : {float16, bfloat16, float32})
+        for (auto weight_dtype : {float16, bfloat16, float32})
+            for (int width : {513, 1536, 5120})
+                for (int rows : {1, 6, 257})
+                    for (bool row_gap : {false, true}) {
+                        auto input =
+                            row_gap ? slice(astype(reshape(sin(arange(rows * (width + 17), float32) * .7919f),
+                                                           {rows, width + 17}),
+                                                   dtype),
+                                            {0, 1}, {rows, width + 1})
+                                    : transpose(astype(
+                                          reshape(sin(arange(rows * width, float32) * .7919f), {width, rows}), dtype));
+                        auto weight = astype(cos(arange(width, float32) * .1791f) + 1.1f, weight_dtype);
+                        auto source = astype(input, float32);
+                        auto expected = astype(
+                            source * rsqrt(mean(source * source, -1, true) + 1e-6f) * astype(weight, float32), dtype);
+                        auto actual = tyloi::metal::mlx_weighted_rms(input, weight, 1e-6f);
+                        require_close(evaluated_float(actual), evaluated_float(expected), 0.f,
+                                      std::string("weighted RMS strided inputs and native norm precision; dtype=") +
+                                          (dtype == float16    ? "f16"
+                                           : dtype == bfloat16 ? "bf16"
+                                                               : "f32") +
+                                          ", weight=" +
+                                          (weight_dtype == float16    ? "f16"
+                                           : weight_dtype == bfloat16 ? "bf16"
+                                                                      : "f32") +
+                                          ", K=" + std::to_string(width) + ", rows=" + std::to_string(rows) +
+                                          ", row_gap=" + std::to_string(row_gap));
+                    }
     bool rejected = false;
-    try { tyloi::metal::mlx_weighted_rms(ones({1, 513}, float16), ones({512}, float32), 1e-6f); }
-    catch (const std::invalid_argument&) { rejected = true; }
-    if (!rejected) throw std::runtime_error("weighted RMS accepts mismatched norm width");
+    try {
+        tyloi::metal::mlx_weighted_rms(ones({1, 513}, float16), ones({512}, float32), 1e-6f);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    if (!rejected)
+        throw std::runtime_error("weighted RMS accepts mismatched norm width");
 }
 
 void test_weighted_rms_kv_preparation() {
     using namespace mlx::core;
     ::setenv("TYLOINFER_METAL_FUSED_KV_PREP", "0", 1);
-    for (auto dtype : {float16, bfloat16, float32}) for (int tokens : {1, 2, 6, 257})
-        for (int width : {128, 512, 544}) for (float magnitude : {0.f, 1e-4f, 1.f, 100.f}) {
-            const int rotary = width == 544 ? 128 : 64;
-            auto input = astype(reshape(sin(arange(tokens * width, float32) * .7919f), {1, tokens, width})
-                * magnitude, dtype);
-            const auto weight = astype(cos(arange(width, float32) * .1791f) + 1.1f, bfloat16);
-            const auto angle = reshape(arange(tokens * rotary / 2, float32) * .002f, {tokens, rotary / 2});
-            const auto cosine = cos(angle), sine = sin(angle);
-            const auto source = astype(input, float32);
-            const auto normalized = astype(source * rsqrt(mean(source * source, -1, true) + 1e-6f)
-                * astype(weight, float32), dtype);
-            const auto fused_norm = tyloi::metal::mlx_weighted_rms(input, weight, 1e-6f);
-            require_close(evaluated_float(fused_norm), evaluated_float(normalized),
-                0.f, "weighted RMS original reduction order");
-            const auto expected = tyloi::metal::mlx_mxfp8_sim(tyloi::metal::mlx_rope_adjacent(
-                normalized, rotary, cosine, sine));
-            const auto actual = tyloi::metal::mlx_weighted_rms_rope_mxfp8_sim(
-                input, weight, 1e-6f, rotary, cosine, sine);
-            const auto delta = astype(actual, float32) - astype(expected, float32);
-            const auto relative_rms = sqrt(mean(delta * delta) /
-                maximum(mean(square(astype(expected, float32))), array(1e-20f))).item<float>();
-            if (relative_rms != 0.f || actual.dtype() != expected.dtype())
-                throw std::runtime_error("weighted RMS KV preparation differs from F32 composition");
-        }
+    for (auto dtype : {float16, bfloat16, float32})
+        for (int tokens : {1, 2, 6, 257})
+            for (int width : {128, 512, 544})
+                for (float magnitude : {0.f, 1e-4f, 1.f, 100.f}) {
+                    const int rotary = width == 544 ? 128 : 64;
+                    auto input = astype(
+                        reshape(sin(arange(tokens * width, float32) * .7919f), {1, tokens, width}) * magnitude, dtype);
+                    const auto weight = astype(cos(arange(width, float32) * .1791f) + 1.1f, bfloat16);
+                    const auto angle = reshape(arange(tokens * rotary / 2, float32) * .002f, {tokens, rotary / 2});
+                    const auto cosine = cos(angle), sine = sin(angle);
+                    const auto source = astype(input, float32);
+                    const auto normalized = astype(
+                        source * rsqrt(mean(source * source, -1, true) + 1e-6f) * astype(weight, float32), dtype);
+                    const auto fused_norm = tyloi::metal::mlx_weighted_rms(input, weight, 1e-6f);
+                    require_close(evaluated_float(fused_norm), evaluated_float(normalized), 0.f,
+                                  "weighted RMS original reduction order");
+                    const auto expected =
+                        tyloi::metal::mlx_mxfp8_sim(tyloi::metal::mlx_rope_adjacent(normalized, rotary, cosine, sine));
+                    const auto actual =
+                        tyloi::metal::mlx_weighted_rms_rope_mxfp8_sim(input, weight, 1e-6f, rotary, cosine, sine);
+                    const auto delta = astype(actual, float32) - astype(expected, float32);
+                    const auto relative_rms =
+                        sqrt(mean(delta * delta) / maximum(mean(square(astype(expected, float32))), array(1e-20f)))
+                            .item<float>();
+                    if (relative_rms != 0.f || actual.dtype() != expected.dtype())
+                        throw std::runtime_error("weighted RMS KV preparation differs from F32 composition");
+                }
     ::unsetenv("TYLOINFER_METAL_FUSED_KV_PREP");
 }
 
@@ -933,122 +645,121 @@ void test_v41_ced_encoder_source_and_replay() {
     };
     const auto make_attention = [&](int layer = 2) {
         MlxDeepseekV41AttentionComponents c{
-            linear(1, 4, 1), linear(64 * 512, 1, 2), linear(512, 4, 3),
-            linear(64, 512, 4), linear(4, 64, 5),
-            mlx::core::ones({1}), mlx::core::ones({512}), mlx::core::zeros({64}),
-            linear(512, 4, 6), layer == 1
-                ? std::optional<MlxLinear>(linear(512, 4, 10)) : std::nullopt,
-            mlx::core::ones({512}),
-            linear(32 * 128, 1, 7), linear(128, 512, 8),
-            mlx::core::ones({128}), linear(32, 4, 9),
+            linear(1, 4, 1),        linear(64 * 512, 1, 2),
+            linear(512, 4, 3),      linear(64, 512, 4),
+            linear(4, 64, 5),       mlx::core::ones({1}),
+            mlx::core::ones({512}), mlx::core::zeros({64}),
+            linear(512, 4, 6),      layer == 1 ? std::optional<MlxLinear>(linear(512, 4, 10)) : std::nullopt,
+            mlx::core::ones({512}), linear(32 * 128, 1, 7),
+            linear(128, 512, 8),    mlx::core::ones({128}),
+            linear(32, 4, 9),
         };
         auto rope = mlx_yarn_tables(64, 64, 10000.0f);
         return MlxDeepseekV41Attention(config, layer, 64, std::move(c), rope, rope);
     };
-    for (const int batch : {1, 2}) for (const int prefix : {0, 3}) {
-        auto full = make_attention(), replay = make_attention();
-        auto full_state = MlxDeepseekV41AttentionState::allocate(config, 2, batch, 64);
-        auto replay_state = MlxDeepseekV41AttentionState::allocate(config, 2, batch, 64);
-        MlxDeepseekV41SharedAttentionState full_shared, replay_shared;
-        const auto input = [&](int count, int start) {
-            std::vector<float> values(batch * count * 4);
-            for (std::size_t index = 0; index < values.size(); ++index)
-                values[index] = std::sin(index * 0.13f + start) * 0.2f;
-            return mlx::core::astype(float_array(values, {batch, count, 4}), mlx::core::float16);
-        };
-        if (prefix) {
-            auto x = input(prefix, 0);
-            full.forward(x, full_state, full_shared, 0).eval();
-            replay.forward(x, replay_state, replay_shared, 0).eval();
-        }
-        const int count = 17;
-        auto source = input(count, prefix);
-        auto expected = full.forward(source, full_state, full_shared, prefix);
-        expected.eval();
-        require(full_state.local_kv.is_available(),
-            "V4.1 prefill output left local KV writeback unevaluated");
-        auto actual = replay.forward(token_slice(source, count - 4, count),
-            replay_state, replay_shared, prefix + count - 4, true, &source);
-        actual.eval();
-        require(replay_state.local_kv.is_available(),
-            "V4.1 CED replay output left local KV writeback unevaluated");
-        require(replay_state.position == prefix + count &&
-                replay_state.compressed_length == prefix + count,
-            "CED replay failed to advance the full encoder KV pool");
-        require_close(evaluated_float(*replay_state.compressed_kv),
-            evaluated_float(*full_state.compressed_kv), 0, "CED global KV");
-        require_close(evaluated_float(*replay_state.index_k),
-            evaluated_float(*full_state.index_k), 0, "CED global Indexer cache");
-        require_close(evaluated_float(token_slice(actual, 3, 4)),
-            evaluated_float(token_slice(expected, count - 1, count)), 0.002f,
-            "CED last query with complete local window");
-        auto next = input(1, prefix + count);
-        require_close(evaluated_float(replay.forward(next, replay_state, replay_shared, prefix + count)),
-            evaluated_float(full.forward(next, full_state, full_shared, prefix + count)), 0.002f,
-            "CED subsequent decode cache continuity");
-        require_invalid([&] {
-            (void)replay.forward(next, replay_state, replay_shared, replay_state.position, true);
-        }, "CED accepted an incomplete replay window");
-        for (int layer : {1, 2}) for (int accepted : {0, 1, 2}) {
-            auto verify_operation = make_attention(layer), reference_operation = make_attention(layer);
-            MlxDeepseekV41SharedAttentionState verify_shared, reference_shared;
-            auto verified = layer == 2 ? full_state.snapshot()
-                : MlxDeepseekV41AttentionState::allocate(config, layer, batch, 64);
-            if (layer == 1)
-                verify_operation.forward(input(full_state.position, 0), verified, verify_shared, 0).eval();
-            auto reference = verified.snapshot();
-            const int start = verified.position, keep = accepted + 1;
-            auto checkpoints = verify_operation.begin_speculative(verified, 1, 3);
-            mlx::core::eval(checkpoints);
-            require(checkpoints.front().buffer().ptr() != verified.local_kv.buffer().ptr(),
-                "V4.1 gathered checkpoint aliases the live local ring");
-            auto draft = input(3, start);
-            verify_operation.forward(draft, verified, verify_shared, start).eval();
-            if (accepted == 2) verify_operation.commit_speculative(verified);
-            else mlx::core::eval(verify_operation.rollback_speculative(verified, accepted));
-            reference_operation.forward(token_slice(draft, 0, keep),
-                reference, reference_shared, start).eval();
-            require(verified.position == reference.position &&
-                    verified.compressed_length == reference.compressed_length &&
-                    verified.partial_length == reference.partial_length && !verified.speculation,
-                "V4.1 speculative checkpoint cursor mismatch");
-            require_close(evaluated_float(verified.local_kv), evaluated_float(reference.local_kv),
-                0.002f, "V4.1 speculative local ring rollback");
-            require_close(evaluated_float(token_slice(*verified.compressed_kv, 0, verified.compressed_length)),
-                evaluated_float(token_slice(*reference.compressed_kv, 0, reference.compressed_length)),
-                0.002f, "V4.1 speculative compressed prefix rollback");
-            require_close(evaluated_float(token_slice(*verified.index_k, 0, verified.compressed_length)),
-                evaluated_float(token_slice(*reference.index_k, 0, reference.compressed_length)),
-                0.002f, "V4.1 speculative Indexer prefix rollback");
-            if (verified.partial_length) {
-                require_close(evaluated_float(token_slice(*verified.partial_kv, 0, verified.partial_length)),
-                    evaluated_float(token_slice(*reference.partial_kv, 0, reference.partial_length)),
-                    0.002f, "V4.1 speculative compressor remainder KV rollback");
-                require_close(evaluated_float(token_slice(*verified.partial_score, 0, verified.partial_length)),
-                    evaluated_float(token_slice(*reference.partial_score, 0, reference.partial_length)),
-                    0.002f, "V4.1 speculative compressor remainder score rollback");
+    for (const int batch : {1, 2})
+        for (const int prefix : {0, 3}) {
+            auto full = make_attention(), replay = make_attention();
+            auto full_state = MlxDeepseekV41AttentionState::allocate(config, 2, batch, 64);
+            auto replay_state = MlxDeepseekV41AttentionState::allocate(config, 2, batch, 64);
+            MlxDeepseekV41SharedAttentionState full_shared, replay_shared;
+            const auto input = [&](int count, int start) {
+                std::vector<float> values(batch * count * 4);
+                for (std::size_t index = 0; index < values.size(); ++index)
+                    values[index] = std::sin(index * 0.13f + start) * 0.2f;
+                return mlx::core::astype(float_array(values, {batch, count, 4}), mlx::core::float16);
+            };
+            if (prefix) {
+                auto x = input(prefix, 0);
+                full.forward(x, full_state, full_shared, 0).eval();
+                replay.forward(x, replay_state, replay_shared, 0).eval();
             }
-            auto continuation = input(1, start + keep);
-            require_close(evaluated_float(verify_operation.forward(continuation, verified, verify_shared, start + keep)),
-                evaluated_float(reference_operation.forward(continuation, reference, reference_shared, start + keep)),
-                0.002f, "V4.1 speculative rollback subsequent decode");
+            const int count = 17;
+            auto source = input(count, prefix);
+            auto expected = full.forward(source, full_state, full_shared, prefix);
+            expected.eval();
+            require(full_state.local_kv.is_available(), "V4.1 prefill output left local KV writeback unevaluated");
+            auto actual = replay.forward(token_slice(source, count - 4, count), replay_state, replay_shared,
+                                         prefix + count - 4, true, &source);
+            actual.eval();
+            require(replay_state.local_kv.is_available(), "V4.1 CED replay output left local KV writeback unevaluated");
+            require(replay_state.position == prefix + count && replay_state.compressed_length == prefix + count,
+                    "CED replay failed to advance the full encoder KV pool");
+            require_close(evaluated_float(*replay_state.compressed_kv), evaluated_float(*full_state.compressed_kv), 0,
+                          "CED global KV");
+            require_close(evaluated_float(*replay_state.index_k), evaluated_float(*full_state.index_k), 0,
+                          "CED global Indexer cache");
+            require_close(evaluated_float(token_slice(actual, 3, 4)),
+                          evaluated_float(token_slice(expected, count - 1, count)), 0.002f,
+                          "CED last query with complete local window");
+            auto next = input(1, prefix + count);
+            require_close(evaluated_float(replay.forward(next, replay_state, replay_shared, prefix + count)),
+                          evaluated_float(full.forward(next, full_state, full_shared, prefix + count)), 0.002f,
+                          "CED subsequent decode cache continuity");
+            require_invalid(
+                [&] { (void)replay.forward(next, replay_state, replay_shared, replay_state.position, true); },
+                "CED accepted an incomplete replay window");
+            for (int layer : {1, 2})
+                for (int accepted : {0, 1, 2}) {
+                    auto verify_operation = make_attention(layer), reference_operation = make_attention(layer);
+                    MlxDeepseekV41SharedAttentionState verify_shared, reference_shared;
+                    auto verified = layer == 2 ? full_state.snapshot()
+                                               : MlxDeepseekV41AttentionState::allocate(config, layer, batch, 64);
+                    if (layer == 1)
+                        verify_operation.forward(input(full_state.position, 0), verified, verify_shared, 0).eval();
+                    auto reference = verified.snapshot();
+                    const int start = verified.position, keep = accepted + 1;
+                    auto checkpoints = verify_operation.begin_speculative(verified, 1, 3);
+                    mlx::core::eval(checkpoints);
+                    require(checkpoints.front().buffer().ptr() != verified.local_kv.buffer().ptr(),
+                            "V4.1 gathered checkpoint aliases the live local ring");
+                    auto draft = input(3, start);
+                    verify_operation.forward(draft, verified, verify_shared, start).eval();
+                    if (accepted == 2)
+                        verify_operation.commit_speculative(verified);
+                    else
+                        mlx::core::eval(verify_operation.rollback_speculative(verified, accepted));
+                    reference_operation.forward(token_slice(draft, 0, keep), reference, reference_shared, start).eval();
+                    require(verified.position == reference.position &&
+                                verified.compressed_length == reference.compressed_length &&
+                                verified.partial_length == reference.partial_length && !verified.speculation,
+                            "V4.1 speculative checkpoint cursor mismatch");
+                    require_close(evaluated_float(verified.local_kv), evaluated_float(reference.local_kv), 0.002f,
+                                  "V4.1 speculative local ring rollback");
+                    require_close(
+                        evaluated_float(token_slice(*verified.compressed_kv, 0, verified.compressed_length)),
+                        evaluated_float(token_slice(*reference.compressed_kv, 0, reference.compressed_length)), 0.002f,
+                        "V4.1 speculative compressed prefix rollback");
+                    require_close(evaluated_float(token_slice(*verified.index_k, 0, verified.compressed_length)),
+                                  evaluated_float(token_slice(*reference.index_k, 0, reference.compressed_length)),
+                                  0.002f, "V4.1 speculative Indexer prefix rollback");
+                    if (verified.partial_length) {
+                        require_close(evaluated_float(token_slice(*verified.partial_kv, 0, verified.partial_length)),
+                                      evaluated_float(token_slice(*reference.partial_kv, 0, reference.partial_length)),
+                                      0.002f, "V4.1 speculative compressor remainder KV rollback");
+                        require_close(
+                            evaluated_float(token_slice(*verified.partial_score, 0, verified.partial_length)),
+                            evaluated_float(token_slice(*reference.partial_score, 0, reference.partial_length)), 0.002f,
+                            "V4.1 speculative compressor remainder score rollback");
+                    }
+                    auto continuation = input(1, start + keep);
+                    require_close(
+                        evaluated_float(verify_operation.forward(continuation, verified, verify_shared, start + keep)),
+                        evaluated_float(
+                            reference_operation.forward(continuation, reference, reference_shared, start + keep)),
+                        0.002f, "V4.1 speculative rollback subsequent decode");
+                }
         }
-    }
 }
 
 void test_v41_attention_snapshot_is_detached() {
     using tyloi::metal::MlxDeepseekV41AttentionState;
     MlxDeepseekV41AttentionState state;
-    state.local_kv = mlx::core::ones(
-        Shape{1, 8, 16}, mlx::core::float16);
-    state.compressed_kv = mlx::core::ones(
-        Shape{1, 4, 16}, mlx::core::float16);
-    state.index_k = mlx::core::ones(
-        Shape{1, 4, 8}, mlx::core::float16);
-    state.partial_kv = mlx::core::zeros(
-        Shape{1, 2, 16}, mlx::core::float32);
-    state.partial_score = mlx::core::zeros(
-        Shape{1, 2, 16}, mlx::core::float32);
+    state.local_kv = mlx::core::ones(Shape{1, 8, 16}, mlx::core::float16);
+    state.compressed_kv = mlx::core::ones(Shape{1, 4, 16}, mlx::core::float16);
+    state.index_k = mlx::core::ones(Shape{1, 4, 8}, mlx::core::float16);
+    state.partial_kv = mlx::core::zeros(Shape{1, 2, 16}, mlx::core::float32);
+    state.partial_score = mlx::core::zeros(Shape{1, 2, 16}, mlx::core::float32);
     state.position = 7;
     state.compressed_length = 3;
     state.partial_length = 1;
@@ -1056,32 +767,23 @@ void test_v41_attention_snapshot_is_detached() {
     auto snapshot = state.snapshot();
     state.local_kv.eval();
     snapshot.local_kv.eval();
-    require(
-        snapshot.local_kv.buffer().ptr() != state.local_kv.buffer().ptr(),
-        "DeepSeek-V4.1 attention snapshot aliases live local cache");
-    const std::size_t expected_bytes =
-        snapshot.local_kv.nbytes() + snapshot.compressed_kv->nbytes()
-        + snapshot.index_k->nbytes() + snapshot.partial_kv->nbytes()
-        + snapshot.partial_score->nbytes();
-    require(snapshot.nbytes() == expected_bytes,
-            "DeepSeek-V4.1 attention snapshot byte count mismatch");
+    require(snapshot.local_kv.buffer().ptr() != state.local_kv.buffer().ptr(),
+            "DeepSeek-V4.1 attention snapshot aliases live local cache");
+    const std::size_t expected_bytes = snapshot.local_kv.nbytes() + snapshot.compressed_kv->nbytes() +
+                                       snapshot.index_k->nbytes() + snapshot.partial_kv->nbytes() +
+                                       snapshot.partial_score->nbytes();
+    require(snapshot.nbytes() == expected_bytes, "DeepSeek-V4.1 attention snapshot byte count mismatch");
 
     MlxDeepseekV41AttentionState restored;
-    restored.local_kv = mlx::core::zeros(
-        state.local_kv.shape(), state.local_kv.dtype());
-    restored.compressed_kv = mlx::core::zeros(
-        state.compressed_kv->shape(), state.compressed_kv->dtype());
-    restored.index_k = mlx::core::zeros(
-        state.index_k->shape(), state.index_k->dtype());
-    restored.partial_kv = mlx::core::zeros(
-        state.partial_kv->shape(), state.partial_kv->dtype());
-    restored.partial_score = mlx::core::zeros(
-        state.partial_score->shape(), state.partial_score->dtype());
+    restored.local_kv = mlx::core::zeros(state.local_kv.shape(), state.local_kv.dtype());
+    restored.compressed_kv = mlx::core::zeros(state.compressed_kv->shape(), state.compressed_kv->dtype());
+    restored.index_k = mlx::core::zeros(state.index_k->shape(), state.index_k->dtype());
+    restored.partial_kv = mlx::core::zeros(state.partial_kv->shape(), state.partial_kv->dtype());
+    restored.partial_score = mlx::core::zeros(state.partial_score->shape(), state.partial_score->dtype());
     restored.restore_snapshot(std::move(snapshot));
-    require(
-        restored.position == 7 && restored.compressed_length == 3
-            && restored.partial_length == 1 && !restored.speculation,
-        "DeepSeek-V4.1 attention snapshot metadata was not restored");
+    require(restored.position == 7 && restored.compressed_length == 3 && restored.partial_length == 1 &&
+                !restored.speculation,
+            "DeepSeek-V4.1 attention snapshot metadata was not restored");
 
     restored.local_kv.eval();
     restored.compressed_kv->eval();
@@ -1094,17 +796,15 @@ void test_v41_attention_snapshot_is_detached() {
     const auto* partial_storage = restored.partial_kv->buffer().ptr();
     const auto* score_storage = restored.partial_score->buffer().ptr();
     restored.reset();
-    require(
-        restored.position == 0 && restored.compressed_length == 0
-            && restored.partial_length == 0 && !restored.speculation,
-        "DeepSeek-V4.1 logical attention reset retained live metadata");
-    require(
-        local_storage == restored.local_kv.buffer().ptr()
-            && compressed_storage == restored.compressed_kv->buffer().ptr()
-            && index_storage == restored.index_k->buffer().ptr()
-            && partial_storage == restored.partial_kv->buffer().ptr()
-            && score_storage == restored.partial_score->buffer().ptr(),
-        "DeepSeek-V4.1 logical attention reset reallocated cache storage");
+    require(restored.position == 0 && restored.compressed_length == 0 && restored.partial_length == 0 &&
+                !restored.speculation,
+            "DeepSeek-V4.1 logical attention reset retained live metadata");
+    require(local_storage == restored.local_kv.buffer().ptr() &&
+                compressed_storage == restored.compressed_kv->buffer().ptr() &&
+                index_storage == restored.index_k->buffer().ptr() &&
+                partial_storage == restored.partial_kv->buffer().ptr() &&
+                score_storage == restored.partial_score->buffer().ptr(),
+            "DeepSeek-V4.1 logical attention reset reallocated cache storage");
 }
 
 void test_csa2_packed_execution() {
@@ -1112,18 +812,16 @@ void test_csa2_packed_execution() {
     using namespace tyloi::metal;
     const auto values = [](Shape shape) {
         std::size_t count = 1;
-        for (int size : shape) count *= size;
+        for (int size : shape)
+            count *= size;
         return contiguous(astype(reshape(sin(arange(int(count), float32) * 0.017f) * 0.2f, shape), float16));
     };
-    for (const auto [bits, group, e4] : {
-            std::tuple{8, 32, false}, std::tuple{4, 32, false}, std::tuple{4, 16, true}}) {
+    for (const auto [bits, group, e4] : {std::tuple{8, 32, false}, std::tuple{4, 32, false}, std::tuple{4, 16, true}}) {
         auto input = values({2, 17, 512});
         auto packed = mlx_csa2_pack(input, bits, group, e4);
         auto decoded = mlx_csa2_unpack(packed, bits, group, e4);
-        auto expected = bits == 8 ? mlx_mxfp8_sim(input)
-            : e4 ? mlx_mxfp4_e4m3_scale_sim(input) : mlx_mxfp4_sim(input);
-        require_close(evaluated_float(decoded), evaluated_float(expected), 0,
-            "CSA2 packed activation round trip");
+        auto expected = bits == 8 ? mlx_mxfp8_sim(input) : e4 ? mlx_mxfp4_e4m3_scale_sim(input) : mlx_mxfp4_sim(input);
+        require_close(evaluated_float(decoded), evaluated_float(expected), 0, "CSA2 packed activation round trip");
     }
     for (int rows : {1, 2, 3, 4, 5, 6, 128, 256}) {
         constexpr int position = 4096, window = 128, pool_size = 4096;
@@ -1134,383 +832,206 @@ void test_csa2_packed_execution() {
         auto pooled_packed = mlx_csa2_pack(pooled, 4, 16, true);
         auto local_dense = mlx_mxfp8_sim(local);
         auto pooled_dense = mlx_mxfp4_e4m3_scale_sim(pooled);
-        auto indices = broadcast_to(reshape(remainder(arange(512, int32) * 7,
-            array(pool_size, int32)), {1, 1, 512}), {1, rows, 512});
-        indices = where(remainder(indices, array(17, int32)) == array(0, int32),
-            array(-1, int32), indices);
+        auto indices = broadcast_to(reshape(remainder(arange(512, int32) * 7, array(pool_size, int32)), {1, 1, 512}),
+                                    {1, rows, 512});
+        indices = where(remainder(indices, array(17, int32)) == array(0, int32), array(-1, int32), indices);
         auto sinks = zeros({64}, float32);
-        auto expected = rows == 1
-            ? mlx_sparse_circular_mla_decode_attention(transpose(query, {0, 2, 1, 3}),
-                  local_dense, pooled_dense, pool_size, indices, sinks, position + 1, 1, window)
-            : mlx_sparse_circular_mla_attention(transpose(query, {0, 2, 1, 3}),
-                  local_dense, pooled_dense, pool_size, indices, sinks, position, 1, window);
-        auto actual = mlx_csa2_attention(query, local_packed, pooled_packed,
-            pool_size, indices, sinks, position, 1, window);
-        require_close(evaluated_float(actual), evaluated_float(expected),
-            0.0002f, "CSA2 packed attention/unpacked reference M=" + std::to_string(rows));
+        auto expected =
+            rows == 1
+                ? mlx_sparse_circular_mla_decode_attention(transpose(query, {0, 2, 1, 3}), local_dense, pooled_dense,
+                                                           pool_size, indices, sinks, position + 1, 1, window)
+                : mlx_sparse_circular_mla_attention(transpose(query, {0, 2, 1, 3}), local_dense, pooled_dense,
+                                                    pool_size, indices, sinks, position, 1, window);
+        auto actual =
+            mlx_csa2_attention(query, local_packed, pooled_packed, pool_size, indices, sinks, position, 1, window);
+        require_close(evaluated_float(actual), evaluated_float(expected), 0.0002f,
+                      "CSA2 packed attention/unpacked reference M=" + std::to_string(rows));
         if (rows <= 6) {
             auto angles = reshape(arange(rows * 32, float32) * 0.019f, {rows, 32});
             auto cosine = cos(angles), sine = sin(angles);
-            require_close(evaluated_float(mlx_csa2_attention_inverse_rope(
-                    query, local_packed, pooled_packed, pool_size, indices, sinks,
-                    position, 1, window, cosine, sine, 64)),
-                evaluated_float(mlx_rope_adjacent(actual, 64, cosine, sine, true)),
-                0.f, "CSA2 fused output inverse-RoPE M=" + std::to_string(rows));
+            require_close(
+                evaluated_float(mlx_csa2_attention_inverse_rope(query, local_packed, pooled_packed, pool_size, indices,
+                                                                sinks, position, 1, window, cosine, sine, 64)),
+                evaluated_float(mlx_rope_adjacent(actual, 64, cosine, sine, true)), 0.f,
+                "CSA2 fused output inverse-RoPE M=" + std::to_string(rows));
         }
     }
-    for (int rows : {1, 2, 3, 4, 5, 6}) for (int position : {0, 4096}) {
-        auto query = values({1, rows, 3, 128});
-        auto local = mlx_csa2_pack(values({1, position == 0 ? rows : 8 + rows, 128}), 8, 32);
-        auto indices = zeros({1, rows, 0}, int32), sinks = sin(arange(3, float32));
-        auto angles = reshape(arange(rows * 8, float32) * 0.071f, {rows, 8});
-        auto cosine = cos(angles), sine = sin(angles);
-        auto expected = mlx_rope_adjacent(mlx_csa2_attention(query, local, std::nullopt,
-            0, indices, sinks, position, 1, 8), 16, cosine, sine, true);
-        require_close(evaluated_float(mlx_csa2_attention_inverse_rope(query, local, std::nullopt,
-                0, indices, sinks, position, 1, 8, cosine, sine, 16)),
-            evaluated_float(expected), 0.f, "CSA2 scalar local-only fused inverse-RoPE");
-        require_invalid([&] {
-            (void)mlx_csa2_attention_inverse_rope(query, local, std::nullopt,
-                0, indices, sinks, position, 1, 8, cosine, sine, 15);
-        }, "CSA2 fused inverse-RoPE accepted an odd rotary width");
-    }
-    for (int rows : {9, 128, 256}) for (int position : {0, 4096}) {
-        auto query = values({1, rows, 64, 512});
-        auto local = values({1, position == 0 ? rows : 128 + rows, 512});
-        auto indices = zeros({1, rows, 0}, int32);
-        auto sinks = sin(arange(64, float32));
-        auto expected = mlx_sparse_circular_mla_attention(transpose(query, {0, 2, 1, 3}),
-            mlx_mxfp8_sim(local), std::nullopt, 0, indices, sinks, position, 1, 128);
-        auto actual = mlx_csa2_attention(query, mlx_csa2_pack(local,8,32), std::nullopt,
-            0, indices, sinks, position, 1, 128);
-        require_close(evaluated_float(actual), evaluated_float(expected), 0.0002f,
-            "CSA2 local-only prefill M=" + std::to_string(rows));
-    }
+    for (int rows : {1, 2, 3, 4, 5, 6})
+        for (int position : {0, 4096}) {
+            auto query = values({1, rows, 3, 128});
+            auto local = mlx_csa2_pack(values({1, position == 0 ? rows : 8 + rows, 128}), 8, 32);
+            auto indices = zeros({1, rows, 0}, int32), sinks = sin(arange(3, float32));
+            auto angles = reshape(arange(rows * 8, float32) * 0.071f, {rows, 8});
+            auto cosine = cos(angles), sine = sin(angles);
+            auto expected =
+                mlx_rope_adjacent(mlx_csa2_attention(query, local, std::nullopt, 0, indices, sinks, position, 1, 8), 16,
+                                  cosine, sine, true);
+            require_close(evaluated_float(mlx_csa2_attention_inverse_rope(query, local, std::nullopt, 0, indices, sinks,
+                                                                          position, 1, 8, cosine, sine, 16)),
+                          evaluated_float(expected), 0.f, "CSA2 scalar local-only fused inverse-RoPE");
+            require_invalid(
+                [&] {
+                    (void)mlx_csa2_attention_inverse_rope(query, local, std::nullopt, 0, indices, sinks, position, 1, 8,
+                                                          cosine, sine, 15);
+                },
+                "CSA2 fused inverse-RoPE accepted an odd rotary width");
+        }
+    for (int rows : {9, 128, 256})
+        for (int position : {0, 4096}) {
+            auto query = values({1, rows, 64, 512});
+            auto local = values({1, position == 0 ? rows : 128 + rows, 512});
+            auto indices = zeros({1, rows, 0}, int32);
+            auto sinks = sin(arange(64, float32));
+            auto expected = mlx_sparse_circular_mla_attention(transpose(query, {0, 2, 1, 3}), mlx_mxfp8_sim(local),
+                                                              std::nullopt, 0, indices, sinks, position, 1, 128);
+            auto actual = mlx_csa2_attention(query, mlx_csa2_pack(local, 8, 32), std::nullopt, 0, indices, sinks,
+                                             position, 1, 128);
+            require_close(evaluated_float(actual), evaluated_float(expected), 0.0002f,
+                          "CSA2 local-only prefill M=" + std::to_string(rows));
+        }
     for (int rows : {1, 2, 6}) {
         auto query = mlx_mxfp4_sim(values({1, rows, 32, 128}));
         auto keys = values({1, 4096, 128});
         auto weights = reshape(sin(arange(rows * 32, float32) * 0.13f), {1, rows, 32});
         auto actual = mlx_csa2_index_scores(query, mlx_csa2_pack(keys, 4, 32), weights, 4096, 1);
-        auto expected = rows == 1
-            ? mlx_dsa_indexer_scores_decode(query, mlx_mxfp4_sim(keys), weights, 4096, 1, 4096)
-            : mlx_dsa_indexer_scores(query, mlx_mxfp4_sim(keys), weights, 4096, 1);
+        auto expected = rows == 1 ? mlx_dsa_indexer_scores_decode(query, mlx_mxfp4_sim(keys), weights, 4096, 1, 4096)
+                                  : mlx_dsa_indexer_scores(query, mlx_mxfp4_sim(keys), weights, 4096, 1);
         require_close(evaluated_float(actual), evaluated_float(expected), 0.0002f,
-            "CSA2 packed Indexer/unpacked reference");
+                      "CSA2 packed Indexer/unpacked reference");
         auto candidates = broadcast_to(reshape(arange(257, int32) * 7, {1, 1, 257}), {1, rows, 257});
         candidates = where(remainder(candidates, array(11, int32)) == array(0, int32), array(-1, int32), candidates);
         auto filtered = mlx_csa2_index_scores(query, mlx_csa2_pack(keys, 4, 32), weights, 4096, 1, candidates);
         auto reference = take_along_axis(expected, maximum(candidates, array(0, int32)), -1);
-        reference = where(candidates >= array(0, int32), reference,
-            array(-std::numeric_limits<float>::infinity(), float32));
+        reference =
+            where(candidates >= array(0, int32), reference, array(-std::numeric_limits<float>::infinity(), float32));
         require_close(evaluated_float(filtered), evaluated_float(reference), 0.0002f,
-            "CSA2 candidate-only Indexer/unpacked reference");
+                      "CSA2 candidate-only Indexer/unpacked reference");
     }
-    for (int rows : {1, 2, 9}) for (int width : {17, 512, 1025, 4096, 4103}) {
-        const int count = std::min(width, 512);
-        for (bool explicit_ids : {false, true}) {
-            std::vector<float> scores(2 * rows * width);
-            std::vector<std::int32_t> ids(scores.size());
-            std::vector<std::int32_t> expected;
-            for (int row = 0; row < 2 * rows; ++row) {
-                std::vector<int> order(width);
-                std::iota(order.begin(), order.end(), 0);
-                const int offset = row * width;
-                for (int column = 0; column < width; ++column) {
-                    scores[offset + column] = row == 0 || column % 23 == 0
-                        ? -std::numeric_limits<float>::infinity()
-                        : float((column * 71 + row * 13) % 997);
-                    ids[offset + column] = explicit_ids ? width - column - 1 : column;
+    for (int rows : {1, 2, 9})
+        for (int width : {17, 512, 1025, 4096, 4103}) {
+            const int count = std::min(width, 512);
+            for (bool explicit_ids : {false, true}) {
+                std::vector<float> scores(2 * rows * width);
+                std::vector<std::int32_t> ids(scores.size());
+                std::vector<std::int32_t> expected;
+                for (int row = 0; row < 2 * rows; ++row) {
+                    std::vector<int> order(width);
+                    std::iota(order.begin(), order.end(), 0);
+                    const int offset = row * width;
+                    for (int column = 0; column < width; ++column) {
+                        scores[offset + column] = row == 0 || column % 23 == 0 ? -std::numeric_limits<float>::infinity()
+                                                                               : float((column * 71 + row * 13) % 997);
+                        ids[offset + column] = explicit_ids ? width - column - 1 : column;
+                    }
+                    std::partial_sort(order.begin(), order.begin() + count, order.end(), [&](int a, int b) {
+                        return scores[offset + a] != scores[offset + b] ? scores[offset + a] > scores[offset + b]
+                                                                        : ids[offset + a] < ids[offset + b];
+                    });
+                    std::vector<std::int32_t> selected;
+                    for (int index = 0; index < count; ++index) {
+                        const int column = order[index];
+                        selected.push_back(std::isfinite(scores[offset + column]) ? ids[offset + column] : -1);
+                    }
+                    std::sort(selected.begin(), selected.end());
+                    expected.insert(expected.end(), selected.begin(), selected.end());
                 }
-                std::partial_sort(order.begin(), order.begin() + count, order.end(), [&](int a, int b) {
-                    return scores[offset + a] != scores[offset + b]
-                        ? scores[offset + a] > scores[offset + b] : ids[offset + a] < ids[offset + b];
-                });
-                std::vector<std::int32_t> selected;
-                for (int index = 0; index < count; ++index) {
-                    const int column = order[index];
-                    selected.push_back(std::isfinite(scores[offset + column]) ? ids[offset + column] : -1);
-                }
-                std::sort(selected.begin(), selected.end());
-                expected.insert(expected.end(), selected.begin(), selected.end());
+                auto actual = mlx_csa2_topk(
+                    array(scores.begin(), Shape{2, rows, width}), count,
+                    explicit_ids ? std::optional<array>{array(ids.begin(), Shape{2, rows, width})} : std::nullopt);
+                require(evaluated_int(contiguous(actual)) == expected,
+                        "CSA2 top-k CPU oracle mismatch M=" + std::to_string(rows) + " N=" + std::to_string(width));
             }
-            auto actual = mlx_csa2_topk(array(scores.begin(), Shape{2, rows, width}), count,
-                explicit_ids ? std::optional<array>{array(ids.begin(), Shape{2, rows, width})} : std::nullopt);
-            require(evaluated_int(contiguous(actual)) == expected,
-                "CSA2 top-k CPU oracle mismatch M=" + std::to_string(rows) + " N=" + std::to_string(width));
         }
-    }
 }
 
 void test_pool_and_ratio_schedule() {
     const auto config = test_config();
-    auto zero = MlxDeepseekV4LayerState::allocate(
-        config,
-        0,
-        1,
-        8);
-    auto four = MlxDeepseekV4LayerState::allocate(
-        config,
-        4,
-        1,
-        8);
-    auto one_twenty_eight =
-        MlxDeepseekV4LayerState::allocate(
-            config,
-            128,
-            1,
-            128);
-    require(
-        !zero.main().has_value() &&
-            !zero.indexer().has_value(),
-        "ratio-zero state allocated compressors");
-    require(
-        four.main().has_value() &&
-            four.indexer().has_value() &&
-            four.main()->overlap() &&
-            four.indexer()->overlap(),
-        "ratio-four state schedule mismatch");
-    require(
-        one_twenty_eight.main().has_value() &&
-            !one_twenty_eight.indexer().has_value() &&
-            !one_twenty_eight.main()->overlap(),
-        "ratio-128 state schedule mismatch");
+    auto zero = MlxDeepseekV4LayerState::allocate(config, 0, 1, 8);
+    auto four = MlxDeepseekV4LayerState::allocate(config, 4, 1, 8);
+    auto one_twenty_eight = MlxDeepseekV4LayerState::allocate(config, 128, 1, 128);
+    require(!zero.main().has_value() && !zero.indexer().has_value(), "ratio-zero state allocated compressors");
+    require(four.main().has_value() && four.indexer().has_value() && four.main()->overlap() &&
+                four.indexer()->overlap(),
+            "ratio-four state schedule mismatch");
+    require(one_twenty_eight.main().has_value() && !one_twenty_eight.indexer().has_value() &&
+                !one_twenty_eight.main()->overlap(),
+            "ratio-128 state schedule mismatch");
 
-    auto pool = MlxDeepseekV4PoolState::allocate(
-        4,
-        128,
-        true,
-        1,
-        8);
-    auto tables =
-        tyloi::metal::mlx_yarn_tables(
-            64,
-            8,
-            160'000.0f);
-    const auto token = mlx::core::astype(
-        float_array(
-            std::vector<float>(256, 0.5f),
-            Shape{1, 1, 256}),
-        mlx::core::float16);
-    const auto gate = mlx::core::zeros(
-        Shape{1, 1, 256},
-        mlx::core::float16);
-    const auto ape = mlx::core::zeros(
-        Shape{4, 256},
-        mlx::core::float32);
-    const auto norm = mlx::core::ones(
-        Shape{128},
-        mlx::core::float32);
-    const auto pool_cosine = mlx::core::contiguous(
-        mlx::core::slice(
-            tables.first,
-            Shape{0, 0},
-            tables.first.shape(),
-            Shape{4, 1}));
-    const auto pool_sine = mlx::core::contiguous(
-        mlx::core::slice(
-            tables.second,
-            Shape{0, 0},
-            tables.second.shape(),
-            Shape{4, 1}));
+    auto pool = MlxDeepseekV4PoolState::allocate(4, 128, true, 1, 8);
+    auto tables = tyloi::metal::mlx_yarn_tables(64, 8, 160'000.0f);
+    const auto token =
+        mlx::core::astype(float_array(std::vector<float>(256, 0.5f), Shape{1, 1, 256}), mlx::core::float16);
+    const auto gate = mlx::core::zeros(Shape{1, 1, 256}, mlx::core::float16);
+    const auto ape = mlx::core::zeros(Shape{4, 256}, mlx::core::float32);
+    const auto norm = mlx::core::ones(Shape{128}, mlx::core::float32);
+    const auto pool_cosine =
+        mlx::core::contiguous(mlx::core::slice(tables.first, Shape{0, 0}, tables.first.shape(), Shape{4, 1}));
+    const auto pool_sine =
+        mlx::core::contiguous(mlx::core::slice(tables.second, Shape{0, 0}, tables.second.shape(), Shape{4, 1}));
     for (int length = 1; length <= 4; ++length) {
-        pool.update(
-            token,
-            gate,
-            ape,
-            norm,
-            length,
-            pool_cosine,
-            pool_sine,
-            0,
-            1e-6f);
+        pool.update(token, gate, ape, norm, length, pool_cosine, pool_sine, 0, 1e-6f);
     }
-    require(
-        pool.pool_len() == 1 &&
-            pool.remainder() == 0 &&
-            pool.prev_kv().has_value(),
-        "pool boundary state mismatch");
-    require_invalid(
-        [&] {
-            pool.update(
-                token,
-                gate,
-                ape,
-                norm,
-                6,
-                pool_cosine,
-                pool_sine,
-                0,
-                1e-6f);
-        },
-        "non-contiguous pool update was accepted");
+    require(pool.pool_len() == 1 && pool.remainder() == 0 && pool.prev_kv().has_value(),
+            "pool boundary state mismatch");
+    require_invalid([&] { pool.update(token, gate, ape, norm, 6, pool_cosine, pool_sine, 0, 1e-6f); },
+                    "non-contiguous pool update was accepted");
 }
 
 void test_local_attention_cpu_reference() {
     const auto config = test_config();
-    auto operation = attention(
-        config,
-        0,
-        0,
-        40);
-    auto state = MlxDeepseekV4LayerState::allocate(
-        config,
-        0,
-        1,
-        40);
+    auto operation = attention(config, 0, 0, 40);
+    auto state = MlxDeepseekV4LayerState::allocate(config, 0, 1, 40);
     const std::vector<float> values{
         0.25f,
         -0.5f,
     };
-    auto first = operation(
-        input_tokens(values),
-        state,
-        0);
-    auto decoded = operation(
-        input_tokens({0.75f}),
-        state,
-        2);
-    auto expected =
-        local_attention_reference(
-            {0.25f, -0.5f, 0.75f},
-            4,
-            static_cast<float>(config.rms_eps));
-    auto actual = evaluated_float(
-        mlx::core::concatenate(
-            {first, decoded},
-            1));
-    require_close(
-        actual,
-        expected,
-        3e-2f,
-        "prefill/decode CPU reference");
-    require(
-        state.position() == 3,
-        "decode cache position did not advance");
-    const auto positions =
-        evaluated_int(state.local_positions());
-    require(
-        positions[0] == 0 &&
-            positions[1] == 1 &&
-            positions[2] == 2,
-        "local cache positions mismatch");
+    auto first = operation(input_tokens(values), state, 0);
+    auto decoded = operation(input_tokens({0.75f}), state, 2);
+    auto expected = local_attention_reference({0.25f, -0.5f, 0.75f}, 4, static_cast<float>(config.rms_eps));
+    auto actual = evaluated_float(mlx::core::concatenate({first, decoded}, 1));
+    require_close(actual, expected, 3e-2f, "prefill/decode CPU reference");
+    require(state.position() == 3, "decode cache position did not advance");
+    const auto positions = evaluated_int(state.local_positions());
+    require(positions[0] == 0 && positions[1] == 1 && positions[2] == 2, "local cache positions mismatch");
 
-    require_invalid(
-        [&] {
-            (void)operation(
-                input_tokens({1.0f}),
-                state,
-                2);
-        },
-        "non-contiguous attention position was accepted");
+    require_invalid([&] { (void)operation(input_tokens({1.0f}), state, 2); },
+                    "non-contiguous attention position was accepted");
 }
 
 void test_prefill_mma_cpu_reference() {
     const auto config = test_config();
-    auto operation = attention(
-        config,
-        0,
-        0,
-        32);
-    auto state = MlxDeepseekV4LayerState::allocate(
-        config,
-        0,
-        1,
-        32);
+    auto operation = attention(config, 0, 0, 32);
+    auto state = MlxDeepseekV4LayerState::allocate(config, 0, 1, 32);
     std::vector<float> values(32);
     for (int token = 0; token < 32; ++token) {
-        values[token] =
-            (token & 1) == 0
-            ? 0.25f + token * 0.01f
-            : -0.25f - token * 0.01f;
+        values[token] = (token & 1) == 0 ? 0.25f + token * 0.01f : -0.25f - token * 0.01f;
     }
-    auto actual = operation(
-        input_tokens(values),
-        state,
-        0);
-    const auto expected =
-        local_attention_reference(
-            values,
-            4,
-            static_cast<float>(config.rms_eps));
-    require_close(
-        evaluated_float(actual),
-        expected,
-        4e-2f,
-        "prefill-MMA CPU reference");
-    require(state.local_state().is_available(),
-        "V4 prefill output left local KV writeback unevaluated");
+    auto actual = operation(input_tokens(values), state, 0);
+    const auto expected = local_attention_reference(values, 4, static_cast<float>(config.rms_eps));
+    require_close(evaluated_float(actual), expected, 4e-2f, "prefill-MMA CPU reference");
+    require(state.local_state().is_available(), "V4 prefill output left local KV writeback unevaluated");
 }
 
 void test_ratio_four_continuity() {
     const auto config = test_config();
-    auto chunked = attention(
-        config,
-        1,
-        4,
-        8);
-    auto one_shot = attention(
-        config,
-        1,
-        4,
-        8);
-    auto chunked_state =
-        MlxDeepseekV4LayerState::allocate(
-            config,
-            4,
-            1,
-            8);
-    auto one_shot_state =
-        MlxDeepseekV4LayerState::allocate(
-            config,
-            4,
-            1,
-            8);
-    const auto all = input_tokens(
-        {0.25f, -0.5f, 0.75f, -1.0f});
-    auto first = chunked(
-        token_slice(all, 0, 2),
-        chunked_state,
-        0);
-    auto third = chunked(
-        token_slice(all, 2, 3),
-        chunked_state,
-        2);
-    auto fourth = chunked(
-        token_slice(all, 3, 4),
-        chunked_state,
-        3);
-    auto expected = one_shot(
-        all,
-        one_shot_state,
-        0);
-    require_close(
-        evaluated_float(
-            mlx::core::concatenate(
-                {first, third, fourth},
-                1)),
-        evaluated_float(expected),
-        4e-2f,
-        "ratio-four prefill/decode continuity");
-    require(
-        chunked_state.main()->pool_len() == 1 &&
-            chunked_state.indexer()->pool_len() == 1 &&
-            one_shot_state.main()->pool_len() == 1 &&
-            chunked_state.position() == 4,
-        "ratio-four compressor continuity mismatch");
-    require_close(
-        evaluated_float(
-            chunked_state.main()->pool()),
-        evaluated_float(
-            one_shot_state.main()->pool()),
-        2e-3f,
-        "ratio-four main pool continuity");
-    require_close(
-        evaluated_float(
-            chunked_state.indexer()->pool()),
-        evaluated_float(
-            one_shot_state.indexer()->pool()),
-        2e-3f,
-        "ratio-four index pool continuity");
+    auto chunked = attention(config, 1, 4, 8);
+    auto one_shot = attention(config, 1, 4, 8);
+    auto chunked_state = MlxDeepseekV4LayerState::allocate(config, 4, 1, 8);
+    auto one_shot_state = MlxDeepseekV4LayerState::allocate(config, 4, 1, 8);
+    const auto all = input_tokens({0.25f, -0.5f, 0.75f, -1.0f});
+    auto first = chunked(token_slice(all, 0, 2), chunked_state, 0);
+    auto third = chunked(token_slice(all, 2, 3), chunked_state, 2);
+    auto fourth = chunked(token_slice(all, 3, 4), chunked_state, 3);
+    auto expected = one_shot(all, one_shot_state, 0);
+    require_close(evaluated_float(mlx::core::concatenate({first, third, fourth}, 1)), evaluated_float(expected), 4e-2f,
+                  "ratio-four prefill/decode continuity");
+    require(chunked_state.main()->pool_len() == 1 && chunked_state.indexer()->pool_len() == 1 &&
+                one_shot_state.main()->pool_len() == 1 && chunked_state.position() == 4,
+            "ratio-four compressor continuity mismatch");
+    require_close(evaluated_float(chunked_state.main()->pool()), evaluated_float(one_shot_state.main()->pool()), 2e-3f,
+                  "ratio-four main pool continuity");
+    require_close(evaluated_float(chunked_state.indexer()->pool()), evaluated_float(one_shot_state.indexer()->pool()),
+                  2e-3f, "ratio-four index pool continuity");
 }
 
 void test_ratio_four_index_query_projection() {
@@ -1519,10 +1040,8 @@ void test_ratio_four_index_query_projection() {
     config.validate();
     auto chunked = attention(config, 1, 4, 8);
     auto one_shot = attention(config, 1, 4, 8);
-    auto chunked_state = MlxDeepseekV4LayerState::allocate(
-        config, 4, 1, 8);
-    auto one_shot_state = MlxDeepseekV4LayerState::allocate(
-        config, 4, 1, 8);
+    auto chunked_state = MlxDeepseekV4LayerState::allocate(config, 4, 1, 8);
+    auto one_shot_state = MlxDeepseekV4LayerState::allocate(config, 4, 1, 8);
     const auto all = input_tokens({
         0.25f,
         -0.5f,
@@ -1536,121 +1055,61 @@ void test_ratio_four_index_query_projection() {
     std::vector<array> pieces;
     pieces.reserve(8);
     for (int token = 0; token < 8; ++token) {
-        pieces.push_back(chunked(
-            token_slice(all, token, token + 1),
-            chunked_state,
-            token));
+        pieces.push_back(chunked(token_slice(all, token, token + 1), chunked_state, token));
     }
     auto expected = one_shot(all, one_shot_state, 0);
-    require_close(
-        evaluated_float(mlx::core::concatenate(std::move(pieces), 1)),
-        evaluated_float(expected),
-        5e-2f,
-        "ratio-four grouped Indexer query continuity");
-    require(
-        chunked_state.main()->pool_len() == 2 &&
-            chunked_state.indexer()->pool_len() == 2 &&
-            one_shot_state.main()->pool_len() == 2,
-        "ratio-four Indexer query did not cross the sparse threshold");
+    require_close(evaluated_float(mlx::core::concatenate(std::move(pieces), 1)), evaluated_float(expected), 5e-2f,
+                  "ratio-four grouped Indexer query continuity");
+    require(chunked_state.main()->pool_len() == 2 && chunked_state.indexer()->pool_len() == 2 &&
+                one_shot_state.main()->pool_len() == 2,
+            "ratio-four Indexer query did not cross the sparse threshold");
 }
 
 void test_ratio_128_forward() {
     const auto config = test_config();
-    auto operation = attention(
-        config,
-        2,
-        128,
-        128);
-    auto state =
-        MlxDeepseekV4LayerState::allocate(
-            config,
-            128,
-            1,
-            128);
+    auto operation = attention(config, 2, 128, 128);
+    auto state = MlxDeepseekV4LayerState::allocate(config, 128, 1, 128);
     const std::vector<float> values{
         0.25f,
         -0.5f,
     };
-    auto output = operation(
-        input_tokens(values),
-        state,
-        0);
-    require_close(
-        evaluated_float(output),
-        local_attention_reference(
-            values,
-            4,
-            static_cast<float>(config.rms_eps)),
-        3e-2f,
-        "ratio-128 forward");
-    require(
-        state.main().has_value() &&
-            !state.indexer().has_value() &&
-            state.main()->pool_len() == 0 &&
-            state.main()->remainder() == 2 &&
-            state.position() == 2,
-        "ratio-128 forward state mismatch");
+    auto output = operation(input_tokens(values), state, 0);
+    require_close(evaluated_float(output), local_attention_reference(values, 4, static_cast<float>(config.rms_eps)),
+                  3e-2f, "ratio-128 forward");
+    require(state.main().has_value() && !state.indexer().has_value() && state.main()->pool_len() == 0 &&
+                state.main()->remainder() == 2 && state.position() == 2,
+            "ratio-128 forward state mismatch");
 }
 
-template <typename T>
-void append_scalar(
-    std::vector<std::uint8_t>& bytes,
-    T value) {
-    const auto* source =
-        reinterpret_cast<const std::uint8_t*>(&value);
-    bytes.insert(
-        bytes.end(),
-        source,
-        source + sizeof(value));
+template <typename T> void append_scalar(std::vector<std::uint8_t>& bytes, T value) {
+    const auto* source = reinterpret_cast<const std::uint8_t*>(&value);
+    bytes.insert(bytes.end(), source, source + sizeof(value));
 }
 
-std::vector<std::uint8_t> dense_payload(
-    const Shape& shape,
-    const std::vector<float>& values) {
+std::vector<std::uint8_t> dense_payload(const Shape& shape, const std::vector<float>& values) {
     std::size_t elements = 1;
     for (const int extent : shape) {
         elements *= static_cast<std::size_t>(extent);
     }
-    require(
-        values.size() == elements,
-        "synthetic dense payload size mismatch");
+    require(values.size() == elements, "synthetic dense payload size mismatch");
     std::vector<std::uint8_t> result;
-    append_scalar<std::uint32_t>(
-        result,
-        static_cast<std::uint32_t>(shape.size()));
+    append_scalar<std::uint32_t>(result, static_cast<std::uint32_t>(shape.size()));
     for (const int extent : shape) {
         append_scalar<std::int64_t>(result, extent);
     }
-    const auto* first =
-        reinterpret_cast<const std::uint8_t*>(
-            values.data());
-    result.insert(
-        result.end(),
-        first,
-        first + values.size() * sizeof(float));
+    const auto* first = reinterpret_cast<const std::uint8_t*>(values.data());
+    result.insert(result.end(), first, first + values.size() * sizeof(float));
     return result;
 }
 
-void write_string(
-    std::ostream& stream,
-    std::string_view value) {
-    const auto size =
-        static_cast<std::uint32_t>(value.size());
-    stream.write(
-        reinterpret_cast<const char*>(&size),
-        sizeof(size));
-    stream.write(
-        value.data(),
-        static_cast<std::streamsize>(value.size()));
+void write_string(std::ostream& stream, std::string_view value) {
+    const auto size = static_cast<std::uint32_t>(value.size());
+    stream.write(reinterpret_cast<const char*>(&size), sizeof(size));
+    stream.write(value.data(), static_cast<std::streamsize>(value.size()));
 }
 
-template <typename T>
-void write_scalar(
-    std::ostream& stream,
-    T value) {
-    stream.write(
-        reinterpret_cast<const char*>(&value),
-        sizeof(value));
+template <typename T> void write_scalar(std::ostream& stream, T value) {
+    stream.write(reinterpret_cast<const char*>(&value), sizeof(value));
 }
 
 struct Record {
@@ -1658,146 +1117,79 @@ struct Record {
     std::vector<std::uint8_t> payload;
 };
 
-void write_attention_container(
-    const std::filesystem::path& path,
-    const DeepseekV4Config& config) {
-    const int hidden =
-        static_cast<int>(config.hidden);
-    const int head_dim =
-        static_cast<int>(config.head_dim);
-    const int attention =
-        static_cast<int>(
-            config.n_heads * config.head_dim);
-    const int groups =
-        static_cast<int>(config.o_groups);
+void write_attention_container(const std::filesystem::path& path, const DeepseekV4Config& config) {
+    const int hidden = static_cast<int>(config.hidden);
+    const int head_dim = static_cast<int>(config.head_dim);
+    const int attention = static_cast<int>(config.n_heads * config.head_dim);
+    const int groups = static_cast<int>(config.o_groups);
     const int group_width = attention / groups;
-    const auto name =
-        [](std::string_view suffix) {
-            return std::string("model.block.0.") +
-                std::string(suffix);
-        };
+    const auto name = [](std::string_view suffix) { return std::string("model.block.0.") + std::string(suffix); };
     std::vector<Record> records{
         {
             name("attention.query_a.weight"),
-            dense_payload(
-                Shape{1, hidden},
-                std::vector<float>(hidden, 0.0f)),
+            dense_payload(Shape{1, hidden}, std::vector<float>(hidden, 0.0f)),
         },
         {
             name("attention.key_value_a.weight"),
-            dense_payload(
-                Shape{head_dim, hidden},
-                std::vector<float>(
-                    head_dim * hidden,
-                    0.0f)),
+            dense_payload(Shape{head_dim, hidden}, std::vector<float>(head_dim * hidden, 0.0f)),
         },
         {
             name("attention.query_b.weight"),
-            dense_payload(
-                Shape{attention, 1},
-                std::vector<float>(
-                    attention,
-                    0.0f)),
+            dense_payload(Shape{attention, 1}, std::vector<float>(attention, 0.0f)),
         },
         {
             name("attention.output_a.weight"),
-            dense_payload(
-                Shape{groups, group_width},
-                std::vector<float>(
-                    groups * group_width,
-                    0.0f)),
+            dense_payload(Shape{groups, group_width}, std::vector<float>(groups * group_width, 0.0f)),
         },
         {
             name("attention.output_b.weight"),
-            dense_payload(
-                Shape{hidden, groups},
-                std::vector<float>(
-                    hidden * groups,
-                    0.0f)),
+            dense_payload(Shape{hidden, groups}, std::vector<float>(hidden * groups, 0.0f)),
         },
         {
             name("attention.query_a_norm.weight"),
-            dense_payload(
-                Shape{1},
-                std::vector<float>(1, 1.0f)),
+            dense_payload(Shape{1}, std::vector<float>(1, 1.0f)),
         },
         {
             name("attention.key_value_a_norm.weight"),
-            dense_payload(
-                Shape{head_dim},
-                std::vector<float>(
-                    head_dim,
-                    1.0f)),
+            dense_payload(Shape{head_dim}, std::vector<float>(head_dim, 1.0f)),
         },
         {
             name("attention.sink"),
             dense_payload(
                 Shape{
-                    static_cast<int>(
-                        config.n_heads),
+                    static_cast<int>(config.n_heads),
                 },
-                std::vector<float>(
-                    config.n_heads,
-                    0.0f)),
+                std::vector<float>(config.n_heads, 0.0f)),
         },
     };
     std::ofstream stream(path, std::ios::binary);
-    require(
-        static_cast<bool>(stream),
-        "cannot create synthetic attention container");
+    require(static_cast<bool>(stream), "cannot create synthetic attention container");
     stream.write("MFQ1", 4);
     write_scalar<std::uint32_t>(stream, 2);
     write_string(stream, "attention-test");
     write_scalar<std::uint32_t>(stream, 0);
-    write_scalar<std::uint32_t>(
-        stream,
-        static_cast<std::uint32_t>(
-            records.size()));
+    write_scalar<std::uint32_t>(stream, static_cast<std::uint32_t>(records.size()));
     for (const auto& record : records) {
         write_string(stream, record.name);
         write_string(stream, "F32");
-        write_scalar<std::uint64_t>(
-            stream,
-            record.payload.size());
+        write_scalar<std::uint64_t>(stream, record.payload.size());
     }
     for (const auto& record : records) {
-        stream.write(
-            reinterpret_cast<const char*>(
-                record.payload.data()),
-            static_cast<std::streamsize>(
-                record.payload.size()));
+        stream.write(reinterpret_cast<const char*>(record.payload.data()),
+                     static_cast<std::streamsize>(record.payload.size()));
     }
 }
 
 void test_container_load_and_rejections() {
     const auto config = test_config();
-    const auto path =
-        std::filesystem::temp_directory_path() /
-        "mfq-dsv4-attention-test.mfq";
+    const auto path = std::filesystem::temp_directory_path() / "mfq-dsv4-attention-test.mfq";
     write_attention_container(path, config);
     try {
         const tyloi::metal::MfqContainer model(path);
-        auto loaded = MlxDeepseekV4Attention::load(
-            model,
-            config,
-            0,
-            0,
-            4);
-        auto state =
-            MlxDeepseekV4LayerState::allocate(
-                config,
-                0,
-                1,
-                4);
-        require_close(
-            evaluated_float(
-                loaded(
-                    input_tokens({0.0f}),
-                    state,
-                    0)),
-            std::vector<float>(4, 0.0f),
-            1e-6f,
-            "container-loaded attention");
+        auto loaded = MlxDeepseekV4Attention::load(model, config, 0, 0, 4);
+        auto state = MlxDeepseekV4LayerState::allocate(config, 0, 1, 4);
+        require_close(evaluated_float(loaded(input_tokens({0.0f}), state, 0)), std::vector<float>(4, 0.0f), 1e-6f,
+                      "container-loaded attention");
     } catch (...) {
         std::error_code ignored;
         std::filesystem::remove(path, ignored);
@@ -1808,51 +1200,17 @@ void test_container_load_and_rejections() {
 
     require_invalid(
         [&] {
-            auto operation = attention(
-                config,
-                0,
-                0,
-                4);
-            auto state =
-                MlxDeepseekV4LayerState::allocate(
-                    config,
-                    0,
-                    1,
-                    4);
-            (void)operation(
-                mlx::core::zeros(
-                    Shape{1, 1, 3},
-                    mlx::core::float16),
-                state,
-                0);
+            auto operation = attention(config, 0, 0, 4);
+            auto state = MlxDeepseekV4LayerState::allocate(config, 0, 1, 4);
+            (void)operation(mlx::core::zeros(Shape{1, 1, 3}, mlx::core::float16), state, 0);
         },
         "wrong attention hidden width was accepted");
+    require_invalid([&] { (void)attention(config, 0, 4, 4); }, "wrong layer compression schedule was accepted");
     require_invalid(
         [&] {
-            (void)attention(
-                config,
-                0,
-                4,
-                4);
-        },
-        "wrong layer compression schedule was accepted");
-    require_invalid(
-        [&] {
-            auto operation = attention(
-                config,
-                0,
-                0,
-                4);
-            auto wrong_state =
-                MlxDeepseekV4LayerState::allocate(
-                    config,
-                    4,
-                    1,
-                    4);
-            (void)operation(
-                input_tokens({0.0f}),
-                wrong_state,
-                0);
+            auto operation = attention(config, 0, 0, 4);
+            auto wrong_state = MlxDeepseekV4LayerState::allocate(config, 4, 1, 4);
+            (void)operation(input_tokens({0.0f}), wrong_state, 0);
         },
         "wrong attention cache schedule was accepted");
 }
@@ -1878,9 +1236,8 @@ int main() {
         test_speculative_cache_transaction();
         test_attention_copy_move_lifetime_stress();
         test_container_load_and_rejections();
-        std::cout
-            << "MFQ C++ DeepSeek-V4 attention/cache "
-               "Metal tests passed\n";
+        std::cout << "MFQ C++ DeepSeek-V4 attention/cache "
+                     "Metal tests passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << "\n";

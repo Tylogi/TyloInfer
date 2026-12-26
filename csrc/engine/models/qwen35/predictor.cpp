@@ -9,30 +9,28 @@
 namespace tyloi::models::qwen35 {
 namespace {
 Tensor normalize_activation(const Predictor& model, const Tensor& input, const Tensor& norm) {
-    return ops::rms_norm(input, norm, model.config.rms_norm_eps,
-        model.config.legacy_tensor_layout.norm_weight_offset,
-        model.device.is_metal() ? input.scalar_type() : kFloat32);
+    return ops::rms_norm(input, norm, model.config.rms_norm_eps, model.config.legacy_tensor_layout.norm_weight_offset,
+                         model.device.is_metal() ? input.scalar_type() : kFloat32);
 }
-}
+} // namespace
 
 Tensor Predictor::step(const Tensor& hidden, const Tensor& next_ids, const Tensor& positions,
-                       tyloi::models::qwen35::MtpState& state, const ForwardOptions& options,
-                       bool history_only) const {
+                       tyloi::models::qwen35::MtpState& state, const ForwardOptions& options, bool history_only) const {
     hidden.require_dense();
     next_ids.require_dense();
-    if (positions.defined()) positions.require_dense();
-    if (hidden.dim() != 3 || next_ids.dim() != 2 ||
-        hidden.size(0) != next_ids.size(0) || hidden.size(1) != next_ids.size(1) ||
-        hidden.size(2) != config.hidden_size || hidden.size(0) <= 0 || hidden.size(1) <= 0)
+    if (positions.defined())
+        positions.require_dense();
+    if (hidden.dim() != 3 || next_ids.dim() != 2 || hidden.size(0) != next_ids.size(0) ||
+        hidden.size(1) != next_ids.size(1) || hidden.size(2) != config.hidden_size || hidden.size(0) <= 0 ||
+        hidden.size(1) <= 0)
         throw std::runtime_error("Qwen MTP inputs must be matching [B,T,H] hidden states and [B,T] next-token IDs");
     const auto batch = hidden.size(0), tokens = hidden.size(1);
     if (state.position() > config.max_position_embeddings - tokens)
         throw std::runtime_error("Qwen MTP history exceeds context capacity");
     ops::DeviceScope scope(device);
     const bool explicit_positions = positions.defined();
-    auto pos = explicit_positions
-        ? ops::contiguous(ops::cast(ops::copy(positions, device), kInt64))
-        : ops::arange(state.position(), state.position() + tokens, device);
+    auto pos = explicit_positions ? ops::contiguous(ops::cast(ops::copy(positions, device), kInt64))
+                                  : ops::arange(state.position(), state.position() + tokens, device);
     if (!((pos.dim() == 1 && pos.numel() == tokens) ||
           (pos.dim() == 2 && pos.size(1) == tokens &&
            (pos.size(0) == batch || (pos.size(0) == 3 && !config.mrope_sections.empty())))))
@@ -51,14 +49,14 @@ Tensor Predictor::step(const Tensor& hidden, const Tensor& next_ids, const Tenso
         attention.sequence_lengths = ops::full(std::array<std::int64_t, 1>{batch}, state.position() + 1, pos.device());
     if (explicit_positions)
         attention.cache_positions = ops::arange(state.position(), state.position() + tokens, pos.device());
-    auto result = forward(hidden, embedded_value, attention, kv, rope, options.trace, options.trace_layer, history_only);
+    auto result =
+        forward(hidden, embedded_value, attention, kv, rope, options.trace, options.trace_layer, history_only);
     state.advance(tokens);
     return result;
 }
 
-std::vector<tyloi::models::MtpStep> Predictor::batch_step(
-        std::span<const tyloi::models::MtpRow> rows,
-        const ForwardOptions& options) const {
+std::vector<tyloi::models::MtpStep> Predictor::batch_step(std::span<const tyloi::models::MtpRow> rows,
+                                                          const ForwardOptions& options) const {
     if (rows.empty() || layers.empty())
         throw std::invalid_argument("Qwen MTP batch is empty");
     if (rows.size() > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max()))
@@ -80,8 +78,8 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(
         if (!state)
             throw std::invalid_argument("Qwen MTP batch state is missing");
         if (row.hidden.dim() != 3 || row.hidden.size(0) != 1 || row.hidden.size(1) != 1 ||
-            row.hidden.size(2) != config.hidden_size ||
-            row.ids.dim() != 2 || row.ids.size(0) != 1 || row.ids.size(1) != 1)
+            row.hidden.size(2) != config.hidden_size || row.ids.dim() != 2 || row.ids.size(0) != 1 ||
+            row.ids.size(1) != 1)
             throw std::invalid_argument("Qwen MTP batch row geometry is invalid");
         if (!have_hidden_type) {
             hidden_type = row.hidden.scalar_type();
@@ -100,13 +98,11 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(
         id_rows.push_back(ops::contiguous(ops::copy(ops::cast(row.ids, kInt64), device)));
 
         const bool explicit_positions = row.positions.defined();
-        auto current = explicit_positions
-            ? ops::contiguous(ops::cast(ops::copy(row.positions, device), kInt64))
-            : ops::arange(state->position(), state->position() + 1, device);
+        auto current = explicit_positions ? ops::contiguous(ops::cast(ops::copy(row.positions, device), kInt64))
+                                          : ops::arange(state->position(), state->position() + 1, device);
         if (!((current.dim() == 1 && current.numel() == 1) ||
               (current.dim() == 2 && current.size(1) == 1 &&
-               (current.size(0) == 1 ||
-                (current.size(0) == 3 && !config.mrope_sections.empty())))))
+               (current.size(0) == 1 || (current.size(0) == 3 && !config.mrope_sections.empty())))))
             throw std::invalid_argument("Qwen MTP batch positions are invalid");
         positions.push_back(std::move(current));
 
@@ -114,8 +110,7 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(
         step.positions = positions.back();
         step.cache_position = state->position();
         if (state->position() > 0)
-            step.sequence_lengths = ops::full(std::array<std::int64_t, 1>{1},
-                                              state->position() + 1, device);
+            step.sequence_lengths = ops::full(std::array<std::int64_t, 1>{1}, state->position() + 1, device);
         if (explicit_positions)
             step.cache_positions = ops::arange(state->position(), state->position() + 1, device);
         steps.push_back(std::move(step));
@@ -124,16 +119,13 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(
     auto hidden = ops::cat(hidden_rows, 0);
     auto ids = ops::cat(id_rows, 0);
     auto embedded = ops::embedding(ids, embedding);
-    auto embedded_value = ops::cast(ops::contiguous(ops::cast(embedded, kFloat16)),
-                                    hidden.scalar_type());
+    auto embedded_value = ops::cast(ops::contiguous(ops::cast(embedded, kFloat16)), hidden.scalar_type());
     auto embedded_norm = normalize_activation(*this, embedded_value, embedding_norm);
     auto hidden_normed = normalize_activation(*this, hidden, hidden_norm);
     std::array<Tensor, 2> fusion_inputs{embedded_norm, hidden_normed};
     auto current = ops::project(ops::cat(fusion_inputs, -1), fusion);
 
-    auto trace_for = [&](int layer) {
-        return options.trace && options.trace_layer == layer ? options.trace : nullptr;
-    };
+    auto trace_for = [&](int layer) { return options.trace && options.trace_layer == layer ? options.trace : nullptr; };
     models::AttentionRowBatch attention_batch;
     for (std::size_t layer_index = 0; layer_index < layers.size(); ++layer_index) {
         const auto& layer = layers[layer_index];
@@ -141,14 +133,12 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(
         lanes.reserve(rows.size());
         for (std::size_t index = 0; index < rows.size(); ++index)
             lanes.push_back({steps[index], states[index]->views().at(layer_index)});
-        auto output = layer.attention.forward_rows(current, lanes, rope, attention_batch,
-                                                   trace_for(layer.attention.layer));
-        current = full_ffn(layer.ffn, layer.ffn_norm, std::move(output[0]),
-                           std::move(output[1]), layer.attention.rms_norm_eps,
-                           layer.attention.norm_weight_offset,
-                           layer.attention.official_bf16,
-                           layer.attention.attention_output_gate,
-                           trace_for(layer.attention.layer));
+        auto output =
+            layer.attention.forward_rows(current, lanes, rope, attention_batch, trace_for(layer.attention.layer));
+        current =
+            full_ffn(layer.ffn, layer.ffn_norm, std::move(output[0]), std::move(output[1]),
+                     layer.attention.rms_norm_eps, layer.attention.norm_weight_offset, layer.attention.official_bf16,
+                     layer.attention.attention_output_gate, trace_for(layer.attention.layer));
     }
     auto output = normalize_activation(*this, current, output_norm);
 
@@ -156,19 +146,17 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(
     result.reserve(rows.size());
     for (std::size_t index = 0; index < rows.size(); ++index) {
         states[index]->advance(1);
-        auto value = ops::slice(output, 0, static_cast<std::int64_t>(index),
-                                static_cast<std::int64_t>(index + 1));
+        auto value = ops::slice(output, 0, static_cast<std::int64_t>(index), static_cast<std::int64_t>(index + 1));
         result.push_back({value, value});
     }
     return result;
 }
 
 Tensor Predictor::forward(const Tensor& hidden, const Tensor& embeddings, const AttentionStep& step,
-                          std::span<const state::KvView> kv, const ops::RopeTable& rope,
-                          ops::Trace* trace, int trace_layer, bool history_only) const {
-    if (!hidden || !embeddings || hidden.dim() != 3 || embeddings.dim() != 3 ||
-        hidden.size(0) <= 0 || hidden.size(1) <= 0 || hidden.size(2) <= 0 ||
-        hidden.size(2) != config.hidden_size ||
+                          std::span<const state::KvView> kv, const ops::RopeTable& rope, ops::Trace* trace,
+                          int trace_layer, bool history_only) const {
+    if (!hidden || !embeddings || hidden.dim() != 3 || embeddings.dim() != 3 || hidden.size(0) <= 0 ||
+        hidden.size(1) <= 0 || hidden.size(2) <= 0 || hidden.size(2) != config.hidden_size ||
         embeddings.size(0) != hidden.size(0) || embeddings.size(1) != hidden.size(1) ||
         embeddings.size(2) != hidden.size(2))
         throw std::runtime_error("Qwen MTP inputs must be matching nonempty [B,T,H] tensors");
@@ -197,10 +185,10 @@ Tensor Predictor::forward(const Tensor& hidden, const Tensor& embeddings, const 
         const auto& layer = layers[index];
         const auto& attention = layer.attention;
         auto output = attention.forward(current, step, kv[index], rope, trace_for(attention.layer), history_only);
-        if (history_only) return {};
-        current = full_ffn(layer.ffn, layer.ffn_norm, output[0], output[1],
-                           attention.rms_norm_eps, attention.norm_weight_offset,
-                           attention.official_bf16, attention.attention_output_gate,
+        if (history_only)
+            return {};
+        current = full_ffn(layer.ffn, layer.ffn_norm, output[0], output[1], attention.rms_norm_eps,
+                           attention.norm_weight_offset, attention.official_bf16, attention.attention_output_gate,
                            trace_for(attention.layer));
     }
     auto output = normalize_activation(*this, current, output_norm);

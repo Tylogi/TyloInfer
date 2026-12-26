@@ -21,22 +21,26 @@ struct MediaSpan {
 inline std::vector<MediaSpan> media_prefix(std::span<const MediaSpan> media, std::size_t tokens) {
     std::vector<MediaSpan> prefix;
     for (const auto& item : media) {
-        if (item.begin >= tokens) break;
+        if (item.begin >= tokens)
+            break;
         prefix.push_back(item);
         prefix.back().end = std::min(item.end, tokens);
     }
     return prefix;
 }
 
-inline bool matches_media_prefix(std::span<const MediaSpan> saved,
-        std::span<const MediaSpan> current, std::size_t tokens) {
+inline bool matches_media_prefix(std::span<const MediaSpan> saved, std::span<const MediaSpan> current,
+                                 std::size_t tokens) {
     // Linear text positions cannot be extended with a three-axis visual suffix.
-    if (saved.empty() || current.empty()) return saved.empty() && current.empty();
+    if (saved.empty() || current.empty())
+        return saved.empty() && current.empty();
     for (const auto& span : saved) {
-        if (current.empty()) return false;
+        if (current.empty())
+            return false;
         const auto& item = current.front();
-        if (span.begin != item.begin || span.end != std::min(item.end, tokens) ||
-            span.columns != item.columns || span.key != item.key) return false;
+        if (span.begin != item.begin || span.end != std::min(item.end, tokens) || span.columns != item.columns ||
+            span.key != item.key)
+            return false;
         current = current.subspan(1);
     }
     return current.empty() || current.front().begin >= tokens;

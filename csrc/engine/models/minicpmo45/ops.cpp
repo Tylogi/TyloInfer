@@ -30,29 +30,27 @@ Model read(std::shared_ptr<const tyloi::ModelSource> source, std::string_view de
     const auto* audio = model.graph.component("audio_input");
     const auto* tts = model.graph.component("audio_output");
     if (vision || audio || tts) {
-        if (!vision || !audio || !tts ||
-                vision->implementation != "minicpmo45_vision" || vision->tensor_root != "vision" ||
-                vision->input_contract != "minicpmo45" ||
-                vision->position_policy != "minicpmo45_positions" ||
-                audio->implementation != "minicpmo45_audio" || audio->tensor_root != "audio" ||
-                tts->implementation != "minicpmo45_tts" || tts->tensor_root != "tts")
+        if (!vision || !audio || !tts || vision->implementation != "minicpmo45_vision" ||
+            vision->tensor_root != "vision" || vision->input_contract != "minicpmo45" ||
+            vision->position_policy != "minicpmo45_positions" || audio->implementation != "minicpmo45_audio" ||
+            audio->tensor_root != "audio" || tts->implementation != "minicpmo45_tts" || tts->tensor_root != "tts")
             throw std::runtime_error("MiniCPM-o requires its vision, audio and TTS components together");
     }
     if (const auto* duplex = model.graph.component("duplex")) {
         if (!vision || !audio || !tts || duplex->implementation != "minicpmo45_duplex" ||
-                duplex->tensor_root != "runtime")
+            duplex->tensor_root != "runtime")
             throw std::runtime_error("MiniCPM-o duplex requires its media components");
     }
     if (model.graph.has_component("predictor"))
         throw std::runtime_error("MiniCPM-o does not support a predictor component");
     auto& config = model.config;
     config = Config::from_json(definition);
-    if (config.model_type.empty()) config.model_type = model.graph.architecture;
+    if (config.model_type.empty())
+        config.model_type = model.graph.architecture;
     config.rotary_dim = config.head_dim;
     config.layer_types.assign(static_cast<size_t>(config.num_hidden_layers), "full_attention");
-    if (config.hidden_size != 4096 || config.intermediate_size != 12288 ||
-        config.num_hidden_layers != 36 || config.num_attention_heads != 32 ||
-        config.num_key_value_heads != 8 || config.head_dim != 128 ||
+    if (config.hidden_size != 4096 || config.intermediate_size != 12288 || config.num_hidden_layers != 36 ||
+        config.num_attention_heads != 32 || config.num_key_value_heads != 8 || config.head_dim != 128 ||
         config.hidden_act != "silu" || config.attention_bias || config.use_sliding_window)
         throw std::runtime_error("unsupported MiniCPM-o 4.5 Qwen3 configuration");
     auto& metadata = model.metadata;
@@ -81,13 +79,11 @@ Model read(std::shared_ptr<const tyloi::ModelSource> source, std::string_view de
     return model;
 }
 
-Layer load_layer(const tyloi::weights::Loader& weights, const Config& config, int index,
-                 const std::string& type) {
+Layer load_layer(const tyloi::weights::Loader& weights, const Config& config, int index, const std::string& type) {
     if (type != "full_attention")
         throw std::runtime_error("unsupported MiniCPM layer type: " + type);
     Layer layer;
-    layer.device = weights.placement.target.is_cuda()
-        ? weights.placement.target.index : mfq_current_cuda_device();
+    layer.device = weights.placement.target.is_cuda() ? weights.placement.target.index : mfq_current_cuda_device();
     layer.cpu = weights.placement.target.is_cpu();
     layer.attention.official_bf16 = true;
     TransformerWeightLoader loader{weights};
@@ -95,31 +91,30 @@ Layer load_layer(const tyloi::weights::Loader& weights, const Config& config, in
     const auto prefix = "model.block." + std::to_string(index) + ".";
     tyloi::models::load_attention_mixer(layer.attention, loader, config, index, prefix, 0.0);
     layer.ffn_norm = weights.tensor(prefix + "mlp.norm.weight");
-    layer.ffn = tyloi::models::load_dense_ffn(loader, config, prefix + "mlp.",
-        tyloi::models::DenseFfnRole::target_layer);
+    layer.ffn =
+        tyloi::models::load_dense_ffn(loader, config, prefix + "mlp.", tyloi::models::DenseFfnRole::target_layer);
     return layer;
 }
 
-void load(Model& model, const tyloi::weights::Loader& weights, LayerPlacementConfig& placement,
-          int gpu_layers, bool expert_parallel, bool load_layers, bool load_input_output,
-          const tyloi::ops::YarnScaling& yarn) {
+void load(Model& model, const tyloi::weights::Loader& weights, LayerPlacementConfig& placement, int gpu_layers,
+          bool expert_parallel, bool load_layers, bool load_input_output, const tyloi::ops::YarnScaling& yarn) {
     const auto& config = model.config;
     if (expert_parallel)
         throw std::runtime_error("--expert-parallel requires a model with routed experts");
     placement.prepare(config.num_hidden_layers);
-    const int cpu_layers = gpu_layers < 0 ? 0 :
-        static_cast<int>(std::max<int64_t>(config.num_hidden_layers - gpu_layers, 0));
+    const int cpu_layers =
+        gpu_layers < 0 ? 0 : static_cast<int>(std::max<int64_t>(config.num_hidden_layers - gpu_layers, 0));
     if (cpu_layers > 0 && (weights.placement.tensor.enabled() || placement.enabled()))
         throw std::runtime_error("--n-gpu-layers cannot be combined with tensor/expert/layer parallelism");
     MfqCudaGuard guard(placement.primary_device());
     const auto make_rope = [&](::tyloi::Device device) {
-        RopeCache rope(config.max_position_embeddings, config.rotary_dim, config.rope_base,
-                         0, -1, device, true, yarn);
+        RopeCache rope(config.max_position_embeddings, config.rotary_dim, config.rope_base, 0, -1, device, true, yarn);
 
         return rope.view();
     };
     model.rope = make_rope(::tyloi::Device(::tyloi::kCUDA, placement.primary_device()));
-    if (cpu_layers > 0) model.cpu_rope = make_rope(::tyloi::Device(::tyloi::kCPU));
+    if (cpu_layers > 0)
+        model.cpu_rope = make_rope(::tyloi::Device(::tyloi::kCPU));
     if (placement.enabled())
         for (int device : placement.devices) {
             MfqCudaGuard device_guard(device);
@@ -130,8 +125,9 @@ void load(Model& model, const tyloi::weights::Loader& weights, LayerPlacementCon
         model.embed = weights.embedding("model.token_embedding.weight", separate);
         model.output_norm = weights.tensor("model.output_norm.weight");
         model.lm_head = separate ? weights.weight("model.output.weight", TensorParallelAxis::Output)
-            : weights.placement.tensor.enabled()
-                ? weights.weight("model.token_embedding.weight", TensorParallelAxis::Output) : model.embed;
+                        : weights.placement.tensor.enabled()
+                            ? weights.weight("model.token_embedding.weight", TensorParallelAxis::Output)
+                            : model.embed;
         if (load_layers) {
             model.layers.reserve(config.num_hidden_layers);
             for (int index = 0; index < config.num_hidden_layers; ++index) {
@@ -141,11 +137,14 @@ void load(Model& model, const tyloi::weights::Loader& weights, LayerPlacementCon
                 MfqCudaGuard layer_guard(device);
                 const auto& type = model.metadata.layer_types.at(index);
                 std::cerr << "loading layer " << index << ' ' << type << ' ' << (cpu ? "CPU" : "CUDA") << std::endl;
-                model.layers.push_back(load_layer(weights.for_layer(cpu ? ::tyloi::Device(::tyloi::kCPU) : ::tyloi::Device(::tyloi::kCUDA, device)), config, index, type));
+                model.layers.push_back(load_layer(
+                    weights.for_layer(cpu ? ::tyloi::Device(::tyloi::kCPU) : ::tyloi::Device(::tyloi::kCUDA, device)),
+                    config, index, type));
             }
         }
     } else {
-        if (load_layers) throw std::invalid_argument("streamed model setup requires deferred blocks");
+        if (load_layers)
+            throw std::invalid_argument("streamed model setup requires deferred blocks");
         model.output_norm = weights.tensor("model.output_norm.weight");
     }
 }
@@ -157,10 +156,9 @@ void load_media(Model& model, const tyloi::weights::Loader& weights) {
     model.tts = std::make_shared<Tts>(Tts::load(weights));
 }
 
-void load(std::unique_ptr<tyloi::models::CausalModel>& owner,
-        std::shared_ptr<const tyloi::ModelSource> source, std::string_view definition,
-        const tyloi::weights::Loader& weights, LayerPlacementConfig& placement,
-        const tyloi::models::LoadOptions& options) {
+void load(std::unique_ptr<tyloi::models::CausalModel>& owner, std::shared_ptr<const tyloi::ModelSource> source,
+          std::string_view definition, const tyloi::weights::Loader& weights, LayerPlacementConfig& placement,
+          const tyloi::models::LoadOptions& options) {
     owner = std::make_unique<Model>(read(std::move(source), definition, options.context));
     auto* model = static_cast<Model*>(owner.get());
     load(*model, weights, placement, options.gpu_layers, options.expert_parallel, true, true, options.yarn);
@@ -177,31 +175,44 @@ tyloi::models::Info Model::info() const {
 }
 MfqModelCapabilities Model::capabilities() const {
     const bool media = vision && resampler && audio;
-    return {graph.architecture, graph.has_component("text"), media, media,
-            media, media && tts, media && tts && graph.has_component("duplex"), false, "model",
-            false, "minicpm"};
+    return {graph.architecture,
+            graph.has_component("text"),
+            media,
+            media,
+            media,
+            media && tts,
+            media && tts && graph.has_component("duplex"),
+            false,
+            "model",
+            false,
+            "minicpm"};
 }
 tyloi::engine::Metrics Model::metrics() const {
-    return {{"kv_memory_supported", 0.0}, {"kv_quantization_supported", 0.0},
-            {"kv_quantization_bits", 0.0}, {"vision_declared", double(graph.has_component("vision"))},
-            {"vision_supported", double(graph.has_component("vision"))}, {"vision_available", double(bool(vision && resampler))},
+    return {{"kv_memory_supported", 0.0},
+            {"kv_quantization_supported", 0.0},
+            {"kv_quantization_bits", 0.0},
+            {"vision_declared", double(graph.has_component("vision"))},
+            {"vision_supported", double(graph.has_component("vision"))},
+            {"vision_available", double(bool(vision && resampler))},
             {"mtp_declared", double(graph.has_component("predictor"))},
-            {"mtp_supported", 0.0}, {"mtp_available", 0.0}};
+            {"mtp_supported", 0.0},
+            {"mtp_available", 0.0}};
 }
-std::unique_ptr<tyloi::models::State> Model::make_state() const {
-    return std::make_unique<State>(*this);
-}
+std::unique_ptr<tyloi::models::State> Model::make_state() const { return std::make_unique<State>(*this); }
 std::vector<std::pair<tyloi::Device, std::size_t>> State::preallocate_growth() const {
     std::vector<std::pair<tyloi::Device, std::size_t>> result;
-    if (!::tyloi::cuda::options::kv_vram_preallocated()) return result;
+    if (!::tyloi::cuda::options::kv_vram_preallocated())
+        return result;
     for (std::size_t i = 0; i < layers.size(); ++i) {
         const auto& l = layout_[i];
-        if (l.cpu || layers[i].defined()) continue;
+        if (l.cpu || layers[i].defined())
+            continue;
         const tyloi::Device device(tyloi::kCUDA, l.device);
-        const auto bytes = tyloi::state::kv_bytes(1, l.heads, l.capacity, l.head_dim,
-            l.sliding, tyloi::kBFloat16, l.quantization);
+        const auto bytes =
+            tyloi::state::kv_bytes(1, l.heads, l.capacity, l.head_dim, l.sliding, tyloi::kBFloat16, l.quantization);
         auto entry = std::find_if(result.begin(), result.end(), [device](const auto& v) { return v.first == device; });
-        if (entry == result.end()) result.emplace_back(device, bytes);
+        if (entry == result.end())
+            result.emplace_back(device, bytes);
         else {
             if (entry->second > std::numeric_limits<std::size_t>::max() - bytes)
                 throw std::overflow_error("MiniCPM text KV planning byte count overflow");
@@ -210,26 +221,30 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::preallocate_growth() c
     }
     return result;
 }
-std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(
-        const tyloi::models::Input& input, const tyloi::models::ForwardOptions& options) const {
+std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(const tyloi::models::Input& input,
+                                                                 const tyloi::models::ForwardOptions& options) const {
     const auto [next_batch, tokens] = input.shape();
     if (batch <= 0 || next_batch != batch || cache_pos < 0 || input.confirmed != 0 || input.suffix)
-        throw std::invalid_argument("MiniCPM text KV planning requires positive batch and tokens and a nonnegative position");
+        throw std::invalid_argument(
+            "MiniCPM text KV planning requires positive batch and tokens and a nonnegative position");
     if (cache_pos > std::numeric_limits<std::int64_t>::max() - tokens)
         throw std::overflow_error("MiniCPM text KV planning position overflow");
     const auto end = cache_pos + tokens;
     std::vector<std::pair<tyloi::Device, std::size_t>> result;
     for (std::size_t index = 0; index < layers.size(); ++index) {
-        if (layers[index].defined()) continue;
+        if (layers[index].defined())
+            continue;
         const auto& layout = layout_[index];
-        const auto capacity = layout.sliding ? layout.capacity :
-            (options.kv_capacity > 0 ? std::max(end, options.kv_capacity) : layout.capacity);
-        const auto bytes = tyloi::state::kv_bytes(batch, layout.heads, capacity, layout.head_dim,
-            layout.sliding, tyloi::kBFloat16, layout.quantization);
+        const auto capacity = layout.sliding
+                                  ? layout.capacity
+                                  : (options.kv_capacity > 0 ? std::max(end, options.kv_capacity) : layout.capacity);
+        const auto bytes = tyloi::state::kv_bytes(batch, layout.heads, capacity, layout.head_dim, layout.sliding,
+                                                  tyloi::kBFloat16, layout.quantization);
         const tyloi::Device device(layout.cpu ? tyloi::kCPU : tyloi::kCUDA, layout.cpu ? 0 : layout.device);
-        auto entry = std::find_if(result.begin(), result.end(),
-                                  [device](const auto& item) { return item.first == device; });
-        if (entry == result.end()) result.emplace_back(device, bytes);
+        auto entry =
+            std::find_if(result.begin(), result.end(), [device](const auto& item) { return item.first == device; });
+        if (entry == result.end())
+            result.emplace_back(device, bytes);
         else {
             if (entry->second > std::numeric_limits<std::size_t>::max() - bytes)
                 throw std::overflow_error("MiniCPM text KV planning byte count overflow");
@@ -247,15 +262,16 @@ State::State(const Model& model) : layers(model.layers.size()), model_(&model) {
     }
 }
 void State::preallocate() {
-    if (!::tyloi::cuda::options::kv_vram_preallocated()) return;
+    if (!::tyloi::cuda::options::kv_vram_preallocated())
+        return;
     for (size_t i = 0; i < layers.size(); ++i) {
         const auto& l = layout_[i];
-        if (l.cpu || layers[i].defined()) continue;
+        if (l.cpu || layers[i].defined())
+            continue;
         MfqCudaGuard guard(l.device);
-        layers[i] = tyloi::state::allocate_kv(
-            1, l.heads, l.capacity, l.head_dim, l.sliding,
-            ::tyloi::Device(::tyloi::kCUDA, l.device), ::tyloi::kBFloat16,
-            l.quantization);
+        layers[i] =
+            tyloi::state::allocate_kv(1, l.heads, l.capacity, l.head_dim, l.sliding,
+                                      ::tyloi::Device(::tyloi::kCUDA, l.device), ::tyloi::kBFloat16, l.quantization);
     }
 }
 void State::reset(int64_t next_batch) {
@@ -271,15 +287,21 @@ void State::reset(int64_t next_batch) {
 std::vector<::tyloi::Tensor> State::storage() const {
     std::vector<::tyloi::Tensor> result;
     for (const auto& value : images.storage())
-        if (value.defined()) result.push_back(value);
+        if (value.defined())
+            result.push_back(value);
     for (const auto& cache : layers) {
         if (cache.paged()) {
-            if (cache.key_chunk_ptrs.defined()) result.push_back(cache.key_chunk_ptrs);
-            if (cache.value_chunk_ptrs.defined()) result.push_back(cache.value_chunk_ptrs);
-            if (cache.page_table.defined()) result.push_back(cache.page_table);
+            if (cache.key_chunk_ptrs.defined())
+                result.push_back(cache.key_chunk_ptrs);
+            if (cache.value_chunk_ptrs.defined())
+                result.push_back(cache.value_chunk_ptrs);
+            if (cache.page_table.defined())
+                result.push_back(cache.page_table);
         } else {
-            if (cache.physical_key.defined()) result.push_back(cache.physical_key);
-            if (cache.physical_value.defined()) result.push_back(cache.physical_value);
+            if (cache.physical_key.defined())
+                result.push_back(cache.physical_key);
+            if (cache.physical_value.defined())
+                result.push_back(cache.physical_value);
         }
     }
     return result;
@@ -292,7 +314,8 @@ bool State::supports_paged_text_session_state() const {
     return !layers.empty() && std::none_of(layout_.begin(), layout_.end(), [](const auto& l) { return l.sliding; });
 }
 TextSessionState State::capture_text_session_state(const std::vector<int64_t>& tokens) const {
-    if (layers.empty()) throw std::runtime_error("text session state is unsupported by this block layout");
+    if (layers.empty())
+        throw std::runtime_error("text session state is unsupported by this block layout");
     if (cache_pos <= 0 || static_cast<size_t>(cache_pos) != tokens.size())
         throw std::runtime_error("text session token count does not match the model cache");
     TextSessionState state;
@@ -308,9 +331,10 @@ TextSessionState State::capture_text_session_state(const std::vector<int64_t>& t
     }
     return state;
 }
-std::unique_ptr<tyloi::models::Restore> State::prepare_restore(
-        const TextSessionState& state, const tyloi::models::Mtp* predictor_model) {
-    if (predictor_model) throw CudaSessionStateError("MiniCPM text does not support a predictor");
+std::unique_ptr<tyloi::models::Restore> State::prepare_restore(const TextSessionState& state,
+                                                               const tyloi::models::Mtp* predictor_model) {
+    if (predictor_model)
+        throw CudaSessionStateError("MiniCPM text does not support a predictor");
     const auto* saved = std::get_if<std::vector<KvSnapshot>>(&state.payload);
     if (layers.empty() || !saved || state.cache_pos <= 0 ||
         static_cast<size_t>(state.cache_pos) != state.tokens.size() || saved->size() != layers.size())
@@ -319,14 +343,13 @@ std::unique_ptr<tyloi::models::Restore> State::prepare_restore(
         const auto& l = layout_[i];
         const auto& kv = (*saved)[i];
         validate_kv(kv);
-        const auto expected = tyloi::state::kv_layout(1, l.heads, kv.capacity, l.head_dim,
-            l.sliding, tyloi::kBFloat16, l.quantization);
+        const auto expected =
+            tyloi::state::kv_layout(1, l.heads, kv.capacity, l.head_dim, l.sliding, tyloi::kBFloat16, l.quantization);
         const auto device = tyloi::Device(l.cpu ? tyloi::kCPU : tyloi::kCUDA, l.cpu ? 0 : l.device);
         const auto dtype = expected.storage_dtype;
-        if (kv.target_device() != device || kv.ring != l.sliding ||
-            kv.k.scalar_type() != dtype || kv.v.scalar_type() != dtype || kv.k.size(1) != l.heads ||
-            kv.k.size(3) != expected.key_width || kv.v.size(3) != expected.value_width ||
-            kv.k.size(2) != (kv.ring ? kv.capacity : state.cache_pos) ||
+        if (kv.target_device() != device || kv.ring != l.sliding || kv.k.scalar_type() != dtype ||
+            kv.v.scalar_type() != dtype || kv.k.size(1) != l.heads || kv.k.size(3) != expected.key_width ||
+            kv.v.size(3) != expected.value_width || kv.k.size(2) != (kv.ring ? kv.capacity : state.cache_pos) ||
             (!kv.ring && state.cache_pos > l.capacity))
             throw CudaSessionStateError("MiniCPM text session cache geometry changed");
     }
@@ -354,8 +377,10 @@ std::unique_ptr<tyloi::models::Restore> State::prepare_restore(
         std::vector<::tyloi::Tensor> storage() const override {
             std::vector<::tyloi::Tensor> result;
             for (const auto& kv : prepared) {
-                if (kv.physical_key) result.push_back(kv.physical_key);
-                if (kv.physical_value) result.push_back(kv.physical_value);
+                if (kv.physical_key)
+                    result.push_back(kv.physical_key);
+                if (kv.physical_value)
+                    result.push_back(kv.physical_value);
             }
             return result;
         }
@@ -376,42 +401,41 @@ Tensor token_ids(int primary, const Tensor& ids) {
     auto shaped = ids.dim() == 1 ? tyloi::ops::reshape(ids, {1, ids.size(0)}) : ids;
     if (!(shaped.size(0) > 0 && shaped.size(1) > 0))
         throw std::runtime_error("token IDs must not be empty");
-    return tyloi::ops::contiguous(tyloi::ops::copy(tyloi::ops::cast(shaped, tyloi::kInt64),
-        tyloi::Device(tyloi::kCUDA, primary)));
+    return tyloi::ops::contiguous(
+        tyloi::ops::copy(tyloi::ops::cast(shaped, tyloi::kInt64), tyloi::Device(tyloi::kCUDA, primary)));
 }
-}
+} // namespace
 Tensor Model::embedding(const Tensor& ids, int primary) const {
     auto normalized = token_ids(primary, ids);
-    auto result = tyloi::ops::measure("model.embed", normalized.device(), [&] {
-        return tyloi::ops::embedding(normalized, embed);
-    });
+    auto result = tyloi::ops::measure("model.embed", normalized.device(),
+                                      [&] { return tyloi::ops::embedding(normalized, embed); });
     return tyloi::ops::contiguous(tyloi::ops::cast(result, tyloi::kBFloat16));
 }
 Tensor Model::normalize(const Tensor& hidden, int64_t batch, int64_t tokens) const {
     return tyloi::ops::measure("model.output_norm", hidden.device(), [&] {
-        return tyloi::ops::rms_norm(tyloi::ops::reshape(hidden, {batch, tokens, metadata.hidden_size}),
-            output_norm, metadata.rms_norm_eps, metadata.norm_weight_offset, tyloi::kBFloat16);
+        return tyloi::ops::rms_norm(tyloi::ops::reshape(hidden, {batch, tokens, metadata.hidden_size}), output_norm,
+                                    metadata.rms_norm_eps, metadata.norm_weight_offset, tyloi::kBFloat16);
     });
 }
 Tensor Model::softcap(const Tensor& value) const { return value; }
 Tensor Model::logits(const Tensor& hidden, bool, tyloi::models::LogitPrecision precision) const {
     auto projection_input = precision == tyloi::models::LogitPrecision::model
-        ? tyloi::ops::contiguous(tyloi::ops::cast(hidden, tyloi::kBFloat16)) : hidden;
-    auto result = tyloi::ops::measure("model.lm_head", hidden.device(), [&] {
-        return tyloi::ops::project(projection_input, lm_head);
-    });
+                                ? tyloi::ops::contiguous(tyloi::ops::cast(hidden, tyloi::kBFloat16))
+                                : hidden;
+    auto result = tyloi::ops::measure("model.lm_head", hidden.device(),
+                                      [&] { return tyloi::ops::project(projection_input, lm_head); });
     return tyloi::ops::contiguous(tyloi::ops::cast(result, tyloi::kBFloat16));
 }
 
 Tensor Model::forward(tyloi::models::Input input, tyloi::models::State& state_value,
                       const tyloi::models::ForwardOptions& mode) const {
-    if (input.suffix) throw std::invalid_argument("MiniCPM text does not support speculative suffix forwarding");
+    if (input.suffix)
+        throw std::invalid_argument("MiniCPM text does not support speculative suffix forwarding");
     auto& state = dynamic_cast<State&>(state_value);
     auto ids = token_ids(mode.primary, input.ids);
     auto hidden = input.embeddings ? input.embeddings : embedding(ids, mode.primary);
     const auto B = ids.size(0), T = ids.size(1);
-    if (!(hidden.dim() == 3 && hidden.size(0) == B && hidden.size(1) == T &&
-        hidden.size(2) == metadata.hidden_size))
+    if (!(hidden.dim() == 3 && hidden.size(0) == B && hidden.size(1) == T && hidden.size(2) == metadata.hidden_size))
         throw std::runtime_error("inputs_embeds shape must match [batch,tokens,hidden_size]");
     if (!(input.confirmed == 0))
         throw std::runtime_error("unsupported speculative backbone geometry");
@@ -425,54 +449,61 @@ Tensor Model::forward(tyloi::models::Input input, tyloi::models::State& state_va
         return tyloi::ops::contiguous(tyloi::ops::copy(tyloi::ops::cast(value, tyloi::kInt64), primary));
     };
     auto physical = input.cache_positions ? copy_position(input.cache_positions)
-        : tyloi::ops::arange(state.cache_pos, state.cache_pos + T, primary);
-    auto positions = input.positions ? copy_position(input.positions)
-        : (state.decode_position_delta ? tyloi::ops::add(physical, state.decode_position_delta) : physical);
+                                          : tyloi::ops::arange(state.cache_pos, state.cache_pos + T, primary);
+    auto positions =
+        input.positions
+            ? copy_position(input.positions)
+            : (state.decode_position_delta ? tyloi::ops::add(physical, state.decode_position_delta) : physical);
     if (!((physical.dim() == 1 && physical.numel() == T) ||
-        (physical.dim() == 2 && physical.size(0) == B && physical.size(1) == T)))
+          (physical.dim() == 2 && physical.size(0) == B && physical.size(1) == T)))
         throw std::runtime_error("cache_positions must have shape [tokens] or [batch,tokens]");
     if (!((positions.dim() == 1 && positions.size(0) == T) ||
-        (positions.dim() == 2 && positions.size(0) == B && positions.size(1) == T)))
+          (positions.dim() == 2 && positions.size(0) == B && positions.size(1) == T)))
         throw std::runtime_error("position_ids must have shape [tokens] or [batch,tokens]");
     hidden = tyloi::ops::contiguous(tyloi::ops::cast(tyloi::ops::copy(hidden, primary), tyloi::kBFloat16));
     const auto trace = [&] {
-        if (input.trace) input.trace->push_back(tyloi::ops::clone(
-            tyloi::ops::cast(tyloi::ops::copy(hidden, primary), tyloi::kFloat32)));
+        if (input.trace)
+            input.trace->push_back(
+                tyloi::ops::clone(tyloi::ops::cast(tyloi::ops::copy(hidden, primary), tyloi::kFloat32)));
     };
     trace();
     for (size_t i = 0; i < layers.size(); ++i) {
         const auto& layer = layers[i];
         const auto& attention = layer.attention;
         const tyloi::Device device(layer.cpu ? tyloi::kCPU : tyloi::kCUDA, layer.cpu ? -1 : layer.device);
-        const auto local = [&](const Tensor& value) {
-            return tyloi::ops::contiguous(tyloi::ops::copy(value, device));
-        };
+        const auto local = [&](const Tensor& value) { return tyloi::ops::contiguous(tyloi::ops::copy(value, device)); };
         hidden = local(hidden);
-        ::tyloi::models::AttentionStep step{local(positions), {}, local(physical), state.cache_pos,
-                           input.kv_length, input.attention_parts};
-        if (input.lengths) step.sequence_lengths = local(input.lengths);
-        if (state.attention_mask) step.attention_mask = local(state.attention_mask);
+        ::tyloi::models::AttentionStep step{local(positions),     {}, local(physical), state.cache_pos, input.kv_length,
+                                            input.attention_parts};
+        if (input.lengths)
+            step.sequence_lengths = local(input.lengths);
+        if (state.attention_mask)
+            step.attention_mask = local(state.attention_mask);
         auto& cache = state.layers[i];
-        const auto capacity = attention.sliding ? attention.attention_window :
-            (mode.kv_capacity > 0 ? std::max(state.cache_pos + T, mode.kv_capacity)
-                                  : attention.max_position_embeddings);
+        const auto capacity = attention.sliding
+                                  ? attention.attention_window
+                                  : (mode.kv_capacity > 0 ? std::max(state.cache_pos + T, mode.kv_capacity)
+                                                          : attention.max_position_embeddings);
         if (!cache.defined())
             cache = tyloi::state::allocate_kv(B, attention.kv_heads, capacity, attention.attention_head_dim,
-                attention.sliding, device, tyloi::kBFloat16, attention.kv_quantization);
+                                              attention.sliding, device, tyloi::kBFloat16, attention.kv_quantization);
         cache.quantization = attention.kv_quantization;
         const auto* rope = layer.cpu ? &cpu_rope : &this->rope;
-        if (!layer.cpu && !device_ropes.empty()) rope = &device_ropes.at(layer.device);
+        if (!layer.cpu && !device_ropes.empty())
+            rope = &device_ropes.at(layer.device);
         auto* layer_trace = mode.trace_layer == attention.layer ? mode.trace : nullptr;
         auto output = attention.forward(hidden, step, cache, *rope, layer_trace);
-        hidden = tyloi::models::full_ffn(layer.ffn, layer.ffn_norm, output[0], output[1],
-            attention.rms_norm_eps, attention.norm_weight_offset,
-            attention.official_bf16, attention.attention_output_gate, layer_trace);
+        hidden = tyloi::models::full_ffn(layer.ffn, layer.ffn_norm, output[0], output[1], attention.rms_norm_eps,
+                                         attention.norm_weight_offset, attention.official_bf16,
+                                         attention.attention_output_gate, layer_trace);
         trace();
     }
-    if (!input.positions || input.advance) state.cache_pos += T;
+    if (!input.positions || input.advance)
+        state.cache_pos += T;
     hidden = tyloi::ops::copy(hidden, primary);
     auto finalized = normalize(hidden, B, T);
-    if (input.raw_hidden) *input.raw_hidden = std::move(hidden);
+    if (input.raw_hidden)
+        *input.raw_hidden = std::move(hidden);
     return finalized;
 }
 

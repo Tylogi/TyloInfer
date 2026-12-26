@@ -8,15 +8,14 @@
 
 namespace tyloi::models {
 
-std::unique_ptr<MtpState> State::make_predictor(const Mtp& model) {
-    return model.make_state();
-}
+std::unique_ptr<MtpState> State::make_predictor(const Mtp& model) { return model.make_state(); }
 
 BatchGrowth Batch::step_growth(std::span<const BatchGrowthRow> rows, const ForwardOptions& options) const {
     BatchGrowth result;
     for (const auto& row : rows) {
         BatchGrowth growth;
-        if (!row.verification_ids) growth = row.state->prefill_growth_bytes(row.tokens);
+        if (!row.verification_ids)
+            growth = row.state->prefill_growth_bytes(row.tokens);
         else {
             Input input;
             input.ids = *row.verification_ids;
@@ -24,10 +23,12 @@ BatchGrowth Batch::step_growth(std::span<const BatchGrowthRow> rows, const Forwa
             growth = row.state->target()->growth(input, options);
         }
         for (const auto& [device, bytes] : growth) {
-            const auto found = std::find_if(result.begin(), result.end(),
-                [device](const auto& item) { return item.first == device; });
-            if (found == result.end()) result.emplace_back(device, bytes);
-            else found->second = engine::prefill_budget_add(found->second, bytes);
+            const auto found =
+                std::find_if(result.begin(), result.end(), [device](const auto& item) { return item.first == device; });
+            if (found == result.end())
+                result.emplace_back(device, bytes);
+            else
+                found->second = engine::prefill_budget_add(found->second, bytes);
         }
     }
     return result;

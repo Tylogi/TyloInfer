@@ -34,12 +34,8 @@ struct MlxDeepseekV41AttentionState {
     std::shared_ptr<MlxDeepseekV41AttentionSpeculation> speculation;
     MlxResourceTelemetry resources;
 
-    static MlxDeepseekV41AttentionState allocate(
-        const DeepseekV41Config& config,
-        int layer,
-        int batch,
-        int max_context,
-        mlx::core::Dtype dtype = mlx::core::float16);
+    static MlxDeepseekV41AttentionState allocate(const DeepseekV41Config& config, int layer, int batch, int max_context,
+                                                 mlx::core::Dtype dtype = mlx::core::float16);
 
     void reset() noexcept;
     MlxDeepseekV41AttentionState snapshot(bool copy_arrays = true) const;
@@ -82,48 +78,32 @@ struct MlxDeepseekV41AttentionComponents {
 // RoPE, persistent cache writes, and sparse-MLA execution are shared with the
 // Metal backend.
 class MlxDeepseekV41Attention {
-public:
-    static MlxDeepseekV41Attention load(
-        const MfqContainer& model,
-        const DeepseekV41Config& config,
-        int layer,
-        int max_context,
-        std::pair<mlx::core::array, mlx::core::array> rope_base,
-        std::pair<mlx::core::array, mlx::core::array> rope_compressed);
+  public:
+    static MlxDeepseekV41Attention load(const MfqContainer& model, const DeepseekV41Config& config, int layer,
+                                        int max_context, std::pair<mlx::core::array, mlx::core::array> rope_base,
+                                        std::pair<mlx::core::array, mlx::core::array> rope_compressed);
 
-    MlxDeepseekV41Attention(
-        DeepseekV41Config config,
-        int layer,
-        int max_context,
-        MlxDeepseekV41AttentionComponents components,
-        std::pair<mlx::core::array, mlx::core::array> rope_base,
-        std::pair<mlx::core::array, mlx::core::array> rope_compressed);
+    MlxDeepseekV41Attention(DeepseekV41Config config, int layer, int max_context,
+                            MlxDeepseekV41AttentionComponents components,
+                            std::pair<mlx::core::array, mlx::core::array> rope_base,
+                            std::pair<mlx::core::array, mlx::core::array> rope_compressed);
 
-    mlx::core::array forward(
-        const mlx::core::array& input,
-        MlxDeepseekV41AttentionState& state,
-        MlxDeepseekV41SharedAttentionState& shared,
-        int pos0,
-        bool ced_replay = false,
-        const mlx::core::array* encoder_source = nullptr) const;
+    mlx::core::array forward(const mlx::core::array& input, MlxDeepseekV41AttentionState& state,
+                             MlxDeepseekV41SharedAttentionState& shared, int pos0, bool ced_replay = false,
+                             const mlx::core::array* encoder_source = nullptr) const;
 
     // The common MTP engine owns scheduling and verification. These methods
     // expose only this attention layout's compact cache transaction.
-    std::vector<mlx::core::array> begin_speculative(
-        MlxDeepseekV41AttentionState& state,
-        int confirmed_tokens,
-        int total_tokens) const;
-    void commit_speculative(
-        MlxDeepseekV41AttentionState& state) const noexcept;
-    std::vector<mlx::core::array> rollback_speculative(
-        MlxDeepseekV41AttentionState& state,
-        int accepted_drafts) const;
+    std::vector<mlx::core::array> begin_speculative(MlxDeepseekV41AttentionState& state, int confirmed_tokens,
+                                                    int total_tokens) const;
+    void commit_speculative(MlxDeepseekV41AttentionState& state) const noexcept;
+    std::vector<mlx::core::array> rollback_speculative(MlxDeepseekV41AttentionState& state, int accepted_drafts) const;
 
     int layer() const noexcept { return layer_; }
     int ratio() const noexcept { return ratio_; }
     int max_context() const noexcept { return max_context_; }
 
-private:
+  private:
     DeepseekV41Config config_;
     int layer_;
     int ratio_;

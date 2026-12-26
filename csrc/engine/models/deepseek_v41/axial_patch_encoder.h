@@ -20,8 +20,7 @@ class Encoder {
     StepSequence<Tensor> encode(Tensor patches, int height, int width) const;
 
   private:
-    Encoder(weights::Loader loader, Config config)
-        : loader_(std::move(loader)), config_(std::move(config)) {}
+    Encoder(weights::Loader loader, Config config) : loader_(std::move(loader)), config_(std::move(config)) {}
 
     weights::Loader loader_;
     Config config_;

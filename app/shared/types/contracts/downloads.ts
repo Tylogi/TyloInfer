@@ -1,4 +1,8 @@
-export type { DownloadSnapshot as Download, DownloadEvent, DownloadStatus } from '../../inference/models/downloads/types';
+export type {
+  DownloadSnapshot as Download,
+  DownloadEvent,
+  DownloadStatus,
+} from '../../inference/models/downloads/types';
 import type { HubProvider } from './hub';
 
 export interface DownloadRequest {

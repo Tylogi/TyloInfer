@@ -127,7 +127,11 @@ class StreamingMel {
       const start = this.#first ? 0 : 5 - prefix;
       const end = Math.min(frames, start + prefix + STABLE_FRAMES + OVERLAP);
       if (end <= start)
-        throw new ServerError(502, 'realtime_protocol', 'Streaming Mel extractor emitted no stable frames');
+        throw new ServerError(
+          502,
+          'realtime_protocol',
+          'Streaming Mel extractor emitted no stable frames',
+        );
       chunks.push({
         features: sliceChannels(features, frames, start, end),
         frames: end - start,
@@ -149,15 +153,26 @@ function concat(left: Float32Array, right: Float32Array): Float32Array {
   return merged;
 }
 
-function sliceChannels(features: Float32Array, frames: number, start: number, end: number): Float32Array {
+function sliceChannels(
+  features: Float32Array,
+  frames: number,
+  start: number,
+  end: number,
+): Float32Array {
   const width = end - start;
   const result = new Float32Array(width * MEL_CHANNELS);
   for (let channel = 0; channel < MEL_CHANNELS; channel += 1)
-    result.set(features.subarray(channel * frames + start, channel * frames + end), channel * width);
+    result.set(
+      features.subarray(channel * frames + start, channel * frames + end),
+      channel * width,
+    );
   return result;
 }
 
-export function realtimeAudio(status: NativeRuntimeStatus, renderer: RealtimeRenderer): RealtimeAdapter {
+export function realtimeAudio(
+  status: NativeRuntimeStatus,
+  renderer: RealtimeRenderer,
+): RealtimeAdapter {
   const defaults = status.duplex_sampling_defaults ?? {};
   const steps = status.tts_sampling_defaults?.token2wav_steps ?? 10;
   if (typeof steps !== 'number' || !Number.isInteger(steps) || steps < 1 || steps > 50)
@@ -185,7 +200,11 @@ export function realtimeAudio(status: NativeRuntimeStatus, renderer: RealtimeRen
         for (const [key, value] of Object.entries(supplied)) {
           if (key === 'system_prompt' || key === 'decode_mode') {
             if (typeof value !== 'string') throw invalid(`${key} must be a string`);
-          } else if (typeof value === 'boolean' || typeof value !== 'number' || !Number.isFinite(value))
+          } else if (
+            typeof value === 'boolean' ||
+            typeof value !== 'number' ||
+            !Number.isFinite(value)
+          )
             throw invalid(`${key} must be finite`);
         }
         const effective = { ...DEFAULT_DUPLEX_CONFIG, ...defaults, ...supplied };
@@ -193,7 +212,8 @@ export function realtimeAudio(status: NativeRuntimeStatus, renderer: RealtimeRen
         if (typeof force !== 'number' || !Number.isInteger(force) || force < 0 || force > 60)
           throw invalid('force_listen_count must be an integer between 0 and 60');
         const voice = fields<Record<string, unknown>>(payload.voice ?? {}, ['ref_audio_base64']);
-        const systemPrompt = 'system_prompt' in payload ? payload.system_prompt : effective.system_prompt;
+        const systemPrompt =
+          'system_prompt' in payload ? payload.system_prompt : effective.system_prompt;
         if (typeof systemPrompt !== 'string') throw invalid('system_prompt must be a string');
         const reference = await renderer.prepare(
           voice.ref_audio_base64
@@ -221,7 +241,8 @@ export function realtimeAudio(status: NativeRuntimeStatus, renderer: RealtimeRen
         return [frame];
       }
       fields(frame, ['type', 'input']);
-      if (kind !== 'input.append' || !config) throw invalid('Initialize the session before appending input');
+      if (kind !== 'input.append' || !config)
+        throw invalid('Initialize the session before appending input');
       const source = fields<Record<string, unknown>>(frame.input ?? {}, [
         'text',
         'audio',
@@ -233,7 +254,8 @@ export function realtimeAudio(status: NativeRuntimeStatus, renderer: RealtimeRen
       if (typeof maximum !== 'number' || !Number.isInteger(maximum) || maximum < 1 || maximum > 256)
         throw invalid('max_new_speak_tokens must be between 1 and 256');
       for (const key of ['force_listen', 'force_speak'] as const)
-        if (key in source && typeof source[key] !== 'boolean') throw invalid(`${key} must be boolean`);
+        if (key in source && typeof source[key] !== 'boolean')
+          throw invalid(`${key} must be boolean`);
       const result: Record<string, unknown>[] = [];
       if ('text' in source) {
         const text = source.text;
@@ -250,7 +272,8 @@ export function realtimeAudio(status: NativeRuntimeStatus, renderer: RealtimeRen
           throw invalid('Reconnect after 30 minutes of audio');
         for (const chunk of await mel.append(audio)) {
           const forceSpeak = source.force_speak === true;
-          const forceListen = (source.force_listen === true || chunks < forcedListenChunks) && !forceSpeak;
+          const forceListen =
+            (source.force_listen === true || chunks < forcedListenChunks) && !forceSpeak;
           chunks += 1;
           result.push({
             type: kind,
@@ -266,7 +289,8 @@ export function realtimeAudio(status: NativeRuntimeStatus, renderer: RealtimeRen
           });
         }
       }
-      if (!('text' in source) && !('audio' in source)) throw invalid('input.append requires text or audio');
+      if (!('text' in source) && !('audio' in source))
+        throw invalid('input.append requires text or audio');
       return result;
     },
 
@@ -303,8 +327,13 @@ export function realtimeAudio(status: NativeRuntimeStatus, renderer: RealtimeRen
   };
 }
 
-export async function openAudio(host: NativeHost | undefined, assets: () => string, status: NativeRuntimeStatus) {
-  if (!host) throw new ServerError(503, 'voice_unavailable', 'Realtime audio requires the native host');
+export async function openAudio(
+  host: NativeHost | undefined,
+  assets: () => string,
+  status: NativeRuntimeStatus,
+) {
+  if (!host)
+    throw new ServerError(503, 'voice_unavailable', 'Realtime audio requires the native host');
   const { Token2Wav } = await import('./token2wav.ts');
   return realtimeAudio(status, new Token2Wav(host, assets()));
 }

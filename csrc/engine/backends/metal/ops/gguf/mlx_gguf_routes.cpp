@@ -15,14 +15,17 @@ MlxGgufGroupedRoutes gguf_group_routes(const array& ids, int experts, int tile_r
     if (shared && ids.size() > std::size_t(INT_MAX - ids.shape(0)))
         throw std::overflow_error("GGUF shared routes are too large");
     const auto tiles = std::min(ids.size(), ids.size() / tile_rows + std::size_t(experts)) +
-        (shared ? (ids.shape(0) + tile_rows - 1) / tile_rows : 0);
-    if (tiles > INT_MAX / tile_rows) throw std::overflow_error("GGUF grouped routes are too large");
+                       (shared ? (ids.shape(0) + tile_rows - 1) / tile_rows : 0);
+    if (tiles > INT_MAX / tile_rows)
+        throw std::overflow_error("GGUF grouped routes are too large");
     const auto tail_padding = tile_rows == 8 ? 7u : 15u;
-    const auto capacity = compact ? std::min(tiles * tile_rows, ids.size() +
-        std::min(ids.size(), std::size_t(experts)) * tail_padding +
-        (shared ? std::size_t(ids.shape(0)) + tail_padding : 0u)) : tiles * tile_rows;
-    static const auto kernel = tyloi::metal::custom_kernel("tinfer_gguf_group_routes",
-        {"ids", "params"}, {"descriptors", "count", "offsets", "grouped", "positions"}, R"METAL(
+    const auto capacity =
+        compact ? std::min(tiles * tile_rows, ids.size() + std::min(ids.size(), std::size_t(experts)) * tail_padding +
+                                                  (shared ? std::size_t(ids.shape(0)) + tail_padding : 0u))
+                : tiles * tile_rows;
+    static const auto kernel =
+        tyloi::metal::custom_kernel("tinfer_gguf_group_routes", {"ids", "params"},
+                                    {"descriptors", "count", "offsets", "grouped", "positions"}, R"METAL(
 uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
 uint routes = params[0], experts = params[1], rows = params[2], selected = params[3], shared = params[4];
 threadgroup atomic_uint counts[SLOTS], cursors[SLOTS];
@@ -103,12 +106,24 @@ if (shared) {
 }
 )METAL");
     const int threads = experts <= 256 ? 256 : 512;
-    auto result = kernel({contiguous(reshape(ids, {-1})), array({uint32_t(ids.size()), uint32_t(experts), uint32_t(tile_rows),
-        uint32_t(ids.shape(1)), uint32_t(shared)})},
-        {{int(tiles), compact ? 3 : 2}, {1}, {experts + 1 + int(shared)}, {int(capacity)}, {int(ids.size()) + (shared ? ids.shape(0) : 0)}},
-        {int32, int32, int32, int32, int32}, {threads, 1, 1}, {threads, 1, 1},
-        {{"SLOTS", threads}, {"COMPACT", compact}}, std::nullopt, false, {});
-    return {std::move(result[0]), std::move(result[1]), std::move(result[2]), std::move(result[3]),
-        std::move(result[4]), int(tiles), tile_rows, 0, int(capacity)};
+    auto result =
+        kernel({contiguous(reshape(ids, {-1})), array({uint32_t(ids.size()), uint32_t(experts), uint32_t(tile_rows),
+                                                       uint32_t(ids.shape(1)), uint32_t(shared)})},
+               {{int(tiles), compact ? 3 : 2},
+                {1},
+                {experts + 1 + int(shared)},
+                {int(capacity)},
+                {int(ids.size()) + (shared ? ids.shape(0) : 0)}},
+               {int32, int32, int32, int32, int32}, {threads, 1, 1}, {threads, 1, 1},
+               {{"SLOTS", threads}, {"COMPACT", compact}}, std::nullopt, false, {});
+    return {std::move(result[0]),
+            std::move(result[1]),
+            std::move(result[2]),
+            std::move(result[3]),
+            std::move(result[4]),
+            int(tiles),
+            tile_rows,
+            0,
+            int(capacity)};
 }
-}
+} // namespace tyloi::metal

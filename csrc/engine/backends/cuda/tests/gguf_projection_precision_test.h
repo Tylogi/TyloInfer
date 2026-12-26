@@ -28,14 +28,16 @@ namespace gg = tyloi::cuda::gguf;
 using namespace tyloi;
 
 inline void require(bool condition, const char* message) {
-    if (!condition) throw std::runtime_error(message);
+    if (!condition)
+        throw std::runtime_error(message);
 }
 
 class Environment {
     const char* name_;
     std::string saved_;
     bool existed_ = false;
-public:
+
+  public:
     explicit Environment(const char* name) : name_(name) {
         if (const auto* value = cuda::env_lookup(name_)) {
             saved_ = value;
@@ -48,8 +50,10 @@ public:
 #ifdef _WIN32
         _putenv_s(name_, value ? value : "");
 #else
-        if (value) setenv(name_, value, 1);
-        else unsetenv(name_);
+        if (value)
+            setenv(name_, value, 1);
+        else
+            unsetenv(name_);
 #endif
     }
 };
@@ -60,7 +64,7 @@ inline void check_tensorcore_setting() {
     const auto check = [](const char* expected) {
         const auto* actual = cuda::prefill_tensorcore_setting();
         require(expected ? actual && std::strcmp(actual, expected) == 0 : !actual,
-            "unexpected prefill Tensor Core setting");
+                "unexpected prefill Tensor Core setting");
     };
     check(nullptr);
     legacy.set("0");
@@ -74,9 +78,7 @@ inline void check_tensorcore_setting() {
     check("auto");
 }
 
-inline TensorOptions host_options() {
-    return TensorOptions{}.device(kCPU).dtype(kFloat32);
-}
+inline TensorOptions host_options() { return TensorOptions{}.device(kCPU).dtype(kFloat32); }
 
 inline DenseTensor fixture_image(ggml_type format, int rows, int columns, bool large_q4_scale = false) {
     const auto stride = gguf::row_bytes(format, columns);
@@ -97,8 +99,7 @@ inline DenseTensor fixture_image(ggml_type format, int rows, int columns, bool l
 inline DenseTensor reference_rows(const DenseTensor& image, ggml_type format, int rows, int columns) {
     ggml_quantize_init(format);
     const auto* traits = ggml_get_type_traits(format);
-    require(format == GGML_TYPE_Q8_K || (traits && traits->to_float),
-        "GGUF format lacks an independent CPU decoder");
+    require(format == GGML_TYPE_Q8_K || (traits && traits->to_float), "GGUF format lacks an independent CPU decoder");
     auto decoded = cuda::empty({rows, columns}, host_options());
     const auto stride = gguf::row_bytes(format, columns);
     for (int row = 0; row < rows; ++row) {
@@ -112,8 +113,8 @@ inline DenseTensor reference_rows(const DenseTensor& image, ggml_type format, in
     return decoded;
 }
 
-inline GgmlQuantizedTensor fixture_weight(const DenseTensor& image, ggml_type format,
-        int rows, int columns, bool quad = false) {
+inline GgmlQuantizedTensor fixture_weight(const DenseTensor& image, ggml_type format, int rows, int columns,
+                                          bool quad = false) {
     GgmlQuantizedTensor weight;
     weight.type = format;
     weight.out = rows;
@@ -123,8 +124,8 @@ inline GgmlQuantizedTensor fixture_weight(const DenseTensor& image, ggml_type fo
     if (quad) {
         const auto stream = cuda::current_stream();
         auto packed = cuda::empty_like(weight.packed);
-        gg::pack_quad_storage(format, weight.packed.data_ptr(), weight.row_bytes, rows, columns,
-            packed.data_ptr(), stream.stream());
+        gg::pack_quad_storage(format, weight.packed.data_ptr(), weight.row_bytes, rows, columns, packed.data_ptr(),
+                              stream.stream());
         TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream.stream()));
         weight.packed = std::move(packed);
         weight.quad_storage_rows = rows;
@@ -146,27 +147,24 @@ inline void check_streamed_q6_rows() {
     for (int columns : {1024, 2048, 3072}) {
         const auto stride = gguf::row_bytes(GGML_TYPE_Q6_K, columns);
         const int rows = int(std::max(0, l2) / stride) + 3;
-        const auto weight = fixture_weight(fixture_image(GGML_TYPE_Q6_K, rows, columns),
-            GGML_TYPE_Q6_K, rows, columns);
+        const auto weight = fixture_weight(fixture_image(GGML_TYPE_Q6_K, rows, columns), GGML_TYPE_Q6_K, rows, columns);
         const auto input = test_input(1, columns).to(kCUDA);
         auto packet = cuda::empty({std::int64_t(gg::q8_row_bytes(columns))}, input.options().dtype(kUInt8));
         gg::quantize_input(input.data_ptr<float>(), 1, columns, packet.data_ptr(), stream.stream());
         for (auto type : {kFloat32, kFloat16}) {
             auto actual = cuda::empty({1, rows}, input.options().dtype(type));
             auto expected = cuda::empty_like(actual);
-            gg::DenseProjection projection{weight.packed.data_ptr(), stride, rows,
-                expected.data_ptr(), GGML_TYPE_Q6_K};
-            gg::matvec_group(&projection, 1, columns, packet.data_ptr(), nullptr, 1,
-                type == kFloat16, stream.stream());
+            gg::DenseProjection projection{weight.packed.data_ptr(), stride, rows, expected.data_ptr(), GGML_TYPE_Q6_K};
+            gg::matvec_group(&projection, 1, columns, packet.data_ptr(), nullptr, 1, type == kFloat16, stream.stream());
             if (type == kFloat16)
-                gg::matvec_q8_f16(GGML_TYPE_Q6_K, weight.packed.data_ptr(), stride, rows, columns,
-                    packet.data_ptr(), 1, actual.data_ptr(), stream.stream());
+                gg::matvec_q8_f16(GGML_TYPE_Q6_K, weight.packed.data_ptr(), stride, rows, columns, packet.data_ptr(), 1,
+                                  actual.data_ptr(), stream.stream());
             else
-                gg::matvec_q8(GGML_TYPE_Q6_K, weight.packed.data_ptr(), stride, rows, columns,
-                    packet.data_ptr(), 1, actual.data_ptr<float>(), stream.stream());
+                gg::matvec_q8(GGML_TYPE_Q6_K, weight.packed.data_ptr(), stride, rows, columns, packet.data_ptr(), 1,
+                              actual.data_ptr<float>(), stream.stream());
             const auto result = actual.cpu(), reference = expected.cpu();
             require(std::memcmp(result.data_ptr(), reference.data_ptr(), result.nbytes()) == 0,
-                "streamed Q6 row tiling changed projection output");
+                    "streamed Q6 row tiling changed projection output");
         }
     }
     std::cout << "GGUF streamed Q6 rows, partial tiles and FP16/FP32 output PASS\n";
@@ -189,20 +187,23 @@ inline void run_scaled_dense_prefill() {
             }
             const auto result = gg::project(weight, input.to(kCUDA), false).cpu().contiguous();
             require(result.scalar_type() == kFloat32, "GGUF scaled prefill lost FP32 output");
-            for (int row = 0; row < rows; ++row) for (int out = 0; out < outputs; ++out) {
-                double expected = 0, magnitude = 0;
-                for (int k = 0; k < columns; ++k) {
-                    const double term = double(input.data_ptr<float>()[row * columns + k])
-                        * reference.data_ptr<float>()[out * columns + k];
-                    expected += term;
-                    magnitude += std::abs(term);
+            for (int row = 0; row < rows; ++row)
+                for (int out = 0; out < outputs; ++out) {
+                    double expected = 0, magnitude = 0;
+                    for (int k = 0; k < columns; ++k) {
+                        const double term = double(input.data_ptr<float>()[row * columns + k]) *
+                                            reference.data_ptr<float>()[out * columns + k];
+                        expected += term;
+                        magnitude += std::abs(term);
+                    }
+                    const auto actual = result.data_ptr<float>()[row * outputs + out];
+                    if (!row)
+                        require(actual == 0.f, "GGUF scaled prefill changed a zero row");
+                    const int exponent = std::array{90, -110, -140, 0}[row % 4];
+                    require(std::isfinite(actual) &&
+                                std::abs(actual - expected) <= .0015 * magnitude + std::ldexp(1e-6, exponent),
+                            "GGUF scaled prefill overflowed or lost row precision");
                 }
-                const auto actual = result.data_ptr<float>()[row * outputs + out];
-                if (!row) require(actual == 0.f, "GGUF scaled prefill changed a zero row");
-                const int exponent = std::array{90, -110, -140, 0}[row % 4];
-                require(std::isfinite(actual) && std::abs(actual - expected) <= .0015 * magnitude + std::ldexp(1e-6, exponent),
-                    "GGUF scaled prefill overflowed or lost row precision");
-            }
         }
     }
 }
@@ -215,28 +216,28 @@ inline void run_streamed_dense_prefill() {
         std::size_t previous;
         ~RestoreLimit() { context->set_memory_limit(previous); }
     } restore{context, context->memory_stats().limit};
-    for (const auto& [format, quad] : {std::pair{GGML_TYPE_Q4_0, false},
-                                      std::pair{GGML_TYPE_IQ3_S, true}})
+    for (const auto& [format, quad] : {std::pair{GGML_TYPE_Q4_0, false}, std::pair{GGML_TYPE_IQ3_S, true}})
         for (auto dtype : {kFloat16, kFloat32}) {
-        context->set_memory_limit(0);
-        const auto weight = fixture_weight(fixture_image(format, outputs, columns), format, outputs, columns, quad);
-        const auto input = test_input(rows, columns).to(kCUDA, dtype);
-        const auto reference = gg::project(weight, input, false).cpu().to(kFloat32).contiguous();
-        context->reclaim_idle_memory();
-        const auto live = std::max(context->resident_memory_usage(), context->memory_stats().allocated);
-        context->set_memory_limit(live + (6ULL << 20));
-        for (int repeat = 0; repeat < 3; ++repeat) {
-            const auto result = gg::project(weight, input, false).cpu().to(kFloat32).contiguous();
-            double error = 0, norm = 0;
-            for (std::int64_t i = 0; i < result.numel(); ++i) {
-                const double actual = result.data_ptr<float>()[i], expected = reference.data_ptr<float>()[i];
-                require(std::isfinite(actual), "streamed prefill produced a nonfinite result");
-                error += (actual - expected) * (actual - expected);
-                norm += expected * expected;
+            context->set_memory_limit(0);
+            const auto weight = fixture_weight(fixture_image(format, outputs, columns), format, outputs, columns, quad);
+            const auto input = test_input(rows, columns).to(kCUDA, dtype);
+            const auto reference = gg::project(weight, input, false).cpu().to(kFloat32).contiguous();
+            context->reclaim_idle_memory();
+            const auto live = std::max(context->resident_memory_usage(), context->memory_stats().allocated);
+            context->set_memory_limit(live + (6ULL << 20));
+            for (int repeat = 0; repeat < 3; ++repeat) {
+                const auto result = gg::project(weight, input, false).cpu().to(kFloat32).contiguous();
+                double error = 0, norm = 0;
+                for (std::int64_t i = 0; i < result.numel(); ++i) {
+                    const double actual = result.data_ptr<float>()[i], expected = reference.data_ptr<float>()[i];
+                    require(std::isfinite(actual), "streamed prefill produced a nonfinite result");
+                    error += (actual - expected) * (actual - expected);
+                    norm += expected * expected;
+                }
+                require(error <= 4e-6 * std::max(norm, 1e-30),
+                        "streamed prefill changed canonical or quad tile results");
             }
-            require(error <= 4e-6 * std::max(norm, 1e-30), "streamed prefill changed canonical or quad tile results");
         }
-    }
 }
 
 inline void run_all_format_prefill() {
@@ -251,47 +252,51 @@ inline void run_all_format_prefill() {
         const auto image = fixture_image(format, outputs, columns);
         const auto bank = reference_rows(image, format, outputs, columns);
         for (bool quad : {false, true}) {
-            if (quad && !gg::supports_quad_storage(format)) continue;
+            if (quad && !gg::supports_quad_storage(format))
+                continue;
             const auto weight = fixture_weight(image, format, outputs, columns, quad);
-            for (auto dtype : {kFloat16, kFloat32}) for (int rows : {33, 79}) {
-                const auto input = test_input(rows, columns).to(kCUDA, dtype);
-                const auto rounded = input.cpu().to(kFloat32).contiguous();
-                const auto target = dtype == kFloat16 ? bank.to(kFloat16).to(kFloat32) : bank;
-                const auto check = [&] {
-                    const auto result = gg::project(weight, input, false).cpu().to(kFloat32).contiguous();
-                    double error = 0, norm = 0;
-                    for (int row = 0; row < rows; ++row) for (int out = 0; out < outputs; ++out) {
-                        double expected = 0, magnitude = 0;
-                        for (int k = 0; k < columns; ++k) {
-                            const double term = double(rounded.data_ptr<float>()[row * columns + k])
-                                * target.data_ptr<float>()[out * columns + k];
-                            expected += term;
-                            magnitude += std::abs(term);
-                        }
-                        const double actual = result.data_ptr<float>()[row * outputs + out];
-                        if (!std::isfinite(actual) || std::abs(actual - expected) > .01 * magnitude + 1e-6)
-                            std::cerr << "GGUF prefill precision format=" << ggml_type_name(format)
-                                << " half=" << (dtype == kFloat16) << " quad=" << quad
-                                << " rows=" << rows << " row=" << row << " column=" << out << '\n';
-                        require(std::isfinite(actual) && std::abs(actual - expected) <= .01 * magnitude + 1e-6,
-                            "GGUF prefill differs from the independent CPU decoder and dot product");
-                        error += (actual - expected) * (actual - expected);
-                        norm += expected * expected;
-                    }
-                    require(error <= 1e-4 * std::max(norm, 1e-30), "GGUF prefill relative L2 error exceeds one percent");
-                    ++cases;
-                };
-                check();
-                if (dtype == kFloat32 && rows == 33 && (format == GGML_TYPE_IQ2_XS || format == GGML_TYPE_Q4_0)) {
-                    const auto source = cuda::current_stream();
-                    cuda::Event ready;
-                    ready.record(source.stream());
-                    const auto other = cuda::stream_from_pool(false, source.device_index());
-                    TYLOINFER_CUDA_CHECK(cudaStreamWaitEvent(other.stream(), ready.get(), 0));
-                    const cuda::StreamGuard guard(other);
+            for (auto dtype : {kFloat16, kFloat32})
+                for (int rows : {33, 79}) {
+                    const auto input = test_input(rows, columns).to(kCUDA, dtype);
+                    const auto rounded = input.cpu().to(kFloat32).contiguous();
+                    const auto target = dtype == kFloat16 ? bank.to(kFloat16).to(kFloat32) : bank;
+                    const auto check = [&] {
+                        const auto result = gg::project(weight, input, false).cpu().to(kFloat32).contiguous();
+                        double error = 0, norm = 0;
+                        for (int row = 0; row < rows; ++row)
+                            for (int out = 0; out < outputs; ++out) {
+                                double expected = 0, magnitude = 0;
+                                for (int k = 0; k < columns; ++k) {
+                                    const double term = double(rounded.data_ptr<float>()[row * columns + k]) *
+                                                        target.data_ptr<float>()[out * columns + k];
+                                    expected += term;
+                                    magnitude += std::abs(term);
+                                }
+                                const double actual = result.data_ptr<float>()[row * outputs + out];
+                                if (!std::isfinite(actual) || std::abs(actual - expected) > .01 * magnitude + 1e-6)
+                                    std::cerr << "GGUF prefill precision format=" << ggml_type_name(format)
+                                              << " half=" << (dtype == kFloat16) << " quad=" << quad << " rows=" << rows
+                                              << " row=" << row << " column=" << out << '\n';
+                                require(std::isfinite(actual) && std::abs(actual - expected) <= .01 * magnitude + 1e-6,
+                                        "GGUF prefill differs from the independent CPU decoder and dot product");
+                                error += (actual - expected) * (actual - expected);
+                                norm += expected * expected;
+                            }
+                        require(error <= 1e-4 * std::max(norm, 1e-30),
+                                "GGUF prefill relative L2 error exceeds one percent");
+                        ++cases;
+                    };
                     check();
+                    if (dtype == kFloat32 && rows == 33 && (format == GGML_TYPE_IQ2_XS || format == GGML_TYPE_Q4_0)) {
+                        const auto source = cuda::current_stream();
+                        cuda::Event ready;
+                        ready.record(source.stream());
+                        const auto other = cuda::stream_from_pool(false, source.device_index());
+                        TYLOINFER_CUDA_CHECK(cudaStreamWaitEvent(other.stream(), ready.get(), 0));
+                        const cuda::StreamGuard guard(other);
+                        check();
+                    }
                 }
-            }
         }
     }
     std::cout << "GGUF all-format FP16/FP32 prefill, quad tails and cross-stream metadata PASS cases=" << cases << '\n';
@@ -307,13 +312,12 @@ inline void check_prefill_precision() {
 inline void check_parallel_projection(cuda::Executor& executor) {
     constexpr int columns = 768;
     const auto device = cuda::current_stream().device_index();
-    std::array<Tensor, 4> weights{
-        std::make_shared<GgmlQuantizedTensor>(
-            fixture_weight(fixture_image(GGML_TYPE_Q6_K, 17, columns), GGML_TYPE_Q6_K, 17, columns)),
-        std::make_shared<GgmlQuantizedTensor>(
-            fixture_weight(fixture_image(GGML_TYPE_IQ3_S, 31, columns), GGML_TYPE_IQ3_S, 31, columns)),
-        test_input(3, columns, .03f, .173f).to(kCUDA, kBFloat16),
-        test_input(5, columns, .03f, .173f).to(kCUDA, kBFloat16)};
+    std::array<Tensor, 4> weights{std::make_shared<GgmlQuantizedTensor>(fixture_weight(
+                                      fixture_image(GGML_TYPE_Q6_K, 17, columns), GGML_TYPE_Q6_K, 17, columns)),
+                                  std::make_shared<GgmlQuantizedTensor>(fixture_weight(
+                                      fixture_image(GGML_TYPE_IQ3_S, 31, columns), GGML_TYPE_IQ3_S, 31, columns)),
+                                  test_input(3, columns, .03f, .173f).to(kCUDA, kBFloat16),
+                                  test_input(5, columns, .03f, .173f).to(kCUDA, kBFloat16)};
     cuda::FfnMode parallel_mode;
     cuda::FfnMode serial_mode;
     serial_mode.serial = true;
@@ -322,45 +326,47 @@ inline void check_parallel_projection(cuda::Executor& executor) {
     auto group = parallel.group(weights);
     std::weak_ptr<cuda::Stream> branch_owner;
     int cases = 0;
-    for (int rows : {2, 3, 4, 1}) for (auto dtype : {kFloat16, kFloat32}) {
-        auto base = test_input(rows, columns, .1f, .173f).to(kCUDA, dtype).reshape({1, rows, columns});
-        auto input = base.clone();
-        cuda::DecodeStream stream;
-        auto scope = stream.enter();
-        cuda::DecodeWindow window(false);
-        std::vector<DenseTensor> output;
-        auto recording = cuda::record_batch_forward(window, stream, scope, output,
-            [&] { return parallel.run(group, input); }, [] {});
-        while (recording.next()) {}
-        require(window.can_enqueue_device_only(), "parallel GGUF projection introduced host graph tasks");
-        if (rows == 1) {
-            require(!executor.branches().empty(), "mixed GGUF and BF16 projection did not use the side stream");
-            const auto owner = executor.branches().side(device).stream().weak_owner();
-            require(!owner.expired(), "parallel projection side stream has no owner");
-            if (!branch_owner.expired())
-                require(branch_owner.lock() == owner.lock(), "projection groups did not reuse their side stream");
-            branch_owner = owner;
-        }
-        if (rows == 1 && dtype == kFloat32) {
-            executor.branches().drain();
-            executor.branches().clear();
-            require(!branch_owner.expired(), "captured projection dropped its branch owner");
-        }
-        for (float amplitude : {.3f, .8f, 1.1f}) {
-            input.copy_(base * amplitude);
-            const auto expected = serial.run(group, input);
-            window.run();
-            require(expected.size() == output.size(), "parallel projection changed output boundaries");
-            for (std::size_t i = 0; i < output.size(); ++i) {
-                const auto actual = output[i].cpu().contiguous();
-                const auto reference = expected[i].cpu().contiguous();
-                require(actual.sizes() == reference.sizes() && actual.scalar_type() == reference.scalar_type()
-                    && std::memcmp(actual.data_ptr(), reference.data_ptr(), actual.nbytes()) == 0,
-                    "parallel projection changed output bytes");
+    for (int rows : {2, 3, 4, 1})
+        for (auto dtype : {kFloat16, kFloat32}) {
+            auto base = test_input(rows, columns, .1f, .173f).to(kCUDA, dtype).reshape({1, rows, columns});
+            auto input = base.clone();
+            cuda::DecodeStream stream;
+            auto scope = stream.enter();
+            cuda::DecodeWindow window(false);
+            std::vector<DenseTensor> output;
+            auto recording = cuda::record_batch_forward(
+                window, stream, scope, output, [&] { return parallel.run(group, input); }, [] {});
+            while (recording.next()) {
             }
-            ++cases;
+            require(window.can_enqueue_device_only(), "parallel GGUF projection introduced host graph tasks");
+            if (rows == 1) {
+                require(!executor.branches().empty(), "mixed GGUF and BF16 projection did not use the side stream");
+                const auto owner = executor.branches().side(device).stream().weak_owner();
+                require(!owner.expired(), "parallel projection side stream has no owner");
+                if (!branch_owner.expired())
+                    require(branch_owner.lock() == owner.lock(), "projection groups did not reuse their side stream");
+                branch_owner = owner;
+            }
+            if (rows == 1 && dtype == kFloat32) {
+                executor.branches().drain();
+                executor.branches().clear();
+                require(!branch_owner.expired(), "captured projection dropped its branch owner");
+            }
+            for (float amplitude : {.3f, .8f, 1.1f}) {
+                input.copy_(base * amplitude);
+                const auto expected = serial.run(group, input);
+                window.run();
+                require(expected.size() == output.size(), "parallel projection changed output boundaries");
+                for (std::size_t i = 0; i < output.size(); ++i) {
+                    const auto actual = output[i].cpu().contiguous();
+                    const auto reference = expected[i].cpu().contiguous();
+                    require(actual.sizes() == reference.sizes() && actual.scalar_type() == reference.scalar_type() &&
+                                std::memcmp(actual.data_ptr(), reference.data_ptr(), actual.nbytes()) == 0,
+                            "parallel projection changed output bytes");
+                }
+                ++cases;
+            }
         }
-    }
     // Dense weights record the branch stream until their last alias is released.
     auto retained = weights.back();
     group = {};
@@ -369,6 +375,7 @@ inline void check_parallel_projection(cuda::Executor& executor) {
     retained = {};
     require(branch_owner.expired(), "parallel projection side stream survived its last weight");
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
-    std::cout << "GGUF mixed parallel projection, changing graph inputs and branch teardown PASS cases=" << cases << '\n';
+    std::cout << "GGUF mixed parallel projection, changing graph inputs and branch teardown PASS cases=" << cases
+              << '\n';
 }
 } // namespace gguf_projection_precision_test

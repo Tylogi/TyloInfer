@@ -30,10 +30,11 @@ inline void verify_routed_startup_profile() {
     std::vector<std::pair<std::uint64_t, std::int64_t>> loaded;
     // Host-only planning invokes no CUDA allocation and limits admission to
     // one complete pair, despite a conflicting checkpoint rank.
-    plan.warm(Device(kCPU), 0, [] { return std::size_t(0); },
-        [&] { return RoutedStartupHostSpace{room, 0}; }, [] { return std::size_t(0); },
+    plan.warm(
+        Device(kCPU), 0, [] { return std::size_t(0); }, [&] { return RoutedStartupHostSpace{room, 0}; },
+        [] { return std::size_t(0); },
         [&](RoutedStartupTier tier, std::uint64_t source, std::span<const std::int64_t> experts,
-                std::span<const DenseTensor> slots) {
+            std::span<const DenseTensor> slots) {
             if (tier != RoutedStartupTier::host || !slots.empty())
                 throw std::runtime_error("profile test unexpectedly allocated a device image");
             for (const auto expert : experts) {
@@ -41,7 +42,8 @@ inline void verify_routed_startup_profile() {
                 sources[source - 1].images[expert].in_host = true;
                 --room;
             }
-        }, 0, [](std::size_t) { throw std::runtime_error("profile test reclaimed a mirror"); });
+        },
+        0, [](std::size_t) { throw std::runtime_error("profile test reclaimed a mirror"); });
     if (loaded != std::vector<std::pair<std::uint64_t, std::int64_t>>{{1, 2}, {2, 2}})
         throw std::runtime_error("explicit profile did not prioritize the complete hottest expert");
 
@@ -54,19 +56,27 @@ inline void verify_routed_startup_profile() {
         } else if (group.front() == 3) {
             if (heat.size() != 2 || !(heat[1] > heat[0]))
                 throw std::runtime_error("canonical layer identity or profile heat differs");
-        } else throw std::runtime_error("unexpected startup group");
+        } else
+            throw std::runtime_error("unexpected startup group");
     });
-    if (registered != 2) throw std::runtime_error("startup profile lost a projection group");
+    if (registered != 2)
+        throw std::runtime_error("startup profile lost a projection group");
 
     for (const bool unknown_layer : {false, true}) {
         auto invalid = profile;
-        if (unknown_layer) invalid.layers[99].ranking = {0};
-        else invalid.layers[7].ranking.push_back(3);
+        if (unknown_layer)
+            invalid.layers[99].ranking = {0};
+        else
+            invalid.layers[7].ranking.push_back(3);
         input.explicit_profile = &invalid;
         bool rejected = false;
-        try { RoutedStartup rejected_plan(sources, input); }
-        catch (const std::runtime_error&) { rejected = true; }
-        if (!rejected) throw std::runtime_error("invalid explicit cache profile was accepted");
+        try {
+            RoutedStartup rejected_plan(sources, input);
+        } catch (const std::runtime_error&) {
+            rejected = true;
+        }
+        if (!rejected)
+            throw std::runtime_error("invalid explicit cache profile was accepted");
     }
 }
 
@@ -82,19 +92,26 @@ inline void verify_routed_required_residency(tyloi::Device device) {
     bank->experts = count;
     bank->expert_bytes = bytes;
     std::vector<std::byte> original(count * bytes);
-    for (std::size_t i = 0; i < original.size(); ++i) original[i] = std::byte((i * 17 + i / bytes) & 255);
+    for (std::size_t i = 0; i < original.size(); ++i)
+        original[i] = std::byte((i * 17 + i / bytes) & 255);
     std::size_t reads = 0;
-    bank->source_id = cache->register_source(bank,
-        [&](std::uint64_t offset, std::byte* destination, std::size_t length) {
-            if (offset > original.size() || length > original.size() - offset)
-                throw std::out_of_range("residency fixture source read exceeds image bank");
-            ++reads;
-            std::memcpy(destination, original.data() + offset, length);
-        }, {});
+    bank->source_id =
+        cache->register_source(bank,
+                               [&](std::uint64_t offset, std::byte* destination, std::size_t length) {
+                                   if (offset > original.size() || length > original.size() - offset)
+                                       throw std::out_of_range("residency fixture source read exceeds image bank");
+                                   ++reads;
+                                   std::memcpy(destination, original.data() + offset, length);
+                               },
+                               {});
     bool rejected = false;
-    try { cache->require_resident(device); }
-    catch (const ResourceExhausted&) { rejected = true; }
-    if (!rejected || reads) throw std::runtime_error("incomplete residency was accepted or read from storage");
+    try {
+        cache->require_resident(device);
+    } catch (const ResourceExhausted&) {
+        rejected = true;
+    }
+    if (!rejected || reads)
+        throw std::runtime_error("incomplete residency was accepted or read from storage");
 
     cache->prime_sources(device, 0, {});
     if (cache->uncovered_bytes(device) || !reads)
@@ -113,17 +130,20 @@ inline void verify_routed_required_residency(tyloi::Device device) {
         images.wait_for_uploads();
         images.retire();
     }
-    if (reads != primed_reads) throw std::runtime_error("required residency reread an available RAM image");
+    if (reads != primed_reads)
+        throw std::runtime_error("required residency reread an available RAM image");
     if (cache->budget() || cache->resident_bytes())
         throw std::runtime_error("source-rejection fixture retained GPU capacity before RAM eviction");
     // The first pass can retire upload owners; the second can evict their
     // former RAM images after the completion references have been released.
     cache->reclaim(SIZE_MAX);
     cache->reclaim(SIZE_MAX);
-    if (!cache->uncovered_bytes(device)) throw std::runtime_error("residency fixture did not evict its RAM images");
+    if (!cache->uncovered_bytes(device))
+        throw std::runtime_error("residency fixture did not evict its RAM images");
     rejected = false;
-    try { (void)cache->prepare(*bank, ids); }
-    catch (const std::runtime_error& error) {
+    try {
+        (void)cache->prepare(*bank, ids);
+    } catch (const std::runtime_error& error) {
         rejected = std::string_view(error.what()).find("required routed residency") != std::string_view::npos;
     }
     if (!rejected || reads != primed_reads)

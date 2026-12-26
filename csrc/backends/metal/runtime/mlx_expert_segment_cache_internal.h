@@ -29,5 +29,5 @@ struct MlxExpertSegmentCache::Plan::Impl {
 using SegmentPlan = MlxExpertSegmentCache::Plan::Impl;
 std::size_t segment_metadata_reservation(std::size_t bytes);
 std::unique_ptr<SegmentPlan> segment_make_plan(std::vector<tyloi::weights::Segments> definitions,
-    const std::function<SegmentPlan::Reader(const std::string&)>& open);
+                                               const std::function<SegmentPlan::Reader(const std::string&)>& open);
 } // namespace tyloi::metal

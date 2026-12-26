@@ -10,19 +10,27 @@ int main(int argc, char** argv) {
         bool fused = true, stream = false;
         for (int i = 1; i < argc; ++i) {
             const std::string arg = argv[i];
-            if (arg == "--unfused") fused = false;
+            if (arg == "--unfused")
+                fused = false;
             else if (arg == "--weights-placement" && i + 1 < argc) {
                 const std::string value = argv[++i];
-                if (value != "stream" && value != "vram") throw std::invalid_argument("weights placement must be stream or vram");
+                if (value != "stream" && value != "vram")
+                    throw std::invalid_argument("weights placement must be stream or vram");
                 stream = value == "stream";
-            }
-            else if ((arg == "--assets" || arg == "--weights") && i + 1 < argc) {
+            } else if ((arg == "--assets" || arg == "--weights") && i + 1 < argc) {
                 auto value = tyloi::path_from_utf8(argv[++i]);
-                if (arg == "--assets") assets = std::move(value); else weights = std::move(value);
-            } else throw std::invalid_argument("usage: tyloinfer-d1-native --assets <HF-directory> [--weights <HF-directory-or-GGUF>] [--weights-placement stream|vram] [--unfused]");
+                if (arg == "--assets")
+                    assets = std::move(value);
+                else
+                    weights = std::move(value);
+            } else
+                throw std::invalid_argument("usage: tyloinfer-d1-native --assets <HF-directory> [--weights "
+                                            "<HF-directory-or-GGUF>] [--weights-placement stream|vram] [--unfused]");
         }
-        if (assets.empty()) throw std::invalid_argument("d1 native requires local configuration assets");
-        if (weights.empty()) weights = assets;
+        if (assets.empty())
+            throw std::invalid_argument("d1 native requires local configuration assets");
+        if (weights.empty())
+            weights = assets;
         mfq::models::lfm3::d1::Input input(assets, weights);
         mfq::models::lfm3::d1::Engine engine(input, fused, stream);
         std::cout << engine.ready().dump() << std::endl;

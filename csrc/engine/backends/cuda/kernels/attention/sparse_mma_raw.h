@@ -25,9 +25,8 @@ struct Plan {
 };
 
 /** Plan the original stream-K launch on the current CUDA device. */
-Plan plan(int batch, int tokens, int heads, int kv_heads, int max_seq,
-          int selected, int width, int value_width, bool hot,
-          bool native_selection = false, bool resolved_hot = false);
+Plan plan(int batch, int tokens, int heads, int kv_heads, int max_seq, int selected, int width, int value_width,
+          bool hot, bool native_selection = false, bool resolved_hot = false);
 
 // The selected kernel reads complete device-dependent MMA key tiles.
 int selection_alignment(int width, int value_width, int device);
@@ -39,10 +38,9 @@ struct WindowRows {
 };
 
 /** Launch into caller-owned float output and workspace on the supplied stream. */
-void launch(const Plan& plan, const void* query, const void* key, const void* value,
-            const int32_t* indices, const void* mask, const float* sinks,
-            const void* positions, const int64_t query_strides[4], bool query_half, bool query_contiguous,
-            bool positions_i64, int causal_columns, Hot hot, float scale,
-            float* output, void* workspace, std::size_t workspace_bytes,
-            bool gated, cudaStream_t stream, WindowRows window = {});
-}
+void launch(const Plan& plan, const void* query, const void* key, const void* value, const int32_t* indices,
+            const void* mask, const float* sinks, const void* positions, const int64_t query_strides[4],
+            bool query_half, bool query_contiguous, bool positions_i64, int causal_columns, Hot hot, float scale,
+            float* output, void* workspace, std::size_t workspace_bytes, bool gated, cudaStream_t stream,
+            WindowRows window = {});
+} // namespace tyloi::cuda::sparse_mma_raw

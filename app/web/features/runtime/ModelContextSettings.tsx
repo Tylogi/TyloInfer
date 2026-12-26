@@ -5,12 +5,22 @@ import { runtimeApi } from '../../shared/api/resources/runtime';
 import { toast } from '../../stores/toastStore';
 import { useModelCacheProfiles } from '../models/useModelCacheProfiles';
 import { ModelContextSettingsView } from '@shared/features/runtime/ModelContextSettingsView';
-interface ModelContextSettingsProps { scope?: 'all' | 'global' | 'model'; modelName?: string }
+interface ModelContextSettingsProps {
+  scope?: 'all' | 'global' | 'model';
+  modelName?: string;
+}
 
 export function ModelContextSettings({ scope = 'all', modelName }: ModelContextSettingsProps) {
   const runtimeState = useRuntime();
   const connectionScope = useConnectionScope();
-  const jobs = useJobStore(state => state.jobs);
-  return <ModelContextSettingsView scope={scope} modelName={modelName} runtimeState={runtimeState} jobs={jobs}
-    services={{ runtimeApi, connectionScope, toast, useModelCacheProfiles }} />;
+  const jobs = useJobStore((state) => state.jobs);
+  return (
+    <ModelContextSettingsView
+      scope={scope}
+      modelName={modelName}
+      runtimeState={runtimeState}
+      jobs={jobs}
+      services={{ runtimeApi, connectionScope, toast, useModelCacheProfiles }}
+    />
+  );
 }

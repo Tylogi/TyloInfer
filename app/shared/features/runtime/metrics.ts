@@ -1,6 +1,3 @@
-
-
-
 export interface PrefillMetricLike {
   prompt_tokens?: number;
   prefill_tokens?: number;
@@ -11,7 +8,6 @@ export interface PrefillMetricLike {
   complete_prefill_ms?: number;
   complete_prefill_tps?: number;
 }
-
 
 export function displayPrefillMetric(metrics?: PrefillMetricLike | null): {
   milliseconds: number | undefined;
@@ -39,7 +35,6 @@ export function displayPrefillMetric(metrics?: PrefillMetricLike | null): {
         : undefined,
   };
 }
-
 
 export function preferPositiveMetric(primary: unknown, fallback: unknown): number | undefined {
   const preferred = Number(primary);

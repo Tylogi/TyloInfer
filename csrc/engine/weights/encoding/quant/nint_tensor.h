@@ -10,11 +10,9 @@ namespace tyloi {
 
 // NINT: integer codes with per-row bit widths and sub-group/neuron scales.
 class NintTensor final : public EncodedTensor {
-    std::shared_ptr<EncodedTensor> cloned() const override {
-        return std::make_shared<NintTensor>(*this);
-    }
+    std::shared_ptr<EncodedTensor> cloned() const override { return std::make_shared<NintTensor>(*this); }
 
-public:
+  public:
     DenseTensor q_packed;
     DenseTensor row_q_bits;
     DenseTensor row_q_bit_offsets;
@@ -45,12 +43,12 @@ public:
 
     // payload and its zero-point scale are required.
     std::vector<const DenseTensor*> buffers() const override {
-        if (q8_zero) return {&q_packed, &q8_zero_scale};
-        return {&q_packed, &row_q_bits, &row_q_bit_offsets, &sub_scale,
-                &sub_min, &neuron_scale, &neuron_min};
+        if (q8_zero)
+            return {&q_packed, &q8_zero_scale};
+        return {&q_packed, &row_q_bits, &row_q_bit_offsets, &sub_scale, &sub_min, &neuron_scale, &neuron_min};
     }
 
-protected:
+  protected:
     const DenseTensor& primary() const override { return q_packed; }
     // With q8_zero the row/sub-group streams are absent; only the packed
     std::int64_t logical_rows() const override { return out; }

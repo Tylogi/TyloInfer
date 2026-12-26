@@ -122,60 +122,46 @@ from the same build together. Both executables load their CUDA code from this DL
 
 ### App
 
-Run these commands from the repository root after installing dependencies.
-The [base TypeScript configuration](../../app/tsconfig.json) checks the server,
-desktop, inference code and plugins, including Client TSX views. The
-[web configuration](../../app/tsconfig.web.json) extends coverage to the rest of
-the app, tests and build scripts. The Node build emits just the server, desktop
-and plugin host entry points and their imports.
+Run these commands from the repository root. Make installs app dependencies
+from the frozen lockfile when needed.
+
+| Command | TypeScript action |
+| --- | --- |
+| `make check [ts\|cpp]` | Run `pnpm typecheck` and `pnpm lint` in `app/`. |
+| `make lint [ts\|cpp]` | Run ESLint. |
+| `make format [ts\|cpp]` | Write all files matched by the app's Prettier script. Add `CHECK=1` (or `CHECK=true`) for a read-only check. |
+
+With no selector, each command runs the TypeScript action and prints the C++
+TODO notice. Use `ts` to run only the app action. The `cpp` selector prints the
+notice and exits successfully without running any checks.
+
+```sh
+make check ts
+make lint ts
+make format ts CHECK=1
+make format ts
+```
+
+One [strict TypeScript project](../../app/tsconfig.json) covers the server,
+desktop, plugins, shared code, Studio, tests and build scripts. The
+[Node build](../../app/build-node.ts) selects the Node entry points and
+their dependencies and emits them directly under `app/dist/`.
+
+[ESLint](../../app/eslint.config.mjs) uses the type-checked recommended rules
+from `typescript-eslint`, React Hooks, DOM and accessibility checks. The
+[layer rule](../../app/lint/layers.ts) checks resolved imports across all five
+app layers outside tests. The Wiki Stage 2 TODO tracks the remaining warnings.
+Use `pnpm --dir app lint:fix <path-relative-to-app>` (for example
+`pnpm --dir app lint:fix server/main.ts`) for targeted fixes and
+`pnpm --dir app test:lint` to test the layer rule.
 
 ```sh
 pnpm --dir app typecheck
-pnpm --dir app check:types
 pnpm --dir app lint
-pnpm --dir app test:lint
-pnpm --dir app format:check
 pnpm --dir app test
 ```
 
-`typecheck` runs the TypeScript compiler. [ESLint](../../app/eslint.config.mjs)
-checks TypeScript, React Hooks, accessibility and imports between app layers.
-Run `pnpm --dir app exec eslint path/to/file.ts` to inspect one file.
-`check:types` runs just the [type rules](../../app/lint/types.mjs) included
-in `lint`. Run `test:lint` to exercise the rules against a small test project.
-
-Preview automatic fixes on a file first. Some fixes can change TypeScript
-assignability, for example when converting a type alias to an interface.
-Review the diff and run both checks after applying fixes.
-
-```sh
-pnpm --dir app lint --fix-dry-run --format json path/to/file.ts
-pnpm --dir app lint --fix path/to/file.ts
-pnpm --dir app lint
-pnpm --dir app typecheck
-```
-
-The CLI defers the two project-wide reviews (`local/prefer-inference` and
-`local/review-type-shapes`) during `--fix` and `--fix-dry-run`. Neither rule
-edits files. Running them after fixes avoids rescanning the project for each
-edit. Both `lint` and `check:types` include these reviews in read-only mode.
-
-Inline object types in parameters are errors, including destructured props,
-arrays and unions. Object defaults and return types are allowed. Prefer contextual
-inference, then reuse an existing type. Name a distinct input contract when needed.
-ESLint also rejects trivially inferred annotations, unnecessary generic constraints
-and duplicate union or intersection members.
-
-Warnings flag potential issues for review, including single-use parameter types,
-duplicate object shapes, redundant utility types and unsafe assertions. The
-[inference check](../../app/lint/inference.ts) removes annotations in memory in
-one batch and compares inferred types. Edits can affect one another, so review
-each suggestion separately. The check never rewrites files.
-
-`format:check` reports differences from the [Prettier configuration](../../app/.prettierrc.json).
-Run `pnpm --dir app format` to rewrite all matching files.
-
-The app test command builds the plugin and runs server, Studio, plugin and desktop tests.
+The app test command builds the plugin and runs lint, server, Studio, plugin and desktop tests.
 For browser smoke tests, install Playwright Chromium and run the following commands.
 
 ```sh
@@ -427,7 +413,7 @@ Everything else is the developer's own environment policy, not the repository's.
 
 | Block | Entries |
 | --- | --- |
-| Node | `node_modules/`, `.pnpm-store/` |
+| Node | `node_modules/`, `.pnpm-store/`, `.eslintcache` |
 | Native build | `CMakeFiles/`, `CMakeCache.txt`, `cmake_install.cmake`, `compile_commands.json`, `*.o`, `*.obj`, `*.a`, `*.lib`, `*.dll`, `*.dylib`, `*.so`, `*.metallib` |
 | Optional project-local runtime output | `.tyloinfer/` |
 | Editors and OS | `.idea/`, `.vscode/`, `*.swp`, `*.swo`, `*~`, `.DS_Store`, `Thumbs.db`, `desktop.ini` |

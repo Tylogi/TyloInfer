@@ -75,15 +75,12 @@ constexpr const char* kConfig = R"JSON(
 void test_config_contract() {
     const auto config = tyloi::metal::Qwen4Config::from_json(kConfig);
     require(config.model_type == "qwen4_exp", "outer model type mismatch");
-    require(
-        config.text_model_type == "qwen4_exp_text",
-        "text model type mismatch");
+    require(config.text_model_type == "qwen4_exp_text", "text model type mismatch");
     require(config.hidden_size == 16, "hidden size mismatch");
     require(config.num_hidden_layers == 4, "layer count mismatch");
     require(config.rotary_dim == 2, "rotary dimension mismatch");
     require(config.layer_types.size() == 4, "layer schedule mismatch");
-    require(config.ple_layer_ids == std::vector<std::int64_t>{2},
-        "PLE schedule mismatch");
+    require(config.ple_layer_ids == std::vector<std::int64_t>{2}, "PLE schedule mismatch");
     require(config.eos_token_id == 7, "EOS token mismatch");
     require(config.mtp_num_hidden_layers == 1, "MTP layer count mismatch");
     require(!config.output_gate_silu, "sigmoid output gate mismatch");
@@ -93,8 +90,7 @@ void test_invalid_schedule_is_rejected() {
     std::string invalid(kConfig);
     const auto marker = invalid.find("\"full_attention\"");
     require(marker != std::string::npos, "test schedule marker is absent");
-    invalid.replace(marker, std::string("\"full_attention\"").size(),
-        "\"linear_attention\"");
+    invalid.replace(marker, std::string("\"full_attention\"").size(), "\"linear_attention\"");
     try {
         (void)tyloi::metal::Qwen4Config::from_json(invalid);
     } catch (const std::runtime_error&) {
@@ -107,21 +103,24 @@ void test_vision_config() {
     auto root = nlohmann::json::parse(kConfig);
     root["image_token_id"] = 5;
     root["video_token_id"] = 6;
-    root["vision_config"] = {
-        {"hidden_size", 8}, {"intermediate_size", 16}, {"depth", 1},
-        {"num_heads", 2}, {"patch_size", 2}, {"temporal_patch_size", 1},
-        {"spatial_merge_size", 2}, {"out_hidden_size", 16},
-        {"num_position_embeddings", 16}};
+    root["vision_config"] = {{"hidden_size", 8},        {"intermediate_size", 16}, {"depth", 1},
+                             {"num_heads", 2},          {"patch_size", 2},         {"temporal_patch_size", 1},
+                             {"spatial_merge_size", 2}, {"out_hidden_size", 16},   {"num_position_embeddings", 16}};
     const auto config = tyloi::metal::Qwen4Config::from_json(root.dump());
     require(config.vision && config.vision->depth == 1, "vision config missing");
     require(config.image_token_id == 5 && config.video_token_id == 6, "media IDs mismatch");
     for (const auto invalid : {"width", "token"}) {
         auto other = root;
-        if (std::string_view(invalid) == "width") other["vision_config"]["out_hidden_size"] = 32;
-        else other["image_token_id"] = 32;
+        if (std::string_view(invalid) == "width")
+            other["vision_config"]["out_hidden_size"] = 32;
+        else
+            other["image_token_id"] = 32;
         bool rejected = false;
-        try { (void)tyloi::metal::Qwen4Config::from_json(other.dump()); }
-        catch (const std::exception&) { rejected = true; }
+        try {
+            (void)tyloi::metal::Qwen4Config::from_json(other.dump());
+        } catch (const std::exception&) {
+            rejected = true;
+        }
         require(rejected, "invalid vision geometry or media ID accepted");
     }
 }

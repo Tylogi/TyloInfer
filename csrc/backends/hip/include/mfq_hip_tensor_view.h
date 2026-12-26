@@ -36,21 +36,21 @@ inline constexpr std::size_t kMaximumTensorRank = 8;
 
 constexpr std::size_t scalar_size(ScalarType type) {
     switch (type) {
-        case ScalarType::boolean:
-        case ScalarType::uint8:
-        case ScalarType::int8:
-        case ScalarType::float8_e4m3fn:
-            return 1;
-        case ScalarType::int16:
-        case ScalarType::float16:
-        case ScalarType::bfloat16:
-            return 2;
-        case ScalarType::int32:
-        case ScalarType::float32:
-            return 4;
-        case ScalarType::int64:
-        case ScalarType::float64:
-            return 8;
+    case ScalarType::boolean:
+    case ScalarType::uint8:
+    case ScalarType::int8:
+    case ScalarType::float8_e4m3fn:
+        return 1;
+    case ScalarType::int16:
+    case ScalarType::float16:
+    case ScalarType::bfloat16:
+        return 2;
+    case ScalarType::int32:
+    case ScalarType::float32:
+        return 4;
+    case ScalarType::int64:
+    case ScalarType::float64:
+        return 8;
     }
     return 0;
 }
@@ -95,8 +95,7 @@ struct TensorView {
         std::int64_t result = 1;
         for (std::size_t index = 0; index < rank; ++index) {
             if (sizes[index] < 0 ||
-                (sizes[index] != 0 &&
-                 result > std::numeric_limits<std::int64_t>::max() / sizes[index])) {
+                (sizes[index] != 0 && result > std::numeric_limits<std::int64_t>::max() / sizes[index])) {
                 throw std::overflow_error("tensor element count overflow");
             }
             result *= sizes[index];
@@ -107,9 +106,7 @@ struct TensorView {
     std::size_t nbytes() const {
         const auto elements = numel();
         const auto width = scalar_size(scalar_type);
-        if (elements < 0 ||
-            static_cast<std::uint64_t>(elements) >
-                std::numeric_limits<std::size_t>::max() / width) {
+        if (elements < 0 || static_cast<std::uint64_t>(elements) > std::numeric_limits<std::size_t>::max() / width) {
             throw std::overflow_error("tensor byte count overflow");
         }
         return static_cast<std::size_t>(elements) * width;
@@ -127,12 +124,9 @@ struct TensorView {
         return true;
     }
 
-    template <typename T>
-    T* data_as() const noexcept {
-        return static_cast<T*>(data);
-    }
+    template <typename T> T* data_as() const noexcept { return static_cast<T*>(data); }
 
-private:
+  private:
     std::size_t normalize_dimension(std::int64_t dimension) const {
         const auto normalized = dimension < 0 ? dimension + rank : dimension;
         if (normalized < 0 || normalized >= rank) {
@@ -142,11 +136,8 @@ private:
     }
 };
 
-inline TensorView make_contiguous_view(
-    void* data,
-    std::span<const std::int64_t> shape,
-    ScalarType scalar_type,
-    Device device) {
+inline TensorView make_contiguous_view(void* data, std::span<const std::int64_t> shape, ScalarType scalar_type,
+                                       Device device) {
     if (shape.size() > kMaximumTensorRank) {
         throw std::invalid_argument("tensor rank exceeds the native CUDA ABI limit");
     }
@@ -163,8 +154,7 @@ inline TensorView make_contiguous_view(
         }
         result.sizes[index] = shape[index];
         result.strides[index] = stride;
-        if (shape[index] != 0 &&
-            stride > std::numeric_limits<std::int64_t>::max() / shape[index]) {
+        if (shape[index] != 0 && stride > std::numeric_limits<std::int64_t>::max() / shape[index]) {
             throw std::overflow_error("tensor stride overflow");
         }
         stride *= shape[index];
@@ -172,9 +162,7 @@ inline TensorView make_contiguous_view(
     return result;
 }
 
-inline TensorView reshape_view(
-    const TensorView& source,
-    std::span<const std::int64_t> requested_shape) {
+inline TensorView reshape_view(const TensorView& source, std::span<const std::int64_t> requested_shape) {
     if (!source.is_contiguous()) {
         throw std::invalid_argument("reshape_view requires contiguous storage");
     }
@@ -197,8 +185,7 @@ inline TensorView reshape_view(
         if (extent < 0) {
             throw std::invalid_argument("reshape extent must be non-negative or -1");
         }
-        if (extent != 0 &&
-            known_elements > std::numeric_limits<std::int64_t>::max() / extent) {
+        if (extent != 0 && known_elements > std::numeric_limits<std::int64_t>::max() / extent) {
             throw std::overflow_error("reshape element count overflow");
         }
         known_elements *= extent;
@@ -214,17 +201,11 @@ inline TensorView reshape_view(
         throw std::invalid_argument("reshape changes the tensor element count");
     }
 
-    return make_contiguous_view(
-        source.data,
-        resolved,
-        source.scalar_type,
-        source.device);
+    return make_contiguous_view(source.data, resolved, source.scalar_type, source.device);
 }
 
-inline TensorView transpose_view(
-    const TensorView& source,
-    std::int64_t first_dimension,
-    std::int64_t second_dimension) {
+inline TensorView transpose_view(const TensorView& source, std::int64_t first_dimension,
+                                 std::int64_t second_dimension) {
     auto result = source;
     auto normalize = [&](std::int64_t dimension) -> std::size_t {
         const auto normalized = dimension < 0 ? dimension + source.rank : dimension;
@@ -240,4 +221,4 @@ inline TensorView transpose_view(
     return result;
 }
 
-}  // namespace mfq::cuda
+} // namespace mfq::cuda

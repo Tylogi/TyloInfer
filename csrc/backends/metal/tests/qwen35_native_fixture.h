@@ -21,7 +21,7 @@ inline std::unique_ptr<models::qwen35::Model> qwen35_model(int hidden = 32, int 
     const Device device{DeviceType::metal, 0};
     const auto weights = [](mx::Shape shape, float phase, float scale = .04f) {
         const auto size = std::accumulate(shape.begin(), shape.end(), std::size_t{1},
-            [](auto count, int width) { return count * std::size_t(width); });
+                                          [](auto count, int width) { return count * std::size_t(width); });
         std::vector<float> values(size);
         for (std::size_t i = 0; i < size; ++i)
             values[i] = scale * std::sin(float(i) * .071f + phase);
@@ -70,7 +70,7 @@ inline std::unique_ptr<models::qwen35::Model> qwen35_model(int hidden = 32, int 
     full.attention.attn_norm = norm(hidden);
     full.attention.q_norm = full.attention.k_norm = norm(hidden);
     full.attention.qkv = {weights({hidden, hidden}, 1.1f), weights({hidden, hidden}, 1.7f),
-        weights({hidden, hidden}, 2.3f)};
+                          weights({hidden, hidden}, 2.3f)};
     full.attention.o = weights({hidden, hidden}, 2.9f);
     full.ffn_norm = norm(hidden);
     full.ffn = mlp(3.1f);
@@ -84,7 +84,7 @@ inline std::unique_ptr<models::qwen35::Model> qwen35_model(int hidden = 32, int 
     linear.attention.attn_norm = norm(hidden);
     linear.attention.linear_norm = norm(hidden);
     linear.attention.in_proj = {weights({channels, hidden}, 3.7f), weights({hidden, hidden}, 4.1f),
-        weights({1, hidden}, 4.7f), weights({1, hidden}, 5.3f)};
+                                weights({1, hidden}, 4.7f), weights({1, hidden}, 5.3f)};
     std::vector<float> convolution(channels * 4);
     for (int channel = 0; channel < channels; ++channel) {
         convolution[channel * 4] = .04f;

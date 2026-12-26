@@ -7,7 +7,8 @@ export function isNativePhaseLoad(job: JobProgress): boolean {
 
 /** Describe native load progress and the deferred cancellation boundary. */
 export function nativeLoadPhase(job: JobProgress, tr: (zh: string, en: string) => string): string {
-  if (job.status === 'cancelling') return tr('等待原生加载返回后取消', 'Cancelling after native loading returns');
+  if (job.status === 'cancelling')
+    return tr('等待原生加载返回后取消', 'Cancelling after native loading returns');
   if (job.status === 'queued') return tr('排队中', 'Queued');
   const phases: Record<string, string> = {
     resolving: tr('解析模型', 'Resolving model'),

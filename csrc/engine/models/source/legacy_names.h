@@ -30,9 +30,7 @@ struct Names {
 // The sole backend-neutral C++ name compatibility boundary. Runtime loaders
 // ask only for canonical names; this view aliases them to records from older
 // MFQ files without copying tensor blobs.
-Names legacy_names(
-    std::string_view artifact_architecture,
-    std::string_view model_config_json,
-    const std::vector<std::string>& stored_names);
+Names legacy_names(std::string_view artifact_architecture, std::string_view model_config_json,
+                   const std::vector<std::string>& stored_names);
 
 } // namespace tyloi::models

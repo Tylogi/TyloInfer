@@ -26,8 +26,7 @@ Event::~Event() noexcept {
     }
 }
 
-Event::Event(Event&& other) noexcept
-    : device_(other.device_), event_(std::exchange(other.event_, nullptr)) {}
+Event::Event(Event&& other) noexcept : device_(other.device_), event_(std::exchange(other.event_, nullptr)) {}
 
 Event& Event::operator=(Event&& other) noexcept {
     if (this != &other) {
@@ -62,8 +61,7 @@ Stream::Stream(int device, unsigned flags) : device_(device) {
 
 Stream::Stream(int device, unsigned flags, int priority) : device_(device) {
     DeviceGuard guard(device_);
-    TYLOINFER_NATIVE_CUDA_CHECK(
-        cudaStreamCreateWithPriority(&stream_, flags, priority));
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamCreateWithPriority(&stream_, flags, priority));
 }
 
 Stream::~Stream() noexcept {
@@ -72,8 +70,7 @@ Stream::~Stream() noexcept {
     }
 }
 
-Stream::Stream(Stream&& other) noexcept
-    : device_(other.device_), stream_(std::exchange(other.stream_, nullptr)) {}
+Stream::Stream(Stream&& other) noexcept : device_(other.device_), stream_(std::exchange(other.stream_, nullptr)) {}
 
 Stream& Stream::operator=(Stream&& other) noexcept {
     if (this != &other) {
@@ -96,4 +93,4 @@ void Stream::wait(const Event& event) const {
     TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(stream_, event.get(), 0));
 }
 
-}  // namespace tyloi::cuda
+} // namespace tyloi::cuda

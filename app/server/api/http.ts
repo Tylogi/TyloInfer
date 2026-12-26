@@ -1,7 +1,7 @@
-import { once } from "node:events";
-import type { FastifyReply, FastifyRequest } from "fastify";
+import { once } from 'node:events';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 
-declare module "fastify" {
+declare module 'fastify' {
   interface FastifyRequest {
     http: HttpRequest;
   }
@@ -16,10 +16,10 @@ export class HttpRequest {
   constructor(request: FastifyRequest, reply: FastifyReply) {
     this.request = request;
     this.reply = reply;
-    this.url = new URL(request.url, "http://localhost");
+    this.url = new URL(request.url, 'http://localhost');
     const controller = new AbortController();
     this.signal = controller.signal;
-    reply.raw.once("close", () => {
+    reply.raw.once('close', () => {
       if (!reply.raw.writableFinished) controller.abort();
     });
   }
@@ -27,14 +27,14 @@ export class HttpRequest {
   private stream() {
     if (!this.reply.raw.headersSent)
       this.reply.raw.writeHead(200, {
-        "content-type": "text/event-stream; charset=utf-8",
-        "cache-control": "no-store",
-        "x-accel-buffering": "no",
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-accel-buffering': 'no',
       });
   }
 
   private encodeEvent(name: string, value: unknown, id?: string): string {
-    return `${id === undefined ? "" : `id: ${id}\n`}event: ${name}\ndata: ${JSON.stringify(value)}\n\n`;
+    return `${id === undefined ? '' : `id: ${id}\n`}event: ${name}\ndata: ${JSON.stringify(value)}\n\n`;
   }
 
   async event(name: string, value: unknown, id?: string, signal = this.signal): Promise<void> {
@@ -49,7 +49,7 @@ export class HttpRequest {
 
   async data(value: unknown, signal = this.signal): Promise<void> {
     await this.write(
-      `data: ${typeof value === "string" ? value : JSON.stringify(value)}\n\n`,
+      `data: ${typeof value === 'string' ? value : JSON.stringify(value)}\n\n`,
       signal,
     );
   }
@@ -59,7 +59,7 @@ export class HttpRequest {
     this.stream();
     if (this.reply.raw.write(value)) return;
     try {
-      await once(this.reply.raw, "drain", { signal });
+      await once(this.reply.raw, 'drain', { signal });
     } catch (error) {
       signal.throwIfAborted();
       throw error;

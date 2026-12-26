@@ -5,9 +5,8 @@
 namespace tyloi::models {
 
 class GgufSource final : public ModelSource {
-public:
-    explicit GgufSource(const std::filesystem::path& path,
-                        std::vector<std::filesystem::path> companions = {});
+  public:
+    explicit GgufSource(const std::filesystem::path& path, std::vector<std::filesystem::path> companions = {});
     ~GgufSource() override;
     const std::vector<std::filesystem::path>& source_paths() const noexcept override;
     std::string_view architecture() const noexcept override;
@@ -16,8 +15,8 @@ public:
     const HadamardTransforms* hadamard_transforms() const noexcept override;
     const std::vector<TensorMetadata>& tensors() const noexcept override;
     const TensorMetadata* find_tensor(std::string_view name) const noexcept override;
-    void read_range_into(std::string_view name, std::uint64_t offset,
-                         std::byte* destination, std::size_t size) const override;
+    void read_range_into(std::string_view name, std::uint64_t offset, std::byte* destination,
+                         std::size_t size) const override;
     TensorReader tensor_reader(std::string_view name) const override;
     TensorReader mapped_tensor_reader(std::string_view name) const override;
     TensorBatchReader mapped_tensor_batch_reader(std::string_view name) const override;
@@ -30,7 +29,7 @@ public:
     std::vector<std::byte> read_asset(std::string_view name) const override;
     std::optional<ModelGraph> model_graph() const override;
 
-private:
+  private:
     struct Impl;
     std::shared_ptr<Impl> impl_;
 };

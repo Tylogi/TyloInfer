@@ -8,7 +8,7 @@
 
 namespace jinja {
 
-static void string_replace_all(std::string & s, const std::string & search, const std::string & replace) {
+static void string_replace_all(std::string& s, const std::string& search, const std::string& replace) {
     if (search.empty()) {
         return;
     }
@@ -26,7 +26,7 @@ static void string_replace_all(std::string & s, const std::string & search, cons
 }
 
 // for displaying source code around error position
-static std::string peak_source(const std::string & source, size_t pos, size_t max_peak_chars = 40) {
+static std::string peak_source(const std::string& source, size_t pos, size_t max_peak_chars = 40) {
     if (source.empty()) {
         return "(no source available)";
     }
@@ -41,7 +41,8 @@ static std::string peak_source(const std::string & source, size_t pos, size_t ma
     return output;
 }
 
-static std::string fmt_error_with_source(const std::string & tag, const std::string & msg, const std::string & source, size_t pos) {
+static std::string fmt_error_with_source(const std::string& tag, const std::string& msg, const std::string& source,
+                                         size_t pos) {
     std::ostringstream oss;
     oss << tag << ": " << msg << "\n";
     oss << peak_source(source, pos);
@@ -63,7 +64,7 @@ struct hasher {
     size_t state = seed;
 
     hasher() = default;
-    hasher(const std::type_info & type_inf) noexcept {
+    hasher(const std::type_info& type_inf) noexcept {
         const auto type_hash = type_inf.hash_code();
         update(&type_hash, sizeof(type_hash));
     }
@@ -72,8 +73,8 @@ struct hasher {
     //   - update is not associative: update(a).update(b) != update(b).update(a)
     //   - update(a ~ b) == update(a).update(b) with ~ as concatenation operator --> useful for streaming
     //   - update("", 0) --> state unchanged with empty input
-    hasher& update(void const * bytes, size_t len) noexcept {
-        const uint8_t * c = static_cast<uint8_t const *>(bytes);
+    hasher& update(void const* bytes, size_t len) noexcept {
+        const uint8_t* c = static_cast<uint8_t const*>(bytes);
         if (len == 0) {
             return *this;
         }
@@ -109,9 +110,7 @@ struct hasher {
     }
 
     // convenience function for testing only
-    hasher& update(const std::string & s) noexcept {
-        return update(s.data(), s.size());
-    }
+    hasher& update(const std::string& s) noexcept { return update(s.data(), s.size()); }
 
     // finalize and get the hash value
     // note: after calling digest, the hasher state is modified, do not call update() again
@@ -128,18 +127,14 @@ struct hasher {
         return state;
     }
 
-private:
+  private:
     // IMPORTANT: block must have at least block_size bytes
-    void update_block(const uint8_t * block) noexcept {
-        size_t blk = static_cast<uint32_t>(block[0])
-                    | (static_cast<uint32_t>(block[1]) << 8)
-                    | (static_cast<uint32_t>(block[2]) << 16)
-                    | (static_cast<uint32_t>(block[3]) << 24);
+    void update_block(const uint8_t* block) noexcept {
+        size_t blk = static_cast<uint32_t>(block[0]) | (static_cast<uint32_t>(block[1]) << 8) |
+                     (static_cast<uint32_t>(block[2]) << 16) | (static_cast<uint32_t>(block[3]) << 24);
         if constexpr (block_size == 8) {
-            blk = blk | (static_cast<uint64_t>(block[4]) << 32)
-                      | (static_cast<uint64_t>(block[5]) << 40)
-                      | (static_cast<uint64_t>(block[6]) << 48)
-                      | (static_cast<uint64_t>(block[7]) << 56);
+            blk = blk | (static_cast<uint64_t>(block[4]) << 32) | (static_cast<uint64_t>(block[5]) << 40) |
+                  (static_cast<uint64_t>(block[6]) << 48) | (static_cast<uint64_t>(block[7]) << 56);
         }
         state ^= blk;
         state *= prime;

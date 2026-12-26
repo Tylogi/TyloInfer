@@ -1,46 +1,45 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import type { Listing } from '../../shared/views/directories.ts';
-import test from "node:test";
-import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rm, mkdir, realpath, readdir } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { fileURLToPath } from "node:url";
-import { Database } from "../../shared/inference/db/database.ts";
-import { Models } from "../../shared/inference/models/models.ts";
-import { maxInFlightRequests } from "../../shared/inference/models/admission.ts";
-import { Sessions } from "../sessions/sessions.ts";
-import { Media } from "../../shared/inference/media/media.ts";
-import { Downloads } from "../../shared/inference/models/downloads/index.ts";
-import { Hub } from "../../shared/inference/models/hub.ts";
-import { Api } from "../api/server.ts";
-import { HttpRequest } from "../api/http.ts";
-import { servingView } from "../../shared/views/telemetry.ts";
-import { request as httpRequest } from "node:http";
-import { createConnection } from "node:net";
-import { once } from "node:events";
-import { WebSocket } from "ws";
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, writeFile, rm, mkdir, realpath, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { Database } from '../../shared/inference/db/database.ts';
+import { Models } from '../../shared/inference/models/models.ts';
+import { maxInFlightRequests } from '../../shared/inference/models/admission.ts';
+import { Sessions } from '../sessions/sessions.ts';
+import { Media } from '../../shared/inference/media/media.ts';
+import { Downloads } from '../../shared/inference/models/downloads/index.ts';
+import { Hub } from '../../shared/inference/models/hub.ts';
+import { Api } from '../api/server.ts';
+import { HttpRequest } from '../api/http.ts';
+import { servingView } from '../../shared/views/telemetry.ts';
+import { request as httpRequest } from 'node:http';
+import { createConnection } from 'node:net';
+import { once } from 'node:events';
+import { WebSocket } from 'ws';
 
 async function fixture(token?: string, existing?: string) {
-  const directory = existing ?? await mkdtemp(join(tmpdir(), "tylo-api-"));
-  const database = new Database(join(directory, "server.sqlite"));
-  const media = new Media(database, join(directory, "media"));
-  if (!existing) await writeFile(join(directory, "fixture.gguf"), "GGUFweights");
+  const directory = existing ?? (await mkdtemp(join(tmpdir(), 'tylo-api-')));
+  const database = new Database(join(directory, 'server.sqlite'));
+  const media = new Media(database, join(directory, 'media'));
+  if (!existing) await writeFile(join(directory, 'fixture.gguf'), 'GGUFweights');
   const models = new Models(database, {
     roots: [directory],
     executable: process.execPath,
-    runtimeArguments: [
-      fileURLToPath(new URL("./fixtures/engine.mjs", import.meta.url)),
-    ],
+    runtimeArguments: [fileURLToPath(new URL('./fixtures/engine.mjs', import.meta.url))],
     maxRequests: 2,
     startupTimeoutMs: 3000,
     cancelTimeoutMs: 500,
   });
   const sessions = new Sessions(database, media);
-  const downloads = new Downloads(database, join(directory, "downloads"));
-  const web = join(directory, "web");
+  const downloads = new Downloads(database, join(directory, 'downloads'));
+  const web = join(directory, 'web');
   if (!existing) {
     await mkdir(web);
-    await writeFile(join(web, "index.html"), "<html>Studio</html>");
+    await writeFile(join(web, 'index.html'), '<html>Studio</html>');
   }
   const hub = new Hub();
   const api = new Api({
@@ -53,14 +52,14 @@ async function fixture(token?: string, existing?: string) {
     token,
     webDirectory: web,
   });
-  const address = await api.listen("127.0.0.1", 0);
+  const address = await api.listen('127.0.0.1', 0);
   const url = `http://127.0.0.1:${address.port}`;
-  const call = (path: string, method = "GET", value?: unknown, key = token) =>
+  const call = (path: string, method = 'GET', value?: unknown, key = token) =>
     fetch(url + path, {
       method,
       headers: {
         ...(key ? { authorization: `Bearer ${key}` } : {}),
-        ...(value !== undefined ? { "content-type": "application/json" } : {}),
+        ...(value !== undefined ? { 'content-type': 'application/json' } : {}),
       },
       body: value === undefined ? undefined : JSON.stringify(value),
     });
@@ -85,10 +84,15 @@ async function fixture(token?: string, existing?: string) {
   };
 }
 
-test("runtime policy validates, persists and protects active allocations", async t => {
-  const f = await fixture(); t.after(() => f.close());
+test('runtime policy validates, persists and protects active allocations', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
   assert.equal((await (await f.call('/api/server/policy')).json()).mtpEnabled, true);
-  const update = await f.call('/api/server/policy', 'PUT', { mtpEnabled: false, prefixRamBytes: 8192, prefixDiskBytes: 16384 });
+  const update = await f.call('/api/server/policy', 'PUT', {
+    mtpEnabled: false,
+    prefixRamBytes: 8192,
+    prefixDiskBytes: 16384,
+  });
   assert.equal(update.status, 200);
   assert.equal((await update.json()).prefixRamBytes, 8192);
   assert.equal(f.models.policy.mtpEnabled, false);
@@ -102,9 +106,11 @@ test("runtime policy validates, persists and protects active allocations", async
   assert.equal((await f.call('/api/server/policy', 'PUT', { mtpEnabled: true })).status, 200);
 });
 
-test("directory browsing allows empty folders and reports native model files", async t => {
-  const f = await fixture(); t.after(() => f.close());
-  const empty = join(f.directory, 'empty'); await mkdir(empty);
+test('directory browsing allows empty folders and reports native model files', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const empty = join(f.directory, 'empty');
+  await mkdir(empty);
   const response = await f.call('/api/directories?path=' + encodeURIComponent(f.directory));
   assert.equal(response.status, 200);
   const catalog: Listing = await response.json();
@@ -113,62 +119,95 @@ test("directory browsing allows empty folders and reports native model files", a
   const listing = await (await f.call('/api/directories?path=' + encodeURIComponent(empty))).json();
   assert.equal(listing.modelCount, 0);
   assert.equal(listing.parent, await realpath(f.directory));
-  assert.equal((await f.call('/api/directories?path=' + encodeURIComponent(join(empty, 'missing')))).status, 404);
+  assert.equal(
+    (await f.call('/api/directories?path=' + encodeURIComponent(join(empty, 'missing')))).status,
+    404,
+  );
 });
 
-test("download storage reports capacity and validates the eviction switch", async t => {
-  const f = await fixture(); t.after(() => f.close());
+test('download storage reports capacity and validates the eviction switch', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
   const d = (await (await f.call('/api/downloads/directory')).json()).directory;
   assert.ok(d.totalBytes >= d.freeBytes);
   assert.ok(d.freeBytes >= d.availableBytes);
   assert.equal(d.evictPrefixCache, false);
-  assert.equal((await f.call('/api/downloads/storage', 'PUT', { evictPrefixCache: 'yes' })).status, 400);
+  assert.equal(
+    (await f.call('/api/downloads/storage', 'PUT', { evictPrefixCache: 'yes' })).status,
+    400,
+  );
   const changed = await f.call('/api/downloads/storage', 'PUT', { evictPrefixCache: true });
   assert.equal(changed.status, 200);
   assert.equal((await changed.json()).directory.evictPrefixCache, true);
 });
 
-test("metric windows handle offsets and count only new generations across polls", async t => {
+test('metric windows handle offsets and count only new generations across polls', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const add = f.database.connection.prepare(
-    "INSERT INTO model_metrics(model_id,created_at,usage,metrics) VALUES(?,?,?,?)",
+    'INSERT INTO model_metrics(model_id,created_at,usage,metrics) VALUES(?,?,?,?)',
   );
-  const insert = (date: string, latency?: number) => add.run("model", date,
-    JSON.stringify({ prompt_tokens: 5, completion_tokens: 4, prompt_tokens_details: { cached_tokens: 2 } }),
-    JSON.stringify({ prefill_ms: 7, first_step_tokens: 1, decode_ms: 9, ttft_ms: latency }));
-  const since = "2026-01-01T10:00:00+02:00";
+  const insert = (date: string, latency?: number) =>
+    add.run(
+      'model',
+      date,
+      JSON.stringify({
+        prompt_tokens: 5,
+        completion_tokens: 4,
+        prompt_tokens_details: { cached_tokens: 2 },
+      }),
+      JSON.stringify({ prefill_ms: 7, first_step_tokens: 1, decode_ms: 9, ttft_ms: latency }),
+    );
+  const since = '2026-01-01T10:00:00+02:00';
   const get = (when?: string) => f.models.metricTotals(when);
   assert.equal(get()?.requests, 0);
-  insert("2026-01-01T07:59:59.000Z", 10);
-  insert("2026-01-01T08:00:00.000Z", 20);
+  insert('2026-01-01T07:59:59.000Z', 10);
+  insert('2026-01-01T08:00:00.000Z', 20);
   assert.equal(get(since)?.requests, 1);
   assert.equal(get()?.ttftMs, 15);
-  insert("2026-01-01T08:00:01.000Z");
-  insert("2026-01-01T08:00:02.000Z", 60);
+  insert('2026-01-01T08:00:01.000Z');
+  insert('2026-01-01T08:00:02.000Z', 60);
   const session = get(since);
-  assert.deepEqual({ ...session }, {
-    requests: 3, startedAt: "2026-01-01T08:00:00.000Z", promptTokens: 15,
-    completionTokens: 12, decodeTokens: 9, prefillTokens: 9, cachedTokens: 6,
-    timedPrefillTokens: 9, timedDecodeTokens: 9,
-    prefillMs: 21, decodeMs: 27, ttftMs: 40,
-  });
+  assert.deepEqual(
+    { ...session },
+    {
+      requests: 3,
+      startedAt: '2026-01-01T08:00:00.000Z',
+      promptTokens: 15,
+      completionTokens: 12,
+      decodeTokens: 9,
+      prefillTokens: 9,
+      cachedTokens: 6,
+      timedPrefillTokens: 9,
+      timedDecodeTokens: 9,
+      prefillMs: 21,
+      decodeMs: 27,
+      ttftMs: 40,
+    },
+  );
   assert.equal(get()?.ttftMs, 30);
-  assert.equal(get("2026-01-02T00:00:00Z")?.requests, 0);
+  assert.equal(get('2026-01-02T00:00:00Z')?.requests, 0);
   assert.deepEqual(get(since), session);
   assert.equal(get()?.requests, 4);
 });
 
-test("cached and untimed tokens do not inflate generation rates", async t => {
+test('cached and untimed tokens do not inflate generation rates', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const usage = { prompt_tokens: 1100, completion_tokens: 51 };
   const timing = { prefill_ms: 100, decode_ms: 1000, first_step_tokens: 1 };
-  for (const [index, metrics] of [timing, { first_step_tokens: 1 }, { ...timing, cached_tokens: 1000 }].entries()) {
-    f.models.recordMetrics("sample", index === 2 ? usage :
-      { ...usage, prompt_tokens_details: { cached_tokens: 1000 } }, metrics);
-    const totals = await (await f.call("/api/metrics/summary")).json();
-    const view = servingView(totals, [], "session", totals.sessionStartedAt).totals;
+  for (const [index, metrics] of [
+    timing,
+    { first_step_tokens: 1 },
+    { ...timing, cached_tokens: 1000 },
+  ].entries()) {
+    f.models.recordMetrics(
+      'sample',
+      index === 2 ? usage : { ...usage, prompt_tokens_details: { cached_tokens: 1000 } },
+      metrics,
+    );
+    const totals = await (await f.call('/api/metrics/summary')).json();
+    const view = servingView(totals, [], 'session', totals.sessionStartedAt).totals;
     assert.equal(view.prefill_tokens, 100 * (index + 1));
     assert.equal(view.cached_tokens, 1000 * (index + 1));
     assert.equal(view.completion_tokens, 51 * (index + 1));
@@ -177,316 +216,368 @@ test("cached and untimed tokens do not inflate generation rates", async t => {
   }
 });
 
-test("an unavailable metrics table cannot turn a completed tool call into a failed request", async t => {
+test('an unavailable metrics table cannot turn a completed tool call into a failed request', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const model = (await f.models.list())[0]!.id;
   const session = f.sessions.create({});
-  const run = (requestId: string) => f.call(`/api/sessions/${session.id}/generate`, "POST", {
-    requestId, model, expectedRevision: session.snapshot().revision,
-    messages: [{ role: "user", content: "fixture:parallel-tools" }],
-  });
+  const run = (requestId: string) =>
+    f.call(`/api/sessions/${session.id}/generate`, 'POST', {
+      requestId,
+      model,
+      expectedRevision: session.snapshot().revision,
+      messages: [{ role: 'user', content: 'fixture:parallel-tools' }],
+    });
   f.database.connection.exec(`CREATE TEMP TRIGGER busy BEFORE INSERT ON model_metrics
     BEGIN SELECT RAISE(ABORT,'metrics write unavailable'); END`);
-  const reply = await run("busy");
+  const reply = await run('busy');
   assert.equal(reply.status, 200);
   assert.equal((await reply.json()).result.message.tool_calls.length, 2);
-  assert.equal(session.request("busy").state, "completed");
+  assert.equal(session.request('busy').state, 'completed');
   assert.equal(f.models.metricTotals().requests, 0);
-  f.database.connection.exec("DROP TRIGGER busy");
-  assert.equal((await (await run("available")).json()).request.state, "completed");
+  f.database.connection.exec('DROP TRIGGER busy');
+  assert.equal((await (await run('available')).json()).request.state, 'completed');
   assert.equal(f.models.metricTotals().requests, 1);
 });
 
-test("metric totals include more than the recent 100 requests", async t => {
-  const f = await fixture(); t.after(() => f.close());
+test('metric totals include more than the recent 100 requests', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
   const [model] = (await (await f.call('/api/models')).json()).models;
-  for (let i = 0; i < 120; i++) f.models.recordMetrics(model.id, { prompt_tokens: 8, completion_tokens: 4 }, { prefill_tokens: 8, prefill_ms: 2, decode_ms: 10, ttft_ms: 3 });
+  for (let i = 0; i < 120; i++)
+    f.models.recordMetrics(
+      model.id,
+      { prompt_tokens: 8, completion_tokens: 4 },
+      { prefill_tokens: 8, prefill_ms: 2, decode_ms: 10, ttft_ms: 3 },
+    );
   const totals = await (await f.call('/api/metrics/summary')).json();
-  assert.equal(totals.requests, 120); assert.equal(totals.completionTokens, 480);
+  assert.equal(totals.requests, 120);
+  assert.equal(totals.completionTokens, 480);
   assert.equal(totals.prefillMs, 240);
   assert.equal((await f.call('/api/metrics/summary?since=invalid')).status, 400);
 });
 
-test("decision requests accept up to 16 MiB of JSON", async (t) => {
+test('decision requests accept up to 16 MiB of JSON', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
-  const { models } = await (await f.call("/api/models")).json();
+  const { models } = await (await f.call('/api/models')).json();
   const path = `/api/models/${models[0].id}/decide`;
-  const state = "x".repeat(16 * 1024 * 1024 - JSON.stringify({ state: "" }).length);
-  assert.equal((await f.call(path, "POST", { state })).status, 200);
-  assert.equal((await f.call(path, "POST", { state: state + "x" })).status, 413);
+  const state = 'x'.repeat(16 * 1024 * 1024 - JSON.stringify({ state: '' }).length);
+  assert.equal((await f.call(path, 'POST', { state })).status, 200);
+  assert.equal((await f.call(path, 'POST', { state: state + 'x' })).status, 413);
 });
 
-test("oversized chunked requests return a structured error and leave the API usable", async t => {
+test('oversized chunked requests return a structured error and leave the API usable', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const response = await new Promise<{ status?: number; body: string }>((resolve, reject) => {
-    const request = httpRequest(f.url + "/v1/chat/completions", {
-      method: "POST",
-      headers: { "content-type": "application/json", "transfer-encoding": "chunked" },
-    }, reply => {
-      let body = "";
-      reply.setEncoding("utf8");
-      reply.on("data", chunk => { body += chunk; });
-      reply.on("error", reject);
-      reply.on("end", () => { resolve({ status: reply.statusCode, body }); });
-    });
-    request.on("error", reject);
+    const request = httpRequest(
+      f.url + '/v1/chat/completions',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'transfer-encoding': 'chunked' },
+      },
+      (reply) => {
+        let body = '';
+        reply.setEncoding('utf8');
+        reply.on('data', (chunk) => {
+          body += chunk;
+        });
+        reply.on('error', reject);
+        reply.on('end', () => {
+          resolve({ status: reply.statusCode, body });
+        });
+      },
+    );
+    request.on('error', reject);
     request.write(Buffer.alloc(8 * 1024 * 1024, 32));
-    request.end("{}");
+    request.end('{}');
   });
   assert.equal(response.status, 413);
-  assert.equal(JSON.parse(response.body).error.code, "body_too_large");
-  assert.equal((await f.call("/health")).status, 200);
+  assert.equal(JSON.parse(response.body).error.code, 'body_too_large');
+  assert.equal((await f.call('/health')).status, 200);
 });
 
-test("decision media accepts only image and video parts", async (t) => {
+test('decision media accepts only image and video parts', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
-  const { models } = await (await f.call("/api/models")).json();
+  const { models } = await (await f.call('/api/models')).json();
   const path = `/api/models/${models[0].id}/decide`;
   for (const input of [
-    { media: "not an array" },
-    { media: [{ type: "text", text: "spoof" }] },
-    { media: [{ type: "video_url", video_url: { url: "file:///tmp/video" } }] },
-    { media: [{ type: "image", mediaId: "bad" }] },
-    { mfq_multimodal: {}, media_prompt: "fake" },
-  ]) assert.equal((await f.call(path, "POST", { state: "x", ...input })).status, 400);
+    { media: 'not an array' },
+    { media: [{ type: 'text', text: 'spoof' }] },
+    { media: [{ type: 'video_url', video_url: { url: 'file:///tmp/video' } }] },
+    { media: [{ type: 'image', mediaId: 'bad' }] },
+    { mfq_multimodal: {}, media_prompt: 'fake' },
+  ])
+    assert.equal((await f.call(path, 'POST', { state: 'x', ...input })).status, 400);
 });
 
-test("System One uses the selected model, generate scope and shared decision media", async t => {
-  const f = await fixture("root-test");
+test('System One uses the selected model, generate scope and shared decision media', async (t) => {
+  const f = await fixture('root-test');
   t.after(() => f.close());
-  const model = await f.models.get("fixture");
-  const input = { model: model.name, state: "red", questions: { red: { type: "noul" } } };
-  const path = "/v1/systemone";
-  const read = f.api.auth.create("reader", ["models:read"]);
-  const key = f.api.auth.create("judge", ["generate"]);
-  assert.equal((await f.call(path, "POST", input, "")).status, 401);
-  assert.equal((await f.call(path, "POST", input, read.token)).status, 403);
-  assert.equal((await f.call(path, "POST", { ...input, model: "missing" })).status, 404);
+  const model = await f.models.get('fixture');
+  const input = { model: model.name, state: 'red', questions: { red: { type: 'noul' } } };
+  const path = '/v1/systemone';
+  const read = f.api.auth.create('reader', ['models:read']);
+  const key = f.api.auth.create('judge', ['generate']);
+  assert.equal((await f.call(path, 'POST', input, '')).status, 401);
+  assert.equal((await f.call(path, 'POST', input, read.token)).status, 403);
+  assert.equal((await f.call(path, 'POST', { ...input, model: 'missing' })).status, 404);
   for (const invalid of [
-    { model: undefined }, { questions: undefined }, { questions: {} }, { images: "file" },
-    { videos: ["file:///tmp/video"] }, { videos: ["data:video/mp4;base64,AQ=="], media: [] },
-    { mfq_multimodal: {}, media_prompt: "fake" }, { prefix_cache: true },
-  ]) assert.equal((await f.call(path, "POST", { ...input, ...invalid })).status, 400);
+    { model: undefined },
+    { questions: undefined },
+    { questions: {} },
+    { images: 'file' },
+    { videos: ['file:///tmp/video'] },
+    { videos: ['data:video/mp4;base64,AQ=='], media: [] },
+    { mfq_multimodal: {}, media_prompt: 'fake' },
+    { prefix_cache: true },
+  ])
+    assert.equal((await f.call(path, 'POST', { ...input, ...invalid })).status, 400);
 
   const answers = { red: { noul: 0.99 } };
-  const decide = t.mock.method(model, "decide", async () => ({ model: model.id, answers }));
-  const image = "data:image/png;base64,AQ==";
-  const video = "data:video/mp4;base64,Ag==";
-  const response = await f.call(path, "POST", {
-    ...input, state: undefined, images: [image], videos: [video],
-  }, key.token);
+  const decide = t.mock.method(model, 'decide', async () => ({ model: model.id, answers }));
+  const image = 'data:image/png;base64,AQ==';
+  const video = 'data:video/mp4;base64,Ag==';
+  const response = await f.call(
+    path,
+    'POST',
+    {
+      ...input,
+      state: undefined,
+      images: [image],
+      videos: [video],
+    },
+    key.token,
+  );
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { model: input.model, answers });
-  const [body, options] = decide.mock.calls[0].arguments;
+  const [body, options] = itemAt(decide.mock.calls, 0).arguments;
   assert.deepEqual(body, {
-    ...input, state: "", media: [
-      { type: "image_url", image_url: { url: image } },
-      { type: "video_url", video_url: { url: video } },
+    ...input,
+    state: '',
+    media: [
+      { type: 'image_url', image_url: { url: image } },
+      { type: 'video_url', video_url: { url: video } },
     ],
   });
   assert.ok(options?.signal instanceof AbortSignal);
-  assert.equal((await f.call("/v1/decisions", "POST", input, key.token)).status, 200);
-  assert.deepEqual(decide.mock.calls[1].arguments[0], input);
+  assert.equal((await f.call('/v1/decisions', 'POST', input, key.token)).status, 200);
+  assert.deepEqual(itemAt(decide.mock.calls, 1).arguments[0], input);
 });
 
-test("public model IDs and pagination use names while native IDs stay stable", async t => {
+test('public model IDs and pagination use names while native IDs stay stable', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
-  const model = await f.models.get("fixture");
-  const path = join(f.directory, "second.gguf");
-  await writeFile(path, "GGUFweights");
-  const second = await f.models.register(path, "Qwen4-35B-A3B-Q8_0");
+  const model = await f.models.get('fixture');
+  const path = join(f.directory, 'second.gguf');
+  await writeFile(path, 'GGUFweights');
+  const second = await f.models.register(path, 'Qwen4-35B-A3B-Q8_0');
   const names = [model.name, second.name];
-  const native = await (await f.call("/api/models")).json();
+  const native = await (await f.call('/api/models')).json();
   assert.deepEqual([native.models[0].id, native.models[1].id], [model.id, second.id]);
   assert.match(model.id, /^[a-f0-9]{24}$/);
-  const list = await (await f.call("/v1/models")).json();
-  assert.deepEqual(list.data, names.map(id => ({ id, object: "model", created: 0, owned_by: "tyloinfer" })));
-  const anthropic = async (suffix: string) => (await fetch(f.url + "/v1/models" + suffix, {
-    headers: { "anthropic-version": "2023-06-01" },
-  })).json();
-  const first = await anthropic("?limit=1");
-  assert.equal(first.first_id, "fixture");
-  assert.equal(first.last_id, "fixture");
+  const list = await (await f.call('/v1/models')).json();
+  assert.deepEqual(
+    list.data,
+    names.map((id) => ({ id, object: 'model', created: 0, owned_by: 'tyloinfer' })),
+  );
+  const anthropic = async (suffix: string) =>
+    (
+      await fetch(f.url + '/v1/models' + suffix, {
+        headers: { 'anthropic-version': '2023-06-01' },
+      })
+    ).json();
+  const first = await anthropic('?limit=1');
+  assert.equal(first.first_id, 'fixture');
+  assert.equal(first.last_id, 'fixture');
   assert.equal(first.has_more, true);
-  assert.deepEqual(await anthropic("/fixture"), first.data[0]);
-  const next = await anthropic("?after_id=" + first.last_id);
+  assert.deepEqual(await anthropic('/fixture'), first.data[0]);
+  const next = await anthropic('?after_id=' + first.last_id);
   assert.equal(next.data[0].id, names[1]);
   assert.equal(next.data[0].display_name, names[1]);
-  assert.deepEqual((await anthropic("?before_id=" + next.first_id)).data, first.data);
+  assert.deepEqual((await anthropic('?before_id=' + next.first_id)).data, first.data);
 
-  await f.models.setAlias("chat", model.id);
-  for (const key of ["fixture", "chat"]) {
-    const detail = await (await f.call("/v1/models/" + key)).json();
+  await f.models.setAlias('chat', model.id);
+  for (const key of ['fixture', 'chat']) {
+    const detail = await (await f.call('/v1/models/' + key)).json();
     assert.deepEqual(detail, { ...list.data[0], id: key });
   }
-  await assert.rejects(f.models.register(path, model.name), { code: "model_name_conflict" });
-  const folder = join(f.directory, "copies");
+  await assert.rejects(f.models.register(path, model.name), { code: 'model_name_conflict' });
+  const folder = join(f.directory, 'copies');
   await mkdir(folder);
-  await writeFile(join(folder, "fixture.gguf"), "GGUFweights");
+  await writeFile(join(folder, 'fixture.gguf'), 'GGUFweights');
   await f.models.discover(folder);
-  const publicNames = (await (await f.call("/v1/models")).json()).data.map((item: {id: string}) => item.id);
-  assert.deepEqual(publicNames, ["chat", second.name]);
+  const publicNames = (await (await f.call('/v1/models')).json()).data.map(
+    (item: { id: string }) => item.id,
+  );
+  assert.deepEqual(publicNames, ['chat', second.name]);
   const walked: string[] = [];
-  let page = await anthropic("?limit=1");
+  let page = await anthropic('?limit=1');
   for (;;) {
     assert.equal(page.data.length, 1);
     assert.equal(page.data[0].id, page.last_id);
-    assert.equal((await f.call("/v1/models/" + page.last_id)).status, 200);
+    assert.equal((await f.call('/v1/models/' + page.last_id)).status, 200);
     walked.push(page.last_id);
     if (!page.has_more) break;
     assert.ok(walked.length < publicNames.length);
-    page = await anthropic("?limit=1&after_id=" + encodeURIComponent(page.last_id));
+    page = await anthropic('?limit=1&after_id=' + encodeURIComponent(page.last_id));
   }
   assert.deepEqual(walked, publicNames);
-  assert.equal((await f.call("/v1/models/fixture")).status, 409);
-  assert.equal((await f.call("/v1/models/chat")).status, 200);
-  await f.models.setAlias("org/chat", model.id);
-  for (const path of ["org/chat", "org%2Fchat"]) {
-    assert.equal((await anthropic("/" + path)).id, "org/chat");
-    assert.equal((await (await f.call("/v1/models/" + path)).json()).id, "org/chat");
+  assert.equal((await f.call('/v1/models/fixture')).status, 409);
+  assert.equal((await f.call('/v1/models/chat')).status, 200);
+  await f.models.setAlias('org/chat', model.id);
+  for (const path of ['org/chat', 'org%2Fchat']) {
+    assert.equal((await anthropic('/' + path)).id, 'org/chat');
+    assert.equal((await (await f.call('/v1/models/' + path)).json()).id, 'org/chat');
   }
-  const previous = await anthropic("?limit=1&before_id=" + second.name);
-  assert.equal(previous.first_id, "org/chat");
+  const previous = await anthropic('?limit=1&before_id=' + second.name);
+  assert.equal(previous.first_id, 'org/chat');
   assert.equal(previous.has_more, true);
-  const earliest = await anthropic("?limit=1&before_id=" + encodeURIComponent(previous.first_id));
-  assert.equal(earliest.first_id, "chat");
+  const earliest = await anthropic('?limit=1&before_id=' + encodeURIComponent(previous.first_id));
+  assert.equal(earliest.first_id, 'chat');
   assert.equal(earliest.has_more, false);
-  const ambiguous = await anthropic("?after_id=fixture");
-  assert.equal(ambiguous.error.type, "invalid_request_error");
+  const ambiguous = await anthropic('?after_id=fixture');
+  assert.equal(ambiguous.error.type, 'invalid_request_error');
 });
 
-test("explicit writes reject collisions, discovered conflicts never route by alias", async t => {
+test('explicit writes reject collisions, discovered conflicts never route by alias', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
-  const alpha = await f.models.get("fixture");
-  await f.models.setAlias("Beta", alpha.id);
-  const path = join(f.directory, "Beta.gguf");
-  await writeFile(path, "GGUFweights");
-  assert.equal((await f.call("/api/models", "POST", { path })).status, 409);
-  await assert.rejects(f.models.register(path, alpha.id), { code: "model_name_conflict" });
+  const alpha = await f.models.get('fixture');
+  await f.models.setAlias('Beta', alpha.id);
+  const path = join(f.directory, 'Beta.gguf');
+  await writeFile(path, 'GGUFweights');
+  assert.equal((await f.call('/api/models', 'POST', { path })).status, 409);
+  await assert.rejects(f.models.register(path, alpha.id), { code: 'model_name_conflict' });
   await f.models.refresh();
-  await assert.rejects(f.models.get("Beta"), { code: "ambiguous_model" });
-  const detail = await f.call("/v1/models/Beta");
-  const chat = await f.call("/v1/chat/completions", "POST",
-    { model: "Beta", messages: [{ role: "user", content: "hello" }] });
+  await assert.rejects(f.models.get('Beta'), { code: 'ambiguous_model' });
+  const detail = await f.call('/v1/models/Beta');
+  const chat = await f.call('/v1/chat/completions', 'POST', {
+    model: 'Beta',
+    messages: [{ role: 'user', content: 'hello' }],
+  });
   for (const response of [detail, chat]) {
     assert.equal(response.status, 409);
-    assert.equal((await response.json()).error.code, "ambiguous_model");
+    assert.equal((await response.json()).error.code, 'ambiguous_model');
   }
-  assert.equal(alpha.describe().state, "unloaded");
-  assert.deepEqual(await f.models.listPublicNames(), ["fixture"]);
-  await writeFile(join(f.directory, alpha.id + ".gguf"), "GGUFweights");
+  assert.equal(alpha.describe().state, 'unloaded');
+  assert.deepEqual(await f.models.listPublicNames(), ['fixture']);
+  await writeFile(join(f.directory, alpha.id + '.gguf'), 'GGUFweights');
   await f.models.refresh();
-  assert.equal((await f.call("/v1/models/" + alpha.id)).status, 404);
-  assert.deepEqual(await f.models.listPublicNames(), ["fixture"]);
+  assert.equal((await f.call('/v1/models/' + alpha.id)).status, 404);
+  assert.deepEqual(await f.models.listPublicNames(), ['fixture']);
 });
 
-test("component and secondary shard names cannot shadow public models", async t => {
+test('component and secondary shard names cannot shadow public models', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
-  const model = await f.models.get("fixture");
-  const insert = f.database.connection.prepare("INSERT INTO models(id,record) VALUES (?,?)");
+  const model = await f.models.get('fixture');
+  const insert = f.database.connection.prepare('INSERT INTO models(id,record) VALUES (?,?)');
   for (const record of [
-    { id: "projector", format: "gguf", gguf: { component: "mmproj" } },
-    { id: "head", format: "gguf", gguf: { component: "mtp" } },
-    { id: "shard", format: "tq", path: "fixture-00002-of-00002.tq" },
-  ]) insert.run(record.id, JSON.stringify({ ...record, name: model.name, source: "local", bytes: 1 }));
-  f.database.connection.prepare("INSERT INTO model_aliases(alias,model_id) VALUES (?,?)").run("fixture", "head");
-  assert.equal((await f.call("/v1/models/fixture")).status, 200);
-  assert.equal((await f.models.get("fixture")).id, model.id);
-  assert.equal((await f.models.get("head")).id, "head");
-  for (const id of ["head", "projector", "shard"])
-    await assert.rejects(f.models.setAlias("companion", id), { code: "model_component" });
-  assert.deepEqual(await f.models.listPublicNames(), ["fixture"]);
-  f.database.connection.prepare("INSERT INTO model_aliases(alias,model_id) VALUES (?,?)").run("old", "head");
-  await f.models.setAlias("old", model.id);
-  assert.equal((await f.models.get("old")).id, model.id);
+    { id: 'projector', format: 'gguf', gguf: { component: 'mmproj' } },
+    { id: 'head', format: 'gguf', gguf: { component: 'mtp' } },
+    { id: 'shard', format: 'tq', path: 'fixture-00002-of-00002.tq' },
+  ])
+    insert.run(
+      record.id,
+      JSON.stringify({ ...record, name: model.name, source: 'local', bytes: 1 }),
+    );
+  f.database.connection
+    .prepare('INSERT INTO model_aliases(alias,model_id) VALUES (?,?)')
+    .run('fixture', 'head');
+  assert.equal((await f.call('/v1/models/fixture')).status, 200);
+  assert.equal((await f.models.get('fixture')).id, model.id);
+  assert.equal((await f.models.get('head')).id, 'head');
+  for (const id of ['head', 'projector', 'shard'])
+    await assert.rejects(f.models.setAlias('companion', id), { code: 'model_component' });
+  assert.deepEqual(await f.models.listPublicNames(), ['fixture']);
+  f.database.connection
+    .prepare('INSERT INTO model_aliases(alias,model_id) VALUES (?,?)')
+    .run('old', 'head');
+  await f.models.setAlias('old', model.id);
+  assert.equal((await f.models.get('old')).id, model.id);
 });
 
-test("public endpoints reject native model IDs before inference", async t => {
+test('public endpoints reject native model IDs before inference', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
-  const { id } = await f.models.get("fixture");
-  assert.equal((await f.call("/api/models/" + id)).status, 200);
-  await assert.rejects(f.models.setAlias(id, id), { code: "alias_conflict" });
-  assert.equal((await f.call("/v1/models/" + id)).status, 404);
+  const { id } = await f.models.get('fixture');
+  assert.equal((await f.call('/api/models/' + id)).status, 200);
+  await assert.rejects(f.models.setAlias(id, id), { code: 'alias_conflict' });
+  assert.equal((await f.call('/v1/models/' + id)).status, 404);
   // Older installations could store the model's own ID as an alias.
-  f.database.connection.prepare("INSERT INTO model_aliases(alias, model_id) VALUES (?, ?)").run(id, id);
-  assert.equal((await f.call("/v1/models/" + id)).status, 404);
-  for (const cursor of ["before_id", "after_id"]) {
-    const response = await fetch(f.url + "/v1/models?" + cursor + "=" + id, {
-      headers: { "anthropic-version": "2023-06-01" },
+  f.database.connection
+    .prepare('INSERT INTO model_aliases(alias, model_id) VALUES (?, ?)')
+    .run(id, id);
+  assert.equal((await f.call('/v1/models/' + id)).status, 404);
+  for (const cursor of ['before_id', 'after_id']) {
+    const response = await fetch(f.url + '/v1/models?' + cursor + '=' + id, {
+      headers: { 'anthropic-version': '2023-06-01' },
     });
     assert.equal(response.status, 400);
   }
-  const chat = { model: id, max_tokens: 8, messages: [{ role: "user", content: "hello" }] };
-  for (const path of ["/v1/chat/completions", "/v1/messages"])
-    assert.equal((await f.call(path, "POST", chat)).status, 404, path);
-  const decision = { model: id, state: "red", questions: { red: { type: "noul" } } };
-  for (const path of ["/v1/systemone", "/v1/decisions"])
-    assert.equal((await f.call(path, "POST", decision)).status, 404, path);
-  assert.equal((await f.models.get(id)).describe().state, "unloaded");
+  const chat = { model: id, max_tokens: 8, messages: [{ role: 'user', content: 'hello' }] };
+  for (const path of ['/v1/chat/completions', '/v1/messages'])
+    assert.equal((await f.call(path, 'POST', chat)).status, 404, path);
+  const decision = { model: id, state: 'red', questions: { red: { type: 'noul' } } };
+  for (const path of ['/v1/systemone', '/v1/decisions'])
+    assert.equal((await f.call(path, 'POST', decision)).status, 404, path);
+  assert.equal((await f.models.get(id)).describe().state, 'unloaded');
 });
 
-test("HTTP uses model objects, native generation and standard chat protocols", async () => {
+test('HTTP uses model objects, native generation and standard chat protocols', async () => {
   const f = await fixture();
   try {
-    const { models } = await (await f.call("/api/models")).json();
+    const { models } = await (await f.call('/api/models')).json();
     const { id, name: model } = models[0];
-    assert.equal(
-      (await f.call(`/api/models/${id}/load`, "POST", {})).status,
-      200,
-    );
+    assert.equal((await f.call(`/api/models/${id}/load`, 'POST', {})).status, 200);
     const generated = await (
-      await f.call(`/api/models/${id}/generate`, "POST", {
-        messages: [{ role: "user", content: "hello" }],
+      await f.call(`/api/models/${id}/generate`, 'POST', {
+        messages: [{ role: 'user', content: 'hello' }],
       })
     ).json();
-    assert.equal(generated.message.content, "hello");
-    await f.models.setAlias("chat", id);
+    assert.equal(generated.message.content, 'hello');
+    await f.models.setAlias('chat', id);
     const openai = await (
-      await f.call("/v1/chat/completions", "POST", {
-        model: "chat",
-        messages: [{ role: "user", content: "hello" }],
+      await f.call('/v1/chat/completions', 'POST', {
+        model: 'chat',
+        messages: [{ role: 'user', content: 'hello' }],
       })
     ).json();
-    assert.equal(openai.model, "fixture");
-    assert.equal(openai.choices[0].message.content, "hello");
+    assert.equal(openai.model, 'fixture');
+    assert.equal(openai.choices[0].message.content, 'hello');
     assert.equal(openai.usage.total_tokens, 5);
     const stream = await (
-      await f.call("/v1/chat/completions", "POST", {
+      await f.call('/v1/chat/completions', 'POST', {
         model,
-        messages: [{ role: "user", content: "hello" }],
+        messages: [{ role: 'user', content: 'hello' }],
         stream: true,
         stream_options: { include_usage: true },
       })
     ).text();
     assert.match(stream, /"chat.completion.chunk"/);
-    for (const line of stream.split("\n").filter(line => line.startsWith("data: {")))
-      assert.equal(JSON.parse(line.slice(6)).model, "fixture");
+    for (const line of stream.split('\n').filter((line) => line.startsWith('data: {')))
+      assert.equal(JSON.parse(line.slice(6)).model, 'fixture');
     assert.match(stream, /data: \[DONE\]/);
     assert.match(stream, /"total_tokens":5/);
     const anthropic = await (
-      await f.call("/v1/messages", "POST", {
+      await f.call('/v1/messages', 'POST', {
         model,
         max_tokens: 32,
-        messages: [{ role: "user", content: "hello" }],
+        messages: [{ role: 'user', content: 'hello' }],
       })
     ).json();
-    assert.equal(anthropic.model, "fixture");
-    assert.equal(anthropic.content[0].text, "hello");
+    assert.equal(anthropic.model, 'fixture');
+    assert.equal(anthropic.content[0].text, 'hello');
     assert.equal(anthropic.usage.output_tokens, 3);
     const anthropicStream = await (
-      await f.call("/v1/messages", "POST", {
-        model: "chat",
+      await f.call('/v1/messages', 'POST', {
+        model: 'chat',
         max_tokens: 32,
         stream: true,
-        messages: [{ role: "user", content: "hello" }],
+        messages: [{ role: 'user', content: 'hello' }],
       })
     ).text();
     assert.match(anthropicStream, /event: message_start/);
@@ -498,7 +589,7 @@ test("HTTP uses model objects, native generation and standard chat protocols", a
   }
 });
 
-test("rewind and delete release the session on the original worker after an alias moves", async t => {
+test('rewind and delete release the session on the original worker after an alias moves', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const first = await f.models.get('fixture');
@@ -512,15 +603,22 @@ test("rewind and delete release the session on the original worker after an alia
     const url = '/api/sessions/' + session.id;
     await f.models.setAlias('chat', first.id);
     const result = await f.call(url + '/generate', 'POST', {
-      requestId: 'turn', expectedRevision: 0, model: 'chat',
+      requestId: 'turn',
+      expectedRevision: 0,
+      model: 'chat',
       messages: [{ role: 'user', content: 'hello' }],
     });
     assert.equal(result.status, 200, await result.text());
     assert.equal(session.request('turn').model, 'chat');
     f.models.removeAlias('chat');
     await f.models.setAlias('chat', second.id);
-    const response = action === 'delete' ? await f.call(url, 'DELETE')
-      : await f.call(url + '/rewind', 'POST', { messageId: null, expectedRevision: session.snapshot().revision });
+    const response =
+      action === 'delete'
+        ? await f.call(url, 'DELETE')
+        : await f.call(url + '/rewind', 'POST', {
+            messageId: null,
+            expectedRevision: session.snapshot().revision,
+          });
     assert.equal(response.status, 200, await response.text());
     assert.equal(oldClose.mock.calls.at(-1)?.arguments[0], session.id);
     assert.equal(newClose.mock.callCount(), 0);
@@ -528,137 +626,156 @@ test("rewind and delete release the session on the original worker after an alia
   }
 });
 
-test("unknown session models leave the request ID, history and revision available for retry", async t => {
+test('unknown session models leave the request ID, history and revision available for retry', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const session = f.sessions.create({});
-  const send = (model: string) => f.call(`/api/sessions/${session.id}/generate`, "POST", {
-    requestId: "retry", expectedRevision: 0, model,
-    messages: [{ role: "user", content: "hello" }],
-  });
-  assert.equal((await send("missing-model")).status, 404);
+  const send = (model: string) =>
+    f.call(`/api/sessions/${session.id}/generate`, 'POST', {
+      requestId: 'retry',
+      expectedRevision: 0,
+      model,
+      messages: [{ role: 'user', content: 'hello' }],
+    });
+  assert.equal((await send('missing-model')).status, 404);
   assert.equal(session.snapshot().revision, 0);
   assert.deepEqual(session.messages(), []);
   assert.deepEqual(session.requests(), []);
-  assert.equal((await send((await f.models.list())[0].id)).status, 200);
+  assert.equal((await send(itemAt(await f.models.list(), 0).id)).status, 200);
   assert.equal(session.messages().length, 2);
 });
 
-test("unsupported media on first use does not break the next text turn", async t => {
+test('unsupported media on first use does not break the next text turn', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const session = f.sessions.create({});
-  const model = (await f.models.list())[0].id;
-  const send = (content: unknown) => f.call(`/api/sessions/${session.id}/generate`, "POST", {
-    requestId: "retry", expectedRevision: 0, model,
-    messages: [{ role: "user", content }],
-  });
-  const rejected = await send([{ type: "video_url", video_url: { url: "data:video/mp4;base64,YWJj" } }]);
+  const model = itemAt(await f.models.list(), 0).id;
+  const send = (content: unknown) =>
+    f.call(`/api/sessions/${session.id}/generate`, 'POST', {
+      requestId: 'retry',
+      expectedRevision: 0,
+      model,
+      messages: [{ role: 'user', content }],
+    });
+  const rejected = await send([
+    { type: 'video_url', video_url: { url: 'data:video/mp4;base64,YWJj' } },
+  ]);
   assert.equal(rejected.status, 422);
   assert.deepEqual(session.messages(), []);
-  assert.equal((await send("hello")).status, 200);
+  assert.equal((await send('hello')).status, 200);
   assert.equal(session.messages().length, 2);
 });
 
-test("routed sessions preserve the usage sent after completion by a peer server", async t => {
+test('routed sessions preserve the usage sent after completion by a peer server', async (t) => {
   const upstream = await fixture();
   t.after(() => upstream.close());
   const f = await fixture();
   t.after(() => f.close());
-  f.models.saveNode({ name: "peer", url: upstream.url, enabled: true });
+  f.models.saveNode({ name: 'peer', url: upstream.url, enabled: true });
   await f.models.listNodes(true);
-  const remote = (await f.models.list()).find(m => m.source === "remote");
+  const remote = (await f.models.list()).find((m) => m.source === 'remote');
   assert.ok(remote);
   const session = f.sessions.create({});
-  const response = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
-    requestId: "first", expectedRevision: 0, model: remote.id,
-    messages: [{ role: "user", content: "fixture:tools" }],
+  const response = await f.call(`/api/sessions/${session.id}/generate`, 'POST', {
+    requestId: 'first',
+    expectedRevision: 0,
+    model: remote.id,
+    messages: [{ role: 'user', content: 'fixture:tools' }],
   });
   const body = await response.json();
   assert.equal(response.status, 200, body.error?.message);
-  assert.equal(session.request("first").state, "completed");
-  assert.equal(body.result.message.tool_calls[0].function.name, "weather");
+  assert.equal(session.request('first').state, 'completed');
+  assert.equal(body.result.message.tool_calls[0].function.name, 'weather');
   assert.equal(body.result.usage.prompt_tokens_details.cached_tokens, 1);
   assert.equal(body.request.metrics.usage.completion_tokens, 3);
-  const cancelled = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
-    requestId: "cancelled", expectedRevision: session.snapshot().revision, model: remote.id,
-    messages: [{ role: "user", content: "fixture:canceled" }],
+  const cancelled = await f.call(`/api/sessions/${session.id}/generate`, 'POST', {
+    requestId: 'cancelled',
+    expectedRevision: session.snapshot().revision,
+    model: remote.id,
+    messages: [{ role: 'user', content: 'fixture:canceled' }],
   });
   assert.equal(cancelled.status, 499);
-  assert.equal(session.request("cancelled").state, "cancelled");
+  assert.equal(session.request('cancelled').state, 'cancelled');
   assert.equal(session.messages().length, 3);
   assert.equal(f.models.resources().loadedModels, 0);
 });
 
-test("reciprocal nodes never import each other's remote aliases", async t => {
+test("reciprocal nodes never import each other's remote aliases", async (t) => {
   const left = await fixture();
   t.after(() => left.close());
   const right = await fixture();
   t.after(() => right.close());
-  left.models.saveNode({ name: "peer", url: right.url, enabled: true });
-  right.models.saveNode({ name: "peer", url: left.url, enabled: true });
+  left.models.saveNode({ name: 'peer', url: right.url, enabled: true });
+  right.models.saveNode({ name: 'peer', url: left.url, enabled: true });
   for (let pass = 0; pass < 3; ++pass) {
-    await Promise.all([left, right].map(f => f.models.listNodes(true)));
+    await Promise.all([left, right].map((f) => f.models.listNodes(true)));
     for (const f of [left, right]) {
       const models = await f.models.list();
-      assert.equal(models.filter(m => m.source === "remote").length, 1);
-      assert.equal(models.filter(m => m.source === "local").length, 1);
+      assert.equal(models.filter((m) => m.source === 'remote').length, 1);
+      assert.equal(models.filter((m) => m.source === 'local').length, 1);
     }
   }
 });
 
-test("a circular model mapping terminates and releases both nodes before the next turn", { timeout: 8000 }, async t => {
-  const left = await fixture();
-  t.after(() => left.close());
-  const right = await fixture();
-  t.after(() => right.close());
-  const a = (await left.models.list())[0]!.id;
-  const b = (await right.models.list())[0]!.id;
-  left.models.saveNode({ name: "peer", url: right.url, enabled: true, models: { [a]: b } });
-  right.models.saveNode({ name: "peer", url: left.url, enabled: true, models: { [b]: a } });
-  const send = globalThis.fetch;
-  let hops = 0;
-  t.mock.method(globalThis, "fetch", (url: string, options: RequestInit) => {
-    // Bound the fixture even if recursion protection regresses.
-    if (++hops > 3) return Promise.resolve(new Response(null, { status: 503 }));
-    return send(url, options);
-  });
-  const source = await left.models.get(a);
-  const target = await right.models.get(b);
-  const generate = () => Array.fromAsync(source.generate([{ role: "user", content: "test" }]));
-  const events = await generate();
-  assert.equal(events.filter(event => event.event === "complete").length, 1);
-  assert.equal(hops, 2);
-  assert.equal(source.describe().activeRequests, 0);
-  assert.equal(target.describe().activeRequests, 0);
-  await target.unload();
-  left.models.configure({ localFallback: false });
-  right.models.configure({ localFallback: false });
-  hops = 0;
-  await assert.rejects(generate(), { status: 508 });
-  assert.equal(hops, 2);
-  assert.equal(source.describe().activeRequests, 0);
-  assert.equal(target.describe().activeRequests, 0);
-  right.models.configure({ preferRemote: false });
-  hops = 0;
-  assert.equal((await generate()).filter(event => event.event === "complete").length, 1);
-  assert.equal(hops, 1);
-});
+test(
+  'a circular model mapping terminates and releases both nodes before the next turn',
+  { timeout: 8000 },
+  async (t) => {
+    const left = await fixture();
+    t.after(() => left.close());
+    const right = await fixture();
+    t.after(() => right.close());
+    const a = (await left.models.list())[0]!.id;
+    const b = (await right.models.list())[0]!.id;
+    left.models.saveNode({ name: 'peer', url: right.url, enabled: true, models: { [a]: b } });
+    right.models.saveNode({ name: 'peer', url: left.url, enabled: true, models: { [b]: a } });
+    const send = globalThis.fetch;
+    let hops = 0;
+    t.mock.method(globalThis, 'fetch', (url: string, options: RequestInit) => {
+      // Bound the fixture even if recursion protection regresses.
+      if (++hops > 3) return Promise.resolve(new Response(null, { status: 503 }));
+      return send(url, options);
+    });
+    const source = await left.models.get(a);
+    const target = await right.models.get(b);
+    const generate = () => Array.fromAsync(source.generate([{ role: 'user', content: 'test' }]));
+    const events = await generate();
+    assert.equal(events.filter((event) => event.event === 'complete').length, 1);
+    assert.equal(hops, 2);
+    assert.equal(source.describe().activeRequests, 0);
+    assert.equal(target.describe().activeRequests, 0);
+    await target.unload();
+    left.models.configure({ localFallback: false });
+    right.models.configure({ localFallback: false });
+    hops = 0;
+    await assert.rejects(generate(), { status: 508 });
+    assert.equal(hops, 2);
+    assert.equal(source.describe().activeRequests, 0);
+    assert.equal(target.describe().activeRequests, 0);
+    right.models.configure({ preferRemote: false });
+    hops = 0;
+    assert.equal((await generate()).filter((event) => event.event === 'complete').length, 1);
+    assert.equal(hops, 1);
+  },
+);
 
-test("routed sessions reject duplicate or late output after completion", async t => {
+test('routed sessions reject duplicate or late output after completion', async (t) => {
   const upstream = await fixture();
   t.after(() => upstream.close());
   const f = await fixture();
   t.after(() => f.close());
   const model = await upstream.models.get((await upstream.models.list())[0]!.id);
-  f.models.saveNode({ name: "peer", url: upstream.url, enabled: true });
+  f.models.saveNode({ name: 'peer', url: upstream.url, enabled: true });
   await f.models.listNodes(true);
-  const remote = (await f.models.list()).find(m => m.source === "remote");
+  const remote = (await f.models.list()).find((m) => m.source === 'remote');
   assert.ok(remote);
-  const done = { event: "complete", finish_reason: "stop" } as const;
-  const usage = { event: "usage", usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 } } as const;
-  const delta = { event: "delta", delta: { content: "late" } } as const;
-  const generate = t.mock.method(model, "generate");
+  const done = { event: 'complete', finish_reason: 'stop' } as const;
+  const usage = {
+    event: 'usage',
+    usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
+  } as const;
+  const delta = { event: 'delta', delta: { content: 'late' } } as const;
+  const generate = t.mock.method(model, 'generate');
   for (const extra of [done, usage, delta]) {
     generate.mock.mockImplementationOnce(async function* () {
       yield done;
@@ -666,47 +783,62 @@ test("routed sessions reject duplicate or late output after completion", async t
       yield extra;
     });
     const session = f.sessions.create({});
-    const response = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
-      requestId: "invalid", expectedRevision: 0, model: remote.id,
-      messages: [{ role: "user", content: "hello" }],
+    const response = await f.call(`/api/sessions/${session.id}/generate`, 'POST', {
+      requestId: 'invalid',
+      expectedRevision: 0,
+      model: remote.id,
+      messages: [{ role: 'user', content: 'hello' }],
     });
     assert.equal(response.status, 502);
-    assert.equal((await response.json()).error.code, "remote_protocol");
+    assert.equal((await response.json()).error.code, 'remote_protocol');
     assert.equal(session.messages().length, 1);
-    assert.equal(session.request("invalid").state, "failed");
+    assert.equal(session.request('invalid').state, 'failed');
   }
 });
 
-test("invalid sampling is rejected before loading or accepting a session turn", async t => {
+test('invalid sampling is rejected before loading or accepting a session turn', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const model = await f.models.get((await f.models.list())[0]!.id);
   const session = f.sessions.create({});
-  const messages = [{ role: "user", content: "test" }];
+  const messages = [{ role: 'user', content: 'test' }];
   for (const options of [
-    { mtpMaxDraftTokens: 0 }, { mtpMaxDraftTokens: 8 }, { topP: 0 }, { topK: 1025 },
-    { temperature: 11 }, { repetitionPenalty: 0 }, { presencePenalty: -3 }, { frequencyPenalty: 2.1 },
-    { temperature: 1, topP: 0.9, topK: 0 }, { maxTokens: 2147483648 },
+    { mtpMaxDraftTokens: 0 },
+    { mtpMaxDraftTokens: 8 },
+    { topP: 0 },
+    { topK: 1025 },
+    { temperature: 11 },
+    { repetitionPenalty: 0 },
+    { presencePenalty: -3 },
+    { frequencyPenalty: 2.1 },
+    { temperature: 1, topP: 0.9, topK: 0 },
+    { maxTokens: 2147483648 },
   ]) {
-    const res = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
-      model: model.id, expectedRevision: 0, requestId: "invalid", messages, options,
+    const res = await f.call(`/api/sessions/${session.id}/generate`, 'POST', {
+      model: model.id,
+      expectedRevision: 0,
+      requestId: 'invalid',
+      messages,
+      options,
     });
     assert.equal(res.status, 400, JSON.stringify(options));
-    assert.equal((await res.json()).error.code, "invalid_sampling");
+    assert.equal((await res.json()).error.code, 'invalid_sampling');
   }
   assert.equal(session.messages().length, 0);
-  assert.equal(model.describe().state, "unloaded");
+  assert.equal(model.describe().state, 'unloaded');
 });
 
-test("chat completions forward the documented draft controls", async t => {
+test('chat completions forward the documented draft controls', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const model = await f.models.get((await f.models.list())[0]!.id);
-  const generate = t.mock.method(model, "generate");
+  const generate = t.mock.method(model, 'generate');
   for (const enabled of [true, false]) {
-    const response = await f.call("/v1/chat/completions", "POST", {
-      model: model.name, messages: [{ role: "user", content: "test" }],
-      enable_mtp: enabled, mtp_max_draft_tokens: 3,
+    const response = await f.call('/v1/chat/completions', 'POST', {
+      model: model.name,
+      messages: [{ role: 'user', content: 'test' }],
+      enable_mtp: enabled,
+      mtp_max_draft_tokens: 3,
     });
     assert.equal(response.status, 200);
     await response.json();
@@ -716,462 +848,661 @@ test("chat completions forward the documented draft controls", async t => {
   }
 });
 
-test("worker exit interrupts both sessions and concurrent retries share a fresh worker", { timeout: 8000 }, async t => {
-  const f = await fixture();
-  t.after(() => f.close());
-  const model = await f.models.get((await f.models.list())[0]!.id);
-  const a = f.sessions.create({}), b = f.sessions.create({});
-  const generate = (session: typeof a, requestId: string, content: string, stream = false) =>
-    f.call(`/api/sessions/${session.id}/generate`, "POST", {
-      requestId, model: model.id, stream, expectedRevision: session.snapshot().revision,
-      messages: [{ role: "user", content }],
-    });
-  const response = await generate(a, "first", "fixture:park-tools", true);
-  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
-  let wire = "";
-  while (!wire.includes("read-2")) {
-    const chunk = await reader.read();
-    assert.ok(!chunk.done);
-    wire += chunk.value;
-  }
-  const crash = await generate(b, "first", "fixture:exit-worker");
-  assert.ok([502, 503].includes(crash.status));
-  await crash.body?.cancel();
-  while (!(await reader.read()).done) { /* Drain the interrupted stream. */ }
-  for (const session of [a, b]) {
-    assert.equal(session.request("first").state, "failed");
-    assert.equal(session.messages().length, 1);
-  }
-  assert.equal(model.describe().activeRequests, 0);
-  await Promise.all([a, b].map(async session => {
-    const result = await generate(session, "retry", "fixture:parallel-tools");
-    assert.equal(result.status, 200);
-    assert.equal((await result.json()).result.message.tool_calls.length, 2);
-    assert.equal(session.request("retry").state, "completed");
-    assert.equal(session.messages().length, 3);
-  }));
-  assert.equal(model.describe().state, "loaded");
-  assert.equal(model.describe().activeRequests, 0);
-});
+test(
+  'worker exit interrupts both sessions and concurrent retries share a fresh worker',
+  { timeout: 8000 },
+  async (t) => {
+    const f = await fixture();
+    t.after(() => f.close());
+    const model = await f.models.get((await f.models.list())[0]!.id);
+    const a = f.sessions.create({}),
+      b = f.sessions.create({});
+    const generate = (session: typeof a, requestId: string, content: string, stream = false) =>
+      f.call(`/api/sessions/${session.id}/generate`, 'POST', {
+        requestId,
+        model: model.id,
+        stream,
+        expectedRevision: session.snapshot().revision,
+        messages: [{ role: 'user', content }],
+      });
+    const response = await generate(a, 'first', 'fixture:park-tools', true);
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let wire = '';
+    while (!wire.includes('read-2')) {
+      const chunk = await reader.read();
+      assert.ok(!chunk.done);
+      wire += chunk.value;
+    }
+    const crash = await generate(b, 'first', 'fixture:exit-worker');
+    assert.ok([502, 503].includes(crash.status));
+    await crash.body?.cancel();
+    while (!(await reader.read()).done) {
+      /* Drain the interrupted stream. */
+    }
+    for (const session of [a, b]) {
+      assert.equal(session.request('first').state, 'failed');
+      assert.equal(session.messages().length, 1);
+    }
+    assert.equal(model.describe().activeRequests, 0);
+    await Promise.all(
+      [a, b].map(async (session) => {
+        const result = await generate(session, 'retry', 'fixture:parallel-tools');
+        assert.equal(result.status, 200);
+        assert.equal((await result.json()).result.message.tool_calls.length, 2);
+        assert.equal(session.request('retry').state, 'completed');
+        assert.equal(session.messages().length, 3);
+      }),
+    );
+    assert.equal(model.describe().state, 'loaded');
+    assert.equal(model.describe().activeRequests, 0);
+  },
+);
 
-test("SQLite capacity exhaustion keeps the input and permits a retry after space is freed", async t => {
+test('SQLite capacity exhaustion keeps the input and permits a retry after space is freed', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const model = await f.models.get((await f.models.list())[0]!.id);
   await model.load();
   const session = f.sessions.create({});
   const db = f.database.connection;
-  const count = Number(db.prepare("PRAGMA page_count").get()!.page_count);
-  const page = Number(db.prepare("PRAGMA page_size").get()!.page_size);
-  const send = (requestId: string, content: string) => f.call(`/api/sessions/${session.id}/generate`, "POST", {
-    requestId, model: model.id, expectedRevision: session.snapshot().revision, messages: [{ role: "user", content }],
-  });
+  const count = Number(db.prepare('PRAGMA page_count').get()!.page_count);
+  const page = Number(db.prepare('PRAGMA page_size').get()!.page_size);
+  const send = (requestId: string, content: string) =>
+    f.call(`/api/sessions/${session.id}/generate`, 'POST', {
+      requestId,
+      model: model.id,
+      expectedRevision: session.snapshot().revision,
+      messages: [{ role: 'user', content }],
+    });
   // The input fits, but the echoed response needs another sixteen pages.
   db.exec(`PRAGMA max_page_count=${count + 22}`);
-  const full = await send("full", "x".repeat(16 * page));
+  const full = await send('full', 'x'.repeat(16 * page));
   assert.equal(full.status, 507);
-  assert.equal((await full.json()).error.code, "storage_full");
+  assert.equal((await full.json()).error.code, 'storage_full');
   assert.equal(db.isTransaction, false);
   assert.equal(model.describe().activeRequests, 0);
-  assert.equal(session.request("full").state, "failed");
-  assert.deepEqual(session.messages().map(m => m.role), ["user"]);
+  assert.equal(session.request('full').state, 'failed');
+  assert.deepEqual(
+    session.messages().map((m) => m.role),
+    ['user'],
+  );
   db.exec(`PRAGMA max_page_count=${count + 256}`);
-  const retry = await send("retry", "fixture:parallel-tools");
+  const retry = await send('retry', 'fixture:parallel-tools');
   assert.equal(retry.status, 200);
-  assert.equal((await retry.json()).request.state, "completed");
+  assert.equal((await retry.json()).request.state, 'completed');
 });
 
-test("a session write failure rolls back the entire assistant turn and lets the next request recover",
-  { timeout: 5000 }, async t => {
+test(
+  'a session write failure rolls back the entire assistant turn and lets the next request recover',
+  { timeout: 5000 },
+  async (t) => {
     const f = await fixture();
     t.after(() => f.close());
     const model = await f.models.get((await f.models.list())[0]!.id);
     const session = f.sessions.create({});
-    const send = (requestId: string, expectedRevision: number) => f.call(`/api/sessions/${session.id}/generate`, "POST", {
-      requestId, expectedRevision, model: model.id,
-      messages: [{ role: "user", content: "fixture:parallel-tools" }],
-    });
-    f.database.connection.exec(`CREATE TEMP TRIGGER unavailable BEFORE UPDATE OF state ON session_requests
+    const send = (requestId: string, expectedRevision: number) =>
+      f.call(`/api/sessions/${session.id}/generate`, 'POST', {
+        requestId,
+        expectedRevision,
+        model: model.id,
+        messages: [{ role: 'user', content: 'fixture:parallel-tools' }],
+      });
+    f.database.connection
+      .exec(`CREATE TEMP TRIGGER unavailable BEFORE UPDATE OF state ON session_requests
       BEGIN SELECT RAISE(ROLLBACK,'storage unavailable'); END`);
-    const failed = await send("write", 0);
+    const failed = await send('write', 0);
     assert.equal(failed.status, 503);
-    assert.equal((await failed.json()).error.code, "session_storage_unavailable");
+    assert.equal((await failed.json()).error.code, 'session_storage_unavailable');
     assert.equal(model.describe().activeRequests, 0);
-    f.database.connection.exec("DROP TRIGGER unavailable");
-    const retry = await send("retry", 1);
+    f.database.connection.exec('DROP TRIGGER unavailable');
+    const retry = await send('retry', 1);
     assert.equal(retry.status, 200);
     assert.equal((await retry.json()).result.message.tool_calls.length, 2);
-    assert.equal(session.request("write").state, "interrupted");
-    assert.deepEqual(session.messages().map(message => message.role), ["user", "user", "assistant"]);
-  });
+    assert.equal(session.request('write').state, 'interrupted');
+    assert.deepEqual(
+      session.messages().map((message) => message.role),
+      ['user', 'user', 'assistant'],
+    );
+  },
+);
 
-test("reopening the service during parallel tools keeps partial calls out of both histories",
-  { timeout: 8000 }, async t => {
+test(
+  'reopening the service during parallel tools keeps partial calls out of both histories',
+  { timeout: 8000 },
+  async (t) => {
     let f = await fixture();
     t.after(() => f.close());
     const model = (await f.models.list())[0]!.id;
     const ids = [f.sessions.create({}).id, f.sessions.create({}).id];
-    const readers = await Promise.all(ids.map(async id => {
-      const response = await f.call(`/api/sessions/${id}/generate`, "POST", {
-        requestId: "first", model, stream: true, expectedRevision: f.sessions.get(id).snapshot().revision,
-        messages: [{ role: "user", content: "fixture:park-tools" }],
-      });
-      assert.equal(response.status, 200);
-      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
-      let wire = "";
-      while (!wire.includes("read-2")) {
-        const chunk = await reader.read();
-        assert.ok(!chunk.done);
-        wire += chunk.value;
-      }
-      return reader;
-    }));
+    const readers = await Promise.all(
+      ids.map(async (id) => {
+        const response = await f.call(`/api/sessions/${id}/generate`, 'POST', {
+          requestId: 'first',
+          model,
+          stream: true,
+          expectedRevision: f.sessions.get(id).snapshot().revision,
+          messages: [{ role: 'user', content: 'fixture:park-tools' }],
+        });
+        assert.equal(response.status, 200);
+        const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+        let wire = '';
+        while (!wire.includes('read-2')) {
+          const chunk = await reader.read();
+          assert.ok(!chunk.done);
+          wire += chunk.value;
+        }
+        return reader;
+      }),
+    );
     await f.close(true);
-    await Promise.allSettled(readers.map(reader => reader.cancel()));
+    await Promise.allSettled(readers.map((reader) => reader.cancel()));
     f = await fixture(undefined, f.directory);
-    await Promise.all(ids.map(async id => {
-      const session = f.sessions.get(id);
-      assert.equal(session.request("first").state, "interrupted");
-      assert.deepEqual(session.messages().map(m => m.role), ["user"]);
-      const retry = {
-        requestId: "resume", expectedRevision: session.snapshot().revision, model,
-        messages: [{ role: "user", content: "fixture:parallel-tools" }],
-      };
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const reply = await f.call(`/api/sessions/${id}/generate`, "POST", retry);
-        assert.equal(reply.status, 200);
-        assert.equal((await reply.json()).request.state, "completed");
-        const history = session.messages();
-        assert.equal(history.length, 3);
-        assert.deepEqual(history[2]!.tool_calls?.map(call => call.id), ["read-1", "read-2"]);
-      }
-    }));
-  });
+    await Promise.all(
+      ids.map(async (id) => {
+        const session = f.sessions.get(id);
+        assert.equal(session.request('first').state, 'interrupted');
+        assert.deepEqual(
+          session.messages().map((m) => m.role),
+          ['user'],
+        );
+        const retry = {
+          requestId: 'resume',
+          expectedRevision: session.snapshot().revision,
+          model,
+          messages: [{ role: 'user', content: 'fixture:parallel-tools' }],
+        };
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const reply = await f.call(`/api/sessions/${id}/generate`, 'POST', retry);
+          assert.equal(reply.status, 200);
+          assert.equal((await reply.json()).request.state, 'completed');
+          const history = session.messages();
+          assert.equal(history.length, 3);
+          assert.deepEqual(
+            history[2]!.tool_calls?.map((call) => call.id),
+            ['read-1', 'read-2'],
+          );
+        }
+      }),
+    );
+  },
+);
 
-test("tool concurrency settings reach the worker and serial requests never expose parallel calls", async t => {
+test('tool concurrency settings reach the worker and serial requests never expose parallel calls', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const model = (await f.models.list())[0]!.name;
-  const messages = [{ role: "user", content: "fixture:parallel-policy" }];
+  const messages = [{ role: 'user', content: 'fixture:parallel-policy' }];
   for (const parallel of [false, true]) {
-    const chat = await f.call("/v1/chat/completions", "POST", { model, messages, parallel_tool_calls: parallel });
+    const chat = await f.call('/v1/chat/completions', 'POST', {
+      model,
+      messages,
+      parallel_tool_calls: parallel,
+    });
     assert.equal(chat.status, 200);
     assert.equal((await chat.json()).choices[0].message.content, String(parallel));
-    const reply = await f.call("/v1/messages", "POST", {
-      model, messages, max_tokens: 64, tool_choice: { type: "auto", disable_parallel_tool_use: !parallel },
+    const reply = await f.call('/v1/messages', 'POST', {
+      model,
+      messages,
+      max_tokens: 64,
+      tool_choice: { type: 'auto', disable_parallel_tool_use: !parallel },
     });
     assert.equal(reply.status, 200);
     assert.equal((await reply.json()).content[0].text, String(parallel));
   }
-  const invalid = await f.call("/v1/chat/completions", "POST", { model, messages, parallel_tool_calls: "false" });
+  const invalid = await f.call('/v1/chat/completions', 'POST', {
+    model,
+    messages,
+    parallel_tool_calls: 'false',
+  });
   assert.equal(invalid.status, 400);
-  const tools = [{ role: "user", content: "fixture:parallel-tools" }];
-  const serial = await f.call("/v1/chat/completions", "POST", { model, messages: tools, parallel_tool_calls: false });
+  const tools = [{ role: 'user', content: 'fixture:parallel-tools' }];
+  const serial = await f.call('/v1/chat/completions', 'POST', {
+    model,
+    messages: tools,
+    parallel_tool_calls: false,
+  });
   assert.equal(serial.status, 502);
-  assert.equal((await serial.json()).error.code, "generation_protocol");
-  const parallel = await f.call("/v1/chat/completions", "POST", { model, messages: tools, parallel_tool_calls: true });
+  assert.equal((await serial.json()).error.code, 'generation_protocol');
+  const parallel = await f.call('/v1/chat/completions', 'POST', {
+    model,
+    messages: tools,
+    parallel_tool_calls: true,
+  });
   assert.equal((await parallel.json()).choices[0].message.tool_calls.length, 2);
 });
 
-test("interrupting parallel tools preserves sibling calls and permits tool results on retry", { timeout: 8000 }, async t => {
-  const f = await fixture();
-  t.after(() => f.close());
-  const model = await f.models.get((await f.models.list())[0]!.id);
-  const a = f.sessions.create({}), b = f.sessions.create({});
-  const generate = (session: typeof a, id: string, content: string, stream = false) =>
-    f.call(`/api/sessions/${session.id}/generate`, "POST", {
-      requestId: id, model: model.id, stream, expectedRevision: session.snapshot().revision,
-      messages: [{ role: "user", content }],
-    });
-  const response = await generate(a, "hold", "fixture:park-tools", true);
-  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
-  let wire = "";
-  while (!wire.includes("read-2")) {
-    const chunk = await reader.read();
-    assert.ok(!chunk.done);
-    wire += chunk.value;
-  }
-  const other = generate(b, "ok", "fixture:parallel-tools");
-  const stop = await f.call(`/api/sessions/${a.id}/requests/hold/cancel`, "POST");
-  assert.equal(stop.status, 200);
-  while (!(await reader.read()).done) { /* Drain the cancellation response. */ }
-  assert.equal(a.request("hold").state, "cancelled");
-  assert.equal(a.messages().length, 1);
-  const retry = await generate(a, "retry", "fixture:parallel-tools");
-  for (const [session, completion] of [[a, retry], [b, await other]] as const) {
-    assert.equal(completion.status, 200);
-    const { result } = await completion.json();
-    const calls = result.message.tool_calls;
-    assert.deepEqual(calls.map((call: any) => [call.id, JSON.parse(call.function.arguments)]),
-      [["read-1", { part: 1 }], ["read-2", { part: 2 }]]);
-    const next = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
-      requestId: "results", model: model.id, expectedRevision: session.snapshot().revision,
-      messages: calls.map((call: any) => ({ role: "tool", tool_call_id: call.id, content: "ok" })),
-    });
-    assert.equal(next.status, 200);
-    assert.equal((await next.json()).request.state, "completed");
-  }
-  assert.equal(model.describe().activeRequests, 0);
-});
+test(
+  'interrupting parallel tools preserves sibling calls and permits tool results on retry',
+  { timeout: 8000 },
+  async (t) => {
+    const f = await fixture();
+    t.after(() => f.close());
+    const model = await f.models.get((await f.models.list())[0]!.id);
+    const a = f.sessions.create({}),
+      b = f.sessions.create({});
+    const generate = (session: typeof a, id: string, content: string, stream = false) =>
+      f.call(`/api/sessions/${session.id}/generate`, 'POST', {
+        requestId: id,
+        model: model.id,
+        stream,
+        expectedRevision: session.snapshot().revision,
+        messages: [{ role: 'user', content }],
+      });
+    const response = await generate(a, 'hold', 'fixture:park-tools', true);
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let wire = '';
+    while (!wire.includes('read-2')) {
+      const chunk = await reader.read();
+      assert.ok(!chunk.done);
+      wire += chunk.value;
+    }
+    const other = generate(b, 'ok', 'fixture:parallel-tools');
+    const stop = await f.call(`/api/sessions/${a.id}/requests/hold/cancel`, 'POST');
+    assert.equal(stop.status, 200);
+    while (!(await reader.read()).done) {
+      /* Drain the cancellation response. */
+    }
+    assert.equal(a.request('hold').state, 'cancelled');
+    assert.equal(a.messages().length, 1);
+    const retry = await generate(a, 'retry', 'fixture:parallel-tools');
+    for (const [session, completion] of [
+      [a, retry],
+      [b, await other],
+    ] as const) {
+      assert.equal(completion.status, 200);
+      const { result } = await completion.json();
+      const calls = result.message.tool_calls;
+      assert.deepEqual(
+        calls.map((call: any) => [call.id, JSON.parse(call.function.arguments)]),
+        [
+          ['read-1', { part: 1 }],
+          ['read-2', { part: 2 }],
+        ],
+      );
+      const next = await f.call(`/api/sessions/${session.id}/generate`, 'POST', {
+        requestId: 'results',
+        model: model.id,
+        expectedRevision: session.snapshot().revision,
+        messages: calls.map((call: any) => ({
+          role: 'tool',
+          tool_call_id: call.id,
+          content: 'ok',
+        })),
+      });
+      assert.equal(next.status, 200);
+      assert.equal((await next.json()).request.state, 'completed');
+    }
+    assert.equal(model.describe().activeRequests, 0);
+  },
+);
 
-test("tool fragments with conflicting IDs cannot be committed to session history", async t => {
+test('tool fragments with conflicting IDs cannot be committed to session history', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const model = (await f.models.list())[0]!.id;
-  for (const content of ["fixture:changed-id", "fixture:duplicate-id"]) {
+  for (const content of ['fixture:changed-id', 'fixture:duplicate-id']) {
     const session = f.sessions.create({});
-    const response = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
-      requestId: "bad", model, expectedRevision: 0, messages: [{ role: "user", content }],
+    const response = await f.call(`/api/sessions/${session.id}/generate`, 'POST', {
+      requestId: 'bad',
+      model,
+      expectedRevision: 0,
+      messages: [{ role: 'user', content }],
     });
     assert.equal(response.status, 502);
-    assert.equal((await response.json()).error.code, "generation_protocol");
-    assert.equal(session.request("bad").state, "failed");
+    assert.equal((await response.json()).error.code, 'generation_protocol');
+    assert.equal(session.request('bad').state, 'failed');
     assert.equal(session.messages().length, 1);
   }
 });
 
-test("tool argument IDs retain all digits across both messages response modes", async t => {
+test('tool argument IDs retain all digits across both messages response modes', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const model = (await f.models.list())[0]!.name;
-  const input = { model, max_tokens: 64, messages: [{ role: "user", content: "fixture:exact-id" }] };
+  const input = {
+    model,
+    max_tokens: 64,
+    messages: [{ role: 'user', content: 'fixture:exact-id' }],
+  };
   for (const stream of [true, false]) {
-    const reply = await f.call("/v1/messages", "POST", { ...input, stream });
+    const reply = await f.call('/v1/messages', 'POST', { ...input, stream });
     assert.equal(reply.status, 200);
     const wire = await reply.text();
     assert.match(wire, /\[9007199254740993,-10000000000000001\]/);
   }
 });
 
-test("messages tool history preserves integer IDs returned by the preceding turn", async t => {
+test('messages tool history preserves integer IDs returned by the preceding turn', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const model = await f.models.get((await f.models.list())[0]!.id);
-  const generate = t.mock.method(model, "generate");
-  const id = "9007199254740993";
-  const body = JSON.stringify({ model: model.name, max_tokens: 64, temperature: 0.5, messages: [
-    { role: "user", content: "look up" },
-    { role: "assistant", content: [
-      { type: "tool_use", id: "a", name: "lookup", input: { ids: ["placeholder"] } },
-      { type: "tool_use", id: "b", name: "lookup", input: { ids: [1, 2] } },
-    ] },
-    { role: "user", content: [
-      { type: "tool_result", tool_use_id: "a", content: "ok" },
-      { type: "tool_result", tool_use_id: "b", content: "ok" },
-    ] },
-  ] }).replace('"placeholder"', id);
-  const response = await fetch(f.url + "/v1/messages", {
-    method: "POST", headers: { "content-type": "application/json" }, body,
+  const generate = t.mock.method(model, 'generate');
+  const id = '9007199254740993';
+  const body = JSON.stringify({
+    model: model.name,
+    max_tokens: 64,
+    temperature: 0.5,
+    messages: [
+      { role: 'user', content: 'look up' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 'a', name: 'lookup', input: { ids: ['placeholder'] } },
+          { type: 'tool_use', id: 'b', name: 'lookup', input: { ids: [1, 2] } },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'a', content: 'ok' },
+          { type: 'tool_result', tool_use_id: 'b', content: 'ok' },
+        ],
+      },
+    ],
+  }).replace('"placeholder"', id);
+  const response = await fetch(f.url + '/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body,
   });
   assert.equal(response.status, 200);
   await response.json();
   const [history, options] = generate.mock.calls.at(-1)!.arguments;
   assert.equal(options?.temperature, 0.5);
-  assert.deepEqual(history[1]!.tool_calls?.map(call => call.function.arguments),
-    ['{"ids":[' + id + ']}', '{"ids":[1,2]}']);
+  assert.deepEqual(
+    history[1]!.tool_calls?.map((call) => call.function.arguments),
+    ['{"ids":[' + id + ']}', '{"ids":[1,2]}'],
+  );
 });
 
-test("a malformed parallel tool batch fails before any call is saved or presented for execution", async t => {
+test('a malformed parallel tool batch fails before any call is saved or presented for execution', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const { id: model, name } = (await f.models.list())[0]!;
   const session = f.sessions.create({});
   const path = `/api/sessions/${session.id}/generate`;
-  for (const kind of ["invalid-tool-args", "missing-tool-id", "missing-tool", "invalid-tool-type", "failed-finish"]) {
-    const messages = [{ role: "user", content: "fixture:" + kind }];
-    const reply = await f.call(path, "POST", { requestId: kind, expectedRevision: session.snapshot().revision, model, messages });
+  for (const kind of [
+    'invalid-tool-args',
+    'missing-tool-id',
+    'missing-tool',
+    'invalid-tool-type',
+    'failed-finish',
+  ]) {
+    const messages = [{ role: 'user', content: 'fixture:' + kind }];
+    const reply = await f.call(path, 'POST', {
+      requestId: kind,
+      expectedRevision: session.snapshot().revision,
+      model,
+      messages,
+    });
     assert.equal(reply.status, 502);
-    assert.equal(session.request(kind).state, "failed");
-    assert.equal(session.messages().filter(m => m.role === "assistant").length, 0);
-    const result = await f.call("/v1/messages", "POST", { model: name, messages, max_tokens: 32 });
+    assert.equal(session.request(kind).state, 'failed');
+    assert.equal(session.messages().filter((m) => m.role === 'assistant').length, 0);
+    const result = await f.call('/v1/messages', 'POST', { model: name, messages, max_tokens: 32 });
     assert.equal(result.status, 502);
   }
-  const retry = await f.call(path, "POST", { requestId: "ok", model, expectedRevision: session.snapshot().revision,
-    messages: [{ role: "user", content: "fixture:parallel-tools" }] });
+  const retry = await f.call(path, 'POST', {
+    requestId: 'ok',
+    model,
+    expectedRevision: session.snapshot().revision,
+    messages: [{ role: 'user', content: 'fixture:parallel-tools' }],
+  });
   assert.equal(retry.status, 200);
   assert.equal(session.messages().at(-1)?.tool_calls?.length, 2);
 });
 
-test("token-limited tools do not become executable calls or poison the next session turn", async t => {
+test('token-limited tools do not become executable calls or poison the next session turn', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const { id: model, name } = (await f.models.list())[0]!;
-  const messages = [{ role: "user", content: "fixture:truncated-tool" }];
+  const messages = [{ role: 'user', content: 'fixture:truncated-tool' }];
   const input = { model: name, messages, max_tokens: 16 };
-  const chat = await (await f.call("/v1/chat/completions", "POST", input)).json();
-  assert.equal(chat.choices[0].finish_reason, "length");
+  const chat = await (await f.call('/v1/chat/completions', 'POST', input)).json();
+  assert.equal(chat.choices[0].finish_reason, 'length');
   assert.equal(chat.choices[0].message.tool_calls, undefined);
-  const response = await f.call("/v1/messages", "POST", input);
+  const response = await f.call('/v1/messages', 'POST', input);
   assert.equal(response.status, 200);
   const result = await response.json();
-  assert.equal(result.stop_reason, "max_tokens");
-  assert.deepEqual(result.content.map((item: any) => item.type), ["thinking"]);
-  const stream = await (await f.call("/v1/messages", "POST", { ...input, stream: true })).text();
+  assert.equal(result.stop_reason, 'max_tokens');
+  assert.deepEqual(
+    result.content.map((item: any) => item.type),
+    ['thinking'],
+  );
+  const stream = await (await f.call('/v1/messages', 'POST', { ...input, stream: true })).text();
   assert.match(stream, /"stop_reason":"max_tokens"/);
   assert.match(stream, /event: message_stop/);
   assert.doesNotMatch(stream, /tool_use|event: error/);
 
   const session = f.sessions.create({});
   const path = `/api/sessions/${session.id}/generate`;
-  const limited = await f.call(path, "POST", { requestId: "limit", expectedRevision: 0, model, messages });
-  const body = await limited.json();
-  assert.equal(body.result.finishReason, "length");
-  assert.equal(body.result.message.tool_calls, undefined);
-  assert.equal(body.messages.at(-1).role, "assistant");
-  assert.equal(body.messages.at(-1).tool_calls, undefined);
-  const next = await f.call(path, "POST", {
-    requestId: "next", expectedRevision: session.snapshot().revision, model,
-    messages: [{ role: "user", content: "fixture:tools" }],
+  const limited = await f.call(path, 'POST', {
+    requestId: 'limit',
+    expectedRevision: 0,
+    model,
+    messages,
   });
-  assert.equal((await next.json()).result.finishReason, "tool_calls");
+  const body = await limited.json();
+  assert.equal(body.result.finishReason, 'length');
+  assert.equal(body.result.message.tool_calls, undefined);
+  assert.equal(body.messages.at(-1).role, 'assistant');
+  assert.equal(body.messages.at(-1).tool_calls, undefined);
+  const next = await f.call(path, 'POST', {
+    requestId: 'next',
+    expectedRevision: session.snapshot().revision,
+    model,
+    messages: [{ role: 'user', content: 'fixture:tools' }],
+  });
+  assert.equal((await next.json()).result.finishReason, 'tool_calls');
 });
 
-test("chat streams release only validated tool batches and keep normal deltas live", async t => {
+test('chat streams release only validated tool batches and keep normal deltas live', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const model = (await f.models.list())[0]!.name;
-  const stream = (kind: string) => f.call("/v1/chat/completions", "POST", {
-    model, stream: true, messages: [{ role: "user", content: "fixture:" + kind }],
-  });
-  for (const kind of ["invalid-tool-args", "missing-tool-id", "failed-finish", "changed-id", "duplicate-id"]) {
+  const stream = (kind: string) =>
+    f.call('/v1/chat/completions', 'POST', {
+      model,
+      stream: true,
+      messages: [{ role: 'user', content: 'fixture:' + kind }],
+    });
+  for (const kind of [
+    'invalid-tool-args',
+    'missing-tool-id',
+    'failed-finish',
+    'changed-id',
+    'duplicate-id',
+  ]) {
     const response = await stream(kind);
     assert.equal(response.status, 502);
     assert.doesNotMatch(await response.text(), /"tool_calls":|\[DONE\]/);
   }
-  const partial = await (await stream("truncated-tool")).text();
+  const partial = await (await stream('truncated-tool')).text();
   assert.match(partial, /"reasoning_content":"Thinking"/);
   assert.match(partial, /"finish_reason":"length"/);
   assert.doesNotMatch(partial, /"tool_calls":/);
-  const batch = await (await stream("parallel-tools")).text();
-  const frames = batch.split("\n").filter(line => line.startsWith("data: {"))
-    .map(line => JSON.parse(line.slice(6)).choices[0]);
-  assert.deepEqual(frames[0].delta.tool_calls.map((call: any) => [
-    call.index, call.id, JSON.parse(call.function.arguments),
-  ]), [[0, "read-1", { part: 1 }], [1, "read-2", { part: 2 }]]);
-  assert.equal(frames[1].finish_reason, "tool_calls");
+  const batch = await (await stream('parallel-tools')).text();
+  const frames = batch
+    .split('\n')
+    .filter((line) => line.startsWith('data: {'))
+    .map((line) => JSON.parse(line.slice(6)).choices[0]);
+  assert.deepEqual(
+    frames[0].delta.tool_calls.map((call: any) => [
+      call.index,
+      call.id,
+      JSON.parse(call.function.arguments),
+    ]),
+    [
+      [0, 'read-1', { part: 1 }],
+      [1, 'read-2', { part: 2 }],
+    ],
+  );
+  assert.equal(frames[1].finish_reason, 'tool_calls');
   assert.match(batch, /\[DONE\]/);
 });
 
-test("a cancelled finish reason ends a session without committing partial output", async t => {
+test('a cancelled finish reason ends a session without committing partial output', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const session = f.sessions.create({});
   const model = (await f.models.list())[0]!;
-  const response = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
-    requestId: "interrupted", expectedRevision: 0, model: model.id,
-    messages: [{ role: "user", content: "fixture:canceled" }],
+  const response = await f.call(`/api/sessions/${session.id}/generate`, 'POST', {
+    requestId: 'interrupted',
+    expectedRevision: 0,
+    model: model.id,
+    messages: [{ role: 'user', content: 'fixture:canceled' }],
   });
-  assert.equal(session.request("interrupted").state, "cancelled");
+  assert.equal(session.request('interrupted').state, 'cancelled');
   assert.equal(response.status, 499);
   assert.equal(session.messages().length, 1);
 });
 
-test("compatibility APIs never report an interrupted answer as a normal stop", async t => {
+test('compatibility APIs never report an interrupted answer as a normal stop', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const model = (await f.models.list())[0]!.name;
-  const input = { model, max_tokens: 32, messages: [{ role: "user", content: "fixture:canceled" }] };
-  for (const path of ["/v1/messages", "/v1/chat/completions"]) {
-    const plain = await f.call(path, "POST", input);
+  const input = {
+    model,
+    max_tokens: 32,
+    messages: [{ role: 'user', content: 'fixture:canceled' }],
+  };
+  for (const path of ['/v1/messages', '/v1/chat/completions']) {
+    const plain = await f.call(path, 'POST', input);
     assert.equal(plain.status, 499);
     await plain.body?.cancel();
-    const stream = await (await f.call(path, "POST", { ...input, stream: true })).text();
+    const stream = await (await f.call(path, 'POST', { ...input, stream: true })).text();
     assert.match(stream, /event: error/);
     assert.doesNotMatch(stream, /message_stop|\[DONE\]/);
   }
 });
 
-test("a media request can be cancelled during decoding without attaching the rejected input", { timeout: 5000 }, async t => {
-  const f = await fixture();
-  t.after(() => f.close());
-  const session = f.sessions.create({});
-  const model = await f.models.get((await f.models.list())[0].id);
-  const started = Promise.withResolvers<void>();
-  const generate: typeof model.generate = async function* (_messages, { signal } = {}) {
-    assert.ok(signal);
-    started.resolve();
-    if (!signal.aborted) await once(signal, "abort");
-    signal.throwIfAborted();
-  };
-  t.mock.method(model, "generate", generate);
-  const base = "/api/sessions/" + session.id;
-  const response = f.call(base + "/generate", "POST", {
-    requestId: "media", expectedRevision: 0, model: model.id,
-    messages: [{ role: "user", content: [{ type: "video_url", video_url: { url: "data:video/mp4;base64,YWJj" } }] }],
-  }).catch(() => undefined);
-  await started.promise;
-  assert.equal(session.messages().length, 0);
-  assert.equal((await f.call(base + "/requests/media/cancel", "POST")).status, 200);
-  await response;
-  assert.equal(session.request("media").state, "cancelled");
-  assert.equal(session.snapshot().revision, 0);
-  assert.equal(session.messages().length, 0);
-});
-
-for (const action of ["cancel", "forced unload", "queue overflow"]) {
-  test(`${action} releases a session blocked by a slow session consumer`, { timeout: 5000 }, async t => {
+test(
+  'a media request can be cancelled during decoding without attaching the rejected input',
+  { timeout: 5000 },
+  async (t) => {
     const f = await fixture();
     t.after(() => f.close());
-    const model = await f.models.get((await f.models.list())[0]!.id);
     const session = f.sessions.create({});
-    const blocked = Promise.withResolvers<void>();
-    const event = HttpRequest.prototype.event;
-    t.mock.method(HttpRequest.prototype, "event", function (this: HttpRequest, ...args: Parameters<typeof event>) {
-      if (args[0] === "delta") {
-        t.mock.method(this.reply.raw, "write", () => {
-          blocked.resolve();
-          return false;
+    const model = await f.models.get(itemAt(await f.models.list(), 0).id);
+    const started = Promise.withResolvers<void>();
+    const generate: typeof model.generate = async function* (_messages, { signal } = {}) {
+      assert.ok(signal);
+      started.resolve();
+      signal.throwIfAborted();
+      yield new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+          once: true,
         });
+      });
+    };
+    t.mock.method(model, 'generate', generate);
+    const base = '/api/sessions/' + session.id;
+    const response = f
+      .call(base + '/generate', 'POST', {
+        requestId: 'media',
+        expectedRevision: 0,
+        model: model.id,
+        messages: [
+          {
+            role: 'user',
+            content: [{ type: 'video_url', video_url: { url: 'data:video/mp4;base64,YWJj' } }],
+          },
+        ],
+      })
+      .catch(() => undefined);
+    await started.promise;
+    assert.equal(session.messages().length, 0);
+    assert.equal((await f.call(base + '/requests/media/cancel', 'POST')).status, 200);
+    await response;
+    assert.equal(session.request('media').state, 'cancelled');
+    assert.equal(session.snapshot().revision, 0);
+    assert.equal(session.messages().length, 0);
+  },
+);
+
+for (const action of ['cancel', 'forced unload', 'queue overflow']) {
+  test(
+    `${action} releases a session blocked by a slow session consumer`,
+    { timeout: 5000 },
+    async (t) => {
+      const f = await fixture();
+      t.after(() => f.close());
+      const model = await f.models.get((await f.models.list())[0]!.id);
+      const session = f.sessions.create({});
+      const blocked = Promise.withResolvers<void>();
+      const event = HttpRequest.prototype.event;
+      t.mock.method(
+        HttpRequest.prototype,
+        'event',
+        function (this: HttpRequest, ...args: Parameters<typeof event>) {
+          if (args[0] === 'delta') {
+            t.mock.method(this.reply.raw, 'write', () => {
+              blocked.resolve();
+              return false;
+            });
+          }
+          return event.apply(this, args);
+        },
+      );
+      const path = `/api/sessions/${session.id}`;
+      const response = f
+        .call(path + '/generate', 'POST', {
+          requestId: 'stalled',
+          expectedRevision: 0,
+          model: model.id,
+          stream: true,
+          messages: [
+            { role: 'user', content: action === 'queue overflow' ? 'fixture:flood' : 'wait' },
+          ],
+        })
+        .then((r) => r.text())
+        .catch(() => '');
+      await blocked.promise;
+      if (action !== 'queue overflow') {
+        const stop =
+          action === 'cancel'
+            ? await f.call(path + '/requests/stalled/cancel', 'POST')
+            : await f.call(`/api/models/${model.id}/unload`, 'POST', { force: true });
+        assert.equal(stop.status, 200);
       }
-      return event.apply(this, args);
-    });
-    const path = `/api/sessions/${session.id}`;
-    const response = f.call(path + "/generate", "POST", {
-      requestId: "stalled", expectedRevision: 0, model: model.id, stream: true,
-      messages: [{ role: "user", content: action === "queue overflow" ? "fixture:flood" : "wait" }],
-    }).then(r => r.text()).catch(() => "");
-    await blocked.promise;
-    if (action !== "queue overflow") {
-      const stop = action === "cancel"
-        ? await f.call(path + "/requests/stalled/cancel", "POST")
-        : await f.call(`/api/models/${model.id}/unload`, "POST", { force: true });
-      assert.equal(stop.status, 200);
-    }
-    const stream = await Promise.race([
-      response,
-      new Promise<string>(resolve => setTimeout(() => resolve("stalled"), 1000).unref()),
-    ]);
-    if (action === "queue overflow") {
-      assert.match(stream, /runtime_backpressure/);
-      assert.equal(session.request("stalled").state, "failed");
-    } else {
-      assert.match(stream, /generation_cancelled|"code":"cancelled"/);
-      assert.equal(session.request("stalled").state, "cancelled");
-    }
-    assert.equal(model.describe().activeRequests, 0);
-    assert.equal(session.messages().length, 1);
-    assert.equal((await f.call(path, "DELETE")).status, 200);
-  });
+      const stream = await Promise.race([
+        response,
+        new Promise<string>((resolve) => setTimeout(() => resolve('stalled'), 1000).unref()),
+      ]);
+      if (action === 'queue overflow') {
+        assert.match(stream, /runtime_backpressure/);
+        assert.equal(session.request('stalled').state, 'failed');
+      } else {
+        assert.match(stream, /generation_cancelled|"code":"cancelled"/);
+        assert.equal(session.request('stalled').state, 'cancelled');
+      }
+      assert.equal(model.describe().activeRequests, 0);
+      assert.equal(session.messages().length, 1);
+      assert.equal((await f.call(path, 'DELETE')).status, 200);
+    },
+  );
 }
 
-test("server close waits for session generation cleanup before releasing the database", async t => {
+test('server close waits for session generation cleanup before releasing the database', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const session = f.sessions.create({});
-  const model = await f.models.get((await f.models.list())[0].id);
+  const model = await f.models.get(itemAt(await f.models.list(), 0).id);
   let cleaned = false;
   const generate: typeof model.generate = async function* (_messages, { signal } = {}) {
-    yield { event: "delta", delta: { content: "partial" } };
+    yield { event: 'delta', delta: { content: 'partial' } };
     assert.ok(signal);
-    if (!signal.aborted) await once(signal, "abort");
-    await new Promise(resolve => setTimeout(resolve, 30));
+    if (!signal.aborted) await once(signal, 'abort');
+    await new Promise((resolve) => setTimeout(resolve, 30));
     cleaned = true;
     signal.throwIfAborted();
   };
-  t.mock.method(model, "generate", generate);
-  const response = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
-    requestId: "active", expectedRevision: 0, model: model.id, stream: true,
-    messages: [{ role: "user", content: "hello" }],
+  t.mock.method(model, 'generate', generate);
+  const response = await f.call(`/api/sessions/${session.id}/generate`, 'POST', {
+    requestId: 'active',
+    expectedRevision: 0,
+    model: model.id,
+    stream: true,
+    messages: [{ role: 'user', content: 'hello' }],
   });
   const reader = response.body!.getReader();
   await reader.read();
@@ -1179,39 +1510,37 @@ test("server close waits for session generation cleanup before releasing the dat
   await f.api.close();
   await drained;
   assert.equal(cleaned, true);
-  assert.equal(session.request("active").state, "interrupted");
+  assert.equal(session.request('active').state, 'interrupted');
   assert.equal(session.messages().length, 1);
 });
 
-test("session generation commits messages and replays without a model lookup", async () => {
+test('session generation commits messages and replays without a model lookup', async () => {
   const f = await fixture();
   try {
-    const model = (await f.models.list())[0];
-    const session = await (
-      await f.call("/api/sessions", "POST", { title: "test" })
-    ).json();
+    const model = itemAt(await f.models.list(), 0);
+    const session = await (await f.call('/api/sessions', 'POST', { title: 'test' })).json();
     const input = {
-      requestId: "first",
+      requestId: 'first',
       expectedRevision: 0,
       model: model.id,
-      messages: [{ role: "user", content: "hello" }],
+      messages: [{ role: 'user', content: 'hello' }],
     };
     const first = await (
-      await f.call(`/api/sessions/${session.id}/generate`, "POST", input)
+      await f.call(`/api/sessions/${session.id}/generate`, 'POST', input)
     ).json();
-    assert.equal(first.request.state, "completed");
+    assert.equal(first.request.state, 'completed');
     assert.equal(first.messages.length, 2);
     const object = await f.models.get(model.id);
     await object.unload();
     const deletion = (await object.deletion()) as { token: string };
     await object.delete(deletion.token);
     const replay = await (
-      await f.call(`/api/sessions/${session.id}/generate`, "POST", input)
+      await f.call(`/api/sessions/${session.id}/generate`, 'POST', input)
     ).json();
-    assert.equal(replay.request.state, "completed");
+    assert.equal(replay.request.state, 'completed');
     assert.equal(replay.messages.length, 2);
     const replayStream = await (
-      await f.call(`/api/sessions/${session.id}/generate`, "POST", {
+      await f.call(`/api/sessions/${session.id}/generate`, 'POST', {
         ...input,
         stream: true,
       })
@@ -1222,100 +1551,118 @@ test("session generation commits messages and replays without a model lookup", a
   }
 });
 
-for (const action of ["forced unload", "cancel", "disconnect"]) {
-  for (const phase of ["load", "delta", "usage"]) {
-    test(`${action} during ${phase} ends the turn once and permits a retry`, { timeout: 8000 }, async t => {
-      const f = await fixture();
-      t.after(() => f.close());
-      const model = await f.models.get((await f.models.list())[0]!.id);
-      const session = f.sessions.create({});
-      const path = `/api/sessions/${session.id}/generate`;
-      const reached = Promise.withResolvers<void>();
-      const resume = Promise.withResolvers<void>();
-      const disconnected = Promise.withResolvers<void>();
-      const released = Promise.withResolvers<void>();
-      const release = session.release.bind(session);
-      t.mock.method(session, "release", (id: string) => {
-        release(id);
-        released.resolve();
-      });
-      const park = () => { reached.resolve(); return resume.promise; };
-      if (phase === "load") t.mock.method(model, "load").mock.mockImplementationOnce(park);
-      const event = HttpRequest.prototype.event;
-      t.mock.method(HttpRequest.prototype, "event", async function (this: HttpRequest, ...args: Parameters<typeof event>) {
-        if (args[0] === "accepted") this.signal.addEventListener("abort", () => disconnected.resolve(), { once: true });
-        await event.apply(this, args);
-        if (args[0] === phase) await park();
-      });
-      const generate = t.mock.method(model, "generate");
-      const input = {
-        requestId: "turn", expectedRevision: 0, model: model.id,
-        messages: [{ role: "user", content: phase === "delta" ? "wait" : "question" }],
-      };
-      const response = f.call(path, "POST", { ...input, stream: true });
-      await reached.promise;
-      try {
-        if (action === "disconnect") {
-          await (await response).body!.cancel();
-          await disconnected.promise;
-        } else {
-          const stop = action === "cancel"
-            ? await f.call(`/api/sessions/${session.id}/requests/turn/cancel`, "POST")
-            : await f.call(`/api/models/${model.id}/unload`, "POST", { force: true });
-          assert.equal(stop.status, 200);
+for (const action of ['forced unload', 'cancel', 'disconnect']) {
+  for (const phase of ['load', 'delta', 'usage']) {
+    test(
+      `${action} during ${phase} ends the turn once and permits a retry`,
+      { timeout: 8000 },
+      async (t) => {
+        const f = await fixture();
+        t.after(() => f.close());
+        const model = await f.models.get((await f.models.list())[0]!.id);
+        const session = f.sessions.create({});
+        const path = `/api/sessions/${session.id}/generate`;
+        const reached = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        const disconnected = Promise.withResolvers<void>();
+        const released = Promise.withResolvers<void>();
+        const release = session.release.bind(session);
+        t.mock.method(session, 'release', (id: string) => {
+          release(id);
+          released.resolve();
+        });
+        const park = () => {
+          reached.resolve();
+          return resume.promise;
+        };
+        if (phase === 'load') t.mock.method(model, 'load').mock.mockImplementationOnce(park);
+        const event = HttpRequest.prototype.event;
+        t.mock.method(
+          HttpRequest.prototype,
+          'event',
+          async function (this: HttpRequest, ...args: Parameters<typeof event>) {
+            if (args[0] === 'accepted')
+              this.signal.addEventListener('abort', () => disconnected.resolve(), { once: true });
+            await event.apply(this, args);
+            if (args[0] === phase) await park();
+          },
+        );
+        const generate = t.mock.method(model, 'generate');
+        const input = {
+          requestId: 'turn',
+          expectedRevision: 0,
+          model: model.id,
+          messages: [{ role: 'user', content: phase === 'delta' ? 'wait' : 'question' }],
+        };
+        const response = f.call(path, 'POST', { ...input, stream: true });
+        await reached.promise;
+        try {
+          if (action === 'disconnect') {
+            await (await response).body!.cancel();
+            await disconnected.promise;
+          } else {
+            const stop =
+              action === 'cancel'
+                ? await f.call(`/api/sessions/${session.id}/requests/turn/cancel`, 'POST')
+                : await f.call(`/api/models/${model.id}/unload`, 'POST', { force: true });
+            assert.equal(stop.status, 200);
+          }
+        } finally {
+          resume.resolve();
         }
-      } finally {
-        resume.resolve();
-      }
-      await released.promise;
-      if (action !== "disconnect") assert.doesNotMatch(await (await response).text(), /internal_error|event: complete/);
-      assert.equal(session.request("turn").state, "cancelled");
-      assert.equal(model.describe().activeRequests, 0);
-      assert.equal(session.messages().length, 1);
-      const retry = await (await f.call(path, "POST", input)).json();
-      assert.equal(retry.request.state, "cancelled");
-      assert.equal(generate.mock.callCount(), 1);
-      const next = await f.call(path, "POST", { ...input, requestId: "next", expectedRevision: 1,
-        messages: [{ role: "user", content: "next" }] });
-      assert.equal(next.status, 200);
-      assert.equal(session.request("next").state, "completed");
-      assert.equal(session.messages().length, 3);
-    });
+        await released.promise;
+        if (action !== 'disconnect')
+          assert.doesNotMatch(await (await response).text(), /internal_error|event: complete/);
+        assert.equal(session.request('turn').state, 'cancelled');
+        assert.equal(model.describe().activeRequests, 0);
+        assert.equal(session.messages().length, 1);
+        const retry = await (await f.call(path, 'POST', input)).json();
+        assert.equal(retry.request.state, 'cancelled');
+        assert.equal(generate.mock.callCount(), 1);
+        const next = await f.call(path, 'POST', {
+          ...input,
+          requestId: 'next',
+          expectedRevision: 1,
+          messages: [{ role: 'user', content: 'next' }],
+        });
+        assert.equal(next.status, 200);
+        assert.equal(session.request('next').state, 'completed');
+        assert.equal(session.messages().length, 3);
+      },
+    );
   }
 }
 
-test("cancel reaches the running engine and never persists a partial assistant message", async () => {
+test('cancel reaches the running engine and never persists a partial assistant message', async () => {
   const f = await fixture();
   try {
-    const model = (await f.models.list())[0];
-    const session = f.sessions.create({ title: "cancel" });
-    const response = await f.call(
-      `/api/sessions/${session.id}/generate`,
-      "POST",
-      {
-        requestId: "cancel",
-        expectedRevision: 0,
-        model: model.id,
-        messages: [{ role: "user", content: "wait" }],
-        stream: true,
-      },
-    );
+    const model = itemAt(await f.models.list(), 0);
+    const session = f.sessions.create({ title: 'cancel' });
+    const response = await f.call(`/api/sessions/${session.id}/generate`, 'POST', {
+      requestId: 'cancel',
+      expectedRevision: 0,
+      model: model.id,
+      messages: [{ role: 'user', content: 'wait' }],
+      stream: true,
+    });
     const reader = response.body!.getReader();
     await reader.read();
     const cancelled = await (
       await fetch(f.url + `/api/sessions/${session.id}/requests/cancel/cancel`, {
-        method: "POST", headers: { "content-type": "application/json" },
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
       })
     ).json();
-    assert.equal(cancelled.state, "cancelled");
+    assert.equal(cancelled.state, 'cancelled');
     while (!(await reader.read()).done) {
       /* Drain cancellation and engine cleanup. */
     }
     assert.equal(session.messages().length, 1);
-    assert.equal(session.request("cancel").state, "cancelled");
+    assert.equal(session.request('cancel').state, 'cancelled');
     assert.equal((await f.models.get(model.id)).describe().activeRequests, 0);
     const deleted = await fetch(f.url + `/api/sessions/${session.id}`, {
-      method: "DELETE", headers: { "content-type": "application/json" },
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
     });
     assert.equal(deleted.status, 200);
   } finally {
@@ -1323,34 +1670,34 @@ test("cancel reaches the running engine and never persists a partial assistant m
   }
 });
 
-test("removed routes and old option names are rejected, even with a web UI", async () => {
+test('removed routes and old option names are rejected, even with a web UI', async () => {
   const f = await fixture();
   try {
-    assert.equal(await (await f.call("/chat")).text(), "<html>Studio</html>");
+    assert.equal(await (await f.call('/chat')).text(), '<html>Studio</html>');
     for (const route of [
-      "/api/v1/jobs",
-      "/api/jobs",
-      "/jobs",
-      "/api/v1/runtime/instances",
-      "/api/v1/sessions",
-      "/v1/messages/count_tokens",
-      "/api/realtime",
+      '/api/v1/jobs',
+      '/api/jobs',
+      '/jobs',
+      '/api/v1/runtime/instances',
+      '/api/v1/sessions',
+      '/v1/messages/count_tokens',
+      '/api/realtime',
     ])
       assert.equal((await f.call(route)).status, 404, route);
-    const model = (await f.models.list())[0];
+    const model = itemAt(await f.models.list(), 0);
     assert.equal(
       (
-        await f.call(`/api/models/${model.id}/generate`, "POST", {
+        await f.call(`/api/models/${model.id}/generate`, 'POST', {
           messages: [],
-          mfq_session_id: "obsolete",
+          mfq_session_id: 'obsolete',
         })
       ).status,
       400,
     );
     assert.equal(
       (
-        await f.call(`/api/models/${model.id}/configuration`, "PUT", {
-          instance_id: "obsolete",
+        await f.call(`/api/models/${model.id}/configuration`, 'PUT', {
+          instance_id: 'obsolete',
         })
       ).status,
       400,
@@ -1359,420 +1706,456 @@ test("removed routes and old option names are rejected, even with a web UI", asy
       .prepare("SELECT name FROM sqlite_master WHERE type='table'")
       .all()
       .map((row) => row.name);
-    assert.ok(!tableNames.includes("jobs"));
-    assert.ok(!tableNames.includes("job_events"));
+    assert.ok(!tableNames.includes('jobs'));
+    assert.ok(!tableNames.includes('job_events'));
   } finally {
     await f.close();
   }
 });
 
-test("API hooks preserve preflight, JSON errors and raw uploads", async t => {
-  const f = await fixture("root-test");
+test('API hooks preserve preflight, JSON errors and raw uploads', async (t) => {
+  const f = await fixture('root-test');
   t.after(() => f.close());
-  const headers = { authorization: "Bearer root-test", "content-type": "application/json" };
-  const options = await fetch(f.url + "/v1/systemone", {
-    method: "OPTIONS", headers: { origin: f.url },
+  const headers = { authorization: 'Bearer root-test', 'content-type': 'application/json' };
+  const options = await fetch(f.url + '/v1/systemone', {
+    method: 'OPTIONS',
+    headers: { origin: f.url },
   });
   assert.equal(options.status, 204);
-  assert.match(options.headers.get("access-control-allow-headers") ?? "", /x-tyloinfer-output-budget/);
-  assert.equal(options.headers.get("access-control-allow-origin"), f.url);
-  const invalid = await fetch(f.url + "/v1/systemone", { method: "POST", headers, body: "{" });
+  assert.match(
+    options.headers.get('access-control-allow-headers') ?? '',
+    /x-tyloinfer-output-budget/,
+  );
+  assert.equal(options.headers.get('access-control-allow-origin'), f.url);
+  const invalid = await fetch(f.url + '/v1/systemone', { method: 'POST', headers, body: '{' });
   assert.equal(invalid.status, 400);
-  assert.equal((await invalid.json()).error.code, "invalid_json");
-  const upload = await fetch(f.url + "/api/media", { method: "POST", headers, body: "{" });
+  assert.equal((await invalid.json()).error.code, 'invalid_json');
+  const upload = await fetch(f.url + '/api/media', { method: 'POST', headers, body: '{' });
   assert.equal(upload.status, 201);
-  const file = await f.call("/api/media/" + (await upload.json()).id);
-  assert.equal(await file.text(), "{");
-  const badPath = await f.call("/api/models/%zz");
+  const file = await f.call('/api/media/' + (await upload.json()).id);
+  assert.equal(await file.text(), '{');
+  const badPath = await f.call('/api/models/%zz');
   assert.equal(badPath.status, 400);
-  assert.equal((await badPath.json()).error.code, "invalid_path");
+  assert.equal((await badPath.json()).error.code, 'invalid_path');
 });
 
-test("auth scopes, origin checks and uploaded active content stay isolated", async () => {
-  const f = await fixture("root-test");
+test('auth scopes, origin checks and uploaded active content stay isolated', async () => {
+  const f = await fixture('root-test');
   try {
-    assert.equal((await fetch(f.url + "/api/models")).status, 401);
+    assert.equal((await fetch(f.url + '/api/models')).status, 401);
     const key = await (
-      await f.call("/api/keys", "POST", {
-        name: "read only",
-        scopes: ["models:read"],
+      await f.call('/api/keys', 'POST', {
+        name: 'read only',
+        scopes: ['models:read'],
       })
     ).json();
+    assert.equal((await f.call('/api/models', 'GET', undefined, key.token)).status, 200);
+    assert.equal((await f.call('/api/sessions', 'POST', {}, key.token)).status, 403);
+    assert.equal((await f.call('/api/optimizations', 'GET', undefined, key.token)).status, 403);
     assert.equal(
-      (await f.call("/api/models", "GET", undefined, key.token)).status,
-      200,
-    );
-    assert.equal(
-      (await f.call("/api/sessions", "POST", {}, key.token)).status,
+      (await f.call('/api/optimizations/qwen4', 'POST', { version: '1' }, key.token)).status,
       403,
     );
-    assert.equal((await f.call("/api/optimizations", "GET", undefined, key.token)).status, 403);
-    assert.equal((await f.call("/api/optimizations/qwen4", "POST", { version: "1" }, key.token)).status, 403);
-    assert.deepEqual(await (await f.call("/api/optimizations")).json(), { data: [], backend: "metal" });
-    const generate = await (await f.call("/api/keys", "POST", {
-      name: "generation only", scopes: ["generate"],
-    })).json();
-    const denied = await fetch(f.url + "/v1/chat/completions", {
-      method: "POST",
-      headers: { authorization: "Bearer " + generate.token, "X-TyloInfer-Session-Id": "private" },
-      body: "{}",
+    assert.deepEqual(await (await f.call('/api/optimizations')).json(), {
+      data: [],
+      backend: 'metal',
+    });
+    const generate = await (
+      await f.call('/api/keys', 'POST', {
+        name: 'generation only',
+        scopes: ['generate'],
+      })
+    ).json();
+    const denied = await fetch(f.url + '/v1/chat/completions', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + generate.token, 'X-TyloInfer-Session-Id': 'private' },
+      body: '{}',
     });
     assert.equal(denied.status, 403);
-    const keys = await (await f.call("/api/keys")).text();
+    const keys = await (await f.call('/api/keys')).text();
     assert.ok(!keys.includes(key.token));
-    assert.ok(!keys.includes("root-test"));
+    assert.ok(!keys.includes('root-test'));
     assert.equal(
       (
-        await fetch(f.url + "/api/models", {
+        await fetch(f.url + '/api/models', {
           headers: {
-            origin: "https://untrusted.example",
-            authorization: "Bearer root-test",
+            origin: 'https://untrusted.example',
+            authorization: 'Bearer root-test',
           },
         })
       ).status,
       403,
     );
     const media = await (
-      await fetch(f.url + "/api/media", {
-        method: "POST",
+      await fetch(f.url + '/api/media', {
+        method: 'POST',
         headers: {
-          authorization: "Bearer root-test",
-          "content-type": "text/html",
-          "x-file-name": encodeURIComponent("测试.html"),
+          authorization: 'Bearer root-test',
+          'content-type': 'text/html',
+          'x-file-name': encodeURIComponent('测试.html'),
         },
-        body: "<script>alert(1)</script>",
+        body: '<script>alert(1)</script>',
       })
     ).json();
-    const download = await f.call("/api/media/" + media.id);
-    assert.match(download.headers.get("content-disposition")!, /^attachment;/);
-    assert.equal(download.headers.get("x-content-type-options"), "nosniff");
-    assert.equal(await download.text(), "<script>alert(1)</script>");
-    await f.call("/api/keys/" + key.id, "DELETE");
-    assert.equal(
-      (await f.call("/api/models", "GET", undefined, key.token)).status,
-      401,
-    );
+    const download = await f.call('/api/media/' + media.id);
+    assert.match(download.headers.get('content-disposition')!, /^attachment;/);
+    assert.equal(download.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(await download.text(), '<script>alert(1)</script>');
+    await f.call('/api/keys/' + key.id, 'DELETE');
+    assert.equal((await f.call('/api/models', 'GET', undefined, key.token)).status, 401);
   } finally {
     await f.close();
   }
 });
 
-test("custom root keys protect both inference protocols and can be replaced without disabling auth", async t => {
+test('custom root keys protect both inference protocols and can be replaced without disabling auth', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
-  const path = "/api/server/authentication";
-  const key = "test-custom-key";
-  const set = (apiKey: unknown, previous?: string) => f.call(path, "PUT", { enabled: true, apiKey }, previous);
-  for (const invalid of ["", "a b", "a\n", "中", "a".repeat(513), null, 42])
+  const path = '/api/server/authentication';
+  const key = 'test-custom-key';
+  const set = (apiKey: unknown, previous?: string) =>
+    f.call(path, 'PUT', { enabled: true, apiKey }, previous);
+  for (const invalid of ['', 'a b', 'a\n', '中', 'a'.repeat(513), null, 42])
     assert.equal((await set(invalid)).status, 400);
   assert.deepEqual(await (await set(key)).json(), { enabled: true });
-  assert.equal((await f.call("/v1/models")).status, 401);
-  assert.notEqual(f.database.getSetting("authentication.rootHash", ""), key);
-  const body = { model: "fixture", messages: [{ role: "user", content: "hello" }], max_tokens: 32 };
-  const openai = (token: string) => f.call("/v1/chat/completions", "POST", body, token);
-  const anthropic = (token: string) => fetch(f.url + "/v1/messages", {
-    method: "POST", headers: { "content-type": "application/json", "x-api-key": token }, body: JSON.stringify(body),
-  });
-  assert.equal((await openai("wrong")).status, 401);
-  assert.equal((await anthropic("wrong")).status, 401);
+  assert.equal((await f.call('/v1/models')).status, 401);
+  assert.notEqual(f.database.getSetting('authentication.rootHash', ''), key);
+  const body = { model: 'fixture', messages: [{ role: 'user', content: 'hello' }], max_tokens: 32 };
+  const openai = (token: string) => f.call('/v1/chat/completions', 'POST', body, token);
+  const anthropic = (token: string) =>
+    fetch(f.url + '/v1/messages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': token },
+      body: JSON.stringify(body),
+    });
+  assert.equal((await openai('wrong')).status, 401);
+  assert.equal((await anthropic('wrong')).status, 401);
   assert.equal((await openai(key)).status, 200);
   assert.equal((await anthropic(key)).status, 200);
-  assert.equal((await set("replacement", "wrong")).status, 401);
-  assert.equal((await set("replacement", key)).status, 200);
+  assert.equal((await set('replacement', 'wrong')).status, 401);
+  assert.equal((await set('replacement', key)).status, 200);
   assert.equal((await openai(key)).status, 401);
-  assert.equal((await anthropic("replacement")).status, 200);
+  assert.equal((await anthropic('replacement')).status, 200);
 });
 
-test("environment-managed authentication cannot be overwritten", async t => {
-  const f = await fixture("managed");
+test('environment-managed authentication cannot be overwritten', async (t) => {
+  const f = await fixture('managed');
   t.after(() => f.close());
-  assert.equal((await f.call("/api/server/authentication", "PUT", { enabled: true, apiKey: "new" })).status, 409);
-  assert.equal((await f.call("/v1/models")).status, 200);
+  assert.equal(
+    (await f.call('/api/server/authentication', 'PUT', { enabled: true, apiKey: 'new' })).status,
+    409,
+  );
+  assert.equal((await f.call('/v1/models')).status, 200);
 });
 
-test("authentication configuration and key rotation persist only hashes", async () => {
+test('authentication configuration and key rotation persist only hashes', async () => {
   const f = await fixture();
   try {
     const enabled = await (
-      await f.call("/api/server/authentication", "PUT", { enabled: true })
+      await f.call('/api/server/authentication', 'PUT', { enabled: true })
     ).json();
     assert.equal(enabled.enabled, true);
-    assert.equal(typeof enabled.token, "string");
-    assert.equal((await f.call("/api/models")).status, 401);
+    assert.equal(typeof enabled.token, 'string');
+    assert.equal((await f.call('/api/models')).status, 401);
     const issued = await (
       await f.call(
-        "/api/keys",
-        "POST",
-        { name: "sdk", scopes: ["models:read", "generate"] },
+        '/api/keys',
+        'POST',
+        { name: 'sdk', scopes: ['models:read', 'generate'] },
         enabled.token,
       )
     ).json();
     const headers = {
-      "x-api-key": issued.token,
-      "anthropic-version": "2023-06-01",
+      'x-api-key': issued.token,
+      'anthropic-version': '2023-06-01',
     };
-    const listing = await (
-      await fetch(f.url + "/v1/models", { headers })
-    ).json();
-    assert.equal(listing.data[0].type, "model");
+    const listing = await (await fetch(f.url + '/v1/models', { headers })).json();
+    assert.equal(listing.data[0].type, 'model');
     assert.equal(
-      (
-        await (
-          await fetch(f.url + "/v1/models/" + listing.data[0].id, { headers })
-        ).json()
-      ).type,
-      "model",
+      (await (await fetch(f.url + '/v1/models/' + listing.data[0].id, { headers })).json()).type,
+      'model',
     );
     const rotated = await (
-      await f.call(
-        `/api/keys/${issued.id}/rotate`,
-        "POST",
-        undefined,
-        enabled.token,
-      )
+      await f.call(`/api/keys/${issued.id}/rotate`, 'POST', undefined, enabled.token)
     ).json();
     assert.equal(rotated.id, issued.id);
-    assert.equal(
-      (await f.call("/api/models", "GET", undefined, issued.token)).status,
-      401,
-    );
-    assert.equal(
-      (await f.call("/api/models", "GET", undefined, rotated.token)).status,
-      200,
-    );
-    const keys = await (
-      await f.call("/api/keys", "GET", undefined, enabled.token)
-    ).text();
+    assert.equal((await f.call('/api/models', 'GET', undefined, issued.token)).status, 401);
+    assert.equal((await f.call('/api/models', 'GET', undefined, rotated.token)).status, 200);
+    const keys = await (await f.call('/api/keys', 'GET', undefined, enabled.token)).text();
     assert.ok(!keys.includes(rotated.token));
-    assert.ok(!keys.includes("hash"));
-    assert.notEqual(
-      f.database.getSetting("authentication.rootHash", ""),
-      enabled.token,
-    );
+    assert.ok(!keys.includes('hash'));
+    assert.notEqual(f.database.getSetting('authentication.rootHash', ''), enabled.token);
     assert.equal(
-      (
-        await f.call(
-          "/api/server/authentication",
-          "PUT",
-          { enabled: false },
-          enabled.token,
-        )
-      ).status,
+      (await f.call('/api/server/authentication', 'PUT', { enabled: false }, enabled.token)).status,
       200,
     );
-    assert.equal((await f.call("/api/models")).status, 200);
+    assert.equal((await f.call('/api/models')).status, 200);
   } finally {
     await f.close();
   }
 });
 
-test("saving a busy port defers the conflict until the actual bind", async t => {
+test('saving a busy port defers the conflict until the actual bind', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const other = await fixture();
   t.after(() => other.close());
-  const path = "/api/server/listener";
+  const path = '/api/server/listener';
   const previous = f.api.address;
-  const unchanged = await f.call(path, "PUT", previous);
+  const unchanged = await f.call(path, 'PUT', previous);
   assert.equal(unchanged.status, 200);
   assert.deepEqual(await unchanged.json(), previous);
   const next = other.api.address;
-  assert.equal((await f.call(path, "PUT", { port: next.port })).status, 200);
-  await assert.rejects(f.api.listen(next.host, next.port), { code: "listener_port_in_use" });
-  assert.deepEqual(f.database.getSetting("listener", null), next);
-  const status = await (await f.call("/api/server")).json();
+  assert.equal((await f.call(path, 'PUT', { port: next.port })).status, 200);
+  await assert.rejects(f.api.listen(next.host, next.port), { code: 'listener_port_in_use' });
+  assert.deepEqual(f.database.getSetting('listener', null), next);
+  const status = await (await f.call('/api/server')).json();
   assert.deepEqual(status.listener, previous);
   assert.equal(status.configuredPort, next.port);
   assert.deepEqual(f.api.address, previous);
-  assert.equal((await f.call("/health")).status, 200);
+  assert.equal((await f.call('/health')).status, 200);
 });
 
-test("shutdown drains unfinished attachments and leaves no partial media on restart", { timeout: 5000 }, async t => {
-  let f = await fixture();
-  t.after(() => f.close());
-  const req = httpRequest(f.url + "/api/media", {
-    method: "POST", headers: { "content-type": "text/plain", "content-length": 512000 },
-  });
-  req.on("error", () => {});
-  t.after(() => req.destroy());
-  req.write("x".repeat(65536));
-  const path = join(f.directory, "media");
-  for (let i = 0; i < 100 && !(await readdir(path)).length; ++i)
-    await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal((await readdir(path)).length, 1);
-  await f.close(true);
-  assert.deepEqual(await readdir(path), []);
-  f = await fixture(undefined, f.directory);
-  const file = await fetch(f.url + "/api/media", {
-    method: "POST", headers: { "content-type": "text/plain" }, body: "complete",
-  });
-  assert.equal(file.status, 201);
-  const extracted = await f.call("/api/documents", "POST", { mediaId: (await file.json()).id });
-  assert.equal(extracted.status, 201);
-  assert.equal((await extracted.json()).text, "complete");
-  assert.equal((await readdir(path)).length, 1);
-});
+test(
+  'shutdown drains unfinished attachments and leaves no partial media on restart',
+  { timeout: 5000 },
+  async (t) => {
+    let f = await fixture();
+    t.after(() => f.close());
+    const req = httpRequest(f.url + '/api/media', {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain', 'content-length': 512000 },
+    });
+    req.on('error', () => {});
+    t.after(() => req.destroy());
+    req.write('x'.repeat(65536));
+    const path = join(f.directory, 'media');
+    for (let i = 0; i < 100 && !(await readdir(path)).length; ++i)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal((await readdir(path)).length, 1);
+    await f.close(true);
+    assert.deepEqual(await readdir(path), []);
+    f = await fixture(undefined, f.directory);
+    const file = await fetch(f.url + '/api/media', {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: 'complete',
+    });
+    assert.equal(file.status, 201);
+    const extracted = await f.call('/api/documents', 'POST', { mediaId: (await file.json()).id });
+    assert.equal(extracted.status, 201);
+    assert.equal((await extracted.json()).text, 'complete');
+    assert.equal((await readdir(path)).length, 1);
+  },
+);
 
-test("a disconnected analysis or planner stops inspection without cancelling other readers", { timeout: 5000 }, async t => {
-  const f = await fixture();
-  t.after(() => f.close());
-  const [model] = await f.models.list();
-  const inspect = f.models.inspect.bind(f.models);
-  const entered = Promise.withResolvers<void>();
-  const drained = Promise.withResolvers<void>();
-  const requests = new Set<AbortSignal>();
-  const probe = t.mock.method(f.models, "inspect", async (_record: unknown, _analysis: unknown, _settings: unknown, signal?: AbortSignal) => {
-    assert.ok(signal);
-    requests.add(signal);
-    if (requests.size === 2) entered.resolve();
-    if (!signal.aborted) await once(signal, "abort");
-    requests.delete(signal);
-    if (!requests.size) drained.resolve();
-    signal.throwIfAborted();
-    return {};
-  });
-  const controller = new AbortController();
-  const base = f.url + "/api/models/" + model!.id;
-  const pending = Promise.allSettled([
-    fetch(base + "/analysis", { signal: controller.signal }),
-    fetch(base + "/load-plan", { method: "POST", headers: { "content-type": "application/json" },
-      body: "{}", signal: controller.signal }),
-  ]);
-  await entered.promise;
-  controller.abort();
-  await Promise.all([pending, drained.promise]);
-  assert.equal(requests.size, 0);
-  probe.mock.mockImplementation(inspect);
-  assert.equal((await f.call("/api/models/" + model!.id + "/analysis")).status, 200);
-});
+test(
+  'a disconnected analysis or planner stops inspection without cancelling other readers',
+  { timeout: 5000 },
+  async (t) => {
+    const f = await fixture();
+    t.after(() => f.close());
+    const [model] = await f.models.list();
+    const inspect = f.models.inspect.bind(f.models);
+    const entered = Promise.withResolvers<void>();
+    const drained = Promise.withResolvers<void>();
+    const requests = new Set<AbortSignal>();
+    const probe = t.mock.method(
+      f.models,
+      'inspect',
+      async (_record: unknown, _analysis: unknown, _settings: unknown, signal?: AbortSignal) => {
+        assert.ok(signal);
+        requests.add(signal);
+        if (requests.size === 2) entered.resolve();
+        if (!signal.aborted) await once(signal, 'abort');
+        requests.delete(signal);
+        if (!requests.size) drained.resolve();
+        signal.throwIfAborted();
+        return {};
+      },
+    );
+    const controller = new AbortController();
+    const base = f.url + '/api/models/' + model!.id;
+    const pending = Promise.allSettled([
+      fetch(base + '/analysis', { signal: controller.signal }),
+      fetch(base + '/load-plan', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+        signal: controller.signal,
+      }),
+    ]);
+    await entered.promise;
+    controller.abort();
+    await Promise.all([pending, drained.promise]);
+    assert.equal(requests.size, 0);
+    probe.mock.mockImplementation(inspect);
+    assert.equal((await f.call('/api/models/' + model!.id + '/analysis')).status, 200);
+  },
+);
 
-test("disconnecting cache viewers stops both the inventory scan and text decode", { timeout: 5000 }, async t => {
-  const f = await fixture();
-  t.after(() => f.close());
-  const [entry] = await f.models.list();
-  const model = await f.models.get(entry!.id);
-  const base = f.url + "/api/models/" + model.id + "/cache/";
-  const started = Promise.withResolvers<void>();
-  const stopped = Promise.withResolvers<void>();
-  let readers = 0;
-  const waitForAbort = async (signal?: AbortSignal): Promise<never> => {
-    assert.ok(signal);
-    if (++readers === 2) started.resolve();
-    if (!signal.aborted) await once(signal, "abort");
-    if (--readers === 0) stopped.resolve();
-    throw signal.reason;
-  };
-  t.mock.method(model, "cacheEntries", (...args: Parameters<typeof model.cacheEntries>) => waitForAbort(args[1]));
-  t.mock.method(model, "cacheText", (...args: Parameters<typeof model.cacheText>) => waitForAbort(args[4]));
-  const controller = new AbortController();
-  const pending = Promise.allSettled([
-    fetch(base + "entries?query=example&searchIn=text", { signal: controller.signal }),
-    fetch(base + "text?namespace=example&id=example", { signal: controller.signal }),
-  ]);
-  await started.promise;
-  controller.abort();
-  await Promise.all([pending, stopped.promise]);
-  assert.equal(readers, 0);
-  assert.equal((await f.call("/api/models")).status, 200);
-});
+test(
+  'disconnecting cache viewers stops both the inventory scan and text decode',
+  { timeout: 5000 },
+  async (t) => {
+    const f = await fixture();
+    t.after(() => f.close());
+    const [entry] = await f.models.list();
+    const model = await f.models.get(entry!.id);
+    const base = f.url + '/api/models/' + model.id + '/cache/';
+    const started = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    let readers = 0;
+    const waitForAbort = async (signal?: AbortSignal): Promise<never> => {
+      assert.ok(signal);
+      if (++readers === 2) started.resolve();
+      if (!signal.aborted) await once(signal, 'abort');
+      if (--readers === 0) stopped.resolve();
+      throw signal.reason;
+    };
+    t.mock.method(model, 'cacheEntries', (...args: Parameters<typeof model.cacheEntries>) =>
+      waitForAbort(args[1]),
+    );
+    t.mock.method(model, 'cacheText', (...args: Parameters<typeof model.cacheText>) =>
+      waitForAbort(args[4]),
+    );
+    const controller = new AbortController();
+    const pending = Promise.allSettled([
+      fetch(base + 'entries?query=example&searchIn=text', { signal: controller.signal }),
+      fetch(base + 'text?namespace=example&id=example', { signal: controller.signal }),
+    ]);
+    await started.promise;
+    controller.abort();
+    await Promise.all([pending, stopped.promise]);
+    assert.equal(readers, 0);
+    assert.equal((await f.call('/api/models')).status, 200);
+  },
+);
 
-test("shutdown cancels and drains session export before closing storage", { timeout: 5000 }, async t => {
-  const f = await fixture();
-  t.after(() => f.close());
-  const file = await f.sessions.media.put(Buffer.from("shared"), { name: "data.txt", mimeType: "text/plain" });
-  const session = f.sessions.create();
-  session.append([{ role: "user", content: [{ type: "document", mediaId: file.id }] }], 0);
-  const entered = Promise.withResolvers<void>();
-  let drained = false;
-  t.mock.method(f.sessions.media, "read", async (_id: string, signal: AbortSignal) => {
-    entered.resolve();
-    if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
-    await new Promise(resolve => setImmediate(resolve));
-    drained = f.database.connection.isOpen;
-    signal.throwIfAborted();
-  });
-  const response = f.call(`/api/sessions/${session.id}/export`).catch(() => undefined);
-  await entered.promise;
-  await f.close();
-  await response;
-  assert.ok(drained);
-});
+test(
+  'shutdown cancels and drains session export before closing storage',
+  { timeout: 5000 },
+  async (t) => {
+    const f = await fixture();
+    t.after(() => f.close());
+    const file = await f.sessions.media.put(Buffer.from('shared'), {
+      name: 'data.txt',
+      mimeType: 'text/plain',
+    });
+    const session = f.sessions.create();
+    session.append([{ role: 'user', content: [{ type: 'document', mediaId: file.id }] }], 0);
+    const entered = Promise.withResolvers<void>();
+    let drained = false;
+    t.mock.method(f.sessions.media, 'read', async (_id: string, signal: AbortSignal) => {
+      entered.resolve();
+      if (!signal.aborted)
+        await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+      await new Promise((resolve) => setImmediate(resolve));
+      drained = f.database.connection.isOpen;
+      signal.throwIfAborted();
+    });
+    const response = f.call(`/api/sessions/${session.id}/export`).catch(() => undefined);
+    await entered.promise;
+    await f.close();
+    await response;
+    assert.ok(drained);
+  },
+);
 
-test("the saved host and port are independent and network access requires authentication", async t => {
+test('the saved host and port are independent and network access requires authentication', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const live = f.api.address;
-  const path = "/api/server/listener";
-  const auth = "/api/server/authentication";
-  const network = { host: "0.0.0.0" };
-  const denied = await f.call(path, "PUT", network);
-  assert.equal((await denied.json()).error.code, "authentication_required");
-  const token = "test-only-listener-key";
-  assert.equal((await f.call(auth, "PUT", { enabled: true, apiKey: token })).status, 200);
-  for (const invalid of [{}, { host: "http://localhost" }, { host: "999.0.0.1" }, { host: "fe80::1%eth0" }, { port: 0 }, { port: 65536 }])
-    assert.equal((await f.call(path, "PUT", invalid, token)).status, 400);
-  const saved = await f.call(path, "PUT", network, token);
+  const path = '/api/server/listener';
+  const auth = '/api/server/authentication';
+  const network = { host: '0.0.0.0' };
+  const denied = await f.call(path, 'PUT', network);
+  assert.equal((await denied.json()).error.code, 'authentication_required');
+  const token = 'test-only-listener-key';
+  assert.equal((await f.call(auth, 'PUT', { enabled: true, apiKey: token })).status, 200);
+  for (const invalid of [
+    {},
+    { host: 'http://localhost' },
+    { host: '999.0.0.1' },
+    { host: 'fe80::1%eth0' },
+    { port: 0 },
+    { port: 65536 },
+  ])
+    assert.equal((await f.call(path, 'PUT', invalid, token)).status, 400);
+  const saved = await f.call(path, 'PUT', network, token);
   assert.deepEqual(await saved.json(), { ...network, port: live.port });
-  assert.equal((await f.call(auth, "PUT", { enabled: false }, token)).status, 409);
+  assert.equal((await f.call(auth, 'PUT', { enabled: false }, token)).status, 409);
   const port = live.port === 8091 ? 8092 : 8091;
-  assert.equal((await f.call(path, "PUT", { port }, token)).status, 200);
-  const status = await (await f.call("/api/server", "GET", undefined, token)).json();
+  assert.equal((await f.call(path, 'PUT', { port }, token)).status, 200);
+  const status = await (await f.call('/api/server', 'GET', undefined, token)).json();
   assert.deepEqual(status.listener, live);
   assert.equal(status.configuredHost, network.host);
   assert.equal(status.configuredPort, port);
-  const undo = await f.call(path, "PUT", { host: live.host }, token);
+  const undo = await f.call(path, 'PUT', { host: live.host }, token);
   assert.deepEqual(await undo.json(), { host: live.host, port });
-  assert.equal((await f.call(auth, "PUT", { enabled: false }, token)).status, 200);
+  assert.equal((await f.call(auth, 'PUT', { enabled: false }, token)).status, 200);
   assert.deepEqual(f.api.address, live);
 });
 
-test("shutdown closes partial requests on both current and retiring listeners", { timeout: 5000 }, async t => {
-  const f = await fixture();
-  t.after(() => f.close());
-  const incomplete = async () => {
-    const socket = createConnection(f.api.address);
-    t.after(() => { socket.destroy(); });
-    await once(socket, "connect");
-    socket.write("GET /health HTTP/1.1\r\nHost: localhost\r\n");
-    socket.on("error", () => {});
-    return { closed: new Promise<void>(resolve => socket.once("close", () => { resolve(); })) };
-  };
-  const previous = await incomplete();
-  await f.api.listen("127.0.0.1", 0);
-  const current = await incomplete();
-  await Promise.all([f.api.close(), f.api.close(), previous.closed, current.closed]);
-  await assert.rejects(f.api.listen("127.0.0.1", 0), { code: "server_closing" });
-});
+test(
+  'shutdown closes partial requests on both current and retiring listeners',
+  { timeout: 5000 },
+  async (t) => {
+    const f = await fixture();
+    t.after(() => f.close());
+    const incomplete = async () => {
+      const socket = createConnection(f.api.address);
+      t.after(() => {
+        socket.destroy();
+      });
+      await once(socket, 'connect');
+      socket.write('GET /health HTTP/1.1\r\nHost: localhost\r\n');
+      socket.on('error', () => {});
+      return {
+        closed: new Promise<void>((resolve) =>
+          socket.once('close', () => {
+            resolve();
+          }),
+        ),
+      };
+    };
+    const previous = await incomplete();
+    await f.api.listen('127.0.0.1', 0);
+    const current = await incomplete();
+    await Promise.all([f.api.close(), f.api.close(), previous.closed, current.closed]);
+    await assert.rejects(f.api.listen('127.0.0.1', 0), { code: 'server_closing' });
+  },
+);
 
-test("shutdown cannot leave a replacement listener running", async t => {
+test('shutdown cannot leave a replacement listener running', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
-  const pending = f.api.listen("127.0.0.1", 0, true);
+  const pending = f.api.listen('127.0.0.1', 0, true);
   const stopped = f.api.close();
   await Promise.allSettled([pending]);
   await stopped;
-  const url = "http://127.0.0.1:" + f.api.address.port + "/health";
+  const url = 'http://127.0.0.1:' + f.api.address.port + '/health';
   await assert.rejects(fetch(url, { signal: AbortSignal.timeout(2000) }));
 });
 
-test("listener persistence failure preserves the current listening socket", async () => {
+test('listener persistence failure preserves the current listening socket', async () => {
   const f = await fixture();
   try {
     const previous = f.api.address;
     const original = f.database.setSetting.bind(f.database);
     f.database.setSetting = () => {
-      throw new Error("disk full");
+      throw new Error('disk full');
     };
-    await assert.rejects(f.api.listen("127.0.0.1", 0, true), /disk full/);
+    await assert.rejects(f.api.listen('127.0.0.1', 0, true), /disk full/);
     f.database.setSetting = original;
     assert.deepEqual(f.api.address, previous);
-    assert.equal((await f.call("/health")).status, 200);
+    assert.equal((await f.call('/health')).status, 200);
   } finally {
     await f.close();
   }
 });
 
-test("malformed request targets do not crash the listener and repository README uses its exact route", async () => {
+test('malformed request targets do not crash the listener and repository README uses its exact route', async () => {
   const f = await fixture();
   try {
     const status = await new Promise<number | undefined>((resolve, reject) => {
@@ -1780,332 +2163,416 @@ test("malformed request targets do not crash the listener and repository README 
         {
           host: f.api.address.host,
           port: f.api.address.port,
-          path: "http://[",
+          path: 'http://[',
         },
         (response) => {
           response.resume();
           resolve(response.statusCode);
         },
       );
-      call.on("error", reject);
+      call.on('error', reject);
       call.end();
     });
     assert.equal(status, 400);
-    assert.equal((await f.call("/health")).status, 200);
+    assert.equal((await f.call('/health')).status, 200);
     f.hub.readme = async (provider, repository) => {
-      assert.equal(provider, "huggingface");
-      assert.equal(repository, "owner/model");
-      return "# Model";
+      assert.equal(provider, 'huggingface');
+      assert.equal(repository, 'owner/model');
+      return '# Model';
     };
-    const readme = await f.call("/api/hub/huggingface/owner%2Fmodel/readme");
+    const readme = await f.call('/api/hub/huggingface/owner%2Fmodel/readme');
     assert.equal(readme.status, 200);
     assert.match(await readme.text(), /Model/);
-    assert.equal(
-      (await f.call("/api/hub/huggingface/owner%2Fmodel/obsolete")).status,
-      404,
-    );
+    assert.equal((await f.call('/api/hub/huggingface/owner%2Fmodel/obsolete')).status, 404);
   } finally {
     await f.close();
   }
 });
 
-test("OpenAI reasoning_effort reaches the model template and rejects conflicting settings", async t => {
+test('OpenAI reasoning_effort reaches the model template and rejects conflicting settings', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
-  const model = await f.models.get("fixture");
-  const generate = t.mock.method(model, "generate");
-  const chat = (fields: Record<string, unknown>) => f.call("/v1/chat/completions", "POST", {
-    model: model.name, messages: [{ role: "user", content: "hello" }], ...fields,
-  });
-  for (const reasoning_effort of ["minimal", "low", "medium", "high", "xhigh", "max"]) {
+  const model = await f.models.get('fixture');
+  const generate = t.mock.method(model, 'generate');
+  const chat = (fields: Record<string, unknown>) =>
+    f.call('/v1/chat/completions', 'POST', {
+      model: model.name,
+      messages: [{ role: 'user', content: 'hello' }],
+      ...fields,
+    });
+  for (const reasoning_effort of ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
     const response = await chat({
-      reasoning_effort, stream: reasoning_effort === "xhigh",
+      reasoning_effort,
+      stream: reasoning_effort === 'xhigh',
       chat_template_kwargs: { preserve_thinking: false },
     });
     assert.equal(response.status, 200, await response.text());
     assert.deepEqual(generate.mock.calls.at(-1)?.arguments[1]?.template, {
-      enable_thinking: true, reasoning_effort, preserve_thinking: false,
+      enable_thinking: true,
+      reasoning_effort,
+      preserve_thinking: false,
     });
   }
-  assert.equal((await chat({ reasoning_effort: "none" })).status, 200);
+  assert.equal((await chat({ reasoning_effort: 'none' })).status, 200);
   assert.deepEqual(generate.mock.calls.at(-1)?.arguments[1]?.template, { enable_thinking: false });
-  const template = { reasoning_effort: "high" };
-  assert.equal((await chat({ reasoning_effort: null, chat_template_kwargs: template })).status, 200);
+  const template = { reasoning_effort: 'high' };
+  assert.equal(
+    (await chat({ reasoning_effort: null, chat_template_kwargs: template })).status,
+    200,
+  );
   assert.deepEqual(generate.mock.calls.at(-1)?.arguments[1]?.template, template);
   const session = f.sessions.create({});
-  const response = await fetch(f.url + "/v1/chat/completions", {
-    method: "POST", headers: { "Content-Type": "application/json", "X-TyloInfer-Session-Id": session.id },
-    body: JSON.stringify({ model: model.name, messages: [{ role: "user", content: "hello" }],
-      stream: true, reasoning_effort: "high", chat_template_kwargs: template }),
+  const response = await fetch(f.url + '/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-TyloInfer-Session-Id': session.id },
+    body: JSON.stringify({
+      model: model.name,
+      messages: [{ role: 'user', content: 'hello' }],
+      stream: true,
+      reasoning_effort: 'high',
+      chat_template_kwargs: template,
+    }),
   });
   assert.match(await response.text(), /data: \[DONE\]/);
-  assert.deepEqual(generate.mock.calls.at(-1)?.arguments[1]?.template, { ...template, enable_thinking: true });
+  assert.deepEqual(generate.mock.calls.at(-1)?.arguments[1]?.template, {
+    ...template,
+    enable_thinking: true,
+  });
   generate.mock.resetCalls();
-  for (const reasoning_effort of ["", "unknown", 1, true, ["high"]])
+  for (const reasoning_effort of ['', 'unknown', 1, true, ['high']])
     assert.equal((await chat({ reasoning_effort })).status, 400);
-  for (const chat_template_kwargs of [{ enable_thinking: false }, { reasoning_effort: "low" }, "invalid"])
-    assert.equal((await chat({ reasoning_effort: "high", chat_template_kwargs })).status, 400);
+  for (const chat_template_kwargs of [
+    { enable_thinking: false },
+    { reasoning_effort: 'low' },
+    'invalid',
+  ])
+    assert.equal((await chat({ reasoning_effort: 'high', chat_template_kwargs })).status, 400);
   assert.equal(generate.mock.callCount(), 0);
 });
 
-test("output budget overrides client defaults and rejects invalid limits", async () => {
+test('output budget overrides client defaults and rejects invalid limits', async () => {
   const f = await fixture();
   try {
-    const [model] = await f.models.list();
-    for (const [budget, expected] of [["default", 200], ["1024", 200], ["0", 400], ["2147483648", 400], ["12x", 400]] as const) {
-      const response = await fetch(f.url + "/v1/chat/completions", {
-        method: "POST", headers: { "content-type": "application/json", "x-tyloinfer-output-budget": budget },
-        body: JSON.stringify({ model: model.name, messages: [{ role: "user", content: "hello" }], max_tokens: 12, max_completion_tokens: 34 }),
+    const model = itemAt(await f.models.list(), 0);
+    for (const [budget, expected] of [
+      ['default', 200],
+      ['1024', 200],
+      ['0', 400],
+      ['2147483648', 400],
+      ['12x', 400],
+    ] as const) {
+      const response = await fetch(f.url + '/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-tyloinfer-output-budget': budget },
+        body: JSON.stringify({
+          model: model.name,
+          messages: [{ role: 'user', content: 'hello' }],
+          max_tokens: 12,
+          max_completion_tokens: 34,
+        }),
       });
       assert.equal(response.status, expected, await response.text());
     }
-  } finally { await f.close(); }
+  } finally {
+    await f.close();
+  }
 });
 
-test("OpenAI and native sessions preserve media across text follow-ups", async t => {
+test('OpenAI and native sessions preserve media across text follow-ups', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
-  const { models: [record] } = await (await f.call("/api/models")).json();
+  const {
+    models: [record],
+  } = await (await f.call('/api/models')).json();
   const model = await f.models.get(record.id);
   const session = f.sessions.create({});
-  const video = { type: "video_url", video_url: { url: "data:video/mp4;base64,YWJj" } };
-  const chat = (content: unknown, stream = false) => fetch(f.url + "/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-TyloInfer-Session-Id": session.id },
-    body: JSON.stringify({ model: record.name, messages: [{ role: "user", content }], stream }),
-  });
+  const video = { type: 'video_url', video_url: { url: 'data:video/mp4;base64,YWJj' } };
+  const chat = (content: unknown, stream = false) =>
+    fetch(f.url + '/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-TyloInfer-Session-Id': session.id },
+      body: JSON.stringify({ model: record.name, messages: [{ role: 'user', content }], stream }),
+    });
   const histories: unknown[] = [];
   const generate: typeof model.generate = async function* (messages, options = {}, acceptInput) {
     assert.equal(options.sessionId, session.id);
     await acceptInput?.();
     assert.equal(session.messages().length, messages.length);
     histories.push(messages);
-    yield { event: "delta", delta: { content: "red" } };
-    yield { event: "complete", finish_reason: "stop" };
+    yield { event: 'delta', delta: { content: 'red' } };
+    yield { event: 'complete', finish_reason: 'stop' };
   };
-  t.mock.method(model, "generate", generate);
+  t.mock.method(model, 'generate', generate);
   for (const invalid of [
-    [{ type: "video_url", video_url: { url: "https://example.invalid/clip.mp4" } }],
-    [{ type: "video_url", video_url: { url: "data:video/mp4;base64,abc" } }],
+    [{ type: 'video_url', video_url: { url: 'https://example.invalid/clip.mp4' } }],
+    [{ type: 'video_url', video_url: { url: 'data:video/mp4;base64,abc' } }],
   ]) {
     assert.equal((await chat(invalid)).status, 400);
     assert.equal(session.messages().length, 0);
   }
-  const first = await chat([video, { type: "text", text: "What color?" }]);
-  assert.equal((await first.json()).choices[0].message.content, "red");
+  const first = await chat([video, { type: 'text', text: 'What color?' }]);
+  assert.equal((await first.json()).choices[0].message.content, 'red');
   assert.equal(session.requests()[0]?.model, record.id);
   assert.equal((await chat([video])).status, 200);
   const revision = session.snapshot().revision;
-  const duplicate = await f.call(`/api/sessions/${session.id}/generate`, "POST", {
-    model: record.id, requestId: "duplicate", expectedRevision: revision,
-    messages: [{ role: "user", content: [video] }],
+  const duplicate = await f.call(`/api/sessions/${session.id}/generate`, 'POST', {
+    model: record.id,
+    requestId: 'duplicate',
+    expectedRevision: revision,
+    messages: [{ role: 'user', content: [video] }],
   });
   assert.equal(duplicate.status, 200);
   assert.ok(session.snapshot().revision > revision);
   assert.equal(session.messages().length, 6);
-  const followup = await chat("And next?", true);
+  const followup = await chat('And next?', true);
   const stream = await followup.text();
   assert.match(stream, /chat.completion.chunk/);
   assert.match(stream, /data: \[DONE\]/);
   assert.doesNotMatch(stream, /event: accepted/);
   assert.equal(histories.length, 4);
   assert.deepEqual(histories[3], [
-    { role: "user", content: [video, { type: "text", text: "What color?" }] },
-    { role: "assistant", content: "red" },
-    { role: "user", content: [video] },
-    { role: "assistant", content: "red" },
-    { role: "user", content: [video] },
-    { role: "assistant", content: "red" },
-    { role: "user", content: "And next?" },
+    { role: 'user', content: [video, { type: 'text', text: 'What color?' }] },
+    { role: 'assistant', content: 'red' },
+    { role: 'user', content: [video] },
+    { role: 'assistant', content: 'red' },
+    { role: 'user', content: [video] },
+    { role: 'assistant', content: 'red' },
+    { role: 'user', content: 'And next?' },
   ]);
   assert.equal(session.messages().length, 8);
 });
 
-test("closing a realtime socket releases its request before cold load finishes", async t => {
-  const f = await fixture("root-test");
+test('closing a realtime socket releases its request before cold load finishes', async (t) => {
+  const f = await fixture('root-test');
   t.after(() => f.close());
-  const model = await f.models.get("fixture");
+  const model = await f.models.get('fixture');
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  t.mock.method(model, "load", async () => {
+  t.mock.method(model, 'load', async () => {
     entered.resolve();
     await release.promise;
-    throw new Error("test load ended");
+    throw new Error('test load ended');
   });
-  const base = f.url.replace(/^http/, "ws");
-  const auth = ["tyloinfer", `auth.${Buffer.from("root-test").toString("base64url")}`];
+  const base = f.url.replace(/^http/, 'ws');
+  const auth = ['tyloinfer', `auth.${Buffer.from('root-test').toString('base64url')}`];
   const socket = new WebSocket(`${base}/api/models/${model.id}/realtime`, auth);
-  await once(socket, "open");
+  await once(socket, 'open');
   await entered.promise;
-  const closed = once(socket, "close");
+  const closed = once(socket, 'close');
   socket.close();
   await closed;
   for (let i = 0; i < 25 && model.describe().activeRequests; i++)
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise((resolve) => setTimeout(resolve, 10));
   const active = model.describe().activeRequests;
   release.resolve();
   assert.equal(active, 0);
 });
 
-test("invalid realtime input stops the rest of the queued frames", { timeout: 5000 }, async t => {
-  const f = await fixture("root-test");
+test('invalid realtime input stops the rest of the queued frames', { timeout: 5000 }, async (t) => {
+  const f = await fixture('root-test');
   t.after(() => f.close());
-  const model = await f.models.get("fixture");
-  const base = f.url.replace(/^http/, "ws");
-  const auth = ["tyloinfer", `auth.${Buffer.from("root-test").toString("base64url")}`];
+  const model = await f.models.get('fixture');
+  const base = f.url.replace(/^http/, 'ws');
+  const auth = ['tyloinfer', `auth.${Buffer.from('root-test').toString('base64url')}`];
   const disconnected = Promise.withResolvers<void>();
   const sent: unknown[] = [];
-  t.mock.method(model, "realtime", async (signal: AbortSignal) => {
-    signal.addEventListener("abort", () => disconnected.resolve(), { once: true });
+  t.mock.method(model, 'realtime', async (signal: AbortSignal) => {
+    signal.addEventListener('abort', () => disconnected.resolve(), { once: true });
     return {
-      async *events() { yield { type: "ready" }; await disconnected.promise; },
-      async send(data: unknown) { sent.push(data); },
+      async *events() {
+        yield { type: 'ready' };
+        await disconnected.promise;
+      },
+      async send(data: unknown) {
+        sent.push(data);
+      },
       async close() {},
     };
   });
   const socket = new WebSocket(`${base}/api/models/${model.id}/realtime`, auth);
-  await once(socket, "message");
-  const closed = once(socket, "close");
-  socket.send("{");
-  socket.send(JSON.stringify({ type: "session.init" }));
+  await once(socket, 'message');
+  const closed = once(socket, 'close');
+  socket.send('{');
+  socket.send(JSON.stringify({ type: 'session.init' }));
   assert.equal((await closed)[0], 1008);
   await disconnected.promise;
   assert.deepEqual(sent, []);
 });
 
-test("realtime WebSocket checks origin, query and scope before upgrade", async t => {
-  const f = await fixture("root-test");
+test('realtime WebSocket checks origin, query and scope before upgrade', async (t) => {
+  const f = await fixture('root-test');
   t.after(() => f.close());
-  const model = await f.models.get("fixture");
-  const base = f.url.replace(/^http/, "ws");
+  const model = await f.models.get('fixture');
+  const base = f.url.replace(/^http/, 'ws');
   const path = `/api/models/${model.id}/realtime`;
-  const protocols = (key: string) => ["tyloinfer", `auth.${Buffer.from(key).toString("base64url")}`];
-  const auth = protocols("root-test");
-  const read = f.api.auth.create("reader", ["models:read"]);
+  const protocols = (key: string) => [
+    'tyloinfer',
+    `auth.${Buffer.from(key).toString('base64url')}`,
+  ];
+  const auth = protocols('root-test');
+  const read = f.api.auth.create('reader', ['models:read']);
 
   const status = (route: string, protocols: string[], origin?: string) =>
     new Promise<number>((resolve, reject) => {
       const socket = new WebSocket(base + route, protocols, { origin });
-      socket.once("open", () => {
+      socket.once('open', () => {
         socket.close();
-        reject(new Error("WebSocket unexpectedly opened"));
+        reject(new Error('WebSocket unexpectedly opened'));
       });
-      socket.once("unexpected-response", (_request, response) => {
+      socket.once('unexpected-response', (_request, response) => {
         response.resume();
         resolve(response.statusCode ?? 0);
       });
-      socket.once("error", reject);
+      socket.once('error', reject);
     });
 
-  assert.equal(await status("/health", auth), 404);
-  assert.equal(await status(path + "?unexpected=true", auth), 404);
-  assert.equal(await status(path, ["other"]), 400);
-  assert.equal(await status(path, ["tyloinfer"]), 401);
-  assert.equal(await status(path, auth, "https://untrusted.example"), 403);
+  assert.equal(await status('/health', auth), 404);
+  assert.equal(await status(path + '?unexpected=true', auth), 404);
+  assert.equal(await status(path, ['other']), 400);
+  assert.equal(await status(path, ['tyloinfer']), 401);
+  assert.equal(await status(path, auth, 'https://untrusted.example'), 403);
   assert.equal(await status(path, protocols(read.token)), 403);
 
-  t.mock.method(model, "realtime", async () => ({
-    async *events() { yield { type: "ready" }; },
+  t.mock.method(model, 'realtime', async () => ({
+    async *events() {
+      yield { type: 'ready' };
+    },
     async send() {},
     async close() {},
   }));
   const received = await new Promise<unknown>((resolve, reject) => {
     const socket = new WebSocket(base + path, auth);
-    socket.once("message", data => { resolve(JSON.parse(data.toString())); });
-    socket.once("error", reject);
+    socket.once('message', (data) => {
+      resolve(
+        JSON.parse(new TextDecoder().decode(Array.isArray(data) ? Buffer.concat(data) : data)),
+      );
+    });
+    socket.once('error', reject);
   });
-  assert.deepEqual(received, { type: "ready" });
+  assert.deepEqual(received, { type: 'ready' });
 });
 
-test("inference routes reserve input before JSON parsing, after authentication", async t => {
-  const f = await fixture("test-token");
+test('inference routes reserve input before JSON parsing, after authentication', async (t) => {
+  const f = await fixture('test-token');
   t.after(() => f.close());
   const release = f.models.inputBudget.reserve(1024 ** 3);
-  const malformed = (path: string, token = "test-token") => fetch(f.url + path, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: "Bearer " + token },
-    body: "{",
-  });
+  const malformed = (path: string, token = 'test-token') =>
+    fetch(f.url + path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+      body: '{',
+    });
   try {
-    assert.equal((await malformed("/v1/messages", "wrong")).status, 401);
-    for (const path of ["/v1/chat/completions", "/v1/messages", "/v1/systemone", "/v1/decisions",
-      "/api/models/fixture/generate", "/api/models/fixture/decide", "/api/sessions/fixture/generate"]) {
+    assert.equal((await malformed('/v1/messages', 'wrong')).status, 401);
+    for (const path of [
+      '/v1/chat/completions',
+      '/v1/messages',
+      '/v1/systemone',
+      '/v1/decisions',
+      '/api/models/fixture/generate',
+      '/api/models/fixture/decide',
+      '/api/sessions/fixture/generate',
+    ]) {
       const response = await malformed(path);
       assert.equal(response.status, 429, path);
       const { error } = await response.json();
-      if (path === "/v1/messages") assert.equal(error.type, "rate_limit_error");
-      else assert.equal(error.code, "runtime_busy");
+      if (path === '/v1/messages') assert.equal(error.type, 'rate_limit_error');
+      else assert.equal(error.code, 'runtime_busy');
     }
-    assert.equal((await f.call("/health")).status, 200);
-  } finally { release(); }
-  assert.equal((await malformed("/v1/messages")).status, 400);
+    assert.equal((await f.call('/health')).status, 200);
+  } finally {
+    release();
+  }
+  assert.equal((await malformed('/v1/messages')).status, 400);
   f.models.inputBudget.reserve(1024 ** 3)();
 });
 
-test("disconnect during onRequest never consumes an upload slot or bytes", { timeout: 10000 }, async t => {
-  const entered = Promise.withResolvers<void>(), disconnected = Promise.withResolvers<void>();
-  const prototype = Api.prototype as unknown as { begin: Api["begin"] };
-  const begin = prototype.begin;
-  t.mock.method(prototype, "begin", async function (this: Api, ...[request, reply]: Parameters<typeof begin>) {
-    await begin.call(this, request, reply);
-    entered.resolve();
-    await new Promise(resolve => reply.raw.once("close", resolve));
-    disconnected.resolve();
-  });
-  const f = await fixture();
-  t.after(() => f.close());
-  const budget = f.models.inputBudget;
-  const reserve = t.mock.method(budget, "reserveBody");
-  const request = httpRequest(f.url + "/v1/decisions", {
-    method: "POST", headers: { "content-type": "application/json", "content-length": 4096 },
-  });
-  request.on("error", () => {});
-  request.write("{");
-  await entered.promise;
-  request.destroy();
-  await disconnected.promise;
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(reserve.mock.callCount(), 0);
-  for (const release of [budget.reserveBody(1), budget.reserve(1)]) { release(); release(); }
-  const full = budget.reserve(1024 ** 3);
-  assert.throws(() => budget.reserve(1), { status: 429 });
-  full();
-  const readers = Array.from({ length: maxInFlightRequests }, () => budget.reserveBody(1));
-  assert.throws(() => budget.reserveBody(1), { status: 429 });
-  readers.forEach(release => release());
-});
+test(
+  'disconnect during onRequest never consumes an upload slot or bytes',
+  { timeout: 10000 },
+  async (t) => {
+    const entered = Promise.withResolvers<void>(),
+      disconnected = Promise.withResolvers<void>();
+    const prototype = Api.prototype as unknown as { begin: Api['begin'] };
+    const begin = prototype.begin;
+    t.mock.method(
+      prototype,
+      'begin',
+      async function (this: Api, ...[request, reply]: Parameters<typeof begin>) {
+        await begin.call(this, request, reply);
+        entered.resolve();
+        await new Promise((resolve) => reply.raw.once('close', resolve));
+        disconnected.resolve();
+      },
+    );
+    const f = await fixture();
+    t.after(() => f.close());
+    const budget = f.models.inputBudget;
+    const reserve = t.mock.method(budget, 'reserveBody');
+    const request = httpRequest(f.url + '/v1/decisions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': 4096 },
+    });
+    request.on('error', () => {});
+    request.write('{');
+    await entered.promise;
+    request.destroy();
+    await disconnected.promise;
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(reserve.mock.callCount(), 0);
+    for (const release of [budget.reserveBody(1), budget.reserve(1)]) {
+      release();
+      release();
+    }
+    const full = budget.reserve(1024 ** 3);
+    assert.throws(() => budget.reserve(1), { status: 429 });
+    full();
+    const readers = Array.from({ length: maxInFlightRequests }, () => budget.reserveBody(1));
+    assert.throws(() => budget.reserveBody(1), { status: 429 });
+    readers.forEach((release) => release());
+  },
+);
 
-test("aborted chunked input releases the full route reservation", { timeout: 10000 }, async t => {
+test('aborted chunked input releases the full route reservation', { timeout: 10000 }, async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const budget = f.models.inputBudget;
   const reserve = budget.reserveBody.bind(budget);
   const started = Promise.withResolvers<number>();
   const released = Promise.withResolvers<void>();
-  t.mock.method(budget, "reserveBody", (bytes: number) => {
+  t.mock.method(budget, 'reserveBody', (bytes: number) => {
     const release = reserve(bytes);
     started.resolve(bytes);
-    return () => { release(); released.resolve(); };
+    return () => {
+      release();
+      released.resolve();
+    };
   });
-  const request = httpRequest(f.url + "/v1/decisions", {
-    method: "POST", headers: { "content-type": "application/json" },
+  const request = httpRequest(f.url + '/v1/decisions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
   });
-  request.on("error", () => {});
-  request.write("{");
-  try { assert.equal(await started.promise, 16 * 1024 ** 2); }
-  finally { request.destroy(); }
+  request.on('error', () => {});
+  request.write('{');
+  try {
+    assert.equal(await started.promise, 16 * 1024 ** 2);
+  } finally {
+    request.destroy();
+  }
   await released.promise;
   budget.reserve(1024 ** 3)();
 });
 
-test("slow request bodies are bounded separately from active generation streams", async t => {
+test('slow request bodies are bounded separately from active generation streams', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const budget = f.models.inputBudget;
   const uploads = Array.from({ length: maxInFlightRequests }, () => budget.reserveBody(1));
   try {
-    assert.equal((await f.call("/v1/messages", "POST", {})).status, 429);
+    assert.equal((await f.call('/v1/messages', 'POST', {})).status, 429);
     budget.reserve(1)();
-  } finally { for (const release of uploads) release(); }
-  assert.equal((await f.call("/v1/messages", "POST", {})).status, 400);
+  } finally {
+    for (const release of uploads) release();
+  }
+  assert.equal((await f.call('/v1/messages', 'POST', {})).status, 400);
 });

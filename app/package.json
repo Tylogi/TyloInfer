@@ -25,9 +25,7 @@
     "test:plugins": "pnpm build:plugins && pnpm test:plugins:built",
     "test:plugins:built": "node --test plugins/host/tests/*.test.ts plugins/client/tests/*.test.ts",
     "build": "pnpm build:studio && pnpm build:plugins",
-    "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
-    "typecheck": "tsc --noEmit && pnpm typecheck:web && node plugins/check-client.ts",
-    "check:types": "eslint --config lint/types.mjs",
+    "typecheck": "tsc --noEmit",
     "test": "pnpm build:plugins && pnpm test:built",
     "test:lint": "node --test lint/*.test.mts",
     "test:built": "pnpm test:lint && pnpm test:server && pnpm test:studio && pnpm test:plugins:built && pnpm test:electron",
@@ -35,6 +33,7 @@
     "test:electron": "node --test \"desktop/**/*.test.mts\"",
     "electron:studio": "pnpm build:node && electron dist/desktop/studio/main.mjs --dev",
     "lint": "eslint",
+    "lint:fix": "eslint --fix",
     "format": "prettier --write \"**/*.{ts,tsx,mts,cts,mjs}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,mts,cts,mjs}\""
   },

@@ -19,21 +19,29 @@ const maxPeriod = 6;
 type Call = { tool: string; result: string; args: string };
 
 function fingerprint(value: unknown) {
-  return createHash('sha256').update(JSON.stringify(value) ?? '').digest('base64');
+  return createHash('sha256')
+    .update(JSON.stringify(value) ?? '')
+    .digest('base64');
 }
 
 function repeating(calls: Call[]) {
   const last = calls.at(-1)!;
   for (let period = 1; period * repetitions <= calls.length; ++period) {
     const start = calls.length - period * repetitions;
-    if (calls.slice(start + period).every((call, i) => {
-      const prior = calls[start + i]!;
-      return call.args === prior.args && call.result === prior.result;
-    })) return true;
+    if (
+      calls.slice(start + period).every((call, i) => {
+        const prior = calls[start + i]!;
+        return call.args === prior.args && call.result === prior.result;
+      })
+    )
+      return true;
   }
   // Catch repeated checks separated by incidental reads or duplicate invocations.
   const recent = calls.slice(-maxPeriod);
-  if (recent.filter(call => call.args === last.args && call.result === last.result).length > repetitions)
+  if (
+    recent.filter((call) => call.args === last.args && call.result === last.result).length >
+    repetitions
+  )
     return true;
   // An intermittent third tool can break the cadence of an otherwise
   // identical pair. A changed argument or outcome resets that pair.
@@ -52,7 +60,10 @@ function repeating(calls: Call[]) {
 
 // Only retain fingerprints of model-visible outcomes within the current turn.
 export function installLoopNotice(ctx: any) {
-  const turns = new WeakMap<Agent, { calls: Call[]; lastStep?: object; notices: number; pending?: string }>();
+  const turns = new WeakMap<
+    Agent,
+    { calls: Call[]; lastStep?: object; notices: number; pending?: string }
+  >();
   ctx.on('agent/status', ({ agent, status }: { agent: Agent; status: string }) => {
     if (status === 'idle') turns.delete(agent);
   });
@@ -75,8 +86,11 @@ export function installLoopNotice(ctx: any) {
     turn.lastStep = exec.toolStep;
     const calls = turn.calls;
     try {
-      calls.push({ tool: exec.name, args: fingerprint(exec.arguments),
-        result: fingerprint([exec.name, result.isError, result.content]) });
+      calls.push({
+        tool: exec.name,
+        args: fingerprint(exec.arguments),
+        result: fingerprint([exec.name, result.isError, result.content]),
+      });
     } catch {
       calls.length = 0;
       return;

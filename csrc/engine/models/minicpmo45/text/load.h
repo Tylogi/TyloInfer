@@ -5,11 +5,14 @@
 #include <string_view>
 
 struct LayerPlacementConfig;
-namespace tyloi::weights { struct Loader; }
+namespace tyloi::weights {
+struct Loader;
+}
 namespace tyloi::cuda::minicpmo45::text {
 /** Load text weights using a resolved source and placement. */
-void load(std::unique_ptr<tyloi::models::CausalModel>& owner, std::shared_ptr<const tyloi::ModelSource>, std::string_view definition,
-    const tyloi::weights::Loader&, LayerPlacementConfig&, const tyloi::models::LoadOptions&);
+void load(std::unique_ptr<tyloi::models::CausalModel>& owner, std::shared_ptr<const tyloi::ModelSource>,
+          std::string_view definition, const tyloi::weights::Loader&, LayerPlacementConfig&,
+          const tyloi::models::LoadOptions&);
 Model read(std::shared_ptr<const tyloi::ModelSource>, std::string_view definition, int64_t context);
 void load_media(Model&, const tyloi::weights::Loader&);
 void load(Model&, const tyloi::weights::Loader&, LayerPlacementConfig&, int gpu_layers = -1,

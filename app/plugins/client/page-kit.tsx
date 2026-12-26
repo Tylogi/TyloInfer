@@ -8,7 +8,10 @@ import { ToastItem } from '@shared/ui/ToastItem.tsx';
 import { ApiError } from '@shared/types/ApiError.ts';
 import { errorMessage } from '@shared/formatters.ts';
 
-interface CoreErrorProps { error: unknown; floating?: boolean }
+interface CoreErrorProps {
+  error: unknown;
+  floating?: boolean;
+}
 
 export function CoreError({ error, floating = false }: CoreErrorProps) {
   const { tr } = useSharedDisplay();
@@ -21,7 +24,9 @@ export function CoreError({ error, floating = false }: CoreErrorProps) {
       : text;
   const message = translated === `${core?.code}: ${core?.message}` ? text : translated;
   const [dismissed, setDismissed] = useState('');
-  const dismiss = useCallback(() => { setDismissed(message); }, [message]);
+  const dismiss = useCallback(() => {
+    setDismissed(message);
+  }, [message]);
   useEffect(() => {
     if (dismissed && dismissed !== message) setDismissed('');
   }, [dismissed, message]);
@@ -56,7 +61,7 @@ export function usePageRead(api: PageApi, view: PageView, refreshKey: number, mo
       if (pending || controller.signal.aborted) return;
       window.clearTimeout(timer);
       if (polling && document.hidden) {
-        timer = window.setTimeout(read, PAGE_REFRESH_MS);
+        timer = window.setTimeout(() => void read(), PAGE_REFRESH_MS);
         return;
       }
       pending = true;
@@ -75,7 +80,8 @@ export function usePageRead(api: PageApi, view: PageView, refreshKey: number, mo
         });
       } finally {
         pending = false;
-        if (polling && !controller.signal.aborted) timer = window.setTimeout(read, PAGE_REFRESH_MS);
+        if (polling && !controller.signal.aborted)
+          timer = window.setTimeout(() => void read(), PAGE_REFRESH_MS);
       }
     }
 
@@ -101,7 +107,9 @@ export function useWrite(refresh: () => void, refreshKey: number) {
   const [reviewAfter, setReviewAfter] = useState(() => {
     try {
       if (window.sessionStorage.getItem('tyloinfer.write-review') === 'true') return refreshKey;
-    } catch {}
+    } catch {
+      /* Review state remains in memory when session storage is blocked. */
+    }
     return -1;
   });
   // A refresh before a write fails cannot confirm its outcome.
@@ -117,7 +125,9 @@ export function useWrite(refresh: () => void, refreshKey: number) {
     try {
       if (value) window.sessionStorage.setItem('tyloinfer.write-review', 'true');
       else window.sessionStorage.removeItem('tyloinfer.write-review');
-    } catch {}
+    } catch {
+      /* Review state remains in memory when session storage is blocked. */
+    }
   }
 
   useEffect(() => {

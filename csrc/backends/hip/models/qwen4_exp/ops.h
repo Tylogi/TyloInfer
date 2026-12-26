@@ -9,18 +9,20 @@
 
 #include <memory>
 
-namespace mfq::cuda::qwen4_exp { struct Gr; }
+namespace mfq::cuda::qwen4_exp {
+struct Gr;
+}
 
 namespace mfq::cuda {
 struct Qwen4DecodeGraph;
-void qwen4_begin_router_lookahead_audit(Qwen4CausalLm&,int samples);
-void qwen4_finish_router_lookahead_audit(Qwen4CausalLm&,const std::string& prefix);
+void qwen4_begin_router_lookahead_audit(Qwen4CausalLm&, int samples);
+void qwen4_finish_router_lookahead_audit(Qwen4CausalLm&, const std::string& prefix);
 void qwen4_set_rotary_fusion(Qwen4CausalLm&, bool enabled);
 void qwen4_set_attention_grouping(Qwen4CausalLm&, bool enabled);
-std::optional<mfq_tensor_backend::Tensor> qwen4_decode_graph_logits(
-    Qwen4CausalLm&,mfq_tensor_backend::Tensor,int);
-std::optional<mfq_tensor_backend::Tensor> qwen4_decode_graph_hidden(
-    Qwen4CausalLm&,mfq_tensor_backend::Tensor,mfq_tensor_backend::Tensor*,int64_t confirmed=0,bool* initialized=nullptr);
+std::optional<mfq_tensor_backend::Tensor> qwen4_decode_graph_logits(Qwen4CausalLm&, mfq_tensor_backend::Tensor, int);
+std::optional<mfq_tensor_backend::Tensor> qwen4_decode_graph_hidden(Qwen4CausalLm&, mfq_tensor_backend::Tensor,
+                                                                    mfq_tensor_backend::Tensor*, int64_t confirmed = 0,
+                                                                    bool* initialized = nullptr);
 
 struct Qwen4Model : CausalResources {
     Qwen4Model();
@@ -34,44 +36,41 @@ struct Qwen4Model : CausalResources {
     int64_t batch = 0;
     std::optional<bool> router_lookahead;
     std::unique_ptr<Qwen4DecodeGraph> graph_registry;
-    bool reuse_decode_graphs=false;
-    int64_t graph_captures=0,graph_retained_resets=0,graph_cross_request_replays=0,graph_binding_invalidations=0;
-    template<class Model> std::optional<mfq_tensor_backend::Tensor>
-    adapter_graph_logits(Model& model,mfq_tensor_backend::Tensor ids,int kind) {
-        return qwen4_decode_graph_logits(model,std::move(ids),kind);
+    bool reuse_decode_graphs = false;
+    int64_t graph_captures = 0, graph_retained_resets = 0, graph_cross_request_replays = 0,
+            graph_binding_invalidations = 0;
+    template <class Model>
+    std::optional<mfq_tensor_backend::Tensor> adapter_graph_logits(Model& model, mfq_tensor_backend::Tensor ids,
+                                                                   int kind) {
+        return qwen4_decode_graph_logits(model, std::move(ids), kind);
     }
 
     bool adapter_needs_host_token_ids() const noexcept { return !config.ple_layers.empty(); }
     void adapter_validate_load_options() const;
-    void adapter_load_final_state(const mfq::ModelSource &source,
-                                  mfq_tensor_backend::Tensor &output_norm);
-    std::unique_ptr<Block> adapter_load_block(const mfq::ModelSource &source, int layer, int device,
-                                              const std::string &type);
+    void adapter_load_final_state(const mfq::ModelSource& source, mfq_tensor_backend::Tensor& output_norm);
+    std::unique_ptr<Block> adapter_load_block(const mfq::ModelSource& source, int layer, int device,
+                                              const std::string& type);
 
     void adapter_reset(int64_t batch);
     void adapter_begin_forward(bool capture_raw_hidden);
 
-    mfq_tensor_backend::Tensor
-    adapter_block_positions(const mfq_tensor_backend::Tensor &full_positions,
-                            const mfq_tensor_backend::Tensor &local_positions, int device) const;
-    void adapter_finish_forward(const mfq_tensor_backend::Tensor &full_positions, int64_t batch,
-                                int64_t tokens);
-    mfq_tensor_backend::Tensor
-    adapter_finalize_hidden(mfq_tensor_backend::Tensor hidden,
-                            const mfq_tensor_backend::Tensor &output_norm, int64_t batch,
-                            int64_t tokens) const;
-    mfq_tensor_backend::Tensor adapter_last_logits(const QuantLinear &lm_head,
-                                                   mfq_tensor_backend::Tensor hidden) const;
-    mfq_tensor_backend::Tensor adapter_next_token(const QuantLinear &lm_head,
-                                                  mfq_tensor_backend::Tensor hidden) const;
+    mfq_tensor_backend::Tensor adapter_block_positions(const mfq_tensor_backend::Tensor& full_positions,
+                                                       const mfq_tensor_backend::Tensor& local_positions,
+                                                       int device) const;
+    void adapter_finish_forward(const mfq_tensor_backend::Tensor& full_positions, int64_t batch, int64_t tokens);
+    mfq_tensor_backend::Tensor adapter_finalize_hidden(mfq_tensor_backend::Tensor hidden,
+                                                       const mfq_tensor_backend::Tensor& output_norm, int64_t batch,
+                                                       int64_t tokens) const;
+    mfq_tensor_backend::Tensor adapter_last_logits(const QuantLinear& lm_head, mfq_tensor_backend::Tensor hidden) const;
+    mfq_tensor_backend::Tensor adapter_next_token(const QuantLinear& lm_head, mfq_tensor_backend::Tensor hidden) const;
     void adapter_rollback_speculative(int64_t keep);
 };
 
-template<> struct CudaSessionCodec<Qwen4Model> {
+template <> struct CudaSessionCodec<Qwen4Model> {
     static TextSessionStateKind kind(const Qwen4CausalLm&);
     static bool supports_paged(const Qwen4CausalLm&);
-    static TextSessionState capture(const Qwen4CausalLm&,const std::vector<int64_t>&);
-    static void restore(Qwen4CausalLm&,const TextSessionState&);
+    static TextSessionState capture(const Qwen4CausalLm&, const std::vector<int64_t>&);
+    static void restore(Qwen4CausalLm&, const TextSessionState&);
 };
 
 } // namespace mfq::cuda

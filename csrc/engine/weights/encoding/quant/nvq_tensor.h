@@ -13,11 +13,9 @@ inline constexpr int64_t kNvq3JscLGroupExecKernelFormat = 17;
 
 // NVQ: vector-quantized indices plus auxiliary codes and a codebook.
 class NvqTensor final : public EncodedTensor {
-    std::shared_ptr<EncodedTensor> cloned() const override {
-        return std::make_shared<NvqTensor>(*this);
-    }
+    std::shared_ptr<EncodedTensor> cloned() const override { return std::make_shared<NvqTensor>(*this); }
 
-public:
+  public:
     DenseTensor indices_packed;
     DenseTensor aux_packed;
     DenseTensor sub_scale_packed;
@@ -41,7 +39,6 @@ public:
     int64_t neuron_len = 0;
     std::vector<int64_t> shape;
 
-
     const DenseTensor& decode_records() const noexcept {
         static const DenseTensor undefined;
         return decode_records_packed ? indices_packed : undefined;
@@ -51,7 +48,7 @@ public:
         return {&indices_packed, &aux_packed, &sub_scale_packed, &neuron_scale, &codebook, &integer_codebook};
     }
 
-protected:
+  protected:
     const DenseTensor& primary() const override { return indices_packed; }
     std::int64_t logical_rows() const override { return out; }
     std::int64_t logical_columns() const override { return neuron_len; }

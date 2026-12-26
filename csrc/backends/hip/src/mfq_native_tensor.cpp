@@ -27,8 +27,7 @@ std::size_t normalize_dimension(std::int64_t dimension, std::size_t rank, bool a
 
 std::shared_ptr<TensorStorage> allocate_cpu_storage(std::size_t bytes, bool pinned) {
     if (pinned) {
-        throw std::invalid_argument(
-            "pinned host allocation is provided by the native CUDA translation unit");
+        throw std::invalid_argument("pinned host allocation is provided by the native CUDA translation unit");
     }
     const auto allocation_bytes = std::max<std::size_t>(bytes, 1);
     void* pointer = ::operator new(allocation_bytes, std::align_val_t{64});
@@ -47,8 +46,8 @@ std::shared_ptr<TensorStorage> allocate_cpu_storage(std::size_t bytes, bool pinn
 }
 
 Tensor empty_cpu(std::span<const std::int64_t> shape, const TensorOptions& options) {
-    auto descriptor = make_contiguous_view(
-        reinterpret_cast<void*>(1), shape, options.scalar_type(), options.target_device());
+    auto descriptor =
+        make_contiguous_view(reinterpret_cast<void*>(1), shape, options.scalar_type(), options.target_device());
     auto storage = allocate_cpu_storage(descriptor.nbytes(), options.pinned());
     descriptor.data = storage->base;
     return Tensor(std::move(storage), descriptor);
@@ -84,18 +83,22 @@ std::uint16_t encode_float16(float value) {
     const auto exponent = static_cast<int>((bits >> 23) & 0xffu) - 127 + 15;
     auto mantissa = bits & 0x007fffffu;
     if (((bits >> 23) & 0xffu) == 0xffu) {
-        if (mantissa == 0) return static_cast<std::uint16_t>(sign | 0x7c00u);
+        if (mantissa == 0)
+            return static_cast<std::uint16_t>(sign | 0x7c00u);
         return static_cast<std::uint16_t>(sign | 0x7e00u | (mantissa >> 13));
     }
-    if (exponent >= 31) return static_cast<std::uint16_t>(sign | 0x7c00u);
+    if (exponent >= 31)
+        return static_cast<std::uint16_t>(sign | 0x7c00u);
     if (exponent <= 0) {
-        if (exponent < -10) return sign;
+        if (exponent < -10)
+            return sign;
         mantissa |= 0x00800000u;
         const auto shift = static_cast<unsigned>(14 - exponent);
         auto rounded = mantissa >> shift;
         const auto remainder = mantissa & ((std::uint32_t{1} << shift) - 1);
         const auto halfway = std::uint32_t{1} << (shift - 1);
-        if (remainder > halfway || (remainder == halfway && (rounded & 1u))) ++rounded;
+        if (remainder > halfway || (remainder == halfway && (rounded & 1u)))
+            ++rounded;
         return static_cast<std::uint16_t>(sign | rounded);
     }
     auto rounded = mantissa >> 13;
@@ -104,16 +107,15 @@ std::uint16_t encode_float16(float value) {
         ++rounded;
         if (rounded == 0x0400u) {
             rounded = 0;
-            if (exponent + 1 >= 31) return static_cast<std::uint16_t>(sign | 0x7c00u);
+            if (exponent + 1 >= 31)
+                return static_cast<std::uint16_t>(sign | 0x7c00u);
             return static_cast<std::uint16_t>(sign | ((exponent + 1) << 10));
         }
     }
     return static_cast<std::uint16_t>(sign | (exponent << 10) | rounded);
 }
 
-float decode_bfloat16(std::uint16_t bits) {
-    return std::bit_cast<float>(static_cast<std::uint32_t>(bits) << 16);
-}
+float decode_bfloat16(std::uint16_t bits) { return std::bit_cast<float>(static_cast<std::uint32_t>(bits) << 16); }
 
 std::uint16_t encode_bfloat16(float value) {
     auto bits = std::bit_cast<std::uint32_t>(value);
@@ -124,36 +126,66 @@ std::uint16_t encode_bfloat16(float value) {
 
 double read_cpu_number(const void* pointer, ScalarType type) {
     switch (type) {
-        case kBool: return *static_cast<const bool*>(pointer) ? 1.0 : 0.0;
-        case kUInt8: return *static_cast<const std::uint8_t*>(pointer);
-        case kInt8: return *static_cast<const std::int8_t*>(pointer);
-        case kInt16: return *static_cast<const std::int16_t*>(pointer);
-        case kInt32: return *static_cast<const std::int32_t*>(pointer);
-        case kInt64: return static_cast<double>(*static_cast<const std::int64_t*>(pointer));
-        case kFloat16: return decode_float16(*static_cast<const std::uint16_t*>(pointer));
-        case kBFloat16: return decode_bfloat16(*static_cast<const std::uint16_t*>(pointer));
-        case kFloat32: return *static_cast<const float*>(pointer);
-        case kFloat64: return *static_cast<const double*>(pointer);
-        case kFloat8E4M3FN:
-            throw std::invalid_argument("CPU FP8 conversion is format-specific");
+    case kBool:
+        return *static_cast<const bool*>(pointer) ? 1.0 : 0.0;
+    case kUInt8:
+        return *static_cast<const std::uint8_t*>(pointer);
+    case kInt8:
+        return *static_cast<const std::int8_t*>(pointer);
+    case kInt16:
+        return *static_cast<const std::int16_t*>(pointer);
+    case kInt32:
+        return *static_cast<const std::int32_t*>(pointer);
+    case kInt64:
+        return static_cast<double>(*static_cast<const std::int64_t*>(pointer));
+    case kFloat16:
+        return decode_float16(*static_cast<const std::uint16_t*>(pointer));
+    case kBFloat16:
+        return decode_bfloat16(*static_cast<const std::uint16_t*>(pointer));
+    case kFloat32:
+        return *static_cast<const float*>(pointer);
+    case kFloat64:
+        return *static_cast<const double*>(pointer);
+    case kFloat8E4M3FN:
+        throw std::invalid_argument("CPU FP8 conversion is format-specific");
     }
     throw std::invalid_argument("unknown CPU tensor dtype");
 }
 
 void write_cpu_number(void* pointer, ScalarType type, double value) {
     switch (type) {
-        case kBool: *static_cast<bool*>(pointer) = value != 0.0; return;
-        case kUInt8: *static_cast<std::uint8_t*>(pointer) = static_cast<std::uint8_t>(value); return;
-        case kInt8: *static_cast<std::int8_t*>(pointer) = static_cast<std::int8_t>(value); return;
-        case kInt16: *static_cast<std::int16_t*>(pointer) = static_cast<std::int16_t>(value); return;
-        case kInt32: *static_cast<std::int32_t*>(pointer) = static_cast<std::int32_t>(value); return;
-        case kInt64: *static_cast<std::int64_t*>(pointer) = static_cast<std::int64_t>(value); return;
-        case kFloat16: *static_cast<std::uint16_t*>(pointer) = encode_float16(static_cast<float>(value)); return;
-        case kBFloat16: *static_cast<std::uint16_t*>(pointer) = encode_bfloat16(static_cast<float>(value)); return;
-        case kFloat32: *static_cast<float*>(pointer) = static_cast<float>(value); return;
-        case kFloat64: *static_cast<double*>(pointer) = value; return;
-        case kFloat8E4M3FN:
-            throw std::invalid_argument("CPU FP8 conversion is format-specific");
+    case kBool:
+        *static_cast<bool*>(pointer) = value != 0.0;
+        return;
+    case kUInt8:
+        *static_cast<std::uint8_t*>(pointer) = static_cast<std::uint8_t>(value);
+        return;
+    case kInt8:
+        *static_cast<std::int8_t*>(pointer) = static_cast<std::int8_t>(value);
+        return;
+    case kInt16:
+        *static_cast<std::int16_t*>(pointer) = static_cast<std::int16_t>(value);
+        return;
+    case kInt32:
+        *static_cast<std::int32_t*>(pointer) = static_cast<std::int32_t>(value);
+        return;
+    case kInt64:
+        *static_cast<std::int64_t*>(pointer) = static_cast<std::int64_t>(value);
+        return;
+    case kFloat16:
+        *static_cast<std::uint16_t*>(pointer) = encode_float16(static_cast<float>(value));
+        return;
+    case kBFloat16:
+        *static_cast<std::uint16_t*>(pointer) = encode_bfloat16(static_cast<float>(value));
+        return;
+    case kFloat32:
+        *static_cast<float*>(pointer) = static_cast<float>(value);
+        return;
+    case kFloat64:
+        *static_cast<double*>(pointer) = value;
+        return;
+    case kFloat8E4M3FN:
+        throw std::invalid_argument("CPU FP8 conversion is format-specific");
     }
     throw std::invalid_argument("unknown CPU tensor dtype");
 }
@@ -170,13 +202,12 @@ std::int64_t cpu_tensor_offset(const TensorView& view, std::int64_t linear) {
 }
 
 void copy_contiguous_cpu(Tensor& destination, const Tensor& source) {
-    if (!destination.is_cpu() || !source.is_cpu() ||
-        destination.numel() != source.numel()) {
+    if (!destination.is_cpu() || !source.is_cpu() || destination.numel() != source.numel()) {
         throw std::invalid_argument("CPU copy shape mismatch");
     }
-    if (source.numel() == 0) return;
-    if (destination.scalar_type() == source.scalar_type() &&
-        destination.is_contiguous() && source.is_contiguous()) {
+    if (source.numel() == 0)
+        return;
+    if (destination.scalar_type() == source.scalar_type() && destination.is_contiguous() && source.is_contiguous()) {
         std::memcpy(destination.data_ptr(), source.data_ptr(), destination.nbytes());
         return;
     }
@@ -185,20 +216,17 @@ void copy_contiguous_cpu(Tensor& destination, const Tensor& source) {
     for (std::int64_t linear = 0; linear < source.numel(); ++linear) {
         const auto source_offset = cpu_tensor_offset(source.view_descriptor(), linear);
         const auto destination_offset = cpu_tensor_offset(destination.view_descriptor(), linear);
-        const auto* input = static_cast<const std::byte*>(source.data_ptr()) +
-            source_offset * source_width;
-        auto* output = static_cast<std::byte*>(destination.data_ptr()) +
-            destination_offset * destination_width;
+        const auto* input = static_cast<const std::byte*>(source.data_ptr()) + source_offset * source_width;
+        auto* output = static_cast<std::byte*>(destination.data_ptr()) + destination_offset * destination_width;
         if (destination.scalar_type() == source.scalar_type()) {
             std::memcpy(output, input, source_width);
         } else {
-            write_cpu_number(output, destination.scalar_type(),
-                             read_cpu_number(input, source.scalar_type()));
+            write_cpu_number(output, destination.scalar_type(), read_cpu_number(input, source.scalar_type()));
         }
     }
 }
 
-}  // namespace
+} // namespace
 
 // Implemented in mfq_native_tensor.cu for CUDA allocations and copies.
 Tensor empty_cuda(std::span<const std::int64_t> shape, const TensorOptions& options);
@@ -208,11 +236,7 @@ void fill_cuda(Tensor& destination, double value);
 void copy_cuda(Tensor& destination, const Tensor& source);
 Tensor make_contiguous_cuda(const Tensor& source);
 Tensor mean_cuda(const Tensor& source, std::int64_t dimension, bool keep_dimension);
-Tensor reduce_cuda(
-    const Tensor& source,
-    std::int64_t dimension,
-    bool keep_dimension,
-    int operation);
+Tensor reduce_cuda(const Tensor& source, std::int64_t dimension, bool keep_dimension, int operation);
 Tensor unary_cuda(const Tensor& source, int operation, double first = 0.0, double second = 0.0);
 Tensor binary_cuda(const Tensor& left, const Tensor& right, int operation);
 Tensor scalar_binary_cuda(const Tensor& left, double right, int operation, bool scalar_first = false);
@@ -221,19 +245,17 @@ Tensor gather_cuda(const Tensor& source, std::int64_t dimension, const Tensor& i
 Tensor repeat_cuda(const Tensor& source, std::span<const std::int64_t> repeats);
 Tensor repeat_interleave_cuda(const Tensor& source, std::int64_t repeats, std::int64_t dimension);
 Tensor masked_select_cuda(const Tensor& source, const Tensor& mask);
-void scatter_cuda(Tensor& destination, std::int64_t dimension, const Tensor& index,
-                  const Tensor& source, bool add);
-void index_copy_cuda(Tensor& destination, std::int64_t dimension, const Tensor& index,
-                     const Tensor& source);
-void index_fill_cuda(Tensor& destination, std::int64_t dimension, const Tensor& index,
-                     double value);
+void scatter_cuda(Tensor& destination, std::int64_t dimension, const Tensor& index, const Tensor& source, bool add);
+void index_copy_cuda(Tensor& destination, std::int64_t dimension, const Tensor& index, const Tensor& source);
+void index_fill_cuda(Tensor& destination, std::int64_t dimension, const Tensor& index, double value);
 void masked_fill_cuda(Tensor& destination, const Tensor& mask, double value);
 
 Tensor Tensor::reshape(std::span<const std::int64_t> shape) const {
     if (!defined()) {
         throw std::invalid_argument("cannot reshape an undefined tensor");
     }
-    if (!is_contiguous()) return contiguous().reshape(shape);
+    if (!is_contiguous())
+        return contiguous().reshape(shape);
     return Tensor(storage_, reshape_view(view_, shape), byte_offset_);
 }
 
@@ -272,9 +294,7 @@ Tensor Tensor::unsqueeze(std::int64_t dimension) const {
         result.strides[index] = result.strides[index - 1];
     }
     result.sizes[inserted] = 1;
-    result.strides[inserted] = inserted < result.rank
-        ? result.strides[inserted + 1] * result.sizes[inserted + 1]
-        : 1;
+    result.strides[inserted] = inserted < result.rank ? result.strides[inserted + 1] * result.sizes[inserted + 1] : 1;
     ++result.rank;
     return Tensor(storage_, result, byte_offset_);
 }
@@ -313,7 +333,8 @@ Tensor Tensor::flatten(std::int64_t start, std::int64_t end) const {
     if (!defined()) {
         throw std::invalid_argument("flatten requires a defined tensor");
     }
-    if (!is_contiguous()) return contiguous().flatten(start, end);
+    if (!is_contiguous())
+        return contiguous().flatten(start, end);
     const auto first = normalize_dimension(start, view_.rank);
     const auto last = normalize_dimension(end, view_.rank);
     if (first > last) {
@@ -334,10 +355,7 @@ Tensor Tensor::flatten(std::int64_t start, std::int64_t end) const {
     return reshape(shape);
 }
 
-Tensor Tensor::narrow(
-    std::int64_t dimension,
-    std::int64_t start,
-    std::int64_t length) const {
+Tensor Tensor::narrow(std::int64_t dimension, std::int64_t start, std::int64_t length) const {
     if (!defined()) {
         throw std::invalid_argument("cannot narrow an undefined tensor");
     }
@@ -367,11 +385,7 @@ Tensor Tensor::select(std::int64_t dimension, std::int64_t index) const {
     return Tensor(narrowed.storage_, result, narrowed.byte_offset_);
 }
 
-Tensor Tensor::slice(
-    std::int64_t dimension,
-    std::int64_t start,
-    std::int64_t end,
-    std::int64_t step) const {
+Tensor Tensor::slice(std::int64_t dimension, std::int64_t start, std::int64_t end, std::int64_t step) const {
     if (step <= 0) {
         throw std::invalid_argument("native slice requires a positive step");
     }
@@ -430,7 +444,8 @@ Tensor Tensor::expand(std::span<const std::int64_t> shape) const {
     for (std::size_t output = 0; output < shape.size(); ++output) {
         const auto requested = shape[output];
         if (output < offset) {
-            if (requested < 0) throw std::invalid_argument("new expand dimensions must be explicit");
+            if (requested < 0)
+                throw std::invalid_argument("new expand dimensions must be explicit");
             sizes[output] = requested;
             strides[output] = 0;
             continue;
@@ -450,24 +465,20 @@ Tensor Tensor::expand(std::span<const std::int64_t> shape) const {
     return Tensor(storage_, result, byte_offset_);
 }
 
-Tensor Tensor::repeat(std::span<const std::int64_t> repeats) const {
-    return repeat_cuda(*this, repeats);
-}
+Tensor Tensor::repeat(std::span<const std::int64_t> repeats) const { return repeat_cuda(*this, repeats); }
 
 Tensor Tensor::repeat_interleave(std::int64_t repeats, std::int64_t dimension) const {
     return repeat_interleave_cuda(*this, repeats, dimension);
 }
 
-Tensor Tensor::unfold(
-    std::int64_t dimension,
-    std::int64_t window,
-    std::int64_t step) const {
+Tensor Tensor::unfold(std::int64_t dimension, std::int64_t window, std::int64_t step) const {
     if (window <= 0 || step <= 0 || view_.rank == kMaximumTensorRank) {
         throw std::invalid_argument("invalid unfold geometry");
     }
     const auto selected = normalize_dimension(dimension, view_.rank);
     const auto extent = view_.sizes[selected];
-    if (window > extent) throw std::invalid_argument("unfold window exceeds dimension");
+    if (window > extent)
+        throw std::invalid_argument("unfold window exceeds dimension");
     TensorView result = view_;
     result.sizes[selected] = (extent - window) / step + 1;
     result.strides[selected] *= step;
@@ -477,9 +488,7 @@ Tensor Tensor::unfold(
     return Tensor(storage_, result, byte_offset_);
 }
 
-std::vector<Tensor> Tensor::split_with_sizes(
-    std::span<const std::int64_t> sections,
-    std::int64_t dimension) const {
+std::vector<Tensor> Tensor::split_with_sizes(std::span<const std::int64_t> sections, std::int64_t dimension) const {
     std::vector<Tensor> result;
     result.reserve(sections.size());
     std::int64_t offset = 0;
@@ -494,7 +503,8 @@ std::vector<Tensor> Tensor::split_with_sizes(
 }
 
 std::vector<Tensor> Tensor::chunk(std::int64_t chunks, std::int64_t dimension) const {
-    if (chunks <= 0) throw std::invalid_argument("chunk count must be positive");
+    if (chunks <= 0)
+        throw std::invalid_argument("chunk count must be positive");
     const auto extent = size(dimension);
     const auto width = (extent + chunks - 1) / chunks;
     std::vector<Tensor> result;
@@ -528,18 +538,10 @@ Tensor Tensor::abs() const { return unary_cuda(*this, 0); }
 Tensor Tensor::square() const { return unary_cuda(*this, 1); }
 Tensor Tensor::exp() const { return unary_cuda(*this, 2); }
 Tensor Tensor::sqrt() const { return unary_cuda(*this, 3); }
-Tensor Tensor::clamp(double minimum, double maximum) const {
-    return unary_cuda(*this, 4, minimum, maximum);
-}
-Tensor Tensor::clamp_min(double minimum) const {
-    return unary_cuda(*this, 5, minimum);
-}
-Tensor Tensor::clamp_max(double maximum) const {
-    return unary_cuda(*this, 6, maximum);
-}
-Tensor Tensor::remainder(double divisor) const {
-    return unary_cuda(*this, 7, divisor);
-}
+Tensor Tensor::clamp(double minimum, double maximum) const { return unary_cuda(*this, 4, minimum, maximum); }
+Tensor Tensor::clamp_min(double minimum) const { return unary_cuda(*this, 5, minimum); }
+Tensor Tensor::clamp_max(double maximum) const { return unary_cuda(*this, 6, maximum); }
+Tensor Tensor::remainder(double divisor) const { return unary_cuda(*this, 7, divisor); }
 Tensor Tensor::argmax(std::int64_t dimension, bool keep_dimension) const {
     return reduce_cuda(*this, dimension, keep_dimension, 3);
 }
@@ -558,7 +560,8 @@ Tensor Tensor::logical_not() const { return unary_cuda(*this, 8); }
 bool Tensor::equal(const Tensor& other) const { return mfq::cuda::equal(*this, other); }
 Tensor Tensor::masked_select(const Tensor& mask) const { return masked_select_cuda(*this, mask); }
 Tensor Tensor::tril(std::int64_t diagonal) const {
-    if (dim() < 2) throw std::invalid_argument("tril requires at least two dimensions");
+    if (dim() < 2)
+        throw std::invalid_argument("tril requires at least two dimensions");
     auto rows = arange(size(-2), TensorOptions{}.dtype(kInt64).device(device())).unsqueeze(-1);
     auto columns = arange(size(-1), TensorOptions{}.dtype(kInt64).device(device())).unsqueeze(0);
     return where(columns <= rows + diagonal, *this, 0.0);
@@ -630,9 +633,7 @@ Tensor& Tensor::copy_(const Tensor& source, bool) {
     return *this;
 }
 
-Tensor& Tensor::zero_() {
-    return fill_(0.0);
-}
+Tensor& Tensor::zero_() { return fill_(0.0); }
 
 Tensor& Tensor::fill_(double value) {
     if (!defined()) {
@@ -650,38 +651,38 @@ Tensor& Tensor::fill_(double value) {
         return *this;
     }
     switch (scalar_type()) {
-        case ScalarType::boolean:
-            std::fill_n(data_ptr<bool>(), numel(), value != 0.0);
-            break;
-        case ScalarType::uint8:
-            std::fill_n(data_ptr<std::uint8_t>(), numel(), static_cast<std::uint8_t>(value));
-            break;
-        case ScalarType::int8:
-            std::fill_n(data_ptr<std::int8_t>(), numel(), static_cast<std::int8_t>(value));
-            break;
-        case ScalarType::int16:
-            std::fill_n(data_ptr<std::int16_t>(), numel(), static_cast<std::int16_t>(value));
-            break;
-        case ScalarType::int32:
-            std::fill_n(data_ptr<std::int32_t>(), numel(), static_cast<std::int32_t>(value));
-            break;
-        case ScalarType::int64:
-            std::fill_n(data_ptr<std::int64_t>(), numel(), static_cast<std::int64_t>(value));
-            break;
-        case ScalarType::float16:
-            std::fill_n(data_ptr<std::uint16_t>(), numel(), encode_float16(static_cast<float>(value)));
-            break;
-        case ScalarType::bfloat16:
-            std::fill_n(data_ptr<std::uint16_t>(), numel(), encode_bfloat16(static_cast<float>(value)));
-            break;
-        case ScalarType::float32:
-            std::fill_n(data_ptr<float>(), numel(), static_cast<float>(value));
-            break;
-        case ScalarType::float64:
-            std::fill_n(data_ptr<double>(), numel(), value);
-            break;
-        default:
-            throw std::invalid_argument("CPU fill for this scalar type is not implemented yet");
+    case ScalarType::boolean:
+        std::fill_n(data_ptr<bool>(), numel(), value != 0.0);
+        break;
+    case ScalarType::uint8:
+        std::fill_n(data_ptr<std::uint8_t>(), numel(), static_cast<std::uint8_t>(value));
+        break;
+    case ScalarType::int8:
+        std::fill_n(data_ptr<std::int8_t>(), numel(), static_cast<std::int8_t>(value));
+        break;
+    case ScalarType::int16:
+        std::fill_n(data_ptr<std::int16_t>(), numel(), static_cast<std::int16_t>(value));
+        break;
+    case ScalarType::int32:
+        std::fill_n(data_ptr<std::int32_t>(), numel(), static_cast<std::int32_t>(value));
+        break;
+    case ScalarType::int64:
+        std::fill_n(data_ptr<std::int64_t>(), numel(), static_cast<std::int64_t>(value));
+        break;
+    case ScalarType::float16:
+        std::fill_n(data_ptr<std::uint16_t>(), numel(), encode_float16(static_cast<float>(value)));
+        break;
+    case ScalarType::bfloat16:
+        std::fill_n(data_ptr<std::uint16_t>(), numel(), encode_bfloat16(static_cast<float>(value)));
+        break;
+    case ScalarType::float32:
+        std::fill_n(data_ptr<float>(), numel(), static_cast<float>(value));
+        break;
+    case ScalarType::float64:
+        std::fill_n(data_ptr<double>(), numel(), value);
+        break;
+    default:
+        throw std::invalid_argument("CPU fill for this scalar type is not implemented yet");
     }
     return *this;
 }
@@ -691,38 +692,32 @@ Tensor& Tensor::add_(const Tensor& value) {
     return copy_(result);
 }
 
-Tensor& Tensor::scatter_add_(
-    std::int64_t dimension, const Tensor& index, const Tensor& source) {
+Tensor& Tensor::scatter_add_(std::int64_t dimension, const Tensor& index, const Tensor& source) {
     scatter_cuda(*this, dimension, index, source, true);
     return *this;
 }
 
-Tensor& Tensor::scatter_(
-    std::int64_t dimension, const Tensor& index, const Tensor& source) {
+Tensor& Tensor::scatter_(std::int64_t dimension, const Tensor& index, const Tensor& source) {
     scatter_cuda(*this, dimension, index, source, false);
     return *this;
 }
 
-Tensor& Tensor::index_copy_(
-    std::int64_t dimension, const Tensor& index, const Tensor& source) {
+Tensor& Tensor::index_copy_(std::int64_t dimension, const Tensor& index, const Tensor& source) {
     index_copy_cuda(*this, dimension, index, source);
     return *this;
 }
 
-Tensor& Tensor::index_fill_(
-    std::int64_t dimension, const Tensor& index, double value) {
+Tensor& Tensor::index_fill_(std::int64_t dimension, const Tensor& index, double value) {
     index_fill_cuda(*this, dimension, index, value);
     return *this;
 }
 
-Tensor& Tensor::index_put_(
-    std::initializer_list<TensorIndex> indices, const Tensor& value) {
+Tensor& Tensor::index_put_(std::initializer_list<TensorIndex> indices, const Tensor& value) {
     index(indices).copy_(value);
     return *this;
 }
 
-Tensor& Tensor::index_put_(
-    std::initializer_list<TensorIndex> indices, double value) {
+Tensor& Tensor::index_put_(std::initializer_list<TensorIndex> indices, double value) {
     index(indices).fill_(value);
     return *this;
 }
@@ -739,11 +734,15 @@ Tensor empty(std::initializer_list<std::int64_t> shape, const TensorOptions& opt
 }
 
 Tensor empty_like(const Tensor& source, const TensorOptions* options) {
-    if (options == nullptr) return empty(source.sizes(), source.options());
+    if (options == nullptr)
+        return empty(source.sizes(), source.options());
     auto merged = source.options();
-    if (options->has_dtype()) merged.dtype(options->scalar_type());
-    if (options->has_device()) merged.device(options->target_device());
-    if (options->has_pinned_memory()) merged.pinned_memory(options->pinned());
+    if (options->has_dtype())
+        merged.dtype(options->scalar_type());
+    if (options->has_device())
+        merged.device(options->target_device());
+    if (options->has_pinned_memory())
+        merged.pinned_memory(options->pinned());
     return empty(source.sizes(), merged);
 }
 
@@ -757,13 +756,9 @@ Tensor zeros(std::initializer_list<std::int64_t> shape, const TensorOptions& opt
     return zeros(std::span<const std::int64_t>(shape.begin(), shape.size()), options);
 }
 
-Tensor zeros_like(const Tensor& source) {
-    return zeros(source.sizes(), source.options());
-}
+Tensor zeros_like(const Tensor& source) { return zeros(source.sizes(), source.options()); }
 
-Tensor ones(std::span<const std::int64_t> shape, const TensorOptions& options) {
-    return full(shape, 1.0, options);
-}
+Tensor ones(std::span<const std::int64_t> shape, const TensorOptions& options) { return full(shape, 1.0, options); }
 
 Tensor ones(std::initializer_list<std::int64_t> shape, const TensorOptions& options) {
     return ones(std::span<const std::int64_t>(shape.begin(), shape.size()), options);
@@ -775,27 +770,16 @@ Tensor full(std::span<const std::int64_t> shape, double value, const TensorOptio
     return result;
 }
 
-Tensor full(
-    std::initializer_list<std::int64_t> shape,
-    double value,
-    const TensorOptions& options) {
+Tensor full(std::initializer_list<std::int64_t> shape, double value, const TensorOptions& options) {
     return full(std::span<const std::int64_t>(shape.begin(), shape.size()), value, options);
 }
 
-Tensor full_like(const Tensor& source, double value) {
-    return full(source.sizes(), value, source.options());
-}
+Tensor full_like(const Tensor& source, double value) { return full(source.sizes(), value, source.options()); }
 
-Tensor ones_like(const Tensor& source) {
-    return ones(source.sizes(), source.options());
-}
+Tensor ones_like(const Tensor& source) { return ones(source.sizes(), source.options()); }
 
-Tensor from_blob(
-    void* data,
-    std::span<const std::int64_t> shape,
-    const TensorOptions& options) {
-    auto descriptor = make_contiguous_view(
-        data, shape, options.scalar_type(), options.target_device());
+Tensor from_blob(void* data, std::span<const std::int64_t> shape, const TensorOptions& options) {
+    auto descriptor = make_contiguous_view(data, shape, options.scalar_type(), options.target_device());
     if (data == nullptr && descriptor.nbytes() != 0) {
         throw std::invalid_argument("from_blob requires non-null storage");
     }
@@ -807,22 +791,16 @@ Tensor from_blob(
     return Tensor(std::move(storage), descriptor);
 }
 
-Tensor from_blob(
-    void* data,
-    std::initializer_list<std::int64_t> shape,
-    const TensorOptions& options) {
-    return from_blob(
-        data,
-        std::span<const std::int64_t>(shape.begin(), shape.size()),
-        options);
+Tensor from_blob(void* data, std::initializer_list<std::int64_t> shape, const TensorOptions& options) {
+    return from_blob(data, std::span<const std::int64_t>(shape.begin(), shape.size()), options);
 }
 
 std::vector<char> pickle_save(const Tensor& value) {
-    if (!value.defined()) throw std::invalid_argument("cannot serialize an undefined tensor");
+    if (!value.defined())
+        throw std::invalid_argument("cannot serialize an undefined tensor");
     const auto host = value.cpu().contiguous();
     constexpr std::string_view magic{"MFQTNSR1", 8};
-    const auto header_bytes = std::size_t{16} +
-        static_cast<std::size_t>(host.dim()) * sizeof(std::int64_t);
+    const auto header_bytes = std::size_t{16} + static_cast<std::size_t>(host.dim()) * sizeof(std::int64_t);
     std::vector<char> result(header_bytes + host.nbytes());
     std::memcpy(result.data(), magic.data(), magic.size());
     result[8] = static_cast<char>(host.scalar_type());
@@ -830,10 +808,7 @@ std::vector<char> pickle_save(const Tensor& value) {
     std::fill(result.begin() + 10, result.begin() + 16, 0);
     for (std::int64_t axis = 0; axis < host.dim(); ++axis) {
         const auto extent = host.size(axis);
-        std::memcpy(
-            result.data() + 16 + static_cast<std::size_t>(axis) * sizeof(extent),
-            &extent,
-            sizeof(extent));
+        std::memcpy(result.data() + 16 + static_cast<std::size_t>(axis) * sizeof(extent), &extent, sizeof(extent));
     }
     std::memcpy(result.data() + header_bytes, host.data_ptr(), host.nbytes());
     return result;
@@ -841,34 +816,26 @@ std::vector<char> pickle_save(const Tensor& value) {
 
 NativeIValue pickle_load(const std::vector<char>& bytes) {
     constexpr std::string_view magic{"MFQTNSR1", 8};
-    if (bytes.size() < 16 ||
-        std::string_view(bytes.data(), magic.size()) != magic) {
-        throw std::invalid_argument(
-            "native tensor file is not MFQTNSR1; legacy Torch pickle files require "
-            "the optional mfq-runtime-torch reference runtime");
+    if (bytes.size() < 16 || std::string_view(bytes.data(), magic.size()) != magic) {
+        throw std::invalid_argument("native tensor file is not MFQTNSR1; legacy Torch pickle files require "
+                                    "the optional mfq-runtime-torch reference runtime");
     }
     const auto raw_type = static_cast<std::uint8_t>(bytes[8]);
     const auto rank = static_cast<std::uint8_t>(bytes[9]);
-    if (raw_type > static_cast<std::uint8_t>(ScalarType::float8_e4m3fn) ||
-        rank > kMaximumTensorRank) {
+    if (raw_type > static_cast<std::uint8_t>(ScalarType::float8_e4m3fn) || rank > kMaximumTensorRank) {
         throw std::invalid_argument("native tensor header is invalid");
     }
-    const auto header_bytes = std::size_t{16} +
-        static_cast<std::size_t>(rank) * sizeof(std::int64_t);
+    const auto header_bytes = std::size_t{16} + static_cast<std::size_t>(rank) * sizeof(std::int64_t);
     if (bytes.size() < header_bytes) {
         throw std::invalid_argument("native tensor header is truncated");
     }
     std::vector<std::int64_t> shape(rank);
     for (std::size_t axis = 0; axis < rank; ++axis) {
-        std::memcpy(
-            &shape[axis],
-            bytes.data() + 16 + axis * sizeof(std::int64_t),
-            sizeof(std::int64_t));
-        if (shape[axis] < 0) throw std::invalid_argument("native tensor shape is invalid");
+        std::memcpy(&shape[axis], bytes.data() + 16 + axis * sizeof(std::int64_t), sizeof(std::int64_t));
+        if (shape[axis] < 0)
+            throw std::invalid_argument("native tensor shape is invalid");
     }
-    auto output = empty(
-        shape,
-        TensorOptions{}.dtype(static_cast<ScalarType>(raw_type)).device(kCPU));
+    auto output = empty(shape, TensorOptions{}.dtype(static_cast<ScalarType>(raw_type)).device(kCPU));
     if (bytes.size() != header_bytes + output.nbytes()) {
         throw std::invalid_argument("native tensor payload size does not match its shape");
     }
@@ -876,4 +843,4 @@ NativeIValue pickle_load(const std::vector<char>& bytes) {
     return NativeIValue{std::move(output)};
 }
 
-}  // namespace mfq::cuda
+} // namespace mfq::cuda

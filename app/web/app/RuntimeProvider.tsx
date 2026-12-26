@@ -8,9 +8,23 @@ import {
   useRef,
   useState,
 } from 'react';
-import { runtimeApi, type QsaKvStorageSettings, type KvQuantizationSettings, type KvMemorySettings } from '../shared/api/resources/runtime';
+import {
+  runtimeApi,
+  type QsaKvStorageSettings,
+  type KvQuantizationSettings,
+  type KvMemorySettings,
+} from '../shared/api/resources/runtime';
 import { jobsApi } from '../shared/api/resources/jobs';
-import { ApiError, browserServiceUrl, getApiToken, onAuthenticationRequired, onServerInstanceChanged, setApiBaseUrl, setApiToken, setApiServerInstance } from '../shared/api/client';
+import {
+  ApiError,
+  browserServiceUrl,
+  getApiToken,
+  onAuthenticationRequired,
+  onServerInstanceChanged,
+  setApiBaseUrl,
+  setApiToken,
+  setApiServerInstance,
+} from '../shared/api/client';
 import type {
   JobResource,
   RuntimeStatus,
@@ -20,7 +34,13 @@ import type {
   RealtimeCapabilities,
   VoiceOutputComponentStatus,
 } from '@shared/types/api';
-import { studioStatus, studioCredential, startLocalStudio, connectExistingStudio, type StudioStatus } from '../studio';
+import {
+  studioStatus,
+  studioCredential,
+  startLocalStudio,
+  connectExistingStudio,
+  type StudioStatus,
+} from '../studio';
 import { isRuntimeReady, runtimeSelectionNames } from '@shared/features/runtime/modelSelection';
 import { errorMessage } from '@shared/formatters';
 import { useJobStore } from '../stores/jobStore';
@@ -49,7 +69,14 @@ interface RuntimeContextValue {
   refreshError: string | null;
   jobStreamErrors: Record<string, string>;
   reloadingInstances: Record<string, number>;
-  reloadModelContext: (instanceId: string, contextSize: number | null, yarnEnabled?: boolean, qsaKvOffload?: QsaKvStorageSettings, kvQuantization?: KvQuantizationSettings, kvMemory?: KvMemorySettings) => Promise<JobResource>;
+  reloadModelContext: (
+    instanceId: string,
+    contextSize: number | null,
+    yarnEnabled?: boolean,
+    qsaKvOffload?: QsaKvStorageSettings,
+    kvQuantization?: KvQuantizationSettings,
+    kvMemory?: KvMemorySettings,
+  ) => Promise<JobResource>;
 }
 
 const RuntimeContext = createContext<RuntimeContextValue | null>(null);
@@ -79,8 +106,11 @@ export function RuntimeProvider({ children }: ChildrenProps) {
   const selectedRef = useRef(selectedModel);
   selectedRef.current = selectedModel;
   const transientRuntime = useRef(false);
-  transientRuntime.current = Boolean(runtime?.reloading || runtime?.runtime_state === 'loading' ||
-    instances.some((instance) => instance.state === 'loading' || instance.state === 'unloading'));
+  transientRuntime.current = Boolean(
+    runtime?.reloading ||
+    runtime?.runtime_state === 'loading' ||
+    instances.some((instance) => instance.state === 'loading' || instance.state === 'unloading'),
+  );
 
   const requireAuthentication = useCallback(() => {
     ++requestVersion.current;
@@ -96,102 +126,131 @@ export function RuntimeProvider({ children }: ChildrenProps) {
 
   useEffect(() => onAuthenticationRequired(requireAuthentication), [requireAuthentication]);
 
-  const refreshOnce = useCallback(async (quiet = true): Promise<boolean> => {
-    const version = ++requestVersion.current;
-    const jobVersion = ++jobRequestVersion.current;
-    const token = getApiToken();
-    if (!quiet) setLoading(true);
-    try {
-      const [nextInstances, nextJobs] = await Promise.all([runtimeApi.runtimeInstances(), jobsApi.jobs(100)]);
-      if (!mounted.current || version !== requestVersion.current) return false;
-      const instance = nextInstances.find(
-        (item) => item.model === selectedRef.current && item.state !== 'failed',
-      );
-      const [statusResult, voiceResult] = await Promise.allSettled([
-        runtimeApi.runtimeStatus(instance?.id),
-        runtimeApi.voiceOutputComponent(),
-      ]);
-      if (statusResult.status !== 'fulfilled') throw statusResult.reason;
-      const status = statusResult.value;
-      if (!mounted.current || version !== requestVersion.current) return false;
-      const [modelResult, capabilityResult, realtimeResult] = await Promise.allSettled([
-        isRuntimeReady(status.runtime_state)
-          ? runtimeApi.runtimeModels()
-          : Promise.resolve<RuntimeModel[]>([]),
-        isRuntimeReady(status.runtime_state)
-          ? runtimeApi.runtimeCapabilities(instance?.id)
-          : Promise.resolve(null),
-        isRuntimeReady(status.runtime_state) ? runtimeApi.realtimeCapabilities() : Promise.resolve(null),
-      ]);
-      if (!mounted.current || version !== requestVersion.current) return false;
-      const nextModels = modelResult.status === 'fulfilled' ? modelResult.value : [];
-      setInstances(nextInstances);
-      if (jobVersion === jobRequestVersion.current) useJobStore.getState().setJobs(nextJobs);
-      setRuntime(status);
-      setModels(nextModels);
-      setCapabilities(capabilityResult.status === 'fulfilled' ? capabilityResult.value : null);
-      setRealtime(realtimeResult.status === 'fulfilled' ? realtimeResult.value : null);
-      if (voiceResult.status === 'fulfilled') setVoiceComponent(voiceResult.value);
-      const names = runtimeSelectionNames(nextModels, nextInstances, useJobStore.getState().jobs);
-      setSelectedModel((current) =>
-        names.includes(current)
-          ? current
-          : typeof status.model === 'string' && names.includes(status.model)
-            ? status.model
-            : (names[0] ?? ''),
-      );
-      setAuthenticationRequired(false);
-      setRefreshError(null);
-      return true;
-    } catch (cause) {
-      if (mounted.current && version === requestVersion.current) {
-        if (cause instanceof ApiError && cause.status === 401) {
-          if (token !== getApiToken()) return refreshOnce(quiet);
-          requireAuthentication();
-        } else setRefreshError(errorMessage(cause));
+  const refreshOnce = useCallback(
+    async (quiet = true): Promise<boolean> => {
+      const version = ++requestVersion.current;
+      const jobVersion = ++jobRequestVersion.current;
+      const token = getApiToken();
+      if (!quiet) setLoading(true);
+      try {
+        const [nextInstances, nextJobs] = await Promise.all([
+          runtimeApi.runtimeInstances(),
+          jobsApi.jobs(100),
+        ]);
+        if (!mounted.current || version !== requestVersion.current) return false;
+        const instance = nextInstances.find(
+          (item) => item.model === selectedRef.current && item.state !== 'failed',
+        );
+        const [statusResult, voiceResult] = await Promise.allSettled([
+          runtimeApi.runtimeStatus(instance?.id),
+          runtimeApi.voiceOutputComponent(),
+        ]);
+        if (statusResult.status !== 'fulfilled') throw statusResult.reason;
+        const status = statusResult.value;
+        if (!mounted.current || version !== requestVersion.current) return false;
+        const [modelResult, capabilityResult, realtimeResult] = await Promise.allSettled([
+          isRuntimeReady(status.runtime_state)
+            ? runtimeApi.runtimeModels()
+            : Promise.resolve<RuntimeModel[]>([]),
+          isRuntimeReady(status.runtime_state)
+            ? runtimeApi.runtimeCapabilities(instance?.id)
+            : Promise.resolve(null),
+          isRuntimeReady(status.runtime_state)
+            ? runtimeApi.realtimeCapabilities()
+            : Promise.resolve(null),
+        ]);
+        if (!mounted.current || version !== requestVersion.current) return false;
+        const nextModels = modelResult.status === 'fulfilled' ? modelResult.value : [];
+        setInstances(nextInstances);
+        if (jobVersion === jobRequestVersion.current) useJobStore.getState().setJobs(nextJobs);
+        setRuntime(status);
+        setModels(nextModels);
+        setCapabilities(capabilityResult.status === 'fulfilled' ? capabilityResult.value : null);
+        setRealtime(realtimeResult.status === 'fulfilled' ? realtimeResult.value : null);
+        if (voiceResult.status === 'fulfilled') setVoiceComponent(voiceResult.value);
+        const names = runtimeSelectionNames(nextModels, nextInstances, useJobStore.getState().jobs);
+        setSelectedModel((current) =>
+          names.includes(current)
+            ? current
+            : typeof status.model === 'string' && names.includes(status.model)
+              ? status.model
+              : (names[0] ?? ''),
+        );
+        setAuthenticationRequired(false);
+        setRefreshError(null);
+        return true;
+      } catch (cause) {
+        if (mounted.current && version === requestVersion.current) {
+          if (cause instanceof ApiError && cause.status === 401) {
+            if (token !== getApiToken()) return refreshOnce(quiet);
+            requireAuthentication();
+          } else setRefreshError(errorMessage(cause));
+        }
+        return false;
+      } finally {
+        if (mounted.current && version === requestVersion.current) setLoading(false);
       }
-      return false;
-    } finally {
-      if (mounted.current && version === requestVersion.current) setLoading(false);
-    }
-  }, [requireAuthentication]);
+    },
+    [requireAuthentication],
+  );
 
   const latestRefresh = useRef<Promise<boolean> | null>(null);
-  const refreshRuntime = useCallback(async (quiet = true) => {
-    const connection = initializationVersion.current;
-    let pending = latestRefresh.current = refreshOnce(quiet);
-    // A superseded read finishes before the replacement has published its instances.
-    for (;;) {
-      const refreshed = await pending;
-      if (connection !== initializationVersion.current) return false;
-      if (pending === latestRefresh.current || !latestRefresh.current) return refreshed;
-      pending = latestRefresh.current;
-    }
-  }, [refreshOnce]);
+  const refreshRuntime = useCallback(
+    async (quiet = true) => {
+      const connection = initializationVersion.current;
+      let pending = (latestRefresh.current = refreshOnce(quiet));
+      // A superseded read finishes before the replacement has published its instances.
+      for (;;) {
+        const refreshed = await pending;
+        if (connection !== initializationVersion.current) return false;
+        if (pending === latestRefresh.current || latestRefresh.current === null) return refreshed;
+        pending = latestRefresh.current;
+      }
+    },
+    [refreshOnce],
+  );
 
-  const reloadModelContext = useCallback(async (instanceId: string, contextSize: number | null, yarnEnabled?: boolean, qsaKvOffload?: QsaKvStorageSettings, kvQuantization?: KvQuantizationSettings, kvMemory?: KvMemorySettings) => {
-    const version = initializationVersion.current;
-    if (reloads.current.has(instanceId)) throw new Error('Model reload is already in progress');
-    reloads.current.add(instanceId);
-    setReloadingInstances((current) => ({ ...current, [instanceId]: contextSize ?? 0 }));
-    try {
-      const result = await runtimeApi.configureContext(contextSize, instanceId, yarnEnabled, qsaKvOffload, kvQuantization, kvMemory);
-      if (mounted.current && version === initializationVersion.current) {
-        ++jobRequestVersion.current;
-        useJobStore.getState().addJob(result);
+  const reloadModelContext = useCallback(
+    async (
+      instanceId: string,
+      contextSize: number | null,
+      yarnEnabled?: boolean,
+      qsaKvOffload?: QsaKvStorageSettings,
+      kvQuantization?: KvQuantizationSettings,
+      kvMemory?: KvMemorySettings,
+    ) => {
+      const version = initializationVersion.current;
+      if (reloads.current.has(instanceId)) throw new Error('Model reload is already in progress');
+      reloads.current.add(instanceId);
+      setReloadingInstances((current) => ({ ...current, [instanceId]: contextSize ?? 0 }));
+      try {
+        const result = await runtimeApi.configureContext(
+          contextSize,
+          instanceId,
+          yarnEnabled,
+          qsaKvOffload,
+          kvQuantization,
+          kvMemory,
+        );
+        if (mounted.current && version === initializationVersion.current) {
+          ++jobRequestVersion.current;
+          useJobStore.getState().addJob(result);
+        }
+        return result;
+      } finally {
+        if (version === initializationVersion.current) {
+          reloads.current.delete(instanceId);
+          if (mounted.current)
+            setReloadingInstances((current) => {
+              const next = { ...current };
+              delete next[instanceId];
+              return next;
+            });
+        }
       }
-      return result;
-    } finally {
-      if (version === initializationVersion.current) {
-        reloads.current.delete(instanceId);
-        if (mounted.current) setReloadingInstances((current) => {
-          const next = { ...current };
-          delete next[instanceId];
-          return next;
-        });
-      }
-    }
-  }, []);
+    },
+    [],
+  );
 
   const reloadService = useCallback(async () => {
     const version = ++initializationVersion.current;
@@ -218,7 +277,10 @@ export function RuntimeProvider({ children }: ChildrenProps) {
         await startLocalStudio();
         status = await studioStatus();
       }
-      if (status && !status.reachable) throw new Error(status.connection_error || 'The server is not ready. Refresh and try again.');
+      if (status && !status.reachable)
+        throw new Error(
+          status.connection_error || 'The server is not ready. Refresh and try again.',
+        );
       const token = status ? await studioCredential().catch(() => '') : getApiToken();
       if (!mounted.current || version !== initializationVersion.current) return false;
       setApiBaseUrl(status?.service_url ?? browserServiceUrl());
@@ -261,7 +323,13 @@ export function RuntimeProvider({ children }: ChildrenProps) {
     }
   }, [studio, reloadService]);
 
-  useEffect(() => onServerInstanceChanged(() => { void reloadService(); }), [reloadService]);
+  useEffect(
+    () =>
+      onServerInstanceChanged(() => {
+        void reloadService();
+      }),
+    [reloadService],
+  );
 
   useEffect(() => {
     mounted.current = true;
@@ -329,12 +397,20 @@ export function RuntimeProvider({ children }: ChildrenProps) {
         useJobStore.getState().setJobs(jobs);
         retryJobStreams();
         const active = useJobStore.getState().activeJobIds;
-        if (previous.slice().sort().join(',') !== active.slice().sort().join(',') || transientRuntime.current) await refreshRuntime();
+        if (
+          previous.slice().sort().join(',') !== active.slice().sort().join(',') ||
+          transientRuntime.current
+        )
+          await refreshRuntime();
       } catch {
         if (!disposed) retryJobStreams();
       } finally {
         running = false;
-        if (!disposed) timer = setTimeout(() => void syncJobs(), useJobStore.getState().activeJobIds.length || transientRuntime.current ? 1000 : 5000);
+        if (!disposed)
+          timer = setTimeout(
+            () => void syncJobs(),
+            useJobStore.getState().activeJobIds.length || transientRuntime.current ? 1000 : 5000,
+          );
       }
     };
     const resume = () => {

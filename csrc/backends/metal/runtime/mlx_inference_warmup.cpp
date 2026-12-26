@@ -13,19 +13,17 @@ void warm_sorting() {
     for (const auto dtype : {mlx::core::int32, mlx::core::float32}) {
         for (const int size : {128, 256, 512, 1024, 2048, 2049}) {
             const auto input = mlx::core::zeros({size}, dtype, mlx::core::Device::gpu);
-            tyloi::metal::eval(std::vector<mlx::core::array>{
-                mlx::core::argsort(input, -1, mlx::core::Device::gpu)});
+            tyloi::metal::eval(std::vector<mlx::core::array>{mlx::core::argsort(input, -1, mlx::core::Device::gpu)});
             if (dtype == mlx::core::int32)
-                tyloi::metal::eval(std::vector<mlx::core::array>{
-                    mlx::core::sort(input, -1, mlx::core::Device::gpu)});
+                tyloi::metal::eval(std::vector<mlx::core::array>{mlx::core::sort(input, -1, mlx::core::Device::gpu)});
         }
     }
 }
-}
+} // namespace
 
-void warm_mlx_inference(const std::vector<std::int64_t>& prompt,
-    int context, int chunk_size, const MlxSamplingParams& defaults, bool mtp,
-    const MlxWarmupGenerate& generate, const std::function<void()>& reset) {
+void warm_mlx_inference(const std::vector<std::int64_t>& prompt, int context, int chunk_size,
+                        const MlxSamplingParams& defaults, bool mtp, const MlxWarmupGenerate& generate,
+                        const std::function<void()>& reset) {
     if (prompt.empty() || context < 1 || chunk_size < 1)
         throw std::invalid_argument("invalid inference warmup configuration");
     const auto started = std::chrono::steady_clock::now();
@@ -40,8 +38,7 @@ void warm_mlx_inference(const std::vector<std::int64_t>& prompt,
     const int total = 2 + 2 * depth + (bulk ? 1 : 0) + (tail ? 1 : 0);
     int completed = 0;
     const auto progress = [&] {
-        std::cerr << "mfq_load_progress stage=warming completed=" << completed
-                  << " total=" << total << std::endl;
+        std::cerr << "mfq_load_progress stage=warming completed=" << completed << " total=" << total << std::endl;
     };
     const auto run = [&](const auto& tokens, const auto& sampling, int count) {
         generate(tokens, sampling, count);
@@ -81,13 +78,16 @@ void warm_mlx_inference(const std::vector<std::int64_t>& prompt,
         run(short_prompt, sampled, limit);
         run(short_prompt, greedy, limit);
     } catch (...) {
-        try { reset(); } catch (...) {}
+        try {
+            reset();
+        } catch (...) {
+        }
         throw;
     }
     reset();
-    std::cout << "inference_warmup passes=" << completed << " seconds="
-              << std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count()
+    std::cout << "inference_warmup passes=" << completed
+              << " seconds=" << std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count()
               << std::endl;
 }
 
-}
+} // namespace tyloi::metal

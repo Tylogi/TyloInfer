@@ -12,7 +12,10 @@ export interface SharedToast {
   error: (message: string, options?: ToastOptions) => string;
 }
 
-export type UseModelCacheProfiles = (models: string[], enabled?: boolean) => {
+export type UseModelCacheProfiles = (
+  models: string[],
+  enabled?: boolean,
+) => {
   cacheProfiles: Record<string, ModelCacheProfile | null>;
   cacheErrors: Record<string, string>;
 };
@@ -23,7 +26,13 @@ export interface SharedRuntimeContext {
   ready: boolean;
   connectionRevision: number;
   reloadingInstances: Record<string, number>;
-  reloadModelContext: (instanceId: string, contextSize: number | null, yarnEnabled?: boolean,
-    qsaKvOffload?: QsaKvStorageSettings, kvQuantization?: KvQuantizationSettings, kvMemory?: KvMemorySettings) => Promise<JobResource>;
+  reloadModelContext: (
+    instanceId: string,
+    contextSize: number | null,
+    yarnEnabled?: boolean,
+    qsaKvOffload?: QsaKvStorageSettings,
+    kvQuantization?: KvQuantizationSettings,
+    kvMemory?: KvMemorySettings,
+  ) => Promise<JobResource>;
   addJob: (job: JobResource) => void;
 }

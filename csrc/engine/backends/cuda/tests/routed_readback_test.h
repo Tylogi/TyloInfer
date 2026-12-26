@@ -20,7 +20,8 @@ inline void verify_routed_readback(Executor& executor) {
     const std::vector<std::int32_t> selected{0, 7, 2, 7, 4, 1};
     auto ids = cuda::tensor(selected, options).reshape({3, 2});
     const auto require = [](bool value, const char* message) {
-        if (!value) throw std::runtime_error(message);
+        if (!value)
+            throw std::runtime_error(message);
     };
     auto deferred = pool.acquire(stream);
     const auto* identity = deferred.get();
@@ -30,16 +31,18 @@ inline void verify_routed_readback(Executor& executor) {
     auto first = deferred->host_ids();
     for (std::size_t i = 0; i < selected.size(); ++i)
         require(consumed[i] == selected[i] && first.data_ptr<std::int32_t>()[i] == selected[i],
-            "deferred routes were read more than once");
+                "deferred routes were read more than once");
     auto simultaneous = pool.acquire(stream);
     require(simultaneous.get() != identity, "route packet was reused while leased");
-    simultaneous->submit(ids); simultaneous->wait();
+    simultaneous->submit(ids);
+    simultaneous->wait();
     const auto second = simultaneous->host_ids();
     for (std::size_t i = 0; i < selected.size(); ++i) {
         require(second.data_ptr<std::int32_t>()[i] == 5, "immediate route publication returned stale IDs");
         require(first.data_ptr<std::int32_t>()[i] == selected[i], "nested routes overwrote an active packet");
     }
-    first = {}; deferred.reset();
+    first = {};
+    deferred.reset();
     auto reused = pool.acquire(stream);
     require(reused.get() == identity, "eager route consumers did not reuse the common packet");
     auto indices = reused->host_indices(selected.size());
@@ -51,13 +54,14 @@ inline void verify_routed_readback(Executor& executor) {
     reused->record_use();
     reused.reset();
     auto after_upload = pool.acquire(stream);
-    after_upload->submit(ids.to(kInt64)); after_upload->wait();
+    after_upload->submit(ids.to(kInt64));
+    after_upload->wait();
     const auto copied = target.cpu();
     for (std::size_t i = 0; i < selected.size(); ++i)
         require(copied.data_ptr<std::int64_t>()[i] == selected[i], "route index upload outlived its staging lease");
     const auto wide = after_upload->host_ids();
     require(wide.scalar_type() == kInt64 && wide.data_ptr<std::int64_t>()[0] == 5,
-        "I64 routes did not share the common readback");
+            "I64 routes did not share the common readback");
 
     // Order the producer explicitly before another stream consumes its view.
     // submit must produce contiguous IDs on that consuming stream.
@@ -67,18 +71,21 @@ inline void verify_routed_readback(Executor& executor) {
     source_ready.record(stream.stream());
     TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(alternate_stream.stream(), source_ready.get(), 0));
     auto alternate = pool.acquire(alternate_stream);
-    alternate->submit(stable.transpose(0, 1), true); alternate->wait();
+    alternate->submit(stable.transpose(0, 1), true);
+    alternate->wait();
     const auto transposed = alternate->host_ids();
     const std::array<std::int32_t, 6> transpose_expected{0, 2, 4, 7, 7, 1};
     require(std::equal(transpose_expected.begin(), transpose_expected.end(), transposed.data_ptr<std::int32_t>()),
-        "route contiguous conversion used another stream");
+            "route contiguous conversion used another stream");
     auto empty = pool.acquire(stream);
-    empty->submit(cuda::empty({0, 2}, options)); empty->wait();
+    empty->submit(cuda::empty({0, 2}, options));
+    empty->wait();
     require(empty->host_ids().sizes() == IntArrayRef({0, 2}) && empty->host_ids().numel() == 0,
-        "empty route submission lost its shape");
+            "empty route submission lost its shape");
     std::weak_ptr<RouteReadback> lifetime = empty;
     auto retained = empty->host_ids();
-    empty.reset(); pool.clear();
+    empty.reset();
+    pool.clear();
     require(!lifetime.expired() && retained.numel() == 0, "route host view lost its readback owner");
     retained = {};
     require(lifetime.expired(), "route readback and host view formed an ownership cycle");
@@ -92,8 +99,8 @@ inline void verify_routed_readback(Executor& executor) {
     const auto context = default_context(graph_stream.device_index());
     const auto math_resources = executor.tq()->get(graph_stream.device_index());
     require(!executor.prepare_routed_graph(Device(kCUDA, graph_stream.device_index())) &&
-            !context->has_graph_pool(graph_stream.stream()),
-        "operator resources retained a graph allocator pool");
+                !context->has_graph_pool(graph_stream.stream()),
+            "operator resources retained a graph allocator pool");
     auto primary = std::make_unique<DecodeWindow>(graph_stream.stream());
     primary->prepare_pool();
     auto variant = std::make_unique<DecodeWindow>(graph_stream.stream());

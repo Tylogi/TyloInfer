@@ -584,4 +584,4 @@ inline void mfq_nvq_banked_profile(
 
 )METAL";
 
-}
+} // namespace tyloi::metal

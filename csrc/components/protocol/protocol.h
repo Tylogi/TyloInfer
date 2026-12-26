@@ -24,16 +24,9 @@
 namespace tyloi::protocol {
 
 class ApiError final : public std::runtime_error {
-public:
-    ApiError(
-            int status,
-            std::string type,
-            std::string message,
-            std::string param = {})
-        : std::runtime_error(std::move(message)),
-          status(status),
-          type(std::move(type)),
-          param(std::move(param)) {}
+  public:
+    ApiError(int status, std::string type, std::string message, std::string param = {})
+        : std::runtime_error(std::move(message)), status(status), type(std::move(type)), param(std::move(param)) {}
 
     int status;
     std::string type;
@@ -66,25 +59,17 @@ struct RequestMetricValues {
 };
 
 class RuntimeRequestMetrics {
-public:
+  public:
     RuntimeRequestMetrics();
     void begin();
-    void complete(
-        const std::string & id,
-        bool chat,
-        bool stream,
-        size_t prompt_tokens,
-        const CompletionResult & result,
-        const RequestMetricValues & values);
-    void fail(const std::string & id = {});
-    void progress(const std::string & id, const json & value);
+    void complete(const std::string& id, bool chat, bool stream, size_t prompt_tokens, const CompletionResult& result,
+                  const RequestMetricValues& values);
+    void fail(const std::string& id = {});
+    void progress(const std::string& id, const json& value);
     uint64_t active_requests() const;
-    json snapshot(
-        const MfqRuntimeTransportConfig & config,
-        int64_t max_context,
-        bool reloading) const;
+    json snapshot(const MfqRuntimeTransportConfig& config, int64_t max_context, bool reloading) const;
 
-private:
+  private:
     mutable std::mutex mutex_;
     std::chrono::steady_clock::time_point started_steady_;
     int64_t started_unix_ = 0;
@@ -98,91 +83,55 @@ private:
 };
 
 class ActiveRequest {
-public:
-    explicit ActiveRequest(RuntimeRequestMetrics & metrics);
+  public:
+    explicit ActiveRequest(RuntimeRequestMetrics& metrics);
     ~ActiveRequest();
-    void progress(const std::string & id, const json & value);
-    void complete(
-        const std::string & id,
-        bool chat,
-        bool stream,
-        size_t prompt_tokens,
-        const CompletionResult & result,
-        const RequestMetricValues & values);
+    void progress(const std::string& id, const json& value);
+    void complete(const std::string& id, bool chat, bool stream, size_t prompt_tokens, const CompletionResult& result,
+                  const RequestMetricValues& values);
 
-private:
-    RuntimeRequestMetrics & metrics_;
+  private:
+    RuntimeRequestMetrics& metrics_;
     std::string id_;
     bool completed_ = false;
 };
 
 int64_t unix_time_seconds();
-std::string request_id(const char * prefix);
-int64_t integer_field(
-    const json & body,
-    const char * name,
-    int64_t fallback);
-double number_field(
-    const json & body,
-    const char * name,
-    double fallback);
-json sampling_params_json(const MfqSamplingParams & sampling);
-MfqModelCapabilityProfile architecture_capability_profile(
-    const std::string & model_type);
-json model_capability_profile_json(
-    const MfqModelCapabilityProfile & profile);
-json duplex_profile_json(const MfqDuplexSamplingProfile & value);
-json tts_profile_json(const MfqTtsSamplingProfile & value);
-json chat_template_capabilities_json(
-    const tyloi::engine::ChatTemplateCapabilities & capabilities);
-bool valid_mfq_session_id(const std::string & session_id);
-json runtime_generate_body(const json & params, const std::string & model_type = {});
+std::string request_id(const char* prefix);
+int64_t integer_field(const json& body, const char* name, int64_t fallback);
+double number_field(const json& body, const char* name, double fallback);
+json sampling_params_json(const MfqSamplingParams& sampling);
+MfqModelCapabilityProfile architecture_capability_profile(const std::string& model_type);
+json model_capability_profile_json(const MfqModelCapabilityProfile& profile);
+json duplex_profile_json(const MfqDuplexSamplingProfile& value);
+json tts_profile_json(const MfqTtsSamplingProfile& value);
+json chat_template_capabilities_json(const tyloi::engine::ChatTemplateCapabilities& capabilities);
+bool valid_mfq_session_id(const std::string& session_id);
+json runtime_generate_body(const json& params, const std::string& model_type = {});
 tyloi::engine::CountTokens parse_token_count_request(const json& body);
 json token_count_json(const tyloi::engine::TokenCount& result);
 tyloi::engine::ScoreText parse_score_request(const json& body);
 json likelihood_result_json(const tyloi::engine::LikelihoodResult& result);
 uint64_t parse_seed(const json& body);
-RequestInput parse_input(
-    const json & body,
-    bool chat,
-    const MfqSamplingParams & defaults);
-RequestMetricValues request_metric_values(
-    const CompletionResult & result,
-    const RequestMetrics & metrics);
+RequestInput parse_input(const json& body, bool chat, const MfqSamplingParams& defaults);
+RequestMetricValues request_metric_values(const CompletionResult& result, const RequestMetrics& metrics);
 void add_request_runtime_metrics(json& value, const RequestMetrics& metrics);
-json request_metric_values_json(
-    const RequestMetricValues & values,
-    const MfqSamplingParams & sampling);
-void log_request_metrics(
-    const std::string & id,
-    bool chat,
-    bool stream,
-    size_t prompt_tokens,
-    const MfqSamplingParams & sampling,
-    const CompletionResult & result,
-    const RequestMetricValues & values);
+json request_metric_values_json(const RequestMetricValues& values, const MfqSamplingParams& sampling);
+void log_request_metrics(const std::string& id, bool chat, bool stream, size_t prompt_tokens,
+                         const MfqSamplingParams& sampling, const CompletionResult& result,
+                         const RequestMetricValues& values);
 json usage_json(size_t prompt_tokens, int32_t completion_tokens, size_t cached_tokens = 0);
-json runtime_generation_event(
-    const std::string & event,
-    const std::string & request_id,
-    int64_t created,
-    const std::string & model);
-json runtime_generation_result(
-    const std::string & request_id,
-    int64_t created,
-    const std::string & model,
-    const CompletionResult & result,
-    json usage,
-    json metrics);
-json chat_diff_json(const common_chat_msg_diff & diff);
+json runtime_generation_event(const std::string& event, const std::string& request_id, int64_t created,
+                              const std::string& model);
+json runtime_generation_result(const std::string& request_id, int64_t created, const std::string& model,
+                               const CompletionResult& result, json usage, json metrics);
+json chat_diff_json(const common_chat_msg_diff& diff);
 /** Engines emit complete tool-call id/name per delta; only arguments stream incrementally. */
-void apply_tool_call_delta(std::vector<common_chat_tool_call> & calls, const common_chat_msg_diff & diff);
+void apply_tool_call_delta(std::vector<common_chat_tool_call>& calls, const common_chat_msg_diff& diff);
 /** Append-only fragment of a complete identity value; nullopt when the identity changed beyond its prefix. */
-std::optional<std::string> identity_fragment(std::string & previous, const std::string & value);
-MfqMultimodalInput parse_mfq_vision(const json & value);
-std::vector<float> decode_audio_features(
-    const std::string & encoded,
-    int32_t frames);
+std::optional<std::string> identity_fragment(std::string& previous, const std::string& value);
+MfqMultimodalInput parse_mfq_vision(const json& value);
+std::vector<float> decode_audio_features(const std::string& encoded, int32_t frames);
 
 } // namespace tyloi::protocol
 
@@ -190,7 +139,7 @@ namespace tyloi::protocol {
 std::shared_ptr<engine::Output> submit_request(const engine::ScheduledEngine& engine, engine::EngineRequest request);
 
 class CompletionStream {
-public:
+  public:
     CompletionStream(const engine::ScheduledEngine& engine, RequestWork work, std::string id);
     CompletionStream(std::shared_ptr<engine::Output> request, bool streaming, std::function<void()> cancel);
     ~CompletionStream();
@@ -203,7 +152,8 @@ public:
     bool streaming() const noexcept { return streaming_; }
     const bool include_usage = false;
     const MfqSamplingParams sampling{};
-private:
+
+  private:
     std::function<void()> cancel_;
     bool streaming_ = false;
     std::shared_ptr<engine::Output> request_;

@@ -13,7 +13,8 @@ namespace {
 using namespace tyloi::engine;
 
 void check(bool condition, const char* message) {
-    if (!condition) throw std::runtime_error(message);
+    if (!condition)
+        throw std::runtime_error(message);
 }
 
 void verify_greedy_windows() {
@@ -24,12 +25,12 @@ void verify_greedy_windows() {
         targets.push_back(30);
         const auto full = mtp::verify_greedy(drafts, targets);
         check(full.bonus && full.accepted_drafts == drafts.size() && full.next_token == 30,
-            "fully accepted native draft lost its bonus token");
+              "fully accepted native draft lost its bonus token");
         for (int position = 0; position < depth; ++position) {
             targets[position] = 29;
             const auto partial = mtp::verify_greedy(drafts, targets);
             check(!partial.bonus && partial.accepted_drafts == std::size_t(position) && partial.next_token == 29,
-                "native draft rejection changed the verified prefix or correction");
+                  "native draft rejection changed the verified prefix or correction");
             targets[position] = drafts[position];
         }
     }
@@ -49,9 +50,10 @@ void verify_stochastic_windows() {
         const auto dense = mtp::verify_stochastic_chain(drafts, proposals, targets, uniforms, .5);
         const auto compact = mtp::verify_compact_chain(drafts, sparse_proposals, sparse_targets, uniforms, .5);
         check(dense.accepted_drafts == accepted && dense.next_token == token && dense.bonus == use_bonus,
-            "stochastic native verification changed the accepted prefix");
+              "stochastic native verification changed the accepted prefix");
         check(compact.accepted_drafts == dense.accepted_drafts && compact.next_token == dense.next_token &&
-            compact.bonus == dense.bonus, "compact verification disagrees with dense probabilities");
+                  compact.bonus == dense.bonus,
+              "compact verification disagrees with dense probabilities");
     };
     verify(.9, 1, 2, false);
     verify(.1, 2, 0, true);
@@ -64,13 +66,13 @@ void publish_verified_tokens() {
     InferenceOutput output(request, nullptr, "native-eos");
     const auto emitted = output.append({1, 0, 2});
     check(emitted.token_ids == std::vector<std::int64_t>{1, 0}, "completion emitted a row after EOS");
-    check(output.result.completion_tokens == 2 && output.metrics.first_step_tokens == 2 &&
-        output.stopped() && output.result.finish_reason == "stop",
-        "native draft output counted rows after the stop boundary");
+    check(output.result.completion_tokens == 2 && output.metrics.first_step_tokens == 2 && output.stopped() &&
+              output.result.finish_reason == "stop",
+          "native draft output counted rows after the stop boundary");
     check(output.append({3}).token_ids.empty(), "stopped output accepted more verified rows");
     InferenceOutput limited(request, nullptr, "native-limit");
     check(limited.append({1, 2, 3, 4, 5, 6}).token_ids.size() == 5 && limited.stopped(),
-        "verified window crossed the maximum output length");
+          "verified window crossed the maximum output length");
 }
 
 void batch_policy() {
@@ -84,14 +86,17 @@ void batch_policy() {
     };
     observe(0, 500, false);
     observe(0, 500, true, true);
-    if (policy.cost(0) || policy.depth()) throw std::runtime_error("interrupted batch polluted normal calibration");
-    for (int index = 0; index < 5; ++index) observe(0, 10);
+    if (policy.cost(0) || policy.depth())
+        throw std::runtime_error("interrupted batch polluted normal calibration");
+    for (int index = 0; index < 5; ++index)
+        observe(0, 10);
     if (policy.depth() != 1 || policy.cost(0) != 10)
         throw std::runtime_error("batch normal warmup/median mismatch");
     policy.interrupt();
     now += std::chrono::seconds(3);
     observe(0, 10);
-    if (policy.cost(0) != 10) throw std::runtime_error("prefill gap entered batch timing");
+    if (policy.cost(0) != 10)
+        throw std::runtime_error("prefill gap entered batch timing");
     for (int index = 0; index < 30 && !policy.parks(); ++index)
         observe(policy.depth(), policy.depth() ? 40 : 10);
     if (policy.depth() != 0 || policy.parks() != 1 || policy.remaining() != 128)
@@ -105,26 +110,34 @@ void batch_policy() {
         throw std::runtime_error("batch membership reset park countdown");
     mtp::BatchDepthPolicy larger({"one", "two", "three"}, 1);
     memory.seed(larger);
-    if (larger.remaining()) throw std::runtime_error("smaller-batch loss parked a larger cohort");
+    if (larger.remaining())
+        throw std::runtime_error("smaller-batch loss parked a larger cohort");
     mtp::BatchDepthPolicy smaller({"one"}, 1);
     memory.seed(smaller);
-    if (smaller.remaining()) throw std::runtime_error("larger-batch loss parked a smaller cohort");
+    if (smaller.remaining())
+        throw std::runtime_error("larger-batch loss parked a smaller cohort");
     mtp::BatchDepthPolicy mixed({"one", "two"}, 1, 1);
     memory.seed(mixed);
-    if (mixed.remaining()) throw std::runtime_error("pure MTP loss parked a mixed cohort");
+    if (mixed.remaining())
+        throw std::runtime_error("pure MTP loss parked a mixed cohort");
     mixed.start_parked(64);
     memory.parked(mixed);
     mtp::BatchDepthPolicy pure({"one", "two"}, 1);
     memory.seed(pure);
-    if (pure.remaining() != 127) throw std::runtime_error("mixed MTP verdict replaced pure MTP verdict");
+    if (pure.remaining() != 127)
+        throw std::runtime_error("mixed MTP verdict replaced pure MTP verdict");
     mtp::BatchDepthPolicy deeper({"one", "two"}, 3);
     memory.seed(deeper);
-    if (deeper.remaining()) throw std::runtime_error("different draft sweep inherited a park verdict");
-    for (int index = 0; index < 127; ++index) memory.tick();
+    if (deeper.remaining())
+        throw std::runtime_error("different draft sweep inherited a park verdict");
+    for (int index = 0; index < 127; ++index)
+        memory.tick();
     mtp::BatchDepthPolicy expired({"one", "two"}, 1);
     memory.seed(expired);
-    if (expired.remaining()) throw std::runtime_error("batch park verdict did not expire");
-    for (int index = 0; index < 128; ++index) observe(0, 10);
+    if (expired.remaining())
+        throw std::runtime_error("batch park verdict did not expire");
+    for (int index = 0; index < 128; ++index)
+        observe(0, 10);
     if (policy.remaining() || policy.depth() != 1 || policy.cost(1))
         throw std::runtime_error("batch MTP did not restart a clean depth sweep");
 }
@@ -141,7 +154,8 @@ void batch_policy_short_response() {
             std::chrono::duration<double, std::milli>(costs[depth]));
         policy.observe(accepted, started, now, true, false);
         produced += accepted[0].accepted + 1;
-        if (policy.parks()) throw std::runtime_error("profitable short high-acceptance MTP was parked");
+        if (policy.parks())
+            throw std::runtime_error("profitable short high-acceptance MTP was parked");
     }
 }
 void batch_policy_adaptation() {
@@ -158,23 +172,27 @@ void batch_policy_adaptation() {
         auto now = Clock::time_point{};
         for (int cycle = 0; cycle < 500; ++cycle)
             advance(policy, now, 10 + policy.depth() * 5);
-        if (!policy.parks()) throw std::runtime_error("mixed batch ignored ordinary-row throughput loss");
+        if (!policy.parks())
+            throw std::runtime_error("mixed batch ignored ordinary-row throughput loss");
     }
     {
         mtp::BatchDepthPolicy policy({"one"}, 1);
         auto now = Clock::time_point{};
         for (int cycle = 0; cycle < 500 && !policy.parks(); ++cycle)
             advance(policy, now, policy.depth() ? 25 : 10);
-        if (!policy.parks()) throw std::runtime_error("unprofitable MTP did not park");
+        if (!policy.parks())
+            throw std::runtime_error("unprofitable MTP did not park");
         mtp::BatchParkMemory memory;
         memory.parked(policy);
-        for (int cycle = 0; cycle < 10 && policy.remaining(); ++cycle) advance(policy, now, 40);
+        for (int cycle = 0; cycle < 10 && policy.remaining(); ++cycle)
+            advance(policy, now, 40);
         if (policy.remaining() || !policy.depth())
             throw std::runtime_error("refreshed profitable MTP was trapped in cooldown");
         memory.resumed(policy);
         mtp::BatchDepthPolicy next({"next"}, 1);
         memory.seed(next);
-        if (next.remaining()) throw std::runtime_error("resumed MTP left an obsolete park verdict");
+        if (next.remaining())
+            throw std::runtime_error("resumed MTP left an obsolete park verdict");
     }
     {
         mtp::BatchDepthPolicy policy({"one"}, 1);
@@ -183,7 +201,8 @@ void batch_policy_adaptation() {
         for (int cycle = 0; cycle < 100; ++cycle) {
             const auto ms = policy.depth() ? 25 : ++plain <= 5 ? 10 : 40;
             advance(policy, now, ms);
-            if (policy.parks()) throw std::runtime_error("stale scalar baseline parked profitable MTP");
+            if (policy.parks())
+                throw std::runtime_error("stale scalar baseline parked profitable MTP");
         }
         if (plain <= 5 || policy.cost(0) != 40)
             throw std::runtime_error("scalar baseline was not revalidated before parking");
@@ -209,12 +228,17 @@ void batch_policy_observations() {
         near(policy.conditional_acceptance(1), 1);
         near(policy.conditional_acceptance(2), 1);
         for (int depth = 0; depth <= 3; ++depth)
-            if (policy.cost(depth)) throw std::runtime_error("maintenance entered batch cost calibration");
+            if (policy.cost(depth))
+                throw std::runtime_error("maintenance entered batch cost calibration");
         const std::array<Sample, 1> invalid{{{1, 2}}};
         bool rejected = false;
-        try { policy.observe(invalid, start, start, true, false); }
-        catch (const std::invalid_argument&) { rejected = true; }
-        if (!rejected) throw std::runtime_error("invalid batch acceptance was admitted");
+        try {
+            policy.observe(invalid, start, start, true, false);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        if (!rejected)
+            throw std::runtime_error("invalid batch acceptance was admitted");
         near(policy.conditional_acceptance(0), 1);
         mtp::BatchDepthPolicy replacement({"new"}, 3);
         near(replacement.conditional_acceptance(2), .6);
@@ -228,7 +252,8 @@ void batch_policy_observations() {
         near(policy.conditional_acceptance(1), .5);
         near(policy.conditional_acceptance(2), 1);
         for (int depth = 0; depth <= 3; ++depth)
-            if (policy.cost(depth)) throw std::runtime_error("mixed draft widths polluted a single-width cost");
+            if (policy.cost(depth))
+                throw std::runtime_error("mixed draft widths polluted a single-width cost");
     }
     {
         mtp::BatchDepthPolicy policy({"one"}, 3);
@@ -239,9 +264,12 @@ void batch_policy_observations() {
             const std::array<Sample, 1> full{{{depth, accepted < 0 ? depth : accepted}}};
             policy.observe(full, start, now, true, false);
         };
-        for (int index = 0; index < 5; ++index) observe(0, 10);
-        for (int index = 0; index < 4; ++index) observe(3, 25);
-        if (policy.depth() != 2) throw std::runtime_error("batch depth transition was not exercised");
+        for (int index = 0; index < 5; ++index)
+            observe(0, 10);
+        for (int index = 0; index < 4; ++index)
+            observe(3, 25);
+        if (policy.depth() != 2)
+            throw std::runtime_error("batch depth transition was not exercised");
         const auto previous = policy.conditional_acceptance(2);
         observe(3, 25, 2);
         if (policy.cost(2) || policy.cost(3) != 25 || policy.conditional_acceptance(2) >= previous)
@@ -257,7 +285,7 @@ void batch_policy_observations() {
         near(policy.conditional_acceptance(0), 1 / 1.92);
     }
 }
-}
+} // namespace
 int main() try {
     verify_greedy_windows();
     verify_stochastic_windows();

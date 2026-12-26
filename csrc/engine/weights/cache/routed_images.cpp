@@ -16,7 +16,8 @@ void RoutedImages::clear() noexcept {
     retired_ = false;
 }
 void RoutedImages::wait() const {
-    if (!uploads_pending()) return;
+    if (!uploads_pending())
+        return;
     assert(device.is_cuda());
     const cuda::DeviceGuard guard(device.index);
     const auto stream = cuda::current_stream(device.index);
@@ -28,13 +29,16 @@ void RoutedImages::wait() const {
 }
 
 void RoutedImages::wait_for_uploads() const {
-    for (const auto& event : ready_) event->synchronize();
+    for (const auto& event : ready_)
+        event->synchronize();
     for (const auto& exchange : exchanges_)
-        if (!exchange->landed()) exchange->wait();
+        if (!exchange->landed())
+            exchange->wait();
 }
 
 void RoutedImages::retire() {
-    if (retired_) return;
+    if (retired_)
+        return;
     if (!images.empty()) {
         const auto stream = cuda::current_stream(device.index);
         for (const auto& image : images)

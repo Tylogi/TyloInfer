@@ -72,12 +72,14 @@ test('model disk cache validates identity, follows prefix chains and decodes che
   }
 });
 
-test('partial reclamation removes oldest leaves without orphaning newer branches', async t => {
+test('partial reclamation removes oldest leaves without orphaning newer branches', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-cache-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await mkdir(join(directory, namespace));
-  await writeFile(join(directory, namespace, 'identity.txt'),
-    `mfq-cache-identity\nnamespace=${namespace}\nmodel_path=/model.tq\n`);
+  await writeFile(
+    join(directory, namespace, 'identity.txt'),
+    `mfq-cache-identity\nnamespace=${namespace}\nmodel_path=/model.tq\n`,
+  );
   const cache = new ModelCache(directory, '/model.tq');
   const fork = 'd'.repeat(64);
   const leaf = 'e'.repeat(64);
@@ -89,8 +91,11 @@ test('partial reclamation removes oldest leaves without orphaning newer branches
   await put(second, first, 2);
   await put(fork, first, 4);
   await put(leaf, second, 3);
-  const lengths = new Map((await cache.entries()).entries.map(e => [e.id, e.prefixTokens]));
-  assert.deepEqual([first, second, fork, leaf].map(id => lengths.get(id)), [1, 2, 2, 3]);
+  const lengths = new Map((await cache.entries()).entries.map((e) => [e.id, e.prefixTokens]));
+  assert.deepEqual(
+    [first, second, fork, leaf].map((id) => lengths.get(id)),
+    [1, 2, 2, 3],
+  );
   const controller = new AbortController();
   let reads = 0;
   const scanning = new ModelCache(directory, '/model.tq', async (_tokens, signal) => {
@@ -99,24 +104,28 @@ test('partial reclamation removes oldest leaves without orphaning newer branches
     controller.abort();
     return 'x';
   });
-  await assert.rejects(scanning.entries({ query: 'missing', searchIn: 'text' }, controller.signal),
-    { name: 'AbortError' });
-  await assert.rejects(scanning.text(namespace, first, 0, 64, controller.signal), { name: 'AbortError' });
+  await assert.rejects(
+    scanning.entries({ query: 'missing', searchIn: 'text' }, controller.signal),
+    { name: 'AbortError' },
+  );
+  await assert.rejects(scanning.text(namespace, first, 0, 64, controller.signal), {
+    name: 'AbortError',
+  });
   assert.equal(reads, 1);
   for (const removed of [leaf, second, fork, first]) {
     const result = await cache.purge(undefined, 1);
     assert.equal(result.removed, 1);
     const remaining = (await cache.entries()).entries;
-    assert.ok(!remaining.some(entry => entry.id === removed));
-    assert.ok(remaining.every(entry => entry.completeChain));
+    assert.ok(!remaining.some((entry) => entry.id === removed));
+    assert.ok(remaining.every((entry) => entry.completeChain));
   }
   await put(first, zero, 1);
   await put(second, first, 2);
   await put(fork, first, 4);
   await put(leaf, second, 3);
-  const size = (await cache.entries()).entries.find(entry => entry.id === leaf)!.bytes;
+  const size = (await cache.entries()).entries.find((entry) => entry.id === leaf)!.bytes;
   assert.equal((await cache.purge(namespace, size + 1)).removed, 2);
-  assert.deepEqual((await cache.entries()).entries.map(entry => entry.id).sort(), [first, fork]);
+  assert.deepEqual((await cache.entries()).entries.map((entry) => entry.id).sort(), [first, fork]);
 });
 
 test('model disk cache rejects missing ancestors and ignores linked namespaces', async () => {
@@ -132,7 +141,11 @@ test('model disk cache rejects missing ancestors and ignores linked namespaces',
     const cache = new ModelCache(directory, '/model.tq', async () => 'text');
     assert.equal((await cache.entries()).entries[0]?.completeChain, false);
     await assert.rejects(cache.text(namespace, second), { code: 'cache_chain_incomplete' });
-    await symlink(outside, join(directory, 'd'.repeat(64)), process.platform === 'win32' ? 'junction' : 'dir');
+    await symlink(
+      outside,
+      join(directory, 'd'.repeat(64)),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
     assert.equal((await cache.entries()).count, 1);
     await assert.rejects(cache.entries({ namespace: '../escape' }), { code: 'invalid_cache_id' });
   } finally {

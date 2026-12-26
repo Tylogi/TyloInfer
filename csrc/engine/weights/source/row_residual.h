@@ -22,7 +22,7 @@ class RowResidualFile {
     std::uint64_t payload_bytes_ = 0;
     std::vector<ResidualRow> rows_;
 
-public:
+  public:
     explicit RowResidualFile(const std::filesystem::path& path);
     std::uint64_t columns() const noexcept { return columns_; }
     std::uint64_t row_count() const noexcept { return rows_.size(); }

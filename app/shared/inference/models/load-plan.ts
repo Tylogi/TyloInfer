@@ -3,7 +3,13 @@ import { ServerError } from '../errors.ts';
 import { nativeKvPrecisions } from './cache-profile.ts';
 import { checkpointFile } from './model-files.ts';
 import type { Hardware } from '../hardware.ts';
-import { fixedKvBytes, KvBudget, rawKvRowBytes, validateKvSettings, type KvTierBudget } from './kv-budget.ts';
+import {
+  fixedKvBytes,
+  KvBudget,
+  rawKvRowBytes,
+  validateKvSettings,
+  type KvTierBudget,
+} from './kv-budget.ts';
 import type { CacheProfile, LoadOptions, LoadPlan } from './types.ts';
 
 export class LoadPlanner {
@@ -31,15 +37,27 @@ export class LoadPlanner {
     const reserve = cuda ? environment.TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB : undefined;
     if (reserve !== undefined) {
       this.workspaceOverride = Math.floor(Number(reserve) * 1024 ** 3);
-      if (!reserve.trim() || !Number.isSafeInteger(this.workspaceOverride) || this.workspaceOverride < 0)
-        throw new ServerError(400, 'invalid_configuration', 'TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB must be finite and non-negative');
+      if (
+        !reserve.trim() ||
+        !Number.isSafeInteger(this.workspaceOverride) ||
+        this.workspaceOverride < 0
+      )
+        throw new ServerError(
+          400,
+          'invalid_configuration',
+          'TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB must be finite and non-negative',
+        );
     }
-    this.rawInt8 = cuda && !environment.TYLOINFER_KV_TURBOQUANT_BITS &&
+    this.rawInt8 =
+      cuda &&
+      !environment.TYLOINFER_KV_TURBOQUANT_BITS &&
       ['q8', 'int8'].includes(environment.TYLOINFER_KV_DTYPE ?? '');
     this.ssdAvailable = ssdAvailableBytes;
     // Routed CUDA weights can be read from the checkpoint independently of KV spill.
-    this.streamExperts = cuda && Array.isArray(inspection.paths) &&
-      inspection.paths.some(path => typeof path === 'string' && checkpointFile(path)) &&
+    this.streamExperts =
+      cuda &&
+      Array.isArray(inspection.paths) &&
+      inspection.paths.some((path) => typeof path === 'string' && checkpointFile(path)) &&
       environment.TYLOINFER_MOE_SSD_EXPERTS !== '0' &&
       !Number(environment.TYLOINFER_MOE_ASSERT_RESIDENT);
     const limit = Number(environment.TYLOINFER_MOE_HOST_CACHE_BYTES);
@@ -63,22 +81,32 @@ export class LoadPlanner {
     const safe = settings.kvAllocation === 'safe';
     if ((safe || settings.kvAllocation === 'streaming') && !this.cuda)
       throw new ServerError(422, 'kv_allocation_unsupported', 'Safe and streaming KV require CUDA');
-    const slots = safe ? settings.maxConcurrentRequests ?? 4 : 1;
+    const slots = safe ? (settings.maxConcurrentRequests ?? 4) : 1;
     if (safe) {
-      const sparse = this.inspection.sparse_attention === true || !!text.indexer_head_dim || !!text.index_head_dim;
+      const sparse =
+        this.inspection.sparse_attention === true ||
+        !!text.indexer_head_dim ||
+        !!text.index_head_dim;
       settings = { ...settings, kvPlacement: sparse ? 'ram' : 'vram', kvRamPreallocated: true };
     }
     // QSA has its own cache encodings and does not report TurboQuant support.
     const mode = budget.mode(settings, this.cuda);
-    const rawKv = profile?.components.filter(item => item.name === 'raw_kv');
-    const packed = rawKv?.length && rawKv.every(item =>
-      item.group === 'GQA' && item.head_dimension && item.kv_heads && item.layers);
+    const rawKv = profile?.components.filter((item) => item.name === 'raw_kv');
+    const packed =
+      rawKv?.length &&
+      rawKv.every(
+        (item) => item.group === 'GQA' && item.head_dimension && item.kv_heads && item.layers,
+      );
     const kind = text.model_type ?? config.model_type;
     const decision = this.inspection.structured_decisions === true;
-    if (mode === 'legacy' && settings.kvQuantizationBits === undefined &&
-        nativeKvPrecisions(kind, decision, this.cuda).includes(8) &&
-        (!settings.qsaMode || settings.qsaMode === 'legacy') &&
-        ((settings.automaticContext && profile?.packed_kv_group) || ((settings.automaticContext || this.rawInt8) && packed)))
+    if (
+      mode === 'legacy' &&
+      settings.kvQuantizationBits === undefined &&
+      nativeKvPrecisions(kind, decision, this.cuda).includes(8) &&
+      (!settings.qsaMode || settings.qsaMode === 'legacy') &&
+      ((settings.automaticContext && profile?.packed_kv_group) ||
+        ((settings.automaticContext || this.rawInt8) && packed))
+    )
       settings = { ...settings, kvQuantizationBits: 8 };
     validateKvSettings(kind, settings, this.cuda, decision);
     if (!this.cuda && mode !== 'legacy')
@@ -95,7 +123,11 @@ export class LoadPlanner {
         ? (settings.maxContextSize ?? null)
         : Math.min(nativeMaximum, settings.maxContextSize ?? nativeMaximum);
     const precision =
-      mode === 'affine8' || mode === 'auto' ? 8 : mode === 'tq4' ? 4 : settings.kvQuantizationBits || 16;
+      mode === 'affine8' || mode === 'auto'
+        ? 8
+        : mode === 'tq4'
+          ? 4
+          : settings.kvQuantizationBits || 16;
     const storage = this.object(this.inspection.tensors);
     const tensors = Object.entries(storage);
     let weights: number | null = tensors.length ? 0 : null,
@@ -103,7 +135,12 @@ export class LoadPlanner {
     for (const [name, value] of tensors) {
       const member = /^(.*\.mlp\.experts\.)\d+\.(.+)$/.exec(name);
       if (member && Object.hasOwn(storage, member[1]! + member[2]!)) continue;
-      if (/(?:\.associative_memory\.embedding\.weight|\.engram\.embed\.weight|\.position_embedding\.ngram\.shard\.\d+\.(?:weight|scales|biases))$/.test(name)) continue;
+      if (
+        /(?:\.associative_memory\.embedding\.weight|\.engram\.embed\.weight|\.position_embedding\.ngram\.shard\.\d+\.(?:weight|scales|biases))$/.test(
+          name,
+        )
+      )
+        continue;
       const bytes = this.number(this.object(value).nbytes);
       if (bytes === null) {
         weights = null;
@@ -130,19 +167,37 @@ export class LoadPlanner {
     const gpuExpertCache = Math.min(routed, Math.floor((settings.moeGpuCacheGb ?? 0) * 1024 ** 3));
     const coldExperts = routed - gpuExpertCache;
     const weightMemory = this.cuda ? profile?.weight_memory : undefined;
-    if (weightMemory && [weightMemory.stream_vram_bytes, weightMemory.stream_ram_bytes,
-        weightMemory.resident_vram_bytes].some(value => !Number.isSafeInteger(value) || value < 0))
-      throw new ServerError(422, 'weight_memory_unsupported', 'Invalid streamed weight memory estimate');
+    if (
+      weightMemory &&
+      [
+        weightMemory.stream_vram_bytes,
+        weightMemory.stream_ram_bytes,
+        weightMemory.resident_vram_bytes,
+      ].some((value) => !Number.isSafeInteger(value) || value < 0)
+    )
+      throw new ServerError(
+        422,
+        'weight_memory_unsupported',
+        'Invalid streamed weight memory estimate',
+      );
     const streamed = this.streamLayers ? weightMemory : undefined;
-    const workingWeights = weights === null ? null :
-      streamed?.stream_vram_bytes ?? weightMemory?.resident_vram_bytes ?? weights - coldExperts;
+    const workingWeights =
+      weights === null
+        ? null
+        : (streamed?.stream_vram_bytes ??
+          weightMemory?.resident_vram_bytes ??
+          weights - coldExperts);
     // Only packed KV and raw QSA go through KvMemoryManager.finalize.
     // Older hosts do not report their defaults. Preserve their previous estimate.
-    const managedKv = profile?.packed_kv_group ||
-      (mode === 'legacy' && rawKv?.some(item => item.group === 'QSA'));
+    const managedKv =
+      profile?.packed_kv_group ||
+      (mode === 'legacy' && rawKv?.some((item) => item.group === 'QSA'));
     const defaults = this.hardware.cudaWorkspace;
-    const floor = this.cuda ? this.workspaceOverride ??
-      (managedKv ? defaults?.managedKvBytes : defaults?.stagingBytes) ?? 1024 ** 3 : 0;
+    const floor = this.cuda
+      ? (this.workspaceOverride ??
+        (managedKv ? defaults?.managedKvBytes : defaults?.stagingBytes) ??
+        1024 ** 3)
+      : 0;
     if (!Number.isSafeInteger(floor) || floor < 0)
       throw new ServerError(422, 'kv_memory_unsupported', 'Invalid native workspace size');
     const workspace = (tokens: number) => {
@@ -151,15 +206,25 @@ export class LoadPlanner {
       if (!transient) return floor;
       const attention = transient.projection + Math.min(transient.tile, tokens) * transient.score;
       const bytes = tokens * (Math.max(attention, transient.ffn) + transient.output);
-      if (!Number.isSafeInteger(bytes)) throw new ServerError(422, 'kv_memory_unsupported', 'Invalid workspace geometry');
+      if (!Number.isSafeInteger(bytes))
+        throw new ServerError(422, 'kv_memory_unsupported', 'Invalid workspace geometry');
       return Math.max(floor, bytes);
     };
-    const deviceState = (context: number) => mode !== 'legacy' ? (profile?.fixed_bytes ?? 0) * slots
-      : profile?.packed_kv_group ? slots * profile.fixed_components.reduce(
-        (sum, item) => sum + fixedKvBytes(item, precision, context), 0) : 0;
+    const deviceState = (context: number) =>
+      mode !== 'legacy'
+        ? (profile?.fixed_bytes ?? 0) * slots
+        : profile?.packed_kv_group
+          ? slots *
+            profile.fixed_components.reduce(
+              (sum, item) => sum + fixedKvBytes(item, precision, context),
+              0,
+            )
+          : 0;
     // File-backed layer images are reclaimable; reserve the bounded staging set.
-    const layerStaging = streamed ? Math.min(streamed.stream_ram_bytes, streamed.stream_vram_bytes) : 0;
-    const prefixRam = settings.prefixCache === false ? 0 : settings.prefixCacheRamBytes ?? 0;
+    const layerStaging = streamed
+      ? Math.min(streamed.stream_ram_bytes, streamed.stream_vram_bytes)
+      : 0;
+    const prefixRam = settings.prefixCache === false ? 0 : (settings.prefixCacheRamBytes ?? 0);
     const reservedRam = layerStaging + (this.streamExperts ? 0 : coldExperts) + prefixRam;
     const ssd = settings.kvPlacement === 'auto_ssd';
     if (settings.kvRamPreallocated === false && !ssd)
@@ -187,11 +252,17 @@ export class LoadPlanner {
         };
       }
       if (slots > 1) {
-        tier = { ...tier, indexerBytes: tier.indexerBytes * slots, rawBytes: tier.rawBytes * slots,
-          gpuBudgetBytes: tier.gpuBudgetBytes * slots, ramRequiredBytes: tier.ramRequiredBytes * slots,
-          ramWorkingSetBytes: tier.ramWorkingSetBytes * slots };
+        tier = {
+          ...tier,
+          indexerBytes: tier.indexerBytes * slots,
+          rawBytes: tier.rawBytes * slots,
+          gpuBudgetBytes: tier.gpuBudgetBytes * slots,
+          ramRequiredBytes: tier.ramRequiredBytes * slots,
+          ramWorkingSetBytes: tier.ramWorkingSetBytes * slots,
+        };
       }
-      const gpuResident = (workingWeights ?? 0) + workspace(context) + deviceState(context) + tier.gpuBudgetBytes;
+      const gpuResident =
+        (workingWeights ?? 0) + workspace(context) + deviceState(context) + tier.gpuBudgetBytes;
       const hostRoom = Math.max(
         0,
         (unified ? (available ?? 0) - gpuResident : hostAvailable) - reservedRam,
@@ -213,18 +284,32 @@ export class LoadPlanner {
       let reason: string | undefined;
       if (available === null) reason = 'device_memory_unavailable';
       else if (resident > available) reason = 'memory_limit';
-      else if (!unified && this.hardware.host.availableBytes === null && (ramResident + reservedRam > 0 || coldExperts > 0))
+      else if (
+        !unified &&
+        this.hardware.host.availableBytes === null &&
+        (ramResident + reservedRam > 0 || coldExperts > 0)
+      )
         reason = 'host_memory_unavailable';
       else if (!this.streamExperts && coldExperts > Math.min(hostAvailable, this.expertHostLimit))
         reason = 'memory_limit';
-      else if (ramResident > ramCap || reservedRam > hostAvailable) reason = 'kv_memory_insufficient';
+      else if (ramResident > ramCap || reservedRam > hostAvailable)
+        reason = 'kv_memory_insufficient';
       else if (ssd && this.ssdAvailable === null) reason = 'kv_ssd_unavailable';
       else if (ssd && ssdRequired > this.ssdAvailable!) reason = 'kv_ssd_insufficient';
       // KV and prefix allocations take precedence over reclaimable expert images.
       const expertRamBytes = this.streamExperts
         ? Math.min(coldExperts, this.expertHostLimit, Math.max(0, hostRoom - ramResident))
         : coldExperts;
-      return { tier, resident, ramResident, ramCap, ssdCapacity, ssdRequired, expertRamBytes, reason };
+      return {
+        tier,
+        resident,
+        ramResident,
+        ramCap,
+        ssdCapacity,
+        ssdRequired,
+        expertRamBytes,
+        reason,
+      };
     };
     const capacityErrors = new Set([
       'kv_budget_below_indexer',
@@ -241,8 +326,11 @@ export class LoadPlanner {
       }
     };
     const nativeDefault = this.number(this.inspection.default_context_size);
-    let context = settings.contextSize ?? (nativeDefault && !settings.automaticContext
-      ? Math.min(nativeDefault, maximum ?? nativeDefault) : maximum),
+    let context =
+        settings.contextSize ??
+        (nativeDefault && !settings.automaticContext
+          ? Math.min(nativeDefault, maximum ?? nativeDefault)
+          : maximum),
       fitted = maximum;
     if (maximum !== null && profile && weights !== null && available !== null) {
       const curved =
@@ -258,8 +346,12 @@ export class LoadPlanner {
         const fixedIndexer = profile.fixed_components
           .filter((item) => item.name.startsWith('indexer'))
           .reduce((sum, item) => sum + item.bytes, 0);
-        const fixedRaw = profile.packed_kv_group ? 0 : profile.fixed_components.reduce(
-          (sum, item) => sum + fixedKvBytes(item, precision) - item.bytes, profile.fixed_bytes - fixedIndexer);
+        const fixedRaw = profile.packed_kv_group
+          ? 0
+          : profile.fixed_components.reduce(
+              (sum, item) => sum + fixedKvBytes(item, precision) - item.bytes,
+              profile.fixed_bytes - fixedIndexer,
+            );
         const rowBytes = budget.checkpoint(1, settings).rawBytes - fixedRaw;
         const minimumRow = Math.floor(
           rowBytes / Math.max(1, ...rawComponents.map((item) => item.tokens_per_row)),
@@ -319,8 +411,8 @@ export class LoadPlanner {
         planned.kvGpuBudgetBytes = tier.gpuBudgetBytes;
       if (mode === 'legacy' || safe || settings.kvRamBudgetBytes !== undefined)
         planned.kvRamBudgetBytes = Math.min(
-          settings.kvRamBudgetBytes ?? values!.ramResident,
-          values!.ramCap,
+          settings.kvRamBudgetBytes ?? values.ramResident,
+          values.ramCap,
         );
       if (settings.qsaMode !== undefined) planned.qsaMode = mode;
     }
@@ -334,16 +426,16 @@ export class LoadPlanner {
       kvBytes: tier
         ? mode === 'legacy'
           ? fixed + tier.indexerBytes + tier.rawBytes
-          : fixed + tier.gpuBudgetBytes + tier.ramRequiredBytes + values!.ssdCapacity
+          : fixed + tier.gpuBudgetBytes + tier.ramRequiredBytes + values.ssdCapacity
         : null,
       gpuBudgetBytes: tier?.gpuBudgetBytes ?? null,
       ramRequiredBytes: tier?.ramRequiredBytes ?? null,
       ramWorkingSetBytes: tier
         ? mode === 'legacy'
-          ? values!.ramResident
+          ? values.ramResident
           : tier.ramWorkingSetBytes
         : null,
-      ramBudgetBytes: tier ? (planned.kvRamBudgetBytes ?? values!.ramResident) : null,
+      ramBudgetBytes: tier ? (planned.kvRamBudgetBytes ?? values.ramResident) : null,
       ssdCapacityBytes: values?.ssdCapacity ?? null,
       ssdRequiredBytes: values?.ssdRequired ?? null,
       ssdAvailableBytes: this.ssdAvailable,
@@ -355,12 +447,15 @@ export class LoadPlanner {
       components: !tier
         ? []
         : mode === 'legacy'
-          ? this.components(context!, precision).map(item => ({ ...item, bytes: item.bytes * slots }))
+          ? this.components(context!, precision).map((item) => ({
+              ...item,
+              bytes: item.bytes * slots,
+            }))
           : [
               { name: 'Fixed state', bytes: fixed },
               { name: 'QSA GPU', bytes: tier.gpuBudgetBytes },
               { name: 'QSA RAM', bytes: tier.ramRequiredBytes },
-              { name: 'QSA SSD', bytes: values!.ssdCapacity },
+              { name: 'QSA SSD', bytes: values.ssdCapacity },
             ],
       settings: planned,
     };

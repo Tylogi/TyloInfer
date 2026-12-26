@@ -8,6 +8,6 @@ struct MlxGgufGroupedRoutes {
     int maximum_live_rows = 0;
     int row_capacity = 0;
 };
-MlxGgufGroupedRoutes gguf_group_routes(const mlx::core::array& ids, int experts, int tile_rows,
-    bool shared = false, bool compact = false);
-}
+MlxGgufGroupedRoutes gguf_group_routes(const mlx::core::array& ids, int experts, int tile_rows, bool shared = false,
+                                       bool compact = false);
+} // namespace tyloi::metal

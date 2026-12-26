@@ -8,8 +8,11 @@ namespace tyloi::source {
 // Appends write directly from the caller's bytes. There is no RAM cache, worker
 // queue, admission policy or eviction state here; the common cache owns those.
 class OwnedRanges final {
-public:
-    struct Range { std::uint64_t offset = 0; std::size_t bytes = 0; };
+  public:
+    struct Range {
+        std::uint64_t offset = 0;
+        std::size_t bytes = 0;
+    };
     struct Stats {
         std::uint64_t backing_bytes = 0, written_bytes = 0, read_bytes = 0, reads = 0;
         std::size_t resident_payload_bytes = 0;
@@ -30,7 +33,8 @@ public:
     Stats stats() const;
     // Weak ownership is useful for joining lifetimes and observing release.
     std::weak_ptr<const void> weak_owner() const noexcept;
-private:
+
+  private:
     struct Impl;
     std::shared_ptr<Impl> impl_;
 };

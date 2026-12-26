@@ -16,15 +16,19 @@ namespace tyloi::cuda::test {
 namespace prefix_dense_loan_detail {
 
 inline void require(bool value, const char* message) {
-    if (!value) throw std::runtime_error(message);
+    if (!value)
+        throw std::runtime_error(message);
 }
 
 class Target final : public models::State {
-public:
+  public:
     Target(Device device, std::size_t bytes) : device_(device), bytes_(bytes) {}
 
     void preallocate() override {}
-    void reset(std::int64_t) override { live_ = {}; position_ = 0; }
+    void reset(std::int64_t) override {
+        live_ = {};
+        position_ = 0;
+    }
     std::int64_t position() const noexcept override { return position_; }
     void advance(std::int64_t n) noexcept override { position_ += n; }
     void set_position_delta(std::int64_t) noexcept override {}
@@ -40,20 +44,27 @@ public:
     bool fail = false;
     int staged = 0;
 
-private:
+  private:
     class Candidate final : public models::Restore {
-    public:
+      public:
         Candidate(Target& target, std::int64_t position) : target_(target), position_(position) {}
-        std::vector<std::pair<Device, std::size_t>> growth() const override { return {{target_.device_, target_.bytes_}}; }
+        std::vector<std::pair<Device, std::size_t>> growth() const override {
+            return {{target_.device_, target_.bytes_}};
+        }
         void stage() override {
             ++target_.staged;
             buffer_ = Tensor(cuda::zeros({static_cast<std::int64_t>(target_.bytes_)},
-                TensorOptions{}.device(target_.device_).dtype(kUInt8)));
-            if (target_.fail) throw std::runtime_error("prefix staging failure");
+                                         TensorOptions{}.device(target_.device_).dtype(kUInt8)));
+            if (target_.fail)
+                throw std::runtime_error("prefix staging failure");
         }
         std::vector<Tensor> storage() const override { return {buffer_}; }
-        void publish() noexcept override { target_.live_ = std::move(buffer_); target_.position_ = position_; }
-    private:
+        void publish() noexcept override {
+            target_.live_ = std::move(buffer_);
+            target_.position_ = position_;
+        }
+
+      private:
         Target& target_;
         std::int64_t position_;
         Tensor buffer_;
@@ -72,7 +83,8 @@ inline void verify_prefix_dense_loan() {
     const auto device = test.device;
     int can_map = 0;
     TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&can_map, cudaDevAttrCanMapHostMemory, device.index));
-    if (!can_map) return;
+    if (!can_map)
+        return;
 
     auto context = cuda::default_context(device.index);
     const auto original_limit = context->memory_stats().limit;
@@ -84,7 +96,8 @@ inline void verify_prefix_dense_loan() {
     };
     const auto make_projection = [&] {
         auto slot = std::make_shared<weights::DenseProjections>();
-        slot->down = Tensor(cuda::empty({static_cast<std::int64_t>(size)}, TensorOptions{}.device(device).dtype(kUInt8)));
+        slot->down =
+            Tensor(cuda::empty({static_cast<std::int64_t>(size)}, TensorOptions{}.device(device).dtype(kUInt8)));
         test.weights.register_dense(slot);
         return slot;
     };
@@ -102,7 +115,9 @@ inline void verify_prefix_dense_loan() {
         TextSessionState snapshot;
         snapshot.cache_pos = 5;
         snapshot.tokens = {2, 3, 5, 7, 11};
-        auto restore = [&] { (void)state::restore(target, snapshot, test.executor, test.weights, test.budget, nullptr); };
+        auto restore = [&] {
+            (void)state::restore(target, snapshot, test.executor, test.weights, test.budget, nullptr);
+        };
         bool retire_allowed = false;
         int retire_attempts = 0;
         test.budget.bind_dense_graph_retirement([&] {
@@ -110,29 +125,36 @@ inline void verify_prefix_dense_loan() {
             return retire_allowed;
         });
         bool blocked = false;
-        try { restore(); }
-        catch (const engine::InferenceInputError& error) { blocked = error.code == engine::InferenceInputErrorCode::ContextLength; }
+        try {
+            restore();
+        } catch (const engine::InferenceInputError& error) {
+            blocked = error.code == engine::InferenceInputErrorCode::ContextLength;
+        }
         require(blocked && retire_attempts && !target.staged && !on_host(current) && on_host(earlier),
-            "restore moved weights before the Graph owner allowed retirement");
+                "restore moved weights before the Graph owner allowed retirement");
 
         retire_allowed = true;
         target.fail = true;
         bool failed = false;
-        try { restore(); }
-        catch (const std::runtime_error& error) { failed = std::string_view(error.what()) == "prefix staging failure"; }
+        try {
+            restore();
+        } catch (const std::runtime_error& error) {
+            failed = std::string_view(error.what()) == "prefix staging failure";
+        }
         require(failed && target.staged == 1 && target.position() == 0 && !on_host(current) && on_host(earlier) &&
-                test.weights.borrowed_dense_bytes(device) == size,
-            "failed prefix changed published state, hid the error or returned another request's loan");
+                    test.weights.borrowed_dense_bytes(device) == size,
+                "failed prefix changed published state, hid the error or returned another request's loan");
 
         target.fail = false;
         restore();
         require(target.staged == 2 && target.position() == snapshot.cache_pos && on_host(current) && on_host(earlier),
-            "prefix could not stage under pressure using the same dense loan as prefill");
+                "prefix could not stage under pressure using the same dense loan as prefill");
         target.reset(1);
         context->set_memory_limit(original_limit);
-        if (test.budget.retire_borrowed_dense_graphs()) test.budget.restore_dense(device, 0);
+        if (test.budget.retire_borrowed_dense_graphs())
+            test.budget.restore_dense(device, 0);
         require(!test.weights.has_borrowed_dense() && !on_host(current) && !on_host(earlier),
-            "request cleanup failed to return dense backing after prefix restore");
+                "request cleanup failed to return dense backing after prefix restore");
     } catch (...) {
         context->set_memory_limit(original_limit);
         throw;

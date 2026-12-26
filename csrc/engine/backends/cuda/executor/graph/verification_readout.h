@@ -9,7 +9,7 @@ namespace tyloi::cuda {
 // A verification transaction collects readouts in execution order. Packets
 // remain request-owned after a cached window is replayed again.
 class VerificationReadout {
-public:
+  public:
     explicit VerificationReadout(std::int64_t rows) : rows_(rows), previous_(current_) { current_ = this; }
     ~VerificationReadout() { current_ = previous_; }
     VerificationReadout(const VerificationReadout&) = delete;
@@ -18,7 +18,8 @@ public:
     std::int64_t rows() const noexcept { return rows_; }
     void append(Tensor packet) { packets_.push_back(std::move(packet)); }
     const std::vector<Tensor>& packets() const noexcept { return packets_; }
-private:
+
+  private:
     std::int64_t rows_;
     VerificationReadout* previous_;
     std::vector<Tensor> packets_;

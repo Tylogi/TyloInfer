@@ -12,7 +12,9 @@
 #include <optional>
 #include <stdexcept>
 
-namespace tyloi::weights { class RowPacketRead; }
+namespace tyloi::weights {
+class RowPacketRead;
+}
 
 namespace tyloi::cuda {
 
@@ -25,15 +27,18 @@ class RowStageFence {
     bool pending_ = false;
     bool recorded_ = false;
 
-public:
+  public:
     void initialize() {
-        if (!done_) done_ = std::make_unique<Event>();
+        if (!done_)
+            done_ = std::make_unique<Event>();
     }
 
     void before_write() {
         if (pending_) {
-            if (recorded_) done_->synchronize();
-            else TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream_));
+            if (recorded_)
+                done_->synchronize();
+            else
+                TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream_));
         }
         pending_ = false;
     }
@@ -60,24 +65,29 @@ public:
         // program still needs an external dependency for later DMA uploads
         // that may arrive on another stream when the graph is replayed.
         if (pending_ && (stream != stream_ || capture != cudaStreamCaptureStatusNone)) {
-            if (recorded_) TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(
-                stream, done_->get(), capture == cudaStreamCaptureStatusNone ? 0 : cudaEventWaitExternal));
-            else TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream_));
+            if (recorded_)
+                TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(
+                    stream, done_->get(), capture == cudaStreamCaptureStatusNone ? 0 : cudaEventWaitExternal));
+            else
+                TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream_));
         }
         return capture;
     }
 
     void record_consumer(cudaStream_t stream, cudaStreamCaptureStatus capture) {
-        if (capture == cudaStreamCaptureStatusNone) record_transfer(stream);
+        if (capture == cudaStreamCaptureStatusNone)
+            record_transfer(stream);
     }
 };
 
 // This replaces the existing pinned-buffer allocation. On fence failure it
 // also owns the matching packet, output and streams until Context can drain.
 class RowStageStorage final : public FailedContextOwner {
-public:
+  public:
     explicit RowStageStorage(std::size_t bytes, bool mapped = false)
-        : host_(std::in_place, bytes, mapped), bytes_(bytes) { charge_tensor_host_bytes(bytes); }
+        : host_(std::in_place, bytes, mapped), bytes_(bytes) {
+        charge_tensor_host_bytes(bytes);
+    }
 
     ~RowStageStorage() noexcept override {
         host_.reset();
@@ -86,29 +96,31 @@ public:
 
     void* data() const noexcept { return host_->data(); }
 
-    template<class... Resources>
-    static void retain_failure(Context& context, std::unique_ptr<RowStageStorage> owner,
-                               std::exception_ptr failure, Resources&&... resources) noexcept {
-        if (owner) (owner->keep(std::forward<Resources>(resources)), ...);
+    template <class... Resources>
+    static void retain_failure(Context& context, std::unique_ptr<RowStageStorage> owner, std::exception_ptr failure,
+                               Resources&&... resources) noexcept {
+        if (owner)
+            (owner->keep(std::forward<Resources>(resources)), ...);
         context.retain_failed_owner(std::move(owner), std::move(failure));
     }
 
     static void retire_streams(Context& context, std::unique_ptr<RowStageStorage>& owner, Tensor& output,
-            DenseTensor& packet, RowStageFence& fence, std::vector<StreamHandle>& streams,
-            std::exception_ptr failure = {}) noexcept {
+                               DenseTensor& packet, RowStageFence& fence, std::vector<StreamHandle>& streams,
+                               std::exception_ptr failure = {}) noexcept {
         try {
             const DeviceGuard guard(context.device());
-            for (const auto& stream : streams) TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream.stream()));
+            for (const auto& stream : streams)
+                TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream.stream()));
             output = {};
             packet = {};
             owner.reset();
         } catch (...) {
-            retain_failure(context, std::move(owner), failure ? failure : std::current_exception(),
-                std::move(output), std::move(packet), std::move(fence), std::move(streams));
+            retain_failure(context, std::move(owner), failure ? failure : std::current_exception(), std::move(output),
+                           std::move(packet), std::move(fence), std::move(streams));
         }
     }
 
-private:
+  private:
     void keep(Tensor&& value) noexcept { output_ = std::move(value); }
     void keep(DenseTensor&& value) noexcept { packet_ = std::move(value); }
     void keep(RowStageFence&& value) noexcept { fence_ = std::move(value); }
@@ -126,8 +138,8 @@ private:
     Tensor output_;
 };
 
-std::shared_ptr<RowStage> make_dense_row_stage(const std::vector<Tensor>& tables,
-    std::int64_t rows_per_shard, const std::vector<std::int64_t>& shape, Device device,
-    std::shared_ptr<weights::RowPacketRead> read = {});
+std::shared_ptr<RowStage> make_dense_row_stage(const std::vector<Tensor>& tables, std::int64_t rows_per_shard,
+                                               const std::vector<std::int64_t>& shape, Device device,
+                                               std::shared_ptr<weights::RowPacketRead> read = {});
 
 } // namespace tyloi::cuda

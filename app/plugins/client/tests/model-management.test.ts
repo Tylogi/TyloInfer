@@ -26,7 +26,9 @@ test('model loading returns its final descriptor without polling another resourc
       },
     },
   });
-  t.after(() => { manager.dispose(); });
+  t.after(() => {
+    manager.dispose();
+  });
   await manager.refresh();
   const pending = manager.load('model', { contextSize: 4096 });
   assert.equal(manager.getSnapshot().pending, 'model');
@@ -57,7 +59,9 @@ test('simultaneous writes and unknown model identities do not dispatch', async (
       },
     },
   });
-  t.after(() => { manager.dispose(); });
+  t.after(() => {
+    manager.dispose();
+  });
   await manager.refresh();
   assert.equal(await manager.load('missing'), null);
   const pending = manager.load('model');

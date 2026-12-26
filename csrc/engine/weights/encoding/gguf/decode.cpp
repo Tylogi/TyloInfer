@@ -14,7 +14,8 @@ void decode_row(ggml_type type, const void* packed, float* output, std::int64_t 
         dequantize_row_q8_K(static_cast<const block_q8_K*>(packed), output, columns);
     else {
         const auto* traits = ggml_get_type_traits(type);
-        if (!traits->to_float) throw std::invalid_argument("GGUF format has no CPU decoder");
+        if (!traits->to_float)
+            throw std::invalid_argument("GGUF format has no CPU decoder");
         traits->to_float(packed, output, columns);
     }
 }

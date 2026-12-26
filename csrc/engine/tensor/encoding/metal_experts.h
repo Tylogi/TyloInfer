@@ -10,15 +10,15 @@
 namespace tyloi::metal {
 class MlxMfeOffloadCache;
 class MlxMfeWeight;
-}
+} // namespace tyloi::metal
 
 namespace tyloi::encoding {
 
 class MetalExperts final : public TensorImpl {
-public:
+  public:
     explicit MetalExperts(metal::MlxMfeWeight weight);
-    MetalExperts(std::shared_ptr<metal::MlxMfeOffloadCache> cache,
-        std::string record_name, std::array<std::int64_t, 3> shape);
+    MetalExperts(std::shared_ptr<metal::MlxMfeOffloadCache> cache, std::string record_name,
+                 std::array<std::int64_t, 3> shape);
 
     const metal::MlxMfeWeight& weight() const;
     const std::shared_ptr<metal::MlxMfeOffloadCache>& cache() const noexcept { return cache_; }
@@ -37,7 +37,7 @@ public:
     std::vector<std::shared_ptr<TensorStorage>> backings() const override;
     void record_stream(std::uintptr_t, std::shared_ptr<void> = {}) const override;
 
-private:
+  private:
     std::shared_ptr<const metal::MlxMfeWeight> weight_;
     std::shared_ptr<metal::MlxMfeOffloadCache> cache_;
     std::string record_name_;

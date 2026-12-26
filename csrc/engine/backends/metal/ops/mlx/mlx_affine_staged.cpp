@@ -21,18 +21,23 @@ struct Geometry {
 };
 
 Geometry geometry(int rows, int experts, int width, int output) {
-    if (width % 64 || output % 64) return {};
+    if (width % 64 || output % 64)
+        return {};
     const double mean = double(rows) / experts;
-    if (mean < 36 || (width < 1024 && mean < 120)) return {64, 64, 0, 0, true};
-    if (width < 1024) return {96, 128, 32, 0, false};
-    if (mean < 48) return {64, 64, 32, 0, true};
-    if (mean < 96) return {96, 64, 32, 0, true};
+    if (mean < 36 || (width < 1024 && mean < 120))
+        return {64, 64, 0, 0, true};
+    if (width < 1024)
+        return {96, 128, 32, 0, false};
+    if (mean < 48)
+        return {64, 64, 32, 0, true};
+    if (mean < 96)
+        return {96, 64, 32, 0, true};
     return {128, 128, 32, 8192, false};
 }
 
 const fast::CustomKernelFunction& tile_kernel() {
-    static const auto kernel = tyloi::metal::custom_kernel("tinfer_affine_segment_tiles",
-        {"ids", "params"}, {"tiles", "count"}, R"METAL(
+    static const auto kernel =
+        tyloi::metal::custom_kernel("tinfer_affine_segment_tiles", {"ids", "params"}, {"tiles", "count"}, R"METAL(
         threadgroup uint first[MAXE], end[MAXE], sums[32];
         const uint tid = thread_index_in_threadgroup;
         const uint lane = thread_index_in_simdgroup;
@@ -293,68 +298,85 @@ const fast::CustomKernelFunction& projection_kernel(bool indirect = false) {
             accum.store_safe(dest, outputs, short2(columns, live));
         }
         )METAL";
-    static const std::vector<std::string> inputs{"x", "packed", "scales", "biases", "order", "tiles", "count", "params"};
-    static const auto direct = tyloi::metal::custom_kernel("tinfer_affine_segmented_nax", inputs, {"y"},
-        source, staged_header(), true, false, options);
+    static const std::vector<std::string> inputs{"x",     "packed", "scales", "biases",
+                                                 "order", "tiles",  "count",  "params"};
+    static const auto direct = tyloi::metal::custom_kernel("tinfer_affine_segmented_nax", inputs, {"y"}, source,
+                                                           staged_header(), true, false, options);
     static const auto indexed = indirect_weight_metal_kernel("tinfer_affine_segmented_nax_indirect", inputs, {"y"},
-        source, staged_header(), true, false, options);
+                                                             source, staged_header(), true, false, options);
     return indirect ? indexed : direct;
 }
-}
+} // namespace
 
-std::optional<mlx::core::array> MlxAffineStaged::project(const MlxAffineWeight& weight,
-    const mlx::core::array& input, const MlxAffineRoutePlan& plan,
-    bool shared_input, bool input_in_route_order, bool swiglu) {
+std::optional<mlx::core::array> MlxAffineStaged::project(const MlxAffineWeight& weight, const mlx::core::array& input,
+                                                         const MlxAffineRoutePlan& plan, bool shared_input,
+                                                         bool input_in_route_order, bool swiglu) {
     using namespace mlx::core;
     const int width = weight.width_, output = weight.output_size();
-    if (!plan.order_ || plan.tokens_ <= 6 || plan.experts_ > 2048 ||
-        width % 32 || output % 32 || (swiglu && output % 64) ||
+    if (!plan.order_ || plan.tokens_ <= 6 || plan.experts_ > 2048 || width % 32 || output % 32 ||
+        (swiglu && output % 64) ||
         (weight.group_size_ != 32 && weight.group_size_ != 64 && weight.group_size_ != 128) ||
         (weight.activation_dtype() != float16 && weight.activation_dtype() != bfloat16) ||
-        input.size() >= std::uint64_t(1) << 32 || mlx_metal_nax_disabled() ||
-        !metal_supports_nax()) return std::nullopt;
+        input.size() >= std::uint64_t(1) << 32 || mlx_metal_nax_disabled() || !metal_supports_nax())
+        return std::nullopt;
     const auto total = std::int64_t(plan.tokens_) * plan.routes_;
-    if (total > INT_MAX) return std::nullopt;
+    if (total > INT_MAX)
+        return std::nullopt;
     const auto config = geometry(int(total), plan.experts_, width, output);
     const int capacity = int(std::min(total, (total + config.rows - 1) / config.rows + plan.experts_ - 1));
     const int slot = config.rows / 32 - 2;
     if (!plan.tiles_[slot]) {
         int max_experts = 1;
-        while (max_experts < plan.experts_) max_experts *= 2;
+        while (max_experts < plan.experts_)
+            max_experts *= 2;
         auto result = tile_kernel()({plan.ids_, array({int(total), plan.experts_, capacity}, int32)},
-            {{capacity, 4}, {1}}, {uint32, uint32}, {1024, 1, 1}, {1024, 1, 1},
-            {{"BM", config.rows}, {"MAXE", max_experts}}, std::nullopt, false, {});
+                                    {{capacity, 4}, {1}}, {uint32, uint32}, {1024, 1, 1}, {1024, 1, 1},
+                                    {{"BM", config.rows}, {"MAXE", max_experts}}, std::nullopt, false, {});
         plan.tiles_[slot].emplace(result[0], result[1]);
     }
     const auto& [tiles, count] = *plan.tiles_[slot];
     auto x = reshape(astype(input, weight.activation_dtype()), {-1, width});
-    const auto params = array({output, width, shared_input ? plan.routes_ : 1,
-        !shared_input && input_in_route_order ? 1 : 0}, int32);
+    const auto params =
+        array({output, width, shared_input ? plan.routes_ : 1, !shared_input && input_in_route_order ? 1 : 0}, int32);
     const int columns = (output + 63) / 64;
     const int threads = config.rows * 2;
-    const std::tuple<int, int, int> grid = config.tile_x
-        ? std::tuple{config.tile_x * threads, ((capacity + config.tile_x - 1) / config.tile_x) * columns, 1}
-        : std::tuple{columns * threads, capacity, 1};
+    const std::tuple<int, int, int> grid =
+        config.tile_x
+            ? std::tuple{config.tile_x * threads, ((capacity + config.tile_x - 1) / config.tile_x) * columns, 1}
+            : std::tuple{columns * threads, capacity, 1};
     const auto result_dtype = swiglu ? input.dtype() : weight.activation_dtype();
-    auto result = projection_kernel()({x, tyloi::metal::as_array(weight.values_), tyloi::metal::as_array(weight.scales_), tyloi::metal::as_array(weight.biases_), *plan.order_, tiles, count, params},
-        {{int(total), 1, swiglu ? output / 2 : output}}, {result_dtype}, grid, {threads, 1, 1},
-        {{"T", weight.activation_dtype()}, {"Q", weight.bits_}, {"GS", weight.group_size_},
-         {"BM", config.rows}, {"BK", config.depth}, {"DB", config.double_buffer},
-         {"GX", config.tile_x}, {"PAD", config.padding}, {"AN", output % 64 == 0},
-         {"AK", width % config.depth == 0}, {"PAIR", swiglu}, {"Y", result_dtype}, {"INDIRECT", false}}, std::nullopt, false, {})[0];
+    auto result =
+        projection_kernel()({x, tyloi::metal::as_array(weight.values_), tyloi::metal::as_array(weight.scales_),
+                             tyloi::metal::as_array(weight.biases_), *plan.order_, tiles, count, params},
+                            {{int(total), 1, swiglu ? output / 2 : output}}, {result_dtype}, grid, {threads, 1, 1},
+                            {{"T", weight.activation_dtype()},
+                             {"Q", weight.bits_},
+                             {"GS", weight.group_size_},
+                             {"BM", config.rows},
+                             {"BK", config.depth},
+                             {"DB", config.double_buffer},
+                             {"GX", config.tile_x},
+                             {"PAD", config.padding},
+                             {"AN", output % 64 == 0},
+                             {"AK", width % config.depth == 0},
+                             {"PAIR", swiglu},
+                             {"Y", result_dtype},
+                             {"INDIRECT", false}},
+                            std::nullopt, false, {})[0];
     return astype(result, input.dtype());
 }
 
 std::optional<mlx::core::array> MlxAffineStaged::project_indirect(const MlxAffineIndirectWeight& weight,
-    const mlx::core::array& input, const mlx::core::array& ids,
-    bool shared_input, const MlxExpertRouteTiles& plan) {
+                                                                  const mlx::core::array& input,
+                                                                  const mlx::core::array& ids, bool shared_input,
+                                                                  const MlxExpertRouteTiles& plan) {
     using namespace mlx::core;
     const int width = weight.input_size(), output = weight.output_size(), experts = weight.expert_count();
     if (ids.shape(0) <= MlxAffineIndirectWeight::kVectorRows || experts > 2048 || width % 32 || output % 32 ||
         (weight.group_size_ != 32 && weight.group_size_ != 64 && weight.group_size_ != 128) ||
         weight.dtype_ != input.dtype() || (input.dtype() != float16 && input.dtype() != bfloat16) ||
-        input.size() >= std::uint64_t(1) << 32 || mlx_metal_nax_disabled() ||
-        !metal_supports_nax()) return std::nullopt;
+        input.size() >= std::uint64_t(1) << 32 || mlx_metal_nax_disabled() || !metal_supports_nax())
+        return std::nullopt;
     const auto config = geometry(int(ids.size()), experts, width, output);
     const int capacity = int(std::min(ids.size(), (ids.size() + config.rows - 1) / config.rows + experts - 1));
     if (plan.order.size() != ids.size() || plan.bounds.shape() != Shape{experts, 2})
@@ -362,28 +384,40 @@ std::optional<mlx::core::array> MlxAffineStaged::project_indirect(const MlxAffin
     const auto order = view(plan.order, uint32);
     const int slot = config.rows / 32 - 2;
     if (!plan.affine_tiles[slot]) {
-        if (!plan.affine_sorted_ids) plan.affine_sorted_ids = take(reshape(view(ids, uint32), {-1}), order, 0);
+        if (!plan.affine_sorted_ids)
+            plan.affine_sorted_ids = take(reshape(view(ids, uint32), {-1}), order, 0);
         int max_experts = 1;
-        while (max_experts < experts) max_experts *= 2;
+        while (max_experts < experts)
+            max_experts *= 2;
         auto tiles = tile_kernel()({*plan.affine_sorted_ids, array({int(ids.size()), experts, capacity}, int32)},
-            {{capacity, 4}, {1}}, {uint32, uint32}, {1024, 1, 1}, {1024, 1, 1},
-            {{"BM", config.rows}, {"MAXE", max_experts}}, std::nullopt, false, {});
+                                   {{capacity, 4}, {1}}, {uint32, uint32}, {1024, 1, 1}, {1024, 1, 1},
+                                   {{"BM", config.rows}, {"MAXE", max_experts}}, std::nullopt, false, {});
         plan.affine_tiles[slot].emplace(tiles[0], tiles[1]);
     }
     const auto& [tiles, count] = *plan.affine_tiles[slot];
     const int columns = (output + 63) / 64, threads = config.rows * 2;
-    const std::tuple<int, int, int> grid = config.tile_x
-        ? std::tuple{config.tile_x * threads, ((capacity + config.tile_x - 1) / config.tile_x) * columns, 1}
-        : std::tuple{columns * threads, capacity, 1};
-    auto result = projection_kernel(true)({reshape(input, {-1, width}), weight.tables_[0],
-        weight.tables_[1], weight.tables_[2], order, tiles, count,
-        array({output, width, shared_input ? ids.shape(1) : 1, 0}, int32)},
-        {{int(ids.size()), output}}, {input.dtype()}, grid, {threads, 1, 1},
-        {{"T", input.dtype()}, {"Y", input.dtype()}, {"Q", weight.bits_}, {"GS", weight.group_size_},
-         {"BM", config.rows}, {"BK", config.depth}, {"DB", config.double_buffer},
-         {"GX", config.tile_x}, {"PAD", config.padding}, {"AN", output % 64 == 0},
-         {"AK", width % config.depth == 0}, {"PAIR", false}, {"INDIRECT", true}}, 0.f, false, {})[0];
-    return reshape(moe_restore_routed_rows(result, plan.order, ids),
-        {ids.shape(0), ids.shape(1), output});
+    const std::tuple<int, int, int> grid =
+        config.tile_x
+            ? std::tuple{config.tile_x * threads, ((capacity + config.tile_x - 1) / config.tile_x) * columns, 1}
+            : std::tuple{columns * threads, capacity, 1};
+    auto result = projection_kernel(true)({reshape(input, {-1, width}), weight.tables_[0], weight.tables_[1],
+                                           weight.tables_[2], order, tiles, count,
+                                           array({output, width, shared_input ? ids.shape(1) : 1, 0}, int32)},
+                                          {{int(ids.size()), output}}, {input.dtype()}, grid, {threads, 1, 1},
+                                          {{"T", input.dtype()},
+                                           {"Y", input.dtype()},
+                                           {"Q", weight.bits_},
+                                           {"GS", weight.group_size_},
+                                           {"BM", config.rows},
+                                           {"BK", config.depth},
+                                           {"DB", config.double_buffer},
+                                           {"GX", config.tile_x},
+                                           {"PAD", config.padding},
+                                           {"AN", output % 64 == 0},
+                                           {"AK", width % config.depth == 0},
+                                           {"PAIR", false},
+                                           {"INDIRECT", true}},
+                                          0.f, false, {})[0];
+    return reshape(moe_restore_routed_rows(result, plan.order, ids), {ids.shape(0), ids.shape(1), output});
 }
-}
+} // namespace tyloi::metal

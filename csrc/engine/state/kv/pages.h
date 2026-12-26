@@ -11,14 +11,11 @@
 namespace tyloi::engine {
 
 class PagedKvPageAllocator {
-public:
-    explicit PagedKvPageAllocator(std::size_t maximum_pages)
-        : maximum_pages_(maximum_pages) {
+  public:
+    explicit PagedKvPageAllocator(std::size_t maximum_pages) : maximum_pages_(maximum_pages) {
         if (maximum_pages_ == 0 ||
-                maximum_pages_ > static_cast<std::size_t>(
-                    std::numeric_limits<std::int32_t>::max())) {
-            throw std::invalid_argument(
-                "Paged KV physical page count must fit int32");
+            maximum_pages_ > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
+            throw std::invalid_argument("Paged KV physical page count must fit int32");
         }
     }
 
@@ -38,8 +35,7 @@ public:
             }
             while (pages.size() < count) {
                 if (high_watermark_ >= maximum_pages_) {
-                    throw std::runtime_error(
-                        "Paged KV physical page pool exhausted");
+                    throw std::runtime_error("Paged KV physical page pool exhausted");
                 }
                 const auto page = static_cast<std::int32_t>(high_watermark_++);
                 allocated_.push_back(true);
@@ -55,16 +51,13 @@ public:
         return pages;
     }
 
-    void release(const std::vector<std::int32_t> & pages) {
+    void release(const std::vector<std::int32_t>& pages) {
         std::unordered_set<std::int32_t> unique;
         unique.reserve(pages.size());
         for (const auto page : pages) {
-            if (page < 0 ||
-                    static_cast<std::size_t>(page) >= allocated_.size() ||
-                    !allocated_[static_cast<std::size_t>(page)] ||
-                    !unique.insert(page).second) {
-                throw std::logic_error(
-                    "Paged KV attempted to release an invalid physical page");
+            if (page < 0 || static_cast<std::size_t>(page) >= allocated_.size() ||
+                !allocated_[static_cast<std::size_t>(page)] || !unique.insert(page).second) {
+                throw std::logic_error("Paged KV attempted to release an invalid physical page");
             }
         }
         for (const auto page : pages) {
@@ -83,13 +76,12 @@ public:
     std::size_t reuse_count() const noexcept { return reuse_count_; }
     std::size_t release_count() const noexcept { return release_count_; }
     bool owns(std::int32_t page) const noexcept {
-        return page >= 0 &&
-            static_cast<std::size_t>(page) < allocated_.size() &&
-            allocated_[static_cast<std::size_t>(page)];
+        return page >= 0 && static_cast<std::size_t>(page) < allocated_.size() &&
+               allocated_[static_cast<std::size_t>(page)];
     }
 
-private:
-    void release_unchecked(const std::vector<std::int32_t> & pages) noexcept {
+  private:
+    void release_unchecked(const std::vector<std::int32_t>& pages) noexcept {
         for (const auto page : pages) {
             const auto index = static_cast<std::size_t>(page);
             if (index < allocated_.size() && allocated_[index]) {

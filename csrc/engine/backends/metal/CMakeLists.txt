@@ -763,6 +763,11 @@ if(TARGET mfq-transport)
             BUILD_RPATH "@executable_path/lib"
             BUILD_WITH_INSTALL_RPATH ON
             INSTALL_RPATH "@executable_path/lib")
+        # Keep the executables beside their Metal libraries and expose the common build paths.
+        add_custom_command(TARGET ${runtime} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E create_symlink "$<TARGET_FILE:${runtime}>" "${PROJECT_BINARY_DIR}/${runtime}"
+            BYPRODUCTS "${PROJECT_BINARY_DIR}/${runtime}"
+            VERBATIM)
     endforeach()
     if(BUILD_TESTING)
         add_test(NAME tyloi-host-metal-self-test COMMAND tyloi-host --self-test-metal)

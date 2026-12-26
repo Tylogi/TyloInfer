@@ -36,7 +36,8 @@ void check_prepared_target_tokens() {
             };
             callbacks.verify_target = [&](std::int32_t, const array&, int depth) {
                 std::vector<float> values((depth + 1) * 3, 0.f);
-                for (int row = 0; row <= depth; ++row) values[row * 3 + (position + row + 1) % 3] = 4.f;
+                for (int row = 0; row <= depth; ++row)
+                    values[row * 3 + (position + row + 1) % 3] = 4.f;
                 auto logits = array(values.begin(), Shape{depth + 1, 3});
                 std::optional<array> selected;
                 if (prepared) {
@@ -50,18 +51,35 @@ void check_prepared_target_tokens() {
             MlxSamplingParams sampling;
             sampling.mtp_max_draft_tokens = 2;
             sampling.seed = 42;
-            if (mode == 1) sampling.repetition_penalty = 1.1;
-            if (mode == 2) { sampling.temperature = .6; sampling.top_k = 3; }
+            if (mode == 1)
+                sampling.repetition_penalty = 1.1;
+            if (mode == 2) {
+                sampling.temperature = .6;
+                sampling.top_k = 3;
+            }
             MlxMtpGenerationStats stats;
-            const auto generated = run_mlx_mtp_generation({3, 24, 128,
-                array({4.f, 2.f, 0.f}, Shape{1, 3}), sampling,
-                mode == 1 ? std::optional<array>{zeros(Shape{1, 3}, int32)} : std::nullopt, {},
-                [&](std::int64_t token) { output.push_back(token); return true; }, 0u,
-                mode == 3 ? alternating_constraint() : MfqTokenConstraintPtr{}}, callbacks, stats);
-            if (generated != 24 || position != 23) throw std::runtime_error("prepared MTP cache boundary mismatch");
-            if (!prepared) { reference = output; reference_stats = stats; }
-            else if (output != reference || stats.accepted_tokens != reference_stats.accepted_tokens ||
-                stats.drafted_tokens != reference_stats.drafted_tokens || stats.cycles != reference_stats.cycles)
+            const auto generated =
+                run_mlx_mtp_generation({3,
+                                        24,
+                                        128,
+                                        array({4.f, 2.f, 0.f}, Shape{1, 3}),
+                                        sampling,
+                                        mode == 1 ? std::optional<array>{zeros(Shape{1, 3}, int32)} : std::nullopt,
+                                        {},
+                                        [&](std::int64_t token) {
+                                            output.push_back(token);
+                                            return true;
+                                        },
+                                        0u,
+                                        mode == 3 ? alternating_constraint() : MfqTokenConstraintPtr{}},
+                                       callbacks, stats);
+            if (generated != 24 || position != 23)
+                throw std::runtime_error("prepared MTP cache boundary mismatch");
+            if (!prepared) {
+                reference = output;
+                reference_stats = stats;
+            } else if (output != reference || stats.accepted_tokens != reference_stats.accepted_tokens ||
+                       stats.drafted_tokens != reference_stats.drafted_tokens || stats.cycles != reference_stats.cycles)
                 throw std::runtime_error("prepared MTP changed tokens, acceptance, or sampling RNG");
         }
     }
@@ -72,8 +90,8 @@ void check_prepared_target_tokens() {
 int main() {
     using tyloi::metal::verify_greedy_mtp;
     using tyloi::metal::verify_stochastic_mtp;
-    using tyloi::metal::verify_stochastic_mtp_top_k_device;
     using tyloi::metal::verify_stochastic_mtp_top_k_chain_device;
+    using tyloi::metal::verify_stochastic_mtp_top_k_device;
     try {
         check_prepared_target_tokens();
         {
@@ -86,17 +104,15 @@ int main() {
             auto constraint = alternating_constraint();
             auto cursor = constraint->clone();
             cursor->accept(0);
-            if (!rejected || !constraint->allows(0) || constraint->allows(1) ||
-                cursor->allows(0) || !cursor->allows(1)) {
-                throw std::runtime_error(
-                    "MTP token constraint capability mismatch");
+            if (!rejected || !constraint->allows(0) || constraint->allows(1) || cursor->allows(0) ||
+                !cursor->allows(1)) {
+                throw std::runtime_error("MTP token constraint capability mismatch");
             }
         }
         {
             tyloi::metal::MlxDsparkDepthController controller(3);
             if (controller.depth() != 2) {
-                throw std::runtime_error(
-                    "adaptive MTP controller did not start at depth two");
+                throw std::runtime_error("adaptive MTP controller did not start at depth two");
             }
             controller.observe(2, 2, 30.0);
             controller.observe(2, 2, 29.0);
@@ -104,11 +120,9 @@ int main() {
             controller.observe(0, 0, 22.0);
             controller.observe(0, 0, 21.0);
             controller.observe(0, 0, 23.0);
-            if (controller.depth() < 2 ||
-                !controller.measured_cycle_ms(2) ||
+            if (controller.depth() < 2 || !controller.measured_cycle_ms(2) ||
                 controller.conditional_acceptance(0) <= 0.6) {
-                throw std::runtime_error(
-                    "adaptive MTP controller warmup mismatch");
+                throw std::runtime_error("adaptive MTP controller warmup mismatch");
             }
         }
         {
@@ -120,10 +134,8 @@ int main() {
             controller.observe(0, 0, 39.0);
             controller.observe(0, 0, 41.0);
             controller.observe(1, 0, 70.0);
-            if (controller.depth() != 0 ||
-                !controller.measured_cycle_ms(0)) {
-                throw std::runtime_error(
-                    "depth-one MTP controller skipped plain warmup");
+            if (controller.depth() != 0 || !controller.measured_cycle_ms(0)) {
+                throw std::runtime_error("depth-one MTP controller skipped plain warmup");
             }
             bool reprobed = false;
             for (int cycle = 0; cycle < 500; ++cycle) {
@@ -132,8 +144,7 @@ int main() {
                 controller.observe(depth, depth, depth > 0 ? 20.0 : 40.0);
             }
             if (!reprobed || controller.depth() != 1) {
-                throw std::runtime_error(
-                    "depth-one MTP controller did not recover from plain decode");
+                throw std::runtime_error("depth-one MTP controller did not recover from plain decode");
             }
         }
         {
@@ -146,21 +157,16 @@ int main() {
             controller.observe(0, 0, 31.0);
             controller.observe(2, 0, 60.0);
             if (controller.depth() != 0) {
-                throw std::runtime_error(
-                    "adaptive MTP controller did not select plain decode");
+                throw std::runtime_error("adaptive MTP controller did not select plain decode");
             }
             bool reprobed = false;
             for (int cycle = 0; cycle < 500; ++cycle) {
                 const int depth = controller.depth();
                 reprobed = reprobed || depth > 0;
-                controller.observe(
-                    depth,
-                    depth,
-                    depth > 0 ? 20.0 : 30.0);
+                controller.observe(depth, depth, depth > 0 ? 20.0 : 30.0);
             }
             if (!reprobed || controller.depth() == 0) {
-                throw std::runtime_error(
-                    "adaptive MTP controller did not recover from depth zero");
+                throw std::runtime_error("adaptive MTP controller did not recover from depth zero");
             }
         }
         {
@@ -172,8 +178,7 @@ int main() {
             controller.observe(0, 0, 30.0);
             controller.observe(0, 0, 30.0);
             if (controller.depth() < 2) {
-                throw std::runtime_error(
-                    "adaptive MTP controller rejected profitable depth");
+                throw std::runtime_error("adaptive MTP controller rejected profitable depth");
             }
         }
         {
@@ -184,12 +189,9 @@ int main() {
             controller.observe(0, 0, 46.6);
             controller.observe(0, 0, 46.6);
             controller.observe(0, 0, 46.6);
-            if (controller.depth() != 5 ||
-                controller.conditional_acceptance(4) != 1.0 ||
-                !controller.measured_cycle_ms(5) ||
-                std::fabs(*controller.measured_cycle_ms(5) - 235.0) > 1e-9) {
-                throw std::runtime_error(
-                    "adaptive MTP warmup retained cold compile latency");
+            if (controller.depth() != 5 || controller.conditional_acceptance(4) != 1.0 ||
+                !controller.measured_cycle_ms(5) || std::fabs(*controller.measured_cycle_ms(5) - 235.0) > 1e-9) {
+                throw std::runtime_error("adaptive MTP warmup retained cold compile latency");
             }
         }
         {
@@ -200,86 +202,90 @@ int main() {
             controller.observe(0, 0, 20.0);
             controller.observe(0, 0, 20.0);
             controller.observe(0, 0, 20.0);
-            for (int cycle = 0;
-                 cycle < 100 && controller.depth() != 3;
-                 ++cycle) {
+            for (int cycle = 0; cycle < 100 && controller.depth() != 3; ++cycle) {
                 const int depth = controller.depth();
-                controller.observe(
-                    depth,
-                    depth,
-                    depth == 0 ? 20.0 : 28.0);
+                controller.observe(depth, depth, depth == 0 ? 20.0 : 28.0);
             }
             if (controller.depth() != 3) {
-                throw std::runtime_error(
-                    "adaptive MTP did not explore an unmeasured depth");
+                throw std::runtime_error("adaptive MTP did not explore an unmeasured depth");
             }
             controller.observe(3, 3, 1000.0);
             if (controller.measured_cycle_ms(3)) {
-                throw std::runtime_error(
-                    "adaptive MTP exposed the first cold depth sample");
+                throw std::runtime_error("adaptive MTP exposed the first cold depth sample");
             }
             controller.observe(3, 3, 700.0);
             if (controller.measured_cycle_ms(3)) {
-                throw std::runtime_error(
-                    "adaptive MTP exposed the second cold depth sample");
+                throw std::runtime_error("adaptive MTP exposed the second cold depth sample");
             }
             controller.observe(3, 3, 31.0);
-            if (!controller.measured_cycle_ms(3) ||
-                std::fabs(*controller.measured_cycle_ms(3) - 31.0) > 1e-9) {
-                throw std::runtime_error(
-                    "adaptive MTP retained cold latency for explored depth");
+            if (!controller.measured_cycle_ms(3) || std::fabs(*controller.measured_cycle_ms(3) - 31.0) > 1e-9) {
+                throw std::runtime_error("adaptive MTP retained cold latency for explored depth");
             }
             controller.observe(3, 3, 30.0);
-            if (controller.depth() < 3 ||
-                !controller.measured_cycle_ms(3) ||
+            if (controller.depth() < 3 || !controller.measured_cycle_ms(3) ||
                 *controller.measured_cycle_ms(3) >= 40.0) {
-                throw std::runtime_error(
-                    "adaptive MTP discouraged a profitable warmed depth");
+                throw std::runtime_error("adaptive MTP discouraged a profitable warmed depth");
             }
         }
         {
             tyloi::metal::MlxDsparkDepthController controller(1);
-            for (int cycle = 0; cycle < 3; ++cycle) controller.observe(1, 0, 70.0);
-            for (int cycle = 0; cycle < 3; ++cycle) controller.observe(0, 0, 40.0);
+            for (int cycle = 0; cycle < 3; ++cycle)
+                controller.observe(1, 0, 70.0);
+            for (int cycle = 0; cycle < 3; ++cycle)
+                controller.observe(0, 0, 40.0);
             controller.observe(1, 0, 70.0);
             int cycles = 0;
-            while (controller.depth() == 0 && cycles++ < 200) controller.observe(0, 0, 40.0);
-            if (controller.depth() != 1) throw std::runtime_error("MTP never reprobed a stale depth");
+            while (controller.depth() == 0 && cycles++ < 200)
+                controller.observe(0, 0, 40.0);
+            if (controller.depth() != 1)
+                throw std::runtime_error("MTP never reprobed a stale depth");
             controller.observe(1, 1, 20.0);
             if (!controller.measured_cycle_ms(1) || *controller.measured_cycle_ms(1) > 21.0)
                 throw std::runtime_error("MTP retained an obsolete depth cost after a long observation gap");
         }
         {
             tyloi::metal::MlxDsparkDepthController controller(5);
-            for (int cycle = 0; cycle < 3; ++cycle) controller.observe(2, 2, 205.0);
-            for (int cycle = 0; cycle < 3; ++cycle) controller.observe(0, 0, 72.0);
+            for (int cycle = 0; cycle < 3; ++cycle)
+                controller.observe(2, 2, 205.0);
+            for (int cycle = 0; cycle < 3; ++cycle)
+                controller.observe(0, 0, 72.0);
             controller.observe(2, 2, 205.0);
-            for (int cycle = 0; cycle < 3; ++cycle) controller.observe(1, 1, 173.0);
+            for (int cycle = 0; cycle < 3; ++cycle)
+                controller.observe(1, 1, 173.0);
             if (controller.depth() <= 2) {
                 throw std::runtime_error("DSpark charged fixed predictor startup to every additional draft");
             }
         }
         {
             tyloi::metal::MlxDsparkDepthController controller(5);
-            for (double cost : {453.228, 247.125, 255.910}) controller.observe(2, 2, cost);
-            for (double cost : {98.5095, 87.8225, 82.4464}) controller.observe(0, 0, cost);
-            if (controller.depth() != 2) throw std::runtime_error("DSpark omitted its post-baseline cost refresh");
+            for (double cost : {453.228, 247.125, 255.910})
+                controller.observe(2, 2, cost);
+            for (double cost : {98.5095, 87.8225, 82.4464})
+                controller.observe(0, 0, cost);
+            if (controller.depth() != 2)
+                throw std::runtime_error("DSpark omitted its post-baseline cost refresh");
             controller.observe(2, 2, 169.965);
-            if (controller.depth() == 0 || !controller.measured_cycle_ms(2)
-                || *controller.measured_cycle_ms(2) >= 225.0)
+            if (controller.depth() == 0 || !controller.measured_cycle_ms(2) ||
+                *controller.measured_cycle_ms(2) >= 225.0)
                 throw std::runtime_error("DSpark kept a cold speculative cost after residency changed");
         }
         {
             tyloi::metal::MlxDsparkDepthController controller(3);
             controller.observe(2, 0, 5000.0, false);
-            if (controller.depth() != 2) throw std::runtime_error("DSpark counted an invalid timing sample as warmup");
-            for (int cycle = 0; cycle < 3; ++cycle) controller.observe(2, 0, 60.0);
-            for (int cycle = 0; cycle < 3; ++cycle) controller.observe(0, 0, 30.0);
-            if (controller.depth() != 2) throw std::runtime_error("DSpark skipped its bounded refresh after rejection");
+            if (controller.depth() != 2)
+                throw std::runtime_error("DSpark counted an invalid timing sample as warmup");
+            for (int cycle = 0; cycle < 3; ++cycle)
+                controller.observe(2, 0, 60.0);
+            for (int cycle = 0; cycle < 3; ++cycle)
+                controller.observe(0, 0, 30.0);
+            if (controller.depth() != 2)
+                throw std::runtime_error("DSpark skipped its bounded refresh after rejection");
             controller.observe(0, 0, 30.0);
-            if (controller.depth() != 2) throw std::runtime_error("DSpark consumed a different width as its refresh");
+            if (controller.depth() != 2)
+                throw std::runtime_error("DSpark consumed a different width as its refresh");
             controller.observe(2, 0, 60.0);
-            if (controller.depth() != 0) throw std::runtime_error("DSpark retained an unprofitable refreshed predictor");
+            if (controller.depth() != 0)
+                throw std::runtime_error("DSpark retained an unprofitable refreshed predictor");
         }
         {
             int target_position = 0, verify_calls = 0, decode_calls = 0, resolve_calls = 0;
@@ -289,17 +295,17 @@ int main() {
             callbacks.policy_state = &policy_state;
             callbacks.target_cache_position = [&] { return target_position; };
             callbacks.prepare_draft = [&](const tyloi::metal::MlxMtpDraftContext& context,
-                const tyloi::metal::MlxMtpTokenSelector& select) {
+                                          const tyloi::metal::MlxMtpTokenSelector& select) {
                 for (int position = 0; position < context.requested_depth; ++position)
                     (void)select(mlx::core::array({0.f, 10.f, 0.f}, mlx::core::Shape{1, 3}));
             };
             const auto target_step = [&](int depth) {
-                target_position += depth+1;
+                target_position += depth + 1;
                 std::this_thread::sleep_for(std::chrono::milliseconds(depth ? 12 : 1));
                 return tyloi::metal::MlxMtpTargetBatch{
                     mlx::core::broadcast_to(mlx::core::array({10.f, 0.f, 0.f}, mlx::core::Shape{1, 3}),
-                        mlx::core::Shape{depth+1, 3}),
-                    mlx::core::zeros(mlx::core::Shape{1, depth+1, 1})};
+                                            mlx::core::Shape{depth + 1, 3}),
+                    mlx::core::zeros(mlx::core::Shape{1, depth + 1, 1})};
             };
             callbacks.verify_target = [&](std::int32_t, const mlx::core::array&, int depth) {
                 ++verify_calls;
@@ -311,49 +317,62 @@ int main() {
             };
             callbacks.resolve_target = [&](int accepted, int depth) {
                 ++resolve_calls;
-                target_position -= depth-accepted;
+                target_position -= depth - accepted;
             };
             tyloi::metal::MlxSamplingParams sampling;
             sampling.temperature = 0;
             sampling.mtp_max_draft_tokens = 3;
             tyloi::metal::MlxMtpGenerationStats stats;
             std::vector<std::int64_t> output;
-            const auto generated = tyloi::metal::run_mlx_mtp_generation({
-                3, 256, 512, mlx::core::array({10.f, 0.f, 0.f}, mlx::core::Shape{1, 3}),
-                sampling, std::nullopt, {}, [&](std::int64_t token) {
-                    output.push_back(token);
-                    return true;
-                }}, callbacks, stats);
-            if (generated != 256 || output != std::vector<std::int64_t>(256, 0) ||
-                target_position != 255 || stats.park_count < 2 || stats.reentry_probes < 1 ||
-                stats.standard_tokens < 128 || verify_calls != stats.cycles ||
-                resolve_calls != verify_calls || decode_calls != stats.standard_tokens)
+            const auto generated =
+                tyloi::metal::run_mlx_mtp_generation({3,
+                                                      256,
+                                                      512,
+                                                      mlx::core::array({10.f, 0.f, 0.f}, mlx::core::Shape{1, 3}),
+                                                      sampling,
+                                                      std::nullopt,
+                                                      {},
+                                                      [&](std::int64_t token) {
+                                                          output.push_back(token);
+                                                          return true;
+                                                      }},
+                                                     callbacks, stats);
+            if (generated != 256 || output != std::vector<std::int64_t>(256, 0) || target_position != 255 ||
+                stats.park_count < 2 || stats.reentry_probes < 1 || stats.standard_tokens < 128 ||
+                verify_calls != stats.cycles || resolve_calls != verify_calls || decode_calls != stats.standard_tokens)
                 throw std::runtime_error("MTP standard handoff/reentry/cache contract mismatch");
             target_position = verify_calls = decode_calls = resolve_calls = 0;
             output.clear();
             sampling.temperature = 1.0;
             sampling.top_k = 3;
             sampling.repetition_penalty = 1.1;
-            const auto constrained_generated = tyloi::metal::run_mlx_mtp_generation({
-                3, 256, 512, mlx::core::array({10.f, 0.f, 0.f}, mlx::core::Shape{1, 3}),
-                sampling, mlx::core::zeros(mlx::core::Shape{3}, mlx::core::int32), {},
-                [&](std::int64_t token) {
-                    output.push_back(token);
-                    return true;
-                }, 0u, alternating_constraint()}, callbacks, stats);
-            if (constrained_generated != 256 || stats.park_count == 0 ||
-                stats.standard_tokens == 0 || target_position != 255)
+            const auto constrained_generated =
+                tyloi::metal::run_mlx_mtp_generation({3,
+                                                      256,
+                                                      512,
+                                                      mlx::core::array({10.f, 0.f, 0.f}, mlx::core::Shape{1, 3}),
+                                                      sampling,
+                                                      mlx::core::zeros(mlx::core::Shape{3}, mlx::core::int32),
+                                                      {},
+                                                      [&](std::int64_t token) {
+                                                          output.push_back(token);
+                                                          return true;
+                                                      },
+                                                      0u,
+                                                      alternating_constraint()},
+                                                     callbacks, stats);
+            if (constrained_generated != 256 || stats.park_count == 0 || stats.standard_tokens == 0 ||
+                target_position != 255)
                 throw std::runtime_error("stochastic MTP standard handoff mismatch");
             for (std::size_t index = 0; index < output.size(); ++index)
-                if (output[index] != static_cast<std::int64_t>(index%2))
+                if (output[index] != static_cast<std::int64_t>(index % 2))
                     throw std::runtime_error("parked MTP lost its sampling/constraint cursor");
         }
         const std::array<std::int32_t, 4> drafts{11, 12, 13, 14};
         {
             const std::array<std::int32_t, 5> targets{11, 12, 99, 14, 15};
             const auto result = verify_greedy_mtp(drafts, targets);
-            if (result.accepted_drafts != 2 || result.next_token != 99 ||
-                result.bonus) {
+            if (result.accepted_drafts != 2 || result.next_token != 99 || result.bonus) {
                 throw std::runtime_error("partial MTP acceptance mismatch");
             }
         }
@@ -361,146 +380,86 @@ int main() {
             const std::vector<float> proposal{0.8f, 0.2f};
             const std::vector<float> target{0.4f, 0.6f};
             const std::vector<float> bonus{0.1f, 0.9f};
-            const auto accepted = verify_stochastic_mtp(
-                0, proposal, target, bonus, 0.25, 0.2);
-            if (accepted.accepted_drafts != 1 ||
-                accepted.next_token != 1 || !accepted.bonus) {
-                throw std::runtime_error(
-                    "stochastic MTP acceptance mismatch");
+            const auto accepted = verify_stochastic_mtp(0, proposal, target, bonus, 0.25, 0.2);
+            if (accepted.accepted_drafts != 1 || accepted.next_token != 1 || !accepted.bonus) {
+                throw std::runtime_error("stochastic MTP acceptance mismatch");
             }
-            const auto rejected = verify_stochastic_mtp(
-                0, proposal, target, bonus, 0.75, 0.0);
-            if (rejected.accepted_drafts != 0 ||
-                rejected.next_token != 1 || rejected.bonus) {
-                throw std::runtime_error(
-                    "stochastic MTP correction mismatch");
+            const auto rejected = verify_stochastic_mtp(0, proposal, target, bonus, 0.75, 0.0);
+            if (rejected.accepted_drafts != 0 || rejected.next_token != 1 || rejected.bonus) {
+                throw std::runtime_error("stochastic MTP correction mismatch");
             }
         }
         {
             const std::array<std::int32_t, 5> targets{11, 12, 13, 14, 15};
             const auto result = verify_greedy_mtp(drafts, targets);
-            if (result.accepted_drafts != 4 || result.next_token != 15 ||
-                !result.bonus) {
+            if (result.accepted_drafts != 4 || result.next_token != 15 || !result.bonus) {
                 throw std::runtime_error("MTP bonus acceptance mismatch");
             }
         }
         {
-            auto verification_ids = tyloi::metal::mlx_mtp_verification_ids(
-                7,
-                mlx::core::array({8, 9}, mlx::core::int32),
-                2);
+            auto verification_ids =
+                tyloi::metal::mlx_mtp_verification_ids(7, mlx::core::array({8, 9}, mlx::core::int32), 2);
             verification_ids.eval();
             const auto* values = verification_ids.data<std::int32_t>();
-            if (verification_ids.shape() != mlx::core::Shape{1, 3} ||
-                values[0] != 7 || values[1] != 8 || values[2] != 9) {
-                throw std::runtime_error(
-                    "common MTP verification batch mismatch");
+            if (verification_ids.shape() != mlx::core::Shape{1, 3} || values[0] != 7 || values[1] != 8 ||
+                values[2] != 9) {
+                throw std::runtime_error("common MTP verification batch mismatch");
             }
 
-            mlx::core::array verified_hidden(
-                {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f},
-                mlx::core::Shape{1, 3, 2},
-                mlx::core::float32);
+            mlx::core::array verified_hidden({1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f}, mlx::core::Shape{1, 3, 2},
+                                             mlx::core::float32);
             tyloi::metal::MlxMtpDraftContext context;
             context.accepted_drafts = 1;
             context.verified_hidden = &verified_hidden;
-            auto committed = tyloi::metal::mlx_mtp_committed_hidden(
-                context, 1, 2);
+            auto committed = tyloi::metal::mlx_mtp_committed_hidden(context, 1, 2);
             committed.eval();
             const auto* hidden = committed.data<float>();
-            if (committed.shape() != mlx::core::Shape{1, 2, 2} ||
-                hidden[0] != 1.0f || hidden[1] != 2.0f ||
+            if (committed.shape() != mlx::core::Shape{1, 2, 2} || hidden[0] != 1.0f || hidden[1] != 2.0f ||
                 hidden[2] != 3.0f || hidden[3] != 4.0f) {
-                throw std::runtime_error(
-                    "common MTP committed hidden prefix mismatch");
+                throw std::runtime_error("common MTP committed hidden prefix mismatch");
             }
         }
         {
-            const mlx::core::array proposal_indices(
-                {0, 1}, mlx::core::int32);
-            const mlx::core::array proposal_probabilities(
-                {0.8f, 0.2f}, mlx::core::float32);
-            const mlx::core::array target_indices(
-                {1, 0}, mlx::core::int32);
-            const mlx::core::array target_probabilities(
-                {0.6f, 0.4f}, mlx::core::float32);
-            const mlx::core::array bonus_indices(
-                {1, 0}, mlx::core::int32);
-            const mlx::core::array bonus_probabilities(
-                {0.9f, 0.1f}, mlx::core::float32);
-            const mlx::core::array draft(
-                {0}, mlx::core::int32);
+            const mlx::core::array proposal_indices({0, 1}, mlx::core::int32);
+            const mlx::core::array proposal_probabilities({0.8f, 0.2f}, mlx::core::float32);
+            const mlx::core::array target_indices({1, 0}, mlx::core::int32);
+            const mlx::core::array target_probabilities({0.6f, 0.4f}, mlx::core::float32);
+            const mlx::core::array bonus_indices({1, 0}, mlx::core::int32);
+            const mlx::core::array bonus_probabilities({0.9f, 0.1f}, mlx::core::float32);
+            const mlx::core::array draft({0}, mlx::core::int32);
             auto accepted = verify_stochastic_mtp_top_k_device(
-                proposal_indices,
-                proposal_probabilities,
-                target_indices,
-                target_probabilities,
-                bonus_indices,
-                bonus_probabilities,
-                draft,
-                mlx::core::array({0.25f, 0.2f}, mlx::core::float32),
-                2);
+                proposal_indices, proposal_probabilities, target_indices, target_probabilities, bonus_indices,
+                bonus_probabilities, draft, mlx::core::array({0.25f, 0.2f}, mlx::core::float32), 2);
             accepted.eval();
-            const auto* accepted_values =
-                accepted.data<std::int32_t>();
-            if (accepted_values[0] != 1 || accepted_values[1] != 1 ||
-                accepted_values[2] != 0) {
-                throw std::runtime_error(
-                    "device stochastic MTP acceptance mismatch");
+            const auto* accepted_values = accepted.data<std::int32_t>();
+            if (accepted_values[0] != 1 || accepted_values[1] != 1 || accepted_values[2] != 0) {
+                throw std::runtime_error("device stochastic MTP acceptance mismatch");
             }
 
             auto rejected = verify_stochastic_mtp_top_k_device(
-                proposal_indices,
-                proposal_probabilities,
-                target_indices,
-                target_probabilities,
-                bonus_indices,
-                bonus_probabilities,
-                draft,
-                mlx::core::array({0.75f, 0.0f}, mlx::core::float32),
-                2);
+                proposal_indices, proposal_probabilities, target_indices, target_probabilities, bonus_indices,
+                bonus_probabilities, draft, mlx::core::array({0.75f, 0.0f}, mlx::core::float32), 2);
             rejected.eval();
-            const auto* rejected_values =
-                rejected.data<std::int32_t>();
-            if (rejected_values[0] != 0 || rejected_values[1] != 1 ||
-                rejected_values[2] != 0) {
-                throw std::runtime_error(
-                    "device stochastic MTP correction mismatch");
+            const auto* rejected_values = rejected.data<std::int32_t>();
+            if (rejected_values[0] != 0 || rejected_values[1] != 1 || rejected_values[2] != 0) {
+                throw std::runtime_error("device stochastic MTP correction mismatch");
             }
         }
         {
-            const mlx::core::array proposal_indices(
-                {0, 1, 1, 0},
-                mlx::core::Shape{2, 2},
-                mlx::core::int32);
-            const mlx::core::array proposal_probabilities(
-                {0.8f, 0.2f, 0.8f, 0.2f},
-                mlx::core::Shape{2, 2},
-                mlx::core::float32);
-            const mlx::core::array target_indices(
-                {0, 1, 0, 1, 1, 0},
-                mlx::core::Shape{3, 2},
-                mlx::core::int32);
-            const mlx::core::array target_probabilities(
-                {0.9f, 0.1f, 0.9f, 0.1f, 0.7f, 0.3f},
-                mlx::core::Shape{3, 2},
-                mlx::core::float32);
+            const mlx::core::array proposal_indices({0, 1, 1, 0}, mlx::core::Shape{2, 2}, mlx::core::int32);
+            const mlx::core::array proposal_probabilities({0.8f, 0.2f, 0.8f, 0.2f}, mlx::core::Shape{2, 2},
+                                                          mlx::core::float32);
+            const mlx::core::array target_indices({0, 1, 0, 1, 1, 0}, mlx::core::Shape{3, 2}, mlx::core::int32);
+            const mlx::core::array target_probabilities({0.9f, 0.1f, 0.9f, 0.1f, 0.7f, 0.3f}, mlx::core::Shape{3, 2},
+                                                        mlx::core::float32);
             auto result = verify_stochastic_mtp_top_k_chain_device(
-                proposal_indices,
-                proposal_probabilities,
-                target_indices,
-                target_probabilities,
-                mlx::core::array({0, 1}, mlx::core::int32),
-                mlx::core::array(
-                    {0.5f, 0.5f, 0.25f}, mlx::core::float32),
-                2,
-                2);
+                proposal_indices, proposal_probabilities, target_indices, target_probabilities,
+                mlx::core::array({0, 1}, mlx::core::int32), mlx::core::array({0.5f, 0.5f, 0.25f}, mlx::core::float32),
+                2, 2);
             result.eval();
             const auto* values = result.data<std::int32_t>();
-            if (values[0] != 1 || values[1] != 0 ||
-                values[2] != 0 || values[3] != 1) {
-                throw std::runtime_error(
-                    "device stochastic MTP chain mismatch");
+            if (values[0] != 1 || values[1] != 0 || values[2] != 0 || values[3] != 1) {
+                throw std::runtime_error("device stochastic MTP chain mismatch");
             }
         }
         {
@@ -511,44 +470,27 @@ int main() {
             std::vector<float> target_probabilities(3 * top_k, 0.0f);
             for (int row = 0; row < 2; ++row) {
                 for (int rank = 0; rank < top_k; ++rank) {
-                    proposal_indices[static_cast<std::size_t>(
-                        row * top_k + rank)] = rank;
+                    proposal_indices[static_cast<std::size_t>(row * top_k + rank)] = rank;
                 }
-                proposal_probabilities[static_cast<std::size_t>(
-                    row * top_k)] = 1.0f;
+                proposal_probabilities[static_cast<std::size_t>(row * top_k)] = 1.0f;
             }
             for (int row = 0; row < 3; ++row) {
                 for (int rank = 0; rank < top_k; ++rank) {
-                    target_indices[static_cast<std::size_t>(
-                        row * top_k + rank)] = rank;
+                    target_indices[static_cast<std::size_t>(row * top_k + rank)] = rank;
                 }
-                target_probabilities[static_cast<std::size_t>(
-                    row * top_k)] = 1.0f;
+                target_probabilities[static_cast<std::size_t>(row * top_k)] = 1.0f;
             }
             auto result = verify_stochastic_mtp_top_k_chain_device(
-                mlx::core::array(
-                    proposal_indices.begin(),
-                    mlx::core::Shape{2, top_k}),
-                mlx::core::array(
-                    proposal_probabilities.begin(),
-                    mlx::core::Shape{2, top_k}),
-                mlx::core::array(
-                    target_indices.begin(),
-                    mlx::core::Shape{3, top_k}),
-                mlx::core::array(
-                    target_probabilities.begin(),
-                    mlx::core::Shape{3, top_k}),
-                mlx::core::array({0, 0}, mlx::core::int32),
-                mlx::core::array(
-                    {0.5f, 0.5f, 0.5f}, mlx::core::float32),
-                2,
+                mlx::core::array(proposal_indices.begin(), mlx::core::Shape{2, top_k}),
+                mlx::core::array(proposal_probabilities.begin(), mlx::core::Shape{2, top_k}),
+                mlx::core::array(target_indices.begin(), mlx::core::Shape{3, top_k}),
+                mlx::core::array(target_probabilities.begin(), mlx::core::Shape{3, top_k}),
+                mlx::core::array({0, 0}, mlx::core::int32), mlx::core::array({0.5f, 0.5f, 0.5f}, mlx::core::float32), 2,
                 top_k);
             result.eval();
             const auto* values = result.data<std::int32_t>();
-            if (values[0] != 2 || values[1] != 0 ||
-                values[2] != 0 || values[3] != 0) {
-                throw std::runtime_error(
-                    "device stochastic MTP top-k=100 chain mismatch");
+            if (values[0] != 2 || values[1] != 0 || values[2] != 0 || values[3] != 0) {
+                throw std::runtime_error("device stochastic MTP top-k=100 chain mismatch");
             }
         }
         {
@@ -557,22 +499,28 @@ int main() {
             const std::array<std::int32_t, 3> second{12, 13, 14};
             history.append(mlx::core::array({1.0f, 2.0f}, mlx::core::Shape{1, 2, 1}), first);
             history.append(mlx::core::array({3.0f, 4.0f, 5.0f}, mlx::core::Shape{1, 3, 1}), second);
-            if (history.size() != 5) throw std::runtime_error("MTP history count mismatch");
+            if (history.size() != 5)
+                throw std::runtime_error("MTP history count mismatch");
             auto batch = history.drain();
             mlx::core::eval(batch.hidden, batch.token_ids);
             if (!history.empty() || batch.hidden.shape() != mlx::core::Shape{1, 5, 1} ||
                 batch.token_ids.shape() != mlx::core::Shape{1, 5})
                 throw std::runtime_error("MTP history batch shape mismatch");
             for (int row = 0; row < 5; ++row) {
-                if (batch.hidden.data<float>()[row] != row + 1 ||
-                    batch.token_ids.data<std::int32_t>()[row] != row + 10)
+                if (batch.hidden.data<float>()[row] != row + 1 || batch.token_ids.data<std::int32_t>()[row] != row + 10)
                     throw std::runtime_error("MTP history pairing mismatch");
             }
             bool rejected_empty = false, rejected_shape = false;
-            try { (void)history.drain(); }
-            catch (const std::logic_error&) { rejected_empty = true; }
-            try { history.append(mlx::core::zeros(mlx::core::Shape{1, 1, 1}), first); }
-            catch (const std::invalid_argument&) { rejected_shape = true; }
+            try {
+                (void)history.drain();
+            } catch (const std::logic_error&) {
+                rejected_empty = true;
+            }
+            try {
+                history.append(mlx::core::zeros(mlx::core::Shape{1, 1, 1}), first);
+            } catch (const std::invalid_argument&) {
+                rejected_shape = true;
+            }
             if (!rejected_empty || !rejected_shape || !history.empty())
                 throw std::runtime_error("MTP history invalid batch accepted");
             const std::array<std::int32_t, 1> one{20};
@@ -581,10 +529,16 @@ int main() {
             history.append(mlx::core::astype(mlx::core::array({2.25f, 3.75f}, {1, 2, 1}), mlx::core::float16), two);
             history.append(mlx::core::array({5.125f}, {1, 1, 1}), one);
             bool rejected_width = false, rejected_dtype = false;
-            try { history.append(mlx::core::zeros({1, 1, 2}), one); }
-            catch (const std::invalid_argument&) { rejected_width = true; }
-            try { history.append(mlx::core::zeros({1, 1, 1}, mlx::core::int32), one); }
-            catch (const std::invalid_argument&) { rejected_dtype = true; }
+            try {
+                history.append(mlx::core::zeros({1, 1, 2}), one);
+            } catch (const std::invalid_argument&) {
+                rejected_width = true;
+            }
+            try {
+                history.append(mlx::core::zeros({1, 1, 1}, mlx::core::int32), one);
+            } catch (const std::invalid_argument&) {
+                rejected_dtype = true;
+            }
             if (!rejected_width || !rejected_dtype || history.size() != 4)
                 throw std::runtime_error("MTP history invalid mixed batch mutated the buffer");
             auto mixed = history.drain();
@@ -605,43 +559,26 @@ int main() {
             bool delayed_preparation = false;
             std::vector<std::int64_t> emitted;
             tyloi::metal::MlxMtpEngineCallbacks callbacks;
-            callbacks.predictor =
-                tyloi::metal::MlxMtpPredictorDescriptor::recurrent(2);
-            callbacks.target_cache_position = [&] {
-                return target_position;
-            };
-            callbacks.prepare_draft = [&](
-                const tyloi::metal::MlxMtpDraftContext& context,
-                const tyloi::metal::MlxMtpTokenSelector& select_token) {
+            callbacks.predictor = tyloi::metal::MlxMtpPredictorDescriptor::recurrent(2);
+            callbacks.target_cache_position = [&] { return target_position; };
+            callbacks.prepare_draft = [&](const tyloi::metal::MlxMtpDraftContext& context,
+                                          const tyloi::metal::MlxMtpTokenSelector& select_token) {
                 if (delayed_preparation)
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                for (int position = 0;
-                     position < context.requested_depth;
-                     ++position) {
-                    (void)select_token(mlx::core::array(
-                        {10.0f, 0.0f, 0.0f},
-                        mlx::core::Shape{1, 3}));
+                for (int position = 0; position < context.requested_depth; ++position) {
+                    (void)select_token(mlx::core::array({10.0f, 0.0f, 0.0f}, mlx::core::Shape{1, 3}));
                 }
             };
-            callbacks.verify_target = [&] (
-                std::int32_t,
-                const mlx::core::array&,
-                int draft_count) {
+            callbacks.verify_target = [&](std::int32_t, const mlx::core::array&, int draft_count) {
                 maximum_seen_depth = std::max(maximum_seen_depth, draft_count);
                 target_position += draft_count + 1;
                 return tyloi::metal::MlxMtpTargetBatch{
-                    mlx::core::broadcast_to(
-                        mlx::core::array(
-                            {10.0f, 0.0f, 0.0f},
-                            mlx::core::Shape{1, 3}),
-                        mlx::core::Shape{draft_count + 1, 3}),
-                    mlx::core::zeros(
-                        mlx::core::Shape{1, draft_count + 1, 1}),
+                    mlx::core::broadcast_to(mlx::core::array({10.0f, 0.0f, 0.0f}, mlx::core::Shape{1, 3}),
+                                            mlx::core::Shape{draft_count + 1, 3}),
+                    mlx::core::zeros(mlx::core::Shape{1, draft_count + 1, 1}),
                 };
             };
-            callbacks.resolve_target = [&] (
-                int accepted,
-                int drafted) {
+            callbacks.resolve_target = [&](int accepted, int drafted) {
                 target_position -= drafted - accepted;
                 ++resolved_cycles;
             };
@@ -654,9 +591,7 @@ int main() {
                     3,
                     5,
                     32,
-                    mlx::core::array(
-                        {10.0f, 0.0f, 0.0f},
-                        mlx::core::Shape{1, 3}),
+                    mlx::core::array({10.0f, 0.0f, 0.0f}, mlx::core::Shape{1, 3}),
                     sampling,
                     std::nullopt,
                     {},
@@ -665,14 +600,11 @@ int main() {
                         return true;
                     },
                 },
-                callbacks,
-                stats);
-            if (generated != 5 || emitted != std::vector<std::int64_t>(5, 0) ||
-                target_position != 4 || resolved_cycles != 2 ||
-                !stats.available || !stats.used || stats.cycles != 2 ||
+                callbacks, stats);
+            if (generated != 5 || emitted != std::vector<std::int64_t>(5, 0) || target_position != 4 ||
+                resolved_cycles != 2 || !stats.available || !stats.used || stats.cycles != 2 ||
                 stats.drafted_tokens != 2 || stats.accepted_tokens != 2) {
-                throw std::runtime_error(
-                    "architecture-independent MTP engine lifecycle mismatch");
+                throw std::runtime_error("architecture-independent MTP engine lifecycle mismatch");
             }
             target_position = 0;
             resolved_cycles = 0;
@@ -682,14 +614,21 @@ int main() {
                 sampling.warmup = warmup;
                 const auto count = tyloi::metal::run_mlx_mtp_generation(
                     tyloi::metal::MlxMtpEngineRequest{
-                        3, 5, 32,
+                        3,
+                        5,
+                        32,
                         mlx::core::array({10.0f, 0.0f, 0.0f}, mlx::core::Shape{1, 3}),
-                        sampling, std::nullopt, eos,
-                        [&](std::int64_t token) { emitted.push_back(token); return true; },
-                    }, callbacks, stats);
-                if (count != (warmup ? 5 : 1)
-                    || emitted != std::vector<std::int64_t>(warmup ? 5 : 1, 0)
-                    || (warmup && stats.drafted_tokens == 0)) {
+                        sampling,
+                        std::nullopt,
+                        eos,
+                        [&](std::int64_t token) {
+                            emitted.push_back(token);
+                            return true;
+                        },
+                    },
+                    callbacks, stats);
+                if (count != (warmup ? 5 : 1) || emitted != std::vector<std::int64_t>(warmup ? 5 : 1, 0) ||
+                    (warmup && stats.drafted_tokens == 0)) {
                     throw std::runtime_error("MTP warmup EOS override changed normal stopping or skipped verification");
                 }
                 target_position = resolved_cycles = 0;
@@ -702,10 +641,16 @@ int main() {
                 maximum_seen_depth = 0;
                 const auto count = tyloi::metal::run_mlx_mtp_generation(
                     tyloi::metal::MlxMtpEngineRequest{
-                        3, depth + 2, 32,
+                        3,
+                        depth + 2,
+                        32,
                         mlx::core::array({10.0f, 0.0f, 0.0f}, mlx::core::Shape{1, 3}),
-                        sampling, std::nullopt, eos, [](std::int64_t) { return true; },
-                    }, callbacks, stats);
+                        sampling,
+                        std::nullopt,
+                        eos,
+                        [](std::int64_t) { return true; },
+                    },
+                    callbacks, stats);
                 if (count != depth + 2 || maximum_seen_depth != depth)
                     throw std::runtime_error("MTP warmup did not execute the requested verification width");
                 target_position = resolved_cycles = 0;
@@ -716,64 +661,45 @@ int main() {
             delayed_preparation = true;
             const auto timed_generated = tyloi::metal::run_mlx_mtp_generation(
                 tyloi::metal::MlxMtpEngineRequest{
-                    3, 32, 64,
+                    3,
+                    32,
+                    64,
                     mlx::core::array({10.0f, 0.0f, 0.0f}, mlx::core::Shape{1, 3}),
-                    sampling, std::nullopt, {},
+                    sampling,
+                    std::nullopt,
+                    {},
                     [&](std::int64_t token) {
                         emitted.push_back(token);
                         return true;
                     },
                 },
-                callbacks,
-                stats);
-            if (timed_generated != 32 || target_position != 31 ||
-                emitted != std::vector<std::int64_t>(32, 0) ||
-                stats.measured_depth_ms[0] < 5.0 ||
-                stats.measured_depth_ms[2] < 5.0) {
-                throw std::runtime_error(
-                    "MTP cycle timing omitted draft preparation");
+                callbacks, stats);
+            if (timed_generated != 32 || target_position != 31 || emitted != std::vector<std::int64_t>(32, 0) ||
+                stats.measured_depth_ms[0] < 5.0 || stats.measured_depth_ms[2] < 5.0) {
+                throw std::runtime_error("MTP cycle timing omitted draft preparation");
             }
         }
         {
             int target_position = 0;
             std::vector<std::int64_t> emitted;
             tyloi::metal::MlxMtpEngineCallbacks callbacks;
-            callbacks.predictor =
-                tyloi::metal::MlxMtpPredictorDescriptor::recurrent(2);
-            callbacks.target_cache_position = [&] {
-                return target_position;
-            };
-            callbacks.prepare_draft = [](
-                const tyloi::metal::MlxMtpDraftContext& context,
-                const tyloi::metal::MlxMtpTokenSelector& select_token) {
-                for (int position = 0;
-                     position < context.requested_depth;
-                     ++position) {
-                    (void)select_token(mlx::core::array(
-                        {10.0f, 0.0f, 0.0f},
-                        mlx::core::Shape{1, 3}));
+            callbacks.predictor = tyloi::metal::MlxMtpPredictorDescriptor::recurrent(2);
+            callbacks.target_cache_position = [&] { return target_position; };
+            callbacks.prepare_draft = [](const tyloi::metal::MlxMtpDraftContext& context,
+                                         const tyloi::metal::MlxMtpTokenSelector& select_token) {
+                for (int position = 0; position < context.requested_depth; ++position) {
+                    (void)select_token(mlx::core::array({10.0f, 0.0f, 0.0f}, mlx::core::Shape{1, 3}));
                 }
             };
-            callbacks.verify_target = [&] (
-                std::int32_t,
-                const mlx::core::array&,
-                int draft_count) {
+            callbacks.verify_target = [&](std::int32_t, const mlx::core::array&, int draft_count) {
                 target_position += draft_count + 1;
                 return tyloi::metal::MlxMtpTargetBatch{
-                    mlx::core::broadcast_to(
-                        mlx::core::array(
-                            {10.0f, 0.0f, 0.0f},
-                            mlx::core::Shape{1, 3}),
-                        mlx::core::Shape{draft_count + 1, 3}),
-                    mlx::core::zeros(
-                        mlx::core::Shape{1, draft_count + 1, 1}),
+                    mlx::core::broadcast_to(mlx::core::array({10.0f, 0.0f, 0.0f}, mlx::core::Shape{1, 3}),
+                                            mlx::core::Shape{draft_count + 1, 3}),
+                    mlx::core::zeros(mlx::core::Shape{1, draft_count + 1, 1}),
                 };
             };
-            callbacks.resolve_target = [&] (
-                int accepted,
-                int drafted) {
-                target_position -= drafted - accepted;
-            };
+            callbacks.resolve_target = [&](int accepted, int drafted) { target_position -= drafted - accepted; };
             tyloi::metal::MlxSamplingParams sampling;
             sampling.temperature = 0.0;
             sampling.mtp_max_draft_tokens = 2;
@@ -783,9 +709,7 @@ int main() {
                     3,
                     6,
                     32,
-                    mlx::core::array(
-                        {10.0f, 0.0f, 0.0f},
-                        mlx::core::Shape{1, 3}),
+                    mlx::core::array({10.0f, 0.0f, 0.0f}, mlx::core::Shape{1, 3}),
                     sampling,
                     std::nullopt,
                     {},
@@ -796,21 +720,16 @@ int main() {
                     0u,
                     alternating_constraint(),
                 },
-                callbacks,
-                stats);
-            if (generated != 6 ||
-                emitted != std::vector<std::int64_t>({0, 1, 0, 1, 0, 1}) ||
-                !stats.available || !stats.used || stats.cycles == 0 ||
-                target_position != 5) {
-                throw std::runtime_error(
-                    "grammar-aware MTP constraint lifecycle mismatch");
+                callbacks, stats);
+            if (generated != 6 || emitted != std::vector<std::int64_t>({0, 1, 0, 1, 0, 1}) || !stats.available ||
+                !stats.used || stats.cycles == 0 || target_position != 5) {
+                throw std::runtime_error("grammar-aware MTP constraint lifecycle mismatch");
             }
         }
         std::cout << "MFQ generic MTP verification tests passed\n";
         return 0;
     } catch (const std::exception& error) {
-        std::cerr << "MFQ generic MTP verification tests failed: "
-                  << error.what() << '\n';
+        std::cerr << "MFQ generic MTP verification tests failed: " << error.what() << '\n';
         return 1;
     }
 }

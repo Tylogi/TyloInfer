@@ -16,8 +16,9 @@
 namespace tyloi::source {
 
 ModelReadPolicy model_read_policy(const std::vector<std::filesystem::path>& files,
-        std::optional<FileReadMode> requested) {
-    if (requested) return {*requested};
+                                  std::optional<FileReadMode> requested) {
+    if (requested)
+        return {*requested};
     const auto mode = model_file_read_mode();
 #ifdef _WIN32
     const auto* explicit_mode = std::getenv("TYLOINFER_MODEL_FILE_IO");
@@ -27,13 +28,16 @@ ModelReadPolicy model_read_policy(const std::vector<std::filesystem::path>& file
             for (const auto& path : files) {
                 std::error_code error;
                 const auto bytes = std::filesystem::file_size(path, error);
-                if (error) break;
+                if (error)
+                    break;
                 // Avoid populating a second copy in the file cache while
                 // the model's own weight backing is being materialized.
-                if (bytes > room) return {FileReadMode::Direct, true};
+                if (bytes > room)
+                    return {FileReadMode::Direct, true};
                 room -= bytes;
             }
-        } catch (const std::runtime_error&) {}
+        } catch (const std::runtime_error&) {
+        }
     }
 #else
     (void)files;
@@ -41,35 +45,31 @@ ModelReadPolicy model_read_policy(const std::vector<std::filesystem::path>& file
     return {mode};
 }
 
-Files::Files(std::vector<std::filesystem::path> paths, FileReadMode mode)
-    : paths_(std::move(paths)), mode_(mode) {
+Files::Files(std::vector<std::filesystem::path> paths, FileReadMode mode) : paths_(std::move(paths)), mode_(mode) {
     if (mode_ == FileReadMode::Direct) {
         for (const auto& path : paths_)
             direct_.emplace(path, std::make_shared<FileRangeReader>(path, mode));
     }
 }
 
-const std::vector<std::filesystem::path>& Files::paths() const noexcept {
-    return paths_;
-}
+const std::vector<std::filesystem::path>& Files::paths() const noexcept { return paths_; }
 
 FileReadMode Files::mode() const noexcept { return mode_; }
 
-void Files::read(const std::filesystem::path& path, std::uint64_t absolute_offset,
-                 std::byte* destination, std::size_t size) const {
+void Files::read(const std::filesystem::path& path, std::uint64_t absolute_offset, std::byte* destination,
+                 std::size_t size) const {
     if (mode_ == FileReadMode::Direct)
         direct_.at(path)->read(absolute_offset, destination, size);
-    else tyloi::read_buffered(path, absolute_offset, destination, size);
+    else
+        tyloi::read_buffered(path, absolute_offset, destination, size);
 }
 
-std::function<void(std::uint64_t, std::byte*, std::size_t)> Files::reader(
-    const std::filesystem::path& path, std::uint64_t offset,
-    std::uint64_t bytes) const {
+std::function<void(std::uint64_t, std::byte*, std::size_t)>
+Files::reader(const std::filesystem::path& path, std::uint64_t offset, std::uint64_t bytes) const {
     if (mode_ == FileReadMode::Direct) {
         auto reader = direct_.at(path);
         const auto base = offset;
-        return [reader, base, bytes](std::uint64_t offset,
-                                     std::byte* destination, std::size_t size) {
+        return [reader, base, bytes](std::uint64_t offset, std::byte* destination, std::size_t size) {
             if (offset > bytes || size > bytes - offset)
                 throw std::out_of_range("model tensor row range is out of bounds");
             reader->read(base + offset, destination, size);
@@ -78,14 +78,14 @@ std::function<void(std::uint64_t, std::byte*, std::size_t)> Files::reader(
     return tyloi::buffered_reader(path, offset, bytes);
 }
 
-std::function<void(const std::vector<ReadSpan>&)> Files::batch_reader(
-    const std::filesystem::path& path, std::uint64_t offset,
-    std::uint64_t bytes) const {
+std::function<void(const std::vector<ReadSpan>&)> Files::batch_reader(const std::filesystem::path& path,
+                                                                      std::uint64_t offset, std::uint64_t bytes) const {
     std::shared_ptr<AsyncRangeReader> reader;
     {
         std::lock_guard lock(mutex_);
         auto& slot = batch_[path];
-        if (!slot) slot = std::make_shared<AsyncRangeReader>(path, mode_);
+        if (!slot)
+            slot = std::make_shared<AsyncRangeReader>(path, mode_);
         reader = slot;
     }
     const auto base = offset;
@@ -140,7 +140,8 @@ void Files::drop_cache() const noexcept {
 #if !defined(_WIN32) && defined(POSIX_FADV_DONTNEED)
     for (const auto& path : paths_) {
         const int fd = ::open(path.c_str(), O_RDONLY);
-        if (fd < 0) continue;
+        if (fd < 0)
+            continue;
         static_cast<void>(::posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED));
         static_cast<void>(::close(fd));
     }

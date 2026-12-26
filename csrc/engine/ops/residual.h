@@ -5,12 +5,16 @@
 
 namespace tyloi::ops {
 /** Immutable projections and normalization for gated residual mixing. */
-struct ResidualWeights { Tensor norm, down, up, injection; };
-struct ResidualResult { Tensor mixed, residual, gate; };
+struct ResidualWeights {
+    Tensor norm, down, up, injection;
+};
+struct ResidualResult {
+    Tensor mixed, residual, gate;
+};
 // An optional numerical implementation may decline an unsupported input.
 // Residency, graph capture and allocation remain owned by the operator.
-using ResidualPrepare = ResidualResult (*)(const ResidualWeights&, std::int64_t streams,
-    double eps, const Tensor& input, const Tensor& branch, const Tensor& prior_gate);
+using ResidualPrepare = ResidualResult (*)(const ResidualWeights&, std::int64_t streams, double eps,
+                                           const Tensor& input, const Tensor& branch, const Tensor& prior_gate);
 /** Geometry and numerical policy for gated residual mixing. */
 struct ResidualConfig {
     std::int64_t hidden = 0, streams = 0;
@@ -38,7 +42,7 @@ struct ResidualConfig {
 enum class ResidualRole { none, attention, ffn, final };
 /** Execute gated residual mixing with prepared immutable projections. */
 class Residual {
-public:
+  public:
     /** Own the mixed output, residual stream and optional injection gate. */
     using Result = ResidualResult;
     /** Create an empty slot that can later receive a loaded residual layer. */
@@ -57,11 +61,11 @@ public:
                      ResidualRole role = ResidualRole::none) const;
     /** Add a computed branch, reusing destination when supported.
      *  Pass residual as destination only after its final use as an input. */
-    Tensor post(const Tensor& input, const Tensor& residual, const Tensor& gate,
-                const Tensor& destination = {}) const;
+    Tensor post(const Tensor& input, const Tensor& residual, const Tensor& gate, const Tensor& destination = {}) const;
     /** Report whether the current backend can chain this input. */
     bool can_chain(const Tensor& input) const;
-private:
+
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

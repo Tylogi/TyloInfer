@@ -2,42 +2,80 @@ import { ServerError } from '../errors.ts';
 import { nativeKvPrecisions, usesLatentKv, usesQsa, usesRelativeKv } from './cache-profile.ts';
 import type { CacheComponent, CacheProfile, LoadOptions } from './types.ts';
 
-export function validateKvSettings(kind: unknown, settings: LoadOptions, cuda: boolean, decision = false) {
+export function validateKvSettings(
+  kind: unknown,
+  settings: LoadOptions,
+  cuda: boolean,
+  decision = false,
+) {
   const bits = settings.kvQuantizationBits;
-  if (cuda && settings.kvAllocation === 'dynamic' &&
-      (settings.kvPlacement === 'ram' || settings.kvPlacement === 'auto_ssd' || (usesLatentKv(kind) && bits)))
-    throw new ServerError(422, 'kv_dynamic_unavailable', 'Dynamic KV requires a GPU-resident, non-streamed cache');
+  if (
+    cuda &&
+    settings.kvAllocation === 'dynamic' &&
+    (settings.kvPlacement === 'ram' ||
+      settings.kvPlacement === 'auto_ssd' ||
+      (usesLatentKv(kind) && bits))
+  )
+    throw new ServerError(
+      422,
+      'kv_dynamic_unavailable',
+      'Dynamic KV requires a GPU-resident, non-streamed cache',
+    );
   if (cuda && bits && !nativeKvPrecisions(kind, decision, cuda).includes(bits))
-    throw new ServerError(422, 'kv_quantization_unavailable', 'The model does not support the requested KV precision');
+    throw new ServerError(
+      422,
+      'kv_quantization_unavailable',
+      'The model does not support the requested KV precision',
+    );
   if (!usesRelativeKv(kind) || bits === undefined) return false;
   if (bits && (!cuda || bits !== 8))
-    throw new ServerError(422, 'kv_quantization_unavailable', 'Requested precision is unavailable for relative attention');
+    throw new ServerError(
+      422,
+      'kv_quantization_unavailable',
+      'Requested precision is unavailable for relative attention',
+    );
   return cuda;
 }
 
-export function fixedKvBytes(item: CacheProfile['fixed_components'][number], bits: number, context?: number) {
-  const bytes = bits === 8 ? item.int8_bytes ?? item.bytes : item.bytes;
+export function fixedKvBytes(
+  item: CacheProfile['fixed_components'][number],
+  bits: number,
+  context?: number,
+) {
+  const bytes = bits === 8 ? (item.int8_bytes ?? item.bytes) : item.bytes;
   return context !== undefined && item.max_rows && context < item.max_rows
-    ? bytes / item.max_rows * context : bytes;
+    ? (bytes / item.max_rows) * context
+    : bytes;
 }
 
-type RawKvRow = Pick<CacheComponent, 'bytes_per_row' | 'int8_bytes_per_row' | 'head_dimension' | 'kv_heads' | 'layers'>
-  & { name?: string | null };
+type RawKvRow = Pick<
+  CacheComponent,
+  'bytes_per_row' | 'int8_bytes_per_row' | 'head_dimension' | 'kv_heads' | 'layers'
+> & { name?: string | null };
 
 export function rawKvRowBytes(item: RawKvRow, bits: number) {
   if (!bits || bits === 16) return item.bytes_per_row;
-  const words = (dim: number, n: number) => 1 + Math.ceil((2 ** Math.ceil(Math.log2(dim)) * n) / 32);
+  const words = (dim: number, n: number) =>
+    1 + Math.ceil((2 ** Math.ceil(Math.log2(dim)) * n) / 32);
   if (item.name === 'latent_kv' && item.head_dimension && item.layers) {
     const rotary = item.bytes_per_row / (2 * item.layers) - item.head_dimension;
     if (rotary > 0)
-      return item.layers * (words(item.head_dimension, Math.ceil(bits)) + words(rotary, Math.floor(bits))) * 4;
+      return (
+        item.layers *
+        (words(item.head_dimension, Math.ceil(bits)) + words(rotary, Math.floor(bits))) *
+        4
+      );
   }
   if (item.name !== 'raw_kv') return item.bytes_per_row;
   if (bits === 8 && item.int8_bytes_per_row) return item.int8_bytes_per_row;
   if (!item.head_dimension || !item.kv_heads || !item.layers)
     throw new ServerError(422, 'kv_memory_unsupported', 'Packed KV geometry is unavailable');
-  return item.layers * item.kv_heads *
-    (words(item.head_dimension, Math.floor(bits)) + words(item.head_dimension, Math.ceil(bits))) * 4;
+  return (
+    item.layers *
+    item.kv_heads *
+    (words(item.head_dimension, Math.floor(bits)) + words(item.head_dimension, Math.ceil(bits))) *
+    4
+  );
 }
 
 export interface KvTierBudget {
@@ -64,11 +102,15 @@ export class KvBudget {
   mode(settings: LoadOptions, cuda = true): KvTierBudget['cacheMode'] {
     const config = this.object(this.inspection.config);
     const text = this.object(config.text_config ?? config);
-    const kind = String(text.model_type ?? config.model_type ?? '');
+    const modelType = text.model_type ?? config.model_type;
+    const kind = typeof modelType === 'string' ? modelType : '';
     const requested = settings.qsaMode;
     if (requested === 'legacy') return requested;
     // CUDA defaults to fixed Affine8. The explicit "auto" setting is adaptive.
-    if (!requested && (!cuda || this.object(this.inspection.qsa_cache_layout).tokens_per_block !== 4))
+    if (
+      !requested &&
+      (!cuda || this.object(this.inspection.qsa_cache_layout).tokens_per_block !== 4)
+    )
       return 'legacy';
     if (!usesQsa(kind)) {
       if (requested && requested !== 'auto')
@@ -167,7 +209,8 @@ export class KvBudget {
       this.invalid('kv_dynamic_unavailable', 'Dynamic KV requires a resident cache');
     // Packed streams keep sliding and pending state on device, outside the row budget.
     let raw = group ? 0 : profile.fixed_bytes - indexer;
-    if (!group) for (const item of profile.fixed_components) raw += fixedKvBytes(item, bits) - item.bytes;
+    if (!group)
+      for (const item of profile.fixed_components) raw += fixedKvBytes(item, bits) - item.bytes;
     for (const item of profile.components) {
       const rowBytes = rawKvRowBytes(item, bits);
       const size = Math.ceil(context / item.tokens_per_row) * rowBytes;
@@ -185,9 +228,9 @@ export class KvBudget {
     } else if (placement === 'ram') budget ??= indexer;
     const plan = this.tier(context, indexer, raw, budget);
     if (group && plan.ramRequiredBytes && placement !== 'ram') {
-      const layer = profile.components.find(item => item.name === 'latent_kv');
+      const layer = profile.components.find((item) => item.name === 'latent_kv');
       if (layer?.layers) {
-        const block = group * rawKvRowBytes(layer, bits) / layer.layers;
+        const block = (group * rawKvRowBytes(layer, bits)) / layer.layers;
         const resident = Math.floor((raw - plan.ramRequiredBytes) / block) * block;
         plan.ramRequiredBytes = raw - resident;
       }
@@ -196,7 +239,11 @@ export class KvBudget {
     return this.checked({
       ...plan,
       ramRequiredBytes:
-        placement === 'ram' ? raw : row ? Math.ceil(plan.ramRequiredBytes / row) * row : plan.ramRequiredBytes,
+        placement === 'ram'
+          ? raw
+          : row
+            ? Math.ceil(plan.ramRequiredBytes / row) * row
+            : plan.ramRequiredBytes,
     });
   }
 

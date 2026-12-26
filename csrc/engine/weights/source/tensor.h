@@ -30,11 +30,11 @@ struct TensorFileRange {
 namespace weights {
 // Exact checkpoint intervals keyed by the temporary host buffer's base address.
 using LayerFileRanges = std::unordered_map<const void*, TensorFileRange>;
-}
+} // namespace weights
 
 // A capability refusal, distinct from invalid metadata or a failed read.
 class TensorReaderUnsupported : public std::runtime_error {
-public:
+  public:
     using std::runtime_error::runtime_error;
 };
 

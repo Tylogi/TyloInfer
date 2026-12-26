@@ -23,11 +23,11 @@
 namespace tyloi::metal {
 namespace {
 
+using mlx::core::array;
 using mlx::core::CompileOptions;
 using mlx::core::Dtype;
 using mlx::core::MathMode;
 using mlx::core::Shape;
-using mlx::core::array;
 
 constexpr std::array<std::uint8_t, 4> kMagic{'M', 'X', 'T', '1'};
 constexpr std::uint8_t kVersion = 1;
@@ -163,11 +163,10 @@ constexpr const char* kWeightedRmsRopeMxfp8SimSource = R"METAL(
 )METAL";
 
 class Cursor {
-public:
+  public:
     explicit Cursor(std::span<const std::uint8_t> blob) : blob_(blob) {}
 
-    template <typename T>
-    T scalar(const char* name) {
+    template <typename T> T scalar(const char* name) {
         if (sizeof(T) > remaining()) {
             throw std::runtime_error(std::string("truncated MX ") + name);
         }
@@ -188,17 +187,13 @@ public:
 
     std::size_t remaining() const noexcept { return blob_.size() - offset_; }
 
-private:
+  private:
     std::span<const std::uint8_t> blob_;
     std::size_t offset_ = 0;
 };
 
-std::size_t checked_product(
-    std::uint64_t left,
-    std::uint64_t right,
-    const char* name) {
-    if (left == 0 || right == 0 ||
-        left > std::numeric_limits<std::size_t>::max() / right) {
+std::size_t checked_product(std::uint64_t left, std::uint64_t right, const char* name) {
+    if (left == 0 || right == 0 || left > std::numeric_limits<std::size_t>::max() / right) {
         throw std::runtime_error(std::string("invalid MX ") + name);
     }
     return static_cast<std::size_t>(left * right);
@@ -211,8 +206,7 @@ int checked_dimension(std::uint64_t value, const char* name) {
     return static_cast<int>(value);
 }
 
-template <typename T>
-array make_array(std::span<const T> values, Shape shape) {
+template <typename T> array make_array(std::span<const T> values, Shape shape) {
     auto result = array(values.begin(), std::move(shape));
     tyloi::metal::AllocationScope::record(result);
     return result;
@@ -829,21 +823,17 @@ const mlx::core::fast::CustomKernelFunction& mxfp8_block32_pair_swiglu_kernel() 
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return mlx::core::fast::metal_kernel(
-            "mfq_cpp_mxfp8_block32_pair_swiglu",
-            {"g_values", "g_scales", "u_values", "u_scales", "x", "params"}, {"y"},
-            kMxfp8Block32PairSwiglu, kMxHeader, true, false, options);
+        return mlx::core::fast::metal_kernel("mfq_cpp_mxfp8_block32_pair_swiglu",
+                                             {"g_values", "g_scales", "u_values", "u_scales", "x", "params"}, {"y"},
+                                             kMxfp8Block32PairSwiglu, kMxHeader, true, false, options);
     }();
     return kernel;
 }
 
-std::vector<std::string> mxfp8_projection_group_input_names(
-    std::size_t projections) {
+std::vector<std::string> mxfp8_projection_group_input_names(std::size_t projections) {
     std::vector<std::string> names;
     names.reserve(projections * 2 + 1);
-    for (std::size_t projection = 0;
-         projection < projections;
-         ++projection) {
+    for (std::size_t projection = 0; projection < projections; ++projection) {
         const auto suffix = std::to_string(projection);
         names.push_back("values_" + suffix);
         names.push_back("scales_" + suffix);
@@ -852,8 +842,7 @@ std::vector<std::string> mxfp8_projection_group_input_names(
     return names;
 }
 
-std::string make_mxfp8_projection_group_source(
-    std::size_t projections) {
+std::string make_mxfp8_projection_group_source(std::size_t projections) {
     std::string source = R"METAL(
     constexpr uint VALUES_PER_THREAD = 8u;
     constexpr uint K_BLOCK = VALUES_PER_THREAD * 32u;
@@ -865,87 +854,89 @@ std::string make_mxfp8_projection_group_source(
     uint simd_group = simdgroup_index_in_threadgroup;
     uint global_tile = threadgroup_position_in_grid.y;
 )METAL";
-    for (std::size_t projection = 0;
-         projection < projections;
-         ++projection) {
+    for (std::size_t projection = 0; projection < projections; ++projection) {
         const auto suffix = std::to_string(projection);
         source += projection == 0 ? "    if (" : "    else if (";
         source += "global_tile < uint(P" + suffix + "_TILE_END)) {\n";
-        source +=
-            "        uint local_tile = global_tile - uint(P" + suffix
-            + "_TILE_BEGIN);\n"
-              "        uint output_base = local_tile * OUTPUTS_PER_TG"
-              " + simd_group * OUTPUTS_PER_SIMD;\n"
-              "        float accum[M][OUTPUTS_PER_SIMD] = {{0.0f}};\n"
-              "        for (uint k = 0u; k < uint(K); k += K_BLOCK) {\n"
-              "            uint column = k + lane * VALUES_PER_THREAD;\n"
-              "            if (column < uint(K)) {\n"
-              "                half4 activation0[M];\n"
-              "                half4 activation1[M];\n"
-              "                for (uint row = 0u; row < uint(M); ++row) {\n"
-              "                    uint input_base = row * uint(K) + column;\n"
-              "                    activation0[row] = *(device const half4*)"
-              "(x + input_base);\n"
-              "                    activation1[row] = *(device const half4*)"
-              "(x + input_base + 4u);\n"
-              "                }\n"
-              "                for (uint result = 0u;"
-              " result < OUTPUTS_PER_SIMD; ++result) {\n"
-              "                    uint output = output_base + result;\n"
-              "                    if (output >= uint(P" + suffix
-            + "_OUT)) { continue; }\n"
-              "                    uint value_offset = output * uint(K)"
-              " + column;\n"
-              "                    uchar4 code0 = *(device const uchar4*)"
-              "(values_" + suffix + " + value_offset);\n"
-              "                    uchar4 code1 = *(device const uchar4*)"
-              "(values_" + suffix + " + value_offset + 4u);\n"
-              "                    float4 weight0 = float4(\n"
-              "                        mfq_mx_fp8(code0.x),\n"
-              "                        mfq_mx_fp8(code0.y),\n"
-              "                        mfq_mx_fp8(code0.z),\n"
-              "                        mfq_mx_fp8(code0.w));\n"
-              "                    float4 weight1 = float4(\n"
-              "                        mfq_mx_fp8(code1.x),\n"
-              "                        mfq_mx_fp8(code1.y),\n"
-              "                        mfq_mx_fp8(code1.z),\n"
-              "                        mfq_mx_fp8(code1.w));\n"
-              "                    float scale = mfq_mx_e8m0(scales_"
-            + suffix + "[(output / uint(P" + suffix + "_SCALE_ROWS))"
-              " * (uint(K) / 32u) + column / 32u]);\n"
-              "                    for (uint row = 0u;"
-              " row < uint(M); ++row) {\n"
-              "                        accum[row][result] = fma(scale,\n"
-              "                            dot(float4(activation0[row]), weight0)"
-              " + dot(float4(activation1[row]), weight1),\n"
-              "                            accum[row][result]);\n"
-              "                    }\n"
-              "                }\n"
-              "            }\n"
-              "        }\n"
-              "        for (uint row = 0u; row < uint(M); ++row) {\n"
-              "            for (uint result = 0u;"
-              " result < OUTPUTS_PER_SIMD; ++result) {\n"
-              "                uint output = output_base + result;\n"
-              "                float value = simd_sum(accum[row][result]);\n"
-              "                if (lane == 0u && output < uint(P" + suffix
-            + "_OUT)) {\n"
-              "                    y[row * uint(TOTAL_OUT) + uint(P" + suffix
-            + "_OFFSET) + output] = half(value);\n"
-              "                }\n"
-              "            }\n"
-              "        }\n"
-              "    }\n";
+        source += "        uint local_tile = global_tile - uint(P" + suffix +
+                  "_TILE_BEGIN);\n"
+                  "        uint output_base = local_tile * OUTPUTS_PER_TG"
+                  " + simd_group * OUTPUTS_PER_SIMD;\n"
+                  "        float accum[M][OUTPUTS_PER_SIMD] = {{0.0f}};\n"
+                  "        for (uint k = 0u; k < uint(K); k += K_BLOCK) {\n"
+                  "            uint column = k + lane * VALUES_PER_THREAD;\n"
+                  "            if (column < uint(K)) {\n"
+                  "                half4 activation0[M];\n"
+                  "                half4 activation1[M];\n"
+                  "                for (uint row = 0u; row < uint(M); ++row) {\n"
+                  "                    uint input_base = row * uint(K) + column;\n"
+                  "                    activation0[row] = *(device const half4*)"
+                  "(x + input_base);\n"
+                  "                    activation1[row] = *(device const half4*)"
+                  "(x + input_base + 4u);\n"
+                  "                }\n"
+                  "                for (uint result = 0u;"
+                  " result < OUTPUTS_PER_SIMD; ++result) {\n"
+                  "                    uint output = output_base + result;\n"
+                  "                    if (output >= uint(P" +
+                  suffix +
+                  "_OUT)) { continue; }\n"
+                  "                    uint value_offset = output * uint(K)"
+                  " + column;\n"
+                  "                    uchar4 code0 = *(device const uchar4*)"
+                  "(values_" +
+                  suffix +
+                  " + value_offset);\n"
+                  "                    uchar4 code1 = *(device const uchar4*)"
+                  "(values_" +
+                  suffix +
+                  " + value_offset + 4u);\n"
+                  "                    float4 weight0 = float4(\n"
+                  "                        mfq_mx_fp8(code0.x),\n"
+                  "                        mfq_mx_fp8(code0.y),\n"
+                  "                        mfq_mx_fp8(code0.z),\n"
+                  "                        mfq_mx_fp8(code0.w));\n"
+                  "                    float4 weight1 = float4(\n"
+                  "                        mfq_mx_fp8(code1.x),\n"
+                  "                        mfq_mx_fp8(code1.y),\n"
+                  "                        mfq_mx_fp8(code1.z),\n"
+                  "                        mfq_mx_fp8(code1.w));\n"
+                  "                    float scale = mfq_mx_e8m0(scales_" +
+                  suffix + "[(output / uint(P" + suffix +
+                  "_SCALE_ROWS))"
+                  " * (uint(K) / 32u) + column / 32u]);\n"
+                  "                    for (uint row = 0u;"
+                  " row < uint(M); ++row) {\n"
+                  "                        accum[row][result] = fma(scale,\n"
+                  "                            dot(float4(activation0[row]), weight0)"
+                  " + dot(float4(activation1[row]), weight1),\n"
+                  "                            accum[row][result]);\n"
+                  "                    }\n"
+                  "                }\n"
+                  "            }\n"
+                  "        }\n"
+                  "        for (uint row = 0u; row < uint(M); ++row) {\n"
+                  "            for (uint result = 0u;"
+                  " result < OUTPUTS_PER_SIMD; ++result) {\n"
+                  "                uint output = output_base + result;\n"
+                  "                float value = simd_sum(accum[row][result]);\n"
+                  "                if (lane == 0u && output < uint(P" +
+                  suffix +
+                  "_OUT)) {\n"
+                  "                    y[row * uint(TOTAL_OUT) + uint(P" +
+                  suffix +
+                  "_OFFSET) + output] = half(value);\n"
+                  "                }\n"
+                  "            }\n"
+                  "        }\n"
+                  "    }\n";
     }
     return source;
 }
 
-mlx::core::fast::CustomKernelFunction mxfp8_projection_group_kernel(
-    std::size_t projections) {
+mlx::core::fast::CustomKernelFunction mxfp8_projection_group_kernel(std::size_t projections) {
     static std::mutex mutex;
-    static std::unordered_map<
-        std::size_t,
-        mlx::core::fast::CustomKernelFunction> kernels;
+    static std::unordered_map<std::size_t, mlx::core::fast::CustomKernelFunction> kernels;
     std::lock_guard<std::mutex> lock(mutex);
     const auto found = kernels.find(projections);
     if (found != kernels.end()) {
@@ -953,16 +944,10 @@ mlx::core::fast::CustomKernelFunction mxfp8_projection_group_kernel(
     }
     CompileOptions options;
     options.math_mode = MathMode::Fast;
-    auto kernel = mlx::core::fast::metal_kernel(
-        "mfq_cpp_mxfp8_block32_projection_group_p" +
-            std::to_string(projections),
-        mxfp8_projection_group_input_names(projections),
-        {"y"},
-        make_mxfp8_projection_group_source(projections),
-        kMxHeader,
-        true,
-        false,
-        options);
+    auto kernel =
+        mlx::core::fast::metal_kernel("mfq_cpp_mxfp8_block32_projection_group_p" + std::to_string(projections),
+                                      mxfp8_projection_group_input_names(projections), {"y"},
+                                      make_mxfp8_projection_group_source(projections), kMxHeader, true, false, options);
     kernels.emplace(projections, kernel);
     return kernel;
 }
@@ -1209,43 +1194,30 @@ constexpr const char* kMxEmbedding = R"METAL(
     }
 )METAL";
 
-mlx::core::fast::CustomKernelFunction make_kernel(
-    std::string name,
-    const char* source) {
+mlx::core::fast::CustomKernelFunction make_kernel(std::string name, const char* source) {
     CompileOptions options;
     options.math_mode = MathMode::Fast;
-    return mlx::core::fast::metal_kernel(
-        std::move(name),
-        {"values", "scales", "x"},
-        {"y"},
-        source,
-        kMxHeader,
-        true,
-        false,
-        options);
+    return mlx::core::fast::metal_kernel(std::move(name), {"values", "scales", "x"}, {"y"}, source, kMxHeader, true,
+                                         false, options);
 }
 
 const mlx::core::fast::CustomKernelFunction& mx_matmul_kernel() {
-    static const auto kernel = make_kernel(
-        "mfq_cpp_mx_packed_matmul", kMxMatmul);
+    static const auto kernel = make_kernel("mfq_cpp_mx_packed_matmul", kMxMatmul);
     return kernel;
 }
 
 const mlx::core::fast::CustomKernelFunction& mx_small_m_kernel() {
-    static const auto kernel = make_kernel(
-        "mfq_cpp_mx_small_m", kMxSmallM);
+    static const auto kernel = make_kernel("mfq_cpp_mx_small_m", kMxSmallM);
     return kernel;
 }
 
 const mlx::core::fast::CustomKernelFunction& mx_gemv_kernel() {
-    static const auto kernel = make_kernel(
-        "mfq_cpp_mx_packed_gemv", kMxGemv);
+    static const auto kernel = make_kernel("mfq_cpp_mx_packed_gemv", kMxGemv);
     return kernel;
 }
 
 const mlx::core::fast::CustomKernelFunction& mxfp8_gemv_kernel() {
-    static const auto kernel = make_kernel(
-        "mfq_cpp_mxfp8_block_gemv", kMxfp8Gemv);
+    static const auto kernel = make_kernel("mfq_cpp_mxfp8_block_gemv", kMxfp8Gemv);
     return kernel;
 }
 
@@ -1253,64 +1225,43 @@ const mlx::core::fast::CustomKernelFunction& mxfp8_sim_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return mlx::core::fast::metal_kernel(
-            "mfq_cpp_mxfp8_activation_sim",
-            {"x"},
-            {"out"},
-            kMxfp8SimSource,
-            kMxActivationSimHeader,
-            true,
-            false,
-            options);
+        return mlx::core::fast::metal_kernel("mfq_cpp_mxfp8_activation_sim", {"x"}, {"out"}, kMxfp8SimSource,
+                                             kMxActivationSimHeader, true, false, options);
     }();
     return kernel;
 }
 
-const mlx::core::fast::CustomKernelFunction&
-mxfp4_e4m3_scale_sim_kernel() {
+const mlx::core::fast::CustomKernelFunction& mxfp4_e4m3_scale_sim_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return mlx::core::fast::metal_kernel(
-            "mfq_cpp_mxfp4_e4m3_scale_activation_sim",
-            {"x"},
-            {"out"},
-            kMxfp4E4m3ScaleSimSource,
-            kMxActivationSimHeader,
-            true,
-            false,
-            options);
+        return mlx::core::fast::metal_kernel("mfq_cpp_mxfp4_e4m3_scale_activation_sim", {"x"}, {"out"},
+                                             kMxfp4E4m3ScaleSimSource, kMxActivationSimHeader, true, false, options);
     }();
     return kernel;
 }
 
 const mlx::core::fast::CustomKernelFunction& weighted_rms_apply_kernel() {
-    static const auto kernel = mlx::core::fast::metal_kernel(
-        "tyloinfer_weighted_rms_apply", {"x", "means", "weight", "params"}, {"y"}, R"METAL(
+    static const auto kernel = mlx::core::fast::metal_kernel("tyloinfer_weighted_rms_apply",
+                                                             {"x", "means", "weight", "params"}, {"y"}, R"METAL(
 uint col = thread_position_in_grid.x, row = thread_position_in_grid.y;
 if (col >= K || row >= uint(means_shape[0])) return;
 ulong at = ulong(row) * K + col;
 float inverse = metal::precise::rsqrt(means[row] + params[0]);
 ulong source = ulong(row) * x_strides[0] + ulong(col) * x_strides[1];
 y[at] = T((float(x[source]) * inverse) * float(weight[col * weight_strides[0]]));
-)METAL", "", false, false);
+)METAL",
+                                                             "", false, false);
     return kernel;
 }
 
-const mlx::core::fast::CustomKernelFunction&
-weighted_rms_rope_mxfp8_sim_kernel() {
+const mlx::core::fast::CustomKernelFunction& weighted_rms_rope_mxfp8_sim_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
         return mlx::core::fast::metal_kernel(
-            "mfq_cpp_weighted_rms_rope_mxfp8_sim",
-            {"x", "cos_values", "sin_values", "norm_weight", "params"},
-            {"out"},
-            kWeightedRmsRopeMxfp8SimSource,
-            kMxActivationSimHeader,
-            true,
-            false,
-            options);
+            "mfq_cpp_weighted_rms_rope_mxfp8_sim", {"x", "cos_values", "sin_values", "norm_weight", "params"}, {"out"},
+            kWeightedRmsRopeMxfp8SimSource, kMxActivationSimHeader, true, false, options);
     }();
     return kernel;
 }
@@ -1323,112 +1274,71 @@ bool fused_mxfp8_prepare_enabled() noexcept {
     return mlx_apple_chip_is("Apple M3 Ultra");
 }
 
-const mlx::core::fast::CustomKernelFunction&
-mxfp8_grouped_small_m_kernel() {
+const mlx::core::fast::CustomKernelFunction& mxfp8_grouped_small_m_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return mlx::core::fast::metal_kernel(
-            "mfq_cpp_mxfp8_grouped_small_m_m2_6",
-            {"values", "scales", "x"},
-            {"y"},
-            kMxfp8GroupedSmallM,
-            kMxHeader,
-            true,
-            false,
-            options);
+        return mlx::core::fast::metal_kernel("mfq_cpp_mxfp8_grouped_small_m_m2_6", {"values", "scales", "x"}, {"y"},
+                                             kMxfp8GroupedSmallM, kMxHeader, true, false, options);
     }();
     return kernel;
 }
 
-const mlx::core::fast::CustomKernelFunction&
-mxfp8_small_m_exact_kernel() {
+const mlx::core::fast::CustomKernelFunction& mxfp8_small_m_exact_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return mlx::core::fast::metal_kernel(
-            "mfq_cpp_mxfp8_small_m_exact_native_scales",
-            {"values", "scales", "x"},
-            {"y"},
-            kMxfp8SmallMExact,
-            kMxHeader,
-            true,
-            false,
-            options);
+        return mlx::core::fast::metal_kernel("mfq_cpp_mxfp8_small_m_exact_native_scales", {"values", "scales", "x"},
+                                             {"y"}, kMxfp8SmallMExact, kMxHeader, true, false, options);
     }();
     return kernel;
 }
 
-const mlx::core::fast::CustomKernelFunction&
-mxfp8_grouped_quad_kernel() {
+const mlx::core::fast::CustomKernelFunction& mxfp8_grouped_quad_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return mlx::core::fast::metal_kernel(
-            "mfq_cpp_mxfp8_grouped_quad_native_scales",
-            {"values", "scales", "x"},
-            {"y"},
-            kMxfp8GroupedQuad,
-            kMxHeader,
-            true,
-            false,
-            options);
+        return mlx::core::fast::metal_kernel("mfq_cpp_mxfp8_grouped_quad_native_scales", {"values", "scales", "x"},
+                                             {"y"}, kMxfp8GroupedQuad, kMxHeader, true, false, options);
     }();
     return kernel;
 }
 
-const mlx::core::fast::CustomKernelFunction&
-mxfp8_grouped_inverse_rope_kernel() {
+const mlx::core::fast::CustomKernelFunction& mxfp8_grouped_inverse_rope_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return mlx::core::fast::metal_kernel(
-            "mfq_cpp_mxfp8_grouped_inverse_rope",
-            {"values", "scales", "x", "cos_values", "sin_values"},
-            {"y"},
-            kMxfp8GroupedInverseRope,
-            kMxHeader,
-            true,
-            false,
-            options);
+        return mlx::core::fast::metal_kernel("mfq_cpp_mxfp8_grouped_inverse_rope",
+                                             {"values", "scales", "x", "cos_values", "sin_values"}, {"y"},
+                                             kMxfp8GroupedInverseRope, kMxHeader, true, false, options);
     }();
     return kernel;
 }
 
-const mlx::core::fast::CustomKernelFunction&
-mxfp8_block32_grouped_inverse_rope_kernel() {
+const mlx::core::fast::CustomKernelFunction& mxfp8_block32_grouped_inverse_rope_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return mlx::core::fast::metal_kernel(
-            "mfq_cpp_mxfp8_block32_grouped_inverse_rope_m1",
-            {"values", "scales", "x", "cos_values", "sin_values"},
-            {"y"},
-            kMxfp8Block32GroupedInverseRope,
-            kMxHeader,
-            true,
-            false,
-            options);
+        return mlx::core::fast::metal_kernel("mfq_cpp_mxfp8_block32_grouped_inverse_rope_m1",
+                                             {"values", "scales", "x", "cos_values", "sin_values"}, {"y"},
+                                             kMxfp8Block32GroupedInverseRope, kMxHeader, true, false, options);
     }();
     return kernel;
 }
 
 const mlx::core::fast::CustomKernelFunction& mx_dequantize_kernel() {
-    static const auto kernel = make_kernel(
-        "mfq_cpp_mx_dequantize", kMxDequantize);
+    static const auto kernel = make_kernel("mfq_cpp_mx_dequantize", kMxDequantize);
     return kernel;
 }
 
 const mlx::core::fast::CustomKernelFunction& mx_embedding_kernel() {
-    static const auto kernel = make_kernel(
-        "mfq_cpp_mx_embedding", kMxEmbedding);
+    static const auto kernel = make_kernel("mfq_cpp_mx_embedding", kMxEmbedding);
     return kernel;
 }
 
-std::vector<std::pair<std::string, mlx::core::fast::TemplateArg>>
-templates(Dtype dtype, int bits, int input_size, int output_size,
-          int scale_row_block, int scale_column_block,
-          int tile_rows = 1) {
+std::vector<std::pair<std::string, mlx::core::fast::TemplateArg>> templates(Dtype dtype, int bits, int input_size,
+                                                                            int output_size, int scale_row_block,
+                                                                            int scale_column_block, int tile_rows = 1) {
     return {
         {"T", dtype},
         {"MX_BITS", bits},
@@ -1442,65 +1352,41 @@ templates(Dtype dtype, int bits, int input_size, int output_size,
 
 } // namespace
 
-bool is_mx_dtype(std::string_view dtype) noexcept {
-    return dtype == "MXFP4" || dtype == "MXFP8";
-}
+bool is_mx_dtype(std::string_view dtype) noexcept { return dtype == "MXFP4" || dtype == "MXFP8"; }
 
 array mlx_mxfp8_sim(const array& input) {
-    auto source = input.dtype() == mlx::core::float16
-        ? input
-        : mlx::core::astype(input, mlx::core::float16);
+    auto source = input.dtype() == mlx::core::float16 ? input : mlx::core::astype(input, mlx::core::float16);
     source = mlx::core::contiguous(std::move(source));
     if (source.size() == 0 || source.shape(-1) % 32 != 0 ||
-        source.size() >
-            static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        throw std::invalid_argument(
-            "MXFP8 simulation expects nonempty [...,32*n]");
+        source.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::invalid_argument("MXFP8 simulation expects nonempty [...,32*n]");
     }
     const int size = static_cast<int>(source.size());
-    auto output = mxfp8_sim_kernel()(
-        {source},
-        {source.shape()},
-        {mlx::core::float16},
-        {size, 1, 1},
-        {32, 1, 1},
-        {},
-        std::nullopt,
-        false,
-        {});
+    auto output = mxfp8_sim_kernel()({source}, {source.shape()}, {mlx::core::float16}, {size, 1, 1}, {32, 1, 1}, {},
+                                     std::nullopt, false, {});
     return std::move(output.front());
 }
 
 array mlx_mxfp4_e4m3_scale_sim(const array& input) {
-    auto source = input.dtype() == mlx::core::float16
-        ? input
-        : mlx::core::astype(input, mlx::core::float16);
+    auto source = input.dtype() == mlx::core::float16 ? input : mlx::core::astype(input, mlx::core::float16);
     source = mlx::core::contiguous(std::move(source));
     if (source.size() == 0 || source.shape(-1) % 16 != 0 ||
-        source.size() >
-            static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        throw std::invalid_argument(
-            "MXFP4 E4M3-scale simulation expects nonempty [...,16*n]");
+        source.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::invalid_argument("MXFP4 E4M3-scale simulation expects nonempty [...,16*n]");
     }
     const int groups = static_cast<int>(source.size() / 16);
-    auto output = mxfp4_e4m3_scale_sim_kernel()(
-        {source},
-        {source.shape()},
-        {mlx::core::float16},
-        {groups * 32, 1, 1},
-        {32, 1, 1},
-        {},
-        std::nullopt,
-        false,
-        {});
+    auto output = mxfp4_e4m3_scale_sim_kernel()({source}, {source.shape()}, {mlx::core::float16}, {groups * 32, 1, 1},
+                                                {32, 1, 1}, {}, std::nullopt, false, {});
     return std::move(output.front());
 }
 
 array mlx_weighted_rms(const array& input, const array& norm_weight, float eps) {
-    if (!input.ndim() || input.shape(-1) <= 0 || !input.size()
-        || norm_weight.shape() != Shape{input.shape(-1)} || !std::isfinite(eps) || eps <= 0.f
-        || (input.dtype() != mlx::core::float16 && input.dtype() != mlx::core::bfloat16 && input.dtype() != mlx::core::float32)
-        || (norm_weight.dtype() != mlx::core::float16 && norm_weight.dtype() != mlx::core::bfloat16 && norm_weight.dtype() != mlx::core::float32))
+    if (!input.ndim() || input.shape(-1) <= 0 || !input.size() || norm_weight.shape() != Shape{input.shape(-1)} ||
+        !std::isfinite(eps) || eps <= 0.f ||
+        (input.dtype() != mlx::core::float16 && input.dtype() != mlx::core::bfloat16 &&
+         input.dtype() != mlx::core::float32) ||
+        (norm_weight.dtype() != mlx::core::float16 && norm_weight.dtype() != mlx::core::bfloat16 &&
+         norm_weight.dtype() != mlx::core::float32))
         throw std::invalid_argument("invalid weighted RMS normalization input");
     const int width = input.shape(-1);
     const auto rows = input.size() / width;
@@ -1510,92 +1396,59 @@ array mlx_weighted_rms(const array& input, const array& norm_weight, float eps) 
     auto source = mlx::core::astype(input, mlx::core::float32);
     auto squares = source * source;
     auto means = mlx::core::reshape(mlx::core::mean(squares, -1, true), {-1});
-    return weighted_rms_apply_kernel()({flat, means, norm_weight, array({eps}, mlx::core::float32)},
-        {input.shape()}, {input.dtype()}, {input.shape(-1), int(means.size()), 1},
-        {std::min(256, input.shape(-1)), 1, 1}, {{"K", input.shape(-1)}, {"T", input.dtype()}},
-        std::nullopt, false, {}).front();
+    return weighted_rms_apply_kernel()({flat, means, norm_weight, array({eps}, mlx::core::float32)}, {input.shape()},
+                                       {input.dtype()}, {input.shape(-1), int(means.size()), 1},
+                                       {std::min(256, input.shape(-1)), 1, 1},
+                                       {{"K", input.shape(-1)}, {"T", input.dtype()}}, std::nullopt, false, {})
+        .front();
 }
 
-array mlx_weighted_rms_rope_mxfp8_sim(
-    const array& input,
-    const array& norm_weight,
-    float eps,
-    int rotary_dimension,
-    const array& cosine,
-    const array& sine) {
-    if (input.ndim() < 2 || input.shape(-1) <= 0 ||
-        norm_weight.shape() != Shape{input.shape(-1)} ||
+array mlx_weighted_rms_rope_mxfp8_sim(const array& input, const array& norm_weight, float eps, int rotary_dimension,
+                                      const array& cosine, const array& sine) {
+    if (input.ndim() < 2 || input.shape(-1) <= 0 || norm_weight.shape() != Shape{input.shape(-1)} ||
         !std::isfinite(eps) || eps <= 0.0f) {
-        throw std::invalid_argument(
-            "invalid weighted RMS/RoPE/MXFP8 preparation input");
+        throw std::invalid_argument("invalid weighted RMS/RoPE/MXFP8 preparation input");
     }
     const auto reference = [&] {
         auto result = mlx_weighted_rms(input, norm_weight, eps);
-        result = tyloi::metal::ops::adjacent_rope(
-            result,
-            rotary_dimension,
-            cosine,
-            sine);
+        result = tyloi::metal::ops::adjacent_rope(result, rotary_dimension, cosine, sine);
         return mlx_mxfp8_sim(result);
     };
 
-    const bool activation16 =
-        input.dtype() == mlx::core::float16 ||
-        input.dtype() == mlx::core::bfloat16;
-    if (!fused_mxfp8_prepare_enabled() || input.ndim() != 3 ||
-        input.shape(-1) != 512 || rotary_dimension != 64 ||
+    const bool activation16 = input.dtype() == mlx::core::float16 || input.dtype() == mlx::core::bfloat16;
+    if (!fused_mxfp8_prepare_enabled() || input.ndim() != 3 || input.shape(-1) != 512 || rotary_dimension != 64 ||
         !activation16) {
         return reference();
     }
     const int tokens = input.shape(1);
-    if (tokens <= 0 || cosine.shape() != sine.shape() ||
-        cosine.shape() != Shape{tokens, rotary_dimension / 2}) {
-        throw std::invalid_argument(
-            "invalid fused weighted RMS/RoPE/MXFP8 preparation input");
+    if (tokens <= 0 || cosine.shape() != sine.shape() || cosine.shape() != Shape{tokens, rotary_dimension / 2}) {
+        throw std::invalid_argument("invalid fused weighted RMS/RoPE/MXFP8 preparation input");
     }
     auto source = mlx::core::contiguous(input);
-    auto weight = mlx::core::contiguous(
-        mlx::core::astype(norm_weight, mlx::core::float32));
-    auto cos_values = mlx::core::contiguous(
-        mlx::core::astype(cosine, mlx::core::float32));
-    auto sin_values = mlx::core::contiguous(
-        mlx::core::astype(sine, mlx::core::float32));
+    auto weight = mlx::core::contiguous(mlx::core::astype(norm_weight, mlx::core::float32));
+    auto cos_values = mlx::core::contiguous(mlx::core::astype(cosine, mlx::core::float32));
+    auto sin_values = mlx::core::contiguous(mlx::core::astype(sine, mlx::core::float32));
     const auto rows_size = source.size() / 512u;
-    if (rows_size > static_cast<std::size_t>(
-            std::numeric_limits<int>::max() / 256)) {
-        throw std::invalid_argument(
-            "fused weighted RMS/RoPE/MXFP8 row count exceeds Metal limits");
+    if (rows_size > static_cast<std::size_t>(std::numeric_limits<int>::max() / 256)) {
+        throw std::invalid_argument("fused weighted RMS/RoPE/MXFP8 row count exceeds Metal limits");
     }
     const int rows = static_cast<int>(rows_size);
     const array params({eps}, mlx::core::float32);
-    auto outputs = weighted_rms_rope_mxfp8_sim_kernel()(
-        {source, cos_values, sin_values, weight, params},
-        {source.shape()},
-        {mlx::core::float16},
-        {rows * 256, 1, 1},
-        {256, 1, 1},
-        {
-            {"T", source.dtype()},
-            {"DIM", 512},
-            {"ROTARY", rotary_dimension},
-            {"PAIRS", rotary_dimension / 2},
-        },
-        std::nullopt,
-        false,
-        {});
+    auto outputs =
+        weighted_rms_rope_mxfp8_sim_kernel()({source, cos_values, sin_values, weight, params}, {source.shape()},
+                                             {mlx::core::float16}, {rows * 256, 1, 1}, {256, 1, 1},
+                                             {
+                                                 {"T", source.dtype()},
+                                                 {"DIM", 512},
+                                                 {"ROTARY", rotary_dimension},
+                                                 {"PAIRS", rotary_dimension / 2},
+                                             },
+                                             std::nullopt, false, {});
     return std::move(outputs.front());
 }
 
-MlxMxWeight::MlxMxWeight(
-    array values,
-    array scales,
-    int bits,
-    int input_size,
-    int output_size)
-    : values_(std::move(values)),
-      scales_(std::move(scales)),
-      bits_(bits),
-      input_size_(input_size),
+MlxMxWeight::MlxMxWeight(array values, array scales, int bits, int input_size, int output_size)
+    : values_(std::move(values)), scales_(std::move(scales)), bits_(bits), input_size_(input_size),
       output_size_(output_size) {
     if (bits_ == 4) {
         mxfp8_scale_row_block_size_ = 1;
@@ -1614,38 +1467,28 @@ MlxMxWeight::MlxMxWeight(
             (output_size_ + 127) / 128,
             input_size_ / 128,
         };
-        if (input_size_ % 128 == 0 &&
-            scales_.shape() == block128_shape) {
+        if (input_size_ % 128 == 0 && scales_.shape() == block128_shape) {
             mxfp8_scale_row_block_size_ = 128;
             mxfp8_scale_column_block_size_ = 128;
-        } else if (input_size_ % 32 == 0 &&
-                   scales_.shape() == block32_shape) {
+        } else if (input_size_ % 32 == 0 && scales_.shape() == block32_shape) {
             mxfp8_scale_row_block_size_ = 32;
             mxfp8_scale_column_block_size_ = 32;
-        } else if (input_size_ % 32 == 0 &&
-                   scales_.shape() == row1x32_shape) {
+        } else if (input_size_ % 32 == 0 && scales_.shape() == row1x32_shape) {
             mxfp8_scale_row_block_size_ = 1;
             mxfp8_scale_column_block_size_ = 32;
         } else {
-            throw std::invalid_argument(
-                "unsupported MXFP8 scale block geometry");
+            throw std::invalid_argument("unsupported MXFP8 scale block geometry");
         }
     }
     tyloi::weights::observe_weight(tyloi::metal::tensor(values_));
     tyloi::weights::observe_weight(tyloi::metal::tensor(scales_));
 }
 
-MlxMxWeight MlxMxWeight::from_blob(
-    std::string_view dtype,
-    const std::vector<std::uint8_t>& blob) {
-    return from_blob(
-        dtype,
-        std::span<const std::uint8_t>(blob));
+MlxMxWeight MlxMxWeight::from_blob(std::string_view dtype, const std::vector<std::uint8_t>& blob) {
+    return from_blob(dtype, std::span<const std::uint8_t>(blob));
 }
 
-MlxMxWeight MlxMxWeight::from_blob(
-    std::string_view dtype,
-    std::span<const std::uint8_t> blob) {
+MlxMxWeight MlxMxWeight::from_blob(std::string_view dtype, std::span<const std::uint8_t> blob) {
     if (!is_mx_dtype(dtype)) {
         throw std::runtime_error("unsupported MX MFQ dtype: " + std::string(dtype));
     }
@@ -1671,70 +1514,49 @@ MlxMxWeight MlxMxWeight::from_blob(
     const auto output_size = checked_dimension(rows, "output size");
     const auto input_size = checked_dimension(columns, "input size");
     const auto expected_storage_columns = bits == 4 ? columns / 2 : columns;
-    const bool valid_mxfp4_scales = bits == 4 &&
-        scale_rows == rows && scale_columns == columns / 32;
-    const bool valid_mxfp8_scales = bits == 8 && (
-        (columns % 128 == 0 &&
-         scale_rows == (rows + 127) / 128 &&
-         scale_columns == columns / 128) ||
-        (scale_rows == (rows + 31) / 32 &&
-         scale_columns == columns / 32) ||
-        (scale_rows == rows && scale_columns == columns / 32));
-    if (columns % 32 != 0 ||
-        storage_rows != rows ||
-        storage_columns != expected_storage_columns ||
+    const bool valid_mxfp4_scales = bits == 4 && scale_rows == rows && scale_columns == columns / 32;
+    const bool valid_mxfp8_scales =
+        bits == 8 && ((columns % 128 == 0 && scale_rows == (rows + 127) / 128 && scale_columns == columns / 128) ||
+                      (scale_rows == (rows + 31) / 32 && scale_columns == columns / 32) ||
+                      (scale_rows == rows && scale_columns == columns / 32));
+    if (columns % 32 != 0 || storage_rows != rows || storage_columns != expected_storage_columns ||
         (!valid_mxfp4_scales && !valid_mxfp8_scales)) {
         throw std::runtime_error("invalid MX MFQ block geometry");
     }
-    const auto value_count = checked_product(
-        storage_rows, storage_columns, "value byte count");
-    const auto scale_count = checked_product(
-        scale_rows, scale_columns, "scale byte count");
+    const auto value_count = checked_product(storage_rows, storage_columns, "value byte count");
+    const auto scale_count = checked_product(scale_rows, scale_columns, "scale byte count");
     auto values = cursor.bytes(value_count, "values");
     auto scales = cursor.bytes(scale_count, "scales");
     if (cursor.remaining() != 0) {
         throw std::runtime_error("trailing bytes in MX MFQ tensor");
     }
-    return MlxMxWeight(
-        make_array(
-            values,
-            Shape{
-                checked_dimension(storage_rows, "storage rows"),
-                checked_dimension(storage_columns, "storage columns"),
-            }),
-        make_array(
-            scales,
-            Shape{
-                checked_dimension(scale_rows, "scale rows"),
-                checked_dimension(scale_columns, "scale columns"),
-            }),
-        bits,
-        input_size,
-        output_size);
+    return MlxMxWeight(make_array(values,
+                                  Shape{
+                                      checked_dimension(storage_rows, "storage rows"),
+                                      checked_dimension(storage_columns, "storage columns"),
+                                  }),
+                       make_array(scales,
+                                  Shape{
+                                      checked_dimension(scale_rows, "scale rows"),
+                                      checked_dimension(scale_columns, "scale columns"),
+                                  }),
+                       bits, input_size, output_size);
 }
 
-MlxMxWeight MlxMxWeight::from_arrays(
-    std::string_view dtype,
-    array values,
-    array scales,
-    int input_size,
-    int output_size) {
+MlxMxWeight MlxMxWeight::from_arrays(std::string_view dtype, array values, array scales, int input_size,
+                                     int output_size) {
     if (!is_mx_dtype(dtype) || input_size <= 0 || output_size <= 0) {
         throw std::invalid_argument("invalid MX array geometry");
     }
     const int bits = dtype == "MXFP4" ? 4 : 8;
-    if ((bits == 4 && input_size % 32 != 0) ||
-        (bits == 8 && input_size % 32 != 0) ||
-        values.dtype() != mlx::core::uint8 ||
-        scales.dtype() != mlx::core::uint8 ||
-        !values.flags().row_contiguous ||
+    if ((bits == 4 && input_size % 32 != 0) || (bits == 8 && input_size % 32 != 0) ||
+        values.dtype() != mlx::core::uint8 || scales.dtype() != mlx::core::uint8 || !values.flags().row_contiguous ||
         !scales.flags().row_contiguous) {
         throw std::invalid_argument("invalid MX packed arrays");
     }
-    const auto expected_values = checked_product(
-        static_cast<std::uint64_t>(output_size),
-        static_cast<std::uint64_t>(bits == 4 ? input_size / 2 : input_size),
-        "array value byte count");
+    const auto expected_values =
+        checked_product(static_cast<std::uint64_t>(output_size),
+                        static_cast<std::uint64_t>(bits == 4 ? input_size / 2 : input_size), "array value byte count");
     const Shape expected_values_shape{
         output_size,
         bits == 4 ? input_size / 2 : input_size,
@@ -1763,8 +1585,7 @@ MlxMxWeight MlxMxWeight::from_arrays(
         if (bits == 4 && scales.shape() == mxfp4_scale_shape) {
             return mxfp4_scale_shape;
         }
-        if (bits == 8 && input_size % 128 == 0 &&
-            scales.shape() == block128_scale_shape) {
+        if (bits == 8 && input_size % 128 == 0 && scales.shape() == block128_scale_shape) {
             return block128_scale_shape;
         }
         if (bits == 8 && scales.shape() == block32_scale_shape) {
@@ -1782,8 +1603,7 @@ MlxMxWeight MlxMxWeight::from_arrays(
         if (bits == 8 && scales.size() == shape_size(block32_scale_shape)) {
             return block32_scale_shape;
         }
-        if (bits == 8 && input_size % 128 == 0 &&
-            scales.size() == shape_size(block128_scale_shape)) {
+        if (bits == 8 && input_size % 128 == 0 && scales.size() == shape_size(block128_scale_shape)) {
             return block128_scale_shape;
         }
         if (bits == 8 && scales.size() == shape_size(row1x32_scale_shape)) {
@@ -1796,9 +1616,7 @@ MlxMxWeight MlxMxWeight::from_arrays(
         throw std::invalid_argument("MX packed array size mismatch");
     }
 
-    const bool canonical_shapes =
-        values.shape() == expected_values_shape &&
-        scales.shape() == *scale_shape;
+    const bool canonical_shapes = values.shape() == expected_values_shape && scales.shape() == *scale_shape;
     const bool flat_storage = values.ndim() == 1 && scales.ndim() == 1;
     if (!canonical_shapes && !flat_storage) {
         throw std::invalid_argument("MX packed array shape mismatch");
@@ -1807,17 +1625,10 @@ MlxMxWeight MlxMxWeight::from_arrays(
     // Only that unambiguous storage contract may be reshaped. A transposed or
     // otherwise malformed matrix with the same element count is rejected.
     if (flat_storage) {
-        values = mlx::core::reshape(
-            std::move(values), expected_values_shape);
-        scales = mlx::core::reshape(
-            std::move(scales), *scale_shape);
+        values = mlx::core::reshape(std::move(values), expected_values_shape);
+        scales = mlx::core::reshape(std::move(scales), *scale_shape);
     }
-    return MlxMxWeight(
-        std::move(values),
-        std::move(scales),
-        bits,
-        input_size,
-        output_size);
+    return MlxMxWeight(std::move(values), std::move(scales), bits, input_size, output_size);
 }
 
 array MlxMxWeight::dequantize(Dtype dtype) const {
@@ -1825,43 +1636,21 @@ array MlxMxWeight::dequantize(Dtype dtype) const {
         throw std::runtime_error("MX dequantization requires float16 or float32");
     }
     if (bits_ == 8 && mxfp8_scale_row_block_size_ == 1) {
-        auto packed = mlx::core::reshape(
-            mlx::core::view(values_, mlx::core::uint32),
-            Shape{output_size_, input_size_ / 4});
-        return mlx::core::dequantize(
-            packed,
-            scales_,
-            std::nullopt,
-            32,
-            8,
-            "mxfp8",
-            std::nullopt,
-            dtype);
+        auto packed =
+            mlx::core::reshape(mlx::core::view(values_, mlx::core::uint32), Shape{output_size_, input_size_ / 4});
+        return mlx::core::dequantize(packed, scales_, std::nullopt, 32, 8, "mxfp8", std::nullopt, dtype);
     }
-    const auto elements = checked_product(
-        static_cast<std::uint64_t>(output_size_),
-        static_cast<std::uint64_t>(input_size_),
-        "dequantization grid");
+    const auto elements = checked_product(static_cast<std::uint64_t>(output_size_),
+                                          static_cast<std::uint64_t>(input_size_), "dequantization grid");
     if (elements > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         throw std::runtime_error("MX dequantization grid exceeds MLX limits");
     }
     const auto work_items = bits_ == 8 ? elements / 4 : elements;
     auto outputs = mx_dequantize_kernel()(
-        {values_, scales_, values_},
-        {Shape{output_size_, input_size_}},
-        {dtype},
-        {static_cast<int>(work_items), 1, 1},
+        {values_, scales_, values_}, {Shape{output_size_, input_size_}}, {dtype}, {static_cast<int>(work_items), 1, 1},
         {std::min(256, static_cast<int>(work_items)), 1, 1},
-        templates(
-            dtype,
-            bits_,
-            input_size_,
-            output_size_,
-            mxfp8_scale_row_block_size_,
-            mxfp8_scale_column_block_size_),
-        std::nullopt,
-        false,
-        {});
+        templates(dtype, bits_, input_size_, output_size_, mxfp8_scale_row_block_size_, mxfp8_scale_column_block_size_),
+        std::nullopt, false, {});
     return std::move(outputs.front());
 }
 
@@ -1876,57 +1665,35 @@ array MlxMxWeight::matmul(const array& input) const {
     Shape output_shape = input.shape();
     output_shape.back() = output_size_;
     auto source = input;
-    if (source.dtype() != mlx::core::float16 &&
-        source.dtype() != mlx::core::float32) {
+    if (source.dtype() != mlx::core::float16 && source.dtype() != mlx::core::float32) {
         source = mlx::core::astype(source, mlx::core::float16);
     }
-    source = mlx::core::reshape(
-        source,
-        Shape{static_cast<int>(rows), input_size_});
-    if (bits_ == 8 &&
-        mxfp8_scale_row_block_size_ == 1) {
-        auto packed = mlx::core::reshape(
-            mlx::core::view(values_, mlx::core::uint32),
-            Shape{output_size_, input_size_ / 4});
-        auto result = mlx::core::quantized_matmul(
-            std::move(source),
-            std::move(packed),
-            scales_,
-            std::nullopt,
-            true,
-            32,
-            8,
-            "mxfp8");
+    source = mlx::core::reshape(source, Shape{static_cast<int>(rows), input_size_});
+    if (bits_ == 8 && mxfp8_scale_row_block_size_ == 1) {
+        auto packed =
+            mlx::core::reshape(mlx::core::view(values_, mlx::core::uint32), Shape{output_size_, input_size_ / 4});
+        auto result = mlx::core::quantized_matmul(std::move(source), std::move(packed), scales_, std::nullopt, true, 32,
+                                                  8, "mxfp8");
         return mlx::core::reshape(std::move(result), std::move(output_shape));
     }
-    const auto* mxfp8_small_m_layout =
-        std::getenv("TYLOINFER_METAL_MXFP8_SMALL_M_LAYOUT");
+    const auto* mxfp8_small_m_layout = std::getenv("TYLOINFER_METAL_MXFP8_SMALL_M_LAYOUT");
     const bool exact_mxfp8_small_m =
-        rows >= 1 && rows <= 6 && bits_ == 8 &&
-        input_size_ % 256 == 0 &&
-        (mxfp8_small_m_layout == nullptr ||
-         std::strcmp(mxfp8_small_m_layout, "legacy") != 0);
+        rows >= 1 && rows <= 6 && bits_ == 8 && input_size_ % 256 == 0 &&
+        (mxfp8_small_m_layout == nullptr || std::strcmp(mxfp8_small_m_layout, "legacy") != 0);
     if (exact_mxfp8_small_m) {
         const auto dtype = source.dtype();
-        auto outputs = mxfp8_small_m_exact_kernel()(
-            {values_, scales_, std::move(source)},
-            {Shape{static_cast<int>(rows), output_size_}},
-            {dtype},
-            {32, ((output_size_ + 7) / 8) * 2, 1},
-            {32, 2, 1},
-            {
-                {"M", static_cast<int>(rows)},
-                {"K", input_size_},
-                {"N", output_size_},
-                {"SCALE_ROWS", mxfp8_scale_row_block_size_},
-                {"SCALE_COLUMNS", mxfp8_scale_column_block_size_},
-            },
-            std::nullopt,
-            false,
-            {});
-        return mlx::core::reshape(
-            std::move(outputs.front()),
-            std::move(output_shape));
+        auto outputs = mxfp8_small_m_exact_kernel()({values_, scales_, std::move(source)},
+                                                    {Shape{static_cast<int>(rows), output_size_}}, {dtype},
+                                                    {32, ((output_size_ + 7) / 8) * 2, 1}, {32, 2, 1},
+                                                    {
+                                                        {"M", static_cast<int>(rows)},
+                                                        {"K", input_size_},
+                                                        {"N", output_size_},
+                                                        {"SCALE_ROWS", mxfp8_scale_row_block_size_},
+                                                        {"SCALE_COLUMNS", mxfp8_scale_column_block_size_},
+                                                    },
+                                                    std::nullopt, false, {});
+        return mlx::core::reshape(std::move(outputs.front()), std::move(output_shape));
     }
     if (rows >= 64) {
         auto dense = dequantize(source.dtype());
@@ -1935,98 +1702,60 @@ array MlxMxWeight::matmul(const array& input) const {
     }
 
     const bool gemv = rows == 1;
-    const auto* small_m_layout =
-        std::getenv("TYLOINFER_METAL_MX_SMALL_M_LAYOUT");
-    const bool small_m =
-        rows >= 2 && rows <= 6 &&
-        source.dtype() == mlx::core::float16 &&
-        (small_m_layout == nullptr ||
-         std::strcmp(small_m_layout, "scalar") != 0);
+    const auto* small_m_layout = std::getenv("TYLOINFER_METAL_MX_SMALL_M_LAYOUT");
+    const bool small_m = rows >= 2 && rows <= 6 && source.dtype() == mlx::core::float16 &&
+                         (small_m_layout == nullptr || std::strcmp(small_m_layout, "scalar") != 0);
     constexpr int small_m_k_lanes = 8;
     constexpr int small_m_simd_groups = 2;
-    const int small_m_outputs_per_threadgroup =
-        small_m_simd_groups * 32 / small_m_k_lanes;
+    const int small_m_outputs_per_threadgroup = small_m_simd_groups * 32 / small_m_k_lanes;
     const bool mxfp8_gemv =
-        gemv && bits_ == 8 && source.dtype() == mlx::core::float16
-        && mxfp8_scale_column_block_size_ == 128;
+        gemv && bits_ == 8 && source.dtype() == mlx::core::float16 && mxfp8_scale_column_block_size_ == 128;
     const int tile_rows = rows <= 6 ? static_cast<int>(rows) : 8;
-    const auto row_tiles = (rows + static_cast<std::size_t>(tile_rows) - 1) /
-        static_cast<std::size_t>(tile_rows);
-    const auto grid_x = mxfp8_gemv
-        ? static_cast<std::size_t>((output_size_ + 15) / 16) * 128
-        : gemv
-        ? static_cast<std::size_t>((output_size_ + 7) / 8) * 64
-        : small_m
-        ? row_tiles * static_cast<std::size_t>(small_m_simd_groups * 32)
-        : row_tiles * static_cast<std::size_t>(output_size_) * 32;
-    const auto grid_y = small_m
-        ? static_cast<std::size_t>(
-              (output_size_ + small_m_outputs_per_threadgroup - 1) /
-              small_m_outputs_per_threadgroup)
-        : std::size_t{1};
+    const auto row_tiles = (rows + static_cast<std::size_t>(tile_rows) - 1) / static_cast<std::size_t>(tile_rows);
+    const auto grid_x = mxfp8_gemv ? static_cast<std::size_t>((output_size_ + 15) / 16) * 128
+                        : gemv     ? static_cast<std::size_t>((output_size_ + 7) / 8) * 64
+                        : small_m  ? row_tiles * static_cast<std::size_t>(small_m_simd_groups * 32)
+                                   : row_tiles * static_cast<std::size_t>(output_size_) * 32;
+    const auto grid_y = small_m ? static_cast<std::size_t>((output_size_ + small_m_outputs_per_threadgroup - 1) /
+                                                           small_m_outputs_per_threadgroup)
+                                : std::size_t{1};
     if (grid_x > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
         grid_y > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         throw std::runtime_error("MX Metal grid exceeds MLX limits");
     }
-    const auto& kernel = mxfp8_gemv
-        ? mxfp8_gemv_kernel()
-        : gemv
-        ? mx_gemv_kernel()
-        : small_m
-        ? mx_small_m_kernel()
-        : mx_matmul_kernel();
-    auto template_arguments = templates(
-        source.dtype(),
-        bits_,
-        input_size_,
-        output_size_,
-        mxfp8_scale_row_block_size_,
-        mxfp8_scale_column_block_size_,
-        tile_rows);
+    const auto& kernel = mxfp8_gemv ? mxfp8_gemv_kernel()
+                         : gemv     ? mx_gemv_kernel()
+                         : small_m  ? mx_small_m_kernel()
+                                    : mx_matmul_kernel();
+    auto template_arguments = templates(source.dtype(), bits_, input_size_, output_size_, mxfp8_scale_row_block_size_,
+                                        mxfp8_scale_column_block_size_, tile_rows);
     if (small_m) {
         template_arguments.emplace_back("K_LANES", small_m_k_lanes);
-        template_arguments.emplace_back(
-            "SIMD_GROUPS", small_m_simd_groups);
+        template_arguments.emplace_back("SIMD_GROUPS", small_m_simd_groups);
     }
-    auto outputs = kernel(
-        {values_, scales_, source},
-        {Shape{static_cast<int>(rows), output_size_}},
-        {source.dtype()},
-        {static_cast<int>(grid_x), static_cast<int>(grid_y), 1},
-        {
-            mxfp8_gemv
-                ? 128
-                : (small_m
-                       ? small_m_simd_groups * 32
-                       : (gemv ? 64 : 32)),
-            1,
-            1,
-        },
-        std::move(template_arguments),
-        std::nullopt,
-        false,
-        {});
+    auto outputs = kernel({values_, scales_, source}, {Shape{static_cast<int>(rows), output_size_}}, {source.dtype()},
+                          {static_cast<int>(grid_x), static_cast<int>(grid_y), 1},
+                          {
+                              mxfp8_gemv ? 128 : (small_m ? small_m_simd_groups * 32 : (gemv ? 64 : 32)),
+                              1,
+                              1,
+                          },
+                          std::move(template_arguments), std::nullopt, false, {});
     return mlx::core::reshape(std::move(outputs.front()), std::move(output_shape));
 }
 
-std::vector<array> MlxMxWeight::projection_group_matmul(
-    std::span<const MlxMxWeight> weights,
-    const array& input) {
+std::vector<array> MlxMxWeight::projection_group_matmul(std::span<const MlxMxWeight> weights, const array& input) {
     if (weights.size() < 2 || weights.size() > 14) {
-        throw std::invalid_argument(
-            "MXFP8 projection group requires two through fourteen weights");
+        throw std::invalid_argument("MXFP8 projection group requires two through fourteen weights");
     }
     const int input_size = weights.front().input_size_;
     if (input.ndim() == 0 || input.shape(-1) != input_size ||
-        (input.dtype() != mlx::core::float16 &&
-         input.dtype() != mlx::core::bfloat16)) {
-        throw std::invalid_argument(
-            "MXFP8 projection group requires a matching FP16/BF16 input");
+        (input.dtype() != mlx::core::float16 && input.dtype() != mlx::core::bfloat16)) {
+        throw std::invalid_argument("MXFP8 projection group requires a matching FP16/BF16 input");
     }
     const auto rows = input.size() / static_cast<std::size_t>(input_size);
     if (rows < 1 || rows > 6) {
-        throw std::invalid_argument(
-            "MXFP8 projection group supports one through six rows");
+        throw std::invalid_argument("MXFP8 projection group supports one through six rows");
     }
 
     std::vector<int> output_sizes;
@@ -2034,32 +1763,26 @@ std::vector<array> MlxMxWeight::projection_group_matmul(
     int total_output = 0;
     int total_tiles = 0;
     for (const auto& weight : weights) {
-        if (weight.bits_ != 8 || weight.input_size_ != input_size ||
-            weight.mxfp8_scale_column_block_size_ != 32) {
-            throw std::invalid_argument(
-                "MXFP8 projection group requires native column-32 scales");
+        if (weight.bits_ != 8 || weight.input_size_ != input_size || weight.mxfp8_scale_column_block_size_ != 32) {
+            throw std::invalid_argument("MXFP8 projection group requires native column-32 scales");
         }
-        total_output = checked_dimension(
-            static_cast<std::uint64_t>(total_output) +
-                static_cast<std::uint64_t>(weight.output_size_),
-            "MXFP8 projection-group output width");
-        total_tiles = checked_dimension(
-            static_cast<std::uint64_t>(total_tiles) +
-                static_cast<std::uint64_t>((weight.output_size_ + 7) / 8),
-            "MXFP8 projection-group tile count");
+        total_output = checked_dimension(static_cast<std::uint64_t>(total_output) +
+                                             static_cast<std::uint64_t>(weight.output_size_),
+                                         "MXFP8 projection-group output width");
+        total_tiles = checked_dimension(static_cast<std::uint64_t>(total_tiles) +
+                                            static_cast<std::uint64_t>((weight.output_size_ + 7) / 8),
+                                        "MXFP8 projection-group tile count");
         output_sizes.push_back(weight.output_size_);
     }
 
     Shape prefix(input.shape().begin(), input.shape().end() - 1);
     const bool preserve_bf16 = input.dtype() == mlx::core::bfloat16;
-    auto source = mlx::core::contiguous(mlx::core::reshape(
-        preserve_bf16
-            ? mlx::core::astype(input, mlx::core::float16)
-            : input,
-        Shape{
-            checked_dimension(rows, "MXFP8 projection-group row count"),
-            input_size,
-        }));
+    auto source =
+        mlx::core::contiguous(mlx::core::reshape(preserve_bf16 ? mlx::core::astype(input, mlx::core::float16) : input,
+                                                 Shape{
+                                                     checked_dimension(rows, "MXFP8 projection-group row count"),
+                                                     input_size,
+                                                 }));
     std::vector<array> inputs;
     inputs.reserve(weights.size() * 2 + 1);
     std::vector<std::pair<std::string, mlx::core::fast::TemplateArg>> arguments{
@@ -2069,9 +1792,7 @@ std::vector<array> MlxMxWeight::projection_group_matmul(
     };
     int output_offset = 0;
     int tile_offset = 0;
-    for (std::size_t projection = 0;
-         projection < weights.size();
-         ++projection) {
+    for (std::size_t projection = 0; projection < weights.size(); ++projection) {
         const auto& weight = weights[projection];
         const auto name = "P" + std::to_string(projection) + "_";
         inputs.push_back(weight.values_);
@@ -2085,19 +1806,15 @@ std::vector<array> MlxMxWeight::projection_group_matmul(
         arguments.emplace_back(name + "TILE_END", tile_offset);
     }
     inputs.push_back(std::move(source));
-    auto combined = mxfp8_projection_group_kernel(weights.size())(
-        std::move(inputs),
-        {Shape{
-            checked_dimension(rows, "MXFP8 projection-group row count"),
-            total_output,
-        }},
-        {mlx::core::float16},
-        {32, total_tiles * 2, 1},
-        {32, 2, 1},
-        std::move(arguments),
-        std::nullopt,
-        false,
-        {}).front();
+    auto combined =
+        mxfp8_projection_group_kernel(weights.size())(std::move(inputs),
+                                                      {Shape{
+                                                          checked_dimension(rows, "MXFP8 projection-group row count"),
+                                                          total_output,
+                                                      }},
+                                                      {mlx::core::float16}, {32, total_tiles * 2, 1}, {32, 2, 1},
+                                                      std::move(arguments), std::nullopt, false, {})
+            .front();
     if (preserve_bf16) {
         // Preserve the model boundary once for the whole projection group;
         // casting every sliced output independently would reintroduce one
@@ -2111,79 +1828,66 @@ std::vector<array> MlxMxWeight::projection_group_matmul(
     for (const int width : output_sizes) {
         auto shape = prefix;
         shape.push_back(width);
-        outputs.push_back(mlx::core::reshape(
-            mlx::core::slice(
-                combined,
-                Shape{0, offset},
-                Shape{
-                    checked_dimension(rows, "MXFP8 projection-group row count"),
-                    offset + width,
-                }),
-            std::move(shape)));
+        outputs.push_back(
+            mlx::core::reshape(mlx::core::slice(combined, Shape{0, offset},
+                                                Shape{
+                                                    checked_dimension(rows, "MXFP8 projection-group row count"),
+                                                    offset + width,
+                                                }),
+                               std::move(shape)));
         offset += width;
     }
     return outputs;
 }
 
-bool MlxMxWeight::supports_projection_pair_swiglu(
-    std::span<const MlxMxWeight> weights,
-    const array& input) noexcept {
+bool MlxMxWeight::supports_projection_pair_swiglu(std::span<const MlxMxWeight> weights, const array& input) noexcept {
     if (weights.size() != 2 || input.ndim() == 0 || input.size() == 0 ||
-        (input.dtype() != mlx::core::float16 && input.dtype() != mlx::core::bfloat16)) return false;
+        (input.dtype() != mlx::core::float16 && input.dtype() != mlx::core::bfloat16))
+        return false;
     const auto& gate = weights[0];
     const auto& up = weights[1];
     if (gate.bits_ != 8 || up.bits_ != 8 || gate.mxfp8_scale_column_block_size_ != 32 ||
         up.mxfp8_scale_column_block_size_ != 32 || gate.input_size_ != up.input_size_ ||
-        gate.output_size_ != up.output_size_ || input.shape(-1) != gate.input_size_) return false;
+        gate.output_size_ != up.output_size_ || input.shape(-1) != gate.input_size_)
+        return false;
     const auto rows = input.size() / static_cast<std::size_t>(gate.input_size_);
     return rows >= 1 && rows <= 6 && rows != 5;
 }
 
-array MlxMxWeight::projection_pair_swiglu(
-    std::span<const MlxMxWeight> weights,
-    const array& input,
-    float limit) {
+array MlxMxWeight::projection_pair_swiglu(std::span<const MlxMxWeight> weights, const array& input, float limit) {
     if (!supports_projection_pair_swiglu(weights, input) || !std::isfinite(limit) || limit < 0.f)
         throw std::invalid_argument("invalid native column-32 MXFP8 SwiGLU pair");
     const auto& gate = weights[0];
     const auto& up = weights[1];
     const int rows = static_cast<int>(input.size() / gate.input_size_);
-    auto source = mlx::core::contiguous(mlx::core::reshape(
-        mlx::core::astype(input, mlx::core::float16), Shape{rows, gate.input_size_}));
-    const int grid = checked_dimension(
-        ((static_cast<std::uint64_t>(gate.output_size_) + 3) / 4) * 64,
-        "MXFP8 SwiGLU pair grid");
+    auto source = mlx::core::contiguous(
+        mlx::core::reshape(mlx::core::astype(input, mlx::core::float16), Shape{rows, gate.input_size_}));
+    const int grid =
+        checked_dimension(((static_cast<std::uint64_t>(gate.output_size_) + 3) / 4) * 64, "MXFP8 SwiGLU pair grid");
     auto output = mxfp8_block32_pair_swiglu_kernel()(
-        {gate.values_, gate.scales_, up.values_, up.scales_, source, array({limit}, mlx::core::float32)},
-        {Shape{rows, gate.output_size_}}, {input.dtype()},
-        {grid, 1, 1}, {64, 1, 1},
-        {{"M", rows}, {"K", gate.input_size_}, {"OUT", gate.output_size_}, {"T", input.dtype()},
-         {"GS_ROWS", gate.mxfp8_scale_row_block_size_}, {"US_ROWS", up.mxfp8_scale_row_block_size_}},
-        std::nullopt, false, {}).front();
+                      {gate.values_, gate.scales_, up.values_, up.scales_, source, array({limit}, mlx::core::float32)},
+                      {Shape{rows, gate.output_size_}}, {input.dtype()}, {grid, 1, 1}, {64, 1, 1},
+                      {{"M", rows},
+                       {"K", gate.input_size_},
+                       {"OUT", gate.output_size_},
+                       {"T", input.dtype()},
+                       {"GS_ROWS", gate.mxfp8_scale_row_block_size_},
+                       {"US_ROWS", up.mxfp8_scale_row_block_size_}},
+                      std::nullopt, false, {})
+                      .front();
     auto shape = input.shape();
     shape.back() = gate.output_size_;
     return mlx::core::reshape(std::move(output), std::move(shape));
 }
 
-array MlxMxWeight::grouped_row_matmul(
-    const array& input,
-    int group_count) const {
-    if (bits_ != 8 ||
-        group_count <= 0 ||
-        input.ndim() < 3 ||
-        input.shape(-2) != group_count ||
-        input.shape(-1) != input_size_ ||
-        output_size_ % group_count != 0 ||
-        input_size_ % 32 != 0) {
-        throw std::runtime_error(
-            "MXFP8 grouped-row matmul shape is incompatible");
+array MlxMxWeight::grouped_row_matmul(const array& input, int group_count) const {
+    if (bits_ != 8 || group_count <= 0 || input.ndim() < 3 || input.shape(-2) != group_count ||
+        input.shape(-1) != input_size_ || output_size_ % group_count != 0 || input_size_ % 32 != 0) {
+        throw std::runtime_error("MXFP8 grouped-row matmul shape is incompatible");
     }
     auto source = input;
-    if (source.dtype() != mlx::core::float16 &&
-        source.dtype() != mlx::core::float32) {
-        source = mlx::core::astype(
-            source,
-            mlx::core::float16);
+    if (source.dtype() != mlx::core::float16 && source.dtype() != mlx::core::float32) {
+        source = mlx::core::astype(source, mlx::core::float16);
     }
     const int output_per_group = output_size_ / group_count;
     std::size_t rows = 1;
@@ -2191,254 +1895,157 @@ array MlxMxWeight::grouped_row_matmul(
         rows *= static_cast<std::size_t>(source.shape(axis));
     }
     if (mxfp8_scale_row_block_size_ == 1) {
-        const auto* grouped_layout = std::getenv(
-            "TYLOINFER_METAL_MXFP8_GROUPED_PREFILL_LAYOUT");
-        if (grouped_layout != nullptr &&
-            std::string_view(grouped_layout) == "serial") {
-            auto packed = mlx::core::reshape(
-                mlx::core::view(values_, mlx::core::uint32),
-                Shape{output_size_, input_size_ / 4});
+        const auto* grouped_layout = std::getenv("TYLOINFER_METAL_MXFP8_GROUPED_PREFILL_LAYOUT");
+        if (grouped_layout != nullptr && std::string_view(grouped_layout) == "serial") {
+            auto packed =
+                mlx::core::reshape(mlx::core::view(values_, mlx::core::uint32), Shape{output_size_, input_size_ / 4});
             std::vector<array> pieces;
             pieces.reserve(static_cast<std::size_t>(group_count));
             for (int group = 0; group < group_count; ++group) {
-                pieces.push_back(mlx::core::quantized_matmul(
-                    mlx::core::take(
-                        source,
-                        group,
-                        source.ndim() - 2),
-                    mlx::core::slice(
-                        packed,
-                        Shape{group * output_per_group, 0},
-                        Shape{
-                            (group + 1) * output_per_group,
-                            input_size_ / 4,
-                        }),
-                    mlx::core::slice(
-                        scales_,
-                        Shape{group * output_per_group, 0},
-                        Shape{
-                            (group + 1) * output_per_group,
-                            input_size_ / 32,
-                        }),
-                    std::nullopt,
-                    true,
-                    32,
-                    8,
-                    "mxfp8"));
+                pieces.push_back(
+                    mlx::core::quantized_matmul(mlx::core::take(source, group, source.ndim() - 2),
+                                                mlx::core::slice(packed, Shape{group * output_per_group, 0},
+                                                                 Shape{
+                                                                     (group + 1) * output_per_group,
+                                                                     input_size_ / 4,
+                                                                 }),
+                                                mlx::core::slice(scales_, Shape{group * output_per_group, 0},
+                                                                 Shape{
+                                                                     (group + 1) * output_per_group,
+                                                                     input_size_ / 32,
+                                                                 }),
+                                                std::nullopt, true, 32, 8, "mxfp8"));
             }
-            return mlx::core::stack(
-                pieces,
-                input.ndim() - 2);
+            return mlx::core::stack(pieces, input.ndim() - 2);
         }
 
         // Present every logical output group to MLX as one batched native
         // MXFP8 QMM. This keeps the packed payload and native scale view
         // zero-copy while replacing N separate launches plus a stack node.
-        auto packed = mlx::core::reshape(
-            mlx::core::view(values_, mlx::core::uint32),
-            Shape{
-                group_count,
-                output_per_group,
-                input_size_ / 4,
-            });
-        auto scales = mlx::core::reshape(
-            scales_,
-            Shape{
-                group_count,
-                output_per_group,
-                input_size_ / 32,
-            });
+        auto packed = mlx::core::reshape(mlx::core::view(values_, mlx::core::uint32), Shape{
+                                                                                          group_count,
+                                                                                          output_per_group,
+                                                                                          input_size_ / 4,
+                                                                                      });
+        auto scales = mlx::core::reshape(scales_, Shape{
+                                                      group_count,
+                                                      output_per_group,
+                                                      input_size_ / 32,
+                                                  });
         auto grouped_source = mlx::core::contiguous(
-            mlx::core::transpose(
-                mlx::core::reshape(
-                    source,
-                    Shape{
-                        checked_dimension(rows, "grouped MXFP8 row count"),
-                        group_count,
-                        input_size_,
-                    }),
-                {1, 0, 2}));
-        auto grouped_output = mlx::core::quantized_matmul(
-            std::move(grouped_source),
-            std::move(packed),
-            std::move(scales),
-            std::nullopt,
-            true,
-            32,
-            8,
-            "mxfp8");
-        auto row_major = mlx::core::transpose(
-            std::move(grouped_output),
-            {1, 0, 2});
-        Shape output_shape(
-            input.shape().begin(),
-            input.shape().end() - 2);
+            mlx::core::transpose(mlx::core::reshape(source,
+                                                    Shape{
+                                                        checked_dimension(rows, "grouped MXFP8 row count"),
+                                                        group_count,
+                                                        input_size_,
+                                                    }),
+                                 {1, 0, 2}));
+        auto grouped_output = mlx::core::quantized_matmul(std::move(grouped_source), std::move(packed),
+                                                          std::move(scales), std::nullopt, true, 32, 8, "mxfp8");
+        auto row_major = mlx::core::transpose(std::move(grouped_output), {1, 0, 2});
+        Shape output_shape(input.shape().begin(), input.shape().end() - 2);
         output_shape.push_back(group_count);
         output_shape.push_back(output_per_group);
-        return mlx::core::reshape(
-            std::move(row_major),
-            std::move(output_shape));
+        return mlx::core::reshape(std::move(row_major), std::move(output_shape));
     }
-    const auto* layout = std::getenv(
-        "TYLOINFER_METAL_MXFP8_GROUPED_SMALL_M_LAYOUT");
-    const bool use_exact_small_m =
-        rows >= 1 && rows <= 6 &&
-        input_size_ % 256 == 0 &&
-        output_per_group % 4 == 0 &&
-        (layout == nullptr || std::strcmp(layout, "dequant") != 0);
+    const auto* layout = std::getenv("TYLOINFER_METAL_MXFP8_GROUPED_SMALL_M_LAYOUT");
+    const bool use_exact_small_m = rows >= 1 && rows <= 6 && input_size_ % 256 == 0 && output_per_group % 4 == 0 &&
+                                   (layout == nullptr || std::strcmp(layout, "dequant") != 0);
     const bool use_quad = rows < 32 && (input_size_ == 64 || input_size_ == 128);
     if (use_exact_small_m || use_quad) {
         // Convert [prefix...,group,K] to the grouped [group,M,K] layout used
         // by the shared-weight verifier kernel.
-        auto grouped_source = mlx::core::reshape(
-            source,
-            Shape{
-                static_cast<int>(rows),
-                group_count,
-                input_size_,
-            });
-        grouped_source = mlx::core::contiguous(
-            mlx::core::transpose(
-                std::move(grouped_source),
-                {1, 0, 2}));
+        auto grouped_source = mlx::core::reshape(source, Shape{
+                                                             static_cast<int>(rows),
+                                                             group_count,
+                                                             input_size_,
+                                                         });
+        grouped_source = mlx::core::contiguous(mlx::core::transpose(std::move(grouped_source), {1, 0, 2}));
         const auto grid_y = use_quad ? static_cast<std::size_t>((output_per_group + 63) / 64)
-            : static_cast<std::size_t>(group_count)
-                * static_cast<std::size_t>(((output_per_group + 7) / 8) * 2);
-        if (grid_y > static_cast<std::size_t>(
-                std::numeric_limits<int>::max())) {
-            throw std::runtime_error(
-                "MXFP8 grouped small-M grid exceeds MLX limits");
+                                     : static_cast<std::size_t>(group_count) *
+                                           static_cast<std::size_t>(((output_per_group + 7) / 8) * 2);
+        if (grid_y > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            throw std::runtime_error("MXFP8 grouped small-M grid exceeds MLX limits");
         }
         auto arguments = std::vector<std::pair<std::string, mlx::core::fast::TemplateArg>>{
-            {"K", input_size_}, {"N", output_per_group},
+            {"K", input_size_},
+            {"N", output_per_group},
             {"SCALE_ROWS", mxfp8_scale_row_block_size_},
             {"SCALE_COLUMNS", mxfp8_scale_column_block_size_},
         };
-        if (!use_quad) arguments.emplace_back("M", static_cast<int>(rows));
+        if (!use_quad)
+            arguments.emplace_back("M", static_cast<int>(rows));
         const auto& kernel = use_quad ? mxfp8_grouped_quad_kernel() : mxfp8_grouped_small_m_kernel();
-        auto grouped_output = kernel(
-            {values_, scales_, std::move(grouped_source)},
-            {Shape{
-                group_count,
-                static_cast<int>(rows),
-                output_per_group,
-            }},
-            {source.dtype()},
-            {use_quad ? static_cast<int>(rows) * 32 : 32, static_cast<int>(grid_y), use_quad ? group_count : 1},
-            {32, use_quad ? 1 : 2, 1},
-            std::move(arguments),
-            std::nullopt,
-            false,
-            {}).front();
-        auto row_major = mlx::core::transpose(
-            std::move(grouped_output),
-            {1, 0, 2});
-        Shape output_shape(
-            input.shape().begin(),
-            input.shape().end() - 2);
+        auto grouped_output =
+            kernel({values_, scales_, std::move(grouped_source)},
+                   {Shape{
+                       group_count,
+                       static_cast<int>(rows),
+                       output_per_group,
+                   }},
+                   {source.dtype()},
+                   {use_quad ? static_cast<int>(rows) * 32 : 32, static_cast<int>(grid_y), use_quad ? group_count : 1},
+                   {32, use_quad ? 1 : 2, 1}, std::move(arguments), std::nullopt, false, {})
+                .front();
+        auto row_major = mlx::core::transpose(std::move(grouped_output), {1, 0, 2});
+        Shape output_shape(input.shape().begin(), input.shape().end() - 2);
         output_shape.push_back(group_count);
         output_shape.push_back(output_per_group);
-        return mlx::core::reshape(
-            std::move(row_major),
-            std::move(output_shape));
+        return mlx::core::reshape(std::move(row_major), std::move(output_shape));
     }
     auto grouped_source = mlx::core::transpose(
-        mlx::core::reshape(source, Shape{
-            checked_dimension(rows, "grouped MXFP8 row count"), group_count, input_size_}),
+        mlx::core::reshape(source, Shape{checked_dimension(rows, "grouped MXFP8 row count"), group_count, input_size_}),
         {1, 0, 2});
-    auto grouped_weight = mlx::core::reshape(dequantize(source.dtype()),
-        Shape{group_count, output_per_group, input_size_});
-    auto result = mlx::core::matmul(std::move(grouped_source),
-        mlx::core::transpose(grouped_weight, {0, 2, 1}));
+    auto grouped_weight =
+        mlx::core::reshape(dequantize(source.dtype()), Shape{group_count, output_per_group, input_size_});
+    auto result = mlx::core::matmul(std::move(grouped_source), mlx::core::transpose(grouped_weight, {0, 2, 1}));
     Shape output_shape(input.shape().begin(), input.shape().end() - 2);
     output_shape.push_back(group_count);
     output_shape.push_back(output_per_group);
     return mlx::core::reshape(mlx::core::transpose(result, {1, 0, 2}), std::move(output_shape));
 }
 
-array MlxMxWeight::grouped_row_matmul_inverse_rope(
-    const array& input,
-    int group_count,
-    const array& cosine,
-    const array& sine,
-    int head_dimension,
-    int rotary_dimension) const {
-    if (bits_ != 8 ||
-        group_count <= 0 ||
-        input.ndim() < 3 ||
-        input.shape(-2) != group_count ||
-        input.shape(-1) != input_size_ ||
-        output_size_ % group_count != 0 ||
-        head_dimension <= 0 ||
-        rotary_dimension <= 0 ||
-        rotary_dimension > head_dimension ||
-        head_dimension % 4 != 0 ||
-        rotary_dimension % 4 != 0 ||
-        input_size_ % head_dimension != 0 ||
-        cosine.shape() != sine.shape() ||
-        cosine.ndim() != 2 ||
-        cosine.shape(1) != rotary_dimension / 2) {
-        throw std::runtime_error(
-            "MXFP8 inverse-RoPE grouped-row shape is incompatible");
+array MlxMxWeight::grouped_row_matmul_inverse_rope(const array& input, int group_count, const array& cosine,
+                                                   const array& sine, int head_dimension, int rotary_dimension) const {
+    if (bits_ != 8 || group_count <= 0 || input.ndim() < 3 || input.shape(-2) != group_count ||
+        input.shape(-1) != input_size_ || output_size_ % group_count != 0 || head_dimension <= 0 ||
+        rotary_dimension <= 0 || rotary_dimension > head_dimension || head_dimension % 4 != 0 ||
+        rotary_dimension % 4 != 0 || input_size_ % head_dimension != 0 || cosine.shape() != sine.shape() ||
+        cosine.ndim() != 2 || cosine.shape(1) != rotary_dimension / 2) {
+        throw std::runtime_error("MXFP8 inverse-RoPE grouped-row shape is incompatible");
     }
     std::size_t rows = 1;
-    Shape output_shape(
-        input.shape().begin(),
-        input.shape().end() - 2);
+    Shape output_shape(input.shape().begin(), input.shape().end() - 2);
     for (std::size_t index = 0; index + 2 < input.ndim(); ++index) {
         const int extent = input.shape(static_cast<int>(index));
-        if (extent <= 0 ||
-            rows > std::numeric_limits<std::size_t>::max() /
-                static_cast<std::size_t>(extent)) {
-            throw std::runtime_error(
-                "unsupported MXFP8 inverse-RoPE grouped-row count");
+        if (extent <= 0 || rows > std::numeric_limits<std::size_t>::max() / static_cast<std::size_t>(extent)) {
+            throw std::runtime_error("unsupported MXFP8 inverse-RoPE grouped-row count");
         }
         rows *= static_cast<std::size_t>(extent);
     }
-    if (rows < 1 || rows > 6 ||
-        cosine.shape(0) != static_cast<int>(rows)) {
-        throw std::runtime_error(
-            "MXFP8 fused inverse-RoPE supports M=1..6");
+    if (rows < 1 || rows > 6 || cosine.shape(0) != static_cast<int>(rows)) {
+        throw std::runtime_error("MXFP8 fused inverse-RoPE supports M=1..6");
     }
 
     const int out_per_group = output_size_ / group_count;
     output_shape.push_back(group_count);
     output_shape.push_back(out_per_group);
-    auto cos_values = cosine.dtype() == mlx::core::float32
-        ? cosine
-        : mlx::core::astype(cosine, mlx::core::float32);
-    auto sin_values = sine.dtype() == mlx::core::float32
-        ? sine
-        : mlx::core::astype(sine, mlx::core::float32);
-    cos_values = mlx::core::contiguous(
-        mlx::core::reshape(
-            cos_values,
-            Shape{static_cast<int>(rows) * rotary_dimension / 2}));
-    sin_values = mlx::core::contiguous(
-        mlx::core::reshape(
-            sin_values,
-            Shape{static_cast<int>(rows) * rotary_dimension / 2}));
+    auto cos_values = cosine.dtype() == mlx::core::float32 ? cosine : mlx::core::astype(cosine, mlx::core::float32);
+    auto sin_values = sine.dtype() == mlx::core::float32 ? sine : mlx::core::astype(sine, mlx::core::float32);
+    cos_values =
+        mlx::core::contiguous(mlx::core::reshape(cos_values, Shape{static_cast<int>(rows) * rotary_dimension / 2}));
+    sin_values =
+        mlx::core::contiguous(mlx::core::reshape(sin_values, Shape{static_cast<int>(rows) * rotary_dimension / 2}));
     if (mxfp8_scale_column_block_size_ == 32) {
-        if (rows != 1 ||
-            (input.dtype() != mlx::core::float32 && input.dtype() != mlx::core::float16) ||
-            input_size_ % 512 != 0 ||
-            out_per_group % 8 != 0 ||
-            head_dimension % 8 != 0 ||
-            rotary_dimension % 8 != 0) {
-            throw std::runtime_error(
-                "block32 MXFP8 fused inverse-RoPE requires FP16/FP32 M=1 "
-                "decode geometry");
+        if (rows != 1 || (input.dtype() != mlx::core::float32 && input.dtype() != mlx::core::float16) ||
+            input_size_ % 512 != 0 || out_per_group % 8 != 0 || head_dimension % 8 != 0 || rotary_dimension % 8 != 0) {
+            throw std::runtime_error("block32 MXFP8 fused inverse-RoPE requires FP16/FP32 M=1 "
+                                     "decode geometry");
         }
-        auto source = mlx::core::contiguous(
-            mlx::core::reshape(
-                input,
-                Shape{group_count, input_size_}));
-        const auto grid =
-            static_cast<std::size_t>(output_size_ / 8) * 64u;
-        if (grid > static_cast<std::size_t>(
-                std::numeric_limits<int>::max())) {
-            throw std::runtime_error(
-                "block32 MXFP8 inverse-RoPE Metal grid exceeds MLX limits");
+        auto source = mlx::core::contiguous(mlx::core::reshape(input, Shape{group_count, input_size_}));
+        const auto grid = static_cast<std::size_t>(output_size_ / 8) * 64u;
+        if (grid > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            throw std::runtime_error("block32 MXFP8 inverse-RoPE Metal grid exceeds MLX limits");
         }
         auto outputs = mxfp8_block32_grouped_inverse_rope_kernel()(
             {
@@ -2448,10 +2055,7 @@ array MlxMxWeight::grouped_row_matmul_inverse_rope(
                 cos_values,
                 sin_values,
             },
-            {Shape{1, output_size_}},
-            {input.dtype()},
-            {static_cast<int>(grid), 1, 1},
-            {64, 1, 1},
+            {Shape{1, output_size_}}, {input.dtype()}, {static_cast<int>(grid), 1, 1}, {64, 1, 1},
             {
                 {"T", input.dtype()},
                 {"GROUP_COUNT", group_count},
@@ -2462,35 +2066,23 @@ array MlxMxWeight::grouped_row_matmul_inverse_rope(
                 {"HEAD_DIM", head_dimension},
                 {"ROTARY", rotary_dimension},
             },
-            std::nullopt,
-            false,
-            {});
-        return mlx::core::reshape(
-            std::move(outputs.front()),
-            std::move(output_shape));
+            std::nullopt, false, {});
+        return mlx::core::reshape(std::move(outputs.front()), std::move(output_shape));
     }
 
     auto source = input;
     if (source.dtype() != mlx::core::float16) {
         source = mlx::core::astype(source, mlx::core::float16);
     }
-    source = mlx::core::contiguous(
-        mlx::core::reshape(
-            source,
-            Shape{static_cast<int>(rows), group_count, input_size_}));
+    source = mlx::core::contiguous(mlx::core::reshape(source, Shape{static_cast<int>(rows), group_count, input_size_}));
 
-    const auto grid =
-        static_cast<std::size_t>((output_size_ + 15) / 16) * 128;
+    const auto grid = static_cast<std::size_t>((output_size_ + 15) / 16) * 128;
     if (grid > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        throw std::runtime_error(
-            "MXFP8 inverse-RoPE grouped-row Metal grid exceeds MLX limits");
+        throw std::runtime_error("MXFP8 inverse-RoPE grouped-row Metal grid exceeds MLX limits");
     }
     auto outputs = mxfp8_grouped_inverse_rope_kernel()(
-        {values_, scales_, source, cos_values, sin_values},
-        {Shape{static_cast<int>(rows), output_size_}},
-        {mlx::core::float16},
-        {static_cast<int>(grid), 1, 1},
-        {128, 1, 1},
+        {values_, scales_, source, cos_values, sin_values}, {Shape{static_cast<int>(rows), output_size_}},
+        {mlx::core::float16}, {static_cast<int>(grid), 1, 1}, {128, 1, 1},
         {
             {"GROUP_COUNT", group_count},
             {"M", static_cast<int>(rows)},
@@ -2500,12 +2092,8 @@ array MlxMxWeight::grouped_row_matmul_inverse_rope(
             {"HEAD_DIM", head_dimension},
             {"ROTARY", rotary_dimension},
         },
-        std::nullopt,
-        false,
-        {});
-    return mlx::core::reshape(
-        std::move(outputs.front()),
-        std::move(output_shape));
+        std::nullopt, false, {});
+    return mlx::core::reshape(std::move(outputs.front()), std::move(output_shape));
 }
 
 array MlxMxWeight::embedding(const array& token_ids, Dtype dtype) const {
@@ -2522,37 +2110,21 @@ array MlxMxWeight::embedding(const array& token_ids, Dtype dtype) const {
     if (tokens == 0) {
         return mlx::core::zeros(output_shape, dtype);
     }
-    const auto elements = checked_product(
-        static_cast<std::uint64_t>(tokens),
-        static_cast<std::uint64_t>(input_size_),
-        "embedding grid");
+    const auto elements =
+        checked_product(static_cast<std::uint64_t>(tokens), static_cast<std::uint64_t>(input_size_), "embedding grid");
     if (tokens > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
         elements > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         throw std::runtime_error("MX embedding grid exceeds MLX limits");
     }
     auto outputs = mx_embedding_kernel()(
-        {values_, scales_, mlx::core::reshape(
-            ids, Shape{static_cast<int>(tokens)})},
-        {output_shape},
-        {dtype},
-        {static_cast<int>(elements), 1, 1},
-        {std::min(256, static_cast<int>(elements)), 1, 1},
-        templates(
-            dtype,
-            bits_,
-            input_size_,
-            output_size_,
-            mxfp8_scale_row_block_size_,
-            mxfp8_scale_column_block_size_),
-        std::nullopt,
-        false,
-        {});
+        {values_, scales_, mlx::core::reshape(ids, Shape{static_cast<int>(tokens)})}, {output_shape}, {dtype},
+        {static_cast<int>(elements), 1, 1}, {std::min(256, static_cast<int>(elements)), 1, 1},
+        templates(dtype, bits_, input_size_, output_size_, mxfp8_scale_row_block_size_, mxfp8_scale_column_block_size_),
+        std::nullopt, false, {});
     return std::move(outputs.front());
 }
 
-std::size_t MlxMxWeight::packed_nbytes() const noexcept {
-    return values_.nbytes() + scales_.nbytes();
-}
+std::size_t MlxMxWeight::packed_nbytes() const noexcept { return values_.nbytes() + scales_.nbytes(); }
 
 std::vector<std::shared_ptr<tyloi::TensorStorage>> MlxMxWeight::backings() const {
     auto result = tyloi::metal::backings(values_);

@@ -14,9 +14,13 @@
 
 #include <mlx/mlx.h>
 
-namespace tyloi { struct TensorStorage; }
+namespace tyloi {
+struct TensorStorage;
+}
 
-namespace tyloi::source { class Source; }
+namespace tyloi::source {
+class Source;
+}
 
 namespace tyloi::metal {
 
@@ -27,12 +31,8 @@ class MlxNintSwiGluPair;
 class MlxNintWeight;
 struct MlxMfeCachedRoute;
 
-mlx::core::array cached_mfe(
-    MlxMfeCachedRoute& route,
-    const mlx::core::array& source,
-    const mlx::core::array& routes,
-    float swiglu_limit = 0.0f,
-    const mlx::core::array* reduce_weights = nullptr);
+mlx::core::array cached_mfe(MlxMfeCachedRoute& route, const mlx::core::array& source, const mlx::core::array& routes,
+                            float swiglu_limit = 0.0f, const mlx::core::array* reduce_weights = nullptr);
 
 struct MlxMfeKernelProfile {
     std::uint32_t family_mask = 0;
@@ -65,26 +65,22 @@ struct MlxGroupedMmqPlan {
 // Expert IDs retain the global ordering from the MFE container while each
 // descriptor or standalone cohort map points at its local rows.
 class MlxMfeWeight {
-public:
-    static MlxMfeWeight from_blob(
-        std::span<const std::uint8_t> blob);
+  public:
+    static MlxMfeWeight from_blob(std::span<const std::uint8_t> blob);
     static MlxMfeWeight from_blob(const mlx::core::array& blob);
-    static MlxMfeWeight from_nint_blob(
-        std::span<const std::uint8_t> blob);
+    static MlxMfeWeight from_nint_blob(std::span<const std::uint8_t> blob);
     static MlxMfeWeight from_nint_blob(const mlx::core::array& blob);
 
     // Load compatible packed projections into one final arena, without
     // separate Gate/Up arenas or model-sized staging vectors. Standalone
     // SQ, reference and rotated cohorts retain their established dispatch.
-    static MlxMfeWeight from_projection_blobs(
-        std::span<const std::span<const std::uint8_t>> blobs);
+    static MlxMfeWeight from_projection_blobs(std::span<const std::span<const std::uint8_t>> blobs);
 
     // Gate/up and other shape-compatible projections share one packed routed
     // call when their formats participate in the common dispatch. The
     // returned last dimension is
     // projections() * out_per_expert(), in projection-major order.
-    static MlxMfeWeight concatenate_projections(
-        const std::vector<MlxMfeWeight>& weights);
+    static MlxMfeWeight concatenate_projections(const std::vector<MlxMfeWeight>& weights);
 
     // Finalize native two-projection storage at load time and release the
     // separate source pools. Unsupported split/rotated layouts are unchanged.
@@ -95,11 +91,9 @@ public:
     // use the ordinary heterogeneous MFE execution streams, and the resulting
     // expert IDs are the source-vector indices.  No format-specific kernel is
     // introduced for SSD residency.
-    static MlxMfeWeight concatenate_experts(
-        const std::vector<MlxMfeWeight>& weights);
+    static MlxMfeWeight concatenate_experts(const std::vector<MlxMfeWeight>& weights);
 
-    MlxMfeWeight select_experts(
-        std::span<const std::int32_t> experts) const;
+    MlxMfeWeight select_experts(std::span<const std::int32_t> experts) const;
 
     // Return a shared-storage view with automatic large-M MLX gather-QMM
     // selection enabled or disabled. Explicit environment forcing remains
@@ -109,119 +103,72 @@ public:
     // Build a native MXFP4 routed view over a shared slot arena without
     // copying packed values or scales. slot_for_expert maps each global
     // expert ID to one arena row.
-    static MlxMfeWeight from_mxfp4_slots(
-        int experts,
-        int out_per_expert,
-        int neuron_len,
-        const std::vector<std::int32_t>& slot_for_expert,
-        mlx::core::array packed_values,
-        mlx::core::array block_scales,
-        int logical_experts = 0);
+    static MlxMfeWeight from_mxfp4_slots(int experts, int out_per_expert, int neuron_len,
+                                         const std::vector<std::int32_t>& slot_for_expert,
+                                         mlx::core::array packed_values, mlx::core::array block_scales,
+                                         int logical_experts = 0);
 
-    mlx::core::array routed_matmul(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        const mlx::core::array* route_groups = nullptr) const;
-    mlx::core::array routed_matmul_mapped(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        const mlx::core::array& expert_map) const;
-    mlx::core::array routed_matmul_packed(
-        const mlx::core::array& input,
-        const mlx::core::array& packed_expert_ids) const;
-    mlx::core::array routed_swiglu(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        float limit = 0.0f,
-        const mlx::core::array* route_groups = nullptr) const;
-    mlx::core::array routed_swiglu_mapped(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        const mlx::core::array& expert_map,
-        float limit = 0.0f) const;
-    mlx::core::array routed_swiglu_packed(
-        const mlx::core::array& input,
-        const mlx::core::array& packed_expert_ids,
-        float limit = 0.0f) const;
-    mlx::core::array routed_swiglu_pair(
-        const MlxMfeWeight& up,
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        float limit = 0.0f,
-        const mlx::core::array* route_groups = nullptr,
-        const mlx::core::array* gate_map = nullptr,
-        const mlx::core::array* up_map = nullptr) const;
+    mlx::core::array routed_matmul(const mlx::core::array& input, const mlx::core::array& expert_ids,
+                                   const mlx::core::array* route_groups = nullptr) const;
+    mlx::core::array routed_matmul_mapped(const mlx::core::array& input, const mlx::core::array& expert_ids,
+                                          const mlx::core::array& expert_map) const;
+    mlx::core::array routed_matmul_packed(const mlx::core::array& input,
+                                          const mlx::core::array& packed_expert_ids) const;
+    mlx::core::array routed_swiglu(const mlx::core::array& input, const mlx::core::array& expert_ids,
+                                   float limit = 0.0f, const mlx::core::array* route_groups = nullptr) const;
+    mlx::core::array routed_swiglu_mapped(const mlx::core::array& input, const mlx::core::array& expert_ids,
+                                          const mlx::core::array& expert_map, float limit = 0.0f) const;
+    mlx::core::array routed_swiglu_packed(const mlx::core::array& input, const mlx::core::array& packed_expert_ids,
+                                          float limit = 0.0f) const;
+    mlx::core::array routed_swiglu_pair(const MlxMfeWeight& up, const mlx::core::array& input,
+                                        const mlx::core::array& expert_ids, float limit = 0.0f,
+                                        const mlx::core::array* route_groups = nullptr,
+                                        const mlx::core::array* gate_map = nullptr,
+                                        const mlx::core::array* up_map = nullptr) const;
     // One through six rows of heterogeneous MoE in two Metal launches after
     // routing. The first runs routed and shared Gate/Up; the second runs
     // routed and shared Down in parallel and combines them in-threadgroup.
     // Unsupported geometry returns nullopt.
     std::optional<mlx::core::array> decode_nint_shared(
-        const MlxMfeWeight& down,
-        const MlxNintSwiGluPair& shared_gate_up,
-        const MlxNintWeight& shared_down,
-        const mlx::core::array& shared_gate_weight,
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        const mlx::core::array& route_weights,
-        bool shared_gate_is_logits = false,
-        const mlx::core::array* route_groups = nullptr,
-        const mlx::core::array* softmax_router_logits = nullptr) const;
+        const MlxMfeWeight& down, const MlxNintSwiGluPair& shared_gate_up, const MlxNintWeight& shared_down,
+        const mlx::core::array& shared_gate_weight, const mlx::core::array& input, const mlx::core::array& expert_ids,
+        const mlx::core::array& route_weights, bool shared_gate_is_logits = false,
+        const mlx::core::array* route_groups = nullptr, const mlx::core::array* softmax_router_logits = nullptr) const;
     // Decode/small-M MXFP4 fast path. For one through six tokens, project
     // every selected expert and apply its routing weight in one Metal
     // dispatch, avoiding the transient [M,routes,hidden] down-projection
     // tensor. Unsupported shapes and representations transparently use the
     // ordinary projection followed by moe_weighted_reduce().
-    mlx::core::array routed_matmul_reduce(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        const mlx::core::array& route_weights,
-        const mlx::core::array* route_groups = nullptr) const;
+    mlx::core::array routed_matmul_reduce(const mlx::core::array& input, const mlx::core::array& expert_ids,
+                                          const mlx::core::array& route_weights,
+                                          const mlx::core::array* route_groups = nullptr) const;
     // Whether this representation has a fused projection/reduction kernel.
     // Callers may otherwise fuse reduction with their following epilogue.
     bool supports_fused_routed_reduce(const mlx::core::array* route_groups = nullptr) const noexcept;
-    mlx::core::array routed_matmul_reduce_packed(
-        const mlx::core::array& input,
-        const mlx::core::array& packed_expert_ids,
-        const mlx::core::array& route_weights) const;
+    mlx::core::array routed_matmul_reduce_packed(const mlx::core::array& input,
+                                                 const mlx::core::array& packed_expert_ids,
+                                                 const mlx::core::array& route_weights) const;
     bool supports_grouped_mmq() const noexcept;
-    bool prefers_mxfp4_smallm_nax(
-        const mlx::core::array& expert_ids) const noexcept;
+    bool prefers_mxfp4_smallm_nax(const mlx::core::array& expert_ids) const noexcept;
     bool prefers_mxfp4_nax_prefill(int route_count) const noexcept;
     bool supports_mxfp4_blocks() const noexcept;
-    bool supports_mxfp4_pair_blocks(
-        const MlxMfeWeight& other) const noexcept;
-    mlx::core::array mxfp4_block_matmul_sorted(
-        const mlx::core::array& sorted_input,
-        const MlxGroupedMmqPlan& plan) const;
-    mlx::core::array mxfp4_pair_swiglu_sorted(
-        const MlxMfeWeight& other,
-        const mlx::core::array& sorted_input,
-        const MlxGroupedMmqPlan& plan,
-        float limit = 0.0f) const;
+    bool supports_mxfp4_pair_blocks(const MlxMfeWeight& other) const noexcept;
+    mlx::core::array mxfp4_block_matmul_sorted(const mlx::core::array& sorted_input,
+                                               const MlxGroupedMmqPlan& plan) const;
+    mlx::core::array mxfp4_pair_swiglu_sorted(const MlxMfeWeight& other, const mlx::core::array& sorted_input,
+                                              const MlxGroupedMmqPlan& plan, float limit = 0.0f) const;
     // Largest aligned token chunk within the native sorted-MXFP4 prefill row
     // limit, or zero when this representation/device cannot use that path.
     // The decision is derived from operator geometry rather than model ID.
-    int recommended_mxfp4_nax_prefill_tokens(
-        int routes_per_token) const noexcept;
-    int recommended_grouped_mmq_block_rows(
-        int route_count,
-        bool fused_swiglu = false) const noexcept;
-    MlxGroupedMmqPlan build_grouped_mmq_plan(
-        const mlx::core::array& expert_ids,
-        const mlx::core::array& route_order,
-        int block_rows = 32) const;
-    mlx::core::array routed_matmul_sorted(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        const mlx::core::array& route_order,
-        bool input_is_sorted,
-        bool fused_swiglu = false,
-        float swiglu_limit = 0.0f,
-        const MlxGroupedMmqPlan* plan = nullptr,
-        bool force_mxfp4_nax = false) const;
-    mlx::core::array operator()(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids) const {
+    int recommended_mxfp4_nax_prefill_tokens(int routes_per_token) const noexcept;
+    int recommended_grouped_mmq_block_rows(int route_count, bool fused_swiglu = false) const noexcept;
+    MlxGroupedMmqPlan build_grouped_mmq_plan(const mlx::core::array& expert_ids, const mlx::core::array& route_order,
+                                             int block_rows = 32) const;
+    mlx::core::array routed_matmul_sorted(const mlx::core::array& input, const mlx::core::array& expert_ids,
+                                          const mlx::core::array& route_order, bool input_is_sorted,
+                                          bool fused_swiglu = false, float swiglu_limit = 0.0f,
+                                          const MlxGroupedMmqPlan* plan = nullptr, bool force_mxfp4_nax = false) const;
+    mlx::core::array operator()(const mlx::core::array& input, const mlx::core::array& expert_ids) const {
         return routed_matmul(input, expert_ids);
     }
 
@@ -238,201 +185,116 @@ public:
     static std::size_t packed_pin_failures() noexcept;
     static std::size_t pooled_staging_count() noexcept;
 
-private:
+  private:
     struct Impl;
 
     friend class MlxMfeOffloadCache;
     void collect_cache_preparation(int experts, bool shared_input, bool fused_swiglu) const;
     static MlxMfeWeight concatenate_expert_pages(const std::vector<MlxMfeWeight>& weights,
-        std::shared_ptr<const MlxMfeKernelProfile> profile = nullptr);
+                                                 std::shared_ptr<const MlxMfeKernelProfile> profile = nullptr);
     std::shared_ptr<void> pin_packed_storage() const noexcept;
-    MlxMfeWeight with_kernel_profile(
-        std::shared_ptr<const MlxMfeKernelProfile> profile) const;
+    MlxMfeWeight with_kernel_profile(std::shared_ptr<const MlxMfeKernelProfile> profile) const;
     MlxMfeWeight with_prepared_page_resources() const;
     // Materialize every array root used by cache storage accounting before
     // backings() is inspected. This is a cache seam, not a numerical transform.
     MlxMfeWeight prepare_cache_storage() const;
 
-    static MlxMfeWeight from_projection_blobs_impl(
-        std::span<const std::span<const std::uint8_t>> blobs,
-        bool nint_tensor,
-        const mlx::core::array* storage = nullptr,
-        const mlx::core::array* destination = nullptr);
+    static MlxMfeWeight from_projection_blobs_impl(std::span<const std::span<const std::uint8_t>> blobs,
+                                                   bool nint_tensor, const mlx::core::array* storage = nullptr,
+                                                   const mlx::core::array* destination = nullptr);
 
     explicit MlxMfeWeight(std::shared_ptr<const Impl> impl);
 
-    mlx::core::array routed_matmul_impl(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        bool fused_swiglu,
-        float swiglu_limit,
-        const mlx::core::array* expert_map = nullptr,
-        bool packed_expert_ids = false,
-        const mlx::core::array* route_groups = nullptr,
-        const mlx::core::array* reduce_weights = nullptr) const;
-    mlx::core::array routed_bf16_reference(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        bool fused_swiglu,
-        float swiglu_limit) const;
-    mlx::core::array mxfp4_blocks_sorted_impl(
-        const MlxMfeWeight* other,
-        const mlx::core::array& sorted_input,
-        const MlxGroupedMmqPlan& plan) const;
+    mlx::core::array routed_matmul_impl(const mlx::core::array& input, const mlx::core::array& expert_ids,
+                                        bool fused_swiglu, float swiglu_limit,
+                                        const mlx::core::array* expert_map = nullptr, bool packed_expert_ids = false,
+                                        const mlx::core::array* route_groups = nullptr,
+                                        const mlx::core::array* reduce_weights = nullptr) const;
+    mlx::core::array routed_bf16_reference(const mlx::core::array& input, const mlx::core::array& expert_ids,
+                                           bool fused_swiglu, float swiglu_limit) const;
+    mlx::core::array mxfp4_blocks_sorted_impl(const MlxMfeWeight* other, const mlx::core::array& sorted_input,
+                                              const MlxGroupedMmqPlan& plan) const;
 
     std::shared_ptr<const Impl> impl_;
 };
 
 // Resolve canonical split Gate/Up projections into one packed dispatch.
 // Legacy fused ``gate_up.weight`` remains a read-only compatibility input.
-MlxMfeWeight load_routed_gate_up_weight(
-    const MfqContainer& model,
-    const std::string& mlp_prefix);
+MlxMfeWeight load_routed_gate_up_weight(const MfqContainer& model, const std::string& mlp_prefix);
 
 // One explicit-[tokens,routes] routed projection.
 class MlxRoutedLinear {
-public:
+  public:
     explicit MlxRoutedLinear(MlxMfeWeight weight);
 
-    static MlxRoutedLinear from_blob(
-        std::span<const std::uint8_t> blob);
+    static MlxRoutedLinear from_blob(std::span<const std::uint8_t> blob);
 
-    mlx::core::array forward(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids) const;
-    mlx::core::array forward_mapped(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        const mlx::core::array& expert_map) const;
-    mlx::core::array forward_packed(
-        const mlx::core::array& input,
-        const mlx::core::array& packed_expert_ids) const;
-    mlx::core::array swiglu(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        float limit = 0.0f) const;
-    mlx::core::array swiglu_mapped(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        const mlx::core::array& expert_map,
-        float limit = 0.0f) const;
-    mlx::core::array swiglu_packed(
-        const mlx::core::array& input,
-        const mlx::core::array& packed_expert_ids,
-        float limit = 0.0f) const;
-    mlx::core::array swiglu_pair(
-        const MlxRoutedLinear& up,
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        float limit = 0.0f) const;
-    mlx::core::array combine(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        const mlx::core::array& route_weights) const;
-    mlx::core::array combine_mapped(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        const mlx::core::array& expert_map,
-        const mlx::core::array& route_weights) const;
-    mlx::core::array combine_packed(
-        const mlx::core::array& input,
-        const mlx::core::array& packed_expert_ids,
-        const mlx::core::array& route_weights) const;
-    bool supports_grouped_mmq() const noexcept {
-        return weight_.supports_grouped_mmq();
-    }
-    bool prefers_mxfp4_smallm_nax(
-        const mlx::core::array& expert_ids) const noexcept {
+    mlx::core::array forward(const mlx::core::array& input, const mlx::core::array& expert_ids) const;
+    mlx::core::array forward_mapped(const mlx::core::array& input, const mlx::core::array& expert_ids,
+                                    const mlx::core::array& expert_map) const;
+    mlx::core::array forward_packed(const mlx::core::array& input, const mlx::core::array& packed_expert_ids) const;
+    mlx::core::array swiglu(const mlx::core::array& input, const mlx::core::array& expert_ids,
+                            float limit = 0.0f) const;
+    mlx::core::array swiglu_mapped(const mlx::core::array& input, const mlx::core::array& expert_ids,
+                                   const mlx::core::array& expert_map, float limit = 0.0f) const;
+    mlx::core::array swiglu_packed(const mlx::core::array& input, const mlx::core::array& packed_expert_ids,
+                                   float limit = 0.0f) const;
+    mlx::core::array swiglu_pair(const MlxRoutedLinear& up, const mlx::core::array& input,
+                                 const mlx::core::array& expert_ids, float limit = 0.0f) const;
+    mlx::core::array combine(const mlx::core::array& input, const mlx::core::array& expert_ids,
+                             const mlx::core::array& route_weights) const;
+    mlx::core::array combine_mapped(const mlx::core::array& input, const mlx::core::array& expert_ids,
+                                    const mlx::core::array& expert_map, const mlx::core::array& route_weights) const;
+    mlx::core::array combine_packed(const mlx::core::array& input, const mlx::core::array& packed_expert_ids,
+                                    const mlx::core::array& route_weights) const;
+    bool supports_grouped_mmq() const noexcept { return weight_.supports_grouped_mmq(); }
+    bool prefers_mxfp4_smallm_nax(const mlx::core::array& expert_ids) const noexcept {
         return weight_.prefers_mxfp4_smallm_nax(expert_ids);
     }
     bool prefers_mxfp4_nax_prefill(int route_count) const noexcept {
         return weight_.prefers_mxfp4_nax_prefill(route_count);
     }
-    bool supports_mxfp4_blocks() const noexcept {
-        return weight_.supports_mxfp4_blocks();
-    }
-    bool supports_mxfp4_pair_blocks(
-        const MlxRoutedLinear& other) const noexcept {
+    bool supports_mxfp4_blocks() const noexcept { return weight_.supports_mxfp4_blocks(); }
+    bool supports_mxfp4_pair_blocks(const MlxRoutedLinear& other) const noexcept {
         return weight_.supports_mxfp4_pair_blocks(other.weight_);
     }
-    mlx::core::array mxfp4_block_matmul_sorted(
-        const mlx::core::array& sorted_input,
-        const MlxGroupedMmqPlan& plan) const {
+    mlx::core::array mxfp4_block_matmul_sorted(const mlx::core::array& sorted_input,
+                                               const MlxGroupedMmqPlan& plan) const {
         return weight_.mxfp4_block_matmul_sorted(sorted_input, plan);
     }
-    mlx::core::array mxfp4_pair_swiglu_sorted(
-        const MlxRoutedLinear& other,
-        const mlx::core::array& sorted_input,
-        const MlxGroupedMmqPlan& plan,
-        float limit = 0.0f) const {
-        return weight_.mxfp4_pair_swiglu_sorted(
-            other.weight_, sorted_input, plan, limit);
+    mlx::core::array mxfp4_pair_swiglu_sorted(const MlxRoutedLinear& other, const mlx::core::array& sorted_input,
+                                              const MlxGroupedMmqPlan& plan, float limit = 0.0f) const {
+        return weight_.mxfp4_pair_swiglu_sorted(other.weight_, sorted_input, plan, limit);
     }
-    int recommended_mxfp4_nax_prefill_tokens(
-        int routes_per_token) const noexcept {
-        return weight_.recommended_mxfp4_nax_prefill_tokens(
-            routes_per_token);
+    int recommended_mxfp4_nax_prefill_tokens(int routes_per_token) const noexcept {
+        return weight_.recommended_mxfp4_nax_prefill_tokens(routes_per_token);
     }
-    int recommended_grouped_mmq_block_rows(
-        int route_count,
-        bool fused_swiglu = false) const noexcept {
-        return weight_.recommended_grouped_mmq_block_rows(
-            route_count,
-            fused_swiglu);
+    int recommended_grouped_mmq_block_rows(int route_count, bool fused_swiglu = false) const noexcept {
+        return weight_.recommended_grouped_mmq_block_rows(route_count, fused_swiglu);
     }
-    MlxGroupedMmqPlan build_grouped_mmq_plan(
-        const mlx::core::array& expert_ids,
-        const mlx::core::array& route_order,
-        int block_rows = 32) const {
-        return weight_.build_grouped_mmq_plan(
-            expert_ids,
-            route_order,
-            block_rows);
+    MlxGroupedMmqPlan build_grouped_mmq_plan(const mlx::core::array& expert_ids, const mlx::core::array& route_order,
+                                             int block_rows = 32) const {
+        return weight_.build_grouped_mmq_plan(expert_ids, route_order, block_rows);
     }
-    mlx::core::array forward_sorted(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        const mlx::core::array& route_order,
-        bool input_is_sorted,
-        const MlxGroupedMmqPlan* plan = nullptr,
-        bool force_mxfp4_nax = false) const {
-        return weight_.routed_matmul_sorted(
-            input,
-            expert_ids,
-            route_order,
-            input_is_sorted,
-            false,
-            0.0f,
-            plan,
-            force_mxfp4_nax);
+    mlx::core::array forward_sorted(const mlx::core::array& input, const mlx::core::array& expert_ids,
+                                    const mlx::core::array& route_order, bool input_is_sorted,
+                                    const MlxGroupedMmqPlan* plan = nullptr, bool force_mxfp4_nax = false) const {
+        return weight_.routed_matmul_sorted(input, expert_ids, route_order, input_is_sorted, false, 0.0f, plan,
+                                            force_mxfp4_nax);
     }
-    mlx::core::array swiglu_sorted(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        const mlx::core::array& route_order,
-        float limit = 0.0f,
-        bool force_mxfp4_nax = false) const {
-        return weight_.routed_matmul_sorted(
-            input,
-            expert_ids,
-            route_order,
-            false,
-            true,
-            limit,
-            nullptr,
-            force_mxfp4_nax);
+    mlx::core::array swiglu_sorted(const mlx::core::array& input, const mlx::core::array& expert_ids,
+                                   const mlx::core::array& route_order, float limit = 0.0f,
+                                   bool force_mxfp4_nax = false) const {
+        return weight_.routed_matmul_sorted(input, expert_ids, route_order, false, true, limit, nullptr,
+                                            force_mxfp4_nax);
     }
-    mlx::core::array operator()(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids) const {
+    mlx::core::array operator()(const mlx::core::array& input, const mlx::core::array& expert_ids) const {
         return forward(input, expert_ids);
     }
 
-    const MlxMfeWeight& weight() const noexcept {
-        return weight_;
-    }
+    const MlxMfeWeight& weight() const noexcept { return weight_; }
 
-private:
+  private:
     MlxMfeWeight weight_;
 };
 
@@ -446,50 +308,31 @@ struct MlxRoutedFfnResult {
 //   one gate/up packed dispatch -> SwiGLU -> one down packed dispatch
 //   -> route-weighted reduction.
 class MlxRoutedSwiGluFfn {
-public:
-    MlxRoutedSwiGluFfn(
-        MlxMfeWeight gate,
-        MlxMfeWeight up,
-        MlxMfeWeight down);
+  public:
+    MlxRoutedSwiGluFfn(MlxMfeWeight gate, MlxMfeWeight up, MlxMfeWeight down);
 
-    static MlxRoutedSwiGluFfn from_blobs(
-        std::span<const std::uint8_t> gate,
-        std::span<const std::uint8_t> up,
-        std::span<const std::uint8_t> down);
+    static MlxRoutedSwiGluFfn from_blobs(std::span<const std::uint8_t> gate, std::span<const std::uint8_t> up,
+                                         std::span<const std::uint8_t> down);
 
-    mlx::core::array forward(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        const mlx::core::array& route_weights) const;
+    mlx::core::array forward(const mlx::core::array& input, const mlx::core::array& expert_ids,
+                             const mlx::core::array& route_weights) const;
 
-    MlxRoutedFfnResult forward_from_logits(
-        const mlx::core::array& input,
-        const mlx::core::array& router_logits,
-        int top_k,
-        bool use_sigmoid = false,
-        bool use_sqrt_softplus = false,
-        bool normalize = false,
-        bool delayed_softmax = false,
-        const std::optional<mlx::core::array>& bias = std::nullopt,
-        const std::optional<mlx::core::array>& available = std::nullopt,
-        float norm_floor = 1e-20f,
-        float scale = 1.0f) const;
+    MlxRoutedFfnResult forward_from_logits(const mlx::core::array& input, const mlx::core::array& router_logits,
+                                           int top_k, bool use_sigmoid = false, bool use_sqrt_softplus = false,
+                                           bool normalize = false, bool delayed_softmax = false,
+                                           const std::optional<mlx::core::array>& bias = std::nullopt,
+                                           const std::optional<mlx::core::array>& available = std::nullopt,
+                                           float norm_floor = 1e-20f, float scale = 1.0f) const;
 
-    mlx::core::array operator()(
-        const mlx::core::array& input,
-        const mlx::core::array& expert_ids,
-        const mlx::core::array& route_weights) const {
+    mlx::core::array operator()(const mlx::core::array& input, const mlx::core::array& expert_ids,
+                                const mlx::core::array& route_weights) const {
         return forward(input, expert_ids, route_weights);
     }
 
-    const MlxMfeWeight& gate_up_weight() const noexcept {
-        return gate_up_;
-    }
-    const MlxMfeWeight& down_weight() const noexcept {
-        return down_;
-    }
+    const MlxMfeWeight& gate_up_weight() const noexcept { return gate_up_; }
+    const MlxMfeWeight& down_weight() const noexcept { return down_; }
 
-private:
+  private:
     MlxMfeWeight gate_up_;
     MlxMfeWeight down_;
 };

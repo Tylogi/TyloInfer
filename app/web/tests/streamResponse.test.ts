@@ -1,3 +1,4 @@
+import { itemAt } from '../../shared/tests/itemAt.ts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../shared/api/client';
 import { streamResponse } from '../shared/api/responses';
@@ -5,58 +6,123 @@ import { selectModel } from '../shared/api/nativeState';
 import type { StreamRequest } from '@shared/types/api';
 
 vi.mock('../shared/api/nativeState', () => ({ selectModel: vi.fn() }));
-const request: StreamRequest = { request_id: 'request-1', expected_revision: 0, input: [{ type: 'text', text: 'Hello' }],
-  sampling: { max_tokens: 128, temperature: 0.7, top_p: 0.9, top_k: 40, presence_penalty: 0, frequency_penalty: 0,
-    repetition_penalty: 1, enable_thinking: false, enable_vision: false, enable_mtp: false }, include_reasoning_history: false, stream: true };
+const request: StreamRequest = {
+  request_id: 'request-1',
+  expected_revision: 0,
+  input: [{ type: 'text', text: 'Hello' }],
+  sampling: {
+    max_tokens: 128,
+    temperature: 0.7,
+    top_p: 0.9,
+    top_k: 40,
+    presence_penalty: 0,
+    frequency_penalty: 0,
+    repetition_penalty: 1,
+    enable_thinking: false,
+    enable_vision: false,
+    enable_mtp: false,
+  },
+  include_reasoning_history: false,
+  stream: true,
+};
 const accepted = { session: { id: 'session-1', revision: 1 }, requestId: 'request-1' };
 const delta = { requestId: 'request-1', delta: { content: 'answer' } };
-const completed = { request: { requestId: 'request-1', state: 'completed' }, session: { id: 'session-1', revision: 2 }, result: { finishReason: 'stop' } };
+const completed = {
+  request: { requestId: 'request-1', state: 'completed' },
+  session: { id: 'session-1', revision: 2 },
+  result: { finishReason: 'stop' },
+};
 function respondWith(events: unknown[]) {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } })));
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue(
+      new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    ),
+  );
 }
-beforeEach(() => { vi.mocked(selectModel).mockResolvedValue({ id: 'model-a' } as any); });
+beforeEach(() => {
+  vi.mocked(selectModel).mockResolvedValue({ id: 'model-a' } as any);
+});
 
 describe('native session generation', () => {
   it('adapts accepted, delta and complete frames and submits only once', async () => {
     respondWith([accepted, delta, completed]);
-    const frames = vi.fn(), onAccepted = vi.fn();
+    const frames = vi.fn(),
+      onAccepted = vi.fn();
     await streamResponse('session-1', request, frames, new AbortController().signal, onAccepted);
     expect(onAccepted).toHaveBeenCalledOnce();
-    expect(frames.mock.calls.map(([f]) => f.payload.type)).toEqual(['session.state', 'response.text.delta', 'response.completed']);
+    expect(frames.mock.calls.map(([f]) => f.payload.type)).toEqual([
+      'session.state',
+      'response.text.delta',
+      'response.completed',
+    ]);
     expect(fetch).toHaveBeenCalledOnce();
-    const [url, init] = vi.mocked(fetch).mock.calls[0];
+    const [url, init] = itemAt(vi.mocked(fetch).mock.calls, 0);
     expect(url).toContain('/api/sessions/session-1/generate');
-    expect(JSON.parse(String(init?.body))).toMatchObject({ model: 'model-a', requestId: 'request-1', expectedRevision: 0,
-      options: { maxTokens: 128, enableMtp: false }, messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }] });
+    if (typeof init?.body !== 'string') throw new Error('Expected a JSON request');
+    expect(JSON.parse(init.body)).toMatchObject({
+      model: 'model-a',
+      requestId: 'request-1',
+      expectedRevision: 0,
+      options: { maxTokens: 128, enableMtp: false },
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
+    });
   });
   it('preserves reasoning and tool argument deltas', async () => {
-    respondWith([accepted, { delta: { reasoning_content: 'Thinking', tool_calls: [{ index: 0, function: { arguments: '{}' } }] } }, completed]);
+    respondWith([
+      accepted,
+      {
+        delta: {
+          reasoning_content: 'Thinking',
+          tool_calls: [{ index: 0, function: { arguments: '{}' } }],
+        },
+      },
+      completed,
+    ]);
     const frames = vi.fn();
     await streamResponse('session-1', request, frames, new AbortController().signal);
     expect(frames.mock.calls.map(([f]) => f.payload.type)).toContain('response.tool_call.delta');
-    expect(frames.mock.calls[1][0].payload.delta).toBe('Thinking');
+    expect(itemAt(frames.mock.calls, 1)[0].payload.delta).toBe('Thinking');
   });
   it('handles interruption as a terminal state', async () => {
     respondWith([{ ...completed, request: { requestId: 'request-1', state: 'interrupted' } }]);
     const frames = vi.fn();
     await streamResponse('session-1', request, frames, new AbortController().signal);
-    expect(frames.mock.calls[0][0].payload.type).toBe('response.interrupted');
+    expect(itemAt(frames.mock.calls, 0)[0].payload.type).toBe('response.interrupted');
   });
   it('does not accept or retry an HTTP rejection', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: 'busy', message: 'model busy' } }), { status: 503 })));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ error: { code: 'busy', message: 'model busy' } }), {
+          status: 503,
+        }),
+      ),
+    );
     const onAccepted = vi.fn();
-    await expect(streamResponse('session-1', request, vi.fn(), new AbortController().signal, onAccepted)).rejects.toThrow('model busy');
-    expect(onAccepted).not.toHaveBeenCalled(); expect(fetch).toHaveBeenCalledOnce();
+    await expect(
+      streamResponse('session-1', request, vi.fn(), new AbortController().signal, onAccepted),
+    ).rejects.toThrow('model busy');
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
   });
   it.each([
     ['truncated stream', [accepted, delta], 'before response completion'],
     ['other session', [{ ...accepted, session: { id: 'other' } }], 'different session'],
     ['other request', [{ ...delta, requestId: 'other' }], 'different request'],
     ['late delta', [completed, delta], 'after completion'],
-    ['invalid tool index', [{ delta: { tool_calls: [{ index: -1 }] } }], 'invalid response payload'],
+    [
+      'invalid tool index',
+      [{ delta: { tool_calls: [{ index: -1 }] } }],
+      'invalid response payload',
+    ],
   ])('rejects %s', async (_name, events, message) => {
     respondWith(events);
-    await expect(streamResponse('session-1', request, vi.fn(), new AbortController().signal)).rejects.toThrow(message);
+    await expect(
+      streamResponse('session-1', request, vi.fn(), new AbortController().signal),
+    ).rejects.toThrow(message);
     expect(fetch).toHaveBeenCalledOnce();
   });
   it('preserves a native error without automatic resubmission', async () => {

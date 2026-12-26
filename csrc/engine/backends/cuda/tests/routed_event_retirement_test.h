@@ -54,18 +54,25 @@ inline void read_failure(Executor& executor, Device device) {
         auto cache = std::make_shared<weights::RoutedExpertCache>(4096, 4096, 0);
         lifetime = cache;
         auto bank = std::make_shared<weights::RoutedExpertBank>();
-        bank->cache = cache; bank->target = device; bank->name = "retirement.read_failure";
-        bank->experts = 2; bank->expert_bytes = 1024;
+        bank->cache = cache;
+        bank->target = device;
+        bank->name = "retirement.read_failure";
+        bank->experts = 2;
+        bank->expert_bytes = 1024;
         auto fail = std::make_shared<std::atomic<bool>>(true);
         bank->source_id = cache->register_source(bank,
-            [fail](std::uint64_t offset, std::byte* target, std::size_t bytes) {
-                if (fail->exchange(false)) throw std::runtime_error("injected expert source failure");
-                std::fill_n(target, bytes, std::byte(offset / 1024 + 1));
-            }, {});
+                                                 [fail](std::uint64_t offset, std::byte* target, std::size_t bytes) {
+                                                     if (fail->exchange(false))
+                                                         throw std::runtime_error("injected expert source failure");
+                                                     std::fill_n(target, bytes, std::byte(offset / 1024 + 1));
+                                                 },
+                                                 {});
         const std::array<std::int64_t, 2> ids{0, 1};
         bool propagated = false;
-        try { auto rejected = cache->prepare(*bank, ids); rejected.wait(); }
-        catch (const std::runtime_error& error) {
+        try {
+            auto rejected = cache->prepare(*bank, ids);
+            rejected.wait();
+        } catch (const std::runtime_error& error) {
             propagated = std::string_view(error.what()) == "injected expert source failure";
         }
         require(propagated, "routed source preparation swallowed a source failure");
@@ -74,10 +81,11 @@ inline void read_failure(Executor& executor, Device device) {
         for (std::size_t expert = 0; expert < ids.size(); ++expert) {
             const auto actual = retry.images[expert].cpu();
             require(std::all_of(actual.data_ptr<std::byte>(), actual.data_ptr<std::byte>() + actual.numel(),
-                [expert](std::byte value) { return value == std::byte(expert + 1); }),
-                "routed source retry published a partial or stale image");
+                                [expert](std::byte value) { return value == std::byte(expert + 1); }),
+                    "routed source retry published a partial or stale image");
         }
-        retry.retire(); retry.clear();
+        retry.retire();
+        retry.clear();
         // Leave the successfully uploaded cache entries owned by the cache;
         // its destruction must release completion events and reader captures.
     }
@@ -99,13 +107,14 @@ inline void verify_routed_event_retirement(Executor& executor) {
         auto storage = std::make_shared<weights::RoutedExpertCache>(0, 8 << 20, 0);
         lifetime = storage;
         const std::array gate_up{bank(storage, {}, {}, device, 0, width, false, "gate"),
-            bank(storage, {}, {}, device, 0, width, false, "up")};
+                                 bank(storage, {}, {}, device, 0, width, false, "up")};
         const auto down = bank(storage, {}, {}, device, 0, width, false, "down");
-        const std::array<const weights::RoutedExpertBank*, 3> banks{
-            weights::expert_images(gate_up[0], device), weights::expert_images(gate_up[1], device),
-            weights::expert_images(down, device)};
+        const std::array<const weights::RoutedExpertBank*, 3> banks{weights::expert_images(gate_up[0], device),
+                                                                    weights::expert_images(gate_up[1], device),
+                                                                    weights::expert_images(down, device)};
         std::size_t budget = 0;
-        for (const auto* image : banks) budget += 2 * weights::routed_upload_stride(image->bytes(0));
+        for (const auto* image : banks)
+            budget += 2 * weights::routed_upload_stride(image->bytes(0));
         auto input = cuda::full({tokens, width}, .0125, options);
         auto scores = cuda::full({tokens, routes}, 1.0 / routes, options.dtype(kFloat32));
         auto ids = cuda::zeros({tokens, routes}, options.dtype(kInt32));
@@ -113,33 +122,48 @@ inline void verify_routed_event_retirement(Executor& executor) {
         const auto run = [&] {
             weights::ExpertBatch batch(gate_up, down, Tensor(ids), 0, tokens);
             return ::tyloi::ops::Ffn::combine(::tyloi::ops::Ffn::routed(Tensor(input), Tensor(scores), batch, {}),
-                Tensor(scores), {}).dense();
+                                              Tensor(scores), {})
+                .dense();
         };
         DecodeWindow window(mfq_current_cuda_stream());
         auto capture = window.begin_capture();
         while (capture->next()) {
             bool warm;
-            try { output.copy_(run()); warm = capture->finish(); }
-            catch (...) { if (!capture->retry(std::current_exception())) throw; warm = true; }
-            if (warm) { capture->pause(); capture->resume(); }
+            try {
+                output.copy_(run());
+                warm = capture->finish();
+            } catch (...) {
+                if (!capture->retry(std::current_exception()))
+                    throw;
+                warm = true;
+            }
+            if (warm) {
+                capture->pause();
+                capture->resume();
+            }
         }
-        capture->complete(); capture.reset();
+        capture->complete();
+        capture.reset();
         require(window.valid() && window.nodes(), "retirement fixture did not capture a routed graph");
         for (int step = 0; step < 32; ++step) {
             std::array<std::int32_t, tokens * routes> selected;
-            for (std::size_t i = 0; i < selected.size(); ++i) selected[i] = (i + step) % experts;
-            ids.copy_(cuda::tensor(std::vector<std::int32_t>(selected.begin(), selected.end()),
-                options.dtype(kInt32)).reshape({tokens, routes}));
+            for (std::size_t i = 0; i < selected.size(); ++i)
+                selected[i] = (i + step) % experts;
+            ids.copy_(cuda::tensor(std::vector<std::int32_t>(selected.begin(), selected.end()), options.dtype(kInt32))
+                          .reshape({tokens, routes}));
             input.fill_(.0125 + .0001 * step);
             storage->resize(budget);
             const auto expected = run().clone();
-            executor.drain(); storage->resize(0); storage->resize(budget);
+            executor.drain();
+            storage->resize(0);
+            storage->resize(budget);
             // Seed a different complete expert group on each replay. All other
             // selected groups upload through the same shared image/event path.
             const std::array<std::int64_t, 1> resident{step % experts};
             for (const auto* image : banks) {
                 auto prepared = storage->prepare(*image, resident);
-                prepared.wait(); prepared.retire();
+                prepared.wait();
+                prepared.retire();
             }
             storage->begin_routes(tokens);
             window.run();
@@ -151,7 +175,8 @@ inline void verify_routed_event_retirement(Executor& executor) {
     }
     executor.drain();
     require(lifetime.expired(), "routed graph/event owners retained a destroyed cache");
-    std::cout << "public event retirement: deferred/cross-thread release, 32 routed Graph swaps, source failure/retry, cache lifetime PASS\n";
+    std::cout << "public event retirement: deferred/cross-thread release, 32 routed Graph swaps, source failure/retry, "
+                 "cache lifetime PASS\n";
 }
 
 } // namespace tyloi::cuda::test

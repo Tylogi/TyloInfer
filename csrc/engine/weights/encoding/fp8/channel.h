@@ -31,35 +31,25 @@ struct Layout {
 
 inline std::size_t scale_bytes(ScaleKind kind) {
     switch (kind) {
-        case ScaleKind::Bf16:
-        case ScaleKind::F16:
-            return 2;
-        case ScaleKind::F32:
-            return 4;
+    case ScaleKind::Bf16:
+    case ScaleKind::F16:
+        return 2;
+    case ScaleKind::F32:
+        return 4;
     }
     throw std::invalid_argument("invalid channel FP8 scale dtype");
 }
 
-inline Layout layout(
-        std::int64_t outputs,
-        std::int64_t width,
-        ScaleKind kind,
-        bool dynamic) {
+inline Layout layout(std::int64_t outputs, std::int64_t width, ScaleKind kind, bool dynamic) {
     const auto item = scale_bytes(kind);
     if (outputs <= 0 || width <= 0 || outputs > INT32_MAX || width > INT32_MAX ||
-            std::uint64_t(outputs) >
-                (std::numeric_limits<std::size_t>::max() - header_bytes) /
-                    (std::uint64_t(width) + item)) {
+        std::uint64_t(outputs) >
+            (std::numeric_limits<std::size_t>::max() - header_bytes) / (std::uint64_t(width) + item)) {
         throw std::invalid_argument("invalid channel FP8 shape");
     }
     const auto offset = header_bytes + std::size_t(outputs) * width;
     return {
-        outputs,
-        width,
-        kind,
-        dynamic,
-        offset,
-        offset + std::size_t(outputs) * item,
+        outputs, width, kind, dynamic, offset, offset + std::size_t(outputs) * item,
     };
 }
 
@@ -77,9 +67,8 @@ inline std::vector<std::byte> prefix(const Layout& value) {
 }
 
 inline Layout parse(const std::byte* data, std::size_t bytes) {
-    if (!data || bytes < header_bytes || std::memcmp(data, "F8CH", 4) ||
-            data[4] != std::byte{1} ||
-            std::to_integer<unsigned>(data[5]) > 1 || data[7] != std::byte{}) {
+    if (!data || bytes < header_bytes || std::memcmp(data, "F8CH", 4) || data[4] != std::byte{1} ||
+        std::to_integer<unsigned>(data[5]) > 1 || data[7] != std::byte{}) {
         throw std::invalid_argument("invalid channel FP8 header");
     }
     std::uint64_t outputs = 0;
@@ -91,11 +80,8 @@ inline Layout parse(const std::byte* data, std::size_t bytes) {
     if (outputs > INT32_MAX || width > INT32_MAX) {
         throw std::invalid_argument("channel FP8 shape exceeds the execution ABI");
     }
-    const auto result = layout(
-        std::int64_t(outputs),
-        std::int64_t(width),
-        static_cast<ScaleKind>(data[6]),
-        data[5] != std::byte{});
+    const auto result =
+        layout(std::int64_t(outputs), std::int64_t(width), static_cast<ScaleKind>(data[6]), data[5] != std::byte{});
     if (bytes != result.bytes) {
         throw std::invalid_argument("channel FP8 payload size mismatch");
     }
@@ -109,9 +95,8 @@ inline float decode(std::uint8_t code) {
     }
     const int exponent = magnitude >> 3;
     const int mantissa = magnitude & 7;
-    const float value = exponent
-        ? std::ldexp(1.f + float(mantissa) / 8.f, exponent - 7)
-        : std::ldexp(float(mantissa), -9);
+    const float value =
+        exponent ? std::ldexp(1.f + float(mantissa) / 8.f, exponent - 7) : std::ldexp(float(mantissa), -9);
     return code & 128u ? -value : value;
 }
 

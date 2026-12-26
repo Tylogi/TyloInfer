@@ -1,3 +1,4 @@
+import { itemAt } from '../../../shared/tests/itemAt.ts';
 
 import { beforeEach, expect, it, vi } from 'vitest';
 import { AudioDevices } from './AudioDevices';
@@ -78,12 +79,12 @@ it('连续音频块按样本时长串行排队，停止会释放所有源和输�
   await audio.ensureOutput();
   audio.play(new Float32Array(2400), 24000);
   audio.play(new Float32Array(4800), 24000);
-  expect(sources[0].start).toHaveBeenCalledWith(1.2);
-  expect(sources[1].start.mock.calls[0][0]).toBeCloseTo(1.3);
+  expect(itemAt(sources, 0).start).toHaveBeenCalledWith(1.2);
+  expect(itemAt(itemAt(sources, 1).start.mock.calls, 0)[0]).toBeCloseTo(1.3);
   await audio.close();
   expect(sources.every((source) => source.stop.mock.calls.length === 1)).toBe(true);
   expect(sources.every((source) => source.disconnect.mock.calls.length === 1)).toBe(true);
-  expect(contexts[0].close).toHaveBeenCalledOnce();
+  expect(itemAt(contexts, 0).close).toHaveBeenCalledOnce();
 });
 
 it('录音工作线程加载失败时立即释放麦克风以及输入输出上下文', async () => {
@@ -103,8 +104,8 @@ it('半双工结束采集只关闭输入设备，仍可播放服务返回的音�
   await audio.stopCapture();
   expect(audio.capturing).toBe(false);
   expect(stopTrack).toHaveBeenCalledOnce();
-  expect(contexts[1].close).not.toHaveBeenCalled();
+  expect(itemAt(contexts, 1).close).not.toHaveBeenCalled();
   audio.play(new Float32Array(2400), 24000);
-  expect(sources[0].start).toHaveBeenCalled();
+  expect(itemAt(sources, 0).start).toHaveBeenCalled();
   await audio.close();
 });

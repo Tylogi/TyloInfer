@@ -20,9 +20,16 @@
 #include <unordered_set>
 
 class TqExec;
-namespace tyloi::weights { class Cache; class LayerStream; }
-namespace tyloi::state { class KvOffloadStore; }
-namespace tyloi::engine { struct KvOptions; }
+namespace tyloi::weights {
+class Cache;
+class LayerStream;
+} // namespace tyloi::weights
+namespace tyloi::state {
+class KvOffloadStore;
+}
+namespace tyloi::engine {
+struct KvOptions;
+}
 
 namespace tyloi::cuda {
 
@@ -31,10 +38,8 @@ class Collectives;
 class RouteStats;
 class KvMemoryManager;
 
-class Executor
-    : public tyloi::Executor
-{
-public:
+class Executor : public tyloi::Executor {
+  public:
     std::unique_ptr<tyloi::Executor::Scope> enter() override;
     std::unique_ptr<tyloi::Executor::Work> work() override;
     std::unique_ptr<tyloi::Executor::Timer> timer() override;
@@ -47,7 +52,9 @@ public:
     void set_memory_limit(tyloi::Device device, std::size_t bytes) override;
     void bind_budget(tyloi::engine::Budget* budget) override;
     /** Model-thread budget binding shared by the root executor and its forks. */
-    struct BudgetLink { tyloi::engine::Budget* value = nullptr; };
+    struct BudgetLink {
+        tyloi::engine::Budget* value = nullptr;
+    };
     std::weak_ptr<const BudgetLink> budget_link() const noexcept { return budget_; }
     tyloi::engine::Metrics metrics() const override;
     void drain() override;
@@ -55,8 +62,7 @@ public:
     std::size_t transient_storage_bytes() const noexcept override;
     bool can_pause() const override;
     void release_transient_storage() override;
-    std::unique_ptr<MemoryLoan> lend(weights::Cache&, Device, std::size_t,
-        std::size_t contiguous_bytes = 0) override;
+    std::unique_ptr<MemoryLoan> lend(weights::Cache&, Device, std::size_t, std::size_t contiguous_bytes = 0) override;
     // Set the default device during loading, before publication or concurrent submissions.
     void set_primary(int primary) noexcept { primary_ = primary; }
     std::unique_ptr<tyloi::Executor::Scope> enter(int device);
@@ -105,10 +111,13 @@ public:
 
     struct Options {
         Projector::Options projection;
-        AttentionOptions attention{
-            .kernels = {.bf16_flash128 = true, .flash128_casts = true,
-                .bf16_gqa_decode = true, .decode_aten = false,
-                .mma_prefill = true, .mma_decode = true, .split_k = true}};
+        AttentionOptions attention{.kernels = {.bf16_flash128 = true,
+                                               .flash128_casts = true,
+                                               .bf16_gqa_decode = true,
+                                               .decode_aten = false,
+                                               .mma_prefill = true,
+                                               .mma_decode = true,
+                                               .split_k = true}};
         DenseOptions dense;
         FfnOptions ffn;
         ResidualOptions residual;
@@ -165,13 +174,12 @@ public:
     AttentionScratch& attention_scratch(tyloi::Device device, AttentionGeometry geometry);
     MlaScratch& mla_scratch(int device) { return mla_scratch_[device]; }
 
-private:
+  private:
     void clear_working_storage();
     void configure_kv(std::shared_ptr<KvMemoryManager> memory, std::shared_ptr<state::KvOffloadStore> offload);
     Executor(ContextSet& contexts, CudaProfiler& profiler, KlMmqState& mmq, const std::shared_ptr<TqExec>& tq,
-             Branches& branches, Collectives& collectives, RouteStats& routes,
-             const Options& options, Mode& mode, int primary,
-             std::weak_ptr<KvMemoryManager>, std::weak_ptr<state::KvOffloadStore>,
+             Branches& branches, Collectives& collectives, RouteStats& routes, const Options& options, Mode& mode,
+             int primary, std::weak_ptr<KvMemoryManager>, std::weak_ptr<state::KvOffloadStore>,
              const std::shared_ptr<BudgetLink>&);
     std::unique_ptr<ContextSet> owned_contexts_;
     ContextSet& contexts_;

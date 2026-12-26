@@ -21,8 +21,10 @@ inline void check_qsa_publication_batch() {
     struct Restore {
         std::optional<std::string> value;
         ~Restore() {
-            if (value) tyloi::cuda::env_set("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", value->c_str());
-            else tyloi::cuda::env_clear("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES");
+            if (value)
+                tyloi::cuda::env_set("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", value->c_str());
+            else
+                tyloi::cuda::env_clear("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES");
         }
     } restore{prior};
     tyloi::cuda::env_set("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "0");
@@ -32,8 +34,8 @@ inline void check_qsa_publication_batch() {
     std::vector<Cache*> caches;
     for (int i = 0; i < count; ++i) {
         tables.push_back(tyloi::cuda::zeros({capacity * int(sizeof(qsa::TqBlockView))}, options));
-        owners.push_back(std::make_unique<Cache>(capacity, rows, 1, 16, options,
-            tables.back(), false, "", Cache::Encode{}, false));
+        owners.push_back(
+            std::make_unique<Cache>(capacity, rows, 1, 16, options, tables.back(), false, "", Cache::Encode{}, false));
         caches.push_back(owners.back().get());
     }
     std::vector<std::uint8_t> key(rows * 512), value(rows * 512);
@@ -54,13 +56,16 @@ inline void check_qsa_publication_batch() {
             Cache::publish_together(caches, [&] {
                 for (int layer = 0; layer < count; ++layer)
                     Cache::publish_together(std::span(&caches[layer], 1), [&] { append(layer, step); });
-                if (step == 1) throw std::runtime_error("expected publication interruption");
+                if (step == 1)
+                    throw std::runtime_error("expected publication interruption");
             });
         } catch (const std::runtime_error& error) {
-            if (step != 1 || std::string(error.what()) != "expected publication interruption") throw;
+            if (step != 1 || std::string(error.what()) != "expected publication interruption")
+                throw;
             interrupted = true;
         }
-        if (interrupted != (step == 1)) throw std::runtime_error("Publication swallowed the callback error");
+        if (interrupted != (step == 1))
+            throw std::runtime_error("Publication swallowed the callback error");
         std::fill(key.begin(), key.end(), 255);
         std::fill(value.begin(), value.end(), 255);
         for (int layer = 0; layer < count; ++layer) {
@@ -74,7 +79,8 @@ inline void check_qsa_publication_batch() {
                     const auto* source = operand ? records[old].value : records[old].key;
                     if (cudaMemcpy(bytes.data(), source, bytes.size(), cudaMemcpyDeviceToHost) != cudaSuccess)
                         throw std::runtime_error("Batched publication payload read failed");
-                    if (!std::all_of(bytes.begin(), bytes.end(), [&](auto byte) { return byte == layer + old + operand; }))
+                    if (!std::all_of(bytes.begin(), bytes.end(),
+                                     [&](auto byte) { return byte == layer + old + operand; }))
                         throw std::runtime_error("Batched publication lost a retained image");
                 }
             }

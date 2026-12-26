@@ -9,8 +9,12 @@
 #include <optional>
 #include <string_view>
 
-namespace tyloi::weights { struct Loader; }
-namespace tyloi::models { struct LoadOptions; }
+namespace tyloi::weights {
+struct Loader;
+}
+namespace tyloi::models {
+struct LoadOptions;
+}
 
 namespace tyloi::models::qwen4_exp {
 
@@ -28,6 +32,6 @@ struct Components {
 
 /** Load supported optional components using the model's configuration. */
 void load_components(Components& result, Model& model, const tyloi::weights::Loader& weights,
-    bool load_optional_components, const tyloi::models::LoadOptions& options);
+                     bool load_optional_components, const tyloi::models::LoadOptions& options);
 
 } // namespace tyloi::models::qwen4_exp

@@ -78,7 +78,8 @@ void check_channel_fp8(bool dynamic) {
             std::vector<float> input(tokens * width);
             for (int i = 0; i < tokens * width; ++i)
                 input[i] = std::sin(i * .0313f) * std::pow(0.5f, (i / width) % 5);
-            if (tokens > 1) std::fill(input.end() - width, input.end(), 0.f);
+            if (tokens > 1)
+                std::fill(input.end() - width, input.end(), 0.f);
 
             const auto source = mx::astype(mx::array(input.data(), {1, tokens, width}), dtype);
             auto reference_input = mx::astype(source, mx::float32);
@@ -91,9 +92,11 @@ void check_channel_fp8(bool dynamic) {
                 std::vector<float> quantized(row, row + width);
                 if (dynamic) {
                     float maximum = 1e-12f;
-                    for (const auto v : quantized) maximum = std::max(maximum, std::abs(v));
+                    for (const auto v : quantized)
+                        maximum = std::max(maximum, std::abs(v));
                     scale = maximum / 448.f;
-                    for (auto& v : quantized) v = round_e4m3(v / scale);
+                    for (auto& v : quantized)
+                        v = round_e4m3(v / scale);
                 }
                 for (int out = 0; out < outputs; ++out) {
                     double sum = 0.0;
@@ -101,7 +104,8 @@ void check_channel_fp8(bool dynamic) {
                         sum += double(quantized[k]) * fp8::decode(values[out * width + k]);
                     const auto expected = sum * scale * scales[out];
                     const auto value = actual.data<float>()[token * outputs + out];
-                    if (!std::isfinite(value) || std::abs(expected - value) > .001 + std::abs(expected) * relative_tolerance)
+                    if (!std::isfinite(value) ||
+                        std::abs(expected - value) > .001 + std::abs(expected) * relative_tolerance)
                         throw std::runtime_error("Metal channel FP8 projection differs from the E4M3 reference");
                 }
             }
@@ -111,8 +115,7 @@ void check_channel_fp8(bool dynamic) {
     if (dynamic) {
         constexpr int tokens = 65;
         const auto input = mx::astype(
-            mx::reshape(mx::sin(mx::arange(tokens * width, mx::float32) * .011f), {1, tokens, width}),
-            mx::bfloat16);
+            mx::reshape(mx::sin(mx::arange(tokens * width, mx::float32) * .011f), {1, tokens, width}), mx::bfloat16);
         const auto gate = weight.matmul(input);
         blob[layout.scales] ^= 32;
         const auto up = tyloi::metal::MlxChannelFp8Weight::from_blob(blob);

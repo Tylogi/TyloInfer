@@ -14,12 +14,10 @@ struct Mfe {
     bool partial_experts;
     const std::shared_ptr<const std::vector<MfePoolWeight>>& pools;
 
-    ::tyloi::DenseTensor forward(
-        MfeScratch& scratch, ::tyloi::DenseTensor input, const MoeRoutePlan& route,
-        bool prequantized = false, int epilogue = 0) const;
-    ::tyloi::DenseTensor clamped(
-        MfeScratch& scratch, ::tyloi::DenseTensor input, const MoeRoutePlan& route,
-        double limit) const;
+    ::tyloi::DenseTensor forward(MfeScratch& scratch, ::tyloi::DenseTensor input, const MoeRoutePlan& route,
+                                 bool prequantized = false, int epilogue = 0) const;
+    ::tyloi::DenseTensor clamped(MfeScratch& scratch, ::tyloi::DenseTensor input, const MoeRoutePlan& route,
+                                 double limit) const;
 };
 
 } // namespace tyloi::cuda

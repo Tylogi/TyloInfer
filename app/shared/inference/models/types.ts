@@ -1,3 +1,7 @@
+import type { ModelSummary } from './analysis.ts';
+import type { LoadProgress } from '../load-progress.ts';
+import type { ServingStatistics } from '../../types/contracts/serving';
+import type { ModelCapabilities } from '../../types/contracts/runtime';
 export interface LoadOptions {
   maxConcurrentRequests?: number;
   contextSize?: number;
@@ -45,7 +49,7 @@ export interface GgufDetails {
 }
 
 export interface ModelDescription {
-  summary?: import('./analysis.ts').ModelSummary;
+  summary?: ModelSummary;
   inspectionError?: string;
   gguf?: GgufDetails;
   id: string;
@@ -55,7 +59,7 @@ export interface ModelDescription {
   bytes: number;
   state: 'unloaded' | 'loading' | 'loaded' | 'unloading' | 'failed' | 'deleted';
   activeRequests: number;
-  loadProgress?: import('../load-progress.ts').LoadProgress;
+  loadProgress?: LoadProgress;
   settings: LoadOptions;
   error?: string;
 }
@@ -67,7 +71,7 @@ export interface NativeRuntimeStatus {
   max_context?: number;
   active_requests?: number;
   started_at?: number;
-  activity?: import('../../types/contracts/serving').ServingStatistics['activity'][number];
+  activity?: ServingStatistics['activity'][number];
   requests?: number;
   sampling_defaults?: Record<string, unknown>;
   duplex_sampling_defaults?: Record<string, unknown>;
@@ -77,7 +81,7 @@ export interface NativeRuntimeStatus {
     reasoning_effort?: { values?: string[] };
   };
   model_capabilities?: { features?: Record<string, boolean> };
-  decision_capabilities?: import('../../types/contracts/runtime').ModelCapabilities;
+  decision_capabilities?: ModelCapabilities;
   vision_available?: boolean;
   video_available?: boolean;
   mtp_available?: boolean;
@@ -148,9 +152,22 @@ export interface CacheComponent {
 export interface CacheProfile {
   max_context: number;
   fixed_bytes: number;
-  fixed_components: Array<{ group: string; name: string; layers?: number | null; bytes: number; int8_bytes?: number; max_rows?: number }>;
+  fixed_components: Array<{
+    group: string;
+    name: string;
+    layers?: number | null;
+    bytes: number;
+    int8_bytes?: number;
+    max_rows?: number;
+  }>;
   packed_kv_group?: number;
-  transient_attention?: { projection: number; score: number; tile: number; ffn: number; output: number };
+  transient_attention?: {
+    projection: number;
+    score: number;
+    tile: number;
+    ffn: number;
+    output: number;
+  };
   components: CacheComponent[];
   weight_memory?: {
     stream_vram_bytes: number;

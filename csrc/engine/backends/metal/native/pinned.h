@@ -41,10 +41,11 @@ struct MlxPinnedPoolStorage {
 
     ~MlxPinnedPoolStorage() {
         if (data != MAP_FAILED) {
-            if (locked_bytes) munlock(data, locked_bytes);
+            if (locked_bytes)
+                munlock(data, locked_bytes);
             munmap(data, bytes);
         }
     }
 };
 
-}
+} // namespace tyloi::metal::detail

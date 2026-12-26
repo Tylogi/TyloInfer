@@ -44,7 +44,8 @@ array bf16_bits(const std::vector<std::uint16_t>& bits, const mx::Shape& shape) 
 }
 
 Weight device_weight(const HostTensor& host) {
-    if (host.packed()) return MlxGgufWeight::from_bytes("GGUF_Q8_0", host.payload.packed, host.shape, false);
+    if (host.packed())
+        return MlxGgufWeight::from_bytes("GGUF_Q8_0", host.payload.packed, host.shape, false);
     return bf16_bits(host.payload.values, host.shape);
 }
 
@@ -59,8 +60,10 @@ void fuse_rows(HostLayer& weights, const char* name, std::initializer_list<const
         fused.shape[0] += source.shape[0];
         bytes += source.bytes();
     }
-    if (first.packed()) fused.payload.packed.reserve(bytes);
-    else fused.payload.values.reserve(bytes / sizeof(std::uint16_t));
+    if (first.packed())
+        fused.payload.packed.reserve(bytes);
+    else
+        fused.payload.values.reserve(bytes / sizeof(std::uint16_t));
     for (const auto* key : sources) {
         auto source = weights.extract(key);
         auto& payload = source.mapped().payload;
@@ -72,7 +75,8 @@ void fuse_rows(HostLayer& weights, const char* name, std::initializer_list<const
 
 DeviceLayer upload(const HostLayer& weights) {
     DeviceLayer device;
-    for (const auto& [name, weight] : weights) device.emplace(name, device_weight(weight));
+    for (const auto& [name, weight] : weights)
+        device.emplace(name, device_weight(weight));
     return device;
 }
 
@@ -85,13 +89,9 @@ array norm(const array& x, const array& weight, float epsilon) {
     return rounded(fp32(rounded(f * scale)) * fp32(weight));
 }
 
-array columns(const array& x, int first, int count) {
-    return mx::slice(x, {0, first}, {x.shape(0), first + count});
-}
+array columns(const array& x, int first, int count) { return mx::slice(x, {0, first}, {x.shape(0), first + count}); }
 
-array host_ids(const std::vector<int>& ids) {
-    return array(ids.data(), {static_cast<int>(ids.size())}, mx::int32);
-}
+array host_ids(const std::vector<int>& ids) { return array(ids.data(), {static_cast<int>(ids.size())}, mx::int32); }
 
 } // namespace
 
@@ -121,8 +121,7 @@ struct Engine::Impl {
         mx::set_default_stream(mx::new_thread_unsafe_stream(mx::Device::gpu));
         const auto start = Clock::now();
         const auto load = [&](const std::string& key, const std::vector<std::int64_t>& shape) {
-            return HostTensor{input.load("model.language_model." + key, shape),
-                mx::Shape(shape.begin(), shape.end())};
+            return HostTensor{input.load("model.language_model." + key, shape), mx::Shape(shape.begin(), shape.end())};
         };
         auto embed = load("embed_tokens.weight", {config.vocabulary, config.hidden});
         auto final_norm = load("embedding_norm.weight", {config.hidden});
@@ -145,8 +144,9 @@ struct Engine::Impl {
             if (fused) {
                 fuse_rows(weights, "feed_forward.fused", {"feed_forward.w1.weight", "feed_forward.w3.weight"});
                 if (config.layers[layer] != "conv")
-                    fuse_rows(weights, "self_attn.fused", {"self_attn.q_proj.weight", "self_attn.k_proj.weight",
-                        "self_attn.v_proj.weight", "self_attn.gate_proj.weight"});
+                    fuse_rows(weights, "self_attn.fused",
+                              {"self_attn.q_proj.weight", "self_attn.k_proj.weight", "self_attn.v_proj.weight",
+                               "self_attn.gate_proj.weight"});
             }
             if (streaming) {
                 std::size_t layer_bytes = 0;
@@ -172,13 +172,19 @@ struct Engine::Impl {
         auto bytes = weight.bytes();
         if (device && weight.packed())
             bytes = std::get<MlxGgufWeight>(*device).packed_nbytes();
-        if (host) streamed_bytes += bytes;
-        else if (weight.packed()) resident_packed += bytes;
-        else resident_bf16 += bytes;
+        if (host)
+            streamed_bytes += bytes;
+        else if (weight.packed())
+            resident_packed += bytes;
+        else
+            resident_bf16 += bytes;
         const bool matrix = weight.shape.size() == 2;
-        manifest.push_back({{"name", name}, {"storage", weight.packed() ? "Q8_0" : "BF16"},
-            {"rows", matrix ? weight.shape[0] : 0}, {"columns", matrix ? weight.shape[1] : 0},
-            {"bytes", bytes}, {"placement", host ? "host" : "device"}});
+        manifest.push_back({{"name", name},
+                            {"storage", weight.packed() ? "Q8_0" : "BF16"},
+                            {"rows", matrix ? weight.shape[0] : 0},
+                            {"columns", matrix ? weight.shape[1] : 0},
+                            {"bytes", bytes},
+                            {"placement", host ? "host" : "device"}});
     }
 
     const array& floating(const std::string& key) const { return std::get<array>(active->at(key)); }
@@ -259,8 +265,8 @@ struct Engine::Impl {
         auto weights = mx::reshape(fp32(floating("conv.conv.weight")), {hidden, kernel});
         auto mix = mx::zeros({tokens, hidden}, mx::float32);
         for (int tap = 0; tap < kernel; ++tap)
-            mix = mix + mx::slice(padded, {tap, 0}, {tap + tokens, hidden})
-                * mx::reshape(columns(weights, tap, 1), {1, hidden});
+            mix = mix + mx::slice(padded, {tap, 0}, {tap + tokens, hidden}) *
+                            mx::reshape(columns(weights, tap, 1), {1, hidden});
         auto gated = rounded(fp32(rounded(mix)) * fp32(columns(projected, hidden, hidden)));
         return project(gated, "conv.out_proj.weight");
     }
@@ -271,7 +277,8 @@ struct Engine::Impl {
             auto g = fp32(gate);
             return project(rounded(fp32(rounded(g * mx::sigmoid(g))) * fp32(up)), "feed_forward.w2.weight");
         };
-        if (!fused) return activate(project(x, "feed_forward.w1.weight"), project(x, "feed_forward.w3.weight"));
+        if (!fused)
+            return activate(project(x, "feed_forward.w1.weight"), project(x, "feed_forward.w3.weight"));
         auto projection = project(x, "feed_forward.fused");
         return activate(columns(projection, 0, width), columns(projection, width, width));
     }
@@ -280,7 +287,8 @@ struct Engine::Impl {
         auto mixed = mx::transpose(output, {1, 0, 2});
         auto gates = fp32(rounded(mx::sigmoid(fp32(gate))));
         return project(mx::reshape(rounded(fp32(mixed) * mx::expand_dims(gates, -1)),
-            {mixed.shape(0), config.heads * config.head_dim}), "self_attn.o_proj.weight");
+                                   {mixed.shape(0), config.heads * config.head_dim}),
+                       "self_attn.o_proj.weight");
     }
 
     array attention(const array& q, const array& k, const array& v, const array& gate, bool sliding) {
@@ -307,19 +315,22 @@ struct Engine::Impl {
         const int state_tokens = request->state_tokens;
         const auto first_group = request->groups.begin() + state_tokens;
         const bool mixed_groups = !sliding && !std::all_of(first_group, request->groups.end(),
-            [&](int group) { return group == *first_group; });
+                                                           [&](int group) { return group == *first_group; });
         const float scale = 1.0f / std::sqrt(float(dim));
         std::vector<array> tiles;
         int first_query = 0;
         // State queries see every key. Keep question masks on the tiled FP32 path.
         const int unmasked_queries = mixed_groups ? state_tokens : tokens;
         const auto* tf32 = std::getenv("MLX_ENABLE_TF32");
-        if (!sliding && dim == 128 && unmasked_queries >= 1024 && (!tf32 || std::atoi(tf32) != 0)
-                && !tyloi::metal::mlx_metal_nax_disabled() && tyloi::metal::metal_supports_nax()) {
+        if (!sliding && dim == 128 && unmasked_queries >= 1024 && (!tf32 || std::atoi(tf32) != 0) &&
+            !tyloi::metal::mlx_metal_nax_disabled() && tyloi::metal::metal_supports_nax()) {
             auto rows = mx::slice(queries, {0, 0, 0}, {config.heads, unmasked_queries, dim});
-            auto attended = rounded(mx::squeeze(mx::fast::scaled_dot_product_attention(
-                mx::expand_dims(rows, 0), mx::expand_dims(keys, 0), mx::expand_dims(values, 0), scale), 0));
-            if (unmasked_queries == tokens) return project_attention(attended, gate);
+            auto attended = rounded(
+                mx::squeeze(mx::fast::scaled_dot_product_attention(mx::expand_dims(rows, 0), mx::expand_dims(keys, 0),
+                                                                   mx::expand_dims(values, 0), scale),
+                            0));
+            if (unmasked_queries == tokens)
+                return project_attention(attended, gate);
             attended.eval();
             tiles.push_back(std::move(attended));
             first_query = unmasked_queries;
@@ -347,10 +358,12 @@ struct Engine::Impl {
             if (sliding || (mixed_groups && end > state_tokens)) {
                 auto key_pos = mx::reshape(mx::slice(positions, {first_key}, {last_key}), {1, last_key - first_key});
                 auto query_pos = mx::reshape(mx::slice(positions, {start}, {end}), {count, 1});
-                auto visible = sliding
-                    ? mx::logical_and(mx::less_equal(key_pos, query_pos), mx::greater(key_pos, query_pos - config.window))
-                    : mx::logical_or(mx::logical_or(mx::less(query_pos, state), mx::less(key_pos, state)),
-                        mx::equal(key_group, mx::reshape(mx::slice(group, {start}, {end}), {count, 1})));
+                auto visible =
+                    sliding ? mx::logical_and(mx::less_equal(key_pos, query_pos),
+                                              mx::greater(key_pos, query_pos - config.window))
+                            : mx::logical_or(
+                                  mx::logical_or(mx::less(query_pos, state), mx::less(key_pos, state)),
+                                  mx::equal(key_group, mx::reshape(mx::slice(group, {start}, {end}), {count, 1})));
                 scores = mx::where(visible, scores, array(-std::numeric_limits<float>::infinity()));
             }
             auto tile_output = rounded(mx::matmul(mx::softmax(scores, -1, true), tile_values));
@@ -362,12 +375,13 @@ struct Engine::Impl {
 
     array attend(const array& x, std::size_t layer) {
         const bool sliding = config.layers[layer] == "sliding_attention";
-        if (!fused) return attention(project(x, "self_attn.q_proj.weight"), project(x, "self_attn.k_proj.weight"),
-            project(x, "self_attn.v_proj.weight"), project(x, "self_attn.gate_proj.weight"), sliding);
+        if (!fused)
+            return attention(project(x, "self_attn.q_proj.weight"), project(x, "self_attn.k_proj.weight"),
+                             project(x, "self_attn.v_proj.weight"), project(x, "self_attn.gate_proj.weight"), sliding);
         auto projection = project(x, "self_attn.fused");
         const int q = config.heads * config.head_dim, k = config.kv_heads * config.head_dim;
         return attention(columns(projection, 0, q), columns(projection, q, k), columns(projection, q + k, k),
-            columns(projection, q + 2 * k, config.heads), sliding);
+                         columns(projection, q + 2 * k, config.heads), sliding);
     }
 
     array run(const Request& input) {
@@ -386,18 +400,26 @@ struct Engine::Impl {
     }
 };
 
-Engine::Engine(Input& input, bool fused, bool streaming)
-    : impl_(std::make_unique<Impl>(input, fused, streaming)) {}
+Engine::Engine(Input& input, bool fused, bool streaming) : impl_(std::make_unique<Impl>(input, fused, streaming)) {}
 Engine::~Engine() = default;
 
 nlohmann::json Engine::ready() const {
     const auto& m = *impl_;
-    return {{"ready", true}, {"backend", backend_name}, {"native_runtime", true}, {"weight_format", m.format},
-        {"fused_projections", m.fused}, {"load_ms", m.load_ms}, {"weight_conversion_ms", m.conversion_ms},
-        {"weight_placement", m.streaming ? "stream" : "vram"}, {"resident_packed_weight_bytes", m.resident_packed},
-        {"resident_bf16_weight_bytes", m.resident_bf16}, {"streamed_weight_bytes", m.streamed_bytes},
-        {"layer_buffer_bytes", m.max_layer_bytes}, {"layer_buffer_count", m.streaming ? 1 : 0},
-        {"full_matrix_dequant_cache_bytes", 0}, {"tensors", m.manifest}};
+    return {{"ready", true},
+            {"backend", backend_name},
+            {"native_runtime", true},
+            {"weight_format", m.format},
+            {"fused_projections", m.fused},
+            {"load_ms", m.load_ms},
+            {"weight_conversion_ms", m.conversion_ms},
+            {"weight_placement", m.streaming ? "stream" : "vram"},
+            {"resident_packed_weight_bytes", m.resident_packed},
+            {"resident_bf16_weight_bytes", m.resident_bf16},
+            {"streamed_weight_bytes", m.streamed_bytes},
+            {"layer_buffer_bytes", m.max_layer_bytes},
+            {"layer_buffer_count", m.streaming ? 1 : 0},
+            {"full_matrix_dequant_cache_bytes", 0},
+            {"tensors", m.manifest}};
 }
 
 nlohmann::json Engine::evaluate(const nlohmann::json& document) {
@@ -410,7 +432,8 @@ nlohmann::json Engine::evaluate(const nlohmann::json& document) {
         const auto begin = Clock::now();
         logits = m.run(input);
         logits->eval();
-        if (iteration >= 0) timings.push_back(elapsed_ms(begin));
+        if (iteration >= 0)
+            timings.push_back(elapsed_ms(begin));
     }
     auto contiguous = mx::contiguous(*logits);
     contiguous.eval();
@@ -420,19 +443,28 @@ nlohmann::json Engine::evaluate(const nlohmann::json& document) {
         auto values = nlohmann::json::array();
         for (std::size_t column = 0; column < input.candidates.size(); ++column) {
             const auto value = result[row * input.candidates.size() + column];
-            if (!std::isfinite(value)) throw std::runtime_error("non-finite native d1 logit");
+            if (!std::isfinite(value))
+                throw std::runtime_error("non-finite native d1 logit");
             values.push_back(value);
         }
         rows.push_back(std::move(values));
     }
     auto sorted = timings;
     std::sort(sorted.begin(), sorted.end());
-    return {{"backend", backend_name}, {"native_runtime", true}, {"logits", std::move(rows)},
-        {"candidate_ids", input.candidates}, {"fused_projections", m.fused}, {"weight_format", m.format},
-        {"output_tokens", 0}, {"forward_wall_ms", timings}, {"forward_wall_median_ms", sorted[sorted.size() / 2]},
-        {"benchmark_wall_ms", elapsed_ms(wall_start)}, {"packed_gemm_calls_per_forward", m.packed_calls},
-        {"packed_embedding_rows_per_forward", m.packed_embedding_rows}, {"bf16_gemm_calls_per_forward", m.bf16_calls},
-        {"fp32_candidate_gemm_calls_per_forward", 1}};
+    return {{"backend", backend_name},
+            {"native_runtime", true},
+            {"logits", std::move(rows)},
+            {"candidate_ids", input.candidates},
+            {"fused_projections", m.fused},
+            {"weight_format", m.format},
+            {"output_tokens", 0},
+            {"forward_wall_ms", timings},
+            {"forward_wall_median_ms", sorted[sorted.size() / 2]},
+            {"benchmark_wall_ms", elapsed_ms(wall_start)},
+            {"packed_gemm_calls_per_forward", m.packed_calls},
+            {"packed_embedding_rows_per_forward", m.packed_embedding_rows},
+            {"bf16_gemm_calls_per_forward", m.bf16_calls},
+            {"fp32_candidate_gemm_calls_per_forward", 1}};
 }
 
 } // namespace mfq::models::lfm3::d1

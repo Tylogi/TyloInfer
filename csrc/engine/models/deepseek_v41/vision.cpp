@@ -24,14 +24,13 @@ namespace {
 struct Span {
     int64_t begin, end, height, width, rows, columns;
 };
-std::vector<Span> validate_media(
-    const CommonConfig& config, const std::vector<int64_t>& tokens, const MfqMultimodalInput& media) {
+std::vector<Span> validate_media(const CommonConfig& config, const std::vector<int64_t>& tokens,
+                                 const MfqMultimodalInput& media) {
     const auto count = media.image_bounds.size() / 4;
     const auto patch_width = 3 * config.vision.patch_size * config.vision.patch_size;
-    if (media.processor != MfqMultimodalProcessor::deepseek_v41 || media.processor_name != "deepseek_v41" ||
-        !count || media.image_bounds.size() % 4 || media.vision_grid.size() != count * 4 ||
-        media.pixel_shape.size() != 3 || media.pixel_shape[0] != int64_t(count) || media.pixel_shape[1] <= 0 ||
-        media.pixel_shape[2] != patch_width ||
+    if (media.processor != MfqMultimodalProcessor::deepseek_v41 || media.processor_name != "deepseek_v41" || !count ||
+        media.image_bounds.size() % 4 || media.vision_grid.size() != count * 4 || media.pixel_shape.size() != 3 ||
+        media.pixel_shape[0] != int64_t(count) || media.pixel_shape[1] <= 0 || media.pixel_shape[2] != patch_width ||
         media.vision_grid_shape != std::vector<int64_t>{int64_t(count), 4} || !media.video_grid.empty() ||
         tokens.empty())
         throw std::invalid_argument("DeepSeek-V4.1 vision payload geometry is invalid");
@@ -55,8 +54,7 @@ std::vector<Span> validate_media(
         const auto aligned = tyloi::models::axial_patch_vision::aligned_grid(int(h), int(w), int(ratio));
         if (bound[0] != 0 || bound[1] != int64_t(i) || rows != aligned.height || columns != aligned.width ||
             bound[2] < previous || bound[3] <= bound[2] || bound[3] > int64_t(tokens.size()) ||
-            bound[3] - bound[2] != rows * (columns + 1) + 2 ||
-            rows * columns > config.vision.max_image_tokens)
+            bound[3] - bound[2] != rows * (columns + 1) + 2 || rows * columns > config.vision.max_image_tokens)
             throw std::invalid_argument("DeepSeek-V4.1 image span is invalid");
         for (auto position = bound[2]; position < bound[3]; ++position)
             if (tokens[position] != config.image_token_id)
@@ -69,31 +67,32 @@ std::vector<Span> validate_media(
 
 axial_patch_vision::Config axial_config(const CommonConfig& config) {
     const auto& vision = config.vision;
-    return {vision.hidden, vision.n_layers, vision.n_heads, vision.intermediate,
-        vision.patch_size, vision.downsample_ratio, config.hidden, vision.rope_theta, 1e-6};
+    return {vision.hidden,       vision.n_layers,   vision.n_heads,
+            vision.intermediate, vision.patch_size, vision.downsample_ratio,
+            config.hidden,       vision.rope_theta, 1e-6};
 }
 } // namespace
 
-Vision::Vision(std::shared_ptr<const tyloi::ModelSource> source, tyloi::weights::Loader weights,
-    CommonConfig config)
+Vision::Vision(std::shared_ptr<const tyloi::ModelSource> source, tyloi::weights::Loader weights, CommonConfig config)
     : source_(std::move(source)), weights_(std::move(weights)), config_(std::move(config)),
       encoder_(axial_patch_vision::Encoder::load(weights_, axial_config(config_))) {}
 
-Vision Vision::load(
-    std::shared_ptr<const tyloi::ModelSource> source, tyloi::weights::Loader weights, const CommonConfig& config) {
+Vision Vision::load(std::shared_ptr<const tyloi::ModelSource> source, tyloi::weights::Loader weights,
+                    const CommonConfig& config) {
     if (!(source && config.has_vision() && config.image_token_id >= 0 && config.image_token_id < config.vocab &&
-            config.vision.n_heads > 0 && config.vision.hidden % config.vision.n_heads == 0 &&
-            (config.vision.hidden / config.vision.n_heads) % 4 == 0))
+          config.vision.n_heads > 0 && config.vision.hidden % config.vision.n_heads == 0 &&
+          (config.vision.hidden / config.vision.n_heads) % 4 == 0))
         throw std::runtime_error("invalid DeepSeek-V4.1 CUDA vision config");
-    for (const auto* name : {"vision.special_token.start", "vision.special_token.newline", "vision.special_token.end"}) {
+    for (const auto* name :
+         {"vision.special_token.start", "vision.special_token.newline", "vision.special_token.end"}) {
         if (!has_tensor(*source, name))
             throw std::runtime_error(std::string("DeepSeek-V4.1 vision tensor missing: ") + name);
     }
     return Vision(std::move(source), std::move(weights), config);
 }
 
-tyloi::StepSequence<::tyloi::Tensor> Vision::encode(
-    std::span<const float> pixels, int height, int width, Device device) const {
+tyloi::StepSequence<::tyloi::Tensor> Vision::encode(std::span<const float> pixels, int height, int width,
+                                                    Device device) const {
     auto patches = tyloi::ops::reshape(tyloi::ops::tensor(pixels, device), {int64_t(height) * width, -1});
     auto steps = encoder_.encode(std::move(patches), height, width);
     while (auto step = steps.next())
@@ -101,7 +100,9 @@ tyloi::StepSequence<::tyloi::Tensor> Vision::encode(
 }
 
 tyloi::StepSequence<tyloi::models::Prepared> Vision::prepare(const deepseek_v41::Model& language,
-    tyloi::cache::Media& images, const std::vector<int64_t>& tokens, const MfqMultimodalInput& media) const {
+                                                             tyloi::cache::Media& images,
+                                                             const std::vector<int64_t>& tokens,
+                                                             const MfqMultimodalInput& media) const {
     auto spans = validate_media(config_, tokens, media);
     const tyloi::Device device{tyloi::DeviceType::cuda, language.primary_device};
     auto prepared = vision::embed(language, tokens, device);
@@ -115,8 +116,8 @@ tyloi::StepSequence<tyloi::models::Prepared> Vision::prepare(const deepseek_v41:
         auto key = cache::block_hash_hex(cache::sha256(pixels.data(), pixels.size_bytes()));
         key += "|" + std::to_string(span.height) + "|" + std::to_string(span.width);
         Tensor visual;
-        auto encoding = vision::encode_cached(encode(pixels, int(span.height), int(span.width), device), images,
-            key, span.rows * span.columns, config_.hidden, visual);
+        auto encoding = vision::encode_cached(encode(pixels, int(span.height), int(span.width), device), images, key,
+                                              span.rows * span.columns, config_.hidden, visual);
         while (auto step = encoding.next())
             co_yield std::move(step);
         const auto host = weights_.for_layer(Device(kCPU));
@@ -142,9 +143,9 @@ tyloi::StepSequence<tyloi::models::Prepared> Vision::prepare(const deepseek_v41:
     static std::atomic_flag reported = ATOMIC_FLAG_INIT;
     if (!reported.test_and_set())
         std::fprintf(stderr,
-            "deepseek_v41_vision_dispatch enabled=1 images=%zu weights=streamed engram=text_only "
-            "router=modality_bias\n",
-            spans.size());
+                     "deepseek_v41_vision_dispatch enabled=1 images=%zu weights=streamed engram=text_only "
+                     "router=modality_bias\n",
+                     spans.size());
     co_yield std::move(prepared);
 }
 } // namespace tyloi::cuda::deepseek_v41_runtime

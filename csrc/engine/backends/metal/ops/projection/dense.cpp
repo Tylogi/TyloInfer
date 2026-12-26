@@ -14,9 +14,9 @@
 namespace tyloi::metal::ops {
 namespace {
 using mlx::core::array;
-using mlx::core::Shape;
 using mlx::core::CompileOptions;
 using mlx::core::MathMode;
+using mlx::core::Shape;
 
 const Device gpu{DeviceType::metal, 0};
 const auto stream = [] { return mlx::core::default_stream(mlx::core::Device::gpu); };
@@ -156,140 +156,90 @@ const mlx::core::fast::CustomKernelFunction& dense_small_m_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return mlx::core::fast::metal_kernel(
-            "mfq_dense_small_m_m2_6",
-            {"weight", "x"},
-            {"y"},
-            kDenseSmallM,
-            "",
-            true,
-            false,
-            options);
+        return mlx::core::fast::metal_kernel("mfq_dense_small_m_m2_6", {"weight", "x"}, {"y"}, kDenseSmallM, "", true,
+                                             false, options);
     }();
     return kernel;
 }
 
-const mlx::core::fast::CustomKernelFunction&
-dense_small_m_exact_kernel() {
+const mlx::core::fast::CustomKernelFunction& dense_small_m_exact_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return mlx::core::fast::metal_kernel(
-            "mfq_dense_small_m_exact_m2_6",
-            {"weight", "x"},
-            {"y"},
-            kDenseSmallMExact,
-            "",
-            true,
-            false,
-            options);
+        return mlx::core::fast::metal_kernel("mfq_dense_small_m_exact_m2_6", {"weight", "x"}, {"y"}, kDenseSmallMExact,
+                                             "", true, false, options);
     }();
     return kernel;
 }
 
-array dense_small_m_matmul(
-    const array& weight,
-    const array& input,
-    int rows,
-    int input_size,
-    int output_size) {
-    const auto* layout = std::getenv(
-        "TYLOINFER_METAL_DENSE_SMALL_M_LAYOUT");
-    const bool exact =
-        input_size % 128 == 0 &&
-        output_size >= 4096 &&
-        output_size % 32 == 0 &&
-        (layout == nullptr || std::strcmp(layout, "legacy") != 0);
+array dense_small_m_matmul(const array& weight, const array& input, int rows, int input_size, int output_size) {
+    const auto* layout = std::getenv("TYLOINFER_METAL_DENSE_SMALL_M_LAYOUT");
+    const bool exact = input_size % 128 == 0 && output_size >= 4096 && output_size % 32 == 0 &&
+                       (layout == nullptr || std::strcmp(layout, "legacy") != 0);
     if (exact) {
-        auto source = mlx::core::reshape(
-            input.flags().row_contiguous
-                ? input
-                : mlx::core::contiguous(input, false, stream()),
-            Shape{rows, input_size}, stream());
-        auto outputs = dense_small_m_exact_kernel()(
-            {weight, std::move(source)},
-            {Shape{rows, output_size}},
-            {weight.dtype()},
-            {
-                ((output_size + 31) / 32) * 256,
-                1,
-                1,
-            },
-            {256, 1, 1},
-            {
-                {"T", weight.dtype()},
-                {"M", rows},
-                {"K", input_size},
-                {"OUT", output_size},
-            },
-            std::nullopt,
-            false,
-            stream());
+        auto source =
+            mlx::core::reshape(input.flags().row_contiguous ? input : mlx::core::contiguous(input, false, stream()),
+                               Shape{rows, input_size}, stream());
+        auto outputs =
+            dense_small_m_exact_kernel()({weight, std::move(source)}, {Shape{rows, output_size}}, {weight.dtype()},
+                                         {
+                                             ((output_size + 31) / 32) * 256,
+                                             1,
+                                             1,
+                                         },
+                                         {256, 1, 1},
+                                         {
+                                             {"T", weight.dtype()},
+                                             {"M", rows},
+                                             {"K", input_size},
+                                             {"OUT", output_size},
+                                         },
+                                         std::nullopt, false, stream());
         Shape output_shape = input.shape();
         output_shape.back() = output_size;
-        return mlx::core::reshape(
-            std::move(outputs.front()),
-            std::move(output_shape), stream());
+        return mlx::core::reshape(std::move(outputs.front()), std::move(output_shape), stream());
     }
     constexpr int simd_groups = 4;
     const int k_lanes = input_size >= 16384 ? 16 : 32;
     const int outputs_per_threadgroup = simd_groups * 32 / k_lanes;
-    auto source = mlx::core::reshape(
-        input.flags().row_contiguous ? input : mlx::core::contiguous(input, false, stream()),
-        Shape{rows, input_size}, stream());
-    auto outputs = dense_small_m_kernel()(
-        {weight, std::move(source)},
-        {Shape{rows, output_size}},
-        {weight.dtype()},
-        {
-            simd_groups * 32,
-            (output_size + outputs_per_threadgroup - 1) /
-                outputs_per_threadgroup,
-            1,
-        },
-        {simd_groups * 32, 1, 1},
-        {
-            {"T", weight.dtype()},
-            {"M", rows},
-            {"K", input_size},
-            {"OUT", output_size},
-            {"K_LANES", k_lanes},
-            {"SIMD_GROUPS", simd_groups},
-        },
-        std::nullopt,
-        false,
-        stream());
+    auto source =
+        mlx::core::reshape(input.flags().row_contiguous ? input : mlx::core::contiguous(input, false, stream()),
+                           Shape{rows, input_size}, stream());
+    auto outputs = dense_small_m_kernel()({weight, std::move(source)}, {Shape{rows, output_size}}, {weight.dtype()},
+                                          {
+                                              simd_groups * 32,
+                                              (output_size + outputs_per_threadgroup - 1) / outputs_per_threadgroup,
+                                              1,
+                                          },
+                                          {simd_groups * 32, 1, 1},
+                                          {
+                                              {"T", weight.dtype()},
+                                              {"M", rows},
+                                              {"K", input_size},
+                                              {"OUT", output_size},
+                                              {"K_LANES", k_lanes},
+                                              {"SIMD_GROUPS", simd_groups},
+                                          },
+                                          std::nullopt, false, stream());
     Shape output_shape = input.shape();
     output_shape.back() = output_size;
-    return mlx::core::reshape(
-        std::move(outputs.front()),
-        std::move(output_shape), stream());
+    return mlx::core::reshape(std::move(outputs.front()), std::move(output_shape), stream());
 }
 
-array dense_decode_consistent_matmul(
-    const array& weight,
-    const array& input,
-    int rows,
-    int input_size,
-    int output_size) {
+array dense_decode_consistent_matmul(const array& weight, const array& input, int rows, int input_size,
+                                     int output_size) {
     // This is the same fallback used by oMLX's decode-consistency patch:
     // express M independent projections as a batch of matrix-vector
     // products. MLX consequently keeps its M=1 GEMV reduction for every row
     // instead of selecting a width-M GEMM kernel.
-    auto source = mlx::core::reshape(
-        input.flags().row_contiguous
-            ? input
-            : mlx::core::contiguous(input, false, stream()),
-        Shape{rows, input_size}, stream());
-    auto projected = mlx::core::matmul(
-        weight,
-        mlx::core::expand_dims(std::move(source), -1, stream()), stream());
+    auto source =
+        mlx::core::reshape(input.flags().row_contiguous ? input : mlx::core::contiguous(input, false, stream()),
+                           Shape{rows, input_size}, stream());
+    auto projected = mlx::core::matmul(weight, mlx::core::expand_dims(std::move(source), -1, stream()), stream());
     projected = mlx::core::squeeze(std::move(projected), -1, stream());
     Shape output_shape = input.shape();
     output_shape.back() = output_size;
-    return mlx::core::reshape(
-        std::move(projected),
-        std::move(output_shape), stream());
+    return mlx::core::reshape(std::move(projected), std::move(output_shape), stream());
 }
 
 // Adapted from oMLX's Qwen router GEMV topology (Apache-2.0): spread one
@@ -326,78 +276,55 @@ constexpr const char* kDenseRouterLogitsSource = R"METAL(
     }
 )METAL";
 
-mlx::core::fast::CustomKernelFunction make_router_kernel(
-    const char* name, std::string source) {
+mlx::core::fast::CustomKernelFunction make_router_kernel(const char* name, std::string source) {
     CompileOptions options;
     options.math_mode = MathMode::Fast;
-    return mlx::core::fast::metal_kernel(name, {"input", "weight"}, {"output"},
-        std::move(source), "", true, false, options);
+    return mlx::core::fast::metal_kernel(name, {"input", "weight"}, {"output"}, std::move(source), "", true, false,
+                                         options);
 }
 
-const mlx::core::fast::CustomKernelFunction&
-dense_router_logits_kernel(mlx::core::Dtype dtype) {
-    static const auto fp16_kernel = make_router_kernel(
-        "mfq_cpp_moe_dense_router_logits_f16",
-        std::string(
-            "using activation_t = half;\n"
-            "using activation4_t = half4;\n") +
-            kDenseRouterLogitsSource);
-    static const auto bf16_kernel = make_router_kernel(
-        "mfq_cpp_moe_dense_router_logits_bf16",
-        std::string(
-            "using activation_t = bfloat;\n"
-            "using activation4_t = bfloat4;\n") +
-            kDenseRouterLogitsSource);
+const mlx::core::fast::CustomKernelFunction& dense_router_logits_kernel(mlx::core::Dtype dtype) {
+    static const auto fp16_kernel =
+        make_router_kernel("mfq_cpp_moe_dense_router_logits_f16", std::string("using activation_t = half;\n"
+                                                                              "using activation4_t = half4;\n") +
+                                                                      kDenseRouterLogitsSource);
+    static const auto bf16_kernel =
+        make_router_kernel("mfq_cpp_moe_dense_router_logits_bf16", std::string("using activation_t = bfloat;\n"
+                                                                               "using activation4_t = bfloat4;\n") +
+                                                                       kDenseRouterLogitsSource);
     return dtype == mlx::core::bfloat16 ? bf16_kernel : fp16_kernel;
 }
 
-bool moe_dense_router_logits_supported(
-    const array& input,
-    const array& weight) noexcept {
-    const bool dense16 = weight.dtype() == mlx::core::float16 ||
-        weight.dtype() == mlx::core::bfloat16;
-    if (!dense16 || weight.ndim() != 2 ||
-        !weight.flags().row_contiguous || input.ndim() == 0) {
+bool moe_dense_router_logits_supported(const array& input, const array& weight) noexcept {
+    const bool dense16 = weight.dtype() == mlx::core::float16 || weight.dtype() == mlx::core::bfloat16;
+    if (!dense16 || weight.ndim() != 2 || !weight.flags().row_contiguous || input.ndim() == 0) {
         return false;
     }
     const int experts = weight.shape(0);
     const int width = weight.shape(1);
-    return (experts == 256 || experts == 384 || experts == 512) &&
-        width > 64 && width < 16 * experts && width % 128 == 0 &&
-        input.shape(-1) == width &&
-        input.size() == static_cast<std::size_t>(width);
+    return (experts == 256 || experts == 384 || experts == 512) && width > 64 && width < 16 * experts &&
+           width % 128 == 0 && input.shape(-1) == width && input.size() == static_cast<std::size_t>(width);
 }
 
-array moe_dense_router_logits(
-    const array& input,
-    const array& weight) {
+array moe_dense_router_logits(const array& input, const array& weight) {
     if (!moe_dense_router_logits_supported(input, weight)) {
-        throw std::invalid_argument(
-            "dense router GEMV requires one row, 256/384/512 experts, "
-            "and contiguous FP16/BF16 weights");
+        throw std::invalid_argument("dense router GEMV requires one row, 256/384/512 experts, "
+                                    "and contiguous FP16/BF16 weights");
     }
-    auto source = mlx::core::contiguous(mlx::core::reshape(
-        input.dtype() == weight.dtype()
-            ? input
-            : mlx::core::astype(input, weight.dtype(), stream()),
-        Shape{weight.shape(1)}, stream()), false, stream());
+    auto source = mlx::core::contiguous(
+        mlx::core::reshape(input.dtype() == weight.dtype() ? input : mlx::core::astype(input, weight.dtype(), stream()),
+                           Shape{weight.shape(1)}, stream()),
+        false, stream());
     const int experts = weight.shape(0);
-    auto outputs = dense_router_logits_kernel(weight.dtype())(
-        {std::move(source), weight},
-        {Shape{1, experts}},
-        {weight.dtype()},
-        {32, experts, 1},
-        {32, 4, 1},
-        {
-            {"K", weight.shape(1)},
-            {"EXPERTS", experts},
-        },
-        std::nullopt,
-        false,
-        stream());
+    auto outputs = dense_router_logits_kernel(weight.dtype())({std::move(source), weight}, {Shape{1, experts}},
+                                                              {weight.dtype()}, {32, experts, 1}, {32, 4, 1},
+                                                              {
+                                                                  {"K", weight.shape(1)},
+                                                                  {"EXPERTS", experts},
+                                                              },
+                                                              std::nullopt, false, stream());
     return std::move(outputs.front());
 }
-
 
 } // namespace
 
@@ -405,10 +332,10 @@ Tensor dense_project(const Tensor& input, const Tensor& weight) {
     const auto floating = [](ScalarType type) {
         return type == ScalarType::float16 || type == ScalarType::bfloat16 || type == ScalarType::float32;
     };
-    if (!input.defined() || input.is_encoded() || input.device() != gpu || input.dim() == 0 ||
-        !weight.defined() || weight.is_encoded() || weight.device() != gpu || weight.dim() != 2 ||
-        weight.size(0) <= 0 || weight.size(1) <= 0 || input.size(-1) != weight.size(1) ||
-        !floating(input.scalar_type()) || !floating(weight.scalar_type()))
+    if (!input.defined() || input.is_encoded() || input.device() != gpu || input.dim() == 0 || !weight.defined() ||
+        weight.is_encoded() || weight.device() != gpu || weight.dim() != 2 || weight.size(0) <= 0 ||
+        weight.size(1) <= 0 || input.size(-1) != weight.size(1) || !floating(input.scalar_type()) ||
+        !floating(weight.scalar_type()))
         throw std::invalid_argument("invalid Metal dense projection input");
     const auto& dense = metal::as_array(weight);
     const auto& original = metal::as_array(input);
@@ -433,9 +360,9 @@ Tensor dense_project(const Tensor& input, const Tensor& weight) {
 
 Tensor dense_embedding(const Tensor& ids, const Tensor& weight) {
     if (!ids.defined() || ids.is_encoded() || (ids.device() != gpu && !ids.is_cpu()) ||
-        (ids.scalar_type() != ScalarType::int32 && ids.scalar_type() != ScalarType::int64) ||
-        !weight.defined() || weight.is_encoded() || weight.device() != gpu || weight.dim() != 2 ||
-        weight.size(0) <= 0 || weight.size(1) <= 0)
+        (ids.scalar_type() != ScalarType::int32 && ids.scalar_type() != ScalarType::int64) || !weight.defined() ||
+        weight.is_encoded() || weight.device() != gpu || weight.dim() != 2 || weight.size(0) <= 0 ||
+        weight.size(1) <= 0)
         throw std::invalid_argument("invalid Metal dense embedding input");
     const auto selected = ids.device() == gpu ? ids : metal::copy(ids, gpu);
     return metal::tensor(mlx::core::take(metal::as_array(weight), metal::as_array(selected), 0, stream()));

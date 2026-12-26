@@ -21,7 +21,8 @@ namespace {
 using json = nlohmann::json;
 
 std::vector<std::int64_t> metadata_shape(const json& value, const std::string& name) {
-    if (!value.is_array()) throw std::runtime_error("MFQ tensor shape is not an array: " + name);
+    if (!value.is_array())
+        throw std::runtime_error("MFQ tensor shape is not an array: " + name);
     std::vector<std::int64_t> shape;
     shape.reserve(value.size());
     for (const auto& dimension : value) {
@@ -30,7 +31,8 @@ std::vector<std::int64_t> metadata_shape(const json& value, const std::string& n
              dimension.get<std::uint64_t>() > std::uint64_t(std::numeric_limits<std::int64_t>::max())))
             throw std::runtime_error("invalid MFQ tensor dimension: " + name);
         const auto size = dimension.get<std::int64_t>();
-        if (size < 0) throw std::runtime_error("negative MFQ tensor dimension: " + name);
+        if (size < 0)
+            throw std::runtime_error("negative MFQ tensor dimension: " + name);
         shape.push_back(size);
     }
     return shape;
@@ -55,8 +57,7 @@ MfqSource::MfqSource(std::filesystem::path requested, std::optional<FileReadMode
     const auto split_no = archive::integer(initial.header, "split.no", 0);
     const auto split_count = archive::integer(initial.header, "split.count", 1);
     if (split_count == 0 || split_count > 99999 || split_no >= split_count) {
-        throw std::runtime_error("invalid MFQ split metadata: " +
-                                 initial_path.string());
+        throw std::runtime_error("invalid MFQ split metadata: " + initial_path.string());
     }
 
     archive::Merge merge(initial.header, split_count);
@@ -67,9 +68,7 @@ MfqSource::MfqSource(std::filesystem::path requested, std::optional<FileReadMode
     } else {
         // A numbered entry may be a symlink to an unnumbered downloaded file.
         // Discover siblings from the requested name before resolving each file.
-        auto parts = archive::shards(
-            std::filesystem::absolute(requested).lexically_normal(),
-            split_no, split_count);
+        auto parts = archive::shards(std::filesystem::absolute(requested).lexically_normal(), split_no, split_count);
         engram_shards(parts);
         const auto paths = archive::resolve(std::move(parts));
         for (std::uint64_t index = 0; index < split_count; ++index) {
@@ -85,7 +84,8 @@ MfqSource::MfqSource(std::filesystem::path requested, std::optional<FileReadMode
     try {
         impl_->files = std::make_unique<source::Files>(source_paths, io.mode);
     } catch (const std::runtime_error&) {
-        if (!io.buffered_fallback) throw;
+        if (!io.buffered_fallback)
+            throw;
         impl_->files = std::make_unique<source::Files>(std::move(source_paths), FileReadMode::Buffered);
     }
     constexpr auto max_config = 4u << 20;
@@ -109,12 +109,14 @@ MfqSource::MfqSource(std::filesystem::path requested, std::optional<FileReadMode
 
     std::unordered_map<std::string, json> tensor_metadata;
     std::unordered_set<std::string> logical_names;
-    for (const auto* key : {"tensor_shapes", "tq_shapes", "gguf_mixed_experts", "gguf_hadamard",
-                            "tq_row_shards", "tq.segments"}) {
+    for (const auto* key :
+         {"tensor_shapes", "tq_shapes", "gguf_mixed_experts", "gguf_hadamard", "tq_row_shards", "tq.segments"}) {
         const auto found = impl_->metadata.find(key);
-        if (found == impl_->metadata.end()) continue;
+        if (found == impl_->metadata.end())
+            continue;
         auto values = json::parse(found->second);
-        if (!values.is_object()) throw std::runtime_error(std::string("invalid MFQ tensor metadata: ") + key);
+        if (!values.is_object())
+            throw std::runtime_error(std::string("invalid MFQ tensor metadata: ") + key);
         if (std::string_view(key) == "tq_row_shards" || std::string_view(key) == "tq.segments") {
             for (const auto& [name, parts] : values.items()) {
                 if (!parts.is_array() || parts.empty() ||
@@ -133,27 +135,19 @@ MfqSource::MfqSource(std::filesystem::path requested, std::optional<FileReadMode
     Names aliases;
     if (!has_asset(kModelGraphAsset) && has_asset(kModelConfigAsset)) {
         const auto config = read_asset(kModelConfigAsset);
-        aliases = legacy_names(
-            architecture(),
-            std::string_view(
-                reinterpret_cast<const char*>(config.data()), config.size()),
-            stored_names);
-        for (const auto& [canonical, stored] :
-             aliases.canonical_to_stored) {
+        aliases =
+            legacy_names(architecture(), std::string_view(reinterpret_cast<const char*>(config.data()), config.size()),
+                         stored_names);
+        for (const auto& [canonical, stored] : aliases.canonical_to_stored) {
             const auto record = impl_->index.names.find(stored);
             if ((record == impl_->index.names.end() && !logical_names.count(stored)) ||
-                    (record != impl_->index.names.end() && impl_->index.records[record->second].asset) ||
-                    impl_->index.names.find(canonical) !=
-                        impl_->index.names.end()) {
-                throw std::runtime_error(
-                    "invalid legacy MFQ tensor alias: " + canonical);
+                (record != impl_->index.names.end() && impl_->index.records[record->second].asset) ||
+                impl_->index.names.find(canonical) != impl_->index.names.end()) {
+                throw std::runtime_error("invalid legacy MFQ tensor alias: " + canonical);
             }
-            const auto [found, inserted] =
-                stored_to_canonical.emplace(stored, canonical);
+            const auto [found, inserted] = stored_to_canonical.emplace(stored, canonical);
             if (!inserted && found->second != canonical) {
-                throw std::runtime_error(
-                    "legacy MFQ tensor has multiple canonical names: " +
-                    stored);
+                throw std::runtime_error("legacy MFQ tensor has multiple canonical names: " + stored);
             }
         }
     }
@@ -164,7 +158,8 @@ MfqSource::MfqSource(std::filesystem::path requested, std::optional<FileReadMode
             const auto alias = stored_to_canonical.find(stored);
             const auto& name = alias == stored_to_canonical.end() ? stored : alias->second;
             auto value = entry;
-            if (key == "tensor_shapes" || key == "tq_shapes") (void)metadata_shape(value, name);
+            if (key == "tensor_shapes" || key == "tq_shapes")
+                (void)metadata_shape(value, name);
             if (key == "tq_row_shards" || key == "tq.segments") {
                 for (auto& part : value) {
                     const auto stored_part = part.get<std::string>();
@@ -181,25 +176,23 @@ MfqSource::MfqSource(std::filesystem::path requested, std::optional<FileReadMode
     }
 
     for (const auto& record : impl_->index.records) {
-        if (record.asset) continue;
+        if (record.asset)
+            continue;
         auto tensor = record.tensor;
-        if (const auto found = stored_to_canonical.find(tensor.name);
-            found != stored_to_canonical.end()) {
+        if (const auto found = stored_to_canonical.find(tensor.name); found != stored_to_canonical.end()) {
             tensor.name = found->second;
         }
         for (const auto* key : {"tq_shapes", "tensor_shapes"}) {
-            if (std::string_view(key) == "tq_shapes" && tensor.dtype != "TQ") continue;
+            if (std::string_view(key) == "tq_shapes" && tensor.dtype != "TQ")
+                continue;
             const auto found = tensor_metadata.find(key);
             if (found != tensor_metadata.end() && found->second.contains(tensor.name)) {
                 tensor.shape = metadata_shape(found->second.at(tensor.name), tensor.name);
                 break;
             }
         }
-        if (!impl_->tensors_by_name.emplace(
-                tensor.name, impl_->tensors.size()).second) {
-            throw std::runtime_error(
-                "legacy MFQ tensor aliases collide at canonical name: " +
-                tensor.name);
+        if (!impl_->tensors_by_name.emplace(tensor.name, impl_->tensors.size()).second) {
+            throw std::runtime_error("legacy MFQ tensor aliases collide at canonical name: " + tensor.name);
         }
         impl_->tensors.push_back(std::move(tensor));
     }
@@ -215,55 +208,33 @@ MfqSource::MfqSource(MfqSource&&) noexcept = default;
 MfqSource& MfqSource::operator=(MfqSource&&) noexcept = default;
 
 const archive::Header& MfqSource::header() const noexcept { return impl_->index.header; }
-const std::vector<std::filesystem::path>& MfqSource::source_paths() const noexcept {
-    return impl_->files->paths();
-}
-const std::vector<archive::Record>& MfqSource::records() const noexcept {
-    return impl_->index.records;
-}
-std::string_view MfqSource::architecture() const noexcept {
-    return impl_->index.header.architecture;
-}
-const std::unordered_map<std::string, std::string>&
-MfqSource::metadata() const noexcept {
-    return impl_->metadata;
-}
-const std::vector<TensorMetadata>& MfqSource::tensors() const noexcept {
-    return impl_->tensors;
-}
+const std::vector<std::filesystem::path>& MfqSource::source_paths() const noexcept { return impl_->files->paths(); }
+const std::vector<archive::Record>& MfqSource::records() const noexcept { return impl_->index.records; }
+std::string_view MfqSource::architecture() const noexcept { return impl_->index.header.architecture; }
+const std::unordered_map<std::string, std::string>& MfqSource::metadata() const noexcept { return impl_->metadata; }
+const std::vector<TensorMetadata>& MfqSource::tensors() const noexcept { return impl_->tensors; }
 
 const TensorMetadata* MfqSource::find_tensor(std::string_view name) const noexcept {
     const auto found = impl_->tensors_by_name.find(std::string(name));
-    return found == impl_->tensors_by_name.end()
-        ? nullptr
-        : &impl_->tensors[found->second];
+    return found == impl_->tensors_by_name.end() ? nullptr : &impl_->tensors[found->second];
 }
 
-TensorLayout MfqSource::tensor_layout() const noexcept {
-    return impl_->layout;
-}
+TensorLayout MfqSource::tensor_layout() const noexcept { return impl_->layout; }
 
-void MfqSource::read_range_into(
-    std::string_view name,
-    std::uint64_t relative_offset,
-    std::byte* destination,
-    std::size_t size) const {
+void MfqSource::read_range_into(std::string_view name, std::uint64_t relative_offset, std::byte* destination,
+                                std::size_t size) const {
     const auto found = impl_->index.names.find(std::string(name));
-    if (found == impl_->index.names.end() ||
-            impl_->index.records[found->second].asset) {
+    if (found == impl_->index.names.end() || impl_->index.records[found->second].asset) {
         throw std::runtime_error("model tensor not found: " + std::string(name));
     }
     const auto& record = impl_->index.records[found->second];
-    if (relative_offset > record.tensor.nbytes ||
-        size > record.tensor.nbytes - relative_offset) {
-        throw std::out_of_range("model tensor byte range is out of bounds: " +
-                                std::string(name));
+    if (relative_offset > record.tensor.nbytes || size > record.tensor.nbytes - relative_offset) {
+        throw std::out_of_range("model tensor byte range is out of bounds: " + std::string(name));
     }
     if (relative_offset > std::numeric_limits<std::uint64_t>::max() - record.offset) {
         throw std::overflow_error("model tensor byte offset overflow");
     }
-    impl_->files->read(record.source_path, record.offset + relative_offset,
-                       destination, size);
+    impl_->files->read(record.source_path, record.offset + relative_offset, destination, size);
 }
 
 ModelSource::TensorReader MfqSource::tensor_reader(std::string_view name) const {
@@ -271,47 +242,38 @@ ModelSource::TensorReader MfqSource::tensor_reader(std::string_view name) const 
     if (found == impl_->index.names.end() || impl_->index.records[found->second].asset)
         throw std::runtime_error("model tensor not found: " + std::string(name));
     const auto& record = impl_->index.records[found->second];
-    return impl_->files->reader(record.source_path, record.offset,
-                                record.tensor.nbytes);
+    return impl_->files->reader(record.source_path, record.offset, record.tensor.nbytes);
 }
 
 ModelSource::TensorReader MfqSource::mapped_tensor_reader(std::string_view name) const {
-    const auto found=impl_->index.names.find(std::string(name));
-    if(found==impl_->index.names.end() || impl_->index.records[found->second].asset)
-        throw std::runtime_error("mapped model tensor not found: "+std::string(name));
-    const auto& record=impl_->index.records[found->second];
-    return tyloi::mapped_reader(record.source_path,record.offset,record.tensor.nbytes);
+    const auto found = impl_->index.names.find(std::string(name));
+    if (found == impl_->index.names.end() || impl_->index.records[found->second].asset)
+        throw std::runtime_error("mapped model tensor not found: " + std::string(name));
+    const auto& record = impl_->index.records[found->second];
+    return tyloi::mapped_reader(record.source_path, record.offset, record.tensor.nbytes);
 }
 
-bool MfqSource::supports_parallel_tensor_reads() const noexcept {
-    return impl_->files->mode() == FileReadMode::Direct;
-}
+bool MfqSource::supports_parallel_tensor_reads() const noexcept { return impl_->files->mode() == FileReadMode::Direct; }
 ModelSource::TensorBatchReader MfqSource::mapped_tensor_batch_reader(std::string_view name) const {
-    const auto found=impl_->index.names.find(std::string(name));
-    if(found==impl_->index.names.end() || impl_->index.records[found->second].asset)
-        throw std::runtime_error("mapped model tensor not found: "+std::string(name));
-    const auto& record=impl_->index.records[found->second];
-    return tyloi::mapped_batch_reader(record.source_path,record.offset,record.tensor.nbytes);
+    const auto found = impl_->index.names.find(std::string(name));
+    if (found == impl_->index.names.end() || impl_->index.records[found->second].asset)
+        throw std::runtime_error("mapped model tensor not found: " + std::string(name));
+    const auto& record = impl_->index.records[found->second];
+    return tyloi::mapped_batch_reader(record.source_path, record.offset, record.tensor.nbytes);
 }
 ModelSource::TensorBatchReader MfqSource::tensor_batch_reader(std::string_view name) const {
-    const auto found=impl_->index.names.find(std::string(name));
-    if(found==impl_->index.names.end() || impl_->index.records[found->second].asset)throw std::runtime_error("model tensor not found: "+std::string(name));
-    const auto& record=impl_->index.records[found->second];
-    return impl_->files->batch_reader(record.source_path, record.offset,
-                                      record.tensor.nbytes);
+    const auto found = impl_->index.names.find(std::string(name));
+    if (found == impl_->index.names.end() || impl_->index.records[found->second].asset)
+        throw std::runtime_error("model tensor not found: " + std::string(name));
+    const auto& record = impl_->index.records[found->second];
+    return impl_->files->batch_reader(record.source_path, record.offset, record.tensor.nbytes);
 }
 
-FileReadStats MfqSource::file_read_stats() const noexcept {
-    return impl_->files->stats();
-}
+FileReadStats MfqSource::file_read_stats() const noexcept { return impl_->files->stats(); }
 
-void MfqSource::drop_file_cache() const noexcept {
-    impl_->files->drop_cache();
-}
+void MfqSource::drop_file_cache() const noexcept { impl_->files->drop_cache(); }
 
-const std::vector<std::string>& MfqSource::assets() const noexcept {
-    return impl_->assets;
-}
+const std::vector<std::string>& MfqSource::assets() const noexcept { return impl_->assets; }
 
 bool MfqSource::has_asset(std::string_view name) const noexcept {
     const auto found = impl_->index.names.find(std::string(name));
@@ -327,8 +289,7 @@ std::vector<std::byte> MfqSource::read_asset(std::string_view name) const {
         const auto* data = reinterpret_cast<const std::byte*>(config.data());
         return {data, data + config.size()};
     }
-    if (found == impl_->index.names.end() ||
-        !impl_->index.records[found->second].asset) {
+    if (found == impl_->index.names.end() || !impl_->index.records[found->second].asset) {
         throw std::runtime_error("model asset not found: " + std::string(name));
     }
     const auto& record = impl_->index.records[found->second];
@@ -336,16 +297,15 @@ std::vector<std::byte> MfqSource::read_asset(std::string_view name) const {
         throw std::overflow_error("model asset is too large to read");
     }
     std::vector<std::byte> result(static_cast<std::size_t>(record.tensor.nbytes));
-    impl_->files->read(record.source_path, record.offset, result.data(),
-                       result.size());
+    impl_->files->read(record.source_path, record.offset, result.data(), result.size());
     return result;
 }
 
 std::optional<ModelGraph> MfqSource::model_graph() const {
-    if (!has_asset(kModelGraphAsset)) return std::nullopt;
+    if (!has_asset(kModelGraphAsset))
+        return std::nullopt;
     const auto bytes = read_asset(kModelGraphAsset);
-    return ModelGraph::from_json(std::string_view(
-        reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+    return ModelGraph::from_json(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
 }
 
 } // namespace tyloi::models

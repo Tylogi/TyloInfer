@@ -30,10 +30,10 @@
 namespace tyloi::metal {
 namespace {
 
-using mlx::core::Shape;
 using mlx::core::array;
 using mlx::core::CompileOptions;
 using mlx::core::MathMode;
+using mlx::core::Shape;
 
 constexpr int kGatedHcProjectionThreads = 256;
 constexpr int kGatedHcUpThreads = 320;
@@ -41,7 +41,7 @@ constexpr int kGatedHcUpThreads = 320;
 // The online softmax reduction order follows MLX vector SDPA.
 // Copyright © 2024 Apple Inc. See LICENSES/MLX-MIT.txt.
 class QsaDenseDecodeBatch final : public mlx::core::Primitive, public tyloi::metal::PreparableKernel {
-public:
+  public:
     QsaDenseDecodeBatch(mlx::core::Stream stream, bool gate) : Primitive(stream), gate_(gate) {}
 
     std::string preparation_key() const override {
@@ -65,7 +65,8 @@ public:
                 source += "device const half *key" + suffix + " [[buffer(" + std::to_string(3 + row * 2) + ")]],";
                 source += "device const half *value" + suffix + " [[buffer(" + std::to_string(4 + row * 2) + ")]],";
             }
-            if (gate_) source += "device const bfloat* gate [[buffer(19)]],";
+            if (gate_)
+                source += "device const bfloat* gate [[buffer(19)]],";
             source += R"METAL(
                 uint2 group [[threadgroup_position_in_grid]],
                 uint lane [[thread_index_in_simdgroup]],
@@ -135,7 +136,8 @@ public:
                     if (base + Pack < E) threadgroup_barrier(mem_flags::mem_threadgroup);
                 }
             )METAL";
-            if (gate_) source += R"METAL(
+            if (gate_)
+                source += R"METAL(
                 if (lane < E) {
                     float reduced = 0.f;
 #pragma unroll
@@ -147,7 +149,8 @@ public:
                     output[lane] = bfloat(float(bfloat(reduced)) * probability);
                 }
             )METAL";
-            else source += "if (lane == 0) for (uint j = 0; j < E; ++j) output[j] = bfloat(sums[j]);\n";
+            else
+                source += "if (lane == 0) for (uint j = 0; j < E; ++j) output[j] = bfloat(sums[j]);\n";
             source += "}\n";
             return source;
         });
@@ -176,21 +179,23 @@ public:
             encoder.set_input_array(value, 4 + row * 2);
             const int offset = 1 + row * 5;
             params[offset] = key.shape(2);
-            params[offset+1] = key.strides(1);
-            params[offset+2] = key.strides(2);
-            params[offset+3] = value.strides(1);
-            params[offset+4] = value.strides(2);
+            params[offset + 1] = key.strides(1);
+            params[offset + 2] = key.strides(2);
+            params[offset + 3] = value.strides(1);
+            params[offset + 4] = value.strides(2);
         }
         encoder.set_bytes(params, 2);
-        if (gate_) encoder.set_input_array(inputs.back(), 19);
+        if (gate_)
+            encoder.set_input_array(inputs.back(), 19);
         encoder.dispatch_threadgroups(MTL::Size(24, rows, 1), MTL::Size(1024, 1, 1));
     }
-private:
+
+  private:
     bool gate_;
 };
 
 class QsaJoinHalfHistory final : public mlx::core::Primitive, public tyloi::metal::PreparableKernel {
-public:
+  public:
     explicit QsaJoinHalfHistory(mlx::core::Stream stream) : Primitive(stream) {}
     std::string preparation_key() const override { return "mfq_qsa_join_half_history"; }
     const char* name() const override { return "QsaJoinHalfHistory"; }
@@ -203,8 +208,7 @@ public:
         output.set_data(mlx::core::allocator::malloc(output.nbytes()));
         auto& encoder = mlx::core::metal::get_command_encoder(stream());
         encoder.set_compute_pipeline_state(kernel());
-        std::array<std::uint64_t, 10> params{
-            std::uint64_t(inputs[0].shape(2)), std::uint64_t(output.shape(2))};
+        std::array<std::uint64_t, 10> params{std::uint64_t(inputs[0].shape(2)), std::uint64_t(output.shape(2))};
         for (unsigned i = 0; i < inputs.size(); ++i) {
             encoder.set_input_array(inputs[i], i);
             params[2 + i * 2] = inputs[i].strides(1);
@@ -214,7 +218,8 @@ public:
         encoder.set_bytes(params, 5);
         encoder.dispatch_threads(MTL::Size(output.size() / 8, 1, 1), MTL::Size(256, 1, 1));
     }
-private:
+
+  private:
     MTL::ComputePipelineState* kernel() {
         auto& device = kernel_device(stream().device);
         const auto name = preparation_key();
@@ -248,14 +253,14 @@ kernel void mfq_qsa_join_half_history(
 };
 
 class QsaOutputGatePrimitive final : public mlx::core::Primitive, public tyloi::metal::PreparableKernel {
-public:
-    QsaOutputGatePrimitive(mlx::core::Stream stream, std::array<mlx::core::Dtype, 3> types,
-        int heads, int dimension)
+  public:
+    QsaOutputGatePrimitive(mlx::core::Stream stream, std::array<mlx::core::Dtype, 3> types, int heads, int dimension)
         : Primitive(stream), types_(types), heads_(heads), dimension_(dimension) {}
 
     std::string preparation_key() const override {
         std::string key = "mfq_qsa_output_gate";
-        for (auto dtype : types_) key += "_" + mlx::core::type_to_name(dtype);
+        for (auto dtype : types_)
+            key += "_" + mlx::core::type_to_name(dtype);
         return key + "_" + std::to_string(heads_) + "_" + std::to_string(dimension_);
     }
     void prepare_gpu() override { (void)prepared_kernel(); }
@@ -270,10 +275,9 @@ public:
         options.math_mode = MathMode::Safe;
         auto* library = device.get_library(name, options, [&] {
             return std::string("#include <metal_stdlib>\nusing namespace metal;\nusing A = ") + metal_type(types_[0]) +
-                "; using G = " + metal_type(types_[1]) + "; using T = " + metal_type(types_[2]) +
-                ";\n#define HEADS " + std::to_string(heads_) +
-                "\n#define DIM " + std::to_string(dimension_) +
-                "\nkernel void " + name + R"METAL((
+                   "; using G = " + metal_type(types_[1]) + "; using T = " + metal_type(types_[2]) +
+                   ";\n#define HEADS " + std::to_string(heads_) + "\n#define DIM " + std::to_string(dimension_) +
+                   "\nkernel void " + name + R"METAL((
                     device const A* attended [[buffer(0)]],
                     device const G* gate [[buffer(1)]],
                     device T* output [[buffer(2)]],
@@ -320,18 +324,16 @@ public:
         for (int input = 0; input < 2; ++input)
             for (int axis = 0; axis < 4; ++axis)
                 strides[input * 4 + axis] = inputs[input].strides(axis);
-        const std::array<std::uint32_t, 2> shape{
-            static_cast<std::uint32_t>(output.shape(1)),
-            static_cast<std::uint32_t>(output.size())};
+        const std::array<std::uint32_t, 2> shape{static_cast<std::uint32_t>(output.shape(1)),
+                                                 static_cast<std::uint32_t>(output.size())};
         encoder.set_bytes(strides, 3);
         encoder.set_bytes(shape, 4);
-        encoder.dispatch_threads(MTL::Size((output.size() + 3) / 4, 1, 1),
-            MTL::Size(256, 1, 1));
+        encoder.dispatch_threads(MTL::Size((output.size() + 3) / 4, 1, 1), MTL::Size(256, 1, 1));
     }
 
     const char* name() const override { return "QsaOutputGate"; }
 
-private:
+  private:
     std::array<mlx::core::Dtype, 3> types_;
     int heads_;
     int dimension_;
@@ -477,7 +479,8 @@ inline void mfq_hc_dot_groups(
 )METAL";
 
 mlx::core::Dtype hc_weight_dtype(const MlxLinear& weight) {
-    if (const auto* dense = weight.dense_weight_ref()) return dense->dtype();
+    if (const auto* dense = weight.dense_weight_ref())
+        return dense->dtype();
     throw std::invalid_argument("Qwen4 fused MHC requires native floating-point weights");
 }
 
@@ -497,11 +500,7 @@ HcWeightInputs hc_weight_inputs(const MlxLinear& weight) {
     throw std::invalid_argument("Qwen4 fused MHC requires native floating-point weights");
 }
 
-array hc_project(const MlxLinear& weight, const array& input) {
-
-    return weight(input);
-}
-
+array hc_project(const MlxLinear& weight, const array& input) { return weight(input); }
 
 constexpr const char* kQsaDecodePrologueSource = R"METAL(
     constexpr uint VALUES_PER_THREAD = 4u;
@@ -1152,7 +1151,6 @@ constexpr const char* kGatedHcWriteNormDownSource = R"METAL(
     }
 )METAL";
 
-
 constexpr const char* kGatedHcPartsUpSource = R"METAL(
     constexpr uint FEATURES_PER_TG = 8u;
     constexpr uint CHUNK = UP_GS == 0 ? 32u
@@ -1250,47 +1248,34 @@ const mlx::core::fast::CustomKernelFunction& grouped_rms_affine_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Safe;
-        return tyloi::metal::custom_kernel(
-            "mfq_cpp_qwen_grouped_rms_affine",
-            {"input", "weight", "epsilon"},
-            {"output"},
-            kGroupedRmsAffineSource,
-            "",
-            true,
-            false,
-            options);
+        return tyloi::metal::custom_kernel("mfq_cpp_qwen_grouped_rms_affine", {"input", "weight", "epsilon"},
+                                           {"output"}, kGroupedRmsAffineSource, "", true, false, options);
     }();
     return kernel;
 }
 
-const mlx::core::fast::CustomKernelFunction&
-grouped_rms_affine_write_kernel() {
+const mlx::core::fast::CustomKernelFunction& grouped_rms_affine_write_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Safe;
-        return tyloi::metal::custom_kernel(
-            "mfq_cpp_qwen_grouped_rms_affine_write",
-            {
-                "residual",
-                "branch",
-                "injection",
-                "weight",
-                "epsilon",
-            },
-            {"updated", "normalized"},
-            kGroupedRmsAffineWriteSource,
-            "",
-            true,
-            false,
-            options);
+        return tyloi::metal::custom_kernel("mfq_cpp_qwen_grouped_rms_affine_write",
+                                           {
+                                               "residual",
+                                               "branch",
+                                               "injection",
+                                               "weight",
+                                               "epsilon",
+                                           },
+                                           {"updated", "normalized"}, kGroupedRmsAffineWriteSource, "", true, false,
+                                           options);
     }();
     return kernel;
 }
 
 const mlx::core::fast::CustomKernelFunction& grouped_rms_projection_kernel() {
-    static const auto kernel = tyloi::metal::custom_kernel(
-        "mfq_cpp_qwen_grouped_rms_projection", {"input", "weight", "epsilon"}, {"output", "rms"},
-        kGroupedRmsAffineSource, "#define MFQ_HC_REMATERIALIZE\n");
+    static const auto kernel =
+        tyloi::metal::custom_kernel("mfq_cpp_qwen_grouped_rms_projection", {"input", "weight", "epsilon"},
+                                    {"output", "rms"}, kGroupedRmsAffineSource, "#define MFQ_HC_REMATERIALIZE\n");
     return kernel;
 }
 
@@ -1311,17 +1296,19 @@ struct QsaPrologueConfig {
 };
 
 class QsaProloguePrimitive final : public mlx::core::Primitive, public tyloi::metal::PreparableKernel {
-public:
+  public:
     QsaProloguePrimitive(mlx::core::Stream stream, QsaPrologueConfig config)
-        : Primitive(stream), config_(config),
-          kernel_name_("mfq_qsa_decode_prologue_v2") {
+        : Primitive(stream), config_(config), kernel_name_("mfq_qsa_decode_prologue_v2") {
         kernel_name_ += "_" + mlx::core::type_to_name(config_.dtype);
         for (int value : config_.geometry) {
             kernel_name_ += "_" + std::to_string(value);
         }
-        if (config_.cache_outputs) kernel_name_ += "_cache";
-        if (config_.half_query) kernel_name_ += "_qhalf";
-        if (config_.separate_gate) kernel_name_ += "_gate";
+        if (config_.cache_outputs)
+            kernel_name_ += "_cache";
+        if (config_.half_query)
+            kernel_name_ += "_qhalf";
+        if (config_.separate_gate)
+            kernel_name_ += "_gate";
     }
 
     std::string preparation_key() const override { return kernel_name_; }
@@ -1331,8 +1318,7 @@ public:
         auto& device = tyloi::metal::kernel_device(stream().device);
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        auto* library = device.get_library(
-            kernel_name_, options, [this] { return source(); });
+        auto* library = device.get_library(kernel_name_, options, [this] { return source(); });
         return device.get_kernel(kernel_name_, library);
     }
 
@@ -1340,16 +1326,13 @@ public:
         throw std::runtime_error("QSA decode prologue requires Metal");
     }
 
-    void eval_gpu(
-        const std::vector<array>& inputs,
-        std::vector<array>& outputs) override {
+    void eval_gpu(const std::vector<array>& inputs, std::vector<array>& outputs) override {
         for (auto& output : outputs) {
             output.set_data(mlx::core::allocator::malloc(output.nbytes()));
         }
         auto* kernel = prepared_kernel();
         auto& encoder = mlx::core::metal::get_command_encoder(stream());
-        encoder.set_compute_pipeline_state(
-            kernel);
+        encoder.set_compute_pipeline_state(kernel);
         for (int index = 0; index < 7; ++index) {
             encoder.set_input_array(inputs[index], index);
         }
@@ -1358,13 +1341,14 @@ public:
         encoder.set_bytes(rows, 12);
         const auto* gate = config_.separate_gate ? &inputs[7 + int(config_.cache_outputs)] : nullptr;
         const std::array<std::int64_t, 10> strides{
-            inputs[0].strides()[1], inputs[1].strides()[1],
-            inputs[2].strides()[1], config_.cache_outputs ? inputs[7].strides()[1] : 0u,
-            inputs[0].strides()[2], inputs[1].strides()[2],
-            inputs[2].strides()[2], config_.cache_outputs ? inputs[7].strides()[2] : 0u,
+            inputs[0].strides()[1],         inputs[1].strides()[1],
+            inputs[2].strides()[1],         config_.cache_outputs ? inputs[7].strides()[1] : 0u,
+            inputs[0].strides()[2],         inputs[1].strides()[2],
+            inputs[2].strides()[2],         config_.cache_outputs ? inputs[7].strides()[2] : 0u,
             gate ? gate->strides()[1] : 0u, gate ? gate->strides()[2] : 0u};
         encoder.set_bytes(strides, 16);
-        if (gate) encoder.set_input_array(*gate, 17);
+        if (gate)
+            encoder.set_input_array(*gate, 17);
         for (int index = 0; index < 4; ++index) {
             encoder.set_output_array(outputs[index], index + 8);
         }
@@ -1374,56 +1358,53 @@ public:
             encoder.set_output_array(outputs[5], 15);
         }
         encoder.dispatch_threadgroups(
-            MTL::Size(config_.geometry[0] + config_.geometry[1] +
-                config_.geometry[2], rows, 1),
-            MTL::Size(64, 1, 1));
+            MTL::Size(config_.geometry[0] + config_.geometry[1] + config_.geometry[2], rows, 1), MTL::Size(64, 1, 1));
     }
 
     const char* name() const override { return "QsaDecodePrologue"; }
 
-private:
+  private:
     std::string source() const {
-        std::string code =
-            "#include <metal_stdlib>\nusing namespace metal;\n";
-        const char* type = config_.dtype == mlx::core::float16
-            ? "half" : config_.dtype == mlx::core::bfloat16 ? "bfloat" : "float";
+        std::string code = "#include <metal_stdlib>\nusing namespace metal;\n";
+        const char* type = config_.dtype == mlx::core::float16    ? "half"
+                           : config_.dtype == mlx::core::bfloat16 ? "bfloat"
+                                                                  : "float";
         code += "using T = " + std::string(type) + ";\n";
         code += "using C = " + std::string(config_.cache_outputs ? "half" : type) + ";\n";
         code += "using Q = " + std::string(config_.half_query ? "half" : type) + ";\n";
         code += "#define CACHE_OUTPUTS " + std::to_string(int(config_.cache_outputs)) + "\n";
         code += "#define SEPARATE_GATE " + std::to_string(int(config_.separate_gate)) + "\n";
-        const std::array<const char*, 6> names{
-            "QUERY_HEADS", "KEY_HEADS", "INDEX_HEADS",
-            "HEAD_DIM", "INDEX_DIM", "ROTARY_DIM"};
+        const std::array<const char*, 6> names{"QUERY_HEADS", "KEY_HEADS", "INDEX_HEADS",
+                                               "HEAD_DIM",    "INDEX_DIM", "ROTARY_DIM"};
         for (int index = 0; index < 6; ++index) {
-            code += "#define " + std::string(names[index]) + " " +
-                std::to_string(config_.geometry[index]) + "\n";
+            code += "#define " + std::string(names[index]) + " " + std::to_string(config_.geometry[index]) + "\n";
         }
-        code += "kernel void " + kernel_name_ + "("
-            "device const T* query_gate_input [[buffer(0)]], "
-            "device const T* key_input [[buffer(1)]], "
-            "device const T* index_query_key_input [[buffer(2)]], "
-            "device const float* query_weight [[buffer(3)]], "
-            "device const float* key_weight [[buffer(4)]], "
-            "device const float* index_weight [[buffer(5)]], "
-            "device const int* positions [[buffer(6)]], "
-            "constant float* params [[buffer(7)]], "
-            "device Q* query_output [[buffer(8)]], "
-            "device T* output_gate [[buffer(9)]], "
-            "device C* key_output [[buffer(10)]], "
-            "device T* index_query_output [[buffer(11)]], "
-            "constant int* token_count [[buffer(12)]], "
-            "constant long* projected_strides [[buffer(16)]], ";
-        if (config_.separate_gate) code += "device const T* gate_input [[buffer(17)]], ";
-        if (config_.cache_outputs) code +=
-            "device const T* value_input [[buffer(13)]], "
-            "device half* value_output [[buffer(14)]], "
-            "device half* index_key_output [[buffer(15)]], ";
-        code +=
-            "uint3 threadgroup_position_in_grid [[threadgroup_position_in_grid]], "
-            "uint3 thread_position_in_threadgroup [[thread_position_in_threadgroup]], "
-            "uint thread_index_in_simdgroup [[thread_index_in_simdgroup]], "
-            "uint simdgroup_index_in_threadgroup [[simdgroup_index_in_threadgroup]]) {\n";
+        code += "kernel void " + kernel_name_ +
+                "("
+                "device const T* query_gate_input [[buffer(0)]], "
+                "device const T* key_input [[buffer(1)]], "
+                "device const T* index_query_key_input [[buffer(2)]], "
+                "device const float* query_weight [[buffer(3)]], "
+                "device const float* key_weight [[buffer(4)]], "
+                "device const float* index_weight [[buffer(5)]], "
+                "device const int* positions [[buffer(6)]], "
+                "constant float* params [[buffer(7)]], "
+                "device Q* query_output [[buffer(8)]], "
+                "device T* output_gate [[buffer(9)]], "
+                "device C* key_output [[buffer(10)]], "
+                "device T* index_query_output [[buffer(11)]], "
+                "constant int* token_count [[buffer(12)]], "
+                "constant long* projected_strides [[buffer(16)]], ";
+        if (config_.separate_gate)
+            code += "device const T* gate_input [[buffer(17)]], ";
+        if (config_.cache_outputs)
+            code += "device const T* value_input [[buffer(13)]], "
+                    "device half* value_output [[buffer(14)]], "
+                    "device half* index_key_output [[buffer(15)]], ";
+        code += "uint3 threadgroup_position_in_grid [[threadgroup_position_in_grid]], "
+                "uint3 thread_position_in_threadgroup [[thread_position_in_threadgroup]], "
+                "uint thread_index_in_simdgroup [[thread_index_in_simdgroup]], "
+                "uint simdgroup_index_in_threadgroup [[simdgroup_index_in_threadgroup]]) {\n";
         code += kQsaDecodePrologueSource;
         code += "}\n";
         return code;
@@ -1437,11 +1418,9 @@ const mlx::core::fast::CustomKernelFunction& gated_hc_post_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Safe;
-        return tyloi::metal::custom_kernel(
-            "mfq_cpp_qwen_gated_hc_post",
-            {"branch", "residual", "injection"},
-            {"output"},
-            R"METAL(
+        return tyloi::metal::custom_kernel("mfq_cpp_qwen_gated_hc_post", {"branch", "residual", "injection"},
+                                           {"output"},
+                                           R"METAL(
                 uint index = thread_position_in_grid.x;
                 if (index >= uint(residual_shape[0])) return;
                 uint row = index / uint(HIDDEN * HC_COUNT);
@@ -1453,10 +1432,7 @@ const mlx::core::fast::CustomKernelFunction& gated_hc_post_kernel() {
                     U(injection[row * uint(HC_COUNT) + stream]));
                 output[index] = T(T(residual[index]) + T(update));
             )METAL",
-            "",
-            true,
-            false,
-            options);
+                                           "", true, false, options);
     }();
     return kernel;
 }
@@ -1465,15 +1441,9 @@ const mlx::core::fast::CustomKernelFunction& gated_hc_projection_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Safe;
-        return tyloi::metal::custom_kernel(
-            "mfq_cpp_qwen_gated_hc_projection",
-            {"normalized", "down_weight", "injection_weight"},
-            {"down", "injection"},
-            kGatedHcProjectionSource,
-            "",
-            true,
-            false,
-            options);
+        return tyloi::metal::custom_kernel("mfq_cpp_qwen_gated_hc_projection",
+                                           {"normalized", "down_weight", "injection_weight"}, {"down", "injection"},
+                                           kGatedHcProjectionSource, "", true, false, options);
     }();
     return kernel;
 }
@@ -1482,25 +1452,17 @@ const mlx::core::fast::CustomKernelFunction& gated_hc_up_collapse_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return tyloi::metal::custom_kernel(
-            "mfq_cpp_qwen_gated_hc_up_collapse",
-            {"down_projection", "up_weight", "normalized"},
-            {"branch"},
-            kGatedHcUpCollapseSource,
-            "",
-            true,
-            false,
-            options);
+        return tyloi::metal::custom_kernel("mfq_cpp_qwen_gated_hc_up_collapse",
+                                           {"down_projection", "up_weight", "normalized"}, {"branch"},
+                                           kGatedHcUpCollapseSource, "", true, false, options);
     }();
     return kernel;
 }
 
 const mlx::core::fast::CustomKernelFunction& gated_hc_mix_kernel() {
-    static const auto kernel = tyloi::metal::custom_kernel(
-        "mfq_cpp_qwen_gated_hc_mix",
-        {"logits", "normalized"},
-        {"branch"},
-        R"METAL(
+    static const auto kernel =
+        tyloi::metal::custom_kernel("mfq_cpp_qwen_gated_hc_mix", {"logits", "normalized"}, {"branch"},
+                                    R"METAL(
             uint index = thread_position_in_grid.x;
             if (index >= uint(normalized_shape[0]) * uint(HIDDEN)) return;
             uint row = index / uint(HIDDEN), feature = index % uint(HIDDEN);
@@ -1520,8 +1482,8 @@ const mlx::core::fast::CustomKernelFunction& gated_hc_mix_kernel() {
 }
 
 const mlx::core::fast::CustomKernelFunction& gated_hc_recomputed_mix_kernel() {
-    static const auto kernel = tyloi::metal::custom_kernel(
-        "mfq_cpp_qwen_gated_hc_recomputed_mix", {"logits", "residual", "weight", "rms"}, {"branch"}, R"METAL(
+    static const auto kernel = tyloi::metal::custom_kernel("mfq_cpp_qwen_gated_hc_recomputed_mix",
+                                                           {"logits", "residual", "weight", "rms"}, {"branch"}, R"METAL(
 uint index = thread_position_in_grid.x;
 if (index >= uint(residual_shape[0]) * uint(HIDDEN)) return;
 uint row = index / uint(HIDDEN), feature = index % uint(HIDDEN);
@@ -1546,121 +1508,87 @@ const mlx::core::fast::CustomKernelFunction& gated_hc_norm_down_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return tyloi::metal::custom_kernel(
-            "mfq_cpp_qwen_gated_hc_norm_down",
-            {
-                "input",
-                "norm_weight",
-                "down_weight",
-                "down_rows",
-                "down_scales",
-                "down_minima",
-                "injection_weight",
-                "injection_rows",
-                "injection_scales",
-                "injection_minima",
-                "epsilon",
-            },
-            {"normalized", "parts"},
-            kGatedHcNormDownSource,
-            kGatedHcWeightHeader,
-            true,
-            false,
-            options);
+        return tyloi::metal::custom_kernel("mfq_cpp_qwen_gated_hc_norm_down",
+                                           {
+                                               "input",
+                                               "norm_weight",
+                                               "down_weight",
+                                               "down_rows",
+                                               "down_scales",
+                                               "down_minima",
+                                               "injection_weight",
+                                               "injection_rows",
+                                               "injection_scales",
+                                               "injection_minima",
+                                               "epsilon",
+                                           },
+                                           {"normalized", "parts"}, kGatedHcNormDownSource, kGatedHcWeightHeader, true,
+                                           false, options);
     }();
     return kernel;
 }
 
-const mlx::core::fast::CustomKernelFunction&
-gated_hc_write_norm_down_kernel() {
+const mlx::core::fast::CustomKernelFunction& gated_hc_write_norm_down_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return tyloi::metal::custom_kernel(
-            "mfq_cpp_qwen_gated_hc_write_norm_down",
-            {
-                "previous_residual",
-                "previous_branch",
-                "previous_injection",
-                "norm_weight",
-                "down_weight",
-                "down_rows",
-                "down_scales",
-                "down_minima",
-                "injection_weight",
-                "injection_rows",
-                "injection_scales",
-                "injection_minima",
-                "epsilon",
-            },
-            {"residual", "normalized", "parts"},
-            kGatedHcWriteNormDownSource,
-            kGatedHcWeightHeader,
-            true,
-            false,
-            options);
+        return tyloi::metal::custom_kernel("mfq_cpp_qwen_gated_hc_write_norm_down",
+                                           {
+                                               "previous_residual",
+                                               "previous_branch",
+                                               "previous_injection",
+                                               "norm_weight",
+                                               "down_weight",
+                                               "down_rows",
+                                               "down_scales",
+                                               "down_minima",
+                                               "injection_weight",
+                                               "injection_rows",
+                                               "injection_scales",
+                                               "injection_minima",
+                                               "epsilon",
+                                           },
+                                           {"residual", "normalized", "parts"}, kGatedHcWriteNormDownSource,
+                                           kGatedHcWeightHeader, true, false, options);
     }();
     return kernel;
 }
-
 
 const mlx::core::fast::CustomKernelFunction& gated_hc_parts_up_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
         return tyloi::metal::custom_kernel(
-            "mfq_cpp_qwen_gated_hc_parts_up",
-            {"normalized", "parts", "up_weight", "up_rows", "up_scales", "up_minima"},
-            {"branch", "injection"},
-            kGatedHcPartsUpSource,
-            kGatedHcWeightHeader,
-            true,
-            false,
-            options);
+            "mfq_cpp_qwen_gated_hc_parts_up", {"normalized", "parts", "up_weight", "up_rows", "up_scales", "up_minima"},
+            {"branch", "injection"}, kGatedHcPartsUpSource, kGatedHcWeightHeader, true, false, options);
     }();
     return kernel;
 }
 
 bool gated_hc_fast_path_enabled() noexcept {
     static const bool enabled = [] {
-        const char* setting =
-            std::getenv("TYLOINFER_METAL_QWEN_GATED_HC_FAST");
+        const char* setting = std::getenv("TYLOINFER_METAL_QWEN_GATED_HC_FAST");
         return setting == nullptr || std::atoi(setting) != 0;
     }();
     return enabled;
 }
 
 bool gated_hc_float_dtype(mlx::core::Dtype dtype) noexcept {
-    return dtype == mlx::core::float16 ||
-        dtype == mlx::core::bfloat16 || dtype == mlx::core::float32;
+    return dtype == mlx::core::float16 || dtype == mlx::core::bfloat16 || dtype == mlx::core::float32;
 }
 
-bool can_fuse_grouped_rms_affine(
-    const array& value,
-    const array& weight,
-    int group_size) {
-    return gated_hc_fast_path_enabled() &&
-        gated_hc_float_dtype(value.dtype()) &&
-        gated_hc_float_dtype(weight.dtype()) &&
-        value.ndim() >= 1 &&
-        group_size > 0 && group_size <= 4096 &&
-        value.shape(-1) % group_size == 0 &&
-        weight.ndim() == 1 &&
-        weight.shape(0) == value.shape(-1);
+bool can_fuse_grouped_rms_affine(const array& value, const array& weight, int group_size) {
+    return gated_hc_fast_path_enabled() && gated_hc_float_dtype(value.dtype()) &&
+           gated_hc_float_dtype(weight.dtype()) && value.ndim() >= 1 && group_size > 0 && group_size <= 4096 &&
+           value.shape(-1) % group_size == 0 && weight.ndim() == 1 && weight.shape(0) == value.shape(-1);
 }
 
-array fused_grouped_rms_affine(
-    const array& value,
-    const array& weight,
-    int group_size,
-    float eps,
-    std::optional<array>* statistics = nullptr) {
+array fused_grouped_rms_affine(const array& value, const array& weight, int group_size, float eps,
+                               std::optional<array>* statistics = nullptr) {
     constexpr int values_per_thread = 4;
     constexpr int simd_size = 32;
-    const int threads_needed =
-        (group_size + values_per_thread - 1) / values_per_thread;
-    const int simdgroups =
-        (threads_needed + simd_size - 1) / simd_size;
+    const int threads_needed = (group_size + values_per_thread - 1) / values_per_thread;
+    const int simdgroups = (threads_needed + simd_size - 1) / simd_size;
     const int threads = simdgroups * simd_size;
     const int rows = static_cast<int>(value.size() / group_size);
     const int group_count = value.shape(-1) / group_size;
@@ -1668,22 +1596,20 @@ array fused_grouped_rms_affine(
     std::vector<Shape> shapes{value.shape()};
     const auto dtype = statistics ? mlx::core::bfloat16 : value.dtype();
     std::vector<mlx::core::Dtype> dtypes{dtype};
-    if (statistics) { shapes.push_back(Shape{rows}); dtypes.push_back(mlx::core::float32); }
+    if (statistics) {
+        shapes.push_back(Shape{rows});
+        dtypes.push_back(mlx::core::float32);
+    }
     auto outputs = (statistics ? grouped_rms_projection_kernel() : grouped_rms_affine_kernel())(
-        {value, weight, epsilon},
-        shapes,
-        dtypes,
-        {rows * threads, 1, 1},
-        {threads, 1, 1},
+        {value, weight, epsilon}, shapes, dtypes, {rows * threads, 1, 1}, {threads, 1, 1},
         {
             {"T", dtype},
             {"GROUP_SIZE", group_size},
             {"GROUP_COUNT", group_count},
         },
-        std::nullopt,
-        false,
-        {});
-    if (statistics) *statistics = std::move(outputs[1]);
+        std::nullopt, false, {});
+    if (statistics)
+        *statistics = std::move(outputs[1]);
     return std::move(outputs.front());
 }
 
@@ -1693,67 +1619,43 @@ struct GatedHcWriteNorm {
     std::optional<array> statistics;
 };
 
-bool can_fuse_grouped_rms_affine_write(
-    const array& branch,
-    const array& residual,
-    const array& injection,
-    const array& weight,
-    int group_size,
-    int hc_count) {
-    if (!gated_hc_fast_path_enabled() ||
-        !gated_hc_float_dtype(branch.dtype()) ||
-        !gated_hc_float_dtype(residual.dtype()) ||
-        !gated_hc_float_dtype(injection.dtype()) ||
-        !gated_hc_float_dtype(weight.dtype()) ||
-        branch.ndim() < 2 || residual.ndim() != branch.ndim() ||
-        injection.ndim() != branch.ndim() ||
-        group_size <= 0 || group_size > 4096 || hc_count <= 1 ||
-        residual.shape(-1) != group_size * hc_count ||
-        weight.shape() != Shape{group_size * hc_count}) {
+bool can_fuse_grouped_rms_affine_write(const array& branch, const array& residual, const array& injection,
+                                       const array& weight, int group_size, int hc_count) {
+    if (!gated_hc_fast_path_enabled() || !gated_hc_float_dtype(branch.dtype()) ||
+        !gated_hc_float_dtype(residual.dtype()) || !gated_hc_float_dtype(injection.dtype()) ||
+        !gated_hc_float_dtype(weight.dtype()) || branch.ndim() < 2 || residual.ndim() != branch.ndim() ||
+        injection.ndim() != branch.ndim() || group_size <= 0 || group_size > 4096 || hc_count <= 1 ||
+        residual.shape(-1) != group_size * hc_count || weight.shape() != Shape{group_size * hc_count}) {
         return false;
     }
     auto branch_shape = residual.shape();
     branch_shape.back() = group_size;
     auto injection_shape = residual.shape();
     injection_shape.back() = hc_count;
-    return branch.shape() == branch_shape &&
-        injection.shape() == injection_shape &&
-        residual.size() > 0 &&
-        residual.size() <= static_cast<std::size_t>(
-            std::numeric_limits<int>::max());
+    return branch.shape() == branch_shape && injection.shape() == injection_shape && residual.size() > 0 &&
+           residual.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max());
 }
 
-GatedHcWriteNorm fused_grouped_rms_affine_write(
-    const array& branch,
-    const array& residual,
-    const array& injection,
-    const array& weight,
-    int group_size,
-    int hc_count,
-    float eps,
-    bool rematerialize = false) {
+GatedHcWriteNorm fused_grouped_rms_affine_write(const array& branch, const array& residual, const array& injection,
+                                                const array& weight, int group_size, int hc_count, float eps,
+                                                bool rematerialize = false) {
     constexpr int values_per_thread = 4;
     constexpr int simd_size = 32;
-    const int threads_needed =
-        (group_size + values_per_thread - 1) / values_per_thread;
-    const int simdgroups =
-        (threads_needed + simd_size - 1) / simd_size;
+    const int threads_needed = (group_size + values_per_thread - 1) / values_per_thread;
+    const int simdgroups = (threads_needed + simd_size - 1) / simd_size;
     const int threads = simdgroups * simd_size;
     const int rows = static_cast<int>(residual.size() / group_size);
-    const auto update_dtype = mlx::core::promote_types(
-        branch.dtype(), injection.dtype());
-    const auto output_dtype = mlx::core::promote_types(
-        residual.dtype(), update_dtype);
+    const auto update_dtype = mlx::core::promote_types(branch.dtype(), injection.dtype());
+    const auto output_dtype = mlx::core::promote_types(residual.dtype(), update_dtype);
     const array epsilon({eps}, Shape{1});
     std::vector<Shape> shapes{residual.shape(), residual.shape()};
     std::vector<mlx::core::Dtype> dtypes{output_dtype, rematerialize ? mlx::core::bfloat16 : output_dtype};
-    if (rematerialize) { shapes.push_back(Shape{rows}); dtypes.push_back(mlx::core::float32); }
+    if (rematerialize) {
+        shapes.push_back(Shape{rows});
+        dtypes.push_back(mlx::core::float32);
+    }
     auto outputs = (rematerialize ? grouped_rms_write_projection_kernel() : grouped_rms_affine_write_kernel())(
-        {residual, branch, injection, weight, epsilon},
-        shapes,
-        dtypes,
-        {rows * threads, 1, 1},
-        {threads, 1, 1},
+        {residual, branch, injection, weight, epsilon}, shapes, dtypes, {rows * threads, 1, 1}, {threads, 1, 1},
         {
             {"R", residual.dtype()},
             {"B", branch.dtype()},
@@ -1764,9 +1666,7 @@ GatedHcWriteNorm fused_grouped_rms_affine_write(
             {"GROUP_SIZE", group_size},
             {"HC_COUNT", hc_count},
         },
-        std::nullopt,
-        false,
-        {});
+        std::nullopt, false, {});
     return {
         std::move(outputs[0]),
         std::move(outputs[1]),
@@ -1774,30 +1674,18 @@ GatedHcWriteNorm fused_grouped_rms_affine_write(
     };
 }
 
-bool can_fuse_gated_hc_projections(
-    const array& normalized,
-    const array& down_weight,
-    const array& injection_weight,
-    int hc_count) {
-    if (!gated_hc_fast_path_enabled() ||
-        !gated_hc_float_dtype(normalized.dtype()) ||
-        normalized.ndim() != 3 ||
-        normalized.shape(0) != 1 ||
-        normalized.shape(1) != 1 ||
-        down_weight.ndim() != 2 ||
-        injection_weight.ndim() != 2 ||
-        !gated_hc_float_dtype(down_weight.dtype()) ||
-        !gated_hc_float_dtype(injection_weight.dtype()) ||
-        hc_count != 4) {
+bool can_fuse_gated_hc_projections(const array& normalized, const array& down_weight, const array& injection_weight,
+                                   int hc_count) {
+    if (!gated_hc_fast_path_enabled() || !gated_hc_float_dtype(normalized.dtype()) || normalized.ndim() != 3 ||
+        normalized.shape(0) != 1 || normalized.shape(1) != 1 || down_weight.ndim() != 2 ||
+        injection_weight.ndim() != 2 || !gated_hc_float_dtype(down_weight.dtype()) ||
+        !gated_hc_float_dtype(injection_weight.dtype()) || hc_count != 4) {
         return false;
     }
     const int width = normalized.shape(2);
     const int low_rank = down_weight.shape(0);
-    return width > 0 && width % 1024 == 0 &&
-        low_rank > 0 && low_rank % 4 == 0 &&
-        down_weight.shape(1) == width &&
-        injection_weight.shape() == Shape{hc_count, width} &&
-        width >= 16 * low_rank;
+    return width > 0 && width % 1024 == 0 && low_rank > 0 && low_rank % 4 == 0 && down_weight.shape(1) == width &&
+           injection_weight.shape() == Shape{hc_count, width} && width >= 16 * low_rank;
 }
 
 struct GatedHcProjections {
@@ -1805,120 +1693,79 @@ struct GatedHcProjections {
     array injection;
 };
 
-GatedHcProjections fused_gated_hc_projections(
-    const array& normalized,
-    const array& down_weight,
-    const array& injection_weight,
-    int hc_count) {
+GatedHcProjections fused_gated_hc_projections(const array& normalized, const array& down_weight,
+                                              const array& injection_weight, int hc_count) {
     const int width = normalized.shape(2);
     const int low_rank = down_weight.shape(0);
     const int workgroups = low_rank / 4 + hc_count / 4;
     // Keep storage types independent and match matmul's promotion without
     // materializing full FP32 copies of the BF16/FP16 projection matrices.
-    const auto down_dtype = mlx::core::promote_types(
-        normalized.dtype(), down_weight.dtype());
-    const auto injection_dtype = mlx::core::promote_types(
-        normalized.dtype(), injection_weight.dtype());
-    auto outputs = gated_hc_projection_kernel()(
-        {normalized, down_weight, injection_weight},
-        {Shape{1, 1, low_rank}, Shape{1, 1, hc_count}},
-        {down_dtype, injection_dtype},
-        {workgroups * kGatedHcProjectionThreads, 1, 1},
-        {kGatedHcProjectionThreads, 1, 1},
-        {
-            {"D", down_dtype},
-            {"I", injection_dtype},
-            {"WIDTH", width},
-            {"LOW_RANK", low_rank},
-            {"HC_COUNT", hc_count},
-        },
-        std::nullopt,
-        false,
-        {});
+    const auto down_dtype = mlx::core::promote_types(normalized.dtype(), down_weight.dtype());
+    const auto injection_dtype = mlx::core::promote_types(normalized.dtype(), injection_weight.dtype());
+    auto outputs =
+        gated_hc_projection_kernel()({normalized, down_weight, injection_weight},
+                                     {Shape{1, 1, low_rank}, Shape{1, 1, hc_count}}, {down_dtype, injection_dtype},
+                                     {workgroups * kGatedHcProjectionThreads, 1, 1}, {kGatedHcProjectionThreads, 1, 1},
+                                     {
+                                         {"D", down_dtype},
+                                         {"I", injection_dtype},
+                                         {"WIDTH", width},
+                                         {"LOW_RANK", low_rank},
+                                         {"HC_COUNT", hc_count},
+                                     },
+                                     std::nullopt, false, {});
     return {
         std::move(outputs[0]),
         std::move(outputs[1]),
     };
 }
 
-bool can_fuse_gated_hc_up_collapse(
-    const array& down_projection,
-    const array& up_weight,
-    const array& normalized,
-    int hidden_size,
-    int hc_count) {
-    return gated_hc_fast_path_enabled() &&
-        gated_hc_float_dtype(normalized.dtype()) &&
-        gated_hc_float_dtype(down_projection.dtype()) &&
-        gated_hc_float_dtype(up_weight.dtype()) &&
-        normalized.ndim() == 3 &&
-        normalized.shape(0) == 1 &&
-        normalized.shape(1) == 1 &&
-        normalized.shape(2) == hidden_size * hc_count &&
-        down_projection.ndim() == 3 &&
-        down_projection.shape(0) == 1 &&
-        down_projection.shape(1) == 1 &&
-        down_projection.shape(2) == 320 &&
-        up_weight.ndim() == 2 &&
-        up_weight.shape(0) == hidden_size * hc_count &&
-        up_weight.shape(1) == down_projection.shape(2) &&
-        hc_count == 4;
+bool can_fuse_gated_hc_up_collapse(const array& down_projection, const array& up_weight, const array& normalized,
+                                   int hidden_size, int hc_count) {
+    return gated_hc_fast_path_enabled() && gated_hc_float_dtype(normalized.dtype()) &&
+           gated_hc_float_dtype(down_projection.dtype()) && gated_hc_float_dtype(up_weight.dtype()) &&
+           normalized.ndim() == 3 && normalized.shape(0) == 1 && normalized.shape(1) == 1 &&
+           normalized.shape(2) == hidden_size * hc_count && down_projection.ndim() == 3 &&
+           down_projection.shape(0) == 1 && down_projection.shape(1) == 1 && down_projection.shape(2) == 320 &&
+           up_weight.ndim() == 2 && up_weight.shape(0) == hidden_size * hc_count &&
+           up_weight.shape(1) == down_projection.shape(2) && hc_count == 4;
 }
 
-array fused_gated_hc_up_collapse(
-    const array& down_projection,
-    const array& up_weight,
-    const array& normalized,
-    int hidden_size,
-    int hc_count) {
+array fused_gated_hc_up_collapse(const array& down_projection, const array& up_weight, const array& normalized,
+                                 int hidden_size, int hc_count) {
     const int workgroups = (hidden_size + 7) / 8;
-    const auto dtype = mlx::core::promote_types(
-        down_projection.dtype(), up_weight.dtype());
-    auto outputs = gated_hc_up_collapse_kernel()(
-        {down_projection, up_weight, normalized},
-        {Shape{1, 1, hidden_size}},
-        {dtype},
-        {workgroups * kGatedHcUpThreads, 1, 1},
-        {kGatedHcUpThreads, 1, 1},
-        {
-            {"T", dtype},
-            {"L", down_projection.dtype()},
-            {"HIDDEN", hidden_size},
-            {"LOW_RANK", down_projection.shape(2)},
-            {"HC_COUNT", hc_count},
-        },
-        std::nullopt,
-        false,
-        {});
+    const auto dtype = mlx::core::promote_types(down_projection.dtype(), up_weight.dtype());
+    auto outputs =
+        gated_hc_up_collapse_kernel()({down_projection, up_weight, normalized}, {Shape{1, 1, hidden_size}}, {dtype},
+                                      {workgroups * kGatedHcUpThreads, 1, 1}, {kGatedHcUpThreads, 1, 1},
+                                      {
+                                          {"T", dtype},
+                                          {"L", down_projection.dtype()},
+                                          {"HIDDEN", hidden_size},
+                                          {"LOW_RANK", down_projection.shape(2)},
+                                          {"HC_COUNT", hc_count},
+                                      },
+                                      std::nullopt, false, {});
     return std::move(outputs.front());
 }
 
-bool can_fuse_gated_hc_two_stage(
-    const array& input,
-    const array& norm_weight,
-    const MlxLinear& down_weight,
-    const MlxLinear& up_weight,
-    const std::optional<MlxLinear>& injection_weight,
-    int hidden_size,
-    int hc_count) {
-    if (!down_weight.dense_weight_ref() || !up_weight.dense_weight_ref()
-        || (injection_weight && !injection_weight->dense_weight_ref())) return false;
-    if (!gated_hc_fast_path_enabled() ||
-        hidden_size != 2560 || hc_count != 4 ||
-        input.ndim() != 3 || input.shape(0) < 1 || input.shape(1) < 1 || input.shape(2) != 10240 ||
-        input.size() / 10240 > 8 ||
+bool can_fuse_gated_hc_two_stage(const array& input, const array& norm_weight, const MlxLinear& down_weight,
+                                 const MlxLinear& up_weight, const std::optional<MlxLinear>& injection_weight,
+                                 int hidden_size, int hc_count) {
+    if (!down_weight.dense_weight_ref() || !up_weight.dense_weight_ref() ||
+        (injection_weight && !injection_weight->dense_weight_ref()))
+        return false;
+    if (!gated_hc_fast_path_enabled() || hidden_size != 2560 || hc_count != 4 || input.ndim() != 3 ||
+        input.shape(0) < 1 || input.shape(1) < 1 || input.shape(2) != 10240 || input.size() / 10240 > 8 ||
         norm_weight.shape() != Shape{10240} ||
         (down_weight.output_size() != 320 || down_weight.input_size() != 10240) ||
-        (up_weight.output_size() != 10240 || up_weight.input_size() != 320) ||
-        !gated_hc_float_dtype(input.dtype()) ||
-        !gated_hc_float_dtype(norm_weight.dtype()) ||
-        !gated_hc_float_dtype(hc_weight_dtype(down_weight)) ||
+        (up_weight.output_size() != 10240 || up_weight.input_size() != 320) || !gated_hc_float_dtype(input.dtype()) ||
+        !gated_hc_float_dtype(norm_weight.dtype()) || !gated_hc_float_dtype(hc_weight_dtype(down_weight)) ||
         !gated_hc_float_dtype(hc_weight_dtype(up_weight))) {
         return false;
     }
-    return !injection_weight ||
-        (injection_weight->output_size() == 4 && injection_weight->input_size() == 10240 &&
-         gated_hc_float_dtype(hc_weight_dtype(*injection_weight)));
+    return !injection_weight || (injection_weight->output_size() == 4 && injection_weight->input_size() == 10240 &&
+                                 gated_hc_float_dtype(hc_weight_dtype(*injection_weight)));
 }
 
 struct GatedHcNormDown {
@@ -1926,31 +1773,23 @@ struct GatedHcNormDown {
     array parts;
 };
 
-
-GatedHcNormDown fused_gated_hc_norm_down(
-    const array& input,
-    const array& norm_weight,
-    const MlxLinear& down_weight,
-    const std::optional<MlxLinear>& injection_weight,
-    float eps) {
+GatedHcNormDown fused_gated_hc_norm_down(const array& input, const array& norm_weight, const MlxLinear& down_weight,
+                                         const std::optional<MlxLinear>& injection_weight, float eps) {
     constexpr int hidden_size = 2560;
     constexpr int hc_count = 4;
     constexpr int low_rank = 320;
     constexpr int rows_per_group = 16;
     const bool has_injection = injection_weight.has_value();
-    const int groups = low_rank / rows_per_group +
-        static_cast<int>(has_injection);
+    const int groups = low_rank / rows_per_group + static_cast<int>(has_injection);
     const int tokens = static_cast<int>(input.size() / (hidden_size * hc_count));
     const array epsilon({eps}, Shape{1});
     const auto down = hc_weight_inputs(down_weight);
     const auto injection = hc_weight_inputs(has_injection ? *injection_weight : down_weight);
     auto outputs = gated_hc_norm_down_kernel()(
-        {input, norm_weight, down.values, down.rows, down.scales, down.minima,
-         injection.values, injection.rows, injection.scales, injection.minima, epsilon},
-        {input.shape(), Shape{tokens, hc_count, low_rank + hc_count}},
-        {input.dtype(), mlx::core::float32},
-        {groups * hc_count * kGatedHcProjectionThreads, tokens, 1},
-        {kGatedHcProjectionThreads, 1, 1},
+        {input, norm_weight, down.values, down.rows, down.scales, down.minima, injection.values, injection.rows,
+         injection.scales, injection.minima, epsilon},
+        {input.shape(), Shape{tokens, hc_count, low_rank + hc_count}}, {input.dtype(), mlx::core::float32},
+        {groups * hc_count * kGatedHcProjectionThreads, tokens, 1}, {kGatedHcProjectionThreads, 1, 1},
         {
             {"N", input.dtype()},
             {"DOWN_GS", down.group_size},
@@ -1962,9 +1801,7 @@ GatedHcNormDown fused_gated_hc_norm_down(
             {"HC_COUNT", hc_count},
             {"HAS_INJECTION", static_cast<int>(has_injection)},
         },
-        std::nullopt,
-        false,
-        {});
+        std::nullopt, false, {});
     return {std::move(outputs[0]), std::move(outputs[1])};
 }
 
@@ -1974,26 +1811,19 @@ struct GatedHcWriteNormDown {
     array parts;
 };
 
-GatedHcWriteNormDown fused_gated_hc_write_norm_down(
-    const array& previous_branch,
-    const array& previous_residual,
-    const array& previous_injection,
-    const array& norm_weight,
-    const MlxLinear& down_weight,
-    const std::optional<MlxLinear>& injection_weight,
-    float eps) {
+GatedHcWriteNormDown fused_gated_hc_write_norm_down(const array& previous_branch, const array& previous_residual,
+                                                    const array& previous_injection, const array& norm_weight,
+                                                    const MlxLinear& down_weight,
+                                                    const std::optional<MlxLinear>& injection_weight, float eps) {
     constexpr int hidden_size = 2560;
     constexpr int hc_count = 4;
     constexpr int low_rank = 320;
     constexpr int rows_per_group = 16;
     const bool has_injection = injection_weight.has_value();
-    const int groups = low_rank / rows_per_group +
-        static_cast<int>(has_injection);
+    const int groups = low_rank / rows_per_group + static_cast<int>(has_injection);
     const int tokens = static_cast<int>(previous_residual.size() / (hidden_size * hc_count));
-    const auto update_dtype = mlx::core::promote_types(
-        previous_branch.dtype(), previous_injection.dtype());
-    const auto output_dtype = mlx::core::promote_types(
-        previous_residual.dtype(), update_dtype);
+    const auto update_dtype = mlx::core::promote_types(previous_branch.dtype(), previous_injection.dtype());
+    const auto output_dtype = mlx::core::promote_types(previous_residual.dtype(), update_dtype);
     const array epsilon({eps}, Shape{1});
     const auto down = hc_weight_inputs(down_weight);
     const auto injection = hc_weight_inputs(has_injection ? *injection_weight : down_weight);
@@ -2003,8 +1833,14 @@ GatedHcWriteNormDown fused_gated_hc_write_norm_down(
             previous_branch,
             previous_injection,
             norm_weight,
-            down.values, down.rows, down.scales, down.minima,
-            injection.values, injection.rows, injection.scales, injection.minima,
+            down.values,
+            down.rows,
+            down.scales,
+            down.minima,
+            injection.values,
+            injection.rows,
+            injection.scales,
+            injection.minima,
             epsilon,
         },
         {
@@ -2012,8 +1848,7 @@ GatedHcWriteNormDown fused_gated_hc_write_norm_down(
             previous_residual.shape(),
             Shape{tokens, hc_count, low_rank + hc_count},
         },
-        {output_dtype, output_dtype, mlx::core::float32},
-        {groups * hc_count * kGatedHcProjectionThreads, tokens, 1},
+        {output_dtype, output_dtype, mlx::core::float32}, {groups * hc_count * kGatedHcProjectionThreads, tokens, 1},
         {kGatedHcProjectionThreads, 1, 1},
         {
             {"G", previous_injection.dtype()},
@@ -2028,9 +1863,7 @@ GatedHcWriteNormDown fused_gated_hc_write_norm_down(
             {"HC_COUNT", hc_count},
             {"HAS_INJECTION", static_cast<int>(has_injection)},
         },
-        std::nullopt,
-        false,
-        {});
+        std::nullopt, false, {});
     return {
         std::move(outputs[0]),
         std::move(outputs[1]),
@@ -2043,73 +1876,51 @@ struct GatedHcPartsUp {
     array injection;
 };
 
-GatedHcPartsUp fused_gated_hc_parts_up(
-    const array& normalized,
-    const array& parts,
-    const MlxLinear& down_weight,
-    const MlxLinear& up_weight,
-    const std::optional<MlxLinear>& injection_weight) {
+GatedHcPartsUp fused_gated_hc_parts_up(const array& normalized, const array& parts, const MlxLinear& down_weight,
+                                       const MlxLinear& up_weight, const std::optional<MlxLinear>& injection_weight) {
     constexpr int hidden_size = 2560;
     constexpr int hc_count = 4;
     constexpr int low_rank = 320;
     const bool has_injection = injection_weight.has_value();
-    const auto down_dtype = mlx::core::promote_types(
-        normalized.dtype(), hc_weight_dtype(down_weight));
-    const auto branch_dtype = mlx::core::promote_types(
-        down_dtype, hc_weight_dtype(up_weight));
+    const auto down_dtype = mlx::core::promote_types(normalized.dtype(), hc_weight_dtype(down_weight));
+    const auto branch_dtype = mlx::core::promote_types(down_dtype, hc_weight_dtype(up_weight));
     const auto injection_dtype = has_injection
-        ? mlx::core::promote_types(
-              normalized.dtype(), hc_weight_dtype(*injection_weight))
-        : normalized.dtype();
+                                     ? mlx::core::promote_types(normalized.dtype(), hc_weight_dtype(*injection_weight))
+                                     : normalized.dtype();
     const auto up = hc_weight_inputs(up_weight);
     const int workgroups = hidden_size / 8;
-    const int chunk = up.group_size == 0 ? 32
-        : up.group_size * ((32 + up.group_size - 1) / up.group_size);
+    const int chunk = up.group_size == 0 ? 32 : up.group_size * ((32 + up.group_size - 1) / up.group_size);
     const int threads = 32 * ((low_rank + chunk - 1) / chunk);
     const int tokens = static_cast<int>(normalized.size() / (hidden_size * hc_count));
     auto branch_shape = normalized.shape(), injection_shape = normalized.shape();
     branch_shape.back() = hidden_size;
     injection_shape.back() = hc_count;
-    auto outputs = gated_hc_parts_up_kernel()(
-        {normalized, parts, up.values, up.rows, up.scales, up.minima},
-        {branch_shape, injection_shape},
-        {branch_dtype, injection_dtype},
-        {workgroups * threads, tokens, 1},
-        {threads, 1, 1},
-        {
-            {"T", branch_dtype},
-            {"L", down_dtype},
-            {"I", injection_dtype},
-            {"UP_GS", up.group_size},
-            {"UP_NG", up.groups},
-            {"HIDDEN", hidden_size},
-            {"LOW_RANK", low_rank},
-            {"HC_COUNT", hc_count},
-            {"HAS_INJECTION", static_cast<int>(has_injection)},
-        },
-        std::nullopt,
-        false,
-        {});
+    auto outputs = gated_hc_parts_up_kernel()({normalized, parts, up.values, up.rows, up.scales, up.minima},
+                                              {branch_shape, injection_shape}, {branch_dtype, injection_dtype},
+                                              {workgroups * threads, tokens, 1}, {threads, 1, 1},
+                                              {
+                                                  {"T", branch_dtype},
+                                                  {"L", down_dtype},
+                                                  {"I", injection_dtype},
+                                                  {"UP_GS", up.group_size},
+                                                  {"UP_NG", up.groups},
+                                                  {"HIDDEN", hidden_size},
+                                                  {"LOW_RANK", low_rank},
+                                                  {"HC_COUNT", hc_count},
+                                                  {"HAS_INJECTION", static_cast<int>(has_injection)},
+                                              },
+                                              std::nullopt, false, {});
     return {std::move(outputs[0]), std::move(outputs[1])};
 }
 
-MlxQwen4GatedResidualPre fused_gated_hc_two_stage(
-    const array& input,
-    const array& norm_weight,
-    const MlxLinear& down_weight,
-    const MlxLinear& up_weight,
-    const std::optional<MlxLinear>& injection_weight,
-    float eps) {
-    auto first = fused_gated_hc_norm_down(
-        input, norm_weight, down_weight, injection_weight, eps);
-    auto second = fused_gated_hc_parts_up(
-        first.normalized,
-        first.parts,
-        down_weight,
-        up_weight,
-        injection_weight);
+MlxQwen4GatedResidualPre fused_gated_hc_two_stage(const array& input, const array& norm_weight,
+                                                  const MlxLinear& down_weight, const MlxLinear& up_weight,
+                                                  const std::optional<MlxLinear>& injection_weight, float eps) {
+    auto first = fused_gated_hc_norm_down(input, norm_weight, down_weight, injection_weight, eps);
+    auto second = fused_gated_hc_parts_up(first.normalized, first.parts, down_weight, up_weight, injection_weight);
     std::optional<array> injection;
-    if (injection_weight) injection = std::move(second.injection);
+    if (injection_weight)
+        injection = std::move(second.injection);
     return {
         std::move(second.branch),
         input,
@@ -2117,31 +1928,16 @@ MlxQwen4GatedResidualPre fused_gated_hc_two_stage(
     };
 }
 
-MlxQwen4GatedResidualPre fused_gated_hc_two_stage_after(
-    const array& previous_branch,
-    const array& previous_residual,
-    const array& previous_injection,
-    const array& norm_weight,
-    const MlxLinear& down_weight,
-    const MlxLinear& up_weight,
-    const std::optional<MlxLinear>& injection_weight,
-    float eps) {
-    auto first = fused_gated_hc_write_norm_down(
-        previous_branch,
-        previous_residual,
-        previous_injection,
-        norm_weight,
-        down_weight,
-        injection_weight,
-        eps);
-    auto second = fused_gated_hc_parts_up(
-        first.normalized,
-        first.parts,
-        down_weight,
-        up_weight,
-        injection_weight);
+MlxQwen4GatedResidualPre fused_gated_hc_two_stage_after(const array& previous_branch, const array& previous_residual,
+                                                        const array& previous_injection, const array& norm_weight,
+                                                        const MlxLinear& down_weight, const MlxLinear& up_weight,
+                                                        const std::optional<MlxLinear>& injection_weight, float eps) {
+    auto first = fused_gated_hc_write_norm_down(previous_branch, previous_residual, previous_injection, norm_weight,
+                                                down_weight, injection_weight, eps);
+    auto second = fused_gated_hc_parts_up(first.normalized, first.parts, down_weight, up_weight, injection_weight);
     std::optional<array> injection;
-    if (injection_weight) injection = std::move(second.injection);
+    if (injection_weight)
+        injection = std::move(second.injection);
     return {
         std::move(second.branch),
         std::move(first.residual),
@@ -2153,8 +1949,7 @@ const mlx::core::fast::CustomKernelFunction& gated_hc_activation_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Safe;
-        return tyloi::metal::custom_kernel("mfq_gated_hc_activation",
-            {"down", "inject"}, {"low", "injection"}, R"METAL(
+        return tyloi::metal::custom_kernel("mfq_gated_hc_activation", {"down", "inject"}, {"low", "injection"}, R"METAL(
 uint index = thread_position_in_grid.x;
 if (index < uint(down_shape[0])) {
     T scaled = down[index] / T(GROUPS);
@@ -2164,39 +1959,35 @@ if (index < uint(inject_shape[0])) {
     T scaled = inject[index] / T(GROUPS);
     injection[index] = T(2.f) * gr_sigmoid(scaled);
 }
-)METAL", R"METAL(
+)METAL",
+                                           R"METAL(
 template <typename T> inline T gr_sigmoid(T value) {
     auto tail = 1 / (1 + metal::precise::exp(metal::abs(value)));
     return value < 0 ? tail : 1 - tail;
 }
-)METAL", true, false, options);
+)METAL",
+                                           true, false, options);
     }();
     return kernel;
 }
 
-bool can_rematerialize_hc_prefill(const array& input, const array& norm_weight,
-    const MlxLinear& down, const MlxLinear& up, const std::optional<MlxLinear>& injection,
-    int hidden_size, int hc_count) {
+bool can_rematerialize_hc_prefill(const array& input, const array& norm_weight, const MlxLinear& down,
+                                  const MlxLinear& up, const std::optional<MlxLinear>& injection, int hidden_size,
+                                  int hc_count) {
     const auto bf16 = [](const MlxLinear& weight) {
         const auto* dense = weight.dense_weight_ref();
         return dense && dense->dtype() == mlx::core::bfloat16;
     };
     return input.dtype() == mlx::core::float32 && hc_count > 1 &&
-        can_fuse_grouped_rms_affine(input, norm_weight, hidden_size) &&
-        input.size() / (hidden_size * hc_count) >= 64 &&
-        bf16(down) && bf16(up) && (!injection || bf16(*injection));
+           can_fuse_grouped_rms_affine(input, norm_weight, hidden_size) &&
+           input.size() / (hidden_size * hc_count) >= 64 && bf16(down) && bf16(up) && (!injection || bf16(*injection));
 }
 
-MlxQwen4GatedResidualPre gated_hc_from_normalized(
-    array normalized,
-    array residual,
-    const MlxLinear& down_weight,
-    const MlxLinear& up_weight,
-    const std::optional<MlxLinear>& inject_weight,
-    int hidden_size,
-    int hc_count,
-    const array* normalization_scale = nullptr,
-    const array* norm_weight = nullptr) {
+MlxQwen4GatedResidualPre gated_hc_from_normalized(array normalized, array residual, const MlxLinear& down_weight,
+                                                  const MlxLinear& up_weight,
+                                                  const std::optional<MlxLinear>& inject_weight, int hidden_size,
+                                                  int hc_count, const array* normalization_scale = nullptr,
+                                                  const array* norm_weight = nullptr) {
     const int width = hidden_size * hc_count;
     const auto normalized_dtype = normalization_scale ? residual.dtype() : normalized.dtype();
     const auto* dense_down = down_weight.dense_weight_ref();
@@ -2205,19 +1996,22 @@ MlxQwen4GatedResidualPre gated_hc_from_normalized(
     if (const auto* down = down_weight.tq_weight_ref(); down && inject_weight) {
         const auto* up = up_weight.tq_weight_ref();
         const auto* inject = inject_weight->tq_weight_ref();
-        if (up && inject) if (auto values = down->gated_projections(*inject, normalized, hc_count))
-            return {up->gated_mix((*values)[0], normalized, hc_count), std::move(residual), std::move((*values)[1])};
+        if (up && inject)
+            if (auto values = down->gated_projections(*inject, normalized, hc_count))
+                return {up->gated_mix((*values)[0], normalized, hc_count), std::move(residual),
+                        std::move((*values)[1])};
     }
-    const auto projection_input = dense_down && dense_inject && normalized.size() / width >= 64 &&
-        dense_down->dtype() == dense_inject->dtype()
-        ? mlx::core::astype(normalized, dense_down->dtype()) : normalized;
-    if (const auto* down = down_weight.gguf_weight_ref(); down &&
-        (normalized.size() / width > 1 || normalized.dtype() == mlx::core::float32)) {
+    const auto projection_input =
+        dense_down && dense_inject && normalized.size() / width >= 64 && dense_down->dtype() == dense_inject->dtype()
+            ? mlx::core::astype(normalized, dense_down->dtype())
+            : normalized;
+    if (const auto* down = down_weight.gguf_weight_ref();
+        down && (normalized.size() / width > 1 || normalized.dtype() == mlx::core::float32)) {
         const auto* up = up_weight.gguf_weight_ref();
         if (up && (!inject_weight || dense_inject)) {
             if (auto values = down->gated_residual(normalized, *up, dense_inject, hc_count))
                 return {std::move((*values)[0]), std::move(residual),
-                    dense_inject ? std::optional(std::move((*values)[1])) : std::nullopt};
+                        dense_inject ? std::optional(std::move((*values)[1])) : std::nullopt};
         }
     }
     if (const auto* down = down_weight.affine_weight_ref()) {
@@ -2226,7 +2020,7 @@ MlxQwen4GatedResidualPre gated_hc_from_normalized(
         if (up && (!inject_weight || inject)) {
             if (auto values = down->gated_residual(normalized, *up, inject, hc_count))
                 return {std::move((*values)[0]), std::move(residual),
-                    inject ? std::optional(std::move((*values)[1])) : std::nullopt};
+                        inject ? std::optional(std::move((*values)[1])) : std::nullopt};
         }
     }
     std::optional<array> fused_injection;
@@ -2244,96 +2038,76 @@ MlxQwen4GatedResidualPre gated_hc_from_normalized(
                     activated_low = std::move(activations[0]);
                     fused_injection = std::move(activations[1]);
                 } else {
-                    fused_injection = array(2.0f, normalized.dtype()) * mlx::core::sigmoid(
-                        projections[1] / array(float(hc_count), normalized.dtype()));
+                    fused_injection = array(2.0f, normalized.dtype()) *
+                                      mlx::core::sigmoid(projections[1] / array(float(hc_count), normalized.dtype()));
                 }
                 return std::move(projections[0]);
             }
         }
-        if (dense_down && dense_inject && can_fuse_gated_hc_projections(
-                normalized,
-                *dense_down,
-                *dense_inject,
-                hc_count)) {
-            auto projections = fused_gated_hc_projections(
-                normalized,
-                *dense_down,
-                *dense_inject,
-                hc_count);
+        if (dense_down && dense_inject &&
+            can_fuse_gated_hc_projections(normalized, *dense_down, *dense_inject, hc_count)) {
+            auto projections = fused_gated_hc_projections(normalized, *dense_down, *dense_inject, hc_count);
             fused_injection = std::move(projections.injection);
             return std::move(projections.down);
         }
         return hc_project(down_weight, projection_input);
     }();
-    const array connection_count(
-        static_cast<float>(hc_count), normalized_dtype);
+    const array connection_count(static_cast<float>(hc_count), normalized_dtype);
     array mixed = [&] {
-        if (dense_up && can_fuse_gated_hc_up_collapse(
-                down_projection,
-                *dense_up,
-                normalized,
-                hidden_size,
-                hc_count)) {
-            return fused_gated_hc_up_collapse(
-                down_projection,
-                *dense_up,
-                normalized,
-                hidden_size,
-                hc_count);
+        if (dense_up && can_fuse_gated_hc_up_collapse(down_projection, *dense_up, normalized, hidden_size, hc_count)) {
+            return fused_gated_hc_up_collapse(down_projection, *dense_up, normalized, hidden_size, hc_count);
         }
         auto low = activated_low ? *activated_low : down_projection / connection_count;
-        if (!activated_low) low = low * mlx::core::sigmoid(low);
+        if (!activated_low)
+            low = low * mlx::core::sigmoid(low);
         const auto rows = normalized.size() / static_cast<std::size_t>(width);
-        if (const auto* tq = up_weight.tq_weight_ref(); tq && tq->can_fuse_gated_mix(low)
-            && low.dtype() == normalized.dtype())
+        if (const auto* tq = up_weight.tq_weight_ref();
+            tq && tq->can_fuse_gated_mix(low) && low.dtype() == normalized.dtype())
             return tq->gated_mix(low, normalized, hc_count);
         auto logits = hc_project(up_weight, low);
         const auto elements = rows * static_cast<std::size_t>(hidden_size);
         if (normalization_scale) {
-            auto shape = residual.shape(); shape.back() = hidden_size;
+            auto shape = residual.shape();
+            shape.back() = hidden_size;
             const auto dtype = mlx::core::promote_types(logits.dtype(), normalized_dtype);
             return gated_hc_recomputed_mix_kernel()(
-                {logits, mlx::core::reshape(residual, Shape{static_cast<int>(rows), width}),
-                    *norm_weight, *normalization_scale}, {shape}, {dtype},
-                {static_cast<int>(elements), 1, 1}, {256, 1, 1},
-                {{"P", logits.dtype()}, {"T", dtype}, {"HIDDEN", hidden_size}, {"HC_COUNT", hc_count}},
-                std::nullopt, false, {}).front();
+                       {logits, mlx::core::reshape(residual, Shape{static_cast<int>(rows), width}), *norm_weight,
+                        *normalization_scale},
+                       {shape}, {dtype}, {static_cast<int>(elements), 1, 1}, {256, 1, 1},
+                       {{"P", logits.dtype()}, {"T", dtype}, {"HIDDEN", hidden_size}, {"HC_COUNT", hc_count}},
+                       std::nullopt, false, {})
+                .front();
         }
-        if (gated_hc_fast_path_enabled() && rows >= 64 &&
-            gated_hc_float_dtype(logits.dtype()) && gated_hc_float_dtype(normalized.dtype()) &&
+        if (gated_hc_fast_path_enabled() && rows >= 64 && gated_hc_float_dtype(logits.dtype()) &&
+            gated_hc_float_dtype(normalized.dtype()) &&
             elements <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
             auto shape = residual.shape();
             shape.back() = hidden_size;
             const auto dtype = mlx::core::promote_types(logits.dtype(), normalized.dtype());
             return gated_hc_mix_kernel()(
-                {logits, mlx::core::reshape(normalized,
-                    Shape{static_cast<int>(rows), width})}, {shape}, {dtype},
-                {static_cast<int>(elements), 1, 1}, {256, 1, 1},
-                {{"P", logits.dtype()}, {"T", dtype},
-                 {"HIDDEN", hidden_size}, {"HC_COUNT", hc_count}},
-                std::nullopt, false, {}).front();
+                       {logits, mlx::core::reshape(normalized, Shape{static_cast<int>(rows), width})}, {shape}, {dtype},
+                       {static_cast<int>(elements), 1, 1}, {256, 1, 1},
+                       {{"P", logits.dtype()}, {"T", dtype}, {"HIDDEN", hidden_size}, {"HC_COUNT", hc_count}},
+                       std::nullopt, false, {})
+                .front();
         }
         auto mixing = mlx::core::sigmoid(logits);
         auto stream_shape = residual.shape();
         stream_shape.back() = hc_count;
         stream_shape.push_back(hidden_size);
-        return mlx::core::mean(
-            mlx::core::reshape(mixing, stream_shape) *
-                mlx::core::reshape(normalized, stream_shape),
-            -2);
+        return mlx::core::mean(mlx::core::reshape(mixing, stream_shape) * mlx::core::reshape(normalized, stream_shape),
+                               -2);
     }();
     std::optional<array> injection;
     if (inject_weight) {
-        if (inject_weight->output_size() != hc_count ||
-            inject_weight->input_size() != width) {
+        if (inject_weight->output_size() != hc_count || inject_weight->input_size() != width) {
             throw std::invalid_argument("Qwen4 residual injection mismatch");
         }
         if (fused_injection) {
             injection = std::move(*fused_injection);
         } else {
             auto projected = hc_project(*inject_weight, projection_input);
-            injection = array(2.0f, normalized_dtype) *
-                mlx::core::sigmoid(projected / connection_count);
+            injection = array(2.0f, normalized_dtype) * mlx::core::sigmoid(projected / connection_count);
         }
     }
     return {
@@ -2354,30 +2128,21 @@ void require_rank(const array& value, int rank, const char* name) {
     }
 }
 
-
 } // namespace
 
 array qwen4_stream_mean(const array& streams, int hidden, int count) {
-    if (streams.ndim() != 3 || hidden <= 0 || count <= 0 ||
-        std::int64_t(hidden) * count != streams.shape(2))
+    if (streams.ndim() != 3 || hidden <= 0 || count <= 0 || std::int64_t(hidden) * count != streams.shape(2))
         throw std::invalid_argument("invalid Qwen4 stream capture geometry");
     return as_array(ops::mean_groups(tensor(streams), count, kBFloat16));
 }
 
-array qwen4_grouped_rms_norm(
-    const array& value,
-    const array& weight,
-    int group_size,
-    float eps) {
-    if (value.ndim() == 0 || group_size <= 0 ||
-        value.shape(-1) % group_size != 0 ||
-        weight.ndim() != 1 || weight.shape(0) != value.shape(-1) ||
-        !std::isfinite(eps) || eps <= 0.0f) {
+array qwen4_grouped_rms_norm(const array& value, const array& weight, int group_size, float eps) {
+    if (value.ndim() == 0 || group_size <= 0 || value.shape(-1) % group_size != 0 || weight.ndim() != 1 ||
+        weight.shape(0) != value.shape(-1) || !std::isfinite(eps) || eps <= 0.0f) {
         throw std::invalid_argument("Qwen4 grouped RMSNorm dimensions disagree");
     }
     if (can_fuse_grouped_rms_affine(value, weight, group_size)) {
-        return fused_grouped_rms_affine(
-            value, weight, group_size, eps);
+        return fused_grouped_rms_affine(value, weight, group_size, eps);
     }
     const auto source_dtype = value.dtype();
     auto shape = value.shape();
@@ -2385,207 +2150,111 @@ array qwen4_grouped_rms_norm(
     shape.pop_back();
     shape.push_back(width / group_size);
     shape.push_back(group_size);
-    auto source = mlx::core::reshape(
-        mlx::core::astype(value, mlx::core::float32), shape);
+    auto source = mlx::core::reshape(mlx::core::astype(value, mlx::core::float32), shape);
     // Treat every hyper-connection stream as an independent RMSNorm row.
     // MLX's fast primitive keeps the reduction and normalization in one
     // dispatch; the per-stream centred weights remain a separate affine so
     // all groups can retain their own parameters.
-    auto normalized = mlx::core::fast::rms_norm(
-        source, std::nullopt, eps);
-    normalized = mlx::core::reshape(normalized, value.shape()) *
-        (array(1.0f) + mlx::core::astype(weight, mlx::core::float32));
-    return normalized.dtype() == source_dtype
-        ? normalized : mlx::core::astype(normalized, source_dtype);
+    auto normalized = mlx::core::fast::rms_norm(source, std::nullopt, eps);
+    normalized =
+        mlx::core::reshape(normalized, value.shape()) * (array(1.0f) + mlx::core::astype(weight, mlx::core::float32));
+    return normalized.dtype() == source_dtype ? normalized : mlx::core::astype(normalized, source_dtype);
 }
 
-MlxQwen4GatedResidualPre qwen4_gated_residual_pre(
-    const array& hyper_input,
-    const array& norm_weight,
-    const array& down_weight,
-    const array& up_weight,
-    const std::optional<array>& inject_weight,
-    int hidden_size,
-    int hc_count,
-    float eps) {
+MlxQwen4GatedResidualPre qwen4_gated_residual_pre(const array& hyper_input, const array& norm_weight,
+                                                  const array& down_weight, const array& up_weight,
+                                                  const std::optional<array>& inject_weight, int hidden_size,
+                                                  int hc_count, float eps) {
     std::optional<MlxLinear> injection;
-    if (inject_weight) injection.emplace(*inject_weight);
-    return qwen4_gated_residual_pre(
-        hyper_input, norm_weight, MlxLinear(down_weight), MlxLinear(up_weight),
-        injection, hidden_size, hc_count, eps);
+    if (inject_weight)
+        injection.emplace(*inject_weight);
+    return qwen4_gated_residual_pre(hyper_input, norm_weight, MlxLinear(down_weight), MlxLinear(up_weight), injection,
+                                    hidden_size, hc_count, eps);
 }
 
-MlxQwen4GatedResidualPre qwen4_gated_residual_pre(
-    const array& hyper_input,
-    const array& norm_weight,
-    const MlxLinear& down_weight,
-    const MlxLinear& up_weight,
-    const std::optional<MlxLinear>& inject_weight,
-    int hidden_size,
-    int hc_count,
-    float eps) {
+MlxQwen4GatedResidualPre qwen4_gated_residual_pre(const array& hyper_input, const array& norm_weight,
+                                                  const MlxLinear& down_weight, const MlxLinear& up_weight,
+                                                  const std::optional<MlxLinear>& inject_weight, int hidden_size,
+                                                  int hc_count, float eps) {
     const int width = hidden_size * hc_count;
-    if (hidden_size <= 0 || hc_count <= 1 || hyper_input.ndim() < 2 ||
-        hyper_input.shape(-1) != width ||
+    if (hidden_size <= 0 || hc_count <= 1 || hyper_input.ndim() < 2 || hyper_input.shape(-1) != width ||
         down_weight.input_size() != width || up_weight.output_size() != width ||
         up_weight.input_size() != down_weight.output_size()) {
         throw std::invalid_argument("Qwen4 gated-residual projection mismatch");
     }
     if (std::isfinite(eps) && eps > 0.0f &&
-        can_fuse_gated_hc_two_stage(
-            hyper_input,
-            norm_weight,
-            down_weight,
-            up_weight,
-            inject_weight,
-            hidden_size,
-            hc_count)) {
-        return fused_gated_hc_two_stage(
-            hyper_input,
-            norm_weight,
-            down_weight,
-            up_weight,
-            inject_weight,
-            eps);
+        can_fuse_gated_hc_two_stage(hyper_input, norm_weight, down_weight, up_weight, inject_weight, hidden_size,
+                                    hc_count)) {
+        return fused_gated_hc_two_stage(hyper_input, norm_weight, down_weight, up_weight, inject_weight, eps);
     }
     std::optional<array> statistics;
     auto normalized = std::isfinite(eps) && eps > 0.0f &&
-        can_rematerialize_hc_prefill(hyper_input, norm_weight, down_weight, up_weight,
-            inject_weight, hidden_size, hc_count)
-        ? fused_grouped_rms_affine(hyper_input, norm_weight, hidden_size, eps, &statistics)
-        : qwen4_grouped_rms_norm(hyper_input, norm_weight, hidden_size, eps);
-    return gated_hc_from_normalized(
-        std::move(normalized),
-        hyper_input,
-        down_weight,
-        up_weight,
-        inject_weight,
-        hidden_size,
-        hc_count,
-        statistics ? &*statistics : nullptr,
-        &norm_weight);
+                              can_rematerialize_hc_prefill(hyper_input, norm_weight, down_weight, up_weight,
+                                                           inject_weight, hidden_size, hc_count)
+                          ? fused_grouped_rms_affine(hyper_input, norm_weight, hidden_size, eps, &statistics)
+                          : qwen4_grouped_rms_norm(hyper_input, norm_weight, hidden_size, eps);
+    return gated_hc_from_normalized(std::move(normalized), hyper_input, down_weight, up_weight, inject_weight,
+                                    hidden_size, hc_count, statistics ? &*statistics : nullptr, &norm_weight);
 }
 
-MlxQwen4GatedResidualPre qwen4_gated_residual_pre_after(
-    const array& previous_branch,
-    const array& previous_residual,
-    const array& previous_injection,
-    const array& norm_weight,
-    const array& down_weight,
-    const array& up_weight,
-    const std::optional<array>& inject_weight,
-    int hidden_size,
-    int hc_count,
-    float eps) {
+MlxQwen4GatedResidualPre qwen4_gated_residual_pre_after(const array& previous_branch, const array& previous_residual,
+                                                        const array& previous_injection, const array& norm_weight,
+                                                        const array& down_weight, const array& up_weight,
+                                                        const std::optional<array>& inject_weight, int hidden_size,
+                                                        int hc_count, float eps) {
     std::optional<MlxLinear> injection;
-    if (inject_weight) injection.emplace(*inject_weight);
-    return qwen4_gated_residual_pre_after(
-        previous_branch, previous_residual, previous_injection, norm_weight,
-        MlxLinear(down_weight), MlxLinear(up_weight), injection, hidden_size, hc_count, eps);
+    if (inject_weight)
+        injection.emplace(*inject_weight);
+    return qwen4_gated_residual_pre_after(previous_branch, previous_residual, previous_injection, norm_weight,
+                                          MlxLinear(down_weight), MlxLinear(up_weight), injection, hidden_size,
+                                          hc_count, eps);
 }
 
-MlxQwen4GatedResidualPre qwen4_gated_residual_pre_after(
-    const array& previous_branch,
-    const array& previous_residual,
-    const array& previous_injection,
-    const array& norm_weight,
-    const MlxLinear& down_weight,
-    const MlxLinear& up_weight,
-    const std::optional<MlxLinear>& inject_weight,
-    int hidden_size,
-    int hc_count,
-    float eps) {
+MlxQwen4GatedResidualPre qwen4_gated_residual_pre_after(const array& previous_branch, const array& previous_residual,
+                                                        const array& previous_injection, const array& norm_weight,
+                                                        const MlxLinear& down_weight, const MlxLinear& up_weight,
+                                                        const std::optional<MlxLinear>& inject_weight, int hidden_size,
+                                                        int hc_count, float eps) {
     const int width = hidden_size * hc_count;
-    if (hidden_size <= 0 || hc_count <= 1 ||
-        previous_residual.ndim() < 2 ||
-        previous_residual.shape(-1) != width ||
-        norm_weight.shape() != Shape{width} ||
-        down_weight.input_size() != width || up_weight.output_size() != width ||
-        up_weight.input_size() != down_weight.output_size() ||
-        !std::isfinite(eps) || eps <= 0.0f) {
-        throw std::invalid_argument(
-            "Qwen4 chained gated-residual projection mismatch");
+    if (hidden_size <= 0 || hc_count <= 1 || previous_residual.ndim() < 2 || previous_residual.shape(-1) != width ||
+        norm_weight.shape() != Shape{width} || down_weight.input_size() != width || up_weight.output_size() != width ||
+        up_weight.input_size() != down_weight.output_size() || !std::isfinite(eps) || eps <= 0.0f) {
+        throw std::invalid_argument("Qwen4 chained gated-residual projection mismatch");
     }
 
-    if (can_fuse_gated_hc_two_stage(
-            previous_residual,
-            norm_weight,
-            down_weight,
-            up_weight,
-            inject_weight,
-            hidden_size,
-            hc_count) &&
+    if (can_fuse_gated_hc_two_stage(previous_residual, norm_weight, down_weight, up_weight, inject_weight, hidden_size,
+                                    hc_count) &&
         previous_branch.shape() == Shape{previous_residual.shape(0), previous_residual.shape(1), hidden_size} &&
         previous_injection.shape() == Shape{previous_residual.shape(0), previous_residual.shape(1), hc_count} &&
         (previous_residual.size() == static_cast<std::size_t>(width) ||
          (previous_branch.flags().row_contiguous && previous_injection.flags().row_contiguous)) &&
-        gated_hc_float_dtype(previous_branch.dtype()) &&
-        gated_hc_float_dtype(previous_injection.dtype())) {
-        return fused_gated_hc_two_stage_after(
-            previous_branch,
-            previous_residual,
-            previous_injection,
-            norm_weight,
-            down_weight,
-            up_weight,
-            inject_weight,
-            eps);
+        gated_hc_float_dtype(previous_branch.dtype()) && gated_hc_float_dtype(previous_injection.dtype())) {
+        return fused_gated_hc_two_stage_after(previous_branch, previous_residual, previous_injection, norm_weight,
+                                              down_weight, up_weight, inject_weight, eps);
     }
 
     array updated = previous_residual;
     array normalized = previous_residual;
     std::optional<array> statistics;
-    if (can_fuse_grouped_rms_affine_write(
-            previous_branch,
-            previous_residual,
-            previous_injection,
-            norm_weight,
-            hidden_size,
-            hc_count)) {
+    if (can_fuse_grouped_rms_affine_write(previous_branch, previous_residual, previous_injection, norm_weight,
+                                          hidden_size, hc_count)) {
         auto result = fused_grouped_rms_affine_write(
-            previous_branch,
-            previous_residual,
-            previous_injection,
-            norm_weight,
-            hidden_size,
-            hc_count,
-            eps,
-            can_rematerialize_hc_prefill(previous_residual, norm_weight, down_weight, up_weight,
-                inject_weight, hidden_size, hc_count));
+            previous_branch, previous_residual, previous_injection, norm_weight, hidden_size, hc_count, eps,
+            can_rematerialize_hc_prefill(previous_residual, norm_weight, down_weight, up_weight, inject_weight,
+                                         hidden_size, hc_count));
         updated = std::move(result.residual);
         normalized = std::move(result.normalized);
         statistics = std::move(result.statistics);
     } else {
-        updated = qwen4_gated_residual_post(
-            previous_branch,
-            previous_residual,
-            previous_injection,
-            hc_count);
-        normalized = qwen4_grouped_rms_norm(
-            updated,
-            norm_weight,
-            hidden_size,
-            eps);
+        updated = qwen4_gated_residual_post(previous_branch, previous_residual, previous_injection, hc_count);
+        normalized = qwen4_grouped_rms_norm(updated, norm_weight, hidden_size, eps);
     }
-    return gated_hc_from_normalized(
-        std::move(normalized),
-        std::move(updated),
-        down_weight,
-        up_weight,
-        inject_weight,
-        hidden_size,
-        hc_count,
-        statistics ? &*statistics : nullptr,
-        &norm_weight);
+    return gated_hc_from_normalized(std::move(normalized), std::move(updated), down_weight, up_weight, inject_weight,
+                                    hidden_size, hc_count, statistics ? &*statistics : nullptr, &norm_weight);
 }
 
-array qwen4_gated_residual_post(
-    const array& branch,
-    const array& residual,
-    const array& injection,
-    int hc_count) {
-    if (branch.ndim() < 2 || hc_count <= 1 ||
-        residual.shape(-1) != hc_count * branch.shape(-1)) {
+array qwen4_gated_residual_post(const array& branch, const array& residual, const array& injection, int hc_count) {
+    if (branch.ndim() < 2 || hc_count <= 1 || residual.shape(-1) != hc_count * branch.shape(-1)) {
         throw std::invalid_argument("Qwen4 gated-residual post mismatch");
     }
     auto expected = branch.shape();
@@ -2593,104 +2262,71 @@ array qwen4_gated_residual_post(
     if (injection.shape() != expected) {
         throw std::invalid_argument("Qwen4 gated-residual gate mismatch");
     }
-    if (gated_hc_fast_path_enabled() &&
-        gated_hc_float_dtype(branch.dtype()) &&
-        gated_hc_float_dtype(residual.dtype()) &&
-        gated_hc_float_dtype(injection.dtype()) &&
-        residual.size() == branch.size() * static_cast<std::size_t>(hc_count) &&
-        residual.size() > 0 &&
+    if (gated_hc_fast_path_enabled() && gated_hc_float_dtype(branch.dtype()) &&
+        gated_hc_float_dtype(residual.dtype()) && gated_hc_float_dtype(injection.dtype()) &&
+        residual.size() == branch.size() * static_cast<std::size_t>(hc_count) && residual.size() > 0 &&
         residual.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        const auto update_dtype = mlx::core::promote_types(
-            branch.dtype(), injection.dtype());
+        const auto update_dtype = mlx::core::promote_types(branch.dtype(), injection.dtype());
         const auto dtype = mlx::core::promote_types(residual.dtype(), update_dtype);
         auto outputs = gated_hc_post_kernel()(
-            {branch, mlx::core::reshape(residual,
-                Shape{static_cast<int>(residual.size())}), injection},
-            {residual.shape()},
-            {dtype},
-            {static_cast<int>(residual.size()), 1, 1},
-            {256, 1, 1},
+            {branch, mlx::core::reshape(residual, Shape{static_cast<int>(residual.size())}), injection},
+            {residual.shape()}, {dtype}, {static_cast<int>(residual.size()), 1, 1}, {256, 1, 1},
             {
                 {"T", dtype},
                 {"U", update_dtype},
                 {"HIDDEN", branch.shape(-1)},
                 {"HC_COUNT", hc_count},
             },
-            std::nullopt,
-            false,
-            {});
+            std::nullopt, false, {});
         return std::move(outputs.front());
     }
-    auto update = mlx::core::expand_dims(branch, -2) *
-        mlx::core::expand_dims(injection, -1);
+    auto update = mlx::core::expand_dims(branch, -2) * mlx::core::expand_dims(injection, -1);
     return residual + mlx::core::reshape(update, residual.shape());
 }
 
 MlxQwen4QsaDecodePrologue qwen4_qsa_decode_prologue(
-    const array& query_gate,
-    const array& key,
-    const array& index_query_key,
-    const array& query_norm_weight,
-    const array& key_norm_weight,
-    const array& index_query_norm_weight,
-    const array& positions,
-    int query_heads,
-    int key_heads,
-    int index_heads,
-    int head_dimension,
-    int index_dimension,
-    int rotary_dimension,
-    float rope_theta,
-    float eps,
-    const array* cache_value,
-    bool half_query,
-    const array* separate_gate) {
+    const array& query_gate, const array& key, const array& index_query_key, const array& query_norm_weight,
+    const array& key_norm_weight, const array& index_query_norm_weight, const array& positions, int query_heads,
+    int key_heads, int index_heads, int head_dimension, int index_dimension, int rotary_dimension, float rope_theta,
+    float eps, const array* cache_value, bool half_query, const array* separate_gate) {
     const auto dtype = query_gate.dtype();
     half_query = half_query && dtype != mlx::core::float16;
     const int rows = query_gate.ndim() == 3 ? query_gate.shape(1) : 0;
-    if ((dtype != mlx::core::float16 &&
-         dtype != mlx::core::bfloat16 &&
-         dtype != mlx::core::float32) ||
+    if ((dtype != mlx::core::float16 && dtype != mlx::core::bfloat16 && dtype != mlx::core::float32) ||
         key.dtype() != dtype || index_query_key.dtype() != dtype ||
-        (cache_value && (cache_value->dtype() != dtype ||
-            cache_value->shape() != Shape{1, rows, key_heads * head_dimension})) ||
-        (separate_gate && (separate_gate->dtype() != dtype ||
-            separate_gate->shape() != Shape{1, rows, query_heads * head_dimension})) ||
-        query_heads <= 0 || key_heads <= 0 || index_heads <= 0 ||
-        head_dimension <= 0 || index_dimension <= 0 ||
-        head_dimension > 256 || index_dimension > 256 ||
-        rotary_dimension <= 0 || rotary_dimension % 2 != 0 ||
-        rotary_dimension > std::min(head_dimension, index_dimension) ||
-        !std::isfinite(rope_theta) || rope_theta <= 0.0f ||
-        !std::isfinite(eps) || eps <= 0.0f ||
-        rows < 1 ||
+        (cache_value &&
+         (cache_value->dtype() != dtype || cache_value->shape() != Shape{1, rows, key_heads * head_dimension})) ||
+        (separate_gate &&
+         (separate_gate->dtype() != dtype || separate_gate->shape() != Shape{1, rows, query_heads * head_dimension})) ||
+        query_heads <= 0 || key_heads <= 0 || index_heads <= 0 || head_dimension <= 0 || index_dimension <= 0 ||
+        head_dimension > 256 || index_dimension > 256 || rotary_dimension <= 0 || rotary_dimension % 2 != 0 ||
+        rotary_dimension > std::min(head_dimension, index_dimension) || !std::isfinite(rope_theta) ||
+        rope_theta <= 0.0f || !std::isfinite(eps) || eps <= 0.0f || rows < 1 ||
         query_gate.shape() != Shape{1, rows, query_heads * (separate_gate ? 1 : 2) * head_dimension} ||
         key.shape() != Shape{1, rows, key_heads * head_dimension} ||
-        index_query_key.shape() !=
-            Shape{1, rows, (index_heads + 1) * index_dimension} ||
-        query_norm_weight.dtype() != mlx::core::float32 ||
-        query_norm_weight.shape() != Shape{head_dimension} ||
-        key_norm_weight.dtype() != mlx::core::float32 ||
-        key_norm_weight.shape() != Shape{head_dimension} ||
+        index_query_key.shape() != Shape{1, rows, (index_heads + 1) * index_dimension} ||
+        query_norm_weight.dtype() != mlx::core::float32 || query_norm_weight.shape() != Shape{head_dimension} ||
+        key_norm_weight.dtype() != mlx::core::float32 || key_norm_weight.shape() != Shape{head_dimension} ||
         index_query_norm_weight.dtype() != mlx::core::float32 ||
-        index_query_norm_weight.shape() != Shape{index_dimension} ||
-        positions.dtype() != mlx::core::int32 ||
+        index_query_norm_weight.shape() != Shape{index_dimension} || positions.dtype() != mlx::core::int32 ||
         positions.shape() != Shape{rows}) {
-        throw std::invalid_argument(
-            "Qwen4 QSA decode prologue geometry disagrees");
+        throw std::invalid_argument("Qwen4 QSA decode prologue geometry disagrees");
     }
     const QsaPrologueConfig config{
         dtype,
-        {query_heads, key_heads, index_heads,
-         head_dimension, index_dimension, rotary_dimension},
-        {eps, rope_theta}, cache_value != nullptr, half_query, separate_gate != nullptr};
+        {query_heads, key_heads, index_heads, head_dimension, index_dimension, rotary_dimension},
+        {eps, rope_theta},
+        cache_value != nullptr,
+        half_query,
+        separate_gate != nullptr};
     std::vector<Shape> shapes{
         Shape{1, query_heads, rows, head_dimension},
         Shape{1, rows, query_heads * head_dimension},
         Shape{1, key_heads, rows, head_dimension},
         Shape{1, rows, index_heads, index_dimension},
     };
-    std::vector<mlx::core::Dtype> types{half_query ? mlx::core::float16 : dtype, dtype, cache_value ? mlx::core::float16 : dtype, dtype};
+    std::vector<mlx::core::Dtype> types{half_query ? mlx::core::float16 : dtype, dtype,
+                                        cache_value ? mlx::core::float16 : dtype, dtype};
     std::vector<array> inputs{
         query_gate,
         key,
@@ -2705,9 +2341,12 @@ MlxQwen4QsaDecodePrologue qwen4_qsa_decode_prologue(
         types.insert(types.end(), {mlx::core::float16, mlx::core::float16});
         inputs.push_back(*cache_value);
     }
-    if (separate_gate) inputs.push_back(*separate_gate);
-    auto outputs = array::make_arrays(shapes, types,
-        std::make_shared<QsaProloguePrimitive>(mlx::core::default_stream(mlx::core::default_device()), config), std::move(inputs));
+    if (separate_gate)
+        inputs.push_back(*separate_gate);
+    auto outputs = array::make_arrays(
+        shapes, types,
+        std::make_shared<QsaProloguePrimitive>(mlx::core::default_stream(mlx::core::default_device()), config),
+        std::move(inputs));
     return {
         std::move(outputs.at(0)),
         std::move(outputs.at(1)),
@@ -2718,19 +2357,21 @@ MlxQwen4QsaDecodePrologue qwen4_qsa_decode_prologue(
     };
 }
 
-array qwen4_qsa_pool_index_keys(const array& raw_keys, const array& norm_weight, const array& positions,
-    int begin, int end, int position_offset, int rotary_dimension, float rope_theta, float eps) {
+array qwen4_qsa_pool_index_keys(const array& raw_keys, const array& norm_weight, const array& positions, int begin,
+                                int end, int position_offset, int rotary_dimension, float rope_theta, float eps) {
     if (raw_keys.ndim() != 3 || raw_keys.shape(0) <= 0 || raw_keys.shape(2) != 128 ||
-        !gated_hc_float_dtype(raw_keys.dtype()) || norm_weight.shape() != Shape{128} || norm_weight.dtype() != mlx::core::float32 ||
-        positions.ndim() != 1 || positions.dtype() != mlx::core::int32 || begin < 0 || end <= begin || position_offset < 0 ||
-        std::int64_t(end) * 4 > raw_keys.shape(1) || std::int64_t(position_offset) + std::int64_t(end) * 4 > positions.size() ||
-        rotary_dimension <= 0 || rotary_dimension > 128 || rotary_dimension % 2 ||
-        !std::isfinite(rope_theta) || rope_theta <= 0.f || !std::isfinite(eps) || eps <= 0.f)
+        !gated_hc_float_dtype(raw_keys.dtype()) || norm_weight.shape() != Shape{128} ||
+        norm_weight.dtype() != mlx::core::float32 || positions.ndim() != 1 || positions.dtype() != mlx::core::int32 ||
+        begin < 0 || end <= begin || position_offset < 0 || std::int64_t(end) * 4 > raw_keys.shape(1) ||
+        std::int64_t(position_offset) + std::int64_t(end) * 4 > positions.size() || rotary_dimension <= 0 ||
+        rotary_dimension > 128 || rotary_dimension % 2 || !std::isfinite(rope_theta) || rope_theta <= 0.f ||
+        !std::isfinite(eps) || eps <= 0.f)
         throw std::invalid_argument("QSA index pool geometry disagrees");
     static const auto kernel = [] {
-        CompileOptions options; options.math_mode = MathMode::Fast;
+        CompileOptions options;
+        options.math_mode = MathMode::Fast;
         return tyloi::metal::custom_kernel("mfq_qsa_index_pool", {"raw", "weight", "positions", "params", "scalars"},
-            {"output"}, R"METAL(
+                                           {"output"}, R"METAL(
     const uint block = threadgroup_position_in_grid.x, batch = threadgroup_position_in_grid.y;
     const uint lane = thread_index_in_simdgroup;
     threadgroup T normalized[128];
@@ -2763,87 +2404,81 @@ array qwen4_qsa_pool_index_keys(const array& raw_keys, const array& norm_weight,
         }
         output[(batch * uint(params[2]) + block) * 128 + column] = T(value);
     }
-    )METAL", "", false, false, options);
+    )METAL",
+                                           "", false, false, options);
     }();
     return kernel({raw_keys, norm_weight, positions, array({begin * 4, position_offset, end - begin}, mlx::core::int32),
-            array({rope_theta, eps}, mlx::core::float32)},
-        {{raw_keys.shape(0), end - begin, 128}}, {mlx::core::float32},
-        {(end - begin) * 32, raw_keys.shape(0), 1}, {32, 1, 1},
-        {{"T", raw_keys.dtype()}, {"ROTARY", rotary_dimension}}, std::nullopt, false, {})[0];
+                   array({rope_theta, eps}, mlx::core::float32)},
+                  {{raw_keys.shape(0), end - begin, 128}}, {mlx::core::float32},
+                  {(end - begin) * 32, raw_keys.shape(0), 1}, {32, 1, 1},
+                  {{"T", raw_keys.dtype()}, {"ROTARY", rotary_dimension}}, std::nullopt, false, {})[0];
 }
 
-array qwen4_qsa_output_gate(const array& attended, const array& gate,
-    std::optional<mlx::core::Dtype> output_dtype) {
+array qwen4_qsa_output_gate(const array& attended, const array& gate, std::optional<mlx::core::Dtype> output_dtype) {
     const auto dtype = output_dtype.value_or(attended.dtype());
-    if (attended.ndim() != 4 || attended.shape() != gate.shape() ||
-        !gated_hc_float_dtype(attended.dtype()) || !gated_hc_float_dtype(gate.dtype()) || !gated_hc_float_dtype(dtype) ||
-        attended.size() == 0 || attended.size() > std::numeric_limits<std::uint32_t>::max() ||
-        static_cast<std::int64_t>(attended.shape(2)) * attended.shape(3) >
-            std::numeric_limits<int>::max()) {
+    if (attended.ndim() != 4 || attended.shape() != gate.shape() || !gated_hc_float_dtype(attended.dtype()) ||
+        !gated_hc_float_dtype(gate.dtype()) || !gated_hc_float_dtype(dtype) || attended.size() == 0 ||
+        attended.size() > std::numeric_limits<std::uint32_t>::max() ||
+        static_cast<std::int64_t>(attended.shape(2)) * attended.shape(3) > std::numeric_limits<int>::max()) {
         throw std::invalid_argument("QSA output gate geometry disagrees");
     }
-    return array(Shape{attended.shape(0), attended.shape(1),
-        attended.shape(2) * attended.shape(3)}, dtype,
-        std::make_shared<QsaOutputGatePrimitive>(
-            mlx::core::default_stream(mlx::core::default_device()), std::array{attended.dtype(), gate.dtype(), dtype},
-            attended.shape(2), attended.shape(3)), {attended, gate});
+    return array(Shape{attended.shape(0), attended.shape(1), attended.shape(2) * attended.shape(3)}, dtype,
+                 std::make_shared<QsaOutputGatePrimitive>(mlx::core::default_stream(mlx::core::default_device()),
+                                                          std::array{attended.dtype(), gate.dtype(), dtype},
+                                                          attended.shape(2), attended.shape(3)),
+                 {attended, gate});
 }
 
-array qwen4_qsa_block_scores(
-    const array& query,
-    const array& pooled_keys) {
+array qwen4_qsa_block_scores(const array& query, const array& pooled_keys) {
     auto scores = mlx_sparse_indexer_head_scores(query, pooled_keys);
     scores = mlx::core::maximum(scores, array(0.0f));
-    return mlx::core::sum(scores, -2) /
-        std::sqrt(static_cast<float>(query.shape(3)));
+    return mlx::core::sum(scores, -2) / std::sqrt(static_cast<float>(query.shape(3)));
 }
 
-array qwen4_qsa_select_blocks(
-    const array& query,
-    const array& pooled_keys,
-    int query_offset,
-    int block_size) {
-    return mlx_sparse_indexer_topk512(
-        mlx_sparse_indexer_head_scores(query, pooled_keys), query_offset, block_size);
+array qwen4_qsa_select_blocks(const array& query, const array& pooled_keys, int query_offset, int block_size) {
+    return mlx_sparse_indexer_topk512(mlx_sparse_indexer_head_scores(query, pooled_keys), query_offset, block_size);
 }
 
-array qwen4_dense_gqa_decode_batch(const array& query, const std::vector<array>& keys,
-    const std::vector<array>& values, const array* gate) {
+array qwen4_dense_gqa_decode_batch(const array& query, const std::vector<array>& keys, const std::vector<array>& values,
+                                   const array* gate) {
     const int rows = static_cast<int>(keys.size());
-    if (rows < 2 || rows > 8 || keys.size() != values.size() ||
-        query.dtype() != mlx::core::bfloat16 || query.shape() != Shape{1, 24, rows, 256} ||
+    if (rows < 2 || rows > 8 || keys.size() != values.size() || query.dtype() != mlx::core::bfloat16 ||
+        query.shape() != Shape{1, 24, rows, 256} ||
         (gate && (gate->dtype() != mlx::core::bfloat16 || gate->shape() != Shape{1, rows, 24 * 256})))
         throw std::invalid_argument("invalid grouped QSA decode query");
     std::vector<array> inputs{mlx::core::contiguous(query)};
     inputs.reserve(1 + 2 * rows + int(gate != nullptr));
     const auto with_contiguous_features = [](const array& input) {
-        return input.strides(3) == 1 && input.strides(1) >= 0 && input.strides(2) >= 0
-            ? input : mlx::core::contiguous(input);
+        return input.strides(3) == 1 && input.strides(1) >= 0 && input.strides(2) >= 0 ? input
+                                                                                       : mlx::core::contiguous(input);
     };
     for (int row = 0; row < rows; ++row) {
         const auto& key = keys[row];
         const auto& value = values[row];
         if (key.ndim() != 4 || key.shape(0) != 1 || key.shape(1) != 2 || key.shape(2) <= 0 ||
-            key.shape(2) > kQsaGroupedDecodeMaxKeys || key.shape(3) != 256 ||
-            key.shape() != value.shape() || key.dtype() != mlx::core::float16 || value.dtype() != mlx::core::float16)
+            key.shape(2) > kQsaGroupedDecodeMaxKeys || key.shape(3) != 256 || key.shape() != value.shape() ||
+            key.dtype() != mlx::core::float16 || value.dtype() != mlx::core::float16)
             throw std::invalid_argument("invalid grouped QSA decode KV state");
         inputs.push_back(with_contiguous_features(key));
         inputs.push_back(with_contiguous_features(value));
     }
-    if (gate) inputs.push_back(mlx::core::contiguous(*gate));
+    if (gate)
+        inputs.push_back(mlx::core::contiguous(*gate));
     const auto shape = gate ? Shape{1, rows, 24 * 256} : Shape{1, rows, 24, 256};
-    return array(shape, mlx::core::bfloat16,
+    return array(
+        shape, mlx::core::bfloat16,
         std::make_shared<QsaDenseDecodeBatch>(mlx::core::default_stream(mlx::core::Device::gpu), gate != nullptr),
         std::move(inputs));
 }
 
-std::pair<mlx::core::array, mlx::core::array> qwen4_qsa_join_half_history(
-    const mlx::core::array& history_key, const mlx::core::array& history_value,
-    const mlx::core::array& proposal_key, const mlx::core::array& proposal_value) {
+std::pair<mlx::core::array, mlx::core::array> qwen4_qsa_join_half_history(const mlx::core::array& history_key,
+                                                                          const mlx::core::array& history_value,
+                                                                          const mlx::core::array& proposal_key,
+                                                                          const mlx::core::array& proposal_value) {
     const auto supported = [](const array& value) {
-        return value.ndim() == 4 && value.shape(0) == 1 && value.shape(1) == 2 &&
-            value.shape(2) > 0 && value.shape(3) == 256 && value.dtype() == mlx::core::float16 &&
-            value.strides(1) >= 0 && value.strides(2) >= 0 && value.strides(3) == 1;
+        return value.ndim() == 4 && value.shape(0) == 1 && value.shape(1) == 2 && value.shape(2) > 0 &&
+               value.shape(3) == 256 && value.dtype() == mlx::core::float16 && value.strides(1) >= 0 &&
+               value.strides(2) >= 0 && value.strides(3) == 1;
     };
     if (!supported(history_key) || !supported(history_value) || !supported(proposal_key) ||
         !supported(proposal_value) || history_key.shape() != history_value.shape() ||
@@ -2855,53 +2490,38 @@ std::pair<mlx::core::array, mlx::core::array> qwen4_qsa_join_half_history(
     const int rows = static_cast<int>(length);
     // The attention kernel consumes two views of the joined BF16 allocation.
     auto joined = array(Shape{2, 2, rows, 256}, mlx::core::bfloat16,
-        std::make_shared<QsaJoinHalfHistory>(mlx::core::default_stream(mlx::core::Device::gpu)),
-        {history_key, history_value, proposal_key, proposal_value});
+                        std::make_shared<QsaJoinHalfHistory>(mlx::core::default_stream(mlx::core::Device::gpu)),
+                        {history_key, history_value, proposal_key, proposal_value});
     return {mlx::core::slice(joined, {0, 0, 0, 0}, {1, 2, rows, 256}),
-        mlx::core::slice(joined, {1, 0, 0, 0}, {2, 2, rows, 256})};
+            mlx::core::slice(joined, {1, 0, 0, 0}, {2, 2, rows, 256})};
 }
 
-array qwen4_dense_gqa_attention(
-    const array& query,
-    const array& key,
-    const array& value,
-    int query_offset) {
+array qwen4_dense_gqa_attention(const array& query, const array& key, const array& value, int query_offset) {
     require_rank(query, 4, "Qwen4 attention query");
     require_rank(key, 4, "Qwen4 attention key");
-    if (value.shape() != key.shape() || query.shape(0) != key.shape(0) ||
-        query.shape(1) % key.shape(1) != 0 ||
-        query.shape(3) != key.shape(3) || query_offset < 0 ||
-        query_offset + query.shape(2) > key.shape(2)) {
+    if (value.shape() != key.shape() || query.shape(0) != key.shape(0) || query.shape(1) % key.shape(1) != 0 ||
+        query.shape(3) != key.shape(3) || query_offset < 0 || query_offset + query.shape(2) > key.shape(2)) {
         throw std::invalid_argument("Qwen4 dense GQA dimensions disagree");
     }
     const int tokens = query.shape(2);
     const int keys = key.shape(2);
     if (query_offset + tokens == keys) {
-        auto output = scaled_dot_product_attention(
-            query,
-            key,
-            value,
-            tokens > 1,
-            1.0f / std::sqrt(static_cast<float>(query.shape(3))));
+        auto output = scaled_dot_product_attention(query, key, value, tokens > 1,
+                                                   1.0f / std::sqrt(static_cast<float>(query.shape(3))));
         return mlx::core::transpose(output, {0, 2, 1, 3});
     }
-    auto key_positions = mlx::core::reshape(
-        mlx::core::arange(0, keys, 1, mlx::core::int32), Shape{1, keys});
+    auto key_positions = mlx::core::reshape(mlx::core::arange(0, keys, 1, mlx::core::int32), Shape{1, keys});
     auto query_positions = mlx::core::reshape(
-        mlx::core::arange(
-            query_offset, query_offset + tokens, 1, mlx::core::int32),
-        Shape{tokens, 1});
-    auto mask = mlx::core::expand_dims(
-        mlx::core::expand_dims(key_positions <= query_positions, 0), 0);
-    auto output = scaled_dot_product_attention(
-        query, key, value, false,
-        1.0f / std::sqrt(static_cast<float>(query.shape(3))), mask);
+        mlx::core::arange(query_offset, query_offset + tokens, 1, mlx::core::int32), Shape{tokens, 1});
+    auto mask = mlx::core::expand_dims(mlx::core::expand_dims(key_positions <= query_positions, 0), 0);
+    auto output = scaled_dot_product_attention(query, key, value, false,
+                                               1.0f / std::sqrt(static_cast<float>(query.shape(3))), mask);
     return mlx::core::transpose(output, {0, 2, 1, 3});
 }
 
 namespace {
 class QsaTreeCacheLayout final : public mlx::core::UnaryPrimitive {
-public:
+  public:
     QsaTreeCacheLayout(mlx::core::Stream stream, std::vector<std::uint32_t> geometry)
         : UnaryPrimitive(stream), geometry_(std::move(geometry)) {}
     const char* name() const override { return "QsaTreeCacheLayout"; }
@@ -2910,7 +2530,7 @@ public:
     }
     void eval_gpu(const std::vector<array>& inputs, array& output) override { fill(inputs, output); }
 
-private:
+  private:
     void fill(const std::vector<array>& inputs, array& output) const {
         output.set_data(mlx::core::allocator::malloc(output.nbytes()));
         // Lazy cache views only expose their physical strides after evaluation.
@@ -2928,7 +2548,7 @@ private:
     }
     std::vector<std::uint32_t> geometry_;
 };
-}
+} // namespace
 
 namespace {
 array qwen4_qsa_tiled_tree_attention(const array& query, std::span<const MlxQsaTreeAttentionLane> lanes) {
@@ -2940,30 +2560,30 @@ array qwen4_qsa_tiled_tree_attention(const array& query, std::span<const MlxQsaT
     constexpr int Params = 22;
     const int width = int(lanes.size()), total = query.shape(2);
     if (width < 1 || width > 4 || (QueryHeads != 16 && QueryHeads != 24) ||
-        query.shape() != Shape{1, QueryHeads, total, HeadDim} ||
-        query.dtype() != bfloat16)
+        query.shape() != Shape{1, QueryHeads, total, HeadDim} || query.dtype() != bfloat16)
         throw std::invalid_argument("invalid tiled QSA tree query");
     const auto supported = [&](const array& kv) {
-        return kv.ndim() == 4 && kv.shape(0) == 1 && kv.shape(1) == KvHeads &&
-            kv.shape(2) > 0 && kv.shape(3) == HeadDim && kv.dtype() == float16;
+        return kv.ndim() == 4 && kv.shape(0) == 1 && kv.shape(1) == KvHeads && kv.shape(2) > 0 &&
+               kv.shape(3) == HeadDim && kv.dtype() == float16;
     };
     std::vector<std::uint32_t> params;
     std::vector<array> cache_inputs;
     int begin = 0, grid_splits = 1, slots = 0;
     for (const auto& l : lanes) {
         const int rows = int(l.parents.size()), history = l.history_keys.shape(2);
-        if (!supported(l.history_keys) || !supported(l.history_values) ||
-            !supported(l.tree_keys) || !supported(l.tree_values) || rows < 1 || rows > Rows ||
+        if (!supported(l.history_keys) || !supported(l.history_values) || !supported(l.tree_keys) ||
+            !supported(l.tree_values) || rows < 1 || rows > Rows ||
             l.history_keys.shape() != l.history_values.shape() || l.tree_keys.shape() != l.tree_values.shape() ||
             l.tree_keys.shape(2) != rows || history + rows > kQsaTreeMaxKeys)
             throw std::invalid_argument("invalid tiled QSA tree cache");
-        params.insert(params.end(), {std::uint32_t(begin),std::uint32_t(rows),std::uint32_t(history)});
+        params.insert(params.end(), {std::uint32_t(begin), std::uint32_t(rows), std::uint32_t(history)});
         params.insert(params.end(), 8, 0);
-        cache_inputs.insert(cache_inputs.end(), {l.history_keys,l.history_values,l.tree_keys,l.tree_values});
+        cache_inputs.insert(cache_inputs.end(), {l.history_keys, l.history_values, l.tree_keys, l.tree_values});
         std::array<std::uint32_t, Rows> mask{};
         for (int r = 0; r < rows; ++r) {
             const int parent = l.parents[r];
-            if (parent < (r == 0 ? -1 : 0) || parent >= r) throw std::invalid_argument("invalid tiled QSA tree parent");
+            if (parent < (r == 0 ? -1 : 0) || parent >= r)
+                throw std::invalid_argument("invalid tiled QSA tree parent");
             mask[r] = (1u << r) | (parent < 0 ? 0u : mask[parent]);
         }
         params.insert(params.end(), mask.begin(), mask.end());
@@ -2974,15 +2594,18 @@ array qwen4_qsa_tiled_tree_attention(const array& query, std::span<const MlxQsaT
         const int units = (history + rows + 31) / 32;
         const int chunk = (units + MaxSplits - 1) / MaxSplits;
         const int splits = (units + chunk - 1) / chunk;
-        params.insert(params.end(), {
-            std::uint32_t(slots), std::uint32_t(splits), std::uint32_t(chunk * 32)});
+        params.insert(params.end(), {std::uint32_t(slots), std::uint32_t(splits), std::uint32_t(chunk * 32)});
         slots += KvHeads * splits;
         grid_splits = std::max(grid_splits, splits);
     }
-    if (begin != total) throw std::invalid_argument("invalid tiled QSA tree layout");
-    const auto layout = array(Shape{width, Params}, uint32,
-        std::make_shared<QsaTreeCacheLayout>(default_stream(mlx::core::Device::gpu),std::move(params)),std::move(cache_inputs));
-    static const auto pack = tyloi::metal::custom_kernel("tylo_splash_qsa_pack", {"query","layout"}, {"packed"}, R"METAL(
+    if (begin != total)
+        throw std::invalid_argument("invalid tiled QSA tree layout");
+    const auto layout =
+        array(Shape{width, Params}, uint32,
+              std::make_shared<QsaTreeCacheLayout>(default_stream(mlx::core::Device::gpu), std::move(params)),
+              std::move(cache_inputs));
+    static const auto pack =
+        tyloi::metal::custom_kernel("tylo_splash_qsa_pack", {"query", "layout"}, {"packed"}, R"METAL(
 constexpr uint D = 256, M = 8 * G, P = 22;
 const uint3 g = threadgroup_position_in_grid;
 const uint f = thread_index_in_threadgroup + g.x * 256u;
@@ -2990,18 +2613,20 @@ const uint row = f / (G*D), head = (f / D) % G, dim = f % D;
 const uint first = layout[g.z * P], rows = layout[g.z * P + 1];
 const long src = long(g.y*G+head)*query_strides[1] + long(first+row)*query_strides[2] + long(dim)*query_strides[3];
 packed[((g.z*2u+g.y)*M*D)+f] = row < rows ? query[src] : bfloat(0);
-)METAL", "", false);
-    auto prepared = pack({query,layout},
-        {{width, KvHeads, Fused, HeadDim}}, {bfloat16}, {Fused*HeadDim,KvHeads,width},{256,1,1},
-        {{"G", Group}}, std::nullopt, false, {})[0];
+)METAL",
+                                    "", false);
+    auto prepared = pack({query, layout}, {{width, KvHeads, Fused, HeadDim}}, {bfloat16},
+                         {Fused * HeadDim, KvHeads, width}, {256, 1, 1}, {{"G", Group}}, std::nullopt, false, {})[0];
     // The ordered split reduction is adapted from Splash 1.7.0 (Apache-2.0). See NOTICE.
     static const std::string header = R"METAL(
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 using namespace mpp::tensor_ops;
 )METAL";
-    static const auto split = tyloi::metal::custom_kernel("tylo_splash_qsa_tiled_split",
-        {"query","layout","hk0","hk1","hk2","hk3","hv0","hv1","hv2","hv3",
-         "pk0","pk1","pk2","pk3","pv0","pv1","pv2","pv3"}, {"partials","statistics"}, R"METAL(
+    static const auto split =
+        tyloi::metal::custom_kernel("tylo_splash_qsa_tiled_split",
+                                    {"query", "layout", "hk0", "hk1", "hk2", "hk3", "hv0", "hv1", "hv2", "hv3", "pk0",
+                                     "pk1", "pk2", "pk3", "pv0", "pv1", "pv2", "pv3"},
+                                    {"partials", "statistics"}, R"METAL(
 constexpr ushort M = 8 * G, D = 256, N = 16;
 constexpr uint P = 22;
 const uint tid = thread_index_in_threadgroup, lane = thread_index_in_simdgroup;
@@ -3106,17 +2731,19 @@ if (tid<M) {
     statistics[(slot*M+tid)*2u]=maxima[tid];
     statistics[(slot*M+tid)*2u+1u]=masses[tid];
 }
-)METAL", header, false);
-    std::vector<array> inputs{prepared,layout};
-    for (const auto member : {&MlxQsaTreeAttentionLane::history_keys,&MlxQsaTreeAttentionLane::history_values,
-        &MlxQsaTreeAttentionLane::tree_keys,&MlxQsaTreeAttentionLane::tree_values}) {
-        for (int lane=0;lane<4;++lane) inputs.push_back(lanes[lane<width?lane:0].*member);
+)METAL",
+                                    header, false);
+    std::vector<array> inputs{prepared, layout};
+    for (const auto member : {&MlxQsaTreeAttentionLane::history_keys, &MlxQsaTreeAttentionLane::history_values,
+                              &MlxQsaTreeAttentionLane::tree_keys, &MlxQsaTreeAttentionLane::tree_values}) {
+        for (int lane = 0; lane < 4; ++lane)
+            inputs.push_back(lanes[lane < width ? lane : 0].*member);
     }
-    const auto temp = split(inputs, {{slots, Fused, HeadDim},
-        {slots, Fused, 2}}, {float32,float32}, {KvHeads*grid_splits*256,width,1},
-        {256,1,1}, {{"G", Group}}, std::nullopt, false, {});
+    const auto temp =
+        split(inputs, {{slots, Fused, HeadDim}, {slots, Fused, 2}}, {float32, float32},
+              {KvHeads * grid_splits * 256, width, 1}, {256, 1, 1}, {{"G", Group}}, std::nullopt, false, {});
     static const auto reduce = tyloi::metal::custom_kernel("tylo_splash_qsa_tiled_reduce",
-        {"partials","statistics","layout"}, {"output"},R"METAL(
+                                                           {"partials", "statistics", "layout"}, {"output"}, R"METAL(
 // One SIMD group combines the row. A lane holds the statistics for
 // one split and accumulates eight output dimensions in split order.
 constexpr uint P = 22, M = 8 * G, D = 256;
@@ -3147,23 +2774,26 @@ const uint dst = ((p[0] + row) * (2u * G) + head) * (D / 4) + lane;
 auto out = reinterpret_cast<device vec<bfloat, 4>*>(output);
 out[dst] = vec<bfloat, 4>(denominator > 0.f ? lo / denominator : float4(0.f));
 out[dst + 32u] = vec<bfloat, 4>(denominator > 0.f ? hi / denominator : float4(0.f));
-)METAL",header);
-    return reduce({temp[0], temp[1], layout}, {{1,total,QueryHeads,HeadDim}}, {bfloat16},
-        {Fused*32,KvHeads,width}, {32,1,1}, {{"G", Group}}, std::nullopt, false, {})[0];
+)METAL",
+                                                           header);
+    return reduce({temp[0], temp[1], layout}, {{1, total, QueryHeads, HeadDim}}, {bfloat16},
+                  {Fused * 32, KvHeads, width}, {32, 1, 1}, {{"G", Group}}, std::nullopt, false, {})[0];
 }
-}
+} // namespace
 
 bool qwen4_qsa_tiled_tree_supported(int heads) {
-    if (heads != 16 && heads != 24) return false;
+    if (heads != 16 && heads != 24)
+        return false;
     const std::size_t tile_rows = 8 * heads / 2;
-    const std::size_t tile_shared_bytes = (16*256+tile_rows*16)*sizeof(std::uint16_t) +
-        (tile_rows*16+3*tile_rows+1)*sizeof(float);
+    const std::size_t tile_shared_bytes =
+        (16 * 256 + tile_rows * 16) * sizeof(std::uint16_t) + (tile_rows * 16 + 3 * tile_rows + 1) * sizeof(float);
     return !mlx_metal_nax_disabled() && metal_supports_nax() && metal_threadgroup_supported(256, tile_shared_bytes);
 }
 
 array qwen4_qsa_batched_tree_attention(const array& query, std::span<const MlxQsaTreeAttentionLane> lanes) {
     const int Heads = query.shape(1);
-    if (Heads != 16 && Heads != 24) throw std::invalid_argument("unsupported QSA tree query heads");
+    if (Heads != 16 && Heads != 24)
+        throw std::invalid_argument("unsupported QSA tree query heads");
     if (qwen4_qsa_tiled_tree_supported(Heads))
         return qwen4_qsa_tiled_tree_attention(query, lanes);
     using namespace mlx::core;
@@ -3173,39 +2803,44 @@ array qwen4_qsa_batched_tree_attention(const array& query, std::span<const MlxQs
         throw std::invalid_argument("invalid batched QSA verification query");
     const auto valid_cache = [&](const array& value) {
         return value.ndim() == 4 && value.shape(0) == 1 && value.shape(1) == KvHeads && value.shape(2) > 0 &&
-            value.shape(3) == Dim && value.dtype() == float16;
+               value.shape(3) == Dim && value.dtype() == float16;
     };
     int first = 0, max_rows = 0, max_keys = 0;
     std::vector<std::uint32_t> geometry;
     std::vector<array> backing;
     for (const auto& lane : lanes) {
         const int rows = static_cast<int>(lane.parents.size()), history = lane.history_keys.shape(2);
-        if (!valid_cache(lane.history_keys) || !valid_cache(lane.history_values) ||
-            !valid_cache(lane.tree_keys) || !valid_cache(lane.tree_values) ||
-            lane.history_keys.shape() != lane.history_values.shape() || lane.tree_keys.shape() != lane.tree_values.shape() ||
-            lane.tree_keys.shape(2) != rows || rows < 3 || rows > 8 || history + rows > kQsaGroupedDecodeMaxKeys)
+        if (!valid_cache(lane.history_keys) || !valid_cache(lane.history_values) || !valid_cache(lane.tree_keys) ||
+            !valid_cache(lane.tree_values) || lane.history_keys.shape() != lane.history_values.shape() ||
+            lane.tree_keys.shape() != lane.tree_values.shape() || lane.tree_keys.shape(2) != rows || rows < 3 ||
+            rows > 8 || history + rows > kQsaGroupedDecodeMaxKeys)
             throw std::invalid_argument("invalid batched QSA verification cache");
         geometry.insert(geometry.end(), {std::uint32_t(first), std::uint32_t(rows), std::uint32_t(history)});
         geometry.insert(geometry.end(), 8, 0);
         std::array<std::uint32_t, 8> mask{};
         for (int row = 0; row < rows; ++row) {
-            const int parent=lane.parents[row];
+            const int parent = lane.parents[row];
             if (parent < (row == 0 ? -1 : 0) || parent >= row)
                 throw std::invalid_argument("invalid QSA parent");
             mask[row] = (1u << row) | (parent < 0 ? 0u : mask[parent]);
         }
-        geometry.insert(geometry.end(),mask.begin(),mask.end());
-        backing.insert(backing.end(),{lane.history_keys, lane.history_values, lane.tree_keys, lane.tree_values});
+        geometry.insert(geometry.end(), mask.begin(), mask.end());
+        backing.insert(backing.end(), {lane.history_keys, lane.history_values, lane.tree_keys, lane.tree_values});
         first += rows;
         max_rows = std::max(max_rows, rows);
         max_keys = std::max(max_keys, history + rows);
     }
-    if (first != total) throw std::invalid_argument("invalid QSA verification layout");
-    const auto layout = array(Shape{width, Words}, uint32,
-        std::make_shared<QsaTreeCacheLayout>(default_stream(mlx::core::Device::gpu), std::move(geometry)), std::move(backing));
-    static const auto pack = tyloi::metal::custom_kernel("tylo_qsa_pack_for_mlx_attention",
-        {"query","layout","sizes","hk0","hk1","hk2","hk3","hv0","hv1","hv2","hv3",
-        "pk0","pk1","pk2","pk3","pv0","pv1","pv2","pv3"}, {"q","k","v","mask"}, R"METAL(
+    if (first != total)
+        throw std::invalid_argument("invalid QSA verification layout");
+    const auto layout =
+        array(Shape{width, Words}, uint32,
+              std::make_shared<QsaTreeCacheLayout>(default_stream(mlx::core::Device::gpu), std::move(geometry)),
+              std::move(backing));
+    static const auto pack =
+        tyloi::metal::custom_kernel("tylo_qsa_pack_for_mlx_attention",
+                                    {"query", "layout", "sizes", "hk0", "hk1", "hk2", "hk3", "hv0", "hv1", "hv2", "hv3",
+                                     "pk0", "pk1", "pk2", "pk3", "pv0", "pv1", "pv2", "pv3"},
+                                    {"q", "k", "v", "mask"}, R"METAL(
 constexpr uint D=256u, KH=2u, P=19u;
 const uint2 g=thread_position_in_grid.xy;
 const uint i=g.x, lane=g.y, Q=sizes[0], K=sizes[1];
@@ -3237,18 +2872,24 @@ if (i<Q*K) {
     const uint row=i/K, token=i%K;
     mask[lane*Q*K+i]=token<history || (row<rows && token<history+rows && ((p[11u+row]>>(token-history))&1u));
 }
-)METAL", "", false);
+)METAL",
+                                    "", false);
     std::vector<array> inputs{query, layout, array({std::uint32_t(max_rows), std::uint32_t(max_keys)})};
     for (const auto member : {&MlxQsaTreeAttentionLane::history_keys, &MlxQsaTreeAttentionLane::history_values,
-            &MlxQsaTreeAttentionLane::tree_keys, &MlxQsaTreeAttentionLane::tree_values}) {
+                              &MlxQsaTreeAttentionLane::tree_keys, &MlxQsaTreeAttentionLane::tree_values}) {
         for (int lane = 0; lane < 4; ++lane)
             inputs.push_back(lanes[lane < width ? lane : 0].*member);
     }
     const int columns = std::max(Heads * max_rows, KvHeads * max_keys) * Dim;
-    const auto packed = pack(inputs, {{width, Heads, max_rows, Dim}, {width, KvHeads, max_keys, Dim},
-        {width, KvHeads, max_keys, Dim}, {width, 1, max_rows, max_keys}},
-        {bfloat16, bfloat16, bfloat16, bool_}, {columns, width, 1}, {256, 1, 1}, {{"QH", Heads}}, std::nullopt, false, {});
-    const auto attended = fast::scaled_dot_product_attention(packed[0], packed[1], packed[2], 1.f / 16.f, "", packed[3]);
+    const auto packed = pack(inputs,
+                             {{width, Heads, max_rows, Dim},
+                              {width, KvHeads, max_keys, Dim},
+                              {width, KvHeads, max_keys, Dim},
+                              {width, 1, max_rows, max_keys}},
+                             {bfloat16, bfloat16, bfloat16, bool_}, {columns, width, 1}, {256, 1, 1}, {{"QH", Heads}},
+                             std::nullopt, false, {});
+    const auto attended =
+        fast::scaled_dot_product_attention(packed[0], packed[1], packed[2], 1.f / 16.f, "", packed[3]);
     std::vector<array> rows;
     for (int lane = 0; lane < width; ++lane) {
         const int count = static_cast<int>(lanes[lane].parents.size());
@@ -3259,15 +2900,16 @@ if (i<Q*K) {
 
 void qwen4_qsa_prepare_batched_tree() {
     using namespace mlx::core;
-    if (auto* preparation = MlxKernelPreparation::current()) preparation->collect([&] {
-        const auto history = zeros({1, 2, 320, 256}, float16);
-        const auto kv = zeros({1, 2, 8, 256}, float16);
-        const std::array parents{-1, 0, 1, 0, 3, 2, 2, 4};
-        const MlxQsaTreeAttentionLane lane{history, history, kv, kv, parents};
-        const std::array lanes{lane, lane, lane, lane};
-        for (const int heads : {16, 24})
-            preparation->add(qwen4_qsa_batched_tree_attention(zeros({1, heads, 32, 256}, bfloat16), lanes));
-    });
+    if (auto* preparation = MlxKernelPreparation::current())
+        preparation->collect([&] {
+            const auto history = zeros({1, 2, 320, 256}, float16);
+            const auto kv = zeros({1, 2, 8, 256}, float16);
+            const std::array parents{-1, 0, 1, 0, 3, 2, 2, 4};
+            const MlxQsaTreeAttentionLane lane{history, history, kv, kv, parents};
+            const std::array lanes{lane, lane, lane, lane};
+            for (const int heads : {16, 24})
+                preparation->add(qwen4_qsa_batched_tree_attention(zeros({1, heads, 32, 256}, bfloat16), lanes));
+        });
 }
 
 } // namespace tyloi::metal

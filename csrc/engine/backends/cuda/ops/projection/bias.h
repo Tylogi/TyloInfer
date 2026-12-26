@@ -8,10 +8,8 @@
 
 namespace tyloi::cuda {
 
-inline ::tyloi::DenseTensor biased(
-        const Projector& projector, const ::tyloi::Tensor& weight,
-        const ::tyloi::DenseTensor* bias,
-        ::tyloi::DenseTensor input) {
+inline ::tyloi::DenseTensor biased(const Projector& projector, const ::tyloi::Tensor& weight,
+                                   const ::tyloi::DenseTensor* bias, ::tyloi::DenseTensor input) {
     if (!bias || !bias->defined())
         return projector.run(weight, input).to(input.scalar_type()).contiguous();
     const auto* dense = weight.representation<::tyloi::DenseTensor>();
@@ -23,36 +21,31 @@ inline ::tyloi::DenseTensor biased(
         if (bias && bias->defined()) {
             dense_bias = bias->to(dense_dtype);
         }
-        return mfq_linear(input.to(dense_dtype), *dense, dense_bias)
-            .to(output_dtype)
-            .contiguous();
+        return mfq_linear(input.to(dense_dtype), *dense, dense_bias).to(output_dtype).contiguous();
     }
     auto output = projector.run(weight, input);
     const auto output_dtype = input.scalar_type();
     std::optional<MfqCudaGuard> guard;
-    if (output.is_cuda()) guard.emplace(output.device().index);
+    if (output.is_cuda())
+        guard.emplace(output.device().index);
     if (bias && bias->defined()) {
         output = output + bias->to(output.scalar_type());
     }
     return output.to(output_dtype).contiguous();
 }
 
-inline ::tyloi::DenseTensor biased(
-        const Projector& projector, const weights::BiasWeight& value,
-        ::tyloi::DenseTensor input) {
+inline ::tyloi::DenseTensor biased(const Projector& projector, const weights::BiasWeight& value,
+                                   ::tyloi::DenseTensor input) {
     const auto* bias = value.bias ? &value.bias.dense() : nullptr;
     return biased(projector, value.weight, bias, std::move(input));
 }
 
-inline ::tyloi::DenseTensor affine(
-        const Projector& projector, const weights::BiasWeight& value,
-        ::tyloi::DenseTensor input) {
+inline ::tyloi::DenseTensor affine(const Projector& projector, const weights::BiasWeight& value,
+                                   ::tyloi::DenseTensor input) {
     const auto* bias = value.bias ? &value.bias.dense() : nullptr;
 
     auto output = projector.run(value.weight, std::move(input));
-    return bias && bias->defined()
-        ? output + bias->to(output.scalar_type())
-        : output;
+    return bias && bias->defined() ? output + bias->to(output.scalar_type()) : output;
 }
 
 } // namespace tyloi::cuda

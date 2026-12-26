@@ -12,15 +12,16 @@ namespace tyloi::engine::mtp {
 // One index per request. The caller owns the append-only committed history.
 // Keep only offsets so a reallocation of the token vector is harmless.
 class HistoryLookup {
-public:
+  public:
     static bool eligible(bool greedy, bool penalties, bool constrained) noexcept {
         return greedy && !penalties && !constrained;
     }
 
-    std::span<const std::int64_t> propose(std::span<const std::int64_t> history,
-            std::size_t width, std::int64_t vocabulary) {
-        if (!width || history.size() > std::numeric_limits<std::uint32_t>::max() ||
-            match > history.size() || width > history.size() - match) return {};
+    std::span<const std::int64_t> propose(std::span<const std::int64_t> history, std::size_t width,
+                                          std::int64_t vocabulary) {
+        if (!width || history.size() > std::numeric_limits<std::uint32_t>::max() || match > history.size() ||
+            width > history.size() - match)
+            return {};
         if (slots_.empty()) {
             // Bound memory even for a million-token prompt. Hash collisions
             // can only miss a proposal since the full suffix is checked below.
@@ -38,14 +39,15 @@ public:
             slots_[slot(indexed_)] = static_cast<std::uint32_t>(indexed_);
         }
         const std::size_t end = slots_[slot(history.size())];
-        if (end < match || end > limit ||
-            !std::ranges::equal(history.last(match), history.subspan(end - match, match))) return {};
+        if (end < match || end > limit || !std::ranges::equal(history.last(match), history.subspan(end - match, match)))
+            return {};
         const auto proposal = history.subspan(end, width);
-        if (std::ranges::any_of(proposal, [=](auto id) { return id < 0 || id >= vocabulary; })) return {};
+        if (std::ranges::any_of(proposal, [=](auto id) { return id < 0 || id >= vocabulary; }))
+            return {};
         return proposal;
     }
 
-private:
+  private:
     static constexpr std::size_t match = 6;
     std::size_t indexed_ = match - 1;
     std::vector<std::uint32_t> slots_;

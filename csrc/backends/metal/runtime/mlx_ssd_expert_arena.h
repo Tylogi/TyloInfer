@@ -24,12 +24,9 @@ struct MlxSsdExpertWeights {
 // independent of model family. Gate and Up stay adjacent so one heterogeneous
 // MFE dispatch can project and apply SwiGLU.
 class MlxMxfp4SsdExpertArena {
-public:
-    MlxMxfp4SsdExpertArena(
-        std::size_t slots,
-        std::size_t hidden_size,
-        std::size_t intermediate_size,
-        std::size_t logical_experts = 0);
+  public:
+    MlxMxfp4SsdExpertArena(std::size_t slots, std::size_t hidden_size, std::size_t intermediate_size,
+                           std::size_t logical_experts = 0);
 
     std::size_t slots() const noexcept;
     std::size_t bytes_per_slot() const noexcept;
@@ -41,35 +38,27 @@ public:
 
     MlxNativeMxfp4ExpertDestination destination(std::size_t slot);
 
-    MlxSsdExpertWeights routed_weights(
-        const std::vector<std::int32_t>& slot_for_expert,
-        std::span<const std::int32_t> active_experts) const;
+    MlxSsdExpertWeights routed_weights(const std::vector<std::int32_t>& slot_for_expert,
+                                       std::span<const std::int32_t> active_experts) const;
 
     // Immutable identity view used by decode after the six routed expert IDs
     // have been remapped to arena slots on the host. It avoids rebuilding two
     // descriptor tables at every layer boundary.
     const MlxSsdExpertWeights& slot_weights() const noexcept;
 
-    MlxMxWeight expert_weight(
-        std::size_t slot,
-        char projection) const;
+    MlxMxWeight expert_weight(std::size_t slot, char projection) const;
 
-private:
+  private:
     struct Bank {
         mlx::core::array array = mlx::core::array(0.0f);
         std::byte* data = nullptr;
         std::size_t bytes_per_slot = 0;
     };
 
-    static Bank allocate_bank(
-        std::size_t slots,
-        std::size_t bytes_per_slot);
+    static Bank allocate_bank(std::size_t slots, std::size_t bytes_per_slot);
     std::span<std::byte> bank_slot(Bank& bank, std::size_t slot);
-    mlx::core::array bank_slot_array(
-        const Bank& bank,
-        std::size_t slot,
-        std::size_t offset = 0,
-        std::size_t bytes = 0) const;
+    mlx::core::array bank_slot_array(const Bank& bank, std::size_t slot, std::size_t offset = 0,
+                                     std::size_t bytes = 0) const;
 
     std::size_t slots_ = 0;
     std::size_t hidden_size_ = 0;

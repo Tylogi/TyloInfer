@@ -9,10 +9,9 @@ namespace tyloi::metal::ops {
 
 Tensor layer_norm(const Tensor& input, const Tensor& weight, const Tensor& bias, double epsilon) {
     const Device device{DeviceType::metal, 0};
-    if (!input.defined() || !weight.defined() || !bias.defined() || input.is_encoded() ||
-        weight.is_encoded() || bias.is_encoded() || input.device() != device ||
-        weight.device() != device || bias.device() != device || input.dim() == 0 ||
-        weight.dim() != 1 || bias.dim() != 1 || input.size(-1) <= 0 ||
+    if (!input.defined() || !weight.defined() || !bias.defined() || input.is_encoded() || weight.is_encoded() ||
+        bias.is_encoded() || input.device() != device || weight.device() != device || bias.device() != device ||
+        input.dim() == 0 || weight.dim() != 1 || bias.dim() != 1 || input.size(-1) <= 0 ||
         weight.size(0) != input.size(-1) || bias.size(0) != input.size(-1))
         throw std::invalid_argument("layer_norm input and weights are incompatible");
     const auto floating = [](ScalarType type) {
@@ -27,7 +26,7 @@ Tensor layer_norm(const Tensor& input, const Tensor& weight, const Tensor& bias,
     auto scale = mlx::core::astype(metal::as_array(weight), mlx::core::float32, stream);
     auto shift = mlx::core::astype(metal::as_array(bias), mlx::core::float32, stream);
     auto result = mlx::core::fast::layer_norm(source, std::optional<mlx::core::array>(scale),
-        std::optional<mlx::core::array>(shift), eps, stream);
+                                              std::optional<mlx::core::array>(shift), eps, stream);
     return metal::tensor(mlx::core::astype(result, output_type, stream));
 }
 

@@ -22,27 +22,22 @@ struct MiniCPMO45Model : CausalResources {
 
     bool adapter_uses_common_rope() const noexcept;
     bool adapter_supports_dense_cpu_offload() const noexcept;
-    std::unique_ptr<Block> adapter_load_block(const mfq::ModelSource &source, int layer, int device,
-                                              const std::string &type);
+    std::unique_ptr<Block> adapter_load_block(const mfq::ModelSource& source, int layer, int device,
+                                              const std::string& type);
 
     mfq_tensor_backend::Tensor adapter_embed(mfq_tensor_backend::Tensor output) const;
-    bool mask_all_ones(const mfq_tensor_backend::Tensor &mask) const;
-    mfq_tensor_backend::Tensor adapter_prepare_hidden(mfq_tensor_backend::Tensor hidden,
-                                                      int64_t batch, int64_t tokens) const;
-    mfq_tensor_backend::Tensor
-    adapter_finalize_hidden(mfq_tensor_backend::Tensor hidden,
-                            const mfq_tensor_backend::Tensor &output_norm, int64_t batch,
-                            int64_t tokens) const;
-    mfq_tensor_backend::Tensor adapter_logits(const QuantLinear &lm_head,
-                                              mfq_tensor_backend::Tensor hidden) const;
-    mfq_tensor_backend::Tensor adapter_last_logits(const QuantLinear &lm_head,
-                                                   mfq_tensor_backend::Tensor hidden) const;
-    mfq_tensor_backend::Tensor adapter_next_token(const QuantLinear &lm_head,
-                                                  mfq_tensor_backend::Tensor hidden) const;
+    bool mask_all_ones(const mfq_tensor_backend::Tensor& mask) const;
+    mfq_tensor_backend::Tensor adapter_prepare_hidden(mfq_tensor_backend::Tensor hidden, int64_t batch,
+                                                      int64_t tokens) const;
+    mfq_tensor_backend::Tensor adapter_finalize_hidden(mfq_tensor_backend::Tensor hidden,
+                                                       const mfq_tensor_backend::Tensor& output_norm, int64_t batch,
+                                                       int64_t tokens) const;
+    mfq_tensor_backend::Tensor adapter_logits(const QuantLinear& lm_head, mfq_tensor_backend::Tensor hidden) const;
+    mfq_tensor_backend::Tensor adapter_last_logits(const QuantLinear& lm_head, mfq_tensor_backend::Tensor hidden) const;
+    mfq_tensor_backend::Tensor adapter_next_token(const QuantLinear& lm_head, mfq_tensor_backend::Tensor hidden) const;
 };
 
-template <>
-struct CudaSessionCodec<MiniCPMO45Model> : FullAttentionSessionCodec<MiniCPMO45Model> {};
+template <> struct CudaSessionCodec<MiniCPMO45Model> : FullAttentionSessionCodec<MiniCPMO45Model> {};
 
 extern template struct FullAttentionSessionCodec<MiniCPMO45Model>;
 
@@ -52,12 +47,11 @@ struct MiniCPMOTtsModel : CausalResources {
 
     bool adapter_uses_common_rope() const noexcept;
     bool adapter_supports_dense_cpu_offload() const noexcept;
-    std::unique_ptr<Block> adapter_load_block(const mfq::ModelSource &source, int layer, int device,
-                                              const std::string &type);
+    std::unique_ptr<Block> adapter_load_block(const mfq::ModelSource& source, int layer, int device,
+                                              const std::string& type);
 };
 
-template <>
-struct CudaSessionCodec<MiniCPMOTtsModel> : FullAttentionSessionCodec<MiniCPMOTtsModel> {};
+template <> struct CudaSessionCodec<MiniCPMOTtsModel> : FullAttentionSessionCodec<MiniCPMOTtsModel> {};
 
 extern template struct FullAttentionSessionCodec<MiniCPMOTtsModel>;
 
@@ -75,10 +69,10 @@ class Components {
     explicit Components(mfq::cuda::MiniCPMO45CausalLm language);
     ~Components();
 
-    mfq::cuda::MiniCPMO45CausalLm &language() noexcept;
-    mfq::StepSequence<CudaPreparedPrompt> prepare(const std::vector<int64_t> &prompt, const MfqMultimodalInput &media);
-    void start(const MfqDuplexSessionParams &parameters);
-    MfqDuplexStepResult step(const MfqDuplexStepInput &input);
+    mfq::cuda::MiniCPMO45CausalLm& language() noexcept;
+    mfq::StepSequence<CudaPreparedPrompt> prepare(const std::vector<int64_t>& prompt, const MfqMultimodalInput& media);
+    void start(const MfqDuplexSessionParams& parameters);
+    MfqDuplexStepResult step(const MfqDuplexStepInput& input);
     void stop();
 
   private:
@@ -89,8 +83,8 @@ class Components {
 } // namespace mfq::cuda::minicpmo45
 
 namespace mfq::cuda::minicpmo45 {
-std::unique_ptr<Block> load_language_block(CudaExecutionContext& execution,
-    const mfq::ModelSource& source, const mfq::models::ModelConfig& config, int layer,
-    const std::string& type, mfq::models::minicpmo45::LanguageComponent component,
-    std::string_view tensor_root = "model");
+std::unique_ptr<Block> load_language_block(CudaExecutionContext& execution, const mfq::ModelSource& source,
+                                           const mfq::models::ModelConfig& config, int layer, const std::string& type,
+                                           mfq::models::minicpmo45::LanguageComponent component,
+                                           std::string_view tensor_root = "model");
 }

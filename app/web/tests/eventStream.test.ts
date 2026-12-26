@@ -1,4 +1,3 @@
-
 import { describe, expect, it, vi } from 'vitest';
 import { readEventStream } from '../shared/api/eventStream';
 
@@ -82,21 +81,36 @@ describe('SSE 传输', () => {
     const abort = new AbortController();
     const response = eventResponse('data: {"sequence":1}\n\ndata: {"sequence":2}\n\n');
     const events: unknown[] = [];
-    await expect(readEventStream(response, (event) => {
-      events.push(event);
-      abort.abort(new Error('subscription ended'));
-    }, abort.signal)).rejects.toThrow('subscription ended');
+    await expect(
+      readEventStream(
+        response,
+        (event) => {
+          events.push(event);
+          abort.abort(new Error('subscription ended'));
+        },
+        abort.signal,
+      ),
+    ).rejects.toThrow('subscription ended');
     expect(events).toEqual([{ sequence: 1 }]);
     expect(response.body?.locked).toBe(false);
   });
 
   it('cancels the stream and releases its reader when the event callback fails', async () => {
     const cancel = vi.fn();
-    const response = new Response(new ReadableStream({
-      start(controller) { controller.enqueue(new TextEncoder().encode('data: {"sequence":1}\n\n')); },
-      cancel,
-    }), { headers: { 'content-type': 'text/event-stream' } });
-    await expect(readEventStream(response, () => { throw new Error('callback failed'); })).rejects.toThrow('callback failed');
+    const response = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: {"sequence":1}\n\n'));
+        },
+        cancel,
+      }),
+      { headers: { 'content-type': 'text/event-stream' } },
+    );
+    await expect(
+      readEventStream(response, () => {
+        throw new Error('callback failed');
+      }),
+    ).rejects.toThrow('callback failed');
     expect(cancel).toHaveBeenCalledOnce();
     expect(response.body?.locked).toBe(false);
   });

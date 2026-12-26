@@ -9,18 +9,26 @@ import { normalizeRelease, studioUpdateHandlers } from './updates.mts';
 const downloads = 'https://github.com/Tylogi/TyloInfer/releases/download/v0.2.0/';
 const checksum = 'a'.repeat(64);
 const asset = (name: string, url = downloads + name) => ({
-  name, browser_download_url: url, size: 1024, digest: `sha256:${checksum}`,
+  name,
+  browser_download_url: url,
+  size: 1024,
+  digest: `sha256:${checksum}`,
 });
 
 test('the catalog only offers verified assets for the selected Studio package', () => {
   const installer = 'TyloInfer_0.2.0_x64-setup.exe';
   const portable = 'TyloInfer_0.2.0_x64-portable.zip';
   const dmg = 'TyloInfer_0.2.0_arm64.dmg';
-  const release = { tag_name: 'v0.2.0', assets: [
-    asset('TyloInfer-Agent_0.2.0_x64-setup.exe'),
-    asset(installer, 'https://example.com/' + installer),
-    asset(installer), asset(portable), asset(dmg),
-  ] };
+  const release = {
+    tag_name: 'v0.2.0',
+    assets: [
+      asset('TyloInfer-Agent_0.2.0_x64-setup.exe'),
+      asset(installer, 'https://example.com/' + installer),
+      asset(installer),
+      asset(portable),
+      asset(dmg),
+    ],
+  };
   assert.equal(normalizeRelease(release, 'win32', false)?.asset?.name, installer);
   assert.equal(normalizeRelease(release, 'win32', true)?.asset?.name, portable);
   assert.equal(normalizeRelease(release, 'darwin', false)?.asset?.sha256, checksum);
@@ -29,7 +37,7 @@ test('the catalog only offers verified assets for the selected Studio package', 
   assert.equal(normalizeRelease({ ...release, tag_name: 'agent-v0.2.0' }, 'win32', false), null);
 });
 
-test('existing update preferences and catalog are reused without fetching', async t => {
+test('existing update preferences and catalog are reused without fetching', async (t) => {
   const localData = await mkdtemp(join(tmpdir(), 'tyloinfer-studio-updates-'));
   t.after(() => rm(localData, { recursive: true, force: true }));
   const oldLauncher = process.env.TYLOINFER_STUDIO_LAUNCHER;
@@ -39,23 +47,43 @@ test('existing update preferences and catalog are reused without fetching', asyn
   });
   const root = join(localData, 'updates');
   await mkdir(root, { recursive: true });
-  await writeFile(join(root, 'update-preferences.json'), JSON.stringify({ automatic_check: false, automatic_download: true }));
-  await writeFile(join(root, 'releases.json'), JSON.stringify({ checked_at_epoch_seconds: 1, releases: [
-    normalizeRelease({ tag_name: 'v0.2.0', assets: [] }, '', false),
-  ] }));
-  const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('Unexpected network call'); });
-  const handlers = studioUpdateHandlers({ isPackaged: false, getAppPath: () => localData, getVersion: () => '0.1.0', exit: () => {} }, localData, () => {}, '0.1.0');
+  await writeFile(
+    join(root, 'update-preferences.json'),
+    JSON.stringify({ automatic_check: false, automatic_download: true }),
+  );
+  await writeFile(
+    join(root, 'releases.json'),
+    JSON.stringify({
+      checked_at_epoch_seconds: 1,
+      releases: [normalizeRelease({ tag_name: 'v0.2.0', assets: [] }, '', false)],
+    }),
+  );
+  const fetch = t.mock.method(globalThis, 'fetch', () => {
+    throw new Error('Unexpected network call');
+  });
+  const handlers = studioUpdateHandlers(
+    { isPackaged: false, getAppPath: () => localData, getVersion: () => '0.1.0', exit: () => {} },
+    localData,
+    () => {},
+    '0.1.0',
+  );
   const status = await handlers.studio_update_status();
   assert.equal(status.automatic_check, false);
   assert.equal(status.automatic_download, true);
   assert.equal(status.latest?.tag, 'v0.2.0');
   assert.equal(status.installed_versions[0]?.current, true);
   assert.equal(fetch.mock.callCount(), 0);
-  await assert.rejects(handlers.studio_update_delete({ version: '../updates' }), /Invalid release version/);
-  await assert.rejects(handlers.studio_update_delete({ version: status.current_version }), /running version/);
+  await assert.rejects(
+    handlers.studio_update_delete({ version: '../updates' }),
+    /Invalid release version/,
+  );
+  await assert.rejects(
+    handlers.studio_update_delete({ version: status.current_version }),
+    /running version/,
+  );
 });
 
-test('only verified Windows downloads are published and cached bytes are checked again before install', async t => {
+test('only verified Windows downloads are published and cached bytes are checked again before install', async (t) => {
   const localData = await mkdtemp(join(tmpdir(), 'tyloinfer-studio-download-'));
   t.after(() => rm(localData, { recursive: true, force: true }));
   const oldLauncher = process.env.TYLOINFER_STUDIO_LAUNCHER;
@@ -76,10 +104,16 @@ test('only verified Windows downloads are published and cached bytes are checked
   await mkdir(root, { recursive: true });
   await writeFile(join(localData, 'package.json'), JSON.stringify({ studioVersion: '0.1.0' }));
   const stopOwnedServer = t.mock.fn();
-  const handlers = studioUpdateHandlers({
-    isPackaged: true, getVersion: () => '0.1.0', getAppPath: () => localData,
-    exit: () => {},
-  }, localData, stopOwnedServer);
+  const handlers = studioUpdateHandlers(
+    {
+      isPackaged: true,
+      getVersion: () => '0.1.0',
+      getAppPath: () => localData,
+      exit: () => {},
+    },
+    localData,
+    stopOwnedServer,
+  );
   t.mock.method(globalThis, 'fetch', () => new Response(bytes));
 
   const catalog = join(root, 'releases.json');
@@ -95,6 +129,9 @@ test('only verified Windows downloads are published and cached bytes are checked
   assert.deepEqual(await readFile(executable), bytes);
   bytes[2] = 1;
   await writeFile(executable, bytes);
-  await assert.rejects(handlers.studio_update_install({ version: release.version }), /Cached release SHA-256/);
+  await assert.rejects(
+    handlers.studio_update_install({ version: release.version }),
+    /Cached release SHA-256/,
+  );
   assert.equal(stopOwnedServer.mock.callCount(), 0);
 });

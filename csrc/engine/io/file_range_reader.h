@@ -30,14 +30,21 @@ struct FileReadStats {
     std::uint64_t quota_recovery_bytes = 0;
 };
 
-inline void add_file_read_stats(FileReadStats& result,const FileReadStats& value) noexcept {
-    if(value.files)result.mode=value.mode;
-    result.files+=value.files;result.calls+=value.calls;
-    result.logical_bytes+=value.logical_bytes;result.physical_bytes+=value.physical_bytes;
-    result.errors+=value.errors;result.staging_bytes+=value.staging_bytes;
-    result.staging_peak_bytes+=value.staging_peak_bytes;result.read_nanoseconds+=value.read_nanoseconds;
-    result.staging_cached_bytes+=value.staging_cached_bytes;result.staging_allocations+=value.staging_allocations;
-    result.quota_recovery_calls+=value.quota_recovery_calls;result.quota_recovery_bytes+=value.quota_recovery_bytes;
+inline void add_file_read_stats(FileReadStats& result, const FileReadStats& value) noexcept {
+    if (value.files)
+        result.mode = value.mode;
+    result.files += value.files;
+    result.calls += value.calls;
+    result.logical_bytes += value.logical_bytes;
+    result.physical_bytes += value.physical_bytes;
+    result.errors += value.errors;
+    result.staging_bytes += value.staging_bytes;
+    result.staging_peak_bytes += value.staging_peak_bytes;
+    result.read_nanoseconds += value.read_nanoseconds;
+    result.staging_cached_bytes += value.staging_cached_bytes;
+    result.staging_allocations += value.staging_allocations;
+    result.quota_recovery_calls += value.quota_recovery_calls;
+    result.quota_recovery_bytes += value.quota_recovery_bytes;
 }
 
 // Owning positional reads. Windows Direct reads use cached synchronous recovery
@@ -55,7 +62,7 @@ struct FileReadRange {
 };
 
 class FileRangeReader final {
-public:
+  public:
     FileRangeReader(const std::filesystem::path& path, FileReadMode mode);
     ~FileRangeReader();
     FileRangeReader(const FileRangeReader&) = delete;
@@ -72,7 +79,8 @@ public:
     std::uint64_t size() const noexcept;
     FileReadStats stats() const noexcept;
     std::size_t alignment() const noexcept;
-private:
+
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

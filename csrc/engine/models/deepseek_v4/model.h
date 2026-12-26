@@ -24,7 +24,8 @@ struct Compressor {
     ::tyloi::Tensor ape, norm;
 
     std::vector<DenseTensor> project(DenseTensor x, int64_t batch, int64_t tokens) const;
-    void update(PoolState&, DenseTensor kv, DenseTensor gate, DenseTensor length, const tyloi::ops::TailRopeTable&) const;
+    void update(PoolState&, DenseTensor kv, DenseTensor gate, DenseTensor length,
+                const tyloi::ops::TailRopeTable&) const;
     int64_t prefill(PoolState&, const DenseTensor& kv, const DenseTensor& gate, const tyloi::ops::TailRopeTable&) const;
 };
 
@@ -48,9 +49,7 @@ struct OutputHeadWeights {
 };
 
 /** Shared DeepSeek V4 weights and model configuration. */
-struct Model
-    : public tyloi::models::CausalModel
-{
+struct Model : public tyloi::models::CausalModel {
     /** Return the model's dimensions and execution capabilities. */
     tyloi::models::Info info() const override;
     /** Return the capabilities of the assembled text model. */
@@ -60,8 +59,8 @@ struct Model
     /** Create a request state; this model must outlive it and stay at the same address. */
     std::unique_ptr<tyloi::models::State> make_state() const override;
     /** Reject media preparation, which is unavailable for this model. */
-    tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>&,
-        const MfqMultimodalInput&, tyloi::models::State&) const override;
+    tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>&, const MfqMultimodalInput&,
+                                                         tyloi::models::State&) const override;
     /** Embed token IDs on the primary device. */
     ::tyloi::Tensor embedding(const ::tyloi::Tensor& ids, int primary = 0) const override;
     /** Normalize output hidden states. */
@@ -69,10 +68,12 @@ struct Model
     /** Apply the configured logit soft cap. */
     ::tyloi::Tensor softcap(const ::tyloi::Tensor& logits) const override;
     /** Project hidden states to optionally capped logits. */
-    ::tyloi::Tensor logits(const ::tyloi::Tensor& hidden, bool capped = true, tyloi::models::LogitPrecision precision = tyloi::models::LogitPrecision::model) const override;
+    ::tyloi::Tensor
+    logits(const ::tyloi::Tensor& hidden, bool capped = true,
+           tyloi::models::LogitPrecision precision = tyloi::models::LogitPrecision::model) const override;
     /** Execute using a request state created by this model. */
     ::tyloi::Tensor forward(tyloi::models::Input input, tyloi::models::State& state,
-        const tyloi::models::ForwardOptions& options = {}) const override;
+                            const tyloi::models::ForwardOptions& options = {}) const override;
     std::shared_ptr<const tyloi::ModelSource> source;
     tyloi::ModelGraph graph;
     Config config;

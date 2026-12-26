@@ -20,12 +20,9 @@ struct GridShape {
     std::int32_t patch_count(std::int32_t merge, bool image = false) const;
 
     bool operator==(const GridShape& other) const noexcept {
-        return temporal == other.temporal && height == other.height &&
-            width == other.width;
+        return temporal == other.temporal && height == other.height && width == other.width;
     }
-    bool operator!=(const GridShape& other) const noexcept {
-        return !(*this == other);
-    }
+    bool operator!=(const GridShape& other) const noexcept { return !(*this == other); }
 };
 
 struct GridVisionConfig {
@@ -71,34 +68,31 @@ enum class GridVisionTensorRole {
     merger_mlp_down_bias,
 };
 
-std::string grid_vision_canonical_name(
-    GridVisionTensorRole role,
-    std::size_t block_index = 0);
+std::string grid_vision_canonical_name(GridVisionTensorRole role, std::size_t block_index = 0);
 
 // Patch order is merge-block-major within each frame, matching preprocessing.
 struct GridVisionLayout {
-    std::vector<std::int32_t> positions; // flattened [patches, 2] row/column
+    std::vector<std::int32_t> positions;       // flattened [patches, 2] row/column
     std::vector<std::int32_t> segment_lengths; // one noncausal segment/frame
     std::int64_t patch_count = 0;
 };
 
 struct LearnedPositionInterpolation {
     std::vector<std::int32_t> indices; // flattened [patches, 4]
-    std::vector<float> weights; // flattened [patches, 4]
+    std::vector<float> weights;        // flattened [patches, 4]
     std::int64_t patch_count = 0;
 };
 
-GridVisionLayout make_grid_vision_layout(
-    const std::vector<GridShape>& grids,
-    std::int32_t spatial_merge_size);
+GridVisionLayout make_grid_vision_layout(const std::vector<GridShape>& grids, std::int32_t spatial_merge_size);
 
-LearnedPositionInterpolation make_learned_position_interpolation(
-    const std::vector<GridShape>& grids,
-    std::int32_t spatial_merge_size,
-    std::int32_t position_side);
+LearnedPositionInterpolation make_learned_position_interpolation(const std::vector<GridShape>& grids,
+                                                                 std::int32_t spatial_merge_size,
+                                                                 std::int32_t position_side);
 
 struct GridMropePositions {
-    struct Frame { std::size_t begin, end; };
+    struct Frame {
+        std::size_t begin, end;
+    };
     std::vector<Frame> frames;
     std::vector<std::int32_t> values; // axis-major [3, tokens]
     std::int64_t token_count = 0;
@@ -114,18 +108,15 @@ struct GridMedia {
 
     std::string hash(std::size_t index) const;
     GridMropePositions positions(const std::vector<std::int64_t>& tokens, std::int64_t image_token,
-        std::int64_t video_token, int merge) const;
+                                 std::int64_t video_token, int merge) const;
 };
 
 GridMedia split_grid_media(const MfqMultimodalInput& media, int merge, std::int64_t patch_width);
 void index_grid_pixels(MfqMultimodalInput& media);
 
-GridMropePositions build_grid_mrope_positions(
-    const std::vector<std::int64_t>& token_ids,
-    std::int64_t image_token_id,
-    std::int64_t video_token_id,
-    std::int32_t spatial_merge_size,
-    const std::vector<GridShape>& image_grids,
-    const std::vector<GridShape>& video_grids);
+GridMropePositions build_grid_mrope_positions(const std::vector<std::int64_t>& token_ids, std::int64_t image_token_id,
+                                              std::int64_t video_token_id, std::int32_t spatial_merge_size,
+                                              const std::vector<GridShape>& image_grids,
+                                              const std::vector<GridShape>& video_grids);
 
 } // namespace tyloi

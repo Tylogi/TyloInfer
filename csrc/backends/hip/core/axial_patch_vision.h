@@ -16,35 +16,25 @@ using Config = mfq::models::axial_patch_vision::Config;
 // belong to the architecture adapter.
 class CudaAxialPatchVisionTower {
   public:
-    static CudaAxialPatchVisionTower load(
-        CudaExecutionContext& execution,
-        const mfq::ModelSource& model,
-        const Config& config);
+    static CudaAxialPatchVisionTower load(CudaExecutionContext& execution, const mfq::ModelSource& model,
+                                          const Config& config);
 
     CudaAxialPatchVisionTower(CudaAxialPatchVisionTower&&) noexcept;
-    CudaAxialPatchVisionTower& operator=(
-        CudaAxialPatchVisionTower&&) noexcept;
+    CudaAxialPatchVisionTower& operator=(CudaAxialPatchVisionTower&&) noexcept;
     ~CudaAxialPatchVisionTower();
 
     CudaAxialPatchVisionTower(const CudaAxialPatchVisionTower&) = delete;
-    CudaAxialPatchVisionTower& operator=(
-        const CudaAxialPatchVisionTower&) = delete;
+    CudaAxialPatchVisionTower& operator=(const CudaAxialPatchVisionTower&) = delete;
 
     // Patches accept [H*W,3,P,P] or [H*W,3*P*P]. The output is the
     // row-major, ceil(H/R)*ceil(W/R) aligned embedding grid.
-    mfq_tensor_backend::Tensor encode(
-        CudaExecutionContext& execution,
-        mfq_tensor_backend::Tensor patches,
-        int height,
-        int width) const;
+    mfq_tensor_backend::Tensor encode(CudaExecutionContext& execution, mfq_tensor_backend::Tensor patches, int height,
+                                      int width) const;
 
     // Load one block at a time and restore borrowed expert storage before
     // yielding, so image preparation can share the request scheduler.
-    mfq::StepSequence<mfq_tensor_backend::Tensor> encode_steps(
-        CudaExecutionContext& execution,
-        mfq_tensor_backend::Tensor patches,
-        int height,
-        int width) const;
+    mfq::StepSequence<mfq_tensor_backend::Tensor>
+    encode_steps(CudaExecutionContext& execution, mfq_tensor_backend::Tensor patches, int height, int width) const;
 
     const Config& config() const noexcept;
 
