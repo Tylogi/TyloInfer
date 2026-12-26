@@ -1,16 +1,9 @@
-#include "gguf_aggregate_edge_contract_test.h"
-#include "gguf_input_test.h"
-#include "gguf_projection_precision_test.h"
-#include "gguf_resident_prepare_test.h"
-#include "gguf_rotation_test.h"
-#include "gguf_routed_reduce_test.h"
-#include "gguf_transformed_moe_contract_test.h"
-#include "gguf_transformed_projection_contract_test.h"
-#include "routed_prefill_sources_test.h"
-#include "routed_shared_stream_test.h"
-#include "routed_startup_profile_test.h"
-#include "routed_transfer_phase_test.h"
-#include "routed_unique_coverage_test.h"
+#include "gguf_runtime_cases.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "gguf_projection_cases.h"
+#include "routed_contract_cases.h"
+#include "routed_expert_cases.h"
+#include "routed_unique_coverage_cases.h"
 
 #include <iostream>
 #include <stdexcept>

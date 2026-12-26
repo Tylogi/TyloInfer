@@ -5,7 +5,7 @@
 #include "engine/backends/cuda/ops/attention/kv/quantization.h"
 #include "engine/models/session/state.h"
 #include "engine/ops/ops.h"
-#include "paged_quantized_attention_rows_test.h"
+#include "paged_quantized_attention_rows_cases.h"
 
 #include <algorithm>
 #include <array>

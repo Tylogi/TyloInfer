@@ -401,6 +401,79 @@ if(BUILD_TESTING)
     get_property(runtime_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
     add_library(mfq-cuda-test-cases STATIC
         tests/batch_plan_reuse_cases.cpp
+        tests/contiguous_convert_cases.cpp
+        tests/decode_window_gdn_cases.cpp
+        tests/decode_window_ple_cases.cpp
+        tests/decode_window_qsa_cases.cpp
+        tests/deepseek_v41_ced_dspark_cases.cpp
+        tests/deepseek_v41_ced_fusion_cases.cpp
+        tests/deepseek_v41_ced_prefill_cases.cpp
+        tests/deepseek_v41_ced_session_cases.cpp
+        tests/deepseek_v41_ced_support_cases.cpp
+        tests/dense_projection_contract_cases.cpp
+        tests/dflash2_graph_cases.cpp
+        tests/dflash2_input_cases.cpp
+        tests/dflash2_kernel_cases.cpp
+        tests/dflash2_selector_cases.cpp
+        tests/floating_expert_graph_cases.cpp
+        tests/gdn_core_q8_cases.cpp
+        tests/gguf_aggregate_edge_contract_cases.cpp
+        tests/gguf_combined_contract_cases.cpp
+        tests/gguf_cpu_expert_contract_cases.cpp
+        tests/gguf_dense_pairs_cases.cpp
+        tests/gguf_gated_input_cases.cpp
+        tests/gguf_input_cases.cpp
+        tests/gguf_iq2_fractional_cases.cpp
+        tests/gguf_loader_contract_cases.cpp
+        tests/gguf_mmq_contract_cases.cpp
+        tests/gguf_mmq_schedule_contract_cases.cpp
+        tests/gguf_mmq_swiglu_cases.cpp
+        tests/gguf_native_activation_contract_cases.cpp
+        tests/gguf_normalized_projection_contract_cases.cpp
+        tests/gguf_prefill_fusion_mmq_cases.cpp
+        tests/gguf_prefill_fusion_projection_cases.cpp
+        tests/gguf_prefill_fusion_residency_cases.cpp
+        tests/gguf_prefill_fusion_residual_cases.cpp
+        tests/gguf_prefill_fusion_upload_cases.cpp
+        tests/gguf_projection_precision_cases.cpp
+        tests/gguf_q2_affine_cases.cpp
+        tests/gguf_quad_storage_cases.cpp
+        tests/gguf_resident_prepare_cases.cpp
+        tests/gguf_residual_prepare_cases.cpp
+        tests/gguf_rotation_cases.cpp
+        tests/gguf_routed_projection_contract_cases.cpp
+        tests/gguf_routed_reduce_cases.cpp
+        tests/gguf_row_correction_cases.cpp
+        tests/gguf_runtime_contract_fixture_cases.cpp
+        tests/gguf_shared_projection_contract_cases.cpp
+        tests/gguf_small_window_rms_cases.cpp
+        tests/gguf_split_activation_cases.cpp
+        tests/gguf_storage_fixture_cases.cpp
+        tests/gguf_token_vector_cases.cpp
+        tests/gguf_transformed_moe_contract_cases.cpp
+        tests/gguf_transformed_projection_contract_cases.cpp
+        tests/glm5_next_ffn_cases.cpp
+        tests/graph_device_copy_cases.cpp
+        tests/host_expert_math_cases.cpp
+        tests/inline_tensor_cases.cpp
+        tests/kv_quantization_cases.cpp
+        tests/mapped_copy_cases.cpp
+        tests/memory_tensor_source_cases.cpp
+        tests/model_optimization_core_cases.cpp
+        tests/model_optimization_projection_cases.cpp
+        tests/model_optimization_residual_cases.cpp
+        tests/model_optimization_support_cases.cpp
+        tests/model_optimization_tq_indexed_cases.cpp
+        tests/model_optimization_tq_prefill_cases.cpp
+        tests/paged_quantized_attention_rows_cases.cpp
+        tests/prefix_dense_loan_cases.cpp
+        tests/projection_input_scope_cases.cpp
+        tests/qk_prepare_cases.cpp
+        tests/qsa_compact_pool_cases.cpp
+        tests/qsa_kv_graph_cases.cpp
+        tests/qsa_kv_offload_cases.cpp
+        tests/qsa_prefill_cases.cpp
+        tests/qsa_prefill_scores_cases.cpp
         tests/qsa_publication_batch_cases.cpp
         tests/qsa_ram_runtime_cache_cases.cpp
         tests/qsa_ram_runtime_core_cases.cpp
@@ -410,6 +483,68 @@ if(BUILD_TESTING)
         tests/qsa_ram_runtime_pressure_cases.cpp
         tests/qsa_ram_runtime_stage_cases.cpp
         tests/qsa_ram_runtime_storage_cases.cpp
+        tests/qsa_tq_cache_basic_cases.cpp
+        tests/qsa_tq_cache_core_cases.cpp
+        tests/qsa_tq_cache_latent_cases.cpp
+        tests/qsa_tq_cache_pending_cases.cpp
+        tests/routed_activation_contract_cases.cpp
+        tests/routed_backup_admission_cases.cpp
+        tests/routed_backup_capacity_cases.cpp
+        tests/routed_backup_exchange_cases.cpp
+        tests/routed_backup_host_copy_cases.cpp
+        tests/routed_backup_idle_packets_cases.cpp
+        tests/routed_backup_slots_cases.cpp
+        tests/routed_backup_visibility_cases.cpp
+        tests/routed_decode_budget_cases.cpp
+        tests/routed_event_retirement_cases.cpp
+        tests/routed_failure_lifetime_cases.cpp
+        tests/routed_full_resident_cases.cpp
+        tests/routed_graph_route_dtype_cases.cpp
+        tests/routed_host_evacuation_cases.cpp
+        tests/routed_host_execution_cases.cpp
+        tests/routed_host_interval_contract_cases.cpp
+        tests/routed_host_lease_cases.cpp
+        tests/routed_image_integration_contract_cases.cpp
+        tests/routed_loader_integration_cases.cpp
+        tests/routed_mixed_representation_cases.cpp
+        tests/routed_pinned_reuse_cases.cpp
+        tests/routed_prefill_admission_cases.cpp
+        tests/routed_prefill_sources_cases.cpp
+        tests/routed_prompt_exchange_cases.cpp
+        tests/routed_readback_cases.cpp
+        tests/routed_resident_overlap_cases.cpp
+        tests/routed_shared_stream_cases.cpp
+        tests/routed_speculative_contract_cases.cpp
+        tests/routed_ssd_policy_cases.cpp
+        tests/routed_startup_profile_cases.cpp
+        tests/routed_transfer_chain_cases.cpp
+        tests/routed_transfer_phase_cases.cpp
+        tests/routed_unique_coverage_cases.cpp
+        tests/row_prefetch_contract_cases.cpp
+        tests/runtime_state_kv_core_cases.cpp
+        tests/runtime_state_kv_loan_cases.cpp
+        tests/runtime_state_sampling_cases.cpp
+        tests/runtime_state_workspace_cases.cpp
+        tests/sampling_cases.cpp
+        tests/session_capture_placement_cases.cpp
+        tests/session_qwen4_cases.cpp
+        tests/strided_copy_cases.cpp
+        tests/target_mlp_loan_cases.cpp
+        tests/tq_cache_admission_cases.cpp
+        tests/tq_cache_graph_cases.cpp
+        tests/tq_cache_prefill_cases.cpp
+        tests/tq_cache_resident_cases.cpp
+        tests/tq_cache_route_selection_cases.cpp
+        tests/tq_cache_support_cases.cpp
+        tests/tq_cache_warm_cases.cpp
+        tests/tq_compact_tail_cases.cpp
+        tests/tq_host_projection_cases.cpp
+        tests/tq_native_route_ids_cases.cpp
+        tests/tq_projection_scratch_cases.cpp
+        tests/tq_weight_rebinding_cases.cpp
+        tests/transfer_copy_cases.cpp
+        tests/transfer_primitives_contract_cases.cpp
+        tests/weight_loader_cases.cpp
     )
     mfq_configure_cuda_engine_target(mfq-cuda-test-cases)
     target_link_libraries(mfq-cuda-test-cases PRIVATE mfq-cuda-engine)
@@ -474,7 +609,7 @@ if(BUILD_TESTING)
         ${PROJECT_SOURCE_DIR}/tests/bidirectional_attention_test.cpp mfq-cuda-engine mfq-engine)
 
     mfq_add_cuda_test(tyloinfer-model-optimization-test
-        ${TYLOINFER_CUDA_ROOT}/tests/model_optimization_test.cpp mfq-cuda-engine mfq-engine)
+        ${TYLOINFER_CUDA_ROOT}/tests/model_optimization_test.cpp mfq-cuda-test-cases mfq-cuda-engine mfq-engine)
     mfq_add_cuda_test(tyloinfer-hc-gdn-projection-test
         ${TYLOINFER_CUDA_ROOT}/tests/hc_gdn_projection_test.cpp mfq-cuda-engine mfq-engine)
     add_subdirectory("${PROJECT_SOURCE_DIR}/plugins/tests" plugins/tests)
@@ -564,7 +699,7 @@ if(BUILD_TESTING)
         ${TYLOINFER_REPOSITORY_ROOT})
     mfq_add_cuda_test(mfq-native-tensor-cuda-test
         ${TYLOINFER_CUDA_ROOT}/tests/mfq_native_tensor_cuda_test.cu
-        mfq-cuda-engine)
+        mfq-cuda-test-cases mfq-cuda-engine)
     add_test(NAME mfq-contiguous-convert-test
         COMMAND mfq-native-tensor-cuda-test --contiguous-convert-check)
     set_tests_properties(mfq-contiguous-convert-test PROPERTIES SKIP_RETURN_CODE 77)
@@ -605,7 +740,7 @@ if(BUILD_TESTING)
     add_executable(mfq-cuda-dma-batch-test ${TYLOINFER_CUDA_ROOT}/tests/dma_copy_batch_test.cpp)
     mfq_configure_cuda_engine_target(mfq-cuda-dma-batch-test)
     target_compile_definitions(mfq-cuda-dma-batch-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-dma-batch-test PRIVATE mfq-cuda-engine)
+    target_link_libraries(mfq-cuda-dma-batch-test PRIVATE mfq-cuda-test-cases mfq-cuda-engine)
     add_test(NAME mfq-cuda-dma-batch-test COMMAND mfq-cuda-dma-batch-test)
     add_test(NAME tyloinfer-transfer-primitives-contract-test
         COMMAND mfq-cuda-dma-batch-test --transfer-primitives)
@@ -639,7 +774,7 @@ if(BUILD_TESTING)
     add_executable(tyloinfer-cuda-qsa-kv-offload-test ${TYLOINFER_CUDA_ROOT}/tests/qsa_kv_offload_test.cpp)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-qsa-kv-offload-test)
     target_compile_definitions(tyloinfer-cuda-qsa-kv-offload-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(tyloinfer-cuda-qsa-kv-offload-test PRIVATE mfq-cuda-engine)
+    target_link_libraries(tyloinfer-cuda-qsa-kv-offload-test PRIVATE mfq-cuda-test-cases mfq-cuda-engine)
     add_test(NAME mfq-cuda-qsa-kv-offload-test COMMAND tyloinfer-cuda-qsa-kv-offload-test)
     set_tests_properties(mfq-cuda-qsa-kv-offload-test PROPERTIES SKIP_RETURN_CODE 77)
     # Other QSA/turboquant variants retain their legacy fixture and opt-in gate.
@@ -697,7 +832,7 @@ if(BUILD_TESTING)
     add_executable(tyloinfer-cuda-quantized-kv-graph-test ${TYLOINFER_CUDA_ROOT}/tests/quantized_kv_graph_test.cpp)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-quantized-kv-graph-test)
     target_compile_definitions(tyloinfer-cuda-quantized-kv-graph-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(tyloinfer-cuda-quantized-kv-graph-test PRIVATE mfq-cuda-engine)
+    target_link_libraries(tyloinfer-cuda-quantized-kv-graph-test PRIVATE mfq-cuda-test-cases mfq-cuda-engine)
     add_test(NAME tyloinfer-cuda-quantized-kv-graph-test COMMAND tyloinfer-cuda-quantized-kv-graph-test)
     set_tests_properties(tyloinfer-cuda-quantized-kv-graph-test PROPERTIES SKIP_RETURN_CODE 77
         ENVIRONMENT "TYLOINFER_MINICPM_FUSED_ROPE_KV=1")
@@ -716,7 +851,7 @@ if(BUILD_TESTING)
     add_test(NAME tyloinfer-cuda-qwen35-predictor-queue-test COMMAND tyloinfer-cuda-qwen35-predictor-queue-test)
     set_tests_properties(tyloinfer-cuda-qwen35-predictor-queue-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_add_cuda_test(tyloinfer-cuda-integrated-batch-readout-test
-        ${TYLOINFER_CUDA_ROOT}/tests/integrated_batch_readout_test.cpp mfq-cuda-engine)
+        ${TYLOINFER_CUDA_ROOT}/tests/integrated_batch_readout_test.cpp mfq-cuda-test-cases mfq-cuda-engine)
     mfq_add_cuda_test(tyloinfer-cuda-mtp-batch-graph-test
         ${TYLOINFER_CUDA_ROOT}/tests/mtp_batch_graph_test.cpp mfq-cuda-engine)
     foreach(suite integrated-batch-readout mtp-batch-graph)
@@ -756,9 +891,9 @@ if(BUILD_TESTING)
     set_tests_properties(tyloinfer-cuda-qsa-tq-prefill-test PROPERTIES SKIP_RETURN_CODE 77)
 
     mfq_add_cuda_test(tyloinfer-cuda-runtime-state-test
-        ${TYLOINFER_CUDA_ROOT}/tests/cuda_runtime_state_test.cpp mfq-cuda-engine mfq-engine)
+        ${TYLOINFER_CUDA_ROOT}/tests/cuda_runtime_state_test.cpp mfq-cuda-test-cases mfq-cuda-engine mfq-engine)
     mfq_add_cuda_test(tyloinfer-cuda-attention-window-test
-        ${TYLOINFER_CUDA_ROOT}/tests/decode_window_attention_test.cpp mfq-cuda-engine mfq-engine)
+        ${TYLOINFER_CUDA_ROOT}/tests/decode_window_attention_test.cpp mfq-cuda-test-cases mfq-cuda-engine mfq-engine)
     foreach(suite runtime-state attention-window)
         target_compile_definitions(tyloinfer-cuda-${suite}-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
         if(MSVC)
@@ -780,11 +915,7 @@ if(BUILD_TESTING)
     endforeach()
 
     mfq_add_cuda_test(tyloinfer-cuda-tq-cache-test
-        ${TYLOINFER_CUDA_ROOT}/tests/tq_cache_test.cpp mfq-cuda-engine mfq-engine)
-    if(MSVC)
-        target_compile_options(tyloinfer-cuda-tq-cache-test PRIVATE
-            "$<$<COMPILE_LANGUAGE:CXX>:/bigobj>")
-    endif()
+        ${TYLOINFER_CUDA_ROOT}/tests/tq_cache_test.cpp mfq-cuda-test-cases mfq-cuda-engine mfq-engine)
 
     add_executable(tyloinfer-cuda-qsa-tq-fa-test ${TYLOINFER_CUDA_ROOT}/tests/qsa_tq_fa_test.cpp)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-qsa-tq-fa-test)
@@ -802,7 +933,7 @@ if(BUILD_TESTING)
     set_tests_properties(tyloinfer-cuda-moe-routing-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-gguf-prefill-fusion-test)
     target_compile_definitions(tyloinfer-cuda-gguf-prefill-fusion-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(tyloinfer-cuda-gguf-prefill-fusion-test PRIVATE mfq-cuda-engine)
+    target_link_libraries(tyloinfer-cuda-gguf-prefill-fusion-test PRIVATE mfq-cuda-test-cases mfq-cuda-engine)
     add_test(NAME tyloinfer-cuda-gguf-prefill-fusion-test COMMAND tyloinfer-cuda-gguf-prefill-fusion-test)
     set_tests_properties(tyloinfer-cuda-gguf-prefill-fusion-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-cuda-gguf-routed-mmq-test COMMAND tyloinfer-cuda-gguf-prefill-fusion-test --routed-mmq-check)
@@ -813,7 +944,7 @@ if(BUILD_TESTING)
     add_executable(tyloinfer-cuda-gguf-small-window-fusion-test ${TYLOINFER_CUDA_ROOT}/tests/gguf_small_window_fusion_test.cpp)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-gguf-small-window-fusion-test)
     target_compile_definitions(tyloinfer-cuda-gguf-small-window-fusion-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(tyloinfer-cuda-gguf-small-window-fusion-test PRIVATE mfq-cuda-engine)
+    target_link_libraries(tyloinfer-cuda-gguf-small-window-fusion-test PRIVATE mfq-cuda-test-cases mfq-cuda-engine)
     add_test(NAME tyloinfer-cuda-gguf-small-window-fusion-test COMMAND tyloinfer-cuda-gguf-small-window-fusion-test)
     set_tests_properties(tyloinfer-cuda-gguf-small-window-fusion-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-mmq-contract-test COMMAND tyloinfer-cuda-gguf-small-window-fusion-test --mmq-contract)
@@ -858,7 +989,7 @@ if(BUILD_TESTING)
     set_tests_properties(tyloinfer-cuda-qsa-cpu-indexer-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-qsa-tq-cache-test)
     target_compile_definitions(tyloinfer-cuda-qsa-tq-cache-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(tyloinfer-cuda-qsa-tq-cache-test PRIVATE mfq-cuda-engine)
+    target_link_libraries(tyloinfer-cuda-qsa-tq-cache-test PRIVATE mfq-cuda-test-cases mfq-cuda-engine)
     add_test(NAME tyloinfer-cuda-qsa-tq-cache-test COMMAND tyloinfer-cuda-qsa-tq-cache-test)
     set_tests_properties(tyloinfer-cuda-qsa-tq-cache-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME tyloinfer-cuda-qsa-accepted-prefix-rollback-test
@@ -894,7 +1025,7 @@ if(BUILD_TESTING)
     add_test(NAME tyloinfer-cuda-gguf-shared-stream COMMAND tyloinfer-cuda-tq-cache-test --shared-stream-check)
     set_tests_properties(tyloinfer-cuda-gguf-shared-stream PROPERTIES SKIP_RETURN_CODE 77)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-dflash2-test)
-    target_link_libraries(tyloinfer-cuda-dflash2-test PRIVATE mfq-cuda-engine)
+    target_link_libraries(tyloinfer-cuda-dflash2-test PRIVATE mfq-cuda-test-cases mfq-cuda-engine)
     target_compile_definitions(tyloinfer-cuda-dflash2-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     if(MSVC)
         target_compile_options(tyloinfer-cuda-dflash2-test PRIVATE /EHsc)
@@ -928,7 +1059,7 @@ if(BUILD_TESTING)
     add_test(NAME tyloinfer-cuda-dflash2-q4-test COMMAND tyloinfer-cuda-dflash2-q4-test)
     set_tests_properties(tyloinfer-cuda-dflash2-q4-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-gguf-runtime-test)
-    target_link_libraries(tyloinfer-cuda-gguf-runtime-test PRIVATE mfq-cuda-engine)
+    target_link_libraries(tyloinfer-cuda-gguf-runtime-test PRIVATE mfq-cuda-test-cases mfq-cuda-engine)
     target_include_directories(tyloinfer-cuda-gguf-runtime-test PRIVATE
         ${PROJECT_SOURCE_DIR}/components/strata/include)
     target_compile_definitions(tyloinfer-cuda-gguf-runtime-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
@@ -1015,7 +1146,7 @@ if(BUILD_TESTING)
     set_tests_properties(tyloinfer-cuda-gguf-parallel-projection-test PROPERTIES SKIP_RETURN_CODE 77)
     set_tests_properties(tyloinfer-cuda-gguf-runtime-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_configure_cuda_engine_target(mfq-deepseek-v41-ced-test)
-    target_link_libraries(mfq-deepseek-v41-ced-test PRIVATE mfq-cuda-engine)
+    target_link_libraries(mfq-deepseek-v41-ced-test PRIVATE mfq-cuda-test-cases mfq-cuda-engine)
     target_compile_definitions(mfq-deepseek-v41-ced-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     add_test(NAME mfq-deepseek-v41-ced-test COMMAND mfq-deepseek-v41-ced-test)
     set_tests_properties(mfq-deepseek-v41-ced-test PROPERTIES SKIP_RETURN_CODE 77)
@@ -1055,7 +1186,7 @@ if(BUILD_TESTING)
     mfq_configure_cuda_engine_target(mfq-cuda-weight-loader-test)
     target_compile_definitions(mfq-cuda-weight-loader-test PRIVATE
         TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-weight-loader-test PRIVATE mfq-cuda-engine)
+    target_link_libraries(mfq-cuda-weight-loader-test PRIVATE mfq-cuda-test-cases mfq-cuda-engine)
     if(MSVC)
         target_compile_options(mfq-cuda-weight-loader-test PRIVATE /EHsc)
     endif()

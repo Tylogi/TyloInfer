@@ -1,3 +1,5 @@
+#include "mtp_policy_cases.h"
+#include "mtp_policy_fixture.h"
 #include "engine/generation/mtp/policy.h"
 #include "engine/generation/mtp/cohort_policy.h"
 #include "engine/generation/mtp/history_lookup.h"
@@ -5,29 +7,13 @@
 #include <array>
 #include <bit>
 #include <iostream>
-#include <source_location>
 
-namespace {
-void require(bool ok, const std::source_location location = std::source_location::current()) {
+void require(bool ok, std::source_location location) {
     if (!ok) {
         std::cerr << "MTP policy test failed at line " << location.line() << std::endl;
         throw std::runtime_error("MTP policy test failed");
     }
 }
-template <class F> void rejects(F&& fn) {
-    bool rejected = false;
-    try {
-        fn();
-    } catch (const std::exception&) {
-        rejected = true;
-    }
-    require(rejected);
-}
-} // namespace
-
-#include "mtp_probability_policy_test.h"
-#include "mtp_resident_policy_test.h"
-#include "mtp_deferred_weights_test.h"
 
 int main() {
     check_deferred_predictor_weights();

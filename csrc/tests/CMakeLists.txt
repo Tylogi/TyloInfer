@@ -146,7 +146,7 @@ add_executable(tyloinfer-mlx-affine-source-test mlx_affine_model_source_test.cpp
 target_include_directories(tyloinfer-mlx-affine-source-test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(tyloinfer-mlx-affine-source-test PRIVATE mfq-model-source mfq-json)
 add_test(NAME tyloinfer-mlx-affine-source-test COMMAND tyloinfer-mlx-affine-source-test)
-add_executable(tyloinfer-gguf-model-source-test gguf_model_source_test.cpp)
+add_executable(tyloinfer-gguf-model-source-test gguf_model_source_test.cpp gguf_qwen35_mtp_cases.cpp)
 target_include_directories(tyloinfer-gguf-model-source-test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(tyloinfer-gguf-model-source-test PRIVATE mfq-model-source mfq-json mfq-ggml)
 add_test(NAME tyloinfer-gguf-model-source-test COMMAND tyloinfer-gguf-model-source-test)
@@ -163,7 +163,8 @@ tyloinfer_add_core_test(tyloinfer-cpu-expert-pool-test cpu_expert_pool_test.cpp)
 target_link_libraries(tyloinfer-cpu-expert-pool-test PRIVATE mfq-cpu-execution)
 
 # Exercise the same CPU arithmetic used by the routed expert lane.
-add_executable(tyloinfer-gguf-cpu-arithmetic-test gguf_cpu_arithmetic_test.cpp)
+add_executable(tyloinfer-gguf-cpu-arithmetic-test
+    gguf_cpu_arithmetic_test.cpp gguf_cpu_activation_cases.cpp gguf_cpu_quantize_cases.cpp)
 target_link_libraries(tyloinfer-gguf-cpu-arithmetic-test PRIVATE mfq-gguf-cpu mfq-ggml mfq-ggml-internal-headers)
 target_compile_features(tyloinfer-gguf-cpu-arithmetic-test PRIVATE cxx_std_17)
 add_test(NAME tyloinfer-gguf-cpu-activation-test
@@ -246,7 +247,8 @@ target_link_libraries(tyloinfer-shared-execution-test PRIVATE mfq-engine)
 add_test(NAME tyloinfer-shared-execution-test COMMAND tyloinfer-shared-execution-test)
 endif()
 
-add_executable(tyloinfer-mtp-policy-test mtp_policy_test.cpp)
+add_executable(tyloinfer-mtp-policy-test
+    mtp_policy_test.cpp mtp_probability_policy_cases.cpp mtp_resident_policy_cases.cpp mtp_deferred_weights_cases.cpp)
 target_link_libraries(tyloinfer-mtp-policy-test PRIVATE mfq-engine)
 target_compile_features(tyloinfer-mtp-policy-test PRIVATE cxx_std_20)
 add_test(NAME tyloinfer-mtp-policy-test COMMAND tyloinfer-mtp-policy-test)

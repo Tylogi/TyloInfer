@@ -1,5 +1,4 @@
-#include "engine/backends/cuda/tests/gguf_cpu_activation_test.h"
-#include "engine/backends/cuda/tests/gguf_cpu_quantize_test.h"
+#include "gguf_cpu_arithmetic_cases.h"
 
 #include <exception>
 #include <iostream>
