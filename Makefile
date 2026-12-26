@@ -13,17 +13,12 @@ TARGET := tyloi-host
 ifeq ($(OS),Windows_NT)
   DEFAULT_CC  := clang-cl
   DEFAULT_CXX := clang-cl
-  JOBS      ?= $(NUMBER_OF_PROCESSORS)
-  RUNTIME   := $(BUILD_DIR)/$(TARGET).exe
+  JOBS        ?= $(NUMBER_OF_PROCESSORS)
+  EXE         := .exe
 else
   DEFAULT_CC  := clang
   DEFAULT_CXX := clang++
-  JOBS      ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu)
-ifeq ($(shell uname -s),Darwin)
-  RUNTIME   := $(BUILD_DIR)/metal/$(TARGET)
-else
-  RUNTIME   := $(BUILD_DIR)/$(TARGET)
-endif
+  JOBS        ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu)
 endif
 
 # GNU Make predefines CC and CXX, so ?= alone would keep cc and g++.
@@ -90,8 +85,8 @@ package: app/node_modules/.modules.yaml
 	node packaging/build.ts --app "$(or $(filter studio agent,$(MAKECMDGOALS)),studio)" $(if $(filter --clean,$(MAKECMDGOALS)),--clean)
 
 ifneq ($(filter agent,$(MAKECMDGOALS)),)
-serve: export TYLOINFER_RUNTIME := $(abspath $(RUNTIME))
-serve: $(if $(wildcard $(RUNTIME)),,engine) app/plugins/dist/dsh/package.json
+serve: export TYLOINFER_RUNTIME := $(abspath $(BUILD_DIR)/$(TARGET)$(EXE))
+serve: $(if $(wildcard $(BUILD_DIR)/$(TARGET)$(EXE)),,engine) app/plugins/dist/dsh/package.json
 	node scripts/serve-agent.mjs
 
 app/plugins/dist/dsh/package.json: app/package.json $(wildcard app/plugins/*.ts app/plugins/*.yml app/plugins/host/*.ts app/plugins/client/*) | app/node_modules/.bin/dsh
@@ -99,7 +94,7 @@ app/plugins/dist/dsh/package.json: app/package.json $(wildcard app/plugins/*.ts 
 else
 # Studio uses the existing make build output.
 serve:
-	node app/dist/server/main.js --runtime "$(abspath $(RUNTIME))" --web app/web/dist
+	node app/dist/server/main.js --runtime "$(abspath $(BUILD_DIR)/$(TARGET)$(EXE))" --web app/web/dist
 endif
 
 # make test engine runs the native tests: the full build covers every test
