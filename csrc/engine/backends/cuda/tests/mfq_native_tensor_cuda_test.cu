@@ -7,7 +7,7 @@
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/weights/memory.h"
 #include "mfq_native_tensor_cases.h"
-#include <cstring>
+#include "tensor_comparison.h"
 
 #include <cuda_runtime_api.h>
 
@@ -216,6 +216,8 @@ int main(int argc, char** argv) try {
     check_strided_reshape();
 
     auto empty_host_blob = from_blob(static_cast<void*>(nullptr), {0}, TensorOptions{}.dtype(kFloat32));
+    require(tyloi::cuda::test::same_host_tensor(empty_host_blob, empty_host_blob.clone()),
+            "empty tensors with null storage must compare equal");
     auto empty_device_blob = empty_host_blob.clone().to(cuda_device);
     require(empty_device_blob.defined() && empty_device_blob.numel() == 0, "empty null blob CUDA transfer");
 
