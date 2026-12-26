@@ -16,7 +16,6 @@
 #include "engine/weights/encoding/gguf/decode.h"
 #include "engine/weights/encoding/gguf_quant.h"
 
-#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -103,18 +102,15 @@ inline tyloi::DenseTensor decode(const Weight& image) {
     return result;
 }
 
-inline void run_gguf_residual_activation(int bench_tokens = 0, int bench_columns = 0, int bench_streams = 0) {
+inline void run_gguf_residual_activation() {
     namespace gg = tyloi::cuda::gguf;
-    const bool benchmark = bench_tokens > 0;
-    if (benchmark && (bench_columns <= 0 || bench_columns % 32 || bench_streams <= 0))
-        throw std::invalid_argument("Residual activation benchmark needs positive Q8 dimensions");
     const auto context = tyloi::cuda::default_context(mfq_current_cuda_device());
     const auto stream = mfq_current_cuda_stream();
     int cases = 0, changed = 0;
     const auto pool = tyloi::cuda::GraphPoolLease::acquire(context, stream);
-    for (int tokens : benchmark ? std::vector<int>{bench_tokens} : std::vector<int>{1, 2, 3, 4})
-        for (int columns : benchmark ? std::vector<int>{bench_columns} : std::vector<int>{32, 96, 320, 544})
-            for (int streams : benchmark ? std::vector<int>{bench_streams} : std::vector<int>{1, 2, 3, 5}) {
+    for (int tokens : {1, 2, 3, 4})
+        for (int columns : {32, 96, 320, 544})
+            for (int streams : {1, 2, 3, 5}) {
                 auto host = ::tyloi::cuda::empty(
                     {tokens, columns}, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
                 auto ihost = ::tyloi::cuda::empty({tokens, streams}, host.options());
@@ -154,7 +150,7 @@ inline void run_gguf_residual_activation(int bench_tokens = 0, int bench_columns
                 fused();
                 verify();
                 ++cases;
-                if (benchmark || (tokens == 3 && columns == 320 && streams == 3)) {
+                if (tokens == 3 && columns == 320 && streams == 3) {
                     tyloi::cuda::Graph graphs[2];
                     for (int mode = 0; mode < 2; ++mode) {
                         {
@@ -180,31 +176,6 @@ inline void run_gguf_residual_activation(int bench_tokens = 0, int bench_columns
                         graphs[1].replay();
                         verify();
                         ++changed;
-                    }
-                    if (benchmark) {
-                        for (int i = 0; i < 256; ++i) {
-                            graphs[0].replay();
-                            graphs[1].replay();
-                        }
-                        std::vector<float> times[2];
-                        for (int trial = 0; trial < 7; ++trial)
-                            for (int order = 0; order < 2; ++order) {
-                                const int mode = (trial + order) % 2;
-                                tyloi::cuda::Event begin(0), end(0);
-                                begin.record(stream);
-                                for (int i = 0; i < 512; ++i)
-                                    graphs[mode].replay();
-                                end.record(stream);
-                                end.synchronize();
-                                float ms = 0;
-                                TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&ms, begin.get(), end.get()));
-                                times[mode].push_back(ms * 1000 / 512);
-                            }
-                        for (auto& values : times)
-                            std::sort(values.begin(), values.end());
-                        std::printf("gguf_residual_activation M=%d columns=%d streams=%d separate_us=%.6f "
-                                    "fused_us=%.6f ratio=%.6f launches=3_to_1 bitexact=1\n",
-                                    tokens, columns, streams, times[0][3], times[1][3], times[1][3] / times[0][3]);
                     }
                 }
             }

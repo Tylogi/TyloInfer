@@ -65,35 +65,9 @@ void qsa_live_pool_write_case() {
                             equal(outputs[1], outputs[0], "QSA fused pooled cache", 0, 0);
                             ++cases;
                         }
-                        if ((rows == 1 || rows == 6) && pool == 4 && width == 128 && dtype == tyloi::kFloat16 &&
-                            axes == 3)
-                            for (int mode : {0, 1, 0}) {
-                                Graph graph;
-                                graph.capture_begin_shared();
-                                for (int i = 0; i < 64; ++i)
-                                    compute(mode);
-                                graph.capture_end();
-                                for (int i = 0; i < 16; ++i)
-                                    graph.replay();
-                                cudaEvent_t begin, end;
-                                TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));
-                                TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-                                TYLOINFER_CUDA_CHECK(cudaEventRecord(begin, stream));
-                                for (int i = 0; i < 128; ++i)
-                                    graph.replay();
-                                TYLOINFER_CUDA_CHECK(cudaEventRecord(end, stream));
-                                TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-                                float ms = 0;
-                                TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&ms, begin, end));
-                                TYLOINFER_CUDA_CHECK(cudaEventDestroy(begin));
-                                TYLOINFER_CUDA_CHECK(cudaEventDestroy(end));
-                                std::cout << "qsa_pool_write rows=" << rows << " fused=" << mode
-                                          << " us=" << ms * 1000 / (128 * 64) << '\n';
-                            }
                     }
     std::cout << "qsa_pool_write_cases=" << cases << " exact cache, changing graph, partial pools, MRoPE PASS\n";
 }
-
 void qsa_live_pool_case() {
     int cases = 0;
     const auto stream = mfq_current_cuda_stream();
@@ -172,24 +146,6 @@ void qsa_live_pool_case() {
                                   dtype == tyloi::kFloat16 ? 2e-3f : 2e-6f, 2e-6f);
                             ++cases;
                         }
-                        if (rows == 1 && pool == 4 && width == 128 && dtype == tyloi::kFloat16 && axes == 3)
-                            for (int mode : {0, 1, 0}) {
-                                for (int i = 0; i < 16; ++i)
-                                    graphs[mode].replay();
-                                cudaEvent_t begin, end;
-                                TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));
-                                TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-                                TYLOINFER_CUDA_CHECK(cudaEventRecord(begin, stream));
-                                for (int i = 0; i < 256; ++i)
-                                    graphs[mode].replay();
-                                TYLOINFER_CUDA_CHECK(cudaEventRecord(end, stream));
-                                TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-                                float ms = 0;
-                                TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&ms, begin, end));
-                                TYLOINFER_CUDA_CHECK(cudaEventDestroy(begin));
-                                TYLOINFER_CUDA_CHECK(cudaEventDestroy(end));
-                                std::cout << "qsa_live_pool fused=" << mode << " us=" << ms * 1000 / 256 << '\n';
-                            }
                     }
     std::cout << "qsa_live_pool_cases=" << cases << " changing graph, partial pools, MRoPE PASS\n";
 }
@@ -256,28 +212,6 @@ void qsa_live_topk_tile_case() {
                         ++cases;
                     }
                 }
-                if (rows == 1 && pools == 32768 && count == 512)
-                    for (int live : {600, 1500, 3000, 8193}) {
-                        positions.copy_(tb::tensor(std::vector<int64_t>{live * 4 - 1}).to(tyloi::kCUDA));
-                        for (int mode : {0, 1, 0}) {
-                            for (int i = 0; i < 16; ++i)
-                                graphs[mode].replay();
-                            cudaEvent_t begin, end;
-                            TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));
-                            TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-                            TYLOINFER_CUDA_CHECK(cudaEventRecord(begin, stream));
-                            for (int i = 0; i < 256; ++i)
-                                graphs[mode].replay();
-                            TYLOINFER_CUDA_CHECK(cudaEventRecord(end, stream));
-                            TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-                            float ms = 0;
-                            TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&ms, begin, end));
-                            TYLOINFER_CUDA_CHECK(cudaEventDestroy(begin));
-                            TYLOINFER_CUDA_CHECK(cudaEventDestroy(end));
-                            std::cout << "qsa_live_tile visible=" << live << " compact=" << mode
-                                      << " us=" << ms * 1000 / 256 << '\n';
-                        }
-                    }
             }
     std::cout << "qsa_live_tile_cases=" << cases << " changing graph, tied scores, ordered IDs exact PASS\n";
 }
@@ -360,29 +294,6 @@ void qsa_live_scores_case() {
                                 if (a != b)
                                     throw std::runtime_error("live QSA top-k changed the visible block set");
                             }
-                        }
-                        if (rows == 1 && pools == 32768 && width == 128 && dtype == tyloi::kFloat16 && start > 0) {
-                            float timing[2]{};
-                            for (int mode = 0; mode < 2; ++mode) {
-                                cudaEvent_t first, last;
-                                TYLOINFER_CUDA_CHECK(cudaEventCreate(&first));
-                                TYLOINFER_CUDA_CHECK(cudaEventCreate(&last));
-                                TYLOINFER_CUDA_CHECK(cudaEventRecord(first, mfq_current_cuda_stream()));
-                                for (int i = 0; i < 32; ++i) {
-                                    if (mode)
-                                        (void)mfq_qwen4_exp::live_topk_blocks(actual, positions, pool, 512);
-                                    else
-                                        (void)tb::topk(actual, 512, -1, true, false);
-                                }
-                                TYLOINFER_CUDA_CHECK(cudaEventRecord(last, mfq_current_cuda_stream()));
-                                TYLOINFER_CUDA_CHECK(cudaEventSynchronize(last));
-                                TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(timing + mode, first, last));
-                                TYLOINFER_CUDA_CHECK(cudaEventDestroy(first));
-                                TYLOINFER_CUDA_CHECK(cudaEventDestroy(last));
-                                timing[mode] /= 32;
-                            }
-                            std::cout << "qsa_live_topk visible=" << (start + 1) / pool << " original_ms=" << timing[0]
-                                      << " live_ms=" << timing[1] << '\n';
                         }
                         ++cases;
                     }

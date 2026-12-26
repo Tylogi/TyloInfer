@@ -2,7 +2,6 @@
 #include "engine/backends/cpu/native/gguf_cpu.h"
 #include "engine/backends/cpu/native/gguf_cpu_q2.h"
 #include "components/ggml/src/ggml-quants.h"
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -79,29 +78,5 @@ inline void check() {
                 }
     }
     std::puts("CPU hidden quantization Q8 rounding/ties/Q2 planes/scales/sums/tails/unaligned byte checks PASS");
-}
-inline void bench() {
-    std::vector<float> input(640);
-    for (int i = 0; i < 640; ++i)
-        input[i] = std::sin(i * .17f) * 3.f;
-    for (int type : {20, 42}) {
-        std::vector<std::uint8_t> output(tyloi::cpu::gguf::hidden_bytes(640, type));
-        double times[2]{};
-        volatile unsigned checksum = 0;
-        for (int mode = 0; mode < 2; ++mode) {
-            const auto begin = std::chrono::steady_clock::now();
-            for (int repeat = 0; repeat < 10000; ++repeat) {
-                if (mode)
-                    tyloi::cpu::gguf::quantize_hidden(input.data(), output.data(), 640, type);
-                else
-                    reference(input.data(), output.data(), 640, type);
-                checksum = checksum + output[repeat % output.size()];
-            }
-            times[mode] =
-                std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - begin).count() / 10000;
-        }
-        std::printf("cpu_hidden_quant count=640 type=%d scalar_us=%.6f vector_us=%.6f checksum=%u\n", type, times[0],
-                    times[1], unsigned(checksum));
-    }
 }
 } // namespace gguf_cpu_quantize_test

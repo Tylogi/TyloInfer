@@ -900,70 +900,6 @@ void gdn_short_preparation_case() {
               << " 6 outputs/state and inplace recurrence exact; 2-6 tokens, model heads16/48, batch1/2, Half/Float, "
                  "layouts2 PASS\n";
 }
-void gdn_short_preparation_benchmark() {
-    constexpr int nk = 16, nv = 48, width = 128, taps = 4, channels = (2 * nk + nv) * width, replays = 512;
-    const auto stream = mfq_current_cuda_stream();
-    for (int tokens : {2, 3, 4, 5, 6}) {
-        auto qkv = data({1, tokens, channels}, 451, .3f), gate = data({1, tokens, nv * width}, 452, .3f);
-        auto alpha = data({1, tokens, nv}, 453, .5f), beta = data({1, tokens, nv}, 454, .5f);
-        auto conv = data({1, taps - 1, channels}, 455, .1f).to(tyloi::kFloat32);
-        auto state = data({1, nv, width, width}, 456, .1f).to(tyloi::kFloat32);
-        auto weight = data({channels, 1, taps}, 457, .1f).to(tyloi::kFloat32);
-        auto dt = data({nv}, 458, .3f).to(tyloi::kFloat32), log = data({nv}, 459, .3f).to(tyloi::kFloat32);
-        auto norm = data({width}, 460, 1.3f).to(tyloi::kFloat32);
-        const auto initial_conv = conv.clone(), initial_state = state.clone();
-        DenseTensor output;
-        const auto compute = [&](int mode) {
-            std::vector<DenseTensor> prepared;
-            if (mode & 1)
-                prepared =
-                    linear_conv_qkv_gate_short_cuda(conv, qkv, weight, alpha, beta, dt, log, nk, nv, width, 1e-6);
-            else {
-                prepared = linear_conv_qkv_prefill_cuda(conv, qkv.narrow(-1, 0, 2 * nk * width).contiguous(),
-                                                        qkv.narrow(-1, 2 * nk * width, nv * width).contiguous(), weight,
-                                                        tb::empty({0}, conv.options()), nk, nv, width, width, 1e-6);
-                auto gates = linear_gate_beta_cuda(alpha.to(tyloi::kFloat32), beta.to(tyloi::kFloat32), dt, log, true);
-                prepared.push_back(gates[0]);
-                prepared.push_back(gates[1]);
-            }
-            auto recurrence =
-                mode & 2 ? gdn_inplace_transposed_cuda(prepared[0], prepared[1], prepared[2], prepared[4], prepared[5],
-                                                       state)
-                         : gdn_transposed_cuda(prepared[0], prepared[1], prepared[2], prepared[4], prepared[5], state);
-            output = gdn_rms_norm_gate_cuda(recurrence[0], gate, norm, 1e-6, false, true);
-            conv.copy_(prepared[3]);
-            if (!(mode & 2))
-                state.copy_(recurrence[1]);
-        };
-        for (int mode : {0, 1, 2, 3, 3, 2, 1, 0}) {
-            conv.copy_(initial_conv);
-            state.copy_(initial_state);
-            {
-                GraphWarmupScope warmup(default_context(mfq_current_cuda_device()), stream);
-                compute(mode);
-            }
-            TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
-            output = DenseTensor{};
-            Graph graph;
-            graph.capture_begin_shared();
-            compute(mode);
-            graph.capture_end();
-            for (int i = 0; i < 64; ++i)
-                graph.replay();
-            Event begin(cudaEventDefault), end(cudaEventDefault);
-            begin.record(stream);
-            for (int i = 0; i < replays; ++i)
-                graph.replay();
-            end.record(stream);
-            end.synchronize();
-            float elapsed = 0;
-            TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&elapsed, begin.get(), end.get()));
-            std::cout << "gdn_short_path tokens=" << tokens << " fusion=" << bool(mode & 1)
-                      << " inplace=" << bool(mode & 2) << " us=" << 1000.f * elapsed / replays
-                      << " includes=prepare,recurrence,norm,cache_commit graph=1\n";
-        }
-    }
-}
 void gdn_scaled_conv_case() {
     constexpr int batch = 2, tokens = 513, width = 128, nk = 2, nv = 4, channels = (2 * nk + nv) * width;
     auto product = data({batch, tokens, channels}, 341).to(kFloat16);
@@ -1212,203 +1148,6 @@ void gdn_independent_state_case() {
                  "EXACT PASS\n";
 }
 
-void gdn_batch_core_benchmark(int max_batch = 32) {
-    constexpr int nk = 16, nv = 48, width = 128, channels = (2 * nk + nv) * width, taps = 4, replays = 256;
-    const auto stream = mfq_current_cuda_stream();
-    auto context = default_context(mfq_current_cuda_device());
-    GdnTileScope setting(4);
-    for (int batch : {2, 4, 6, 8, 16, 32}) {
-        if (batch > max_batch)
-            continue;
-        auto qkv = data({batch, 1, channels}, 151, .4f), gate = data({batch, 1, nv * width}, 152, .5f);
-        auto alpha = data({batch, 1, nv}, 153, .5f), beta = data({batch, 1, nv}, 154, .5f);
-        auto conv = data({batch, taps - 1, channels}, 155, .3f).to(tyloi::kFloat32);
-        auto state = data({batch, nv, width, width}, 156, .17f).to(tyloi::kFloat32);
-        auto weight = data({channels, 1, taps}, 157, .19f).to(tyloi::kFloat32);
-        auto bias = data({nv}, 158, 1.3f).to(tyloi::kFloat32), a = data({nv}, 159, .3f).to(tyloi::kFloat32);
-        auto norm = data({width}, 160, 1.3f).to(tyloi::kFloat32);
-        auto workspace = tb::zeros({batch, nv, width + 1}, conv.options());
-        const auto initial_state = state.clone(), initial_conv = conv.clone();
-        auto host = tb::empty({batch, 3}, state.options().device(tyloi::kCPU).dtype(tyloi::kInt64));
-        for (int row = 0; row < batch; ++row) {
-            host.data_ptr<int64_t>()[3 * row] = reinterpret_cast<int64_t>(conv.narrow(0, row, 1).data_ptr());
-            host.data_ptr<int64_t>()[3 * row + 1] = reinterpret_cast<int64_t>(state.narrow(0, row, 1).data_ptr());
-            host.data_ptr<int64_t>()[3 * row + 2] = reinterpret_cast<int64_t>(workspace.narrow(0, row, 1).data_ptr());
-        }
-        auto addresses = host.to(state.device());
-        std::vector<DenseTensor> outputs;
-        const auto compute = [&](int mode) {
-            outputs.clear();
-            if (mode == 2) {
-                auto r = gdn_decode_core_cuda(qkv, gate, alpha, beta, conv.narrow(0, 0, 1), state.narrow(0, 0, 1),
-                                              weight, bias, a, norm, nk, nv, width, 1e-6, 1e-6, false, true, true,
-                                              workspace.narrow(0, 0, 1), true, addresses);
-                outputs.push_back(r[0]);
-            } else if (mode == 1) {
-                auto r = gdn_decode_core_cuda(qkv, gate, alpha, beta, conv, state, weight, bias, a, norm, nk, nv, width,
-                                              1e-6, 1e-6, false, true, true, workspace, true);
-                // Independent requests still own separate convolution rows.
-                for (int row = 0; row < batch; ++row)
-                    conv.narrow(0, row, 1).copy_(r[1].narrow(0, row, 1));
-                outputs.push_back(r[0]);
-            } else
-                for (int row = 0; row < batch; ++row) {
-                    auto r = gdn_decode_core_cuda(
-                        qkv.narrow(0, row, 1), gate.narrow(0, row, 1), alpha.narrow(0, row, 1), beta.narrow(0, row, 1),
-                        conv.narrow(0, row, 1), state.narrow(0, row, 1), weight, bias, a, norm, nk, nv, width, 1e-6,
-                        1e-6, false, true, true, workspace.narrow(0, row, 1), true);
-                    conv.narrow(0, row, 1).copy_(r[1]);
-                    outputs.push_back(r[0]);
-                }
-        };
-        compute(false);
-        auto expected = tb::cat(outputs, 0).to(tyloi::kCPU).contiguous();
-        const auto expected_state = state.to(tyloi::kCPU).contiguous(),
-                   expected_conv = conv.to(tyloi::kCPU).contiguous();
-        state.copy_(initial_state);
-        conv.copy_(initial_conv);
-        compute(1);
-        const auto check = [&](const DenseTensor& actual, const DenseTensor& reference) {
-            auto host = actual.to(tyloi::kCPU).contiguous();
-            if (host.sizes() != reference.sizes() ||
-                std::memcmp(host.data_ptr(), reference.data_ptr(), host.numel() * host.element_size()))
-                throw std::runtime_error("batched GDN core differs from independent recurrence");
-        };
-        check(outputs[0], expected);
-        check(state, expected_state);
-        check(conv, expected_conv);
-        state.copy_(initial_state);
-        conv.copy_(initial_conv);
-        compute(2);
-        check(outputs[0], expected);
-        check(state, expected_state);
-        check(conv, expected_conv);
-        const auto measure = [&](int mode) {
-            state.copy_(initial_state);
-            conv.copy_(initial_conv);
-            {
-                GraphWarmupScope warmup(context, stream);
-                compute(mode);
-            }
-            TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
-            outputs.clear();
-            Graph graph;
-            graph.capture_begin_shared();
-            compute(mode);
-            graph.capture_end();
-            for (int i = 0; i < 16; ++i)
-                graph.replay();
-            Event begin(cudaEventDefault), end(cudaEventDefault);
-            begin.record(stream);
-            for (int i = 0; i < replays; ++i)
-                graph.replay();
-            end.record(stream);
-            end.synchronize();
-            float elapsed_ms = 0;
-            TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&elapsed_ms, begin.get(), end.get()));
-            return 1000.f * elapsed_ms / replays;
-        };
-        const auto serial_us = measure(0), batch_us = measure(1), independent_us = measure(2);
-        std::cout << "GDN independent_batch rows=" << batch << " serial_us=" << serial_us << " batch_us=" << batch_us
-                  << " independent_us=" << independent_us << " state/conv/output=EXACT\n";
-    }
-}
-
-void gdn_core_benchmark(bool compare_geometry = false, bool compare_inplace = false, bool compare_reductions = false,
-                        bool compare_conv = false, bool compare_broadcast = false) {
-    constexpr int nk = 16, nv = 48, width = 128, channels = (2 * nk + nv) * width, taps = 4, replays = 1024;
-    auto qkv = data({1, 1, channels}, 151, .4f), gate = data({1, 1, nv * width}, 152, .5f);
-    auto alpha = data({1, 1, nv}, 153, .5f), beta = data({1, 1, nv}, 154, .5f);
-    auto conv = data({1, taps - 1, channels}, 155, .3f).to(tyloi::kFloat32);
-    auto state = data({1, nv, width, width}, 156, .17f).to(tyloi::kFloat32);
-    auto weight = data({channels, 1, taps}, 157, .19f).to(tyloi::kFloat32);
-    auto bias = data({nv}, 158, 1.3f).to(tyloi::kFloat32), a = data({nv}, 159, .3f).to(tyloi::kFloat32);
-    auto norm = data({width}, 160, 1.3f).to(tyloi::kFloat32);
-    auto workspace = tb::zeros({1, nv, width + 1}, conv.options());
-    const auto initial_state = state.clone(), initial_conv = conv.clone();
-    const auto stream = mfq_current_cuda_stream();
-    const std::vector<int> tile_cases =
-        (compare_geometry || compare_inplace || compare_reductions || compare_conv || compare_broadcast)
-            ? std::vector<int>{4, 4, 4, 4, 4, 4}
-            : std::vector<int>{4, 2, 1, 1, 2, 4};
-    int arm = 0;
-    for (int tiles : tile_cases) {
-        const char* fixed_setting = tyloi::cuda::env_lookup("TYLOINFER_GDN_FIXED_GEOMETRY");
-        const bool fixed = compare_geometry ? arm % 3 == 1 : (!fixed_setting || fixed_setting[0] != '0');
-        const bool inplace = compare_broadcast || compare_conv || (compare_inplace && arm % 3 == 1);
-        const bool inplace_conv = compare_broadcast || (compare_conv && arm % 3 == 1);
-        const bool broadcast = compare_broadcast && arm % 3 == 1;
-        const char* broadcast_candidate = tyloi::cuda::env_lookup("TYLOINFER_GDN_BROADCAST_PROBE_MODE");
-        const char* broadcast_baseline = tyloi::cuda::env_lookup("TYLOINFER_GDN_BROADCAST_PROBE_BASELINE");
-        if (compare_broadcast) {
-            tyloi::cuda::env_set("TYLOINFER_GDN_BROADCAST_NORMALIZATION",
-                                 broadcast ? (broadcast_candidate ? broadcast_candidate : "1")
-                                           : (broadcast_baseline ? broadcast_baseline : "0"));
-        }
-        const bool reductions = compare_reductions ? arm % 3 == 1 : true;
-        if (compare_reductions) {
-            tyloi::cuda::env_set("TYLOINFER_GDN_WARP_REDUCTIONS", reductions ? "1" : "0");
-        }
-        if (compare_inplace || compare_conv || compare_broadcast) {
-            state.copy_(initial_state);
-            conv.copy_(initial_conv);
-        }
-        if (compare_conv) {
-            tyloi::cuda::env_set("TYLOINFER_GDN_INPLACE_CONV", inplace_conv ? "1" : "0");
-        }
-        if (compare_geometry) {
-            tyloi::cuda::env_set("TYLOINFER_GDN_FIXED_GEOMETRY", fixed ? "1" : "0");
-        }
-        ++arm;
-        GdnTileScope setting(tiles);
-        std::vector<DenseTensor> result;
-        const auto compute = [&] {
-            result = gdn_decode_core_cuda(qkv, gate, alpha, beta, conv, state, weight, bias, a, norm, nk, nv, width,
-                                          1e-6, 1e-6, false, true, true, workspace, inplace);
-            if (compare_inplace || compare_conv || compare_broadcast) {
-                if (conv.data_ptr() != result[1].data_ptr())
-                    conv.copy_(result[1]);
-                if (!inplace)
-                    state.copy_(result[2]);
-            }
-        };
-        {
-            GraphWarmupScope warmup(default_context(mfq_current_cuda_device()), stream);
-            compute();
-        }
-        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
-        result.clear();
-        tyloi::cuda::Graph graph;
-        graph.capture_begin_shared();
-        compute();
-        graph.capture_end();
-        for (int i = 0; i < 128; ++i)
-            graph.replay();
-        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
-        cudaEvent_t begin = nullptr, end = nullptr;
-        TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));
-        TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-        TYLOINFER_CUDA_CHECK(cudaEventRecord(begin, stream));
-        for (int i = 0; i < replays; ++i)
-            graph.replay();
-        TYLOINFER_CUDA_CHECK(cudaEventRecord(end, stream));
-        TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-        float milliseconds = 0;
-        TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&milliseconds, begin, end));
-        TYLOINFER_CUDA_CHECK(cudaEventDestroy(begin));
-        TYLOINFER_CUDA_CHECK(cudaEventDestroy(end));
-        const double microseconds = double(milliseconds) * 1000 / replays;
-        const double state_bytes = double(state.numel() * state.element_size()) * 2;
-        std::cout << "gdn_core_bench tiles=" << tiles << " batch=1 key_heads=" << nk << " value_heads=" << nv
-                  << " width=" << width << " transposed_state=1 fixed_geometry=" << fixed
-                  << " inplace_state=" << inplace << " us=" << microseconds << " warp_reductions=" << reductions
-                  << " inplace_conv=" << inplace_conv << " broadcast_norm=" << broadcast << " broadcast_mode="
-                  << (broadcast ? (broadcast_candidate ? broadcast_candidate : "1")
-                                : (broadcast_baseline ? broadcast_baseline : "0"))
-                  << " state_effective_GBps=" << state_bytes / (microseconds * 1000) << " replays=" << replays
-                  << " benchmark_mode=queued_graph\n";
-    }
-}
 DenseTensor composed_qsa_selection(const DenseTensor& blocks, const DenseTensor& positions, int64_t pool,
                                    int64_t budget, int64_t pools, const DenseTensor& existing_visible = DenseTensor{}) {
     const auto batch = blocks.size(0), tokens = blocks.size(1), count = blocks.size(2), columns = budget + pool - 1;
@@ -1505,64 +1244,6 @@ void qsa_selection_case() {
               << " bytes exact; dense prefix, sparse blocks, invisible/padded blocks, partial tail, count0, strided "
                  "Int32/Int64 PASS\n";
 }
-void qsa_selection_benchmark() {
-    constexpr int replays = 256, pools = 1024;
-    const auto stream = mfq_current_cuda_stream();
-    for (int tokens : {1, 3, 8})
-        for (int pool : {4, 16})
-            for (int budget : {512, 2048}) {
-                const int count = budget / pool;
-                std::vector<int64_t> values(tokens * count);
-                for (size_t i = 0; i < values.size(); ++i)
-                    values[i] = (i * 37 + 5) % pools;
-                auto blocks = tb::tensor(values).reshape({1, tokens, count}).to(tyloi::kCUDA);
-                auto positions = tb::full({tokens}, budget + 17, blocks.options());
-                auto visible = (tb::arange(pools, positions.options()) * pool + pool - 1).reshape({1, 1, pools}) <=
-                               positions.reshape({1, tokens, 1});
-                auto expected =
-                    composed_qsa_selection(blocks, positions, pool, budget, pools, visible).cpu().contiguous();
-                for (bool fused : {false, true, false, false, true, false}) {
-                    DenseTensor output;
-                    const auto compute = [&] {
-                        output = fused ? mfq_qwen4_exp::qsa_selected_tokens(blocks, positions, pool, budget)
-                                       : composed_qsa_selection(blocks, positions, pool, budget, pools, visible);
-                    };
-                    {
-                        GraphWarmupScope warmup(default_context(mfq_current_cuda_device()), stream);
-                        compute();
-                    }
-                    TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
-                    output = {};
-                    tyloi::cuda::Graph graph;
-                    graph.capture_begin_shared();
-                    compute();
-                    graph.capture_end();
-                    for (int i = 0; i < 32; ++i)
-                        graph.replay();
-                    TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
-                    auto actual = output.cpu().contiguous();
-                    if (actual.sizes() != expected.sizes() || actual.scalar_type() != expected.scalar_type() ||
-                        std::memcmp(actual.data_ptr(), expected.data_ptr(), actual.numel() * actual.element_size()))
-                        throw std::runtime_error("QSA selection benchmark original bytes differ");
-                    cudaEvent_t begin = nullptr, end = nullptr;
-                    TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));
-                    TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-                    TYLOINFER_CUDA_CHECK(cudaEventRecord(begin, stream));
-                    for (int i = 0; i < replays; ++i)
-                        graph.replay();
-                    TYLOINFER_CUDA_CHECK(cudaEventRecord(end, stream));
-                    TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-                    float milliseconds = 0;
-                    TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&milliseconds, begin, end));
-                    TYLOINFER_CUDA_CHECK(cudaEventDestroy(begin));
-                    TYLOINFER_CUDA_CHECK(cudaEventDestroy(end));
-                    std::cout << "qsa_selection_bench tokens=" << tokens << " pool=" << pool << " budget=" << budget
-                              << " fused=" << fused << " us=" << double(milliseconds) * 1000 / replays
-                              << " replays=" << replays
-                              << " scope=block_expand/visibility/tail/dense_prefix/cast queued_graph bytes_exact=1\n";
-                }
-            }
-}
 void qsa_sparse_gate_case() {
     int ordinary = 0, changing = 0;
     const auto bits = [](const DenseTensor& actual, const DenseTensor& expected) {
@@ -1648,71 +1329,6 @@ void qsa_sparse_gate_case() {
     std::cout << "QSA sparse fused gate ordinary=" << ordinary << " changing_graph=" << changing
               << " bytes exact; partial/whole tiles, invalid/repeated indices, Half/Float strided query/gates, "
                  "BF16/empty-cache fallbacks PASS\n";
-}
-void qsa_sparse_gate_benchmark(bool compare_query = false) {
-    constexpr int width = 256, kv = 2, capacity = 4096, replays = 256;
-    const auto stream = mfq_current_cuda_stream();
-    for (int heads : {24, 48})
-        for (int tokens : {1, 3})
-            for (int count : {32, 512, 2048}) {
-                auto query = data({1, heads, tokens, width}, 401, .3f), key = data({1, kv, capacity, width}, 402, .17f);
-                auto value = data(key.sizes().vec(), 403, .19f), gate = data({1, tokens, heads, width}, 404, .7f);
-                std::vector<int32_t> host_indices(tokens * count);
-                for (int token = 0; token < tokens; ++token)
-                    for (int i = 0; i < count; ++i)
-                        host_indices[token * count + i] = ((i / 16 * 37 + token) % (capacity / 16)) * 16 + i % 16;
-                auto indices = tb::tensor(host_indices).reshape({1, tokens, count}).to(tyloi::kCUDA);
-                auto expected = mfq_qwen4_exp::attention_gate(
-                                    mfq_qwen4_exp::sparse_gqa_attention(query, key, value, indices), gate, true)
-                                    .cpu()
-                                    .contiguous();
-                for (bool fused : {false, true, false, false, true, false}) {
-                    if (compare_query) {
-                        tyloi::cuda::env_set("TYLOINFER_QSA_SPARSE_QUERY_FUSED", fused ? "1" : "0");
-                    }
-                    DenseTensor output;
-                    const auto compute = [&] {
-                        output = (fused || compare_query)
-                                     ? mfq_qwen4_exp::sparse_gqa_attention_gate(query, key, value, indices, gate, true)
-                                     : mfq_qwen4_exp::attention_gate(
-                                           mfq_qwen4_exp::sparse_gqa_attention(query, key, value, indices), gate, true);
-                    };
-                    {
-                        GraphWarmupScope warmup(default_context(mfq_current_cuda_device()), stream);
-                        compute();
-                    }
-                    TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
-                    output = {};
-                    tyloi::cuda::Graph graph;
-                    graph.capture_begin_shared();
-                    compute();
-                    graph.capture_end();
-                    for (int i = 0; i < 32; ++i)
-                        graph.replay();
-                    TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
-                    auto actual = output.cpu().contiguous();
-                    if (actual.sizes() != expected.sizes() || actual.scalar_type() != expected.scalar_type() ||
-                        std::memcmp(actual.data_ptr(), expected.data_ptr(), actual.numel() * actual.element_size()))
-                        throw std::runtime_error("QSA sparse gate benchmark original bytes differ");
-                    cudaEvent_t begin = nullptr, end = nullptr;
-                    TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));
-                    TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-                    TYLOINFER_CUDA_CHECK(cudaEventRecord(begin, stream));
-                    for (int i = 0; i < replays; ++i)
-                        graph.replay();
-                    TYLOINFER_CUDA_CHECK(cudaEventRecord(end, stream));
-                    TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-                    float milliseconds = 0;
-                    TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&milliseconds, begin, end));
-                    TYLOINFER_CUDA_CHECK(cudaEventDestroy(begin));
-                    TYLOINFER_CUDA_CHECK(cudaEventDestroy(end));
-                    std::cout << (compare_query ? "qsa_sparse_query_bench heads=" : "qsa_sparse_gate_bench heads=")
-                              << heads << " kv_heads=" << kv << " tokens=" << tokens << " width=" << width
-                              << " selected=" << count << " capacity=" << capacity << " fused=" << fused
-                              << " us=" << double(milliseconds) * 1000 / replays << " replays=" << replays
-                              << " scope=query_cast/indices/MMA/reduction/gate queued_graph bytes_exact=1\n";
-                }
-            }
 }
 } // namespace
 #include "qk_prepare_test.h"
@@ -1907,19 +1523,7 @@ int main(int argc, char** argv) try {
             GdnTileScope setting(tiles);
             gdn_core_case(true);
         }
-    } else if (argc == 2 && std::string(argv[1]) == "--gdn-core-bench")
-        gdn_core_benchmark();
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-reduction-bench")
-        gdn_core_benchmark(false, false, true);
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-fixed-bench")
-        gdn_core_benchmark(true);
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-inplace-bench")
-        gdn_core_benchmark(false, true);
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-conv-inplace-bench")
-        gdn_core_benchmark(false, false, false, true);
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-broadcast-bench")
-        gdn_core_benchmark(false, false, false, false, true);
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-broadcast-check") {
+    } else if (argc == 2 && std::string(argv[1]) == "--gdn-broadcast-check") {
         const char* candidate = tyloi::cuda::env_lookup("TYLOINFER_GDN_BROADCAST_PROBE_MODE");
         tyloi::cuda::env_set("TYLOINFER_GDN_BROADCAST_NORMALIZATION", candidate ? candidate : "1");
         for (int ratio : {1, 2, 3, 4}) {
@@ -1937,17 +1541,6 @@ int main(int argc, char** argv) try {
                 GdnTileScope setting(tiles);
                 gdn_core_case(true, ratio);
             }
-    } else if (argc == 2 && std::string(argv[1]) == "--gdn-batch-bench")
-        gdn_batch_core_benchmark();
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-broadcast-batch-bench") {
-        const char* candidate = tyloi::cuda::env_lookup("TYLOINFER_GDN_BROADCAST_PROBE_MODE");
-        const char* baseline = tyloi::cuda::env_lookup("TYLOINFER_GDN_BROADCAST_PROBE_BASELINE");
-        for (int arm = 0; arm < 3; ++arm) {
-            tyloi::cuda::env_set("TYLOINFER_GDN_BROADCAST_NORMALIZATION",
-                                 arm == 1 ? (candidate ? candidate : "1") : (baseline ? baseline : "0"));
-            std::cout << "gdn_broadcast_batch_arm=" << arm << '\n';
-            gdn_batch_core_benchmark(2);
-        }
     } else if (argc == 2 && std::string(argv[1]) == "--gdn-core-q8-check")
         gdn_core_q8_case();
     else if (argc == 2 && std::string(argv[1]) == "--gdn-independent-check") {
@@ -1963,20 +1556,14 @@ int main(int argc, char** argv) try {
         ple_hash_lifecycle_case();
     else if (argc == 2 && std::string(argv[1]) == "--gdn-short-check")
         gdn_short_preparation_case();
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-short-path-bench")
-        gdn_short_preparation_benchmark();
     else if (argc == 2 && std::string(argv[1]) == "--gdn-prefill-check")
         gdn_prefill_case();
     else if (argc == 2 && std::string(argv[1]) == "--gdn-prefill-columns-check")
         gdn_prefill_columns_case();
     else if (argc == 2 && std::string(argv[1]) == "--gdn-prefill-keyhead-check")
         gdn_prefill_keyhead_case(false);
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-prefill-keyhead-bench")
-        gdn_prefill_keyhead_case(true);
     else if (argc == 2 && std::string(argv[1]) == "--gdn-prefill-staged-check")
         gdn_prefill_staged_case(false);
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-prefill-staged-bench")
-        gdn_prefill_staged_case(true);
     else if (argc == 2 && std::string(argv[1]) == "--gdn-prefill-staged-graph-check")
         gdn_prefill_staged_graph_case();
     else if (argc == 2 && std::string(argv[1]) == "--gdn-prefill-pipeline-default-check")
@@ -1985,10 +1572,6 @@ int main(int argc, char** argv) try {
         gdn_prefill_pipeline_case();
     else if (argc == 2 && std::string(argv[1]) == "--gdn-prefill-decay-check")
         gdn_prefill_pipeline_case(false, true);
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-prefill-columns-bench")
-        gdn_prefill_columns_benchmark();
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-short-columns-bench")
-        gdn_short_columns_benchmark();
     else if (argc == 2 && std::string(argv[1]) == "--qsa-request-projection-check")
         qsa_request_projection_graph_case();
     else if (argc == 2 && std::string(argv[1]) == "--qsa-prefill-check")
@@ -2019,14 +1602,8 @@ int main(int argc, char** argv) try {
         qsa_kv_offload_case();
     } else if (argc == 2 && std::string(argv[1]) == "--qsa-sparse-gate-check")
         qsa_sparse_gate_case();
-    else if (argc == 2 && std::string(argv[1]) == "--qsa-sparse-gate-bench")
-        qsa_sparse_gate_benchmark();
-    else if (argc == 2 && std::string(argv[1]) == "--qsa-sparse-query-bench")
-        qsa_sparse_gate_benchmark(true);
     else if (argc == 2 && std::string(argv[1]) == "--qsa-select-check")
         qsa_selection_case();
-    else if (argc == 2 && std::string(argv[1]) == "--qsa-select-bench")
-        qsa_selection_benchmark();
     else if (argc == 2 && std::string(argv[1]) == "--segmented-sort-check")
         segmented_sort_graph_case();
     else if (argc == 2 && std::string(argv[1]) == "--quota-recovery-check")
@@ -2068,7 +1645,7 @@ int main(int argc, char** argv) try {
     else if (std::string(argv[1]) == "--segmented-sort-check")
         std::cout << "MFQ segmented sort graph checks PASS\n";
     else
-        std::cout << "MFQ attention benchmark completed\n";
+        std::cout << "MFQ attention checks PASS\n";
     std::cout.flush();
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

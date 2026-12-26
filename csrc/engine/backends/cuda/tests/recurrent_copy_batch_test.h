@@ -1,6 +1,5 @@
 #pragma once
 #include "engine/backends/cuda/executor/recurrent_copy_batch.h"
-#include <chrono>
 #include <cstring>
 #include <iostream>
 
@@ -147,44 +146,4 @@ inline void check_recurrent_copy_batch() {
         TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphDestroy(graph));
     }
     std::cout << "recurrent-copy ownership/dependencies/tails/conversion/host/nesting/CUDA-Graph PASS\n";
-}
-
-inline void bench_recurrent_copy_batch(int count, int large_bytes, int small_bytes) {
-
-    const auto context = tyloi::cuda::default_context(0);
-    const auto stream = mfq_get_stream_from_pool();
-    const MfqCudaStreamGuard stream_guard(stream);
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
-    std::vector<::tyloi::DenseTensor> source, destination;
-    for (int i = 0; i < count; ++i) {
-        const int bytes = i % 3 == 1 ? large_bytes : small_bytes;
-        if (bytes < 1)
-            throw std::invalid_argument("copy benchmark bytes must be positive");
-        source.push_back(::tyloi::cuda::ones({bytes}, options));
-        destination.push_back(::tyloi::cuda::empty_like(source.back()));
-    }
-    constexpr int iterations = 80;
-    for (bool batch : {false, true}) {
-        const auto run = [&] {
-            tyloi::cuda::RecurrentCopyBatch copies(batch);
-            for (int i = 0; i < count; ++i)
-                tyloi::cuda::copy_recurrent_state(destination[i], source[i]);
-            copies.flush();
-            return copies.batched_copies();
-        };
-        for (int i = 0; i < 4; ++i)
-            run();
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream.stream()));
-        const auto begin = std::chrono::steady_clock::now();
-        std::size_t dispatched = 0;
-        for (int i = 0; i < iterations; ++i)
-            dispatched += run();
-        const auto submitted = std::chrono::steady_clock::now();
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream.stream()));
-        const auto end = std::chrono::steady_clock::now();
-        const auto us = [](auto t) { return std::chrono::duration<double, std::micro>(t).count() / iterations; };
-        std::cout << "recurrent_copy_bench batch=" << batch << " copies=" << count
-                  << " enqueue_us=" << us(submitted - begin) << " total_us=" << us(end - begin)
-                  << " batched=" << dispatched / iterations << '\n';
-    }
 }

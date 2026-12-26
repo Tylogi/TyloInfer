@@ -315,8 +315,7 @@ void run_wide_resident_publication() {
     }
 }
 
-template <class Id>
-void run_resident_group_geometry(int slots, int capacity, bool timing = false, bool group_only = false) {
+template <class Id> void run_resident_group_geometry(int slots, int capacity, bool group_only = false) {
     using namespace tyloi::cuda;
     constexpr int experts = 37;
     constexpr std::size_t table_bytes = 3 * experts * sizeof(std::uint64_t);
@@ -355,13 +354,11 @@ void run_resident_group_geometry(int slots, int capacity, bool timing = false, b
     check(cudaMemsetAsync(cached.value, 0, experts * sizeof(std::uint64_t), stream.value));
     Graph graph;
     check(cudaStreamBeginCapture(stream.value, cudaStreamCaptureModeGlobal));
-    const int repetitions = timing ? 128 : 1;
-    for (int i = 0; i < repetitions; ++i)
-        if (!prepare())
-            throw std::runtime_error("resident grouping rejected bounded routes");
+    if (!prepare())
+        throw std::runtime_error("resident grouping rejected bounded routes");
     check(cudaStreamEndCapture(stream.value, &graph.value));
     check(cudaGraphInstantiate(&graph.executable, graph.value, 0));
-    for (int pass = 0; pass < (timing ? 1 : 6); ++pass) {
+    for (int pass = 0; pass < 6; ++pass) {
         std::vector<Id> selected(slots);
         for (int i = 0; i < slots; ++i) {
             selected[i] = pass == 0 ? Id(i) : pass == 1 ? Id(3) : Id((i * 7 + pass) % 11 - 1);
@@ -437,24 +434,6 @@ void run_resident_group_geometry(int slots, int capacity, bool timing = false, b
         for (std::size_t i = 0; i < sizeof(RouteGroup); ++i)
             if (guard[i] != 0xa5)
                 throw std::runtime_error("resident grouping overwrote its trailing guard");
-    }
-    if (timing) {
-        cudaEvent_t start, end;
-        check(cudaEventCreate(&start));
-        check(cudaEventCreate(&end));
-        for (int i = 0; i < 5; ++i)
-            check(cudaGraphLaunch(graph.executable, stream.value));
-        check(cudaEventRecord(start, stream.value));
-        for (int i = 0; i < 20; ++i)
-            check(cudaGraphLaunch(graph.executable, stream.value));
-        check(cudaEventRecord(end, stream.value));
-        check(cudaEventSynchronize(end));
-        float ms = 0;
-        check(cudaEventElapsedTime(&ms, start, end));
-        check(cudaEventDestroy(start));
-        check(cudaEventDestroy(end));
-        std::cout << "resident_groups slots=" << slots << " capacity=" << capacity
-                  << " us=" << ms * 1000 / (20 * repetitions) << '\n';
     }
 }
 
@@ -1020,11 +999,6 @@ int main() try {
         std::cout << "SKIP: mapped host memory unavailable\n";
         return 77;
     }
-    if (std::getenv("TYLOINFER_TEST_RESIDENT_GROUP_TIMING")) {
-        for (int slots : {8, 16, 32, 64})
-            run_resident_group_geometry<std::int64_t>(slots, std::min(4, slots / 8), true);
-        return 0;
-    }
     int cases = 0;
     for (int input : {0, 31, 4096, 32771})
         for (int routes : {0, 1, 10, 32, 33, 80, 257}) {
@@ -1058,8 +1032,8 @@ int main() try {
         }
     for (int slots : {1, 13, 31, 32, 33, 64, 128, 129, 257})
         for (int capacity : {2, 3, 4}) {
-            run_resident_group_geometry<std::int32_t>(slots, capacity, false, true);
-            run_resident_group_geometry<std::int64_t>(slots, capacity, false, true);
+            run_resident_group_geometry<std::int32_t>(slots, capacity, true);
+            run_resident_group_geometry<std::int64_t>(slots, capacity, true);
         }
     run_resident_group_upload();
     std::cout << "Mapped route/input publication and notification: " << cases

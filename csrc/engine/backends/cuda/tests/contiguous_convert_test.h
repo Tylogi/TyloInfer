@@ -1,6 +1,4 @@
 #pragma once
-#include <algorithm>
-#include <limits>
 
 void check_contiguous_convert() {
     using namespace tyloi::cuda;
@@ -72,35 +70,15 @@ void check_contiguous_convert() {
             ++graphs;
         }
     }
-    // Compare full production-sized input conversions with preallocated output.
+    // Exercise production-sized input conversions with preallocated output.
     for (const auto pair : std::vector<std::pair<ScalarType, ScalarType>>{{kFloat16, kFloat32}, {kFloat32, kFloat16}}) {
         auto input = full({4048, 10240}, .37, TensorOptions{}.device(kCUDA).dtype(pair.first));
         auto output = empty(input.sizes(), input.options().dtype(pair.second));
-        std::vector<float> times[2];
-        for (int sample = 0; sample < 5; ++sample)
-            for (int order = 0; order < 2; ++order) {
-                const bool old = (sample + order) % 2 == 0;
-                set_test_environment("TYLOINFER_DISABLE_NATIVE_CONTIGUOUS_CONVERT", old ? "1" : "0");
-                output.copy_(input);
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(current_stream().stream()));
-                cudaEvent_t begin, end;
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaEventCreate(&begin));
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaEventCreate(&end));
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaEventRecord(begin, current_stream().stream()));
-                for (int i = 0; i < 8; ++i)
-                    output.copy_(input);
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaEventRecord(end, current_stream().stream()));
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaEventSynchronize(end));
-                float ms = 0;
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaEventElapsedTime(&ms, begin, end));
-                times[old ? 0 : 1].push_back(ms / 8);
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaEventDestroy(begin));
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaEventDestroy(end));
-            }
-        for (auto& values : times)
-            std::sort(values.begin(), values.end());
-        std::cout << "contiguous_convert source=" << int(pair.first) << " destination=" << int(pair.second)
-                  << " elements=" << input.numel() << " old_ms=" << times[0][2] << " new_ms=" << times[1][2] << '\n';
+        for (const char* disabled : {"1", "0"}) {
+            set_test_environment("TYLOINFER_DISABLE_NATIVE_CONTIGUOUS_CONVERT", disabled);
+            output.copy_(input);
+            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(current_stream().stream()));
+        }
     }
     set_test_environment("TYLOINFER_DISABLE_NATIVE_CONTIGUOUS_CONVERT", "0");
     std::cout << "contiguous_convert exact=" << checks << " changing_graph=" << graphs

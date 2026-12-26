@@ -2,33 +2,27 @@
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
 
-static void benchmark_mapped_copy(bool timings = true, bool pinned_source = false) {
+static void check_mapped_copy() {
     namespace tb = tyloi::cuda;
     auto context = default_context();
     const auto stream = mfq_current_cuda_stream();
     context->begin_graph_pool(stream);
     int blocks = 0, threads = 0;
     TYLOINFER_CUDA_CHECK(moe_wire_launch_geometry(&blocks, &threads));
-    std::cout << "mapped_copy launch blocks=" << blocks << " threads=" << threads
-              << " source=" << (pinned_source ? "RAM" : "VRAM") << "\n";
+    std::cout << "mapped_copy launch blocks=" << blocks << " threads=" << threads << " source=VRAM\n";
     for (int fields : {0, 1, 8, 64, 257})
         for (int width : {113, 4096 + 13, 131072})
             for (int misalign : {0, 1, 4}) {
                 const int pitch = (width + 31) & ~15, bytes = fields * pitch + 16;
-                auto host = tb::empty(
-                    {bytes},
-                    tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kUInt8).pinned_memory(pinned_source));
+                auto host = tb::empty({bytes}, tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kUInt8));
                 auto* values = host.data_ptr<uint8_t>();
                 for (int i = 0; i < bytes; ++i)
                     values[i] = uint8_t(i % 251);
-                auto source = pinned_source ? host : host.to(tyloi::kCUDA);
+                auto source = host.to(tyloi::kCUDA);
                 const auto gpu = tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kUInt8);
                 auto cancel = tb::zeros({1}, gpu.dtype(tyloi::kInt32));
                 auto destination = tb::empty({bytes}, gpu);
                 auto* source_pointer = source.data_ptr<uint8_t>();
-                if (pinned_source)
-                    TYLOINFER_CUDA_CHECK(
-                        cudaHostGetDevicePointer(reinterpret_cast<void**>(&source_pointer), host.data_ptr(), 0));
                 std::vector<int64_t> descriptors(4 + fields * 4);
                 descriptors[0] = fields;
                 descriptors[1] = int64_t(fields) * pitch;
@@ -43,14 +37,11 @@ static void benchmark_mapped_copy(bool timings = true, bool pinned_source = fals
                 for (int arm : {0, 1, 0}) {
                     const auto option = std::to_string(arm);
                     tyloi::cuda::env_set("TYLOINFER_MOE_COPY_RANGES", option.c_str());
-                    const auto body = [&] {
-                        moe_copy_mapped(table.data_ptr(), reinterpret_cast<uint32_t*>(cancel.data_ptr()), blocks,
-                                        threads, stream);
-                    };
                     for (bool aborted : {true, false}) {
                         destination.fill_(255);
                         cancel.fill_(aborted ? 1 : 0);
-                        body();
+                        moe_copy_mapped(table.data_ptr(), reinterpret_cast<uint32_t*>(cancel.data_ptr()), blocks,
+                                        threads, stream);
                         auto result = destination.cpu();
                         const auto* actual = result.data_ptr<uint8_t>();
                         for (int i = 0; i < bytes; ++i) {
@@ -61,29 +52,6 @@ static void benchmark_mapped_copy(bool timings = true, bool pinned_source = fals
                                   "mapped field copy changed data or padding");
                         }
                     }
-                    if (!timings || misalign || width != 131072)
-                        continue;
-                    Graph graph;
-                    graph.capture_begin_shared();
-                    for (int i = 0; i < 16; ++i)
-                        body();
-                    graph.capture_end();
-                    for (int i = 0; i < 8; ++i)
-                        graph.replay();
-                    cudaEvent_t begin, end;
-                    TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));
-                    TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-                    TYLOINFER_CUDA_CHECK(cudaEventRecord(begin, stream));
-                    for (int i = 0; i < 64; ++i)
-                        graph.replay();
-                    TYLOINFER_CUDA_CHECK(cudaEventRecord(end, stream));
-                    TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-                    float ms = 0;
-                    TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&ms, begin, end));
-                    TYLOINFER_CUDA_CHECK(cudaEventDestroy(begin));
-                    TYLOINFER_CUDA_CHECK(cudaEventDestroy(end));
-                    std::cout << "mapped_copy fields=" << fields << " width=" << width << " ranges=" << arm
-                              << " us=" << ms * 1000 / (64 * 16) << "\n";
                 }
             }
     context->end_graph_pool(stream);

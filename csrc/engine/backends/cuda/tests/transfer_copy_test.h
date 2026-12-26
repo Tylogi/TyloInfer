@@ -1,7 +1,7 @@
 #pragma once
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
 
-static void benchmark_transfer_copy(bool timings = true) {
+static void check_transfer_copy() {
     namespace tb = tyloi::cuda;
     auto context = default_context();
     const auto stream = mfq_current_cuda_stream();
@@ -128,37 +128,6 @@ static void benchmark_transfer_copy(bool timings = true) {
                             ++cases;
                         }
                     }
-                    if (!timings || misalign || width != 131072)
-                        continue;
-                    Graph graph;
-                    graph.capture_begin_shared();
-                    for (int i = 0; i < 16; ++i)
-                        body();
-                    graph.capture_end();
-                    for (int i = 0; i < 8; ++i)
-                        graph.replay();
-                    cudaEvent_t begin, end;
-                    TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));
-                    TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-                    TYLOINFER_CUDA_CHECK(cudaEventRecord(begin, stream));
-                    for (int i = 0; i < 64; ++i)
-                        graph.replay();
-                    TYLOINFER_CUDA_CHECK(cudaEventRecord(end, stream));
-                    TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-                    float ms = 0;
-                    TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&ms, begin, end));
-                    TYLOINFER_CUDA_CHECK(cudaEventDestroy(begin));
-                    TYLOINFER_CUDA_CHECK(cudaEventDestroy(end));
-                    std::cout << "transfer_copy fields=" << fields << " width=" << width << " fused=" << fused
-                              << " both_phases_us=" << ms * 1000 / (64 * 16) << std::endl;
-                    // Replay sees a new mapped packet and cancellation state.
-                    flag_host[16] = 1;
-                    destination.fill_(255);
-                    graph.replay();
-                    auto skipped = destination.cpu();
-                    for (int64_t i = 0; i < skipped.numel(); ++i)
-                        check(skipped.data_ptr<uint8_t>()[i] == 255, "cancelled fused transfer graph wrote data");
-                    flag_host[16] = 0;
                 }
             }
     context->end_graph_pool(stream);

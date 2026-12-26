@@ -21,7 +21,6 @@
 #include "engine/weights/memory.h"
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <bit>
 #include <cmath>
 #include <climits>
@@ -264,29 +263,6 @@ void check_weight_quantization() {
     std::cout << "DFlash2 CPU F32/F16/BF16 weight packing independent reference, row tails and thread overrides cases="
               << checked << " PASS\n";
 }
-void benchmark_weight_quantization(int rows, int columns) {
-    require(rows > 0 && columns > 0 && columns % 32 == 0, "weight benchmark geometry differs");
-    auto input =
-        ::tyloi::cuda::empty({rows, columns}, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kBFloat16));
-    auto* bits = static_cast<std::uint16_t*>(input.data_ptr());
-    for (int64_t i = 0; i < input.numel(); ++i)
-        bits[i] = std::uint16_t(0x3d00 + (i % 127));
-    const auto before = std::chrono::steady_clock::now();
-    const auto floats = input.to(::tyloi::kFloat32).contiguous();
-    auto expected = ::tyloi::cuda::empty({rows * int64_t(tyloi::gguf::row_bytes(GGML_TYPE_Q8_0, columns))},
-                                         input.options().dtype(::tyloi::kUInt8));
-    quantize_row_q8_0_ref(floats.data_ptr<float>(), static_cast<block_q8_0*>(expected.data_ptr()),
-                          int64_t(rows) * columns);
-    const auto middle = std::chrono::steady_clock::now();
-    const auto actual = tyloi::cuda::dflash2::pack_q8_weight_cpu(input);
-    const auto after = std::chrono::steady_clock::now();
-    require(!std::memcmp(actual.data_ptr(), expected.data_ptr(), actual.nbytes()),
-            "Weight benchmark differs from reference bytes");
-    std::cout << "dflash_weight_pack rows=" << rows << " K=" << columns << " threads=" << mfq_get_num_threads()
-              << " original_ms=" << std::chrono::duration<double, std::milli>(middle - before).count()
-              << " row_parallel_ms=" << std::chrono::duration<double, std::milli>(after - middle).count()
-              << " byte_exact=1\n";
-}
 void check_greedy_probability() {
     int cases = 0;
     const auto cpu = ::tyloi::TensorOptions().dtype(::tyloi::kFloat32).device(::tyloi::kCPU);
@@ -444,46 +420,6 @@ void check_greedy_packet_export() {
         TYLOINFER_CUDA_CHECK(cudaGraphDestroy(graph));
     }
     std::cout << "Greedy device feedback/mapped publication/changed graph replay/canaries cases=" << cases << " PASS\n";
-}
-void benchmark_greedy_packet(int vocabulary, int rows) {
-    require(vocabulary > 0 && rows > 0, "greedy packet benchmark requires positive dimensions");
-    auto host = ::tyloi::cuda::empty({rows, vocabulary},
-                                     ::tyloi::TensorOptions().dtype(::tyloi::kFloat32).device(::tyloi::kCPU));
-    for (int64_t i = 0; i < host.numel(); ++i)
-        host.data_ptr<float>()[i] = std::sin(float(i) * .17f);
-    auto logits = host.to(::tyloi::kCUDA),
-         output = ::tyloi::cuda::empty({rows}, logits.options().dtype(::tyloi::kInt64));
-    auto flag = ::tyloi::cuda::zeros({1}, logits.options().dtype(::tyloi::kInt32));
-    auto control = ::tyloi::cuda::zeros({1}, host.options().dtype(::tyloi::kInt32).pinned_memory(true));
-    const auto stream = mfq_current_cuda_stream();
-    cudaGraph_t graph = nullptr;
-    cudaGraphExec_t executable = nullptr;
-    cudaEvent_t begin, end;
-    TYLOINFER_CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal));
-    (void)sample_greedy_probability_cuda(logits, output, flag.data_ptr<int32_t>());
-    TYLOINFER_CUDA_CHECK(cudaStreamEndCapture(stream, &graph));
-    TYLOINFER_CUDA_CHECK(cudaGraphInstantiate(&executable, graph, 0));
-    TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));
-    TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-    for (int enabled : {1, 0}) {
-        control.data_ptr<int32_t>()[0] = enabled;
-        flag.copy_(control);
-        for (int i = 0; i < 8; ++i)
-            TYLOINFER_CUDA_CHECK(cudaGraphLaunch(executable, stream));
-        TYLOINFER_CUDA_CHECK(cudaEventRecord(begin, stream));
-        for (int i = 0; i < 256; ++i)
-            TYLOINFER_CUDA_CHECK(cudaGraphLaunch(executable, stream));
-        TYLOINFER_CUDA_CHECK(cudaEventRecord(end, stream));
-        TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-        float elapsed = 0;
-        TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&elapsed, begin, end));
-        std::cout << "greedy_packet rows=" << rows << " vocabulary=" << vocabulary << " probability=" << enabled
-                  << " ms=" << elapsed / 256 << '\n';
-    }
-    TYLOINFER_CUDA_CHECK(cudaEventDestroy(begin));
-    TYLOINFER_CUDA_CHECK(cudaEventDestroy(end));
-    TYLOINFER_CUDA_CHECK(cudaGraphExecDestroy(executable));
-    TYLOINFER_CUDA_CHECK(cudaGraphDestroy(graph));
 }
 void check_greedy_selector_walk() {
     const auto* api = tyloi::optimizations::dflash2::resolve();
@@ -811,66 +747,6 @@ void check_pointwise_q8() {
         }
     std::cout << "DFlash2 fused convolution/SwiGLU Q8 exact values/codes/scales/padding + changing graphs PASS\n";
 }
-void pointwise_benchmark(bool fused) {
-    using namespace tyloi::cuda::dflash2;
-    constexpr int rows = 8, width = 2560, intermediate = 7680, group = 16, repetitions = 64;
-    const auto context = tyloi::cuda::default_context();
-    const auto stream = mfq_current_cuda_stream();
-    auto x = pattern({rows, width}).to(::tyloi::kCUDA),
-         dynamic = pattern({rows, 4 * (width / group)}).to(::tyloi::kCUDA);
-    auto base = pattern({4 * width}).to(::tyloi::kCUDA), conv = ::tyloi::cuda::empty_like(x);
-    auto gate = pattern({rows, intermediate}).to(::tyloi::kCUDA),
-         up = pattern({rows, intermediate}, .3f).to(::tyloi::kCUDA), activated = ::tyloi::cuda::empty_like(gate);
-    auto codes = ::tyloi::cuda::empty({8 * intermediate}, x.options().dtype(::tyloi::kUInt8)),
-         scales = ::tyloi::cuda::empty({8 * (intermediate / 32)}, x.options());
-    cudaGraph_t graph = nullptr;
-    cudaGraphExec_t executable = nullptr;
-    TYLOINFER_CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal));
-    for (int r = 0; r < repetitions; ++r) {
-        for (int i = 0; i < 2; ++i) {
-            if (fused)
-                convolution_q8(x.data_ptr<float>(), dynamic.data_ptr<float>(), base.data_ptr<float>(), nullptr,
-                               conv.data_ptr<float>(), codes.data_ptr(), scales.data_ptr<float>(), rows, width, group,
-                               false, stream);
-            else {
-                convolution(x.data_ptr<float>(), dynamic.data_ptr<float>(), base.data_ptr<float>(), nullptr,
-                            conv.data_ptr<float>(), rows, width, group, false, stream);
-                q8_quantize(conv.data_ptr<float>(), codes.data_ptr(), scales.data_ptr<float>(), rows, width, stream);
-            }
-        }
-        if (fused)
-            swiglu_float_q8(gate.data_ptr<float>(), up.data_ptr<float>(), activated.data_ptr<float>(), codes.data_ptr(),
-                            scales.data_ptr<float>(), rows, intermediate, stream);
-        else {
-            swiglu_float(gate.data_ptr<float>(), up.data_ptr<float>(), activated.data_ptr<float>(), gate.numel(),
-                         stream);
-            q8_quantize(activated.data_ptr<float>(), codes.data_ptr(), scales.data_ptr<float>(), rows, intermediate,
-                        stream);
-        }
-    }
-    TYLOINFER_CUDA_CHECK(cudaStreamEndCapture(stream, &graph));
-    TYLOINFER_CUDA_CHECK(cudaGraphInstantiate(&executable, graph, 0));
-    for (int warm = 0; warm < 8; ++warm)
-        TYLOINFER_CUDA_CHECK(cudaGraphLaunch(executable, stream));
-    cudaEvent_t begin, end;
-    TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));
-    TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-    std::vector<float> samples(7);
-    for (auto& sample : samples) {
-        TYLOINFER_CUDA_CHECK(cudaEventRecord(begin, stream));
-        TYLOINFER_CUDA_CHECK(cudaGraphLaunch(executable, stream));
-        TYLOINFER_CUDA_CHECK(cudaEventRecord(end, stream));
-        TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-        TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&sample, begin, end));
-    }
-    std::sort(samples.begin(), samples.end());
-    std::cout << "DFlash2 pointwise fused=" << fused << " layer_us=" << samples[3] * 1000 / repetitions
-              << " median7=1\n";
-    cudaEventDestroy(begin);
-    cudaEventDestroy(end);
-    cudaGraphExecDestroy(executable);
-    cudaGraphDestroy(graph);
-}
 void check_device_enqueue() {
     using namespace tyloi::cuda;
     const auto context = default_context();
@@ -931,63 +807,6 @@ void check_rotary_table() {
                 }
             }
     std::cout << "DFlash2 shared rotary table cases=" << cases << " exact BF16 bits PASS\n";
-}
-void rotary_benchmark() {
-    using namespace tyloi::cuda;
-    using namespace tyloi::cuda::dflash2;
-    const auto context = default_context();
-    constexpr int rows = 8, dimension = 128, layers = 5, replays = 64;
-    auto x = pattern({rows, 32, dimension}, .3f).to(::tyloi::kCUDA),
-         key = pattern({rows, 8, dimension}, .5f).to(::tyloi::kCUDA);
-    auto norm = pattern({dimension}, .7f).to(::tyloi::kCUDA) + 1;
-    auto positions =
-        ::tyloi::cuda::arange(rows, ::tyloi::TensorOptions().dtype(::tyloi::kInt64)).to(::tyloi::kCUDA) + 4096;
-    auto table = ::tyloi::cuda::empty({rows, dimension}, x.options()), output = ::tyloi::cuda::empty_like(x),
-         kout = ::tyloi::cuda::empty_like(key);
-    const auto stream = mfq_current_cuda_stream();
-    context->begin_graph_pool(stream);
-    struct Release {
-        std::shared_ptr<Context> context;
-        cudaStream_t stream;
-        ~Release() { context->end_graph_pool(stream); }
-    } release{context, stream};
-    for (bool tabled : {false, true}) {
-        const auto launch = [&] {
-            if (tabled)
-                rotary_table(positions.data_ptr<int64_t>(), table.data_ptr<float>(), rows, dimension, 10000.f, stream);
-            for (int i = 0; i < layers; ++i) {
-                if (tabled) {
-                    norm_rope_tabled(x.data_ptr<float>(), norm.data_ptr<float>(), table.data_ptr<float>(),
-                                     output.data_ptr<float>(), rows, 32, dimension, 1e-6f, stream);
-                    norm_rope_tabled(key.data_ptr<float>(), norm.data_ptr<float>(), table.data_ptr<float>(),
-                                     kout.data_ptr<float>(), rows, 8, dimension, 1e-6f, stream);
-                } else {
-                    norm_rope(x.data_ptr<float>(), norm.data_ptr<float>(), positions.data_ptr<int64_t>(),
-                              output.data_ptr<float>(), rows, 32, dimension, 10000.f, 1e-6f, stream);
-                    norm_rope(key.data_ptr<float>(), norm.data_ptr<float>(), positions.data_ptr<int64_t>(),
-                              kout.data_ptr<float>(), rows, 8, dimension, 10000.f, 1e-6f, stream);
-                }
-            }
-        };
-        launch();
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream));
-        Graph graph;
-        graph.capture_begin_shared();
-        launch();
-        graph.capture_end();
-        for (int i = 0; i < 16; ++i)
-            graph.replay();
-        Event begin(0), end(0);
-        begin.record(stream);
-        for (int i = 0; i < replays; ++i)
-            graph.replay();
-        end.record(stream);
-        end.synchronize();
-        float ms = 0;
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaEventElapsedTime(&ms, begin.get(), end.get()));
-        std::cout << "DFlash2 RoPE tabled=" << tabled << " five_layers_us=" << ms * 1000 / replays << " rows=" << rows
-                  << "\n";
-    }
 }
 void check_bf16_context() {
     using namespace tyloi::cuda;
@@ -1193,323 +1012,6 @@ void check_rms_q8() {
                 }
         }
     std::cout << "DFlash2 fused RMS FP64 reference/Q8 codes/scales/tails M1..8 PASS\n";
-}
-void normalization_benchmark(bool fused) {
-    using namespace tyloi::cuda;
-    using namespace tyloi::cuda::dflash2;
-    const auto context = default_context();
-    const auto stream = mfq_current_cuda_stream();
-    context->begin_graph_pool(stream);
-    struct Release {
-        std::shared_ptr<Context> c;
-        cudaStream_t s;
-        ~Release() { c->end_graph_pool(s); }
-    } release{context, stream};
-    for (int rows : {1, 4, 8}) {
-        constexpr int width = 2560;
-        auto input = pattern({rows, width}, .1f).to(::tyloi::kCUDA);
-        auto weight = pattern({width}, .3f).to(::tyloi::kCUDA), output = ::tyloi::cuda::empty_like(input);
-        auto codes = ::tyloi::cuda::empty({8 * width}, input.options().dtype(::tyloi::kUInt8)),
-             scales = ::tyloi::cuda::empty({8 * (width / 32)}, input.options());
-        const auto launch = [&] {
-            if (fused)
-                rms_norm_q8(input.data_ptr<float>(), weight.data_ptr<float>(), output.data_ptr<float>(),
-                            codes.data_ptr(), scales.data_ptr<float>(), rows, width, 1e-6f, stream);
-            else {
-                rms_norm(input.data_ptr<float>(), weight.data_ptr<float>(), output.data_ptr<float>(), rows, width,
-                         1e-6f, stream);
-                q8_quantize(output.data_ptr<float>(), codes.data_ptr(), scales.data_ptr<float>(), rows, width, stream);
-            }
-        };
-        launch();
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream));
-        Graph graph;
-        graph.capture_begin_shared();
-        launch();
-        graph.capture_end();
-        for (int i = 0; i < 16; ++i)
-            graph.replay();
-        Event begin(0), end(0);
-        begin.record(stream);
-        for (int i = 0; i < 128; ++i)
-            graph.replay();
-        end.record(stream);
-        end.synchronize();
-        float ms = 0;
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaEventElapsedTime(&ms, begin.get(), end.get()));
-        std::cout << "DFlash2 RMS+Q8 fused=" << fused << " M=" << rows << " us=" << ms * 1000 / 128
-                  << " width=" << width << "\n";
-    }
-}
-void context_attention_benchmark(int mode, int layers, int rows, int committed, int heads, int kv_heads, int dimension,
-                                 int window) {
-    using namespace tyloi::cuda;
-    using namespace tyloi::cuda::dflash2;
-    require((mode == 0 || mode == 16 || mode == 32) && layers > 0 && rows > 0 && rows <= 8 && committed > 0 &&
-                committed <= window && heads > 0 && kv_heads > 0 && heads % kv_heads == 0 && dimension > 0 &&
-                dimension <= 512 && dimension % 2 == 0,
-            "Context/attention benchmark geometry invalid");
-    const auto context = default_context();
-    const auto stream = mfq_current_cuda_stream();
-    context->begin_graph_pool(stream);
-    struct Release {
-        std::shared_ptr<Context> c;
-        cudaStream_t s;
-        ~Release() { c->end_graph_pool(s); }
-    } release{context, stream};
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
-    auto positions = ::tyloi::cuda::arange(int64_t(4096 - committed), int64_t(4096), options.dtype(::tyloi::kInt64));
-    auto slots = positions.remainder(double(window)).to(::tyloi::kInt64),
-         table = ::tyloi::cuda::empty({committed, dimension}, options);
-    rotary_table(positions.data_ptr<int64_t>(), table.data_ptr<float>(), committed, dimension, 10000.f, stream);
-    struct Layer {
-        ::tyloi::DenseTensor key, value, query, bk, bv, norm, input_k, input_v, rotated, partial, output, reference;
-    };
-    std::vector<Layer> blocks;
-    for (int l = 0; l < layers; ++l) {
-        Layer b;
-        const auto dtype = mode == 16 ? ::tyloi::kBFloat16 : ::tyloi::kFloat32;
-        b.key = pattern({window, kv_heads, dimension}, l * .1f).to(::tyloi::kBFloat16).to(dtype).to(::tyloi::kCUDA);
-        b.value =
-            pattern({window, kv_heads, dimension}, .7f + l * .1f).to(::tyloi::kBFloat16).to(dtype).to(::tyloi::kCUDA);
-        b.query = pattern({rows, heads, dimension}, .3f + l * .1f).to(::tyloi::kCUDA);
-        b.bk = pattern({rows, kv_heads, dimension}, .5f + l * .1f).to(::tyloi::kCUDA);
-        b.bv = pattern({rows, kv_heads, dimension}, .9f + l * .1f).to(::tyloi::kCUDA);
-        b.norm = pattern({dimension}, 1.1f + l * .1f).to(::tyloi::kCUDA);
-        b.input_k = pattern({committed, kv_heads, dimension}, .2f + l * .1f)
-                        .to(::tyloi::kBFloat16)
-                        .to(::tyloi::kFloat32)
-                        .to(::tyloi::kCUDA);
-        b.input_v = pattern({committed, kv_heads, dimension}, .8f + l * .1f)
-                        .to(::tyloi::kBFloat16)
-                        .to(::tyloi::kFloat32)
-                        .to(::tyloi::kCUDA);
-        b.rotated = ::tyloi::cuda::empty_like(b.input_k);
-        b.partial = ::tyloi::cuda::empty({(window - 1 + rows + 127) / 128, rows, heads, dimension + 2}, options);
-        b.output = ::tyloi::cuda::empty_like(b.query);
-        b.reference = ::tyloi::cuda::empty_like(b.output);
-        // Independent existing F32 context path, outside timed execution.
-        auto k = b.key.to(::tyloi::kFloat32), v = b.value.to(::tyloi::kFloat32);
-        norm_rope_tabled(b.input_k.data_ptr<float>(), b.norm.data_ptr<float>(), table.data_ptr<float>(),
-                         b.rotated.data_ptr<float>(), committed, kv_heads, dimension, 1e-6f, stream);
-        k.index_copy_(0, slots, b.rotated);
-        v.index_copy_(0, slots, b.input_v);
-        attention(b.query.data_ptr<float>(), k.data_ptr(), v.data_ptr(), b.bk.data_ptr<float>(), b.bv.data_ptr<float>(),
-                  b.partial.data_ptr<float>(), b.reference.data_ptr<float>(), rows, heads, kv_heads, dimension, window,
-                  4096, stream);
-        blocks.push_back(std::move(b));
-    }
-    const auto launch = [&] {
-        for (auto& b : blocks) {
-            if (mode == 0) {
-                norm_rope_tabled(b.input_k.data_ptr<float>(), b.norm.data_ptr<float>(), table.data_ptr<float>(),
-                                 b.rotated.data_ptr<float>(), committed, kv_heads, dimension, 1e-6f, stream);
-                b.key.index_copy_(0, slots, b.rotated);
-                b.value.index_copy_(0, slots, b.input_v);
-            } else
-                store_context(b.input_k.data_ptr<float>(), b.input_v.data_ptr<float>(), b.norm.data_ptr<float>(),
-                              table.data_ptr<float>(), positions.data_ptr<int64_t>(), b.key.data_ptr(),
-                              b.value.data_ptr(), committed, kv_heads, dimension, window, 1e-6f, stream, mode == 16);
-            attention(b.query.data_ptr<float>(), b.key.data_ptr(), b.value.data_ptr(), b.bk.data_ptr<float>(),
-                      b.bv.data_ptr<float>(), b.partial.data_ptr<float>(), b.output.data_ptr<float>(), rows, heads,
-                      kv_heads, dimension, window, 4096, stream, nullptr, mode == 16);
-        }
-    };
-    launch();
-    for (const auto& b : blocks) {
-        const auto actual = b.output.cpu(), reference = b.reference.cpu();
-        require(!std::memcmp(actual.data_ptr(), reference.data_ptr(), actual.nbytes()),
-                "Context/attention benchmark changed output bytes");
-    }
-    Graph graph;
-    graph.capture_begin_shared();
-    launch();
-    graph.capture_end();
-    for (int i = 0; i < 16; ++i)
-        graph.replay();
-    std::vector<float> samples;
-    for (int sample = 0; sample < 5; ++sample) {
-        Event begin(0), end(0);
-        begin.record(stream);
-        for (int r = 0; r < 128; ++r)
-            graph.replay();
-        end.record(stream);
-        end.synchronize();
-        float ms = 0;
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaEventElapsedTime(&ms, begin.get(), end.get()));
-        samples.push_back(ms * 1000 / 128);
-    }
-    std::sort(samples.begin(), samples.end());
-    std::cout << "dflash_context_attention mode=" << mode << " layers=" << layers << " M=" << rows
-              << " commit=" << committed << " heads=" << heads << " kv_heads=" << kv_heads << " width=" << dimension
-              << " window=" << window << " us=" << samples[2] << " exact=1\n";
-}
-void attention_benchmark(bool compact = false, int only_rows = 0) {
-    using namespace tyloi::cuda;
-    using namespace tyloi::cuda::dflash2;
-    const auto context = default_context();
-    const auto stream = mfq_current_cuda_stream();
-    context->begin_graph_pool(stream);
-    struct Release {
-        std::shared_ptr<Context> c;
-        cudaStream_t s;
-        ~Release() { c->end_graph_pool(s); }
-    } release{context, stream};
-    for (int rows : {1, 4, 8}) {
-        if (only_rows && rows != only_rows)
-            continue;
-        constexpr int heads = 32, kv_heads = 8, dimension = 128, window = 2048;
-        auto query = pattern({rows, heads, dimension}, .1f).to(::tyloi::kCUDA);
-        auto key = pattern({window, kv_heads, dimension}, .3f).to(::tyloi::kCUDA),
-             value = pattern(key.sizes().vec(), .7f).to(::tyloi::kCUDA);
-        if (compact) {
-            key = key.to(::tyloi::kBFloat16);
-            value = value.to(::tyloi::kBFloat16);
-        }
-        auto bk = pattern({rows, kv_heads, dimension}, .5f).to(::tyloi::kCUDA),
-             bv = pattern(bk.sizes().vec(), .9f).to(::tyloi::kCUDA);
-        auto output = ::tyloi::cuda::empty_like(query),
-             partial =
-                 ::tyloi::cuda::empty({(window - 1 + rows + 127) / 128, rows, heads, dimension + 2}, query.options());
-        const auto launch = [&] {
-            attention(query.data_ptr<float>(), key.data_ptr(), value.data_ptr(), bk.data_ptr<float>(),
-                      bv.data_ptr<float>(), partial.data_ptr<float>(), output.data_ptr<float>(), rows, heads, kv_heads,
-                      dimension, window, 4096, stream, nullptr, compact);
-        };
-        launch();
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream));
-        Graph graph;
-        graph.capture_begin_shared();
-        launch();
-        graph.capture_end();
-        for (int i = 0; i < 16; ++i)
-            graph.replay();
-        Event begin(0), end(0);
-        begin.record(stream);
-        for (int i = 0; i < 64; ++i)
-            graph.replay();
-        end.record(stream);
-        end.synchronize();
-        float ms = 0;
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaEventElapsedTime(&ms, begin.get(), end.get()));
-        std::cout << "DFlash2 attention rows=" << rows << " us=" << ms * 1000 / 64 << " window=" << window
-                  << " kv_bits=" << (compact ? 16 : 32) << "\n";
-    }
-}
-void projection_benchmark(int only_tokens = 0) {
-    using namespace tyloi::cuda;
-    using namespace tyloi::cuda::dflash2;
-    const auto context = default_context();
-    const auto stream = mfq_current_cuda_stream();
-    context->begin_graph_pool(stream);
-    struct Release {
-        std::shared_ptr<Context> c;
-        cudaStream_t s;
-        ~Release() { c->end_graph_pool(s); }
-    } release{context, stream};
-    for (auto [rows, columns] : {std::pair{1024, 2560}, std::pair{2560, 12800}, std::pair{256, 2560}}) {
-        const int pk = (columns + 511) / 512 * 512, pn = (rows + 31) / 32 * 32;
-        auto fp = pattern({rows, columns}, .3f),
-             packed = ::tyloi::cuda::empty({int64_t(rows) * (columns / 32) * 34}, fp.options().dtype(::tyloi::kUInt8));
-        quantize_row_q8_0_ref(fp.data_ptr<float>(), static_cast<block_q8_0*>(packed.data_ptr()),
-                              int64_t(rows) * columns);
-        auto weight = packed.to(::tyloi::kCUDA),
-             tiles = ::tyloi::cuda::empty({int64_t(pn) * (pk / 32) * 34}, weight.options());
-        q8_tile(weight.data_ptr(), tiles.data_ptr(), rows, columns, stream);
-        for (int tokens : {1, 2, 3, 4, 8}) {
-            if (only_tokens && tokens != only_tokens)
-                continue;
-            auto input = pattern({tokens, columns}, .7f).to(::tyloi::kCUDA),
-                 output = ::tyloi::cuda::empty({tokens, rows}, input.options());
-            auto codes = ::tyloi::cuda::empty({8 * pk}, weight.options()),
-                 scales = ::tyloi::cuda::empty({8 * (pk / 32)}, input.options());
-            Q8TiledMatrix matrix{tiles.data_ptr(), output.data_ptr<float>(), rows, pn};
-            const auto launch = [&] {
-                q8_quantize(input.data_ptr<float>(), codes.data_ptr(), scales.data_ptr<float>(), tokens, columns,
-                            stream);
-                q8_gemm(&matrix, 1, codes.data_ptr(), scales.data_ptr<float>(), tokens, columns, stream);
-            };
-            launch();
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream));
-            Graph graph;
-            graph.capture_begin_shared();
-            launch();
-            graph.capture_end();
-            for (int i = 0; i < 16; ++i)
-                graph.replay();
-            Event begin(0), end(0);
-            begin.record(stream);
-            for (int i = 0; i < 64; ++i)
-                graph.replay();
-            end.record(stream);
-            end.synchronize();
-            float ms = 0;
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaEventElapsedTime(&ms, begin.get(), end.get()));
-            std::cout << "DFlash2 Q8 projection M=" << tokens << " N=" << rows << " K=" << columns
-                      << " us=" << ms * 1000 / 64 << "\n";
-        }
-    }
-}
-void prompt_projection_benchmark(int tokens, int rows, int columns) {
-    using namespace tyloi::cuda;
-    using namespace tyloi::cuda::dflash2;
-    if (tokens < 1 || tokens > INT_MAX - 7 || rows < 1 || rows > INT_MAX - 31 || columns < 1 ||
-        columns > INT_MAX - 511 || columns % 32)
-        throw std::invalid_argument("DFlash2 prompt projection geometry differs");
-    const auto stream = mfq_current_cuda_stream();
-    const int pk = (columns + 511) / 512 * 512, pn = (rows + 31) / 32 * 32, pm = (tokens + 7) / 8 * 8;
-    const auto fp = pattern({rows, columns}, .3f);
-    auto packed = ::tyloi::cuda::empty({int64_t(rows) * (columns / 32) * 34}, fp.options().dtype(::tyloi::kUInt8));
-    quantize_row_q8_0_ref(fp.data_ptr<float>(), static_cast<block_q8_0*>(packed.data_ptr()), int64_t(rows) * columns);
-    const auto weights = packed.to(::tyloi::kCUDA);
-    auto tiles = ::tyloi::cuda::empty({int64_t(pn) * (pk / 32) * 34}, weights.options());
-    q8_tile(weights.data_ptr(), tiles.data_ptr(), rows, columns, stream);
-    const auto input = pattern({tokens, columns}, .7f).to(::tyloi::kCUDA);
-    auto codes = ::tyloi::cuda::empty({int64_t(pm) * pk}, weights.options()),
-         scales = ::tyloi::cuda::empty({int64_t(pm) * (pk / 32)}, input.options());
-    std::array<::tyloi::DenseTensor, 2> outputs{::tyloi::cuda::full({tokens, rows}, NAN, input.options()),
-                                                ::tyloi::cuda::full({tokens, rows}, INFINITY, input.options())};
-    const auto launch = [&](int mode) {
-        const int step = mode ? tokens : kQ8TileRows;
-        for (int first = 0; first < tokens; first += step) {
-            const int count = std::min(step, tokens - first);
-            Q8TiledMatrix matrix{tiles.data_ptr(), outputs[mode].data_ptr<float>() + int64_t(first) * rows, rows, pn};
-            q8_quantize(input.data_ptr<float>() + int64_t(first) * columns, codes.data_ptr(), scales.data_ptr<float>(),
-                        count, columns, stream);
-            q8_gemm(&matrix, 1, codes.data_ptr(), scales.data_ptr<float>(), count, columns, stream);
-        }
-    };
-    for (int i = 0; i < 3; ++i) {
-        launch(0);
-        launch(1);
-    }
-    const auto a = outputs[0].cpu().contiguous(), b = outputs[1].cpu().contiguous();
-    for (int64_t i = 0; i < a.numel(); ++i)
-        require(std::isfinite(a.data_ptr<float>()[i]) && a.data_ptr<float>()[i] == b.data_ptr<float>()[i],
-                "DFlash2 batched prompt projection changed an output or missed a tail");
-    std::vector<double> gpu[2], wall[2];
-    for (int trial = 0; trial < 7; ++trial)
-        for (int order = 0; order < 2; ++order) {
-            const int mode = (trial + order) % 2;
-            Event begin(0), end(0);
-            begin.record(stream);
-            const auto start = std::chrono::steady_clock::now();
-            launch(mode);
-            end.record(stream);
-            end.synchronize();
-            wall[mode].push_back(
-                std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count());
-            float ms = 0;
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaEventElapsedTime(&ms, begin.get(), end.get()));
-            gpu[mode].push_back(ms * 1000);
-        }
-    for (int mode = 0; mode < 2; ++mode) {
-        std::sort(gpu[mode].begin(), gpu[mode].end());
-        std::sort(wall[mode].begin(), wall[mode].end());
-        std::cout << "DFlash2 prompt projection M=" << tokens << " N=" << rows << " K=" << columns
-                  << " batched=" << mode << " gpu_us=" << gpu[mode][3] << " wall_us=" << wall[mode][3]
-                  << " median7=1 output_bit_exact=1 kernel_launches=" << 2 * (mode ? 1 : (tokens + 7) / 8) << '\n';
-    }
 }
 void check_tiled_gemm() {
     using namespace tyloi::cuda::dflash2;
@@ -2082,7 +1584,6 @@ void batch_draft_reference(const std::filesystem::path& directory, const std::fi
             int captures = 0;
             std::size_t workspace = 0;
             TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceSynchronize());
-            const auto serial_started = std::chrono::steady_clock::now();
             for (int row = 0; row < count; ++row) {
                 const int depth = round ? 7 : 1 + 2 * row;
                 expected.push_back(
@@ -2093,15 +1594,8 @@ void batch_draft_reference(const std::filesystem::path& directory, const std::fi
                 rows.push_back({batched[row].get(), anchors[row], depth, {}});
             }
             TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceSynchronize());
-            const auto batch_started = std::chrono::steady_clock::now();
             const auto actual = execution.run(model->draft_blocks(rows, true), captures, workspace);
             TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceSynchronize());
-            const auto batch_finished = std::chrono::steady_clock::now();
-            if (!real_head.empty())
-                std::cout << "batch_draft rows=" << count << " round=" << round << " serial_ms="
-                          << std::chrono::duration<double, std::milli>(batch_started - serial_started).count()
-                          << " batch_ms="
-                          << std::chrono::duration<double, std::milli>(batch_finished - batch_started).count() << '\n';
             if (round == 1) {
                 auto invalid = rows;
                 invalid.back().ids = ops::cast(invalid.back().ids, ::tyloi::kFloat32);
@@ -2333,8 +1827,7 @@ void context_graph_reference(DraftExecution& execution, const DraftTarget& targe
     std::cout << "DFlash2 changing context graphs M1/2/4 + restored prefix exact KV bytes PASS\n";
 }
 void model_parity(const std::filesystem::path& directory, const std::filesystem::path& case_path,
-                  const std::filesystem::path& real_head = {}, bool benchmark_overlap = false,
-                  bool overlap_parity = false) {
+                  const std::filesystem::path& real_head = {}, bool overlap_parity = false) {
     using namespace tyloi::cuda;
     nlohmann::json json;
     std::ifstream config_file(directory / "config.json");
@@ -2386,7 +1879,7 @@ void model_parity(const std::filesystem::path& directory, const std::filesystem:
         auto head = tyloi::weights::load_gguf(source, "model.output.weight", execution.device);
         require(head.out == config.vocabulary && head.neuron_len == width,
                 "DFlash2 parity target head geometry differs");
-        if (!benchmark_overlap && !overlap_parity) {
+        if (!overlap_parity) {
             const auto packed = head.packed.cpu();
             std::ofstream output(case_path.parent_path() / "target-head.bin", std::ios::binary);
             output.write(static_cast<const char*>(packed.data_ptr()), packed.nbytes());
@@ -2441,62 +1934,6 @@ void model_parity(const std::filesystem::path& directory, const std::filesystem:
         }
         std::cout << "Real DFlash2 weights fixed-context graph, M1..8 changed commits, exact eager logits and KV, one "
                      "preparation: 16 cases PASS\n";
-        return;
-    }
-    if (benchmark_overlap) {
-        require(rows >= 4, "DFlash2 parity history is too short");
-        GraphMode graphs("1");
-        ContextOverlapMode overlap("0");
-        std::array<std::unique_ptr<DraftCase>, 2> drafts;
-        drafts[0] = std::make_unique<DraftCase>(execution, target, directory, width, config.vocabulary,
-                                                int(config.target_layers.back() + 1));
-        ContextOverlapMode::set("1");
-        drafts[1] = std::make_unique<DraftCase>(execution, target, directory, width, config.vocabulary,
-                                                int(config.target_layers.back() + 1));
-        for (auto& draft : drafts)
-            draft->seed(history, int64_t(rows) + header[3]);
-        const auto stream = mfq_current_cuda_stream();
-        std::vector<::tyloi::DenseTensor> expected;
-        float median[2]{};
-        const auto round = [&](DraftCase& draft, int iteration) {
-            const int count = 1 + iteration % 4;
-            const auto features = history.narrow(1, (iteration * 13) % (rows - count + 1), count);
-            return draft.block(id, 3, features);
-        };
-        for (int mode = 0; mode < 2; ++mode) {
-            ContextOverlapMode::set(mode ? "1" : "0");
-            for (int i = 0; i < 16; ++i) {
-                const auto logits = round(*drafts[mode], i);
-                if (i >= 12) {
-                    const auto host = logits.cpu().contiguous();
-                    if (!mode)
-                        expected.push_back(host.clone());
-                    else
-                        require(std::memcmp(host.data_ptr(), expected[i - 12].data_ptr(), host.nbytes()) == 0,
-                                "Real-weight DFlash2 overlapped context changed draft logits");
-                }
-            }
-            std::vector<float> samples;
-            for (int sample = 0; sample < 7; ++sample) {
-                Event begin(0), end(0);
-                begin.record(stream);
-                for (int i = 0; i < 32; ++i)
-                    (void)round(*drafts[mode], 16 + sample * 32 + i);
-                end.record(stream);
-                end.synchronize();
-                float ms = 0;
-                TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&ms, begin.get(), end.get()));
-                samples.push_back(ms * 1000.f / 32);
-            }
-            std::sort(samples.begin(), samples.end());
-            median[mode] = samples[samples.size() / 2];
-            std::cout << "dflash_context_draft_block mode=" << (mode ? "overlap" : "serial")
-                      << " commit_rows=1..4 depth=3 median_us=" << median[mode] << " sample_min_us=" << samples.front()
-                      << " sample_max_us=" << samples.back() << " real_weights=1 byte_exact=1\n";
-        }
-        drafts[1].reset();
-        drafts[0].reset();
-        std::cout << "dflash_context_draft_block_gain percent=" << 100.f * (median[0] - median[1]) / median[0] << '\n';
         return;
     }
     auto draft = std::make_unique<DraftCase>(execution, target, directory, width, config.vocabulary,
@@ -2650,15 +2087,9 @@ void run(const std::filesystem::path& directory, bool shared_pool = false) {
 } // namespace
 int main(int argc, char** argv) {
     // These checks exercise host packing and must work without a CUDA device.
-    if (argc >= 2 &&
-        (std::string(argv[1]) == "--weight-quant-check" || std::string(argv[1]) == "--weight-quant-bench")) {
+    if (argc == 2 && std::string(argv[1]) == "--weight-quant-check") {
         try {
-            if (argc == 2 && std::string(argv[1]) == "--weight-quant-check")
-                check_weight_quantization();
-            else if (argc == 4)
-                benchmark_weight_quantization(std::stoi(argv[2]), std::stoi(argv[3]));
-            else
-                throw std::invalid_argument("weight quantization test arguments differ");
+            check_weight_quantization();
             return 0;
         } catch (const std::exception& error) {
             std::cerr << error.what() << '\n';
@@ -2680,10 +2111,6 @@ int main(int argc, char** argv) {
         }
         if (argc == 2 && std::string(argv[1]) == "--dense-target-hidden-check") {
             check_dense_target_hidden();
-            return 0;
-        }
-        if (argc == 4 && std::string(argv[1]) == "--greedy-packet-bench") {
-            benchmark_greedy_packet(std::stoi(argv[2]), std::stoi(argv[3]));
             return 0;
         }
         if (argc == 3 && (std::string(argv[1]) == "--package-present" || std::string(argv[1]) == "--package-off")) {
@@ -2753,50 +2180,16 @@ int main(int argc, char** argv) {
             check_pointwise_q8();
             return 0;
         }
-        if (argc == 3 && std::string(argv[1]) == "--pointwise-bench") {
-            pointwise_benchmark(std::stoi(argv[2]) != 0);
-            return 0;
-        }
         if (argc == 4 && std::string(argv[1]) == "--model-parity") {
             model_parity(argv[2], argv[3]);
             return 0;
         }
         if (argc == 4 && std::string(argv[1]) == "--context-overlap-parity") {
-            model_parity(argv[2], argv[3], {}, false, true);
+            model_parity(argv[2], argv[3], {}, true);
             return 0;
         }
         if (argc == 5 && std::string(argv[1]) == "--model-parity-head") {
             model_parity(argv[2], argv[3], argv[4]);
-            return 0;
-        }
-        if (argc == 5 && std::string(argv[1]) == "--context-overlap-bench") {
-            model_parity(argv[2], argv[3], argv[4], true);
-            return 0;
-        }
-        if (argc == 2 && std::string(argv[1]) == "--rotary-bench") {
-            rotary_benchmark();
-            return 0;
-        }
-        if (argc >= 2 && std::string(argv[1]) == "--projection-bench") {
-            projection_benchmark(argc > 2 ? std::stoi(argv[2]) : 0);
-            return 0;
-        }
-        if (argc == 5 && std::string(argv[1]) == "--prompt-projection-bench") {
-            prompt_projection_benchmark(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]));
-            return 0;
-        }
-        if (argc == 10 && std::string(argv[1]) == "--context-attention-bench") {
-            context_attention_benchmark(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]), std::stoi(argv[5]),
-                                        std::stoi(argv[6]), std::stoi(argv[7]), std::stoi(argv[8]), std::stoi(argv[9]));
-            return 0;
-        }
-        if (argc >= 2 && std::string(argv[1]) == "--attention-bench") {
-            attention_benchmark(argc > 2 && std::stoi(argv[2]) == 16, argc > 3 ? std::stoi(argv[3]) : 0);
-            return 0;
-        }
-        if (argc == 2 && (std::string(argv[1]) == "--normalization-bench" ||
-                          std::string(argv[1]) == "--normalization-fused-bench")) {
-            normalization_benchmark(std::string(argv[1]) == "--normalization-fused-bench");
             return 0;
         }
         if (argc != 2)

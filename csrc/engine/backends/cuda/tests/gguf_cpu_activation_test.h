@@ -2,7 +2,6 @@
 #include "engine/backends/cpu/native/gguf_cpu_activation.h"
 #include "components/ggml/include/ggml.h"
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -189,58 +188,5 @@ inline void check() {
         for (float limit : {0.f, 1.5f})
             compare(gate.data(), up.data(), gate.size(), half, limit);
     std::puts("CPU activation FP16/FP32/clipping/tails/alias/special-value bit checks PASS");
-}
-inline void bench() {
-    std::vector<float> gate(640), up(640), output(640);
-    for (int i = 0; i < 640; ++i) {
-        gate[i] = std::sin(i * .17f) * 4.f;
-        up[i] = std::cos(i * .31f) * 2.f;
-    }
-    for (bool half : {false, true})
-        for (float limit : {0.f, 1.5f}) {
-            double times[2]{};
-            volatile float checksum = 0;
-            for (int mode = 0; mode < 2; ++mode) {
-                const auto begin = std::chrono::steady_clock::now();
-                for (int repeat = 0; repeat < 3000; ++repeat) {
-                    for (int at = 0; at < 640; at += 32) {
-                        if (mode)
-                            tyloi::cpu::gguf::swiglu(gate.data() + at, up.data() + at, output.data() + at, 32, half,
-                                                     limit);
-                        else
-                            for (int i = at; i < at + 32; ++i)
-                                output[i] = reference(gate[i], up[i], half, limit);
-                    }
-                    checksum = checksum + output[repeat % 640];
-                }
-                times[mode] =
-                    std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - begin).count() / 3000;
-            }
-            std::printf(
-                "cpu_activation count=640 tile=32 half=%d limit=%.1f scalar_us=%.6f vector_us=%.6f checksum=%f\n",
-                int(half), limit, times[0], times[1], float(checksum));
-        }
-    for (float limit : {0.f, 1.5f}) {
-        tyloi::cpu::swiglu_fused_f16(gate.data(), up.data(), output.data(), gate.size(), limit);
-        double times[2]{};
-        volatile float checksum = 0;
-        for (int mode = 0; mode < 2; ++mode) {
-            const auto begin = std::chrono::steady_clock::now();
-            for (int repeat = 0; repeat < 10000; ++repeat) {
-                for (int at = 0; at < 640; at += 32) {
-                    if (mode)
-                        tyloi::cpu::swiglu_fused_f16(gate.data() + at, up.data() + at, output.data() + at, 32, limit);
-                    else
-                        for (int i = at; i < at + 32; ++i)
-                            output[i] = fused_reference(gate[i], up[i], limit);
-                }
-                checksum = checksum + output[repeat % 640];
-            }
-            times[mode] =
-                std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - begin).count() / 10000;
-        }
-        std::printf("cpu_activation_fused count=640 tile=32 limit=%.1f scalar_us=%.6f vector_us=%.6f checksum=%f\n",
-                    limit, times[0], times[1], float(checksum));
-    }
 }
 } // namespace gguf_cpu_activation_test

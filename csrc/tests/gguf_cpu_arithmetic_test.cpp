@@ -17,14 +17,6 @@ int main(int argc, char** argv) try {
             gguf_cpu_quantize_test::check();
             return 0;
         }
-        if (mode == "--cpu-activation-bench") {
-            gguf_cpu_activation_test::bench();
-            return 0;
-        }
-        if (mode == "--cpu-quantize-bench") {
-            gguf_cpu_quantize_test::bench();
-            return 0;
-        }
     }
     throw std::invalid_argument("expected a CPU GGUF activation or quantization check");
 } catch (const std::exception& error) {

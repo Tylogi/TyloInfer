@@ -2,14 +2,11 @@
 #include "engine/backends/cuda/executor/qsa/ram_cache.h"
 #include "engine/backends/cuda/kernels/attention/qsa/tq.h"
 #include "engine/backends/cuda/native/memory.h"
-#include "engine/memory/operation_timing.h"
-#include <chrono>
 #include <iostream>
 #include <vector>
 #include <cstring>
-#include <cstdlib>
 
-int main(int argc, char** argv) try {
+int main() try {
     using namespace tyloi;
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
@@ -50,13 +47,7 @@ int main(int argc, char** argv) try {
         for (auto& cache : caches)
             cache->truncate(0);
         TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceSynchronize());
-        std::cerr << "PIN_PHASE iteration=" << iteration << " begin\n";
-        auto& allocation =
-            engine::memory_timing::counters[std::size_t(engine::memory_timing::Operation::host_allocate)];
-        const auto alloc_calls = allocation.calls.load(), alloc_ns = allocation.nanoseconds.load();
-        const auto start = std::chrono::steady_clock::now();
         for (auto& cache : caches) {
-#ifdef PP_DIRECT_ARCHIVE
             std::vector<tyloinfer::qsa::RamKvImage> views;
             views.reserve(images.size());
             for (int i = 0; i < blocks; ++i) {
@@ -67,28 +58,9 @@ int main(int argc, char** argv) try {
                 views.push_back(std::move(view));
             }
             cache->append_canonical_views(views, 0);
-#else
-            std::vector<tyloinfer::qsa::MicroblockImage> copied(blocks);
-            for (int i = 0; i < blocks; ++i) {
-                auto& image = copied[i];
-                image.key_bits = image.value_bits = 0;
-                image.key.assign(source + i * rows * 512, source + (i + 1) * rows * 512);
-                image.value.assign(source + (blocks + i) * rows * 512, source + (blocks + i + 1) * rows * 512);
-            }
-            cache->append(std::move(copied), 0, false);
-#endif
             cache->wait();
         }
         TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceSynchronize());
-        const auto us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
-        std::cerr << "PIN_PHASE iteration=" << iteration << " end\n";
-        std::size_t payload = 0;
-        for (auto& cache : caches)
-            payload += cache->memory().payload;
-        std::cout << "sample iteration=" << iteration << " warmup=" << (iteration < 2) << " us=" << us
-                  << " payload=" << payload << " pinned=" << cuda::pinned_memory_budget_stats().live_bytes
-                  << " pin_calls=" << allocation.calls.load() - alloc_calls
-                  << " pin_us=" << (allocation.nanoseconds.load() - alloc_ns) / 1000.0 << '\n';
     }
     archive.fill_(0); // The cache must own a copy, never a dangling borrowed view.
     for (auto& cache : caches)

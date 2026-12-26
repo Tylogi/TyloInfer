@@ -33,16 +33,15 @@ static void check(cudaError_t e) {
 
 template <class Execute, class Restore> void capture(tyloi::cuda::DecodeWindow&, Execute, Restore);
 
-static void check_independent_snapshots(bool benchmark = false) {
+static void check_independent_snapshots() {
     using namespace tyloi;
-    const int nk = benchmark ? 16 : 2, nv = benchmark ? 32 : 4, channels = (2 * nk + nv) * 128;
+    constexpr int nk = 2, nv = 4, channels = (2 * nk + nv) * 128;
     for (int batch : {2, 4})
         for (int tokens : {2, 4, 8})
             for (bool half : {false, true})
                 for (bool tiled : {false, true})
                     for (int packing : {0, 1, 2}) {
-                        if ((benchmark && (batch != 4 || tokens == 8 || tiled || packing)) ||
-                            (packing == 2 && batch * tokens > 8))
+                        if (packing == 2 && batch * tokens > 8)
                             continue;
                         auto qkv = data({batch, tokens, channels}, .2f, .1f);
                         auto gate = data({batch, tokens, nv * 128}, .3f, .1f);
@@ -114,49 +113,6 @@ static void check_independent_snapshots(bool benchmark = false) {
                                       "batched GDN convolution checkpoint differs");
                                 exact(snapshots_s[row][i], reference_s[row][i],
                                       "batched GDN recurrence checkpoint differs");
-                            }
-                        }
-                        if (benchmark) {
-                            std::vector<DenseTensor> roots;
-                            for (bool packed : {false, true}) {
-                                cuda::DecodeWindow graph(mfq_current_cuda_stream());
-                                const auto run = [&] {
-                                    roots.clear();
-                                    if (packed) {
-                                        roots = gdn_decode_window_cuda(
-                                            qkv, gate, alpha, beta, conv.front(), state.front(), weights, bias, a_log,
-                                            norm, nk, nv, 1, 1e-6, 1e-6, false, half, true, snapshots_c.front(),
-                                            snapshots_s.front(), false, false, false, addresses);
-                                        for (int row = 0; row < batch; ++row)
-                                            conv[row].copy_(roots[1].narrow(0, row, 1));
-                                    } else
-                                        for (int row = 0; row < batch; ++row) {
-                                            auto result = gdn_decode_window_cuda(
-                                                qkv.narrow(0, row, 1), gate.narrow(0, row, 1), alpha.narrow(0, row, 1),
-                                                beta.narrow(0, row, 1), conv[row], state[row], weights, bias, a_log,
-                                                norm, nk, nv, 1, 1e-6, 1e-6, false, half, true, snapshots_c[row],
-                                                snapshots_s[row]);
-                                            conv[row].copy_(result[1]);
-                                            roots.insert(roots.end(), result.begin(), result.end());
-                                        }
-                                };
-                                capture(graph, run, [] {});
-                                cudaEvent_t begin, end;
-                                check(cudaEventCreate(&begin));
-                                check(cudaEventCreate(&end));
-                                check(cudaEventRecord(begin, mfq_current_cuda_stream()));
-                                for (int repeat = 0; repeat < 128; ++repeat)
-                                    if (!graph.enqueue_if_device_only())
-                                        throw std::runtime_error("Snapshot benchmark Graph has host work");
-                                check(cudaEventRecord(end, mfq_current_cuda_stream()));
-                                check(cudaEventSynchronize(end));
-                                float ms;
-                                check(cudaEventElapsedTime(&ms, begin, end));
-                                check(cudaEventDestroy(begin));
-                                check(cudaEventDestroy(end));
-                                std::cout << "snapshot_bench batch=" << batch << " tokens=" << tokens
-                                          << " half=" << half << " packed=" << packed << " us=" << ms * 1000 / 128
-                                          << '\n';
                             }
                         }
                     }
@@ -598,10 +554,6 @@ int main(int argc, char** argv) try {
     const auto stream = mfq_current_cuda_stream();
     auto pool = tyloi::cuda::GraphPoolLease::acquire(tyloi::cuda::default_context(mfq_current_cuda_device()), stream);
     ::tyloi::cuda::NoGradGuard guard;
-    if (argc == 2 && std::string(argv[1]) == "--snapshot-bench") {
-        check_independent_snapshots(true);
-        return 0;
-    }
     if (argc == 2 && std::string(argv[1]) == "--copy-batch-override-check") {
         const auto* option = tyloi::cuda::env_lookup("TYLOINFER_RECURRENT_COPY_BATCH");
         if (!option || option[0] != '0')

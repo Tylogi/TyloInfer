@@ -263,24 +263,9 @@ static void check_conditional_compact_sampling() {
                 graph.capture_begin_shared();
                 body();
                 graph.capture_end();
-                for (int i = 0; i < 8; ++i)
-                    graph.replay();
-                cudaEvent_t first, last;
-                TYLOINFER_CUDA_CHECK(cudaEventCreate(&first));
-                TYLOINFER_CUDA_CHECK(cudaEventCreate(&last));
-                TYLOINFER_CUDA_CHECK(cudaEventRecord(first, stream));
-                for (int i = 0; i < 128; ++i)
-                    graph.replay();
-                TYLOINFER_CUDA_CHECK(cudaEventRecord(last, stream));
-                TYLOINFER_CUDA_CHECK(cudaEventSynchronize(last));
-                float ms = 0;
-                TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&ms, first, last));
-                TYLOINFER_CUDA_CHECK(cudaEventDestroy(first));
-                TYLOINFER_CUDA_CHECK(cudaEventDestroy(last));
-                std::cout << "conditional_compact rows=" << rows << " k=" << k << " mode=" << mode
-                          << " us=" << ms * 1000 / 128 << '\n';
+                graph.replay();
+                TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
             }
-    TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
     std::cout << "Conditional compact sampling graph checks=" << checks << " PASS" << std::endl;
 }
 
@@ -296,7 +281,7 @@ static void sampling_key_variant(int variant) {
     set("TYLOINFER_SAMPLE_KEY_BITONIC", variant >= 16 ? "1" : "0");
 }
 
-static void benchmark_sampling_keys(bool timings = true) {
+static void check_sampling_keys() {
     namespace tb = tyloi::cuda;
     auto context = default_context();
     const auto stream = mfq_current_cuda_stream();
@@ -371,49 +356,5 @@ static void benchmark_sampling_keys(bool timings = true) {
             ++checks;
         }
     }
-    if (timings)
-        for (int vocab : {256, 4096, 32768, 151936, 248320})
-            for (int top_k : {20, 64})
-                if (top_k == 20 || vocab >= 151936)
-                    for (int variant : {0, 16, 17, 18, 0}) {
-                        auto host =
-                            tb::empty({1, vocab}, tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32));
-                        for (int i = 0; i < vocab; ++i)
-                            host.data_ptr<float>()[i] = std::sin(float(i) * .037f) * 5.f;
-                        auto logits = host.to(tyloi::kCUDA), random = tb::full({1}, 0.371, logits.options());
-                        sampling_key_variant(variant);
-                        tyloi::DenseTensor output;
-                        const auto body = [&] {
-                            output = {};
-                            output = sample_top_k_top_p_cuda(logits, random, 0.7, top_k, 0.8);
-                        };
-                        {
-                            GraphWarmupScope warmup(context, stream);
-                            body();
-                        }
-                        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
-                        output = {};
-                        Graph graph;
-                        graph.capture_begin_shared();
-                        for (int i = 0; i < 16; ++i)
-                            body();
-                        graph.capture_end();
-                        for (int i = 0; i < 8; ++i)
-                            graph.replay();
-                        cudaEvent_t begin, end;
-                        TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));
-                        TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-                        TYLOINFER_CUDA_CHECK(cudaEventRecord(begin, stream));
-                        for (int i = 0; i < 64; ++i)
-                            graph.replay();
-                        TYLOINFER_CUDA_CHECK(cudaEventRecord(end, stream));
-                        TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-                        float ms = 0;
-                        TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&ms, begin, end));
-                        TYLOINFER_CUDA_CHECK(cudaEventDestroy(begin));
-                        TYLOINFER_CUDA_CHECK(cudaEventDestroy(end));
-                        std::cout << "sampling_keys vocab=" << vocab << " top_k=" << top_k << " variant=" << variant
-                                  << " us=" << ms * 1000 / (64 * 16) << std::endl;
-                    }
     std::cout << "Sampling packed-key graph cases=" << checks << " PASS" << std::endl;
 }

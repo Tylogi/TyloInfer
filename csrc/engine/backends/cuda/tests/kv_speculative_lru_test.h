@@ -6,67 +6,6 @@ static void commit_kv_expert_prefix(tyloi::cuda::KvExpertLoan& loan, int rows, i
     loan.commit_speculative(std::span{mask}.first(rows));
 }
 
-static void benchmark_kv_speculative_lru() {
-    namespace tb = tyloi::cuda;
-    constexpr int layers = 32, experts = 32, entries = layers * experts, iterations = 128, samples = 7;
-    Stream stream{0};
-    KvExpertLoan loan;
-    auto arena = tb::zeros({int64_t(entries) * KvExpertLoan::page},
-                           tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kUInt8));
-    loan.add(arena, entries, KvExpertLoan::page, true);
-    for (int layer = 0; layer < layers; ++layer)
-        for (int expert = 0; expert < experts; ++expert) {
-            bool hit = false;
-            check(loan.pin_projection(100 + layer, expert, {int64_t(KvExpertLoan::page)}, stream.get(), hit,
-                                      [](void*, const auto&) {}) != nullptr,
-                  "LRU benchmark allocation failed");
-        }
-    TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream.get()));
-    std::array<int32_t, 40> ids{};
-    for (int row = 0; row < 4; ++row)
-        for (int route = 0; route < 10; ++route)
-            ids[row * 10 + route] = row * 4 + route;
-    const auto cycle = [&](int committed) {
-        loan.begin_speculative(4);
-        for (int layer = 0; layer < layers; ++layer) {
-            loan.next_packet();
-            loan.speculative_packet({100 + layer, 0, 0}, ids.data(), 4, 10, experts);
-            for (int expert = 0; expert < 22; ++expert) {
-                std::array<std::size_t, 8> offsets{};
-                std::size_t bytes = 0;
-                check(loan.pin_existing_projection(100 + layer, expert, {int64_t(KvExpertLoan::page)}, offsets,
-                                                   bytes) != nullptr,
-                      "LRU benchmark lost a cached projection");
-            }
-        }
-        const auto started = std::chrono::steady_clock::now();
-        commit_kv_expert_prefix(loan, 4, committed);
-        return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count();
-    };
-    for (int committed : {1, 3, 4}) {
-        for (int warm = 0; warm < 8; ++warm)
-            cycle(committed);
-        std::vector<double> totals, commits;
-        for (int sample = 0; sample < samples; ++sample) {
-            double commit = 0;
-            const auto started = std::chrono::steady_clock::now();
-            for (int step = 0; step < iterations; ++step)
-                commit += cycle(committed);
-            totals.push_back(
-                std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count() /
-                iterations);
-            commits.push_back(commit / iterations);
-        }
-        std::sort(totals.begin(), totals.end());
-        std::sort(commits.begin(), commits.end());
-        std::cout << "kv_lru_host_bench entries=" << entries << " layers=" << layers
-                  << " rows=4 committed=" << committed << " samples=" << samples << " iterations=" << iterations
-                  << " median_window_us=" << totals[samples / 2] << " median_commit_us=" << commits[samples / 2]
-                  << " min_commit_us=" << commits.front() << " max_commit_us=" << commits.back() << '\n';
-    }
-    check(loan.speculative_stats().disabled == 0, "LRU benchmark disabled tracking");
-}
-
 static void check_kv_speculative_lru() {
     namespace tb = tyloi::cuda;
     struct Fixture {

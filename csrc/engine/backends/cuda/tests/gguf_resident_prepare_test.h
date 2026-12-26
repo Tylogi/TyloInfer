@@ -6,8 +6,7 @@ namespace gguf_resident_prepare_test {
 using tyloi::cuda::prepare_route_groups;
 using tyloi::cuda::RouteGroup;
 using tyloi::cuda::snapshot_routed_addresses;
-inline void run(int slots, int experts, int tokens, bool bench) {
-
+inline void run(int slots, int experts, int tokens) {
     using namespace tyloi::cuda::gguf;
     if (slots < 0 || experts <= 0 || tokens <= 0)
         throw std::invalid_argument("resident preparation test geometry");
@@ -17,7 +16,7 @@ inline void run(int slots, int experts, int tokens, bool bench) {
         ::tyloi::TensorOptions().device(::tyloi::Device(::tyloi::kCUDA, device)).dtype(::tyloi::kInt64);
     auto host_ids = ::tyloi::cuda::empty({slots}, options.device(::tyloi::kCPU));
     for (int i = 0; i < slots; ++i)
-        host_ids.data_ptr<std::int64_t>()[i] = bench ? i % experts : i % 7 == 0 ? -1 : (i * 7 + i / 3) % (experts + 2);
+        host_ids.data_ptr<std::int64_t>()[i] = i % 7 == 0 ? -1 : (i * 7 + i / 3) % (experts + 2);
     auto ids = host_ids.to(::tyloi::Device(::tyloi::kCUDA, device));
     const auto table_bytes = 3 * experts * sizeof(std::uint64_t);
     tyloi::cuda::HostBuffer host(table_bytes + 64, true);
@@ -77,50 +76,11 @@ inline void run(int slots, int experts, int tokens, bool bench) {
     const auto actual = addresses.cpu();
     if (std::memcmp(expected.data_ptr(), actual.data_ptr(), actual.nbytes()) || expected_groups != read_groups())
         throw std::runtime_error("fused resident preparation changed pointers or route groups");
-    if (!bench)
-        return;
-    cudaGraph_t graph[2]{};
-    cudaGraphExec_t executable[2]{};
-    for (int mode = 0; mode < 2; ++mode) {
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
-        launch(mode == 1);
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamEndCapture(stream, &graph[mode]));
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphInstantiate(&executable[mode], graph[mode], 0));
-    }
-    for (int i = 0; i < 512; ++i)
-        for (auto g : executable)
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphLaunch(g, stream));
-    cudaEvent_t begin, end;
-    TYLOINFER_NATIVE_CUDA_CHECK(cudaEventCreate(&begin));
-    TYLOINFER_NATIVE_CUDA_CHECK(cudaEventCreate(&end));
-    std::vector<float> times[2];
-    for (int trial = 0; trial < 7; ++trial)
-        for (int order = 0; order < 2; ++order) {
-            const int mode = (trial + order) % 2;
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaEventRecord(begin, stream));
-            for (int i = 0; i < 512; ++i)
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphLaunch(executable[mode], stream));
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaEventRecord(end, stream));
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaEventSynchronize(end));
-            float ms = 0;
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaEventElapsedTime(&ms, begin, end));
-            times[mode].push_back(ms * 1000 / 512);
-        }
-    for (auto& time : times)
-        std::sort(time.begin(), time.end());
-    std::printf("resident_prepare_pair slots=%d experts=%d tokens=%d old_us=%.6f fused_us=%.6f ratio=%.6f\n", slots,
-                experts, tokens, times[0][3], times[1][3], times[1][3] / times[0][3]);
-    for (int mode = 0; mode < 2; ++mode) {
-        cudaGraphExecDestroy(executable[mode]);
-        cudaGraphDestroy(graph[mode]);
-    }
-    cudaEventDestroy(begin);
-    cudaEventDestroy(end);
 }
 inline void check() {
     for (int tokens : {1, 2, 4, 8, 32})
         for (int slots : {1, 7, 33, 130, 320})
-            run(slots, 37, tokens, false);
+            run(slots, 37, tokens);
     if (tyloi::cuda::try_prepare_resident_routes(nullptr, nullptr, nullptr, INT64_MAX, 0, 1, nullptr, nullptr, nullptr,
                                                  mfq_current_cuda_stream()))
         throw std::runtime_error("resident preparation ignored actual block-thread limit");

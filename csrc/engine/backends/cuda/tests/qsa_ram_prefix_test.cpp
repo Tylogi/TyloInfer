@@ -13,7 +13,6 @@
 #include "engine/state/session/prefix_cache.h"
 #include "engine/io/file_range_reader.h"
 #include <cmath>
-#include <chrono>
 #include <cstring>
 #include <cstdlib>
 #include <filesystem>
@@ -699,10 +698,8 @@ void large_tq4_prefill(int heads = 6, int kh = 2, int width = 63) {
             .to(::tyloi::kCPU)
             .contiguous();
     };
-    const auto begin = std::chrono::steady_clock::now();
     append(0, n);
     runtime.wait();
-    const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
     require(runtime.stats().blocks_per_tier[0] == n / 4,
             "Forced TQ4 append did not actually encode all completed KV blocks");
     const auto result = append(n, 4);
@@ -710,7 +707,7 @@ void large_tq4_prefill(int heads = 6, int kh = 2, int width = 63) {
         require(std::isfinite(result.data_ptr<float>()[i]) && std::abs(result.data_ptr<float>()[i] - .015625f) < .001f,
                 "Large TQ4 append lost constant-value reconstruction");
     std::cout << "8192-token forced TQ4 encoding and M4 continuation PASS kv_heads=" << kh << " width=" << width
-              << " elapsed_ms=" << elapsed << "\n";
+              << "\n";
 }
 void check_exact_page_boundaries() {
     Session session;

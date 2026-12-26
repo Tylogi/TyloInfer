@@ -484,7 +484,6 @@ if(BUILD_TESTING)
 
     mfq_add_cuda_test(tyloinfer-cuda-qsa-archive-view-test
         ${TYLOINFER_CUDA_ROOT}/tests/qsa_ram_prefill_pin_test.cpp mfq-cuda-engine mfq-engine)
-    target_compile_definitions(tyloinfer-cuda-qsa-archive-view-test PRIVATE PP_DIRECT_ARCHIVE=1)
     set_tests_properties(tyloinfer-cuda-qsa-archive-view-test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
     mfq_add_cuda_test(mfq-cuda-context-test
@@ -644,12 +643,6 @@ if(BUILD_TESTING)
     target_link_libraries(tyloinfer-cuda-qsa-topk-test PRIVATE mfq-cuda-engine)
     add_test(NAME tyloinfer-cuda-qsa-topk-test COMMAND tyloinfer-cuda-qsa-topk-test)
     set_tests_properties(tyloinfer-cuda-qsa-topk-test PROPERTIES SKIP_RETURN_CODE 77)
-    add_executable(tyloinfer-cuda-qsa-archive-test ${TYLOINFER_CUDA_ROOT}/tests/qsa_archive_test.cpp)
-    # The complete-layer probe writes timing/state artifacts and is run explicitly.
-    add_executable(tyloinfer-cuda-qsa-complete-probe EXCLUDE_FROM_ALL
-        ${TYLOINFER_CUDA_ROOT}/tests/qsa_complete_probe.cpp)
-    add_executable(tyloinfer-cuda-qsa-state-probe EXCLUDE_FROM_ALL
-        ${TYLOINFER_CUDA_ROOT}/tests/qsa_state_probe.cpp)
     if(UNIX AND NOT APPLE)
         add_executable(tyloinfer-cuda-qsa-state-test ${TYLOINFER_CUDA_ROOT}/tests/qsa_state_test.cpp)
         target_link_options(tyloinfer-cuda-qsa-state-test PRIVATE "-Wl,--wrap=cudaHostAlloc")
@@ -660,11 +653,10 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_BINARY_DIR}/qsa-state-test-data)
         set_tests_properties(tyloinfer-cuda-qsa-state-test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
     endif()
-    foreach(target tyloinfer-cuda-qsa-archive-test tyloinfer-cuda-qsa-complete-probe tyloinfer-cuda-qsa-state-probe)
-        mfq_configure_cuda_engine_target(${target})
-        target_compile_definitions(${target} PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-        target_link_libraries(${target} PRIVATE mfq-cuda-engine)
-    endforeach()
+    add_executable(tyloinfer-cuda-qsa-archive-test ${TYLOINFER_CUDA_ROOT}/tests/qsa_archive_test.cpp)
+    mfq_configure_cuda_engine_target(tyloinfer-cuda-qsa-archive-test)
+    target_compile_definitions(tyloinfer-cuda-qsa-archive-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
+    target_link_libraries(tyloinfer-cuda-qsa-archive-test PRIVATE mfq-cuda-engine)
     add_test(NAME tyloinfer-cuda-qsa-archive-test COMMAND tyloinfer-cuda-qsa-archive-test)
     set_tests_properties(tyloinfer-cuda-qsa-archive-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_add_cuda_test(tyloinfer-cuda-moe-publication-test

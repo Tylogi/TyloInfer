@@ -1513,11 +1513,10 @@ static void check_streamed_kv_gather(TestExecution& execution) {
         }
 }
 
-#include "kv_cache_bench.h"
 #include "kv_speculative_lru_test.h"
-#include "mapped_copy_bench.h"
-#include "sampling_bench.h"
-#include "transfer_copy_bench.h"
+#include "mapped_copy_test.h"
+#include "sampling_test.h"
+#include "transfer_copy_test.h"
 #include "inline_tensor_test.h"
 
 int main(int argc, char** argv) try {
@@ -1537,21 +1536,13 @@ int main(int argc, char** argv) try {
             check_reused_projection_observer();
         } else if (option == "--kv-speculative-lru-check")
             check_kv_speculative_lru();
-        else if (option == "--kv-speculative-lru-bench")
-            benchmark_kv_speculative_lru();
-        else if (option == "--kv-cache-bench")
-            benchmark_decode_kv_cache();
-        else if (option == "--route-export-bench")
-            benchmark_route_export();
         else if (option == "--kv-append-check") {
             check_exclusive_kv(execution);
             check_decode_kv_append();
         } else if (option == "--workspace-loan-check") {
             check_workspace_loan();
             check_graph_workspace_reuse();
-        } else if (option == "--sampling-bench")
-            benchmark_sampling_keys();
-        else if (option == "--conditional-compact-sampling-check")
+        } else if (option == "--conditional-compact-sampling-check")
             check_conditional_compact_sampling();
         else if (option == "--inline-tensor-check") {
             check_inline_tensors(execution.device);
@@ -1559,17 +1550,11 @@ int main(int argc, char** argv) try {
         } else if (option == "--sampling-fallback-check")
             check_sampling_fallback();
         else if (option == "--sampling-check")
-            benchmark_sampling_keys(false);
-        else if (option == "--transfer-copy-bench")
-            benchmark_transfer_copy();
+            check_sampling_keys();
         else if (option == "--transfer-copy-check")
-            benchmark_transfer_copy(false);
-        else if (option == "--mapped-copy-bench")
-            benchmark_mapped_copy();
+            check_transfer_copy();
         else if (option == "--mapped-copy-check")
-            benchmark_mapped_copy(false);
-        else if (option == "--mapped-copy-pcie-bench")
-            benchmark_mapped_copy(true, true);
+            check_mapped_copy();
         else
             throw std::invalid_argument("unknown CUDA runtime state check");
         return 0;

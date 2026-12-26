@@ -178,48 +178,14 @@ void check_gate(int batch, int tokens, int width, bool fp32) {
             "Engram zero gate is not finite");
 }
 
-template <class F> double elapsed(F function, int repetitions) {
-    for (int i = 0; i < 8; ++i)
-        function();
-    tyloi::cuda::Event begin(cudaEventDefault), end(cudaEventDefault);
-    auto stream = mfq_current_cuda_stream();
-    begin.record(stream);
-    for (int i = 0; i < repetitions; ++i)
-        function();
-    end.record(stream);
-    end.synchronize();
-    float ms = 0;
-    TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&ms, begin.get(), end.get()));
-    return ms / repetitions;
-}
-void benchmark_gate() {
-    auto options = tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32);
-    for (int tokens : {1, 6, 128, 1024, 4096}) {
-        auto hidden = tb::randn({1, tokens, 4, 5120}, options).to(tyloi::kFloat16).contiguous();
-        auto projected = tb::randn({1, tokens, 5 * 5120}, options).to(tyloi::kFloat16).contiguous();
-        auto weight = tb::randn({4, 5120}, options);
-        auto previous = [&] { return reference_gate(hidden, projected, weight, 1.e-20); };
-        auto fused = [&] { return deepseek_v41_engram_gate_add_cuda(hidden, projected, weight, 1.e-20); };
-        const auto error = (previous().to(tyloi::kFloat32) - fused().to(tyloi::kFloat32)).abs().max().item<double>();
-        require(std::isfinite(error) && error <= .00391, "Engram benchmark output mismatch");
-        const int repetitions = tokens <= 6 ? 200 : tokens <= 128 ? 80 : tokens <= 1024 ? 15 : 5;
-        const auto old_ms = elapsed(previous, repetitions), new_ms = elapsed(fused, repetitions);
-        std::cout << "{\"tokens\":" << tokens << ",\"previous_ms\":" << old_ms << ",\"fused_ms\":" << new_ms
-                  << ",\"speedup\":" << old_ms / new_ms << "}" << std::endl;
-    }
-}
 } // namespace
 
-int main(int argc, char** argv) try {
+int main() try {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
         return 77;
     tyloi::cuda::Executor executor({}, 0);
     auto scope = executor.enter();
-    if (argc == 2 && std::string(argv[1]) == "--bench") {
-        benchmark_gate();
-        return 0;
-    }
     check_rows(true, 64);
     check_rows(false, 2);
     check_rows(false, 0);

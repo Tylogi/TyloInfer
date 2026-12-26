@@ -2817,14 +2817,11 @@ void long_prefill_operand_reuse() {
     auto positions = ::tyloi::cuda::arange(history, history + queries, f.dtype(::tyloi::kInt64)).reshape({1, queries});
     auto gate = ::tyloi::cuda::zeros({1, queries, heads, width}, h);
     std::array<::tyloi::DenseTensor, 2> results;
-    std::array<double, 2> elapsed{};
     for (int staged = 0; staged < 2; ++staged) {
         setting("TYLOINFER_QSA_PREFILL_STAGING", std::to_string(staged));
-        const auto started = std::chrono::steady_clock::now();
         results[staged] = cache.forward(q, k, v, iq, raw, positions, pool, false, gate)
                               .to(::tyloi::kCPU, ::tyloi::kFloat32)
                               .contiguous();
-        elapsed[staged] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
         cache.wait();
         if (!staged)
             cache.truncate(history);
@@ -2870,7 +2867,7 @@ void long_prefill_operand_reuse() {
     setting("TYLOINFER_QSA_PREFILL_SCORE_BYTES", std::to_string(64ULL << 20));
     setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
     std::cout << "Long QSA prefill beyond32MiB, multiple score tiles and direct-reference parity PASS max=" << maximum
-              << " direct_ms=" << elapsed[0] << " staged_ms=" << elapsed[1] << '\n';
+              << '\n';
 }
 
 void cpu_indexer_prefill() {

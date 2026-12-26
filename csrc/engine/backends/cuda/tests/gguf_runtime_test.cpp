@@ -164,16 +164,8 @@ int main(int argc, char** argv) {
                 gguf_cpu_quantize_test::check();
                 return 0;
             }
-            if (command == "--cpu-quantize-bench") {
-                gguf_cpu_quantize_test::bench();
-                return 0;
-            }
             if (command == "--cpu-activation-check") {
                 gguf_cpu_activation_test::check();
-                return 0;
-            }
-            if (command == "--cpu-activation-bench") {
-                gguf_cpu_activation_test::bench();
                 return 0;
             }
             if (command == "--speculative-journal-check") {
@@ -198,27 +190,6 @@ int main(int argc, char** argv) {
         }
         if (command == "--gguf-file-moe-check" && argc == 3) {
             contract::verify_file_moe(std::filesystem::u8path(argv[2]));
-            return 0;
-        }
-        if (command == "--recurrent-copy-bench" && argc == 5) {
-            bench_recurrent_copy_batch(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]));
-            return 0;
-        }
-        if (command == "--residual-activation-bench" && argc == 5) {
-            gguf_residual_prepare_test::run_gguf_residual_activation(std::stoi(argv[2]), std::stoi(argv[3]),
-                                                                     std::stoi(argv[4]));
-            return 0;
-        }
-        if (command == "--hadamard-fused-bench" && argc == 4) {
-            gguf_rotation_test::bench(std::stoi(argv[2]), std::stoi(argv[3]));
-            return 0;
-        }
-        if (command == "--resident-prepare-bench" && argc == 5) {
-            gguf_resident_prepare_test::run(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]), true);
-            return 0;
-        }
-        if (command == "--moe-input-bench" && argc == 5) {
-            gguf_input_test::bench(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]));
             return 0;
         }
         const std::map<std::string, std::function<void()>> checks{
@@ -277,7 +248,6 @@ int main(int argc, char** argv) {
                  contract::verify_direct_chain();
              }},
             {"--mmq-swiglu-check", [] { run_mmq_swiglu_quantize(); }},
-            {"--mmq-swiglu-bench", [] { run_mmq_swiglu_quantize(true); }},
             {"--resident-predictor-check",
              [&] {
                  verify_routed_prefill_admission(device);
@@ -355,8 +325,6 @@ int main(int argc, char** argv) {
             executor.drain();
             return 0;
         }
-        if (command.find("-bench") != std::string::npos)
-            throw std::runtime_error("legacy benchmark has not been migrated to the public runtime: " + command);
         throw std::invalid_argument("unknown runtime contract option: " + command);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

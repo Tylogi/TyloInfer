@@ -7,7 +7,6 @@
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/ops/ffn/mlp.h"
 
-#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <exception>
@@ -15,7 +14,7 @@
 #include <stdexcept>
 #include <vector>
 
-inline void run_mmq_swiglu_quantize(bool benchmark = false) {
+inline void run_mmq_swiglu_quantize() {
     namespace cuda = tyloi::cuda;
     using namespace tyloi;
     namespace mmq = tyloi::cuda::gguf::mmq;
@@ -110,44 +109,6 @@ inline void run_mmq_swiglu_quantize(bool benchmark = false) {
             same(output, expected);
             ++cases;
         }
-    }
-    if (benchmark) {
-        constexpr int rows = 1280, width = 1536;
-        const auto type = GGML_TYPE_Q4_K;
-        auto gu = input(rows, width, 711), hidden = cuda::empty({rows, width}, options);
-        auto output = cuda::empty({int64_t(mmq::activation_bytes(rows, width))}, options.dtype(kUInt8));
-        const auto execute = [&](int mode) {
-            if (mode)
-                mmq::swiglu_quantize(gu.data_ptr<float>(), output.data_ptr(), int(type), width, rows, 0.f, stream);
-            else {
-                mmq::swiglu(gu.data_ptr<float>(), hidden.data_ptr<float>(), rows, width, 0.f, stream);
-                mmq::quantize(hidden.data_ptr<float>(), nullptr, output.data_ptr(), int(type), width, rows, stream);
-            }
-        };
-        cudaEvent_t begin, end;
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaEventCreate(&begin));
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaEventCreate(&end));
-        std::vector<float> elapsed[2];
-        for (int round = 0; round < 5; ++round)
-            for (int j = 0; j < 2; ++j) {
-                const int mode = (round + j) & 1;
-                execute(mode);
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream));
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaEventRecord(begin, stream));
-                for (int repeat = 0; repeat < 32; ++repeat)
-                    execute(mode);
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaEventRecord(end, stream));
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaEventSynchronize(end));
-                float ms = 0;
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaEventElapsedTime(&ms, begin, end));
-                elapsed[mode].push_back(ms / 32);
-            }
-        for (auto& e : elapsed)
-            std::sort(e.begin(), e.end());
-        std::cout << "MMQ SwiGLU quantize rows=" << rows << " width=" << width << " old_ms=" << elapsed[0][2]
-                  << " fused_ms=" << elapsed[1][2] << std::endl;
-        cudaEventDestroy(begin);
-        cudaEventDestroy(end);
     }
     std::cout << "MMQ SwiGLU quantize packet/scales/sums/guard/changing graph cases=" << cases << " PASS" << std::endl;
 }

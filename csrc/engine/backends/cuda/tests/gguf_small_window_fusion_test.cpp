@@ -28,12 +28,10 @@
 #include "routed_host_evacuation_test.h"
 #include "routed_speculative_contract_test.h"
 #include "routed_activation_contract_test.h"
-#include "nlohmann/json.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -423,39 +421,6 @@ static DenseTensor rms_gated_projection(const GgmlQuantizedTensor& weight, const
     }
     return gg::project_q8(weight, packed, rows, tyloi::kFloat32, interleaved);
 }
-static double measure(const std::function<::tyloi::DenseTensor()>& fn) {
-    tyloi::cuda::Graph graph;
-    graph.prepare_memory();
-    {
-        auto warm = fn();
-    }
-    graph.capture_begin();
-    for (int i = 0; i < 16; ++i) {
-        auto output = fn();
-    }
-    graph.capture_end();
-    auto stream = mfq_get_current_cuda_stream(0).stream();
-    for (int i = 0; i < 32; ++i)
-        graph.replay();
-    cudaEvent_t begin, end;
-    TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));
-    TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-    std::vector<double> samples;
-    for (int i = 0; i < 3; ++i) {
-        TYLOINFER_CUDA_CHECK(cudaEventRecord(begin, stream));
-        for (int n = 0; n < 32; ++n)
-            graph.replay();
-        TYLOINFER_CUDA_CHECK(cudaEventRecord(end, stream));
-        TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-        float ms = 0;
-        TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&ms, begin, end));
-        samples.push_back(ms * 1000. / 512);
-    }
-    TYLOINFER_CUDA_CHECK(cudaEventDestroy(begin));
-    TYLOINFER_CUDA_CHECK(cudaEventDestroy(end));
-    std::sort(samples.begin(), samples.end());
-    return samples[1];
-}
 #include "gguf_small_window_rms_test.h"
 int main(int argc, char** argv) try {
     int count = 0;
@@ -574,13 +539,6 @@ int main(int argc, char** argv) try {
         ggml_quantize_free();
         return 0;
     }
-    if (argc == 5 && std::string_view(argv[1]) == "--residual-activation-bench") {
-        gguf_residual_prepare_test::run_gguf_residual_activation(std::stoi(argv[2]), std::stoi(argv[3]),
-                                                                 std::stoi(argv[4]));
-        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
-        ggml_quantize_free();
-        return 0;
-    }
     if (check == "--prefill-stream-check") {
         check_streamed_projection();
         ggml_quantize_free();
@@ -616,7 +574,6 @@ int main(int argc, char** argv) try {
         ggml_quantize_free();
         return 0;
     }
-    const bool benchmark = argc > 1 && std::string_view(argv[1]) == "--bench";
     int cases = 0;
     for (int tokens : {2, 3, 4})
         for (int width : {32, 256, 512, 17408})
@@ -717,20 +674,6 @@ int main(int argc, char** argv) try {
                          rms_gated_projection(*image, attended, fg, norm, silu, false),
                          "GGUF grouped RMS/gate projection changed output");
                     projections += 4;
-                    if (benchmark && tokens >= 2 && tokens <= 4 && dtype == ::tyloi::kFloat16 && silu) {
-                        double old_us = measure([&] { return projector.run(weight, gated(up, gate, true)); });
-                        double new_us = measure([&] { return projector.gated(weight, up, gate, InputGateMode::Silu); });
-                        std::cout << nlohmann::json{{"format", ggml_type_name(type)},
-                                                    {"M", tokens},
-                                                    {"rows", rows},
-                                                    {"K", columns},
-                                                    {"ordinary_us", old_us},
-                                                    {"fused_us", new_us},
-                                                    {"ratio", new_us / old_us},
-                                                    {"scope", "gating, Q8 packing and projection"}}
-                                         .dump()
-                                  << std::endl;
-                    }
                     if (tokens == 3 && dtype == ::tyloi::kFloat16 && silu) {
                         {
                             tyloi::cuda::Graph graph;
