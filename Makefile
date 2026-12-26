@@ -43,7 +43,7 @@ help:
 	@echo "make engine R=<target>           build one native target, e.g. a test binary"
 	@echo "make test engine                 build and run the native C++ tests (R=<target> for one)"
 	@echo "make configure                   use Clang (override CC/CXX, run make clean when switching)"
-	@echo "make check [ts|cpp]              typecheck TS and lint (both languages by default)"
+	@echo "make check [ts|cpp]              format check, typecheck TS and lint (both languages by default)"
 	@echo "make lint [ts|cpp]               ESLint and clang-tidy (R=<regex> filters C++ paths)"
 	@echo "make format [ts|cpp]             Prettier and clang-format (CHECK=1 or true for dry run)"
 	@echo "                                 FILES=\"csrc/path.cpp ...\" limits C++ formatting"
@@ -130,9 +130,10 @@ CPP_FORMAT_EXCLUDES := ':(exclude,glob)csrc/third_party/**' ':(exclude,glob)csrc
 
 check lint: $(if $(filter ts,$(QUALITY_PARTS)),app/node_modules/.modules.yaml) $(if $(filter cpp,$(QUALITY_PARTS)),configure)
 ifneq ($(filter ts,$(QUALITY_PARTS)),)
-	cd app && $(if $(filter check,$@),pnpm typecheck && )pnpm lint
+	cd app && $(if $(filter check,$@),pnpm format:check && pnpm typecheck && )pnpm lint
 endif
 ifneq ($(filter cpp,$(QUALITY_PARTS)),)
+	$(if $(filter check,$@),$(MAKE) format cpp CHECK=1)
 	@command -v "$(RUN_CLANG_TIDY)" >/dev/null || { echo "Missing $(RUN_CLANG_TIDY) on PATH" >&2; exit 1; }
 	@command -v "$(CLANG_TIDY)" >/dev/null || { echo "Missing $(CLANG_TIDY) on PATH" >&2; exit 1; }
 	$(RUN_CLANG_TIDY) -p $(BUILD_DIR) -j $(JOBS) -clang-tidy-binary $(CLANG_TIDY) \
