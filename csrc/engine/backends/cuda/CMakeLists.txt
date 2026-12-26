@@ -393,7 +393,12 @@ set_source_files_properties(
     PROPERTIES COMPILE_OPTIONS "--extended-lambda"
 )
 
-
+function(tyloinfer_rescan_cuda_engine target)
+    if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
+        target_link_libraries(${target} PRIVATE
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving,tyloinfer-d1-kernels>")
+    endif()
+endfunction()
 
 include(${PROJECT_SOURCE_DIR}/engine/cuda.cmake)
 
@@ -580,13 +585,6 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME ${target} COMMAND ${target})
         set_tests_properties(${target} PROPERTIES SKIP_RETURN_CODE 77)
-    endfunction()
-
-    function(tyloinfer_rescan_cuda_test target)
-        if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
-            target_link_libraries(${target} PRIVATE
-                "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving,tyloinfer-d1-kernels>")
-        endif()
     endfunction()
 
     mfq_add_cuda_test(tyloinfer-cuda-dependent-launch-test
@@ -1220,7 +1218,7 @@ if(BUILD_TESTING)
         get_target_property(kind ${target} TYPE)
         get_target_property(libraries ${target} LINK_LIBRARIES)
         if(kind STREQUAL "EXECUTABLE" AND "mfq-cuda-engine" IN_LIST libraries)
-            tyloinfer_rescan_cuda_test(${target})
+            tyloinfer_rescan_cuda_engine(${target})
         endif()
     endforeach()
 endif()
