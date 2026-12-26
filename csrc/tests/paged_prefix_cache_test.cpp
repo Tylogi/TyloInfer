@@ -7,7 +7,6 @@
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -46,16 +45,6 @@ std::filesystem::path temporary_directory() {
 
 std::shared_ptr<const std::vector<std::uint8_t>> payload(std::initializer_list<std::uint8_t> bytes) {
     return std::make_shared<const std::vector<std::uint8_t>>(bytes);
-}
-
-std::size_t benchmark_size(const char* name, std::size_t fallback) {
-    const auto* value = std::getenv(name);
-    if (value == nullptr || value[0] == '\0')
-        return fallback;
-    char* end = nullptr;
-    const auto parsed = std::strtoull(value, &end, 10);
-    require(end != value && *end == '\0' && parsed > 0, "invalid prefix cache benchmark size");
-    return static_cast<std::size_t>(parsed);
 }
 
 void check_read_window() {
@@ -313,98 +302,6 @@ void check_deferred_replacement() {
         require(old->read_range(0, 4) == std::vector<std::uint8_t>({1, 2, 3, 4}),
                 "New SSD publication mixed existing file-reader versions");
     }
-    std::filesystem::remove_all(root);
-}
-
-void run_benchmark() {
-    using namespace tyloi::cache;
-    const auto block_count = benchmark_size("TYLOINFER_PREFIX_CACHE_BENCHMARK_BLOCKS", 16);
-    constexpr std::size_t block_tokens = 256;
-    const auto payload_bytes =
-        benchmark_size("TYLOINFER_PREFIX_CACHE_BENCHMARK_PAYLOAD_BYTES", 8ULL * 1024ULL * 1024ULL);
-    const auto root = temporary_directory();
-    std::vector<std::int64_t> tokens(block_count * block_tokens);
-    for (std::size_t index = 0; index < tokens.size(); ++index) {
-        tokens[index] = static_cast<std::int64_t>(index * 17 + 3);
-    }
-    auto bytes = std::make_shared<std::vector<std::uint8_t>>(payload_bytes);
-    for (std::size_t index = 0; index < bytes->size(); ++index) {
-        (*bytes)[index] = static_cast<std::uint8_t>(index * 29 + 11);
-    }
-    const std::shared_ptr<const std::vector<std::uint8_t>> shared = bytes;
-    require(payload_bytes <= std::numeric_limits<std::size_t>::max() / block_count,
-            "prefix cache benchmark size overflow");
-    const auto total_bytes = block_count * payload_bytes;
-    {
-        PagedPrefixCache cache(PrefixBlockStoreConfig{
-            root,
-            "benchmark-v1",
-            block_tokens,
-            total_bytes * 2,
-            total_bytes * 2,
-            block_count,
-            total_bytes * 2,
-        });
-        BlockHash parent{};
-        for (std::size_t block = 0; block < block_count; ++block) {
-            parent = cache.store(parent, tokens.data() + block * block_tokens, block_tokens, shared);
-        }
-        cache.blocks.flush();
-        const auto match = cache.match(tokens, {}, false);
-        volatile std::uint64_t checksum = 0;
-        const auto started = std::chrono::steady_clock::now();
-        for (const auto& hash : match.blocks) {
-            const auto loaded = cache.blocks.load(hash);
-            require(loaded.has_value(), "benchmark hot load failed");
-            checksum += loaded->front();
-            checksum += loaded->back();
-        }
-        const auto elapsed =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-        std::cout << "prefix_cache_benchmark phase=legacy_hot blocks=" << block_count << " bytes=" << total_bytes
-                  << " elapsed_ms=" << elapsed << " checksum=" << checksum << '\n';
-        checksum = 0;
-        const auto shared_started = std::chrono::steady_clock::now();
-        const auto loaded = cache.blocks.load_prefix(match.blocks);
-        require(loaded.size() == block_count, "benchmark shared hot load failed");
-        for (const auto& block : loaded) {
-            checksum += block->front();
-            checksum += block->back();
-        }
-        const auto shared_elapsed =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - shared_started).count();
-        std::cout << "prefix_cache_benchmark phase=shared_hot blocks=" << block_count << " bytes=" << total_bytes
-                  << " elapsed_ms=" << shared_elapsed << " checksum=" << checksum << '\n';
-    }
-    const auto benchmark_cold = [&](const char* phase, std::size_t readers) {
-        PagedPrefixCache cache(PrefixBlockStoreConfig{
-            root,
-            "benchmark-v1",
-            block_tokens,
-            total_bytes * 2,
-            total_bytes * 2,
-            block_count,
-            total_bytes * 2,
-            readers,
-        });
-        const auto match = cache.match(tokens, {}, false);
-        volatile std::uint64_t checksum = 0;
-        const auto started = std::chrono::steady_clock::now();
-        const auto loaded = cache.blocks.load_prefix(match.blocks);
-        require(loaded.size() == block_count, "benchmark cold load failed");
-        for (const auto& block : loaded) {
-            checksum += block->front();
-            checksum += block->back();
-        }
-        const auto elapsed =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-        std::cout << "prefix_cache_benchmark phase=" << phase << " blocks=" << block_count << " bytes=" << total_bytes
-                  << " elapsed_ms=" << elapsed << " checksum=" << checksum << '\n';
-    };
-    benchmark_cold("shared_cold_serial", 1);
-    benchmark_cold("shared_cold_2", 2);
-    benchmark_cold("shared_cold", 4);
-    benchmark_cold("shared_cold_8", 8);
     std::filesystem::remove_all(root);
 }
 
@@ -1593,10 +1490,6 @@ int main() try {
     }
 
     std::filesystem::remove_all(root);
-    if (const auto* enabled = std::getenv("TYLOINFER_PREFIX_CACHE_BENCHMARK");
-        enabled != nullptr && enabled[0] == '1') {
-        run_benchmark();
-    }
     {
         auto directory = temporary_directory();
         auto long_directory = directory;

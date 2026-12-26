@@ -5,6 +5,7 @@
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/gguf/row_correction.h"
+#include "engine/io/path.h"
 #include "engine/ops/ffn.h"
 #include "engine/weights/cache/routed_cache.h"
 #include "engine/weights/encoding/rows.h"
@@ -305,7 +306,7 @@ void check_gguf_row_correction(int argc, char** argv) {
         check_routed(execution, correction, true);
     };
     if (argc == 4) {
-        run(std::filesystem::u8path(argv[2]), std::filesystem::u8path(argv[3]));
+        run(tyloi::path_from_utf8(argv[2]), tyloi::path_from_utf8(argv[3]));
     } else {
         require(argc == 2, "use --row-correction-check with zero or two residual fixtures");
         const RowResidualFixture dense(10, width), routed(3 * width, width);

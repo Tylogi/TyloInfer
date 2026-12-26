@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cmath>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
@@ -80,59 +79,6 @@ void copy_checks() {
         rejected = true;
     }
     require(rejected && guard == 0x5a, "invalid host copy modified an earlier destination");
-}
-
-void baseline(std::int64_t end, int threads, const std::function<void(std::int64_t, std::int64_t)>& work) {
-    std::atomic<std::int64_t> next{0};
-    std::vector<std::thread> workers;
-    for (int i = 0; i < threads; ++i)
-        workers.emplace_back([&] {
-            for (;;) {
-                const auto begin = next.fetch_add(1, std::memory_order_relaxed);
-                if (begin >= end)
-                    return;
-                work(begin, begin + 1);
-            }
-        });
-    for (auto& worker : workers)
-        worker.join();
-}
-
-void benchmark() {
-    const int threads = std::max(1u, std::thread::hardware_concurrency());
-    constexpr int outputs = 640, width = 2560, operations = 144;
-    std::vector<float> weights(outputs * width), input(width), result(outputs), reference;
-    for (int i = 0; i < outputs * width; ++i)
-        weights[i] = float(i % 29 - 14) * 0.03125f;
-    for (int i = 0; i < width; ++i)
-        input[i] = float(i % 17 - 8) * 0.0625f;
-    auto work = [&](std::int64_t begin, std::int64_t end) {
-        for (auto row = begin; row < end; ++row) {
-            float total = 0;
-            for (int column = 0; column < width; ++column)
-                total += weights[row * width + column] * input[column];
-            result[row] = total;
-        }
-    };
-    baseline(outputs, threads, work);
-    reference = result;
-    tyloi::host_parallel_for(0, outputs, 1, threads, work);
-    require(result == reference, "dispatch changed expert projection results");
-    for (int round = 0; round < 3; ++round) {
-        auto start = std::chrono::steady_clock::now();
-        for (int i = 0; i < operations; ++i)
-            baseline(outputs, threads, work);
-        auto middle = std::chrono::steady_clock::now();
-        for (int i = 0; i < operations; ++i)
-            tyloi::host_parallel_for(0, outputs, 1, threads, work);
-        auto end = std::chrono::steady_clock::now();
-        const double old_ms = std::chrono::duration<double, std::milli>(middle - start).count();
-        const double new_ms = std::chrono::duration<double, std::milli>(end - middle).count();
-        require(result == reference, "benchmark result differs");
-        std::cout << "{\"round\":" << round << ",\"threads\":" << threads
-                  << ",\"shape\":[640,2560],\"projections\":" << operations << ",\"baseline_ms\":" << old_ms
-                  << ",\"persistent_ms\":" << new_ms << ",\"speedup\":" << old_ms / new_ms << "}\n";
-    }
 }
 
 void profile_checks() {
@@ -361,7 +307,7 @@ void staged_checks() {
 }
 } // namespace
 
-int main(int argc, char**) {
+int main() {
     try {
         for (bool wait_idle : {true, false}) {
             tyloi::HostParallelPool spinning({}, wait_idle, 1000000);
@@ -426,8 +372,6 @@ int main(int argc, char**) {
         tyloi::host_parallel_for(0, 0, 1, 12, [](auto, auto) { throw std::runtime_error("empty work invoked"); });
         copy_checks();
         std::cout << "Host pool: coverage, concurrency, nested work, copy guards and failure recovery passed\n";
-        if (argc > 1)
-            benchmark();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

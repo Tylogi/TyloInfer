@@ -2,6 +2,7 @@
 #include "execution_fixture.h"
 
 #include "engine/generation/decode.h"
+#include "engine/io/path.h"
 #include "engine/models/causal_model.h"
 #include "engine/models/common/mtp.h"
 #include "engine/models/load.h"
@@ -170,12 +171,12 @@ void verify_on_target(TestExecution& execution, const CausalModel& model, MtpSta
 int main(int argc, char** argv) try {
     std::vector<std::filesystem::path> paths;
     for (int i = 1; i < argc; ++i)
-        paths.emplace_back(std::filesystem::u8path(argv[i]));
+        paths.emplace_back(tyloi::path_from_utf8(argv[i]));
     if (paths.empty()) {
         if (const auto path = tyloi::cuda::env_value("TYLOINFER_TEST_QWEN35_MTP_MODEL")) {
-            paths.push_back(std::filesystem::u8path(*path));
+            paths.push_back(tyloi::path_from_utf8(*path));
             if (const auto head = tyloi::cuda::env_value("TYLOINFER_TEST_QWEN35_MTP_HEAD"))
-                paths.push_back(std::filesystem::u8path(*head));
+                paths.push_back(tyloi::path_from_utf8(*head));
         }
     }
     if (paths.empty() || paths.size() > 2) {

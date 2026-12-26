@@ -1,5 +1,6 @@
 ﻿#include "engine.h"
 #include "engine/backends/cuda/executor/executor.h"
+#include "engine/io/path.h"
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -23,7 +24,7 @@ int main(int argc, char** argv) {
                     throw std::invalid_argument("weights placement must be stream or vram");
                 stream = value == "stream";
             } else if ((arg == "--assets" || arg == "--weights") && i + 1 < argc) {
-                auto value = std::filesystem::u8path(argv[++i]);
+                auto value = tyloi::path_from_utf8(argv[++i]);
                 if (arg == "--assets")
                     assets = std::move(value);
                 else

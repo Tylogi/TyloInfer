@@ -5,6 +5,17 @@
 #include <string_view>
 #include <system_error>
 
+#if defined(_WIN32) && !defined(__cpp_char8_t)
+#include <climits>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace tyloi {
 inline std::filesystem::path path_from_utf8(std::string_view text) {
 #if !defined(_WIN32)
@@ -12,7 +23,18 @@ inline std::filesystem::path path_from_utf8(std::string_view text) {
 #elif defined(__cpp_char8_t)
     return std::u8string(text.begin(), text.end());
 #else
-    return std::filesystem::u8path(text);
+    // The I/O and weight readers also build in C++17 mode.
+    if (text.empty())
+        return {};
+    if (text.size() > INT_MAX)
+        throw std::system_error(std::make_error_code(std::errc::filename_too_long));
+    const auto size = static_cast<int>(text.size());
+    std::wstring wide(text.size(), L'\0');
+    const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), size, wide.data(), size);
+    if (count == 0)
+        throw std::system_error(static_cast<int>(GetLastError()), std::system_category());
+    wide.resize(count);
+    return std::filesystem::path(wide);
 #endif
 }
 
