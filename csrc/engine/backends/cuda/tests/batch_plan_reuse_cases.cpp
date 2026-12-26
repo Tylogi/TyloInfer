@@ -1,5 +1,4 @@
-#pragma once
-
+#include "qsa_ram_runtime_cases.h"
 #include "engine/generation/batch/plan_cache.h"
 #include "engine/backends/cuda/executor/graph/bindings.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
@@ -8,7 +7,7 @@
 #include <array>
 #include <stdexcept>
 
-inline void check_verification_admission() {
+static void check_verification_admission() {
     using namespace tyloi;
     using namespace tyloi::models;
     struct Probe {
@@ -50,7 +49,7 @@ inline void check_verification_admission() {
     }
 }
 
-inline void check_batch_plan_reuse() {
+void qsa_ram_runtime::check_batch_plan_reuse() {
     check_verification_admission();
     using namespace tyloi;
     const auto require = [](bool condition) {

@@ -399,6 +399,27 @@ include(${PROJECT_SOURCE_DIR}/engine/cuda.cmake)
 
 if(BUILD_TESTING)
     get_property(runtime_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    add_library(mfq-cuda-test-cases STATIC
+        tests/batch_plan_reuse_cases.cpp
+        tests/qsa_publication_batch_cases.cpp
+        tests/qsa_ram_runtime_cache_cases.cpp
+        tests/qsa_ram_runtime_core_cases.cpp
+        tests/qsa_ram_runtime_graph_cases.cpp
+        tests/qsa_ram_runtime_long_prefill_cases.cpp
+        tests/qsa_ram_runtime_prefill_cases.cpp
+        tests/qsa_ram_runtime_pressure_cases.cpp
+        tests/qsa_ram_runtime_stage_cases.cpp
+        tests/qsa_ram_runtime_storage_cases.cpp
+    )
+    mfq_configure_cuda_engine_target(mfq-cuda-test-cases)
+    target_link_libraries(mfq-cuda-test-cases PRIVATE mfq-cuda-engine)
+    target_compile_definitions(mfq-cuda-test-cases PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
+    target_compile_options(mfq-cuda-test-cases PRIVATE
+        "$<IF:$<CXX_COMPILER_ID:MSVC>,/FI${PROJECT_SOURCE_DIR}/tests/assertions.h,-UNDEBUG>")
+    if(MSVC)
+        target_compile_options(mfq-cuda-test-cases PRIVATE /EHsc /utf-8)
+    endif()
+
     function(mfq_add_cuda_test target source)
         add_executable(${target} ${source})
         mfq_configure_cuda_backend_target(${target})
@@ -648,7 +669,7 @@ if(BUILD_TESTING)
         target_link_options(tyloinfer-cuda-qsa-state-test PRIVATE "-Wl,--wrap=cudaHostAlloc")
         mfq_configure_cuda_engine_target(tyloinfer-cuda-qsa-state-test)
         target_compile_definitions(tyloinfer-cuda-qsa-state-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-        target_link_libraries(tyloinfer-cuda-qsa-state-test PRIVATE mfq-cuda-engine)
+        target_link_libraries(tyloinfer-cuda-qsa-state-test PRIVATE mfq-cuda-test-cases mfq-cuda-engine)
         add_test(NAME tyloinfer-cuda-qsa-state-test COMMAND tyloinfer-cuda-qsa-state-test
             ${CMAKE_CURRENT_BINARY_DIR}/qsa-state-test-data)
         set_tests_properties(tyloinfer-cuda-qsa-state-test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
@@ -824,7 +845,7 @@ if(BUILD_TESTING)
     set_tests_properties(tyloinfer-cuda-qsa-ram-prefix-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-qsa-ram-runtime-test)
     target_compile_definitions(tyloinfer-cuda-qsa-ram-runtime-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(tyloinfer-cuda-qsa-ram-runtime-test PRIVATE mfq-cuda-engine)
+    target_link_libraries(tyloinfer-cuda-qsa-ram-runtime-test PRIVATE mfq-cuda-test-cases mfq-cuda-engine)
     add_test(NAME tyloinfer-cuda-qsa-ram-runtime-test COMMAND tyloinfer-cuda-qsa-ram-runtime-test ${CMAKE_CURRENT_BINARY_DIR}/qsa-ram-runtime-ssd-test-data)
     set_tests_properties(tyloinfer-cuda-qsa-ram-runtime-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME mfq-flash-next-rotary-yarn-test COMMAND tyloinfer-cuda-qsa-ram-runtime-test --rotary-yarn-check)

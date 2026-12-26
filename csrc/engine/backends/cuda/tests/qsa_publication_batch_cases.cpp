@@ -1,5 +1,4 @@
-#pragma once
-
+#include "qsa_ram_runtime_cases.h"
 #include "engine/backends/cuda/executor/qsa/ram_cache.h"
 #include "engine/backends/cuda/kernels/attention/qsa/ram.h"
 #include "engine/backends/cuda/native/env.h"
@@ -13,7 +12,7 @@
 #include <string>
 #include <vector>
 
-inline void check_qsa_publication_batch() {
+void qsa_ram_runtime::check_qsa_publication_batch() {
     namespace qsa = tyloinfer::qsa;
     using Cache = tyloi::cuda::QsaRamCache;
     constexpr int count = qsa::ram_inline_publication_capacity + 5, capacity = 16, rows = 2;
