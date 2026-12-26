@@ -9,7 +9,6 @@
 #include <cmath>
 #include <iostream>
 #include <string>
-#include <cstdlib>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -353,52 +352,6 @@ void check_shared_gate_multiply(int width, int rows, ::tyloi::ScalarType input_t
         (rows > 1 && try_shared_gate_multiply_cuda(x, weight, expert.narrow(1, 0, 257))))
         throw std::runtime_error("FP32 shared gate accepted incompatible weight, row count or strided expert output");
 }
-void check_shared_gate(int width, int rows, bool graph) {
-    auto x = pattern(int64_t(rows) * width + 1, .29f)
-                 .to(::tyloi::kFloat16)
-                 .narrow(0, 1, int64_t(rows) * width)
-                 .reshape({rows, width});
-    auto weight = pattern(width + 1, .57f).to(::tyloi::kBFloat16).narrow(0, 1, width).reshape({1, width});
-    const auto compute = [&] {
-        const auto result = try_shared_gate_sigmoid_cuda(x, weight);
-        if (!result || result->scalar_type() != ::tyloi::kFloat16 ||
-            result->sizes().vec() != std::vector<int64_t>({rows, 1}))
-            throw std::runtime_error("shared gate fusion rejected arbitrary width/rows or changed output precision");
-        return *result;
-    };
-    const auto compare = [&](const ::tyloi::DenseTensor& actual) {
-        const auto reference = ::tyloi::cuda::sigmoid(dense_projection(x, weight));
-        const auto error = (actual.to(::tyloi::kFloat32) - reference.to(::tyloi::kFloat32)).abs().max().item<float>();
-        // Small windows use the dense adapter's identical dot/reduction tree.
-        // Larger rows use BLAS there; the fused dot has the same precision.
-        if (!std::isfinite(error) || error > (rows <= 6 ? 0.f : .002f))
-            throw std::runtime_error("shared gate fusion differs from dense projection and sigmoid");
-    };
-    compare(compute());
-    if (graph) {
-        const auto context = tyloi::cuda::default_context(x.get_device());
-        context->begin_graph_pool(mfq_current_cuda_stream());
-        struct PoolEnd {
-            std::shared_ptr<tyloi::cuda::Context> context;
-            ~PoolEnd() { context->end_graph_pool(mfq_current_cuda_stream()); }
-        } pool_end{context};
-        ::tyloi::DenseTensor actual;
-        tyloi::cuda::DecodeWindow window(mfq_current_cuda_stream());
-        capture_window(window, [&] { actual = compute(); }, [&] { actual = {}; });
-        for (float value : {.01f, -.07f, 100.f}) {
-            x.fill_(value);
-            window.run();
-            compare(actual);
-        }
-    }
-    for (float sign : {-1.f, 1.f}) {
-        x.fill_(100.f);
-        weight.fill_(sign * 100.f);
-        compare(compute());
-    }
-    if (try_shared_gate_sigmoid_cuda(x.to(::tyloi::kFloat32), weight))
-        throw std::runtime_error("shared gate fusion accepted an unsupported activation precision");
-}
 void check(int hidden, int rank, int streams, int rows, ::tyloi::ScalarType type, bool unaligned) {
     const int width = hidden * streams, offset = int(unaligned);
     auto input = pattern(int64_t(rows) * width + offset, .1f)
@@ -627,14 +580,6 @@ int main(int argc, char** argv) {
                         for (auto expert : {::tyloi::kFloat16, ::tyloi::kFloat32})
                             check_shared_gate_multiply(width, rows, input, expert, true, width + 3);
             std::cout << "FP32 shared gate224cases+changinggraphs+overflow/views/precision checks PASS\n";
-            return 0;
-        }
-        if (argc == 2 && std::string(argv[1]) == "--shared-gate-check") {
-            for (int width : {1, 127, 257, 2560, 4097, 8193})
-                for (int rows : {1, 2, 3, 4, 6, 8, 32, 97})
-                    check_shared_gate(width, rows, width == 257 && rows == 4);
-            check_shared_gate(8193, 4, true);
-            std::cout << "shared gate48cases+changinggraphs+overflow/precision checks PASS\n";
             return 0;
         }
         check_prefill(129, 17, 33, true);

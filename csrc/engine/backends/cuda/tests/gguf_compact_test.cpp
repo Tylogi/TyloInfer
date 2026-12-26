@@ -409,13 +409,10 @@ int main(int argc, char** argv) {
                         cases);
             return 0;
         }
-        if (argc == 2 && (std::string(argv[1]) == "--async-only" || std::string(argv[1]) == "--async-memory")) {
-            const bool memory = std::string(argv[1]) == "--async-memory";
+        if (argc == 2 && std::string(argv[1]) == "--async-only") {
             int cases = 0;
             for (int format = 144; format <= 151; ++format)
                 for (int m : {2, 3, 4, 8, 32}) {
-                    if (memory && m != 4)
-                        continue;
                     for (int shape = 0; shape < 3; ++shape)
                         for (bool routed : {false, true})
                             for (bool preserve : {false, true}) {

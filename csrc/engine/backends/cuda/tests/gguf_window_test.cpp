@@ -10,7 +10,6 @@
 #include <cstring>
 #include <memory>
 #include <stdexcept>
-#include <string>
 #include <vector>
 
 namespace {
@@ -334,38 +333,35 @@ void check_group_grid_limit(int& cases) {
 }
 } // namespace
 
-int main(int argc, char** argv) try {
+int main() try {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) {
         std::puts("SKIP: CUDA unavailable");
         return 77;
     }
     int cases = 0;
-    const bool affine_only = argc == 2 && std::string(argv[1]) == "--q4-affine-check";
-    if (!affine_only) {
-        for (int columns : {512, 1280, 2048, 3072, 4096, 8192})
-            for (int tokens : {5, 6, 7, 8})
-                for (bool half : {false, true})
-                    run(GGML_TYPE_Q8_0, 33, columns, tokens, half, cases, 2, true, true, false, 2);
-        for (auto format : {GGML_TYPE_Q8_0, GGML_TYPE_Q3_K, GGML_TYPE_IQ4_NL}) {
-            for (int columns : {256, 512, 768, 1280, 4096, 6144, 8192, 10240})
-                for (int rows : {1, 33})
-                    for (int tokens : {1, 2, 3, 4, 5, 6, 7, 8})
-                        for (bool half : {false, true})
-                            for (int prefix : {0, 2})
-                                run(format, rows, columns, tokens, half, cases, prefix);
-            for (int columns : {256, 512, 768, 1280, 4096, 6144, 8192, 10240})
-                for (int tokens : {2, 3, 4})
-                    for (bool half : {false, true})
-                        for (int prefix : {0, 2})
-                            run(format, 33, columns, tokens, half, cases, prefix, false, true);
-        }
-        for (auto format : {GGML_TYPE_Q8_0, GGML_TYPE_IQ4_NL})
-            for (int columns : {32, 128})
+    for (int columns : {512, 1280, 2048, 3072, 4096, 8192})
+        for (int tokens : {5, 6, 7, 8})
+            for (bool half : {false, true})
+                run(GGML_TYPE_Q8_0, 33, columns, tokens, half, cases, 2, true, true, false, 2);
+    for (auto format : {GGML_TYPE_Q8_0, GGML_TYPE_Q3_K, GGML_TYPE_IQ4_NL}) {
+        for (int columns : {256, 512, 768, 1280, 4096, 6144, 8192, 10240})
+            for (int rows : {1, 33})
                 for (int tokens : {1, 2, 3, 4, 5, 6, 7, 8})
                     for (bool half : {false, true})
-                        run(format, 33, columns, tokens, half, cases, 2);
+                        for (int prefix : {0, 2})
+                            run(format, rows, columns, tokens, half, cases, prefix);
+        for (int columns : {256, 512, 768, 1280, 4096, 6144, 8192, 10240})
+            for (int tokens : {2, 3, 4})
+                for (bool half : {false, true})
+                    for (int prefix : {0, 2})
+                        run(format, 33, columns, tokens, half, cases, prefix, false, true);
     }
+    for (auto format : {GGML_TYPE_Q8_0, GGML_TYPE_IQ4_NL})
+        for (int columns : {32, 128})
+            for (int tokens : {1, 2, 3, 4, 5, 6, 7, 8})
+                for (bool half : {false, true})
+                    run(format, 33, columns, tokens, half, cases, 2);
     for (int columns : {256, 512, 768, 1280, 2560, 4096, 6144, 10240})
         for (int rows : {1, 33})
             for (int tokens : {2, 3, 4, 5, 6, 7, 8})
@@ -378,12 +374,6 @@ int main(int argc, char** argv) try {
                                     ggml_row_size(GGML_TYPE_Q4_K, 256), 1, 256, reinterpret_cast<const void*>(16), 2,
                                     reinterpret_cast<void*>(16), false, nullptr))
         throw std::runtime_error("Unaligned Q4 weights selected u32 gathers");
-    if (affine_only) {
-        std::printf("Q4_K whole-Q8-group M2..8 independent FP64/F16-F32/short-long-K/tails/changed-input-weight-Graph "
-                    "cases=%d PASS\n",
-                    cases);
-        return 0;
-    }
     // Complete eight-lane groups cover short, partial-warp and long reductions.
     for (int columns : {256, 512, 768, 1280, 2560, 4096, 6144, 10240})
         for (int rows : {1, 33})

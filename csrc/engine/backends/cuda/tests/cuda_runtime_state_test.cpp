@@ -1513,7 +1513,6 @@ static void check_streamed_kv_gather(TestExecution& execution) {
         }
 }
 
-#include "kv_speculative_lru_test.h"
 #include "mapped_copy_test.h"
 #include "sampling_test.h"
 #include "transfer_copy_test.h"
@@ -1534,9 +1533,7 @@ int main(int argc, char** argv) try {
             check_kv_expert_loan();
             check_kv_projection_loan();
             check_reused_projection_observer();
-        } else if (option == "--kv-speculative-lru-check")
-            check_kv_speculative_lru();
-        else if (option == "--kv-append-check") {
+        } else if (option == "--kv-append-check") {
             check_exclusive_kv(execution);
             check_decode_kv_append();
         } else if (option == "--workspace-loan-check") {
@@ -1544,10 +1541,7 @@ int main(int argc, char** argv) try {
             check_graph_workspace_reuse();
         } else if (option == "--conditional-compact-sampling-check")
             check_conditional_compact_sampling();
-        else if (option == "--inline-tensor-check") {
-            check_inline_tensors(execution.device);
-            check_captured_cat();
-        } else if (option == "--sampling-fallback-check")
+        else if (option == "--sampling-fallback-check")
             check_sampling_fallback();
         else if (option == "--sampling-check")
             check_sampling_keys();

@@ -430,12 +430,6 @@ int main(int argc, char** argv) try {
     tyloi::cuda::Executor executor({}, 0);
     auto execution = executor.enter();
     const auto stream = mfq_get_current_cuda_stream(0);
-    if (argc > 1 && std::string_view(argv[1]) == "--rms-only") {
-        small_window_rms_checks();
-        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
-        ggml_quantize_free();
-        return 0;
-    }
     const auto check = argc == 2 ? std::string_view(argv[1]) : std::string_view{};
     if (check == "--routed-activation-contract") {
         tyloi::cuda::test::verify_routed_activation_contract();
@@ -515,20 +509,12 @@ int main(int argc, char** argv) try {
         ggml_quantize_free();
         return 0;
     }
-    if (check == "--quad-storage-check" || check == "--quad-token-vector-check" ||
-        check == "--q2-packed-affine-check" || check == "--quad-decode-check") {
-        if (check == "--quad-storage-check") {
-            std::cout.setf(std::ios::unitbuf);
-            gguf_storage_test::run_quad_compute_storage();
-            gguf_storage_test::run_iq2_fractional_cpu_reference();
-            gguf_storage_test::run_quad_token_vectors();
-            gguf_storage_test::run_q2_packed_affine();
-        } else if (check == "--quad-token-vector-check")
-            gguf_storage_test::run_quad_token_vectors();
-        else if (check == "--q2-packed-affine-check")
-            gguf_storage_test::run_q2_packed_affine();
-        else
-            gguf_storage_test::run_quad_decode_views();
+    if (check == "--quad-storage-check") {
+        std::cout.setf(std::ios::unitbuf);
+        gguf_storage_test::run_quad_compute_storage();
+        gguf_storage_test::run_iq2_fractional_cpu_reference();
+        gguf_storage_test::run_quad_token_vectors();
+        gguf_storage_test::run_q2_packed_affine();
         TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
         ggml_quantize_free();
         return 0;

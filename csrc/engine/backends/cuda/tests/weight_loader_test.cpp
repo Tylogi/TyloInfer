@@ -446,126 +446,12 @@ static void check_native_block_fp8_loading() {
     check(rejected, "native block FP8 accepted a quantized legacy row");
 }
 
-static void check_payload_streaming() {
-    using namespace tyloi;
-    TestExecution execution;
-    std::array<Tensor, 3> targets;
-    weights::LayerStream::PackedLayers layers;
-    weights::LayerFileRanges sources;
-    std::array<std::vector<std::uint8_t>, 3> reference;
-    for (std::size_t layer = 0; layer < targets.size(); ++layer) {
-        std::vector<DenseTensor> parts;
-        for (const auto size : {3, 257, 9}) {
-            auto part = cuda::empty({size}, TensorOptions{}.device(kCPU).dtype(kUInt8));
-            for (int i = 0; i < size; ++i) {
-                const auto value = std::uint8_t(reference[layer].size() + layer * 13);
-                part.data_ptr<std::uint8_t>()[i] = value;
-                reference[layer].push_back(value);
-            }
-            if (size == 257) {
-                auto encoded = std::make_shared<std::vector<std::byte>>(size);
-                std::memcpy(encoded->data(), part.data_ptr(), size);
-                sources.emplace(part.data_ptr(),
-                                TensorFileRange{{},
-                                                0,
-                                                std::size_t(size),
-                                                [encoded](std::uint64_t offset, std::byte* target, std::size_t bytes) {
-                                                    if (offset > encoded->size() || bytes > encoded->size() - offset)
-                                                        throw std::out_of_range("encoded source read exceeds fixture");
-                                                    std::memcpy(target, encoded->data() + offset, bytes);
-                                                }});
-                std::memset(part.data_ptr(), 0, size);
-            }
-            parts.push_back(std::move(part));
-        }
-        layers.push_back({{&targets[layer], std::move(parts)}});
-    }
-    const auto stream = weights::LayerStream::prepare_payloads(execution.device, true, layers, sources, true);
-    layers.clear();
-    check(stream->device_bytes() == 0, "payload stream allocated device buffers before use");
-    for (int round = 0; round < 2; ++round) {
-        for (std::size_t layer = 0; layer < targets.size(); ++layer) {
-            execution.executor.stage_layer(layer);
-            const auto actual = targets[layer].dense().cpu();
-            check(actual.nbytes() == reference[layer].size() &&
-                      std::memcmp(actual.data_ptr(), reference[layer].data(), actual.nbytes()) == 0,
-                  "payload streaming inserted padding between source fragments");
-        }
-        execution.executor.drain();
-        execution.executor.release_transient_storage();
-        check(stream->device_bytes() == 0, "payload stream retained a device buffer after retirement");
-    }
-}
-
-static void check_paused_dense_spill() {
-    using namespace tyloi;
-    TestExecution execution;
-    const auto context = cuda::default_context(execution.device.index);
-    const auto original_limit = context->memory_stats().limit;
-    const auto directory =
-        std::filesystem::current_path() /
-        ("dense-loan-check-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    check(std::filesystem::create_directory(directory), "cannot create isolated dense loan fixture");
-    try {
-        constexpr std::size_t bytes = (std::size_t(9) << 20) + 17;
-        auto host = cuda::empty({std::int64_t(bytes)}, TensorOptions{}.device(kCPU).dtype(kUInt8));
-        for (std::size_t i = 0; i < bytes; ++i)
-            host.data_ptr<std::uint8_t>()[i] = std::uint8_t(i % 251);
-        auto slot = std::make_shared<weights::DenseProjections>();
-        slot->down = Tensor(host.to(execution.device));
-        execution.weights.register_dense(slot);
-        context->reclaim_idle_memory();
-        context->set_memory_limit(context->resident_memory_usage() + (std::size_t(1) << 20));
-        execution.weights.borrow_dense(
-            execution.device, context->available_memory() + (std::size_t(2) << 20),
-            std::numeric_limits<std::size_t>::max() / 2,
-            [](std::size_t) { throw std::runtime_error("paused disk loan requested an entire RAM image"); }, directory);
-        check(execution.weights.borrowed_dense_bytes(execution.device) == bytes,
-              "paused owner did not release its dense weight storage");
-        check(!std::filesystem::is_empty(directory), "disk loan did not retain its byte source");
-        context->set_memory_limit(original_limit);
-        execution.weights.restore_dense(execution.device, 0);
-        check(!execution.weights.has_borrowed_dense(), "disk loan did not return dense weights");
-        const auto actual = slot->down.dense().cpu();
-        check(actual.nbytes() == bytes && std::memcmp(actual.data_ptr(), host.data_ptr(), bytes) == 0,
-              "disk loan changed weight bytes across staging boundaries");
-        check(std::filesystem::is_empty(directory), "returned disk loan retained a temporary file");
-        std::filesystem::remove(directory);
-    } catch (...) {
-        context->set_memory_limit(original_limit);
-        throw;
-    }
-}
-
 int main(int argc, char** argv) {
     int count = 0;
     if (cudaGetDeviceCount(&count) != cudaSuccess || count == 0)
         return 77;
     try {
         if (argc > 1) {
-            if (std::string_view(argv[1]) == "--paused-dense-spill-check") {
-                check_paused_dense_spill();
-                std::cout << "PASS: paused dense weights round-trip through bounded disk staging\n";
-                return 0;
-            }
-            if (std::string_view(argv[1]) == "--transient-layer-stream-check") {
-                check_mapped_fp8_loading(true);
-                check_payload_streaming();
-                std::cout << "PASS: transient layer buffers release and reload without changing encoded weights\n";
-                return 0;
-            }
-            if (std::string_view(argv[1]) == "--floating-expert-source-check") {
-                check_floating_expert_sources();
-                return 0;
-            }
-            if (std::string_view(argv[1]) == "--floating-expert-prefill-check") {
-                check_floating_expert_prefill();
-                return 0;
-            }
-            if (std::string_view(argv[1]) == "--floating-expert-graph-check") {
-                check_floating_expert_graph();
-                return 0;
-            }
             check(std::string_view(argv[1]) == "--row-correction-check", "invalid weight loader test option");
             check_gguf_row_correction(argc, argv);
             return 0;

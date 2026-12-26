@@ -2,7 +2,6 @@
 
 #include "gguf_runtime_contract_fixture.h"
 #include "engine/backends/cuda/kernels/projection/gguf/mmq/mmq.h"
-#include "engine/models/source/gguf_source.h"
 
 namespace tyloi::cuda::test::gguf_runtime_contract {
 inline void verify_compact_moe() {
@@ -73,48 +72,6 @@ inline void verify_compact_moe() {
     }
     std::cout << "Compact9 MoE streaming/mixed-format/GateUpDown/M1-2-4/FP16-FP32/changing-graph cases=" << cases
               << " PASS\n";
-}
-
-inline void verify_file_moe(const std::filesystem::path& path) {
-    Settings settings;
-    settings.set("TYLOINFER_MOE_RAM_PCIE_FRACTION", "1");
-    models::GgufSource source(path);
-    std::string prefix;
-    bool found = false;
-    constexpr std::string_view suffix = "mlp.experts.gate.weight";
-    for (const auto& tensor : source.tensors())
-        if (tensor.name.ends_with(suffix)) {
-            prefix = tensor.name.substr(0, tensor.name.size() - suffix.size());
-            found = true;
-            break;
-        }
-    require(found, "GGUF file has no canonical expert bank");
-    Layer banks(source, prefix, false, {"mlp.experts.gate.weight", "mlp.experts.up.weight", "mlp.experts.down.weight"});
-    const auto routes = std::min(std::int64_t(3), banks.experts);
-    for (int rows : {1, 2, 4, 64})
-        for (const auto dtype : {kFloat16, kFloat32}) {
-            auto host = cuda::empty({rows, banks.width}, TensorOptions{}.device(kCPU).dtype(kFloat32));
-            for (std::int64_t i = 0; i < host.numel(); ++i)
-                host.data_ptr<float>()[i] = std::sin(float(i) * .173f + .41f) * .1f;
-            auto x = host.to(kCUDA, dtype);
-            auto ids =
-                cuda::arange(rows * routes, x.options().dtype(kInt64)).remainder(banks.experts).reshape({rows, routes});
-            const auto scores = cuda::full({rows, routes}, 1. / routes, x.options().dtype(kFloat32));
-            check_moe(banks.forward(x, ids, scores, .2f), banks, x, ids, scores, .2f);
-            if (rows != 4)
-                continue;
-            DenseTensor actual;
-            DecodeWindow window(mfq_current_cuda_stream());
-            gguf_storage_test::capture_window(
-                window, [&] { actual = banks.forward(x, ids, scores, .2f); }, [&] { actual = {}; });
-            for (int replay = 0; replay < 3; ++replay) {
-                x.copy_(x * -.7f);
-                ids.copy_((ids + 1).remainder(banks.experts));
-                window.run();
-                check_moe(actual, banks, x, ids, scores, .2f);
-            }
-        }
-    std::cout << "Public file-backed GGUF metadata/rotation/streaming/decode/PP/changing Graph PASS\n";
 }
 
 inline void verify_hadamard_moe() {

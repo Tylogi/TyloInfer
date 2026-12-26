@@ -810,7 +810,7 @@ void check_independent_gdn_decode() {
 
 } // namespace
 
-int main(int argc, char** argv) try {
+int main() try {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
         std::cout << "recurrent mixer ops: no CUDA device\n";
@@ -819,22 +819,6 @@ int main(int argc, char** argv) try {
     tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
     auto scope = executor.enter();
 
-    if (argc == 2 && std::string(argv[1]) == "--rms-input-check") {
-        check_rms_input_conversion();
-        return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--residual-input-check") {
-        check_residual_input_conversion();
-        return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--conv-decode-check") {
-        check_f32_convolution_decode();
-        return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--packed-prefill-check") {
-        check_packed_gdn_prefill();
-        return 0;
-    }
     check_rms_input_conversion();
     check_residual_input_conversion();
     check_f32_convolution_decode();

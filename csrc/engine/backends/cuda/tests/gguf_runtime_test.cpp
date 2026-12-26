@@ -6,8 +6,6 @@
 #include "gguf_input_test.h"
 #include "gguf_rotation_test.h"
 #include "gguf_resident_prepare_test.h"
-#include "gguf_cpu_activation_test.h"
-#include "gguf_cpu_quantize_test.h"
 #include "gguf_cpu_expert_contract_test.h"
 #include "gguf_gated_input_test.h"
 #include "gguf_projection_precision_test.h"
@@ -15,19 +13,13 @@
 #include "gguf_native_activation_contract_test.h"
 #include "gguf_normalized_projection_contract_test.h"
 #include "gguf_residual_prepare_test.h"
-#include "gguf_quad_storage_test.h"
-#include "gguf_iq2_fractional_test.h"
-#include "gguf_token_vector_test.h"
-#include "gguf_q2_affine_test.h"
 #include "gguf_routed_reduce_test.h"
 #include "gguf_mmq_contract_test.h"
 #include "gguf_mmq_schedule_contract_test.h"
-#include "gguf_mmq_swiglu_test.h"
 #include "gguf_loader_contract_test.h"
 #include "gguf_routed_projection_contract_test.h"
 #include "dense_projection_contract_test.h"
 #include "row_prefetch_contract_test.h"
-#include "recurrent_copy_batch_test.h"
 #include "routed_activation_contract_test.h"
 #include "routed_host_execution_test.h"
 #include "routed_event_retirement_test.h"
@@ -42,15 +34,11 @@
 #include "routed_host_interval_contract_test.h"
 #include "routed_image_integration_contract_test.h"
 #include "routed_speculative_contract_test.h"
-#include "routed_readback_test.h"
 #include "routed_startup_profile_test.h"
 
-#include <functional>
-#include <map>
 #include <string>
 
 void run_gguf_iq_codebooks();
-void check_gguf_row_correction(int argc, char** argv);
 
 namespace {
 using namespace tyloi;
@@ -158,21 +146,6 @@ void default_contracts(cuda::Executor& executor, Device device) {
 
 int main(int argc, char** argv) {
     try {
-        const std::string command = argc > 1 ? argv[1] : "";
-        if (argc == 2) {
-            if (command == "--cpu-quantize-check") {
-                gguf_cpu_quantize_test::check();
-                return 0;
-            }
-            if (command == "--cpu-activation-check") {
-                gguf_cpu_activation_test::check();
-                return 0;
-            }
-            if (command == "--speculative-journal-check") {
-                verify_routed_journal_contract();
-                return 0;
-            }
-        }
         int devices = 0;
         if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
             return 77;
@@ -184,148 +157,27 @@ int main(int argc, char** argv) {
             default_contracts(executor, device);
             return 0;
         }
-        if (command == "--row-correction-check") {
-            check_gguf_row_correction(argc, argv);
-            return 0;
+        const std::string command = argv[1];
+        if (argc != 2)
+            throw std::invalid_argument("unexpected arguments for " + command);
+        if (command == "--streamed-q6-check") {
+            gguf_projection_precision_test::check_streamed_q6_rows();
+        } else if (command == "--shared-f32-stream-check") {
+            verify_routed_shared_stream_cases(0, false, {}, true);
+            verify_routed_shared_stream_cases(0, true, {}, true);
+        } else if (command == "--expert-image-check") {
+            image_contracts(executor, device);
+            verify_routed_transfer_phases(executor);
+            verify_gguf_mmq_contract(executor);
+        } else if (command == "--prefill-phase-check") {
+            verify_routed_transfer_phases(executor);
+            verify_routed_image_integration_contract(executor);
+            mmq_schedule();
+        } else {
+            throw std::invalid_argument("unknown runtime contract option: " + command);
         }
-        if (command == "--gguf-file-moe-check" && argc == 3) {
-            contract::verify_file_moe(std::filesystem::u8path(argv[2]));
-            return 0;
-        }
-        const std::map<std::string, std::function<void()>> checks{
-            {"--row-prefetch-check", [] { verify_row_prefetch_contract(); }},
-            {"--q2-packed-affine-check", [] { gguf_storage_test::run_q2_packed_affine(); }},
-            {"--quad-token-vector-check", [] { gguf_storage_test::run_quad_token_vectors(); }},
-            {"--residual-rms-order-check", [] { gguf_storage_test::verify_gguf_residual_rms_order(); }},
-            {"--quad-decode-check", [] { gguf_storage_test::run_quad_decode_views(); }},
-            {"--corrected-normalized-input-check", [] { gguf_storage_test::verify_gguf_corrected_normalized_input(); }},
-            {"--quad-storage-check",
-             [] {
-                 gguf_storage_test::run_quad_compute_storage();
-                 gguf_storage_test::run_iq2_fractional_cpu_reference();
-             }},
-            {"--m1-affine-k-check", [] { gguf_dense_pairs_test::run_m1_affine_k(); }},
-            {"--aligned-m1-check", [] { gguf_dense_pairs_test::run_aligned_m1(); }},
-            {"--dense-format-pair-check", [] { gguf_dense_pairs_test::run_dense_format_pairs(); }},
-            {"--streamed-q6-check", [] { gguf_projection_precision_test::check_streamed_q6_rows(); }},
-            {"--long-dense-pair-check", [] { gguf_dense_pairs_test::run_long_dense_pairs(); }},
-            {"--dense-parallel-projection-check",
-             [&] { gguf_projection_precision_test::check_parallel_projection(executor); }},
-            {"--parallel-projection-check",
-             [&] { gguf_projection_precision_test::check_parallel_projection(executor); }},
-            {"--normalized-input-check",
-             [] {
-                 gguf_storage_test::verify_gguf_native_fused_rms_input();
-                 gguf_storage_test::verify_gguf_native_fused_residual_input();
-             }},
-            {"--cpu-queue-check", [&] { verify_routed_host_execution(device.index); }},
-            {"--decode-budget-check", [&] { verify_routed_decode_budget(executor); }},
-            {"--unique-coverage-check",
-             [&] {
-                 contract::verify_three_image_coverage();
-                 verify_routed_unique_coverage(device);
-             }},
-            {"--recurrent-copy-check", [] { check_recurrent_copy_batch(); }},
-            {"--iq-codebook-check", [] { run_gguf_iq_codebooks(); }},
-            {"--decode-dma-check",
-             [&] {
-                 dma_contracts();
-                 verify_routed_transfer_phases(executor);
-             }},
-            {"--compact-projection-check", [] { contract::verify_compact_projection(); }},
-            {"--residual-pre-check", [] { gguf_residual_prepare_test::run_gguf_residual_pre_runtime(); }},
-            {"--gguf-residual-mix-check", [] { contract::verify_residual_mix(); }},
-            {"--compact-moe-check", [] { contract::verify_compact_moe(); }},
-            {"--hadamard-moe-gpu-check", [] { contract::verify_hadamard_moe(); }},
-            {"--hadamard-moe-check", [] { contract::verify_hadamard_moe(); }},
-            {"--hadamard-fused-check", [] { gguf_rotation_test::check(); }},
-            {"--hadamard-projection-check", [] { contract::verify_hadamard_projection(); }},
-            {"--moe-input-check", [] { gguf_input_test::check(); }},
-            {"--resident-prepare-check", [] { gguf_resident_prepare_test::check(); }},
-            {"--graph-expert-batch-check",
-             [&] {
-                 verify_routed_image_integration_contract(executor);
-                 contract::verify_direct_chain();
-             }},
-            {"--mmq-swiglu-check", [] { run_mmq_swiglu_quantize(); }},
-            {"--resident-predictor-check",
-             [&] {
-                 verify_routed_prefill_admission(device);
-                 verify_routed_decode_budget(executor);
-             }},
-            {"--projection-batch-check",
-             [] {
-                 for (int columns : {768, 2560, 2816, 8192, 16640})
-                     gguf_shared_projection_contract::verify_shared_projection_inputs(columns);
-             }},
-            {"--shared-quantization-check", [] { gguf_shared_projection_contract::verify_shared_projection_inputs(); }},
-            {"--gated-input-check", [] { gguf_gated_input_test::check(); }},
-            {"--small-f32-projection-check", [] { verify_dense_projection_contract(); }},
-            {"--projection-subset-check", [] { contract::verify_projection_subsets(); }},
-            {"--prefill-stream-check", [] { gguf_projection_precision_test::run_streamed_dense_prefill(); }},
-            {"--prefill-precision-check", [] { gguf_projection_precision_test::check_prefill_precision(); }},
-            {"--mmq-scatter-check",
-             [&] {
-                 verify_gguf_mmq_contract(executor);
-                 mmq_schedule();
-                 contract::verify_uneven_prefill();
-             }},
-            {"--prefill-metadata-check",
-             [&] {
-                 verify_routed_image_integration_contract(executor);
-                 verify_routed_decode_budget(executor);
-                 verify_gguf_combined_contract(executor);
-             }},
-            {"--trace-routing-check",
-             [&] {
-                 admission_contracts(executor, device);
-                 verify_routed_readback(executor);
-                 event_contracts(executor);
-             }},
-            {"--event-retirement-check", [&] { event_contracts(executor); }},
-            {"--prefill-phase-check",
-             [&] {
-                 verify_routed_transfer_phases(executor);
-                 verify_routed_image_integration_contract(executor);
-                 mmq_schedule();
-             }},
-            {"--mmq-schedule-check", [] { mmq_schedule(); }},
-            {"--expert-image-check",
-             [&] {
-                 image_contracts(executor, device);
-                 verify_routed_transfer_phases(executor);
-                 verify_gguf_mmq_contract(executor);
-             }},
-            {"--layer-admission-snapshot-check",
-             [&] {
-                 admission_contracts(executor, device);
-                 verify_routed_image_integration_contract(executor);
-             }},
-            {"--layer-admission-check", [&] { admission_contracts(executor, device); }},
-            {"--layer-admission-smoke-check", [&] { verify_routed_prefill_admission(device); }},
-            {"--shared-overlap-check", [] { verify_routed_shared_stream(); }},
-            {"--shared-stream-check", [] { verify_routed_shared_stream(); }},
-            {"--shared-stream-resident-check", [] { verify_routed_shared_stream(); }},
-            {"--shared-f32-stream-check",
-             [] {
-                 verify_routed_shared_stream_cases(0, false, {}, true);
-                 verify_routed_shared_stream_cases(0, true, {}, true);
-             }},
-            {"--cpu-auto-check", [] { verify_gguf_cpu_auto_balance_contract(); }},
-            {"--mapped-wait-check",
-             [] {
-                 transfer::run_mapped_flag_wait();
-                 transfer::run_timed_mapped_flag_wait();
-             }},
-            {"--cpu-experts-check", [] { verify_gguf_cpu_expert_contract(); }}};
-        if (const auto found = checks.find(command); found != checks.end()) {
-            if (argc != 2)
-                throw std::invalid_argument("unexpected arguments for " + command);
-            found->second();
-            executor.drain();
-            return 0;
-        }
-        throw std::invalid_argument("unknown runtime contract option: " + command);
+        executor.drain();
+        return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

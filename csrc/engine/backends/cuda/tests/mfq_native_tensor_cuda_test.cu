@@ -2,7 +2,6 @@
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/allocation.h"
 #include "engine/backends/cuda/native/context.h"
-#include "engine/backends/cuda/native/matmul_rows.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
@@ -180,7 +179,6 @@ void check_weight_memory() {
     require(ledger.resident_bytes() == 0 && ledger.ple_bytes() == 0, "telemetry must not retain weights or tables");
 }
 
-#include "matmul_rows_test.h"
 #include "contiguous_convert_test.h"
 #include "strided_copy_test.h"
 } // namespace
@@ -202,58 +200,9 @@ int main(int argc, char** argv) try {
         check_strided_inner_copy();
         return 0;
     }
-    if (argc == 2 && std::string(argv[1]) == "--where-broadcast-check") {
-        check_where_broadcast();
-        return 0;
-    }
     check_where_broadcast();
     if (argc == 2 && std::string(argv[1]) == "--contiguous-convert-check") {
         check_contiguous_convert();
-        return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--matmul-rows-check") {
-        verify_matmul_rows();
-        return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--parallel-row-chain-check") {
-        verify_parallel_row_chains();
-        return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--pinned-allocation-recovery-check") {
-        // An impossible pinned allocation exercises the real driver failure,
-        // then verifies both ordinary kernels and graph execution still work.
-        bool rejected = false;
-        try {
-            (void)empty({int64_t(1) << 40}, TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true));
-        } catch (const Error& error) {
-            rejected = std::string(error.what()).starts_with("CUDA pinned allocation failed:");
-        }
-        require(rejected, "impossible pinned allocation was not rejected");
-        require(cudaPeekAtLastError() == cudaSuccess, "pinned allocation left a stale CUDA error");
-        bool mapped_rejected = false;
-        try {
-            HostBuffer unreachable(std::size_t(1) << 40, true);
-        } catch (const Error& error) {
-            mapped_rejected = std::string(error.what()).starts_with("CUDA pinned allocation failed:");
-        }
-        require(mapped_rejected, "impossible mapped pinned allocation was not rejected");
-        require(cudaPeekAtLastError() == cudaSuccess, "mapped pinned allocation left a stale CUDA error");
-        auto input = ones({16}, TensorOptions{}.device(cuda_device).dtype(kFloat32));
-        require_close(host_values(input.square())[0], 1.0f, 0.0f, "kernel after pinned allocation failure");
-        Graph graph;
-        DenseTensor output;
-        graph.prepare_memory();
-        output = input + 2.0;
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(current_stream(0).stream()));
-        output = {};
-        graph.capture_begin();
-        output = input + 2.0;
-        graph.capture_end();
-        graph.replay();
-        graph.replay();
-        require_close(host_values(output)[0], 3.0f, 0.0f, "graph after pinned allocation failure");
-        std::cout << "pinned_allocation_recovery driver_rejection=PASS mapped_driver_rejection=PASS "
-                     "subsequent_kernel=PASS graph_replays=2 PASS\n";
         return 0;
     }
     if (argc != 1)

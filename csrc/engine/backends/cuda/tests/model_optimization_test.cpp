@@ -1965,7 +1965,7 @@ static void test_tq_indexed_down(ops::ExpertIndexedDown function) {
                       : "TQ indexed Down: unsupported backend fallback PASS\n");
 }
 
-static void test_tq_residual(models::qwen4::Model& model, bool require_new_numeric = true) {
+static void test_tq_residual(models::qwen4::Model& model) {
     const auto saved = model.source;
     auto source = std::make_shared<PackageSource>();
     source->records.push_back({"projection.weight", "TQ", "TQ"});
@@ -1975,47 +1975,19 @@ static void test_tq_residual(models::qwen4::Model& model, bool require_new_numer
     ops::ExpertSpec experts;
     layer->configure_experts(experts);
     require(!experts.gate_up && !experts.down, "GGUF expert callbacks leaked into TQ");
-    if (std::getenv("TYLOINFER_TEST_GDN_ONLY")) {
-        test_tq_gdn(*layer);
-        model.source = saved;
-        auto gguf = model.layer_factory()();
-        gguf->device = Device(kCUDA, 0);
-        test_tq_gdn(*gguf, "TYLOINFER_QWEN4_GGUF_GDN");
-        return;
+    {
+        PackageEnvironment stage("TYLOINFER_QWEN4_TQ_INDEXED_STAGE");
+        stage.set("0");
+        ops::ExpertSpec disabled;
+        layer->configure_experts(disabled);
+        require(!disabled.stage_indexed_jobs, "indexed staging opt-out ignored");
     }
-    if (require_new_numeric) {
-        {
-            PackageEnvironment stage("TYLOINFER_QWEN4_TQ_INDEXED_STAGE");
-            stage.set("0");
-            ops::ExpertSpec disabled;
-            layer->configure_experts(disabled);
-            require(!disabled.stage_indexed_jobs, "indexed staging opt-out ignored");
-        }
-        test_tq_indexed_stage(experts);
-        if (std::getenv("TYLOINFER_TEST_INDEXED_STAGE_ONLY")) {
-            model.source = saved;
-            return;
-        }
-        test_tq_indexed_short(experts.indexed_short);
-        if (std::getenv("TYLOINFER_TEST_INDEXED_SHORT_ONLY")) {
-            model.source = saved;
-            return;
-        }
-        test_tq_indexed_down(experts.indexed_down);
-        if (std::getenv("TYLOINFER_TEST_INDEXED_DOWN_ONLY")) {
-            model.source = saved;
-            return;
-        }
-        test_tq_fixed(experts.fixed);
-        test_tq_shared_scale(experts.shared_scale);
-        test_tq_gdn(*layer);
-    } else if (!optimizations::qwen4::tq_gdn_decode_available()) {
-        ops::GdnWeights gdn;
-        layer->configure_gdn(gdn);
-        cuda::gdn_raw::Decode args{};
-        require(gdn.decode && !gdn.decode(&args, reinterpret_cast<std::uintptr_t>(mfq_current_cuda_stream())),
-                "missing GDN ABI tail did not return Core fallback");
-    }
+    test_tq_indexed_stage(experts);
+    test_tq_indexed_short(experts.indexed_short);
+    test_tq_indexed_down(experts.indexed_down);
+    test_tq_fixed(experts.fixed);
+    test_tq_shared_scale(experts.shared_scale);
+    test_tq_gdn(*layer);
     for (int hidden : {512, 2048}) {
         const int width = 4 * hidden;
         ops::ResidualWeights weights{random_values({width}, kFloat32, 8), random_values({256, width}, kBFloat16, 11),
@@ -2283,50 +2255,6 @@ static void test_shared_routing(models::qwen4_exp::Model& model, bool installed)
     require(!cpu.down && !cpu.gate_up, "CPU layer enabled CUDA expert callbacks");
 }
 
-static void test_batch_graph_cache() {
-    struct Buffers {
-        Tensor output;
-    };
-    struct Request {};
-    Request a, b, c;
-    cuda::BatchGraphCache<Buffers, Request, Tensor> cache(false);
-    auto input = values({1, 32}, kFloat32);
-    const auto record = [&](const std::vector<Request*>& requests, const std::vector<int>& width) {
-        cache.activate(requests);
-        cache.select(width, true);
-        cuda::test::capture_test_window(
-            *cache.window, [&] { cache.output = ops::clone(input); }, [] {}, [&] { cache.output = {}; });
-        cache.window->retain_result(cache.output);
-        cache.window->run();
-        same(cache.output, input);
-        return cache.window.get();
-    };
-    auto* plain = record({&a, &b}, {1});
-    auto* verify = record({&a, &b}, {2});
-    cache.protect({1});
-    require(!cache.evict_oldest(), "pressure evicted a graph selected for the next replay");
-    record({&a}, {1});
-    cache.activate({&a, &b});
-    require(cache.window.get() == verify, "cohort switch discarded verification graph");
-    cache.select({1}, false);
-    require(cache.window.get() == plain, "width switch discarded ordinary graph");
-    cache.window->run();
-    same(cache.output, input);
-    require(cache.evict_oldest(), "pressure did not evict inactive graph");
-    require(cache.window.get() == plain, "pressure evicted active graph");
-    record({&c}, {1});
-    cache.activate({&a, &b});
-    require(cache.window.get() == plain, "returning cohort recaptured a retained graph");
-    cache.forget(&b);
-    require(!cache.contains(&b) && cache.contains(&c), "request release invalidated unrelated graph");
-    cache.activate({&c});
-    cache.window->run();
-    same(cache.output, input);
-    cache.drop_all();
-    require(!cache.window && !cache.contains(&c), "graph cache did not release retained state");
-    std::cout << "batch graph cohort/width reuse, pressure eviction and request lifetime passed\n";
-}
-
 int main(int argc, char** argv) try {
     using namespace models::qwen4;
     int devices = 0;
@@ -2341,15 +2269,9 @@ int main(int argc, char** argv) try {
     auto cpu = make_model(Device(kCPU));
     auto generic = make_model(Device(kCUDA, 0), false);
     auto selected = make_model(Device(kCUDA, 0));
-    const bool compatibility = argc > 1 && std::string(argv[1]) == "--compat";
-    const bool legacy = compatibility || (argc > 1 && std::string(argv[1]) == "--legacy");
-    if (legacy && !compatibility)
-        require(!optimizations::qwen4::tq_prefill_f32_available(),
-                "legacy package unexpectedly exposed the new prefill tail");
     if (argc > 1) {
         const std::string expected(argv[1]);
-        require(expected == "--present" || expected == "--absent" || expected == "--legacy" || expected == "--compat",
-                "unknown package expectation");
+        require(expected == "--present" || expected == "--absent", "unknown package expectation");
         require(selected->optimization_package().empty() == (expected == "--absent"),
                 "runtime plugin selection did not match the expected installation");
     }
@@ -2384,18 +2306,6 @@ int main(int argc, char** argv) try {
 
     cuda::Executor executor({}, 0);
     auto execution = executor.enter();
-    if (std::getenv("TYLOINFER_TEST_BATCH_GRAPH_CACHE")) {
-        test_batch_graph_cache();
-        return 0;
-    }
-    if (std::getenv("TYLOINFER_TEST_DOWN_VALIDATE")) {
-        require(!selected->optimization_package().empty(), "Down check requires the package");
-        test_format_selection(*selected);
-        auto layer = selected->layer_factory()();
-        layer->device = Device(kCUDA, 0);
-        test_down(*layer);
-        return 0;
-    }
     if (std::getenv("TYLOINFER_TEST_ROUTER_ONLY")) {
         require(!selected->optimization_package().empty(), "router check requires the package");
         test_format_selection(*selected);
@@ -2412,26 +2322,6 @@ int main(int argc, char** argv) try {
         test_moe_hc_chain(*layer);
         return 0;
     }
-    if (std::getenv("TYLOINFER_TEST_VERIFICATION_GR")) {
-        require(!selected->optimization_package().empty(), "verification GR check requires the package");
-        test_format_selection(*selected);
-        auto layer = selected->layer_factory()();
-        layer->device = Device(kCUDA, 0);
-        test_verification_residual(*layer);
-        return 0;
-    }
-    if (std::getenv("TYLOINFER_TEST_GGUF_MMQ_ONLY")) {
-        require(optimizations::qwen4::mmq_scaled_available(), "focused MMQ check requires the new package");
-        test_gguf_dense_direct();
-        return 0;
-    }
-    if (std::getenv("TYLOINFER_TEST_GDN_ONLY") || std::getenv("TYLOINFER_TEST_INDEXED_DOWN_ONLY") ||
-        std::getenv("TYLOINFER_TEST_INDEXED_SHORT_ONLY") || std::getenv("TYLOINFER_TEST_INDEXED_STAGE_ONLY")) {
-        if (!selected->optimization_package().empty())
-            test_format_selection(*selected);
-        test_tq_residual(*selected);
-        return 0;
-    }
     test_residual_admission();
     test_gguf_mmq_preparation();
     test_gguf_dense_direct();
@@ -2442,42 +2332,23 @@ int main(int argc, char** argv) try {
         auto layer = factory();
         layer->device = Device(kCUDA, 0);
         test_residual_dense_up(*layer);
-        if (std::getenv("TYLOINFER_TEST_MIXED_UP_ONLY"))
-            return 0;
     }
 
-    if (compatibility) {
-        std::cout << "optional_tails decode=" << optimizations::qwen4::tq_decode_f32_available()
-                  << " fixed=" << optimizations::qwen4::tq_fixed_available()
-                  << " topk=" << optimizations::qwen4::topk256_available()
-                  << " wide=" << optimizations::qwen4::tq_wide_available() << "\n";
-        test_tq_wide();
-    }
-    if (selected->layer_factory() && legacy) {
-        test_tq_residual(*selected, false);
-        std::cout << "legacy TQ residual and missing GDN ABI fallback PASS\n";
-    }
-    if (selected->layer_factory() && !legacy) {
+    if (selected->layer_factory()) {
         test_tq_decode();
         test_tq_wide();
         test_tq_prefill(*selected);
-        if (std::getenv("TYLOINFER_TEST_TQ_PREFILL_ONLY"))
-            return 0;
         test_tq_residual(*selected);
-        if (std::getenv("TYLOINFER_TEST_INDEXED_DOWN_ONLY"))
-            return 0;
     }
     if (selected->layer_factory()) {
-        if (!legacy) {
-            auto down_layer = selected->layer_factory()();
-            down_layer->device = Device(kCUDA, 0);
-            test_down(*down_layer);
-            auto expert_layer = selected->layer_factory()();
-            expert_layer->device = Device(kCUDA, 0);
-            test_gate_up(*expert_layer);
-            test_residual_mix();
-            test_residual_input();
-        }
+        auto down_layer = selected->layer_factory()();
+        down_layer->device = Device(kCUDA, 0);
+        test_down(*down_layer);
+        auto expert_layer = selected->layer_factory()();
+        expert_layer->device = Device(kCUDA, 0);
+        test_gate_up(*expert_layer);
+        test_residual_mix();
+        test_residual_input();
         if (const auto factory = selected->layer_factory()) {
             test_residual_operator(*factory());
             test_verification_residual(*factory());

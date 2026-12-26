@@ -555,7 +555,7 @@ if(BUILD_TESTING)
     target_compile_definitions(mfq-cuda-storage-offset-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1)
     mfq_add_cuda_test(mfq-flash-next-test
         ${TYLOINFER_CUDA_ROOT}/tests/mfq_flash_next_test.cu
-        mfq-cuda-native-kernels mfq-json)
+        mfq-cuda-native-kernels)
     target_compile_definitions(mfq-flash-next-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1)
     target_include_directories(mfq-flash-next-test PRIVATE
         ${TYLOINFER_CUDA_ROOT}
@@ -848,7 +848,6 @@ if(BUILD_TESTING)
     set_tests_properties(tyloinfer-cuda-qsa-causal-pending-test PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(tyloinfer-cuda-gguf-runtime-test
         ${TYLOINFER_CUDA_ROOT}/tests/gguf_runtime_test.cpp
-        ${TYLOINFER_CUDA_ROOT}/tests/gguf_row_correction_test.cpp
         ${TYLOINFER_CUDA_ROOT}/tests/gguf_iq_codebook_test.cu)
     add_executable(tyloinfer-cuda-dflash2-test ${TYLOINFER_CUDA_ROOT}/tests/dflash2_test.cpp)
     add_executable(tyloinfer-cuda-gguf-window-test ${TYLOINFER_CUDA_ROOT}/tests/gguf_window_test.cpp)

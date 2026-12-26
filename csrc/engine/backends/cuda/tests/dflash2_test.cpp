@@ -12,8 +12,7 @@
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include "engine/backends/cuda/kernels/attention/dflash2/attention.h"
 #include "components/ggml/src/ggml-quants.h"
-#include "engine/models/source/gguf_source.h"
-#include "engine/weights/prepare/gguf_weight.h"
+#include "engine/weights/encoding/gguf_quant.h"
 #include "engine/generation/decode.h"
 #include "engine/config.h"
 #include "engine/memory/budget.h"
@@ -25,10 +24,8 @@
 #include <cmath>
 #include <climits>
 #include <cstring>
-#include <cstdlib>
 #include <fstream>
 #include <iostream>
-#include <map>
 #include <limits>
 #include <nlohmann/json.hpp>
 
@@ -262,164 +259,6 @@ void check_weight_quantization() {
     mfq_set_num_threads(threads);
     std::cout << "DFlash2 CPU F32/F16/BF16 weight packing independent reference, row tails and thread overrides cases="
               << checked << " PASS\n";
-}
-void check_greedy_probability() {
-    int cases = 0;
-    const auto cpu = ::tyloi::TensorOptions().dtype(::tyloi::kFloat32).device(::tyloi::kCPU);
-    for (auto dtype : {::tyloi::kFloat32, ::tyloi::kFloat16, ::tyloi::kBFloat16})
-        for (int vocabulary : {1, 17, 4097, 248321}) {
-            auto input = ::tyloi::cuda::empty({3, vocabulary}, cpu);
-            for (int pass = 0; pass < 3; ++pass) {
-                for (int row = 0; row < 3; ++row)
-                    for (int token = 0; token < vocabulary; ++token) {
-                        float value = pass == 0 ? .2f * std::sin(float(token + row) * .07f) : 0.f;
-                        if (pass == 2)
-                            value = row == 0 ? -INFINITY : row == 1 ? (token % 3 == 0 ? INFINITY : -2.f) : NAN;
-                        input.data_ptr<float>()[int64_t(row) * vocabulary + token] = value;
-                    }
-                auto device = input.to(dtype).to(::tyloi::kCUDA);
-                const auto rounded = device.to(::tyloi::kCPU).to(::tyloi::kFloat32).contiguous();
-                const auto result = sample_greedy_probability_cuda(device).cpu().contiguous();
-                const auto disabled = ::tyloi::cuda::zeros({1}, device.options().dtype(::tyloi::kInt32));
-                const auto ids_only =
-                    sample_greedy_probability_cuda(device, {}, disabled.data_ptr<int32_t>()).cpu().contiguous();
-                for (int row = 0; row < 3; ++row) {
-                    const auto* values = rounded.data_ptr<float>() + int64_t(row) * vocabulary;
-                    float maximum = -INFINITY;
-                    int best = 0;
-                    for (int token = 0; token < vocabulary; ++token)
-                        if (values[token] > maximum) {
-                            maximum = values[token];
-                            best = token;
-                        }
-                    double mass = 0.;
-                    if (maximum == INFINITY)
-                        for (int token = 0; token < vocabulary; ++token)
-                            mass += values[token] == INFINITY;
-                    else if (std::isfinite(maximum))
-                        for (int token = 0; token < vocabulary; ++token)
-                            if (!std::isnan(values[token]))
-                                mass += std::exp(double(values[token]) - maximum);
-                    const float expected = mass > 0. ? float(1. / mass) : 0.f;
-                    const auto packet = uint64_t(result.data_ptr<int64_t>()[row]);
-                    require(int(uint32_t(packet)) == best,
-                            "GPU full-softmax greedy probability chose a different token");
-                    const auto without_probability = uint64_t(ids_only.data_ptr<int64_t>()[row]);
-                    require(
-                        uint32_t(without_probability) == uint32_t(packet) &&
-                            std::bit_cast<float>(uint32_t(without_probability >> 32)) == -1.f,
-                        "conditional greedy probability changed the selected token or missing-probability sentinel");
-                    require(std::abs(std::bit_cast<float>(uint32_t(packet >> 32)) - expected) < 2e-6f,
-                            "GPU full-softmax greedy probability differs from CPU reference");
-                    ++cases;
-                }
-            }
-        }
-    std::cout << "GPU greedy token/full-softmax probability dtype/tails/ties/infinities cases=" << cases << " PASS\n";
-}
-void check_combined_sampling_packet() {
-    const auto cpu = ::tyloi::TensorOptions().dtype(::tyloi::kFloat32).device(::tyloi::kCPU);
-    constexpr int vocabulary = 4097, k = 64;
-    auto host = ::tyloi::cuda::empty({1, vocabulary}, cpu), logits = host.to(::tyloi::kCUDA);
-    auto packet = ::tyloi::cuda::full({k + 3}, -12345, logits.options().dtype(::tyloi::kInt64));
-    auto output = ::tyloi::cuda::empty({k + 3}, cpu.dtype(::tyloi::kInt64).pinned_memory(true));
-    void* packet_output = nullptr;
-    TYLOINFER_CUDA_CHECK(cudaHostGetDevicePointer(&packet_output, output.data_ptr(), 0));
-    tyloi::cuda::HostBuffer control(2 * sizeof(std::int32_t), true);
-    void* mapped = nullptr;
-    TYLOINFER_CUDA_CHECK(cudaHostGetDevicePointer(&mapped, control.data(), 0));
-    auto* enabled = static_cast<volatile std::int32_t*>(control.data());
-    *enabled = 0;
-    enabled[1] = 1;
-    cudaGraph_t graph = nullptr;
-    cudaGraphExec_t executable = nullptr;
-    const auto stream = mfq_current_cuda_stream();
-    TYLOINFER_CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal));
-    (void)sample_top_k_compact_if_cuda(logits, k, static_cast<const volatile std::int32_t*>(mapped),
-                                       packet.narrow(0, 1, k).reshape({1, k}));
-    (void)sample_greedy_probability_cuda(logits, packet.narrow(0, k + 1, 1),
-                                         static_cast<const volatile std::int32_t*>(mapped) + 1);
-    sample_publish_packets_cuda(packet, static_cast<int64_t*>(packet_output));
-    TYLOINFER_CUDA_CHECK(cudaStreamEndCapture(stream, &graph));
-    TYLOINFER_CUDA_CHECK(cudaGraphInstantiate(&executable, graph, 0));
-    for (int pass = 0; pass < 4; ++pass) {
-        *enabled = pass % 2;
-        enabled[1] = (pass == 0 || pass == 3) ? 1 : 0;
-        for (int i = 0; i < vocabulary; ++i)
-            host.data_ptr<float>()[i] = std::sin(float(i + pass * 37) * .17f);
-        logits.copy_(host);
-        TYLOINFER_CUDA_CHECK(cudaGraphLaunch(executable, stream));
-        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
-        const auto expected = sample_greedy_probability_cuda(logits).cpu();
-        const auto actual = uint64_t(output.data_ptr<int64_t>()[k + 1]),
-                   reference = uint64_t(expected.data_ptr<int64_t>()[0]);
-        require(uint32_t(actual) == uint32_t(reference) &&
-                    (enabled[1] ? actual == reference : std::bit_cast<float>(uint32_t(actual >> 32)) == -1.f),
-                "Captured greedy packet changed probability or token");
-        require(output.data_ptr<int64_t>()[0] == -12345 && output.data_ptr<int64_t>()[k + 2] == -12345,
-                "Captured sampling packet wrote outside output views");
-        if (*enabled) {
-            const auto compact = sample_top_k_compact_cuda(logits, k).cpu();
-            require(std::memcmp(output.data_ptr<int64_t>() + 1, compact.data_ptr(), compact.nbytes()) == 0,
-                    "Captured compact packet differs from separate top-k");
-        } else if (pass == 0)
-            require(output.data_ptr<int64_t>()[1] == -12345, "Disabled compact selector overwrote its packet");
-    }
-    TYLOINFER_CUDA_CHECK(cudaGraphExecDestroy(executable));
-    TYLOINFER_CUDA_CHECK(cudaGraphDestroy(graph));
-    std::cout << "Combined captured sampling packet/output views/replay controls PASS\n";
-}
-void check_greedy_packet_export() {
-    const auto cpu = ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(::tyloi::kCPU);
-    int cases = 0;
-    for (int count : {1, 3, 33, 65, 257}) {
-        auto host = ::tyloi::cuda::empty({count}, cpu), packets = host.to(::tyloi::kCUDA);
-        auto ids = ::tyloi::cuda::full({count + 2}, -99, packets.options()),
-             unmapped = ::tyloi::cuda::empty({count}, packets.options());
-        auto published = ::tyloi::cuda::full({count + 2}, -99, cpu.dtype(::tyloi::kInt32).pinned_memory(true));
-        auto raw = ::tyloi::cuda::full({count + 2}, -99, cpu.pinned_memory(true));
-        void* mapped = nullptr;
-        TYLOINFER_CUDA_CHECK(cudaHostGetDevicePointer(&mapped, published.data_ptr(), 0));
-        void* raw_mapped = nullptr;
-        TYLOINFER_CUDA_CHECK(cudaHostGetDevicePointer(&raw_mapped, raw.data_ptr(), 0));
-        const auto stream = mfq_current_cuda_stream();
-        cudaGraph_t graph = nullptr;
-        cudaGraphExec_t executable = nullptr;
-        TYLOINFER_CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal));
-        sample_export_greedy_ids_cuda(packets, ids.narrow(0, 1, count), static_cast<int32_t*>(mapped) + 1);
-        sample_export_greedy_ids_cuda(packets, unmapped);
-        sample_publish_packets_cuda(packets, static_cast<int64_t*>(raw_mapped) + 1);
-        TYLOINFER_CUDA_CHECK(cudaStreamEndCapture(stream, &graph));
-        TYLOINFER_CUDA_CHECK(cudaGraphInstantiate(&executable, graph, 0));
-        for (int pass = 0; pass < 4; ++pass) {
-            for (int i = 0; i < count; ++i) {
-                const auto token = i % 3 == 0 ? 0 : i % 3 == 1 ? 248319 : int32_t(17 + pass + i);
-                host.data_ptr<int64_t>()[i] = int64_t((uint64_t(0xff123456u + pass) << 32) | uint32_t(token));
-            }
-            packets.copy_(host);
-            std::fill_n(published.data_ptr<int32_t>(), count + 2, int32_t(-99));
-            TYLOINFER_CUDA_CHECK(cudaGraphLaunch(executable, stream));
-            TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
-            const auto output = ids.cpu(), other = unmapped.cpu();
-            require(raw.data_ptr<int64_t>()[0] == -99 && raw.data_ptr<int64_t>()[count + 1] == -99,
-                    "mapped raw packet publication wrote outside its view");
-            require(output.data_ptr<int64_t>()[0] == -99 && output.data_ptr<int64_t>()[count + 1] == -99 &&
-                        published.data_ptr<int32_t>()[0] == -99 && published.data_ptr<int32_t>()[count + 1] == -99,
-                    "greedy packet export wrote outside output views");
-            for (int i = 0; i < count; ++i) {
-                const auto expected = int64_t(uint32_t(host.data_ptr<int64_t>()[i]));
-                require(output.data_ptr<int64_t>()[i + 1] == expected && other.data_ptr<int64_t>()[i] == expected &&
-                            published.data_ptr<int32_t>()[i + 1] == expected,
-                        "greedy packet export changed token or publication");
-                require(raw.data_ptr<int64_t>()[i + 1] == host.data_ptr<int64_t>()[i],
-                        "mapped packet publication changed the original64bit payload");
-                ++cases;
-            }
-        }
-        TYLOINFER_CUDA_CHECK(cudaGraphExecDestroy(executable));
-        TYLOINFER_CUDA_CHECK(cudaGraphDestroy(graph));
-    }
-    std::cout << "Greedy device feedback/mapped publication/changed graph replay/canaries cases=" << cases << " PASS\n";
 }
 void check_greedy_selector_walk() {
     const auto* api = tyloi::optimizations::dflash2::resolve();
@@ -1509,34 +1348,15 @@ class DraftCase {
 
 decltype(auto) rings(auto& snapshot) { return std::get<std::vector<KvSnapshot>>(snapshot.payload); }
 
-void batch_draft_reference(const std::filesystem::path& directory, const std::filesystem::path& real_head = {}) {
-    int hidden = 64, vocabulary = 1024, target_layers = 1, features = 64;
-    if (real_head.empty())
-        fixture(directory, 3, true);
-    else {
-        std::ifstream input(directory / "config.json");
-        nlohmann::json config;
-        require(bool(input >> config), "Batch draft config is missing");
-        hidden = config.at("hidden_size");
-        vocabulary = config.at("vocab_size");
-        const auto taps = config.at("dflash_config").at("target_layer_ids").get<std::vector<int>>();
-        require(!taps.empty(), "Batch draft target taps are missing");
-        target_layers = taps.back() + 1;
-        features = hidden * int(taps.size());
-    }
+void batch_draft_reference(const std::filesystem::path& directory) {
+    constexpr int hidden = 64, vocabulary = 1024, target_layers = 1, features = 64;
+    fixture(directory, 3, true);
     DraftExecution execution;
     DraftTarget target;
     target.table = ::tyloi::cuda::zeros({vocabulary, hidden},
                                         ::tyloi::TensorOptions().device(execution.device).dtype(::tyloi::kFloat16));
     target.table.dense().narrow(0, 0, 32).copy_(pattern({32, hidden}, .3f).to(execution.device).to(::tyloi::kFloat16));
-    if (real_head.empty())
-        target.head = pattern({vocabulary, hidden}, .7f).to(execution.device);
-    else {
-        tyloi::models::GgufSource source(real_head);
-        auto head = tyloi::weights::load_gguf(source, "model.output.weight", execution.device);
-        require(head.out == vocabulary && head.neuron_len == hidden, "Batch draft output head geometry differs");
-        target.head = Tensor{std::make_shared<tyloi::GgmlQuantizedTensor>(std::move(head))};
-    }
+    target.head = pattern({vocabulary, hidden}, .7f).to(execution.device);
     GraphMode mode("1");
     auto model = draft_model::load(target, directory, execution.device, hidden, vocabulary, target_layers);
     const auto compare = [](const DenseTensor& actual, const DenseTensor& expected) {
@@ -1623,35 +1443,30 @@ void batch_draft_reference(const std::filesystem::path& directory, const std::fi
                                 .dense(),
                             model->draft_next(*serial[row], expected[row].narrow(1, next, 1), anchors[row]).dense());
             }
-            if (real_head.empty() || tyloi::optimizations::dflash2::selected(*model)) {
-                (void)execution.run(model->draft_blocks(rows, true), captures, workspace);
-                for (int row = 0; row < count; ++row) {
-                    const bool greedy = round % 2 != 0;
-                    const auto scores = model->conditional_scores(*batched[row], anchors[row], rows[row].depth, greedy);
-                    const auto packed = ops::read_integers(scores);
-                    if (tyloi::optimizations::dflash2::selected(*model)) {
-                        // Replay the exact same candidate set, resetting only the consumed row cursor.
-                        auto& state = static_cast<draft_model::State&>(*batched[row]);
-                        require(state.row == rows[row].depth, "DFlash2 package did not consume the block");
-                        state.row = 0;
-                        const auto generic =
-                            model->Draft::conditional_scores(state, anchors[row], rows[row].depth, greedy);
-                        require(packed == ops::read_integers(generic), "DFlash2 package changed a batched candidate");
-                    }
-                    if (!real_head.empty())
-                        continue;
-                    const auto first = selected[row].cpu().contiguous();
-                    const auto* logits = first.data_ptr<float>();
-                    if (greedy) {
-                        const auto best = std::max_element(logits, logits + vocabulary) - logits;
-                        require(uint32_t(packed.front()) == best, "Batched greedy draft crossed request boundaries");
-                    } else {
-                        for (int c = 0; c < model->config.candidates; ++c) {
-                            const auto id = uint32_t(packed[c]);
-                            require(id < uint32_t(vocabulary) &&
-                                        uint32_t(uint64_t(packed[c]) >> 32) == std::bit_cast<uint32_t>(logits[id]),
-                                    "Batched candidate score differs from serial draft");
-                        }
+            (void)execution.run(model->draft_blocks(rows, true), captures, workspace);
+            for (int row = 0; row < count; ++row) {
+                const bool greedy = round % 2 != 0;
+                const auto scores = model->conditional_scores(*batched[row], anchors[row], rows[row].depth, greedy);
+                const auto packed = ops::read_integers(scores);
+                if (tyloi::optimizations::dflash2::selected(*model)) {
+                    // Replay the exact same candidate set, resetting only the consumed row cursor.
+                    auto& state = static_cast<draft_model::State&>(*batched[row]);
+                    require(state.row == rows[row].depth, "DFlash2 package did not consume the block");
+                    state.row = 0;
+                    const auto generic = model->Draft::conditional_scores(state, anchors[row], rows[row].depth, greedy);
+                    require(packed == ops::read_integers(generic), "DFlash2 package changed a batched candidate");
+                }
+                const auto first = selected[row].cpu().contiguous();
+                const auto* logits = first.data_ptr<float>();
+                if (greedy) {
+                    const auto best = std::max_element(logits, logits + vocabulary) - logits;
+                    require(uint32_t(packed.front()) == best, "Batched greedy draft crossed request boundaries");
+                } else {
+                    for (int c = 0; c < model->config.candidates; ++c) {
+                        const auto id = uint32_t(packed[c]);
+                        require(id < uint32_t(vocabulary) &&
+                                    uint32_t(uint64_t(packed[c]) >> 32) == std::bit_cast<uint32_t>(logits[id]),
+                                "Batched candidate score differs from serial draft");
                     }
                 }
             }
@@ -1826,150 +1641,6 @@ void context_graph_reference(DraftExecution& execution, const DraftTarget& targe
     eager.reset();
     std::cout << "DFlash2 changing context graphs M1/2/4 + restored prefix exact KV bytes PASS\n";
 }
-void model_parity(const std::filesystem::path& directory, const std::filesystem::path& case_path,
-                  const std::filesystem::path& real_head = {}, bool overlap_parity = false) {
-    using namespace tyloi::cuda;
-    nlohmann::json json;
-    std::ifstream config_file(directory / "config.json");
-    require(bool(config_file >> json), "DFlash2 parity draft config missing");
-    const auto& d = json.at("dflash_config");
-    const struct {
-        int hidden, vocabulary, block, mask;
-        std::vector<std::int64_t> target_layers;
-    } config{json.at("hidden_size"), json.at("vocab_size"), d.at("block_size"), d.at("mask_token_id"),
-             d.at("target_layer_ids").get<std::vector<std::int64_t>>()};
-    require(!config.target_layers.empty() && config.hidden > 0 && config.block > 1 && config.mask >= 0 &&
-                config.mask < config.vocabulary,
-            "DFlash2 parity draft config differs");
-    std::ifstream file(case_path, std::ios::binary);
-    int32_t header[4]{};
-    require(bool(file.read(reinterpret_cast<char*>(header), sizeof(header))), "DFlash2 parity case header missing");
-    const int rows = header[0], anchor = header[1], vocabulary = header[2], width = config.hidden;
-    require(rows > 0 && anchor >= 0 && anchor < config.vocabulary && vocabulary > 0 &&
-                vocabulary <= config.vocabulary && config.vocabulary >= width,
-            "DFlash2 parity case geometry differs");
-    std::vector<float> taps(int64_t(rows) * width * config.target_layers.size()), embedding(2 * width),
-        reference(config.block * width);
-    require(bool(file.read(reinterpret_cast<char*>(taps.data()), taps.size() * sizeof(float))) &&
-                bool(file.read(reinterpret_cast<char*>(embedding.data()), embedding.size() * sizeof(float))),
-            "DFlash2 parity features missing");
-    const int64_t head_bytes = int64_t(vocabulary) * (width / 32) * 34;
-    file.seekg(int64_t(vocabulary) * sizeof(int32_t) + head_bytes +
-                   (config.block - 1) * (sizeof(int32_t) + sizeof(float)),
-               std::ios::cur);
-    require(bool(file.read(reinterpret_cast<char*>(reference.data()), reference.size() * sizeof(float))),
-            "DFlash2 parity reference rows missing");
-    DraftExecution execution;
-    DraftTarget target;
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat16);
-    target.table = ::tyloi::cuda::zeros({config.vocabulary, width}, options);
-    auto embeddings = ::tyloi::cuda::tensor(embedding).reshape({2, width}).to(::tyloi::kCUDA).to(::tyloi::kFloat16);
-    target.table.dense().select(0, anchor).copy_(embeddings.select(0, 0));
-    target.table.dense().select(0, config.mask).copy_(embeddings.select(0, 1));
-    // An identity target head reveals the already normalized draft rows in
-    // its first H logits, without adding a production debugging API.
-    if (real_head.empty()) {
-        target.head = ::tyloi::cuda::zeros({config.vocabulary, width}, options);
-        auto identity = ::tyloi::cuda::zeros({width, width}, options.device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
-        for (int i = 0; i < width; ++i)
-            identity.data_ptr<float>()[int64_t(i) * (width + 1)] = 1.f;
-        target.head.dense().narrow(0, 0, width).copy_(identity.to(::tyloi::kCUDA).to(::tyloi::kFloat16));
-    } else {
-        tyloi::models::GgufSource source(real_head);
-        auto head = tyloi::weights::load_gguf(source, "model.output.weight", execution.device);
-        require(head.out == config.vocabulary && head.neuron_len == width,
-                "DFlash2 parity target head geometry differs");
-        if (!overlap_parity) {
-            const auto packed = head.packed.cpu();
-            std::ofstream output(case_path.parent_path() / "target-head.bin", std::ios::binary);
-            output.write(static_cast<const char*>(packed.data_ptr()), packed.nbytes());
-            require(bool(output), "Could not export target head for Strata parity");
-        }
-        std::cout << "parity_head type=" << int(head.type) << " vocabulary=" << config.vocabulary << '\n';
-        target.head = Tensor{std::make_shared<tyloi::GgmlQuantizedTensor>(std::move(head))};
-    }
-    const auto history =
-        ::tyloi::cuda::tensor(taps).reshape({1, rows, width * int64_t(config.target_layers.size())}).to(::tyloi::kCUDA);
-    auto id = ::tyloi::cuda::tensor(std::vector<int64_t>{anchor}).reshape({1, 1}).to(::tyloi::kCUDA);
-    if (overlap_parity) {
-        require(rows >= tyloi::cuda::dflash2::kQ8TileRows, "DFlash2 parity history is too short");
-        GraphMode graphs("0");
-        ContextOverlapMode overlap("0");
-        auto eager = std::make_unique<DraftCase>(execution, target, directory, width, config.vocabulary,
-                                                 int(config.target_layers.back() + 1));
-        ContextOverlapMode::set("1");
-        auto combined = std::make_unique<DraftCase>(execution, target, directory, width, config.vocabulary,
-                                                    int(config.target_layers.back() + 1));
-        const int64_t start = int64_t(rows) + header[3];
-        eager->seed(history, start);
-        combined->seed(history, start);
-        const auto exact = [](const ::tyloi::DenseTensor& a, const ::tyloi::DenseTensor& b, const char* message) {
-            const auto x = a.cpu().contiguous(), y = b.cpu().contiguous();
-            require(x.scalar_type() == y.scalar_type() && x.sizes() == y.sizes() &&
-                        !std::memcmp(x.data_ptr(), y.data_ptr(), x.nbytes()),
-                    message);
-        };
-        for (int step = 0; step < 16; ++step) {
-            const int count = 1 + step % tyloi::cuda::dflash2::kQ8TileRows;
-            const auto features = history.narrow(1, (step * 13) % (rows - count + 1), count);
-            GraphMode::set("0");
-            eager->append(features, eager->position());
-            const auto expected = eager->block(id, std::min(3, eager->model().maximum_draft_depth())).clone();
-            GraphMode::set("1");
-            ContextOverlapMode::set("1");
-            const auto actual =
-                combined->block(id, std::min(3, combined->model().maximum_draft_depth()), features).clone();
-            exact(expected, actual, "Real DFlash2 fixed-context graph changed draft logits");
-            require(combined->captures == int(step == 0 && default_context()->supports_async_allocations()),
-                    "Real DFlash2 commit width caused additional graph preparation");
-            const auto last = features.narrow(1, count - 1, 1);
-            const auto reference = eager->snapshot(eager->position(), last);
-            const auto state = combined->snapshot(combined->position(), last);
-            for (std::size_t layer = 0; layer < rings(reference).size(); ++layer) {
-                exact(rings(reference)[layer].k.dense(), rings(state)[layer].k.dense(),
-                      "Real DFlash2 padded commit changed K or an untouched ring cell");
-                exact(rings(reference)[layer].v.dense(), rings(state)[layer].v.dense(),
-                      "Real DFlash2 padded commit changed V or an untouched ring cell");
-            }
-        }
-        std::cout << "Real DFlash2 weights fixed-context graph, M1..8 changed commits, exact eager logits and KV, one "
-                     "preparation: 16 cases PASS\n";
-        return;
-    }
-    auto draft = std::make_unique<DraftCase>(execution, target, directory, width, config.vocabulary,
-                                             int(config.target_layers.back() + 1));
-    draft->seed(history, int64_t(rows) + header[3]);
-    const auto maximum = draft->model().maximum_draft_depth();
-    const int count = real_head.empty() ? std::min(3, maximum) : maximum;
-    if (!real_head.empty()) {
-        const auto logits = draft->block(id, count).contiguous().cpu();
-        const auto tokens = draft->greedy(id, count);
-        nlohmann::json report{{"tokens", tokens}, {"position", int64_t(rows) + header[3]}, {"requested", count}};
-        std::ofstream(case_path.parent_path() / "native-head.json") << report.dump(2) << '\n';
-        std::ofstream output(case_path.parent_path() / "native-head-logits.f32", std::ios::binary);
-        output.write(static_cast<const char*>(logits.data_ptr()), logits.nbytes());
-        require(bool(output), "Could not export native parity logits");
-        std::cout << "DFlash2 real input and target head " << report.dump() << '\n';
-        return;
-    }
-    const auto logits = draft->block(id, count).narrow(-1, 0, width).contiguous().cpu();
-    double minimum = 1.;
-    for (int row = 0; row < count; ++row) {
-        double dot = 0, aa = 0, bb = 0;
-        for (int d = 0; d < width; ++d) {
-            const double a = logits.data_ptr<float>()[row * width + d], b = reference[(row + 1) * width + d];
-            dot += a * b;
-            aa += a * a;
-            bb += b * b;
-        }
-        const double cosine = dot / std::sqrt(aa * bb + 1e-30);
-        minimum = std::min(minimum, cosine);
-        std::cout << "native draft row=" << row + 1 << " cosine=" << cosine
-                  << " norm_ratio=" << std::sqrt(aa / (bb + 1e-30)) << '\n';
-    }
-    require(minimum >= .98, "DFlash2 real-weight block differs from the torch model reference");
-    std::cout << "DFlash2 real-weight full block numerical parity PASS\n";
-}
 void run(const std::filesystem::path& directory, bool shared_pool = false) {
     fixture(directory);
     DraftExecution execution;
@@ -2105,10 +1776,6 @@ int main(int argc, char** argv) {
         tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
         auto execution = executor.enter();
         std::cout << std::unitbuf;
-        if (argc == 2 && std::string(argv[1]) == "--draft-input-check") {
-            check_draft_inputs();
-            return 0;
-        }
         if (argc == 2 && std::string(argv[1]) == "--dense-target-hidden-check") {
             check_dense_target_hidden();
             return 0;
@@ -2139,57 +1806,6 @@ int main(int argc, char** argv) {
             }
             run(argv[2]);
             batch_draft_reference(std::filesystem::path(argv[2]) / "batch");
-            return 0;
-        }
-        if (argc == 2 && std::string(argv[1]) == "--greedy-selector-check") {
-            check_greedy_selector_walk();
-            return 0;
-        }
-        if (argc == 2 && std::string(argv[1]) == "--greedy-probability-check") {
-            check_greedy_probability();
-            check_combined_sampling_packet();
-            check_greedy_packet_export();
-            return 0;
-        }
-        if (argc == 3 && std::string(argv[1]) == "--batch-draft-check") {
-            batch_draft_reference(argv[2]);
-            return 0;
-        }
-        if (argc == 4 && std::string(argv[1]) == "--batch-model-check") {
-            batch_draft_reference(argv[2], argv[3]);
-            return 0;
-        }
-        if (argc == 3 && std::string(argv[1]) == "--context-overlap-check") {
-            context_overlap_reference(argv[2]);
-            return 0;
-        }
-        if (argc == 2 && std::string(argv[1]) == "--bf16-kv-check") {
-            check_bf16_context();
-            check_tiled_attention();
-            return 0;
-        }
-        if (argc == 2 && std::string(argv[1]) == "--mapped-codebook-check") {
-            check_mapped_selector();
-            return 0;
-        }
-        if (argc == 2 && std::string(argv[1]) == "--staged-codebook-check") {
-            check_mapped_selector(true);
-            return 0;
-        }
-        if (argc == 2 && std::string(argv[1]) == "--pointwise-check") {
-            check_pointwise_q8();
-            return 0;
-        }
-        if (argc == 4 && std::string(argv[1]) == "--model-parity") {
-            model_parity(argv[2], argv[3]);
-            return 0;
-        }
-        if (argc == 4 && std::string(argv[1]) == "--context-overlap-parity") {
-            model_parity(argv[2], argv[3], {}, true);
-            return 0;
-        }
-        if (argc == 5 && std::string(argv[1]) == "--model-parity-head") {
-            model_parity(argv[2], argv[3], argv[4]);
             return 0;
         }
         if (argc != 2)

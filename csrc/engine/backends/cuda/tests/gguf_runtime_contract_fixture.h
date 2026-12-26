@@ -245,9 +245,8 @@ struct Layer {
     Tensor down;
     std::shared_ptr<weights::RoutedExpertCache> cache;
     std::int64_t experts = 0, width = 0, hidden = 0;
-    Layer(const source::Source& source, const std::string& prefix = {}, bool resident = false,
-          const std::array<std::string, 3>& names = {"gate", "up", "down"}) {
-        const auto* gate_record = source.find_tensor(prefix + names[0]);
+    Layer(const source::Source& source, const std::string& prefix = {}, bool resident = false) {
+        const auto* gate_record = source.find_tensor(prefix + "gate");
         require(gate_record && gate_record->shape && gate_record->shape->size() == 3,
                 "runtime fixture requires a rank-three Gate image");
         const auto& shape = *gate_record->shape;
@@ -257,9 +256,9 @@ struct Layer {
         owner.begin_load();
         owner.configure(0, {}, false, {});
         auto loader = owner.loader(source, {}, {.target = Device(kCUDA, mfq_current_cuda_device())});
-        gate_up[0] = loader.routed(prefix + names[0], 0, experts, hidden, width, "gate");
-        gate_up[1] = loader.routed(prefix + names[1], 0, experts, hidden, width, "up");
-        down = loader.routed(prefix + names[2], 0, experts, width, hidden, "down");
+        gate_up[0] = loader.routed(prefix + "gate", 0, experts, hidden, width, "gate");
+        gate_up[1] = loader.routed(prefix + "up", 0, experts, hidden, width, "up");
+        down = loader.routed(prefix + "down", 0, experts, width, hidden, "down");
         std::size_t bytes = 0;
         for (const auto& tensor : {gate_up[0], gate_up[1], down}) {
             const auto* bank = weights::expert_images(tensor, tensor.device());

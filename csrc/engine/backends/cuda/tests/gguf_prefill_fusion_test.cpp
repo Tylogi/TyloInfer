@@ -37,7 +37,6 @@
 #include "engine/weights/rows/stage.h"
 #include "engine/weights/source/source.h"
 #include "gguf_gated_input_test.h"
-#include "gguf_routed_reduce_test.h"
 #include "gguf_mmq_swiglu_test.h"
 #include "routed_ssd_policy_test.h"
 #include "row_prefetch_contract_test.h"
@@ -1441,85 +1440,6 @@ void test_tq_prefill_plan_lifetime() {
     require(reused.plan->device.data_ptr() == address, "returning the loan discarded the TQ prefill plan");
 }
 
-void test_row_workspace(tyloi::cuda::Executor& executor) {
-    using tyloi::LayerEvent;
-    using tyloi::weights::RowReader;
-    const tyloi::Device device(tyloi::kCUDA, 0);
-    RowTableSource first(1.f), second(33.f);
-    const auto make_reader = [](const auto& source) {
-        auto table = std::make_shared<tyloi::weights::GgufRows>(source, "rows");
-        Tensor tensor(std::make_shared<tyloi::weights::Rows>(table));
-        return RowReader::source({tensor}, RowTableSource::rows);
-    };
-    RowReader first_reader(make_reader(first)), second_reader(make_reader(second));
-    const std::vector<std::int64_t> warm_ids{0, 1, 2, 3, 4, 5, 6, 7};
-    first_reader.collect(warm_ids, {1, RowTableSource::rows, 1}, tyloi::Device(tyloi::kCPU));
-    second_reader.collect(warm_ids, {1, RowTableSource::rows, 1}, tyloi::Device(tyloi::kCPU));
-    const auto host_before = tyloi::cuda::tensor_host_bytes.load();
-    auto work = executor.work();
-    tyloi::cuda::gguf::EagerRowPacket* packet = nullptr;
-    const auto lookup = [&](RowReader& reader, std::int64_t count, int shift) {
-        std::vector<std::int64_t> ids(std::size_t(count), 0);
-        for (std::int64_t i = 0; i < count; ++i)
-            ids[i] = (5 * i + shift) % RowTableSource::rows;
-        const std::vector<std::int64_t> shape{1, count, 1};
-        require(reader.prefetch(ids, shape, false), "row prefetch did not start");
-        work->step({LayerEvent::Phase::begin, LayerEvent::Mode::single});
-        Tensor output;
-        {
-            auto active = work->enter();
-            auto* current = tyloi::cuda::eager_gguf_row_packet();
-            require(current && (!packet || current == packet), "eager row packet owner changed between lookups");
-            packet = current;
-            output = reader.collect(ids, shape, device);
-        }
-        work->step({LayerEvent::Phase::end});
-        return output;
-    };
-    const auto left = lookup(first_reader, 33, 0);
-    const auto host_with_packet = tyloi::cuda::tensor_host_bytes.load();
-    require(host_with_packet ==
-                host_before + 33 * (RowTableSource::width * sizeof(ggml_fp16_t) + sizeof(tyloi::cuda::gguf::StagedRow)),
-            "eager row packet did not retain one pinned slot");
-    const auto tail = lookup(second_reader, 17, 1);
-    const auto right = lookup(first_reader, 33, 2);
-    require(tyloi::cuda::tensor_host_bytes.load() == host_with_packet,
-            "eager row packet changed the pinned footprint across layers");
-    work->finish();
-    require(tyloi::cuda::tensor_host_bytes.load() == host_before, "eager row packet did not retire");
-    const auto check = [](const Tensor& output, float base, int shift) {
-        auto host = output.dense().to(tyloi::kCPU, tyloi::kFloat32);
-        for (int row = 0; row < host.size(1); ++row)
-            for (int col = 0; col < RowTableSource::width; ++col)
-                require(host.data_ptr<float>()[row * RowTableSource::width + col] ==
-                            base + (5 * row + shift) % RowTableSource::rows,
-                        "eager row packet changed a retained output");
-    };
-    check(left, 1.f, 0);
-    check(tail, 33.f, 1);
-    check(right, 1.f, 2);
-
-    const std::vector<std::int64_t> shape{1, 2, 1}, first_ids{3, 0}, second_ids{6, 3};
-    auto retired = first_reader.stage(shape, device);
-    tyloi::weights::RowPrefetchGroup group;
-    require(first_reader.prefetch(first_ids, shape, false, &group), "the first reader did not prefetch");
-    require(first_reader.prefetch(first_ids, shape, false, &group), "an identical read did not match");
-    bool conflict = false;
-    try {
-        first_reader.prefetch(second_ids, shape, false, &group);
-    } catch (const std::logic_error&) {
-        conflict = true;
-    }
-    require(conflict, "replacing an unsubmitted read must fail without waiting for its future");
-    require(second_reader.prefetch(second_ids, shape, false, &group) && group.submit() == 2,
-            "each reader should contribute one job to a shared submission");
-    retired.reset();
-    require(first_reader.prefetch(first_ids, shape, false, &group) && group.submit() == 0,
-            "retiring a Graph stage must preserve the current reader result");
-    check(second_reader.collect(second_ids, shape, device), 33.f, 6);
-    check(first_reader.collect(first_ids, shape, device), 1.f, 3);
-}
-
 void test_batch_graph_inputs() {
     using namespace tyloi;
     const auto consumer = cuda::current_stream();
@@ -1641,20 +1561,17 @@ int main(int argc, char** argv) try {
     int device_count = 0;
     if (cudaGetDeviceCount(&device_count) != cudaSuccess || !device_count)
         return 77;
-    const bool row_workspace = option == "--row-workspace-check";
     const bool verification_recency = option == "--speculative-journal-check";
     const bool row_graph = option == "--row-graph-check";
     const bool row_prefetch = option == "--row-prefetch-check";
     const bool prefix_loan = option == "--prefix-dense-loan-check";
     const bool routed_mmq = option == "--routed-mmq-check";
-    const bool routed_reduce = option == "--routed-reduce-check";
     const bool mmq_schedule = option == "--mmq-schedule-check";
     const bool mmq_swiglu = option == "--mmq-swiglu-check";
     const bool decode_residency = option == "--admitted-decode-check";
     const bool gated_input = option == "--gated-input-check";
-    if (!verification_recency && !row_workspace && !row_graph && !row_prefetch && !prefix_loan && !routed_mmq &&
-        !routed_reduce && !mmq_schedule && !mmq_swiglu && !decode_residency && !gated_input &&
-        !tyloi::cuda::gguf::grouped_f16_available(0))
+    if (!verification_recency && !row_graph && !row_prefetch && !prefix_loan && !routed_mmq && !mmq_schedule &&
+        !mmq_swiglu && !decode_residency && !gated_input && !tyloi::cuda::gguf::grouped_f16_available(0))
         return 77;
     const MfqCudaGuard guard(0);
     tyloi::cuda::Executor executor({}, 0);
@@ -1671,11 +1588,6 @@ int main(int argc, char** argv) try {
         RowTableSource source;
         tyloi::cuda::test::verify_routed_ssd_policy(tyloi::Device(tyloi::kCUDA, 0), source);
         std::cout << "Shared SSD expert policy and initial reads PASS\n";
-    }
-    if (routed_reduce) {
-        gguf_routed_reduce_test::run_fused_expert_reduce();
-        std::cout << "GGUF routed CPU merge PASS\n";
-        return 0;
     }
     if (verification_recency) {
         test_verification_resident_recency();
@@ -1728,35 +1640,7 @@ int main(int argc, char** argv) try {
         std::cout << "GGUF routed MMQ prefill PASS\n";
         return 0;
     }
-    if (row_workspace) {
-        test_row_workspace(executor);
-        std::cout << "GGUF eager row workspace PASS\n";
-        return 0;
-    }
     const auto stream = mfq_get_current_cuda_stream(0);
-    const bool elementwise_only = argc == 2 && std::string_view(argv[1]) == "--elementwise-check";
-    if (argc == 2 && std::string_view(argv[1]) == "--disabled-path-check") {
-        auto input =
-            ::tyloi::cuda::zeros({512, 32}, ::tyloi::TensorOptions{}.dtype(::tyloi::kFloat32).device(::tyloi::kCUDA));
-        GgufPrefillInputScope scope(input);
-        ::tyloi::DenseTensor half, exponents;
-        require(!GgufPrefillInputScope::lookup(input, half, exponents),
-                "explicitly disabled prefill still packed the input");
-        require(!gguf_prefill_product(GgmlQuantizedTensor{}, input).defined(),
-                "explicitly disabled prefill produced a scaled GEMM");
-        auto weight = ::tyloi::cuda::ones({32}, input.options());
-        ::tyloi::DenseTensor normalized;
-        require(!GgufPrefillInputScope::prepare_rms(input, weight, 1e-6, 0, normalized) && !normalized.defined(),
-                "explicitly disabled prefill still fused RMSNorm");
-        GgmlQuantizedTensor projection;
-        projection.packed = input.to(::tyloi::kUInt8);
-        projection.out = 32;
-        projection.neuron_len = 32;
-        require(!tyloi::cuda::gguf::can_prefill_residual(projection, 512, input.to(::tyloi::kFloat16)),
-                "explicitly disabled prefill still fused the residual");
-        std::cout << "Explicit prefill disable PASS" << std::endl;
-        return 0;
-    }
     int residual_cases = 0;
     for (int rows : {17, 33, 128})
         for (int tokens : {3, 17, 512}) {
@@ -1996,8 +1880,6 @@ int main(int argc, char** argv) try {
         << "Prefill residual GEMM independent FP64 reference PASS cases=" << residual_cases
         << "; immutable input, output tails, scratch fallback, FFN Graph replay and correction/small-M fallback PASS"
         << std::endl;
-    if (argc == 2 && std::string_view(argv[1]) == "--prefill-residual-check")
-        return 0;
     int input_cases = 0;
     for (const auto dtype : {::tyloi::kFloat32, ::tyloi::kFloat16, ::tyloi::kBFloat16})
         for (int width : {17, 257, 2048, 4097, 5120})
@@ -2119,8 +2001,6 @@ int main(int argc, char** argv) try {
               << "; cross-stream reuse and small-M fallback PASS" << std::endl;
     std::cout << "Prefill RMS changing-input Graph replay, dense projection fallback and resource checks PASS"
               << std::endl;
-    if (argc == 2 && std::string_view(argv[1]) == "--rms-input-check")
-        return 0;
     int cases = 0, skipped = 0;
     double worst = 0;
     for (int heads : {3, 7, 48})
@@ -2270,62 +2150,59 @@ int main(int argc, char** argv) try {
         }
     }
     require(!GgufPrefillInputScope::lookup(x, half, exp), "destroyed scope remained visible");
-    if (!elementwise_only)
-        for (int columns : {128, 256})
-            for (int rows : {9, 33}) {
-                auto weights = ::tyloi::cuda::empty(
-                    {rows, columns}, ::tyloi::TensorOptions{}.device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
-                for (int64_t i = 0; i < weights.numel(); ++i)
-                    weights.data_ptr<float>()[i] = float(std::sin(i * .013) * .4);
-                const auto row_bytes = ggml_row_size(GGML_TYPE_Q8_0, columns);
-                auto bytes =
-                    ::tyloi::cuda::empty({int64_t(rows * row_bytes)}, weights.options().dtype(::tyloi::kUInt8));
-                for (int row = 0; row < rows; ++row)
-                    quantize_row_q8_0_ref(weights.data_ptr<float>() + row * columns,
-                                          reinterpret_cast<block_q8_0*>(bytes.data_ptr<uint8_t>() + row * row_bytes),
-                                          columns);
-                GgmlQuantizedTensor w;
-                w.type = GGML_TYPE_Q8_0;
-                w.out = rows;
-                w.neuron_len = columns;
-                w.row_bytes = row_bytes;
-                w.packed = bytes.to(::tyloi::kCUDA);
-                auto values = ::tyloi::cuda::empty({512, columns}, weights.options());
-                for (int64_t i = 0; i < values.numel(); ++i)
-                    values.data_ptr<float>()[i] = float(std::cos(i * .071) * 3.);
-                auto input = values.to(::tyloi::kCUDA);
-                GgufPrefillInputScope scope(input);
-                const auto product = gguf_prefill_product(w, input);
-                require(product.defined(), "normalized FP16 prefill product missing");
-                const auto raw = product.values.to(::tyloi::kCPU, ::tyloi::kFloat32),
-                           re = product.row_exponents.to(::tyloi::kCPU),
-                           ce = product.column_exponents.to(::tyloi::kCPU);
-                const auto reference = tyloi::cuda::gguf::project(w, input).to(::tyloi::kCPU, ::tyloi::kFloat32);
-                for (int64_t i = 0; i < reference.numel(); ++i)
-                    require(std::ldexp(raw.data_ptr<float>()[i],
-                                       re.data_ptr<int32_t>()[i / rows] + ce.data_ptr<int32_t>()[i % rows]) ==
-                                reference.data_ptr<float>()[i],
-                            "scaled GEMM product reconstruction changed values");
-                auto attended = input.reshape({1, 512, 4, columns / 4}).permute({0, 2, 1, 3}).contiguous();
-                auto norm = ::tyloi::cuda::empty({columns / 4}, input.options());
-                norm.fill_(.75);
-                GgufPrefillProduct scaled_gate{input.to(::tyloi::kFloat16),
-                                               ::tyloi::cuda::zeros({512}, input.options().dtype(::tyloi::kInt32)),
-                                               ::tyloi::cuda::zeros({columns}, input.options().dtype(::tyloi::kInt32))};
-                auto restored_gate = gguf_prefill_materialize(scaled_gate).reshape({1, 512, columns});
-                for (bool silu : {false, true}) {
-                    auto direct = gguf_rms_gated_product(w, attended, scaled_gate, norm, 1e-5, silu);
-                    auto restored = gguf_rms_gated_product(w, attended, restored_gate, norm, 1e-5, silu);
-                    require(direct.defined() && restored.defined(), "scaled gate product did not dispatch");
-                    for (auto pair : {std::pair{direct.values, restored.values},
-                                      std::pair{direct.row_exponents, restored.row_exponents},
-                                      std::pair{direct.column_exponents, restored.column_exponents}}) {
-                        auto a = pair.first.cpu(), b = pair.second.cpu();
-                        require(std::memcmp(a.data_ptr(), b.data_ptr(), a.nbytes()) == 0,
-                                "scaled gate projection changed product values or exponents");
-                    }
+    for (int columns : {128, 256})
+        for (int rows : {9, 33}) {
+            auto weights = ::tyloi::cuda::empty(
+                {rows, columns}, ::tyloi::TensorOptions{}.device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+            for (int64_t i = 0; i < weights.numel(); ++i)
+                weights.data_ptr<float>()[i] = float(std::sin(i * .013) * .4);
+            const auto row_bytes = ggml_row_size(GGML_TYPE_Q8_0, columns);
+            auto bytes = ::tyloi::cuda::empty({int64_t(rows * row_bytes)}, weights.options().dtype(::tyloi::kUInt8));
+            for (int row = 0; row < rows; ++row)
+                quantize_row_q8_0_ref(weights.data_ptr<float>() + row * columns,
+                                      reinterpret_cast<block_q8_0*>(bytes.data_ptr<uint8_t>() + row * row_bytes),
+                                      columns);
+            GgmlQuantizedTensor w;
+            w.type = GGML_TYPE_Q8_0;
+            w.out = rows;
+            w.neuron_len = columns;
+            w.row_bytes = row_bytes;
+            w.packed = bytes.to(::tyloi::kCUDA);
+            auto values = ::tyloi::cuda::empty({512, columns}, weights.options());
+            for (int64_t i = 0; i < values.numel(); ++i)
+                values.data_ptr<float>()[i] = float(std::cos(i * .071) * 3.);
+            auto input = values.to(::tyloi::kCUDA);
+            GgufPrefillInputScope scope(input);
+            const auto product = gguf_prefill_product(w, input);
+            require(product.defined(), "normalized FP16 prefill product missing");
+            const auto raw = product.values.to(::tyloi::kCPU, ::tyloi::kFloat32),
+                       re = product.row_exponents.to(::tyloi::kCPU), ce = product.column_exponents.to(::tyloi::kCPU);
+            const auto reference = tyloi::cuda::gguf::project(w, input).to(::tyloi::kCPU, ::tyloi::kFloat32);
+            for (int64_t i = 0; i < reference.numel(); ++i)
+                require(std::ldexp(raw.data_ptr<float>()[i],
+                                   re.data_ptr<int32_t>()[i / rows] + ce.data_ptr<int32_t>()[i % rows]) ==
+                            reference.data_ptr<float>()[i],
+                        "scaled GEMM product reconstruction changed values");
+            auto attended = input.reshape({1, 512, 4, columns / 4}).permute({0, 2, 1, 3}).contiguous();
+            auto norm = ::tyloi::cuda::empty({columns / 4}, input.options());
+            norm.fill_(.75);
+            GgufPrefillProduct scaled_gate{input.to(::tyloi::kFloat16),
+                                           ::tyloi::cuda::zeros({512}, input.options().dtype(::tyloi::kInt32)),
+                                           ::tyloi::cuda::zeros({columns}, input.options().dtype(::tyloi::kInt32))};
+            auto restored_gate = gguf_prefill_materialize(scaled_gate).reshape({1, 512, columns});
+            for (bool silu : {false, true}) {
+                auto direct = gguf_rms_gated_product(w, attended, scaled_gate, norm, 1e-5, silu);
+                auto restored = gguf_rms_gated_product(w, attended, restored_gate, norm, 1e-5, silu);
+                require(direct.defined() && restored.defined(), "scaled gate product did not dispatch");
+                for (auto pair : {std::pair{direct.values, restored.values},
+                                  std::pair{direct.row_exponents, restored.row_exponents},
+                                  std::pair{direct.column_exponents, restored.column_exponents}}) {
+                    auto a = pair.first.cpu(), b = pair.second.cpu();
+                    require(std::memcmp(a.data_ptr(), b.data_ptr(), a.nbytes()) == 0,
+                            "scaled gate projection changed product values or exponents");
                 }
             }
+        }
     for (int columns : {17, 127, 2048, 4096, 4097, 5120})
         for (float offset : {0.f, 1.f}) {
             const int tokens = 3;

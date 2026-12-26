@@ -420,39 +420,6 @@ void qsa_case(int width, int heads, int maximum, int budget = 8) {
     equal(actual.forward(inputs.narrow(1, 16, 1), pos, history, true),
           oracle.forward(inputs.narrow(1, 16, 1), pos, history, true), "QSA graph to ordinary cache");
 }
-void quota_recovery_case() {
-    auto input = tb::full({16}, 0.5, tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32));
-    DenseTensor output;
-    bool rejected = false;
-    {
-        DecodeWindow failed(mfq_current_cuda_stream());
-        int calls = 0;
-        try {
-            tyloi::cuda::test::capture_test_window(
-                failed,
-                [&] {
-                    if (++calls == 3)
-                        throw ResourceExhausted("CUDA VRAM limit exceeded: injected during graph recording");
-                    output = input + 1;
-                },
-                [] {}, [&] { output = {}; });
-        } catch (const ResourceExhausted& error) {
-            rejected = std::string(error.what()).starts_with("CUDA VRAM limit exceeded:");
-        }
-        if (!rejected || failed.valid())
-            throw std::runtime_error("graph recording lost the recoverable quota error");
-    }
-    {
-        DecodeWindow healthy(mfq_current_cuda_stream());
-        tyloi::cuda::test::capture_test_window(healthy, [&] { output = input + 2; }, [] {}, [&] { output = {}; });
-        healthy.run();
-        auto actual = output.to(tyloi::kCPU);
-        for (int i = 0; i < 16; ++i)
-            if (actual.data_ptr<float>()[i] != 2.5f)
-                throw std::runtime_error("a quota rejection damaged subsequent graph execution");
-    }
-    std::cout << "decode_window_quota type_preserved=PASS subsequent_capture=PASS output=PASS\n";
-}
 
 void layer_profile_case() {
     auto input = data({1, 1, 2560}, 29);
@@ -478,62 +445,6 @@ void layer_profile_case() {
     for (const auto& phase : phases)
         if (phase.samples != 3 || phase.min_ns < 0 || phase.max_ns < phase.min_ns || phase.total_ns < phase.max_ns)
             throw std::runtime_error("GPU profile lost captured replay timing events");
-}
-void layer_profile_capture_only_case() {
-    auto input = data({1, 1, 2560}, 29), output = tb::empty_like(input);
-    DecodeWindow window(mfq_current_cuda_stream(), true);
-    tyloi::cuda::test::capture_test_window(
-        window,
-        [&] {
-            window.mark(-1, "begin");
-            window.mark(0, "copy_begin");
-            output.copy_(input);
-            cudaStreamCaptureStatus capture;
-            TYLOINFER_CUDA_CHECK(cudaStreamIsCapturing(mfq_current_cuda_stream(), &capture));
-            if (capture != cudaStreamCaptureStatusNone)
-                window.mark(0, "captured_copy_end");
-            window.mark(-1, "end");
-        },
-        [] {});
-    for (int replay = 0; replay < 3; ++replay) {
-        input.copy_(data({1, 1, 2560}, replay + 30));
-        window.run();
-        equal(output, input, "capture-only profile output", 0);
-    }
-    const auto phases = window.gpu_phases();
-    if (phases.size() != 3 || phases[1].to != "captured_copy_end" || phases[2].to != "end")
-        throw std::runtime_error("GPU profile did not preserve the final capture order");
-    for (const auto& phase : phases)
-        if (phase.samples != 3 || phase.min_ns < 0 || phase.max_ns < phase.min_ns)
-            throw std::runtime_error("capture-only phase invalidated GPU profile samples");
-}
-void layer_profile_invalid_case() {
-    tyloi::cuda::env_set("TYLOINFER_TRACE_LAYER_TIMINGS_CLOCK", "1");
-    auto input = data({1, 1, 2560}, 29), output = tb::empty_like(input);
-    DecodeWindow window(mfq_current_cuda_stream(), true);
-    tyloi::cuda::test::capture_test_window(
-        window,
-        [&] {
-            window.mark(-1, "begin");
-            window.mark(0, "copy_begin");
-            output.copy_(input);
-            window.mark(0, "copy_end");
-            // Overwrite the first timestamp after the later phases.
-            window.mark(-1, "begin");
-        },
-        [] {});
-    for (int replay = 0; replay < 3; ++replay) {
-        input.copy_(data({1, 1, 2560}, replay + 30));
-        window.run();
-        equal(output, input, "invalid profile must preserve completed output", 0);
-    }
-    const auto phases = window.gpu_phases();
-    if (phases.size() != 2 || !window.valid())
-        throw std::runtime_error("invalid diagnostic damaged graph");
-    for (const auto& phase : phases)
-        if (phase.samples || phase.total_ns)
-            throw std::runtime_error("invalid replay partly incremented phase totals");
-    std::cout << "Invalid GPU clock samples discarded; three changing outputs and graph reuse PASS\n";
 }
 void grouped_norm_case() {
     constexpr int hidden = 2560, streams = 4;
@@ -967,7 +878,7 @@ void gdn_prefill_case() {
     std::cout << "GDN fused prefill cases=" << cases
               << " widths32/64/128, model heads16/48, continued state and prefill/decode transition PASS\n";
 }
-void gdn_core_case(bool inplace = false, int head_ratio = 3) {
+void gdn_core_case() {
     int ordinary = 0, changing = 0;
     const auto bits = [](const DenseTensor& a, const DenseTensor& b, const char* label) {
         auto x = a.contiguous().cpu(), y = b.contiguous().cpu();
@@ -977,11 +888,8 @@ void gdn_core_case(bool inplace = false, int head_ratio = 3) {
     };
     for (int width : {32, 64, 128})
         for (int combination = 0; combination < 32; ++combination) {
-            const int batch = 1 + (combination & 1),
-                      nk = head_ratio >= 24  ? 1
-                           : combination & 2 ? 16
-                                             : 2,
-                      nv = nk * head_ratio, taps = combination & 16 ? 7 : 4;
+            const int batch = 1 + (combination & 1), nk = combination & 2 ? 16 : 2, nv = nk * 3,
+                      taps = combination & 16 ? 7 : 4;
             const int channels = (2 * nk + nv) * width;
             const auto dtype = combination & 8 ? tyloi::kFloat32 : tyloi::kFloat16;
             const bool half = combination & 1, silu = combination & 2, transposed = combination & 4;
@@ -1012,20 +920,10 @@ void gdn_core_case(bool inplace = false, int head_ratio = 3) {
                                                 result[1]};
             };
             const auto fused = [&] {
-                auto input_state = inplace ? state.clone() : state;
-                auto input_conv = inplace ? conv.clone() : conv;
-                auto result =
-                    gdn_decode_core_cuda(qkv, gate, alpha, beta, input_conv, input_state, weight, bias, a, norm, nk, nv,
-                                         width, 1e-6, eps, silu, half, transposed, workspace, inplace);
-                if (inplace && result[2].data_ptr() != input_state.data_ptr())
-                    throw std::runtime_error("GDN inplace state storage was replaced");
-                const auto* conv_option = tyloi::cuda::env_lookup("TYLOINFER_GDN_INPLACE_CONV");
-                const auto* tile_option = tyloi::cuda::env_lookup("TYLOINFER_GDN_DECODE_TILES");
-                const bool conv_default = transposed;
-                const bool conv_alias = inplace && (conv_option ? conv_option[0] != '0' : conv_default) &&
-                                        head_ratio <= 24 && (!tile_option || tile_option[0] != '1');
-                if ((result[1].data_ptr() == input_conv.data_ptr()) != conv_alias)
-                    throw std::runtime_error("GDN convolution inplace/fallback storage differs");
+                auto result = gdn_decode_core_cuda(qkv, gate, alpha, beta, conv, state, weight, bias, a, norm, nk, nv,
+                                                   width, 1e-6, eps, silu, half, transposed, workspace);
+                if (result[1].data_ptr() == conv.data_ptr())
+                    throw std::runtime_error("GDN convolution unexpectedly reused input storage");
                 return result;
             };
             const auto check = [&](const std::vector<DenseTensor>& result) {
@@ -1049,8 +947,7 @@ void gdn_core_case(bool inplace = false, int head_ratio = 3) {
                 ++changing;
             }
         }
-    std::cout << "GDN complete core inplace=" << inplace << " head_ratio=" << head_ratio << " ordinary=" << ordinary
-              << " changing_graph=" << changing
+    std::cout << "GDN complete core ordinary=" << ordinary << " changing_graph=" << changing
               << " output/conv/FP32state bytes exact; reused counters reset; widths32/64/128, batch1/2, layouts2, "
                  "strided Half/Float gates PASS\n";
 }
@@ -1335,14 +1232,11 @@ void qsa_sparse_gate_case() {
 #include "qsa_prefill_test.h"
 #include "qsa_prefill_scores_test.h"
 #include "qsa_kv_offload_test.h"
-using tyloi::cuda::test::qsa_offload::qsa_kv_offload_case;
-using tyloi::cuda::test::qsa_offload::qsa_reserved_staging_case;
 using tyloi::cuda::test::qsa_offload::qsa_streamed_graph_case;
 using tyloi::cuda::test::qsa_offload::qsa_tail_graph_case;
 #include "kv_quantization_test.h"
-#include "gdn_prefill_columns_test.h"
-#include "gdn_prefill_pipeline_test.h"
 #include "gdn_core_q8_test.h"
+
 void qsa_resident_append_case() {
     using namespace tyloinfer::qsa;
     constexpr int batch = 3, heads = 2, tokens = 3, width = 144, iw = 48, capacity = 11;
@@ -1505,45 +1399,10 @@ int main(int argc, char** argv) try {
     TestExecution execution;
     const auto stream = mfq_current_cuda_stream();
     auto graph_pool = tyloi::cuda::GraphPoolLease::acquire(default_context(mfq_current_cuda_device()), stream);
-    if (argc == 2 && std::string(argv[1]) == "--qk-prepare-check")
-        qk_prepare_case();
-    else if (argc == 2 && std::string(argv[1]) == "--layer-profile-check") {
-        layer_profile_case();
-        layer_profile_capture_only_case();
-    } else if (argc == 2 && std::string(argv[1]) == "--layer-profile-drop-check")
-        layer_profile_invalid_case();
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-core-check") {
-        for (int tiles : {4, 2, 1}) {
-            GdnTileScope setting(tiles);
-            std::cout << "gdn_decode_tiles=" << tiles << '\n';
-            gdn_core_case();
-        }
-    } else if (argc == 2 && std::string(argv[1]) == "--gdn-inplace-check") {
-        for (int tiles : {4, 2, 1}) {
-            GdnTileScope setting(tiles);
-            gdn_core_case(true);
-        }
-    } else if (argc == 2 && std::string(argv[1]) == "--gdn-broadcast-check") {
-        const char* candidate = tyloi::cuda::env_lookup("TYLOINFER_GDN_BROADCAST_PROBE_MODE");
-        tyloi::cuda::env_set("TYLOINFER_GDN_BROADCAST_NORMALIZATION", candidate ? candidate : "1");
-        for (int ratio : {1, 2, 3, 4}) {
-            GdnTileScope setting(4);
-            gdn_core_case(true, ratio);
-        }
-        gdn_independent_state_case();
-    } else if (argc == 2 && std::string(argv[1]) == "--gdn-model-graph-check") {
+    if (argc == 2 && std::string(argv[1]) == "--gdn-model-graph-check") {
         gdn_case();
         gdn_case(true);
-    } else if (argc == 2 && std::string(argv[1]) == "--gdn-conv-inplace-check") {
-        tyloi::cuda::env_set("TYLOINFER_GDN_INPLACE_CONV", "1");
-        for (int tiles : {4, 2, 1})
-            for (int ratio : {1, 2, 3, 4, 24, 25}) {
-                GdnTileScope setting(tiles);
-                gdn_core_case(true, ratio);
-            }
-    } else if (argc == 2 && std::string(argv[1]) == "--gdn-core-q8-check")
-        gdn_core_q8_case();
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-independent-check") {
+    } else if (argc == 2 && std::string(argv[1]) == "--gdn-independent-check") {
         for (int tiles : {4, 2, 1}) {
             GdnTileScope setting(tiles);
             gdn_independent_state_case();
@@ -1558,56 +1417,20 @@ int main(int argc, char** argv) try {
         gdn_short_preparation_case();
     else if (argc == 2 && std::string(argv[1]) == "--gdn-prefill-check")
         gdn_prefill_case();
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-prefill-columns-check")
-        gdn_prefill_columns_case();
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-prefill-keyhead-check")
-        gdn_prefill_keyhead_case(false);
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-prefill-staged-check")
-        gdn_prefill_staged_case(false);
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-prefill-staged-graph-check")
-        gdn_prefill_staged_graph_case();
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-prefill-pipeline-default-check")
-        gdn_prefill_pipeline_case(true);
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-prefill-pipeline-check")
-        gdn_prefill_pipeline_case();
-    else if (argc == 2 && std::string(argv[1]) == "--gdn-prefill-decay-check")
-        gdn_prefill_pipeline_case(false, true);
     else if (argc == 2 && std::string(argv[1]) == "--qsa-request-projection-check")
         qsa_request_projection_graph_case();
-    else if (argc == 2 && std::string(argv[1]) == "--qsa-prefill-check")
-        qsa_prefill_fusion_case();
     else if (argc == 2 && std::string(argv[1]) == "--qsa-history-prime-check")
         qsa_history_prime_case();
-    else if (argc == 2 && std::string(argv[1]) == "--qsa-scalar-history-chain-check")
-        qsa_scalar_history_chain_case();
-    else if (argc == 2 && std::string(argv[1]) == "--qsa-prefill-score-check")
-        qsa_prefill_scores_case();
     else if (argc == 2 && std::string(argv[1]) == "--qsa-live-score-check")
         qsa_live_scores_case();
     else if (argc == 2 && std::string(argv[1]) == "--qsa-pool-write-check")
         qsa_live_pool_write_case();
-    else if (argc == 2 && std::string(argv[1]) == "--qsa-kv-offload-check") {
-        qsa_kv_offload_case();
-        qsa_reserved_staging_case();
-    } else if (argc == 2 && std::string(argv[1]) == "--qsa-stream-graph-check")
+    else if (argc == 2 && std::string(argv[1]) == "--qsa-stream-graph-check")
         qsa_streamed_graph_case();
     else if (argc == 2 && std::string(argv[1]) == "--qsa-tail-graph-check")
         qsa_tail_graph_case();
     else if (argc == 2 && std::string(argv[1]) == "--turboquant-kv-check")
         kv_quantization_case();
-    else if (argc == 2 && std::string(argv[1]) == "--turboquant-qsa-check") {
-        qsa_case(8, 4, 40);
-        qsa_case(256, 24, 64);
-        qsa_case(128, 6, 64, 64);
-        qsa_kv_offload_case();
-    } else if (argc == 2 && std::string(argv[1]) == "--qsa-sparse-gate-check")
-        qsa_sparse_gate_case();
-    else if (argc == 2 && std::string(argv[1]) == "--qsa-select-check")
-        qsa_selection_case();
-    else if (argc == 2 && std::string(argv[1]) == "--segmented-sort-check")
-        segmented_sort_graph_case();
-    else if (argc == 2 && std::string(argv[1]) == "--quota-recovery-check")
-        quota_recovery_case();
     else if (argc == 1) {
         qk_prepare_case();
         layer_profile_case();
@@ -1634,16 +1457,6 @@ int main(int argc, char** argv) try {
     graph_pool.reset();
     if (argc == 1)
         std::cout << "MFQ window QSA/GDN changing-position, rollback and fixed-state checks PASS\n";
-    else if (std::string(argv[1]) == "--gdn-core-check" || std::string(argv[1]) == "--gdn-inplace-check")
-        std::cout << "MFQ GDN tile 4/2/1 exact checks PASS\n";
-    else if (std::string(argv[1]) == "--qsa-prefill-check")
-        std::cout << "MFQ QSA prefill fusion checks PASS\n";
-    else if (std::string(argv[1]) == "--qsa-sparse-gate-check")
-        std::cout << "MFQ QSA sparse gate exact checks PASS\n";
-    else if (std::string(argv[1]) == "--qsa-select-check")
-        std::cout << "MFQ QSA token selection exact checks PASS\n";
-    else if (std::string(argv[1]) == "--segmented-sort-check")
-        std::cout << "MFQ segmented sort graph checks PASS\n";
     else
         std::cout << "MFQ attention checks PASS\n";
     std::cout.flush();

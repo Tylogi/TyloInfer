@@ -2010,10 +2010,6 @@ int main(int argc, char** argv) try {
         throw std::runtime_error("invalid QSA layout for model inspection");
     }
     check_attention_capability_errors();
-    if (argc > 1 && std::string(argv[1]) == "--capability-only") {
-        std::cout << "QSA capability failure/retry/cache checks PASS\n";
-        return 0;
-    }
     int devices = 0;
     const auto available = cudaGetDeviceCount(&devices);
     if (available != cudaSuccess || !devices) {
@@ -2035,27 +2031,14 @@ int main(int argc, char** argv) try {
         check_causal_pending_views();
         return 0;
     }
-    if (argc > 2 && std::string(argv[2]) == "--canonical-parity-only") {
-        check_canonical_parity();
-        return 0;
-    }
     if (argc <= 2)
         check_canonical_parity();
     check_pending_commit();
-    if (argc > 2 && std::string(argv[2]) == "--pending-commit-only")
-        return 0;
     check_shared_ram_kv_growth();
     check_staged_ram_kv_graph();
     check_graph_signal_completion();
     check_latent_query_storage();
     check_latent_windows();
-    if (argc > 2 && std::string(argv[2]) == "--attention-only") {
-        check_mass_observation();
-        check_packed_decode_windows();
-        check_nonzero_attention_geometries();
-        std::cerr << "adaptive QSA attention-only checks PASS\n";
-        return 0;
-    }
     check_attention_partitions();
     check_mass_observation();
     check_selected_blocks();

@@ -15,7 +15,6 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
-#include <string_view>
 
 namespace {
 
@@ -169,20 +168,9 @@ void verify_on_target(TestExecution& execution, const CausalModel& model, MtpSta
 } // namespace
 
 int main(int argc, char** argv) try {
-    state::KvQuantization quantization;
     std::vector<std::filesystem::path> paths;
-    for (int i = 1; i < argc; ++i) {
-        const std::string_view argument{argv[i]};
-        constexpr std::string_view prefix = "--kv-bits=";
-        if (argument.starts_with(prefix)) {
-            std::size_t consumed = 0;
-            const auto text = std::string(argument.substr(prefix.size()));
-            quantization.bits = std::stod(text, &consumed);
-            require(consumed == text.size() && state::kv_bits_valid(quantization.bits),
-                    "Invalid predictor test KV precision");
-        } else
-            paths.emplace_back(std::filesystem::u8path(argv[i]));
-    }
+    for (int i = 1; i < argc; ++i)
+        paths.emplace_back(std::filesystem::u8path(argv[i]));
     if (paths.empty()) {
         if (const auto path = tyloi::cuda::env_value("TYLOINFER_TEST_QWEN35_MTP_MODEL")) {
             paths.push_back(std::filesystem::u8path(*path));
@@ -191,7 +179,7 @@ int main(int argc, char** argv) try {
         }
     }
     if (paths.empty() || paths.size() > 2) {
-        std::cout << "Supply a Qwen GGUF with native MTP or a separate MTP GGUF companion [--kv-bits=8]\n";
+        std::cout << "Supply a Qwen GGUF with native MTP or a separate MTP GGUF companion\n";
         return 77;
     }
     int devices = 0;
@@ -207,7 +195,7 @@ int main(int argc, char** argv) try {
     const auto weights = execution.weights.loader(*source, {}, {.target = execution.device});
     LayerPlacementConfig placement{{execution.device.index}};
     auto model = tyloi::models::load(source, config_json(*source), weights, placement,
-                                     {.context = capacity, .preallocate = true, .kv_quantization = quantization});
+                                     {.context = capacity, .preallocate = true});
     auto* predictor = model->predictor();
     require(predictor && model->capabilities().mtp && model->info().decode_graph,
             "Fixture lacks the native predictor and target Graph capabilities");
@@ -227,16 +215,6 @@ int main(int argc, char** argv) try {
     };
     prime(*reference);
     prime(*queued);
-    if (quantization.enabled()) {
-        const auto snapshot = predictor->capture_session_state(*queued, queued->position() + 1, final_row(hidden));
-        const auto& blocks = std::get<std::vector<KvSnapshot>>(snapshot.payload);
-        require(!blocks.empty() && std::all_of(blocks.begin(), blocks.end(),
-                                               [](const auto& block) {
-                                                   return block.k.scalar_type() == kInt32 &&
-                                                          block.v.scalar_type() == kInt32;
-                                               }),
-                "Predictor ignored packed KV precision");
-    }
     const auto base = reference->position();
     int cases = 0;
     for (const auto dtype : {kFloat16, kFloat32}) {

@@ -927,40 +927,10 @@ void run_dspark_self_check() {
             "DSpark target order changed");
 }
 } // namespace
-int main(int argc, char** argv) try {
+int main() try {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
         return 77;
-    if (argc == 2 && std::string(argv[1]) == "--modality-routing-check") {
-        check_modality_routing();
-        return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--session-check") {
-        check_session_snapshots();
-        run_dspark_self_check();
-        return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--paged-session-check") {
-        check_paged_sessions();
-        run_dspark_self_check();
-        return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--prefix-retention-check") {
-        check_prefix_tail_retention();
-        return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--short-prefill-check") {
-        check_short_prefill_tiles();
-        return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--short-prefill-four-check") {
-        check_short_prefill_tiles(4);
-        return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--ordinary-prefill-loan-check") {
-        check_ordinary_prefill_workspace_loan();
-        return 0;
-    }
     check_ordinary_prefill_workspace_loan();
     check_modality_routing();
     check_tail_rope();

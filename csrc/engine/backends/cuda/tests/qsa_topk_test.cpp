@@ -22,7 +22,7 @@ Tensor data(std::vector<int64_t> shape, int salt, float scale) {
         values[i] = std::sin(float(i) * .173f + salt) * scale;
     return ::tyloi::cuda::tensor(values).reshape(shape).to(::tyloi::kCUDA);
 }
-void topk_block_reference(bool sanitizer = false) {
+void topk_block_reference() {
     // Exercise the threshold path (block masks), including multiple reduction
     // stages, independently of the separate production token-sort algorithm.
     const auto stream = mfq_current_cuda_stream();
@@ -112,24 +112,19 @@ void topk_block_reference(bool sanitizer = false) {
                 ++cases;
             }
     };
-    if (sanitizer) {
-        run(2048, 63, 4, 512);
-        run(8193, 3, 4, 512);
-    } else {
-        run(2048, 63, 4, 512);
-        for (int pools : {17, 257, 513, 1025, 2049, 4096, 4097, 8193})
-            for (int rows : {1, 4})
-                for (int pool : {1, 4, 32})
-                    run(pools, rows, pool, std::min(512, pools));
-        for (int count : {1, 31, 64, 1024})
-            run(8193, 3, 4, count);
-    }
+    run(2048, 63, 4, 512);
+    for (int pools : {17, 257, 513, 1025, 2049, 4096, 4097, 8193})
+        for (int rows : {1, 4})
+            for (int pool : {1, 4, 32})
+                run(pools, rows, pool, std::min(512, pools));
+    for (int count : {1, 31, 64, 1024})
+        run(8193, 3, 4, count);
     std::cout << "QSA block top-k independent CPU stable-sort/changing graph/partial warp/multistage cases=" << cases
               << " exact PASS\n";
 }
 
 } // namespace
-int main(int argc, char** argv) {
+int main() {
     int count = 0;
     if (cudaGetDeviceCount(&count) != cudaSuccess || !count)
         return 77;
@@ -144,7 +139,7 @@ int main(int argc, char** argv) {
             cudaStream_t s;
             ~Release() { c->end_graph_pool(s); }
         } release{context, stream};
-        topk_block_reference(argc == 2 && std::string(argv[1]) == "--sanitizer");
+        topk_block_reference();
         return 0;
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

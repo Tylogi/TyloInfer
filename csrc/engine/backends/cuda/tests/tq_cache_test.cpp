@@ -9,7 +9,6 @@
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
 #include "engine/backends/cuda/ops/ffn/tq/prefill.h"
 #include "tq_projection_scratch_test.h"
-#include "tq_indexed_precision_test.h"
 #include "routed_prefill_admission_test.h"
 #include "routed_backup_host_copy_test.h"
 #include "routed_prefill_sources_test.h"
@@ -2676,16 +2675,6 @@ bool routed_host_tq(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
 
 int main(int argc, char** argv) {
     try {
-        if (argc == 2 && std::string_view(argv[1]) == "--pin-publication-check") {
-            tyloi::cuda::test::verify_routed_pinned_publication();
-            std::cout << "Shared pinned phase publication and failure contract passed\n";
-            return 0;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--live-route-selection") {
-            live_route_selection();
-            std::cout << "Shared live route selection and donor costs passed\n";
-            return 0;
-        }
         tyloi::cuda::test::verify_tq_projection_scratch();
         verify_prompt_routes();
         int devices = 0;
@@ -2708,43 +2697,13 @@ int main(int argc, char** argv) {
         auto table = std::make_shared<tyloi::TqTable>(std::move(rows), 256, 8 * 256, payload);
         tyloi::cuda::Executor executor({}, 0);
         auto scope = executor.enter();
-        if (argc == 2 && std::string_view(argv[1]) == "--tq-parallel-prefill-check") {
-            tyloi::cuda::test::verify_tq_projection_scratch();
-            tyloi::cuda::test::verify_tq_parallel_prefill();
-            tyloi::cuda::test::verify_tq_parallel_prefill_budget();
-            return 0;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--tq-indexed-precision-check") {
-            tyloi::cuda::test::verify_tq_indexed_down_precision();
-            return 0;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--tq-small-output-check") {
-            tyloi::cuda::test::verify_tq_small_output_rows();
-            return 0;
-        }
         if (argc == 2 && std::string_view(argv[1]) == "--backup-host-copy-check") {
             tyloi::cuda::test::verify_routed_backup_host_copy(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
-            return 0;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--role-slot-graph-check") {
-            role_slot_graph(executor);
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--tq-host-graph-check") {
             tyloi::cuda::test::verify_tq_host_projection(executor);
             return routed_host_tq(table, executor) ? 0 : 77;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--tq-native-route-ids-check") {
-            tyloi::cuda::test::verify_tq_native_route_ids(table, executor);
-            return 0;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--tq-tail-check") {
-            tyloi::cuda::test::verify_tq_compact_tail();
-            return 0;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--tq-host-math-check") {
-            tyloi::cuda::test::verify_tq_host_projection(executor);
-            return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--session-capture-placement") {
             tyloi::cuda::test::verify_session_capture_placement();
@@ -2755,33 +2714,12 @@ int main(int argc, char** argv) {
             tyloi::cuda::test::host_expert_math::verify_gguf(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
             return 0;
         }
-        if (argc == 2 && std::string_view(argv[1]) == "--routed-host-lease-check") {
-            tyloi::cuda::test::verify_routed_host_leases(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
-            return 0;
-        }
         if (argc == 2 && std::string_view(argv[1]) == "--shared-stream-check") {
             tyloi::cuda::test::verify_routed_shared_stream(table);
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--decode-budget-check") {
             tyloi::cuda::test::verify_routed_decode_budget(executor);
-            return 0;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--pinned-reuse-check") {
-            tyloi::cuda::test::verify_routed_pinned_reuse(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
-            return 0;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--full-resident-check") {
-            tyloi::cuda::test::verify_routed_full_resident(table, executor);
-            return 0;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--tq-staged-phase-check") {
-            indexed_job_descriptors(table, executor);
-            routed_graph(table, executor, true, 0, true);
-            return 0;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--route-dtype-check") {
-            tyloi::cuda::test::verify_routed_graph_route_dtypes(table, executor);
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--event-retirement-check") {
@@ -2805,14 +2743,6 @@ int main(int argc, char** argv) {
         }
         if (argc == 2 && std::string_view(argv[1]) == "--routed-image-integration-check") {
             tyloi::cuda::test::verify_routed_image_integration_contract(executor);
-            return 0;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--routed-loader-check") {
-            tyloi::cuda::test::verify_routed_loader_integration(table, executor);
-            return 0;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--routed-prompt-exchange-check") {
-            tyloi::cuda::test::verify_accepted_prompt_exchange(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--projection-input-scope-check") {

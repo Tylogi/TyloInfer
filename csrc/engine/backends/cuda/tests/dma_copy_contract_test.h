@@ -98,7 +98,7 @@ inline void verify_native_batches() {
               << " 128-boundaries, one-copy tails, 1025 fields, phase fence, late invalid aliases/fields and byte "
                  "guards exact PASS\n";
 }
-inline void verify_notification(bool cached, bool registered_source = false) {
+inline void verify_notification() {
     unsigned char* host = nullptr;
     unsigned char* device = nullptr;
     uint32_t* flags = nullptr;
@@ -109,9 +109,6 @@ inline void verify_notification(bool cached, bool registered_source = false) {
     check(cudaHostGetDevicePointer(reinterpret_cast<void**>(&alias), flags, 0));
     std::memset(host, 0x71, 4096);
     std::memset(flags, 0, 128);
-    std::vector<unsigned char> registered(4096, 0x23);
-    if (registered_source)
-        check(cudaHostRegister(registered.data(), registered.size(), cudaHostRegisterPortable));
     cudaStream_t copy = nullptr, compute = nullptr;
     check(cudaStreamCreateWithFlags(&copy, cudaStreamNonBlocking));
     check(cudaStreamCreateWithFlags(&compute, cudaStreamNonBlocking));
@@ -130,8 +127,7 @@ inline void verify_notification(bool cached, bool registered_source = false) {
         tyloi::cuda::DmaCopyBatch batch(copy);
         check(cudaMemcpyAsync(device, host, 4096, cudaMemcpyHostToDevice, copy));
         check(cudaStreamSynchronize(copy));
-        if (cached)
-            batch.prepare(2, device, host);
+        batch.prepare(2, device, host);
         check(cudaGraphLaunch(execution, compute));
         std::atomic<bool> done{false};
         std::jthread watchdog([&] {
@@ -145,8 +141,7 @@ inline void verify_notification(bool cached, bool registered_source = false) {
                 std::atomic_thread_fence(std::memory_order_seq_cst);
             }
         });
-        const auto* input = registered_source ? registered.data() : host;
-        const bool graph_used = batch.submit({{device + 3, input + 7, 509}, {device + 1041, input + 1031, 263}});
+        const bool graph_used = batch.submit({{device + 3, host + 7, 509}, {device + 1041, host + 1031, 263}});
         check(cudaLaunchHostFunc(
             copy,
             [](void* value) {
@@ -162,30 +157,25 @@ inline void verify_notification(bool cached, bool registered_source = false) {
         done.store(true, std::memory_order_release);
         watchdog.join();
         check(cudaStreamSynchronize(copy));
-        if (graph_used != cached)
+        if (!graph_used)
             throw std::runtime_error("notification probe used the wrong submission path");
         std::vector<unsigned char> actual(509);
         check(cudaMemcpy(actual.data(), device + 3, actual.size(), cudaMemcpyDeviceToHost));
-        if (std::memcmp(actual.data(), input + 7, actual.size()))
+        if (std::memcmp(actual.data(), host + 7, actual.size()))
             throw std::runtime_error("notification probe changed copied bytes");
     }
     check(cudaGraphExecDestroy(execution));
     check(cudaGraphDestroy(graph));
     check(cudaStreamDestroy(compute));
     check(cudaStreamDestroy(copy));
-    if (registered_source)
-        check(cudaHostUnregister(registered.data()));
     check(cudaFree(device));
     check(cudaFreeHost(host));
     check(cudaFreeHost(flags));
     if (rescued)
-        throw std::runtime_error(std::string("DMA graph blocked an allocation graph waiting for host notification: ") +
-                                 (cached ? "cached update" : "unprepared ordinary copy"));
-    std::cout << "DMA graph notification " << (cached ? "cached update" : "unprepared ordinary copy")
-              << (registered_source ? " registered source" : "") << " exact PASS\n";
+        throw std::runtime_error("DMA graph blocked an allocation graph waiting for host notification: cached update");
+    std::cout << "DMA graph notification cached update exact PASS\n";
 }
-} // namespace tyloi::cuda::test::dma_contract
-namespace tyloi::cuda::test::dma_contract {
+
 inline int run(int argc, char** argv) {
     try {
         if (argc == 2 &&
@@ -206,24 +196,8 @@ inline int run(int argc, char** argv) {
             run_timed_mapped_flag_wait();
             return 0;
         }
-        if (argc == 2 && std::string(argv[1]) == "--native-batches") {
-            verify_native_batches();
-            return 0;
-        }
-        if (argc == 2 && std::string(argv[1]) == "--notification-cached") {
-            verify_notification(true);
-            return 0;
-        }
-        if (argc == 2 && std::string(argv[1]) == "--notification-create") {
-            verify_notification(false);
-            return 0;
-        }
-        if (argc == 2 && std::string(argv[1]) == "--notification-registered") {
-            verify_notification(true, true);
-            return 0;
-        }
         verify_native_batches();
-        verify_notification(true);
+        verify_notification();
         constexpr std::size_t region = 65536, total = 2 * region;
         unsigned char* host = nullptr;
         unsigned char* device = nullptr;

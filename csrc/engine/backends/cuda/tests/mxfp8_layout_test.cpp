@@ -5,7 +5,6 @@
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
-#include <array>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -195,19 +194,12 @@ void check_mxfp4_routes(int tokens, int outputs, int width, bool routed) {
               << " routed=" << routed << " PASS\n";
 }
 
-int main(int argc, char** argv) try {
+int main() try {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0)
         return 77;
     tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
     const auto execution = executor.enter();
-    if (argc == 2 && std::string(argv[1]) == "--mxfp4-only") {
-        for (bool routed : {false, true})
-            for (const auto shape : {std::array<int, 3>{1, 19, 32}, std::array<int, 3>{7, 65, 96},
-                                     std::array<int, 3>{33, 65, 96}, std::array<int, 3>{129, 57, 512}})
-                check_mxfp4_routes(shape[0], shape[1], shape[2], routed);
-        return 0;
-    }
     check(128, 128, 137, 256);
     check(32, 32, 65, 96);
     check(128, 128, 137, 256, 1, true);
