@@ -70,8 +70,8 @@ describe('test_assistant_markdown_recovers_fully_escaped_structural_line_breaks'
       resolve(import.meta.dirname, '../features/chat/SavedMessageList.tsx'),
       'utf8',
     );
-    expect(saved).toContain('renderMarkdown(parts.text, false, message.role === "assistant")');
-    expect(saved).toContain('renderMarkdown(parts.reasoning, false, message.role === "assistant")');
+    expect(saved).toContain("renderMarkdown(parts.text, false, message.role === 'assistant')");
+    expect(saved).toContain("renderMarkdown(parts.reasoning, false, message.role === 'assistant')");
   });
 });
 

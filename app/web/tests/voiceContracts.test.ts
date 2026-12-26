@@ -111,7 +111,7 @@ describe('语音过渡源码契约（非行为测试）', () => {
       'heldHalfDuplexChunk',
       'forceListen: true',
       'forceSpeak: true',
-      'event.type === "response.step.done"',
+      "event.type === 'response.step.done'",
     ]) {
       expect(controller).toContain(marker);
     }

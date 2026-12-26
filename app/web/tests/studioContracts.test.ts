@@ -77,7 +77,7 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
   it('test_studio_exposes_every_loaded_model_and_switches_chat_sessions_safely', () => {
     const sessions = readSources('features/chat/hooks/useConversationSessions.ts');
     const overview = readSources('features/runtime/OverviewPage.tsx');
-    expect(overview).toContain('<OverviewModels names={availableModelNames}');
+    expect(overview).toMatch(/<OverviewModels\s+names=\{availableModelNames\}/);
     expect(APP).not.toContain('artifacts.slice(0, 8)');
     expect(sessions).not.toContain('.forkSession(');
     expect(sessions).not.toContain('setSelectedModel(');
@@ -136,7 +136,7 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
     expect(MAIN).toContain('static getDerivedStateFromError');
     expect(MAIN).toContain('<FailureView');
     expect(MAIN).toContain('detail={this.state.error.message || this.state.error.name}');
-    expect(MAIN).toContain('onRetry={() => { window.location.reload(); }}');
+    expect(MAIN).toMatch(/onRetry=\{\(\)\s*=>\s*\{\s*window\.location\.reload\(\);\s*\}\}/);
     expect(readSources('app/FailurePage.tsx')).toContain('role="alert"');
     expect(MAIN).toContain('<AppErrorBoundary>');
   });
@@ -161,9 +161,9 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
     expect(APP).not.toContain('className="settings-page-inherited"');
     expect(APP).toContain('inherit_global_settings: preset.inheritGlobalSettings');
     expect(APP).toContain(
-      'typeof raw.inheritGlobalSettings === "boolean" ? raw.inheritGlobalSettings : true',
+      "typeof raw.inheritGlobalSettings === 'boolean' ? raw.inheritGlobalSettings : true",
     );
-    expect(APP).toContain('typeof preset.metadata?.inherit_global_settings === "boolean"');
+    expect(APP).toContain("typeof preset.metadata?.inherit_global_settings === 'boolean'");
     expect(STYLES).not.toContain('.settings-page-inherited:disabled');
     expect(APP).not.toContain('className="role-inherited-fields"');
   });
@@ -209,9 +209,9 @@ describe('Studio 过渡源码与静态样式契约（非行为测试）', () => 
   it('test_studio_overview_lists_every_loaded_model', () => {
     const overview = readSources('features/runtime/OverviewPanels.tsx');
     expect(overview).toContain('className="overview-models-panel"');
-    expect(overview).toContain('names.map(name =>');
+    expect(overview).toMatch(/names\.map\(\(?name\)?\s*=>/);
     expect(overview).toContain("candidate.model === name && candidate.state !== 'failed'");
-    expect(overview).toContain('onClick={() => { selectModel(name); }}');
+    expect(overview).toMatch(/onClick=\{\(\)\s*=>\s*\{\s*selectModel\(name\);\s*\}\}/);
     expect(STYLES).toContain('.overview-model-grid {');
   });
 
