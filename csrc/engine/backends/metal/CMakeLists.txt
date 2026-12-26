@@ -758,6 +758,8 @@ if(TARGET mfq-transport)
         target_compile_definitions(${runtime} PRIVATE
             TYLOINFER_CLI_CUDA=0 TYLOINFER_CLI_METAL=1)
         target_compile_features(${runtime} PRIVATE cxx_std_20)
+    endforeach()
+    foreach(runtime IN ITEMS tyloi-engine tyloi-host)
         target_link_options(${runtime} PRIVATE -Wl,-dead_strip)
         set_target_properties(${runtime} PROPERTIES
             BUILD_RPATH "@executable_path/lib"
