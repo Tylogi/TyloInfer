@@ -4,6 +4,10 @@
 BUILD_DIR  ?= build
 BUILD_TYPE ?= Release
 
+CLANG_FORMAT   ?= clang-format
+CLANG_TIDY     ?= clang-tidy
+RUN_CLANG_TIDY ?= run-clang-tidy
+
 TARGET := tyloi-host
 
 ifeq ($(OS),Windows_NT)
@@ -44,10 +48,10 @@ help:
 	@echo "make engine R=<target>           build one native target, e.g. a test binary"
 	@echo "make test engine                 build and run the native C++ tests (R=<target> for one)"
 	@echo "make configure                   use Clang (override CC/CXX, run make clean when switching)"
-	@echo "make check [ts|cpp]              typecheck and lint"
-	@echo "make lint [ts|cpp]               run ESLint"
-	@echo "make format [ts|cpp]             run Prettier (CHECK=1 to check without writing)"
-	@echo "                                 default runs ts and reports the cpp TODO"
+	@echo "make check [ts|cpp]              typecheck TS and lint (both languages by default)"
+	@echo "make lint [ts|cpp]               ESLint and clang-tidy (R=<regex> filters C++ paths)"
+	@echo "make format [ts|cpp]             Prettier and clang-format (CHECK=1 or true for dry run)"
+	@echo "                                 FILES=\"csrc/path.cpp ...\" limits C++ formatting"
 	@echo "make dev                         build all three parts"
 	@echo "make package studio|agent        package one app (default: Studio)"
 	@echo "make package agent -- --clean    clean rebuild of Agent"
@@ -112,7 +116,7 @@ endif
 # Only quality commands accept language selectors.
 ifneq ($(filter check lint format,$(MAKECMDGOALS)),)
 QUALITY_PARTS := $(or $(filter ts cpp,$(MAKECMDGOALS)),ts cpp)
-.PHONY: ts cpp check-ts lint-ts format-ts
+.PHONY: ts cpp
 ts cpp:
 	@:
 
@@ -120,20 +124,44 @@ ifneq ($(filter-out 0 1 false true,$(CHECK)),)
 $(error Invalid CHECK='$(CHECK)'; expected 1/true or 0/false)
 endif
 
-check lint format: %: $(if $(filter ts,$(QUALITY_PARTS)),%-ts)
+# run-clang-tidy ORs separate regexes. Keep R inside the first-party filter.
+CPP_LINT_EXCLUDE := third_party/|components/(json|http|ggml)/|components/tokenizer/src/unicode-data\.cpp$$|.*\.cu$$
+CPP_LINT_FILTER := ^$(if $(R),(?=.*(?:$(value R)))).*/csrc/(?!$(CPP_LINT_EXCLUDE))
+CPP_FORMAT_PATTERNS := $(addprefix csrc/%.,c h hpp cc cpp cu cuh m mm)
+CPP_FORMAT_FILES := $(or $(FILES),$(subst %,*,$(CPP_FORMAT_PATTERNS)))
+
+check lint: $(if $(filter ts,$(QUALITY_PARTS)),app/node_modules/.modules.yaml) $(if $(filter cpp,$(QUALITY_PARTS)),configure)
+ifneq ($(filter ts,$(QUALITY_PARTS)),)
+	cd app && $(if $(filter check,$@),pnpm typecheck && )pnpm lint
+endif
 ifneq ($(filter cpp,$(QUALITY_PARTS)),)
-	@echo "[TODO] cpp $@ is not implemented yet (see TyloInfer TODO)"
+	@command -v "$(RUN_CLANG_TIDY)" >/dev/null || { echo "Missing $(RUN_CLANG_TIDY) on PATH" >&2; exit 1; }
+	@command -v "$(CLANG_TIDY)" >/dev/null || { echo "Missing $(CLANG_TIDY) on PATH" >&2; exit 1; }
+	$(RUN_CLANG_TIDY) -p $(BUILD_DIR) -j $(JOBS) -clang-tidy-binary $(CLANG_TIDY) \
+		-config-file csrc/.clang-tidy '$(CPP_LINT_FILTER)'
 endif
 
-check-ts lint-ts format-ts: app/node_modules/.modules.yaml
-lint-ts:
-	cd app && pnpm lint
-
-check-ts:
-	cd app && pnpm typecheck && pnpm lint
-
-format-ts:
+ifeq ($(words $(QUALITY_PARTS)),2)
+# Report both formatters' results even when the first finds unformatted files.
+format:
+	@status=0; \
+	$(MAKE) format ts || status=$$?; \
+	$(MAKE) format cpp || status=$$?; \
+	exit $$status
+else ifeq ($(QUALITY_PARTS),ts)
+format: app/node_modules/.modules.yaml
 	cd app && pnpm $(if $(filter 1 true,$(CHECK)),format:check,format)
+else
+format:
+	@command -v "$(CLANG_FORMAT)" >/dev/null || { echo "Missing $(CLANG_FORMAT) on PATH" >&2; exit 1; }
+	$(if $(filter-out $(CPP_FORMAT_PATTERNS),$(FILES)),$(error FILES must name C/C++ sources under csrc/))
+	git ls-files -z -- $(foreach path,$(CPP_FORMAT_FILES),'$(path)') \
+		':(exclude,glob)csrc/third_party/**' ':(exclude,glob)csrc/components/json/**' \
+		':(exclude,glob)csrc/components/http/**' ':(exclude,glob)csrc/components/ggml/**' \
+		':(exclude,glob)csrc/components/tokenizer/src/unicode-data.cpp' | \
+		xargs -0 -n 100 -P $(JOBS) $(CLANG_FORMAT) --style=file:csrc/.clang-format \
+			$(if $(filter 1 true,$(CHECK)),--dry-run --Werror,-i)
+endif
 endif
 
 # App names select the package or Web entry point.
