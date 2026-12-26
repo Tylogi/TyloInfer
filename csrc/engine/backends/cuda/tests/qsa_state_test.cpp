@@ -1,9 +1,21 @@
-// Focused reuse of production QSA fixtures, without their unrelated matrix.
-#define main qsa_inherited_unused_main
-#include "qsa_ram_runtime_test.cpp"
-#undef main
-#include "engine/backends/cuda/native/memory.h"
+#include "qsa_ram_runtime_cases.h"
+#include "qsa_capture_fixture.h"
+#include "engine/backends/cuda/executor/qsa/tq_cache.h"
+#include "engine/backends/cuda/executor/qsa/ram_cache.h"
+#include "engine/backends/cuda/kernels/attention/qsa/tq.h"
+#include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/executor.h"
+#include "engine/backends/cuda/executor/kv/memory.h"
+#include "engine/backends/cuda/native/resident_allocations.h"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <cstdlib>
+#include <iostream>
+#include <stdexcept>
+#include <vector>
 
+using namespace qsa_ram_runtime;
 namespace {
 bool reject_pinning = false;
 unsigned rejected_pinning = 0;
@@ -106,7 +118,7 @@ void history_flag_replay() {
             throw std::runtime_error("missing flag table");
         auto output = cuda::empty_like(*table);
         cuda::DecodeWindow window(mfq_current_cuda_stream());
-        capture(window, [&] { output.copy_(*table); });
+        qsa_test::capture(window, [&] { output.copy_(*table); });
         int expected = 0;
         for (int round = 0; round < 2; ++round)
             for (int width : {1, 2, 4, 8, 1})

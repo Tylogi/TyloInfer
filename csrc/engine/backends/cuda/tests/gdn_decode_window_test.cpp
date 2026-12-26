@@ -98,15 +98,10 @@ static void check_recurrent_snapshot_replay() {
     }
 }
 
-int main(int argc, char** argv) try {
+int main() try {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0)
         return 77;
-    const bool benchmark = argc == 2 && std::string(argv[1]) == "--bench";
-    const bool replay_benchmark = argc == 2 && std::string(argv[1]) == "--replay-bench";
-    const bool snapshot_benchmark = argc == 2 && std::string(argv[1]) == "--snapshot-bench";
-    const bool recorded_benchmark = argc == 2 && std::string(argv[1]) == "--recorded-bench";
-    const bool rank_benchmark = argc == 2 && std::string(argv[1]) == "--rank-bench";
     tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
     auto scope = executor.enter();
     const auto stream = mfq_current_cuda_stream();
@@ -354,81 +349,6 @@ int main(int argc, char** argv) try {
                 exact(initial_state, saved_state, "prefix replay changed immutable state");
                 cases += 2;
             }
-            if (recorded_benchmark && tokens <= 4 && (combination == 3 || combination == 35)) {
-                tyloi::cuda::DecodeWindow graph(stream);
-                std::vector<Tensor> owned;
-                const auto execute = [&] {
-                    owned = gdn_replay_window_cuda(qkv, gate, alpha, beta, replay_conv, replay_state, weight, bias, a,
-                                                   norm, nk, nv, 1e-6, eps, silu, output_half, transposed, false, tiled,
-                                                   true, true, true);
-                };
-                capture(graph, execute, [&] {
-                    owned.clear();
-                    replay_conv.copy_(initial_conv);
-                    replay_state.copy_(initial_state);
-                });
-                std::vector<float> samples(5);
-                for (auto& sample : samples) {
-                    cudaEvent_t begin, end;
-                    TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));
-                    TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-                    TYLOINFER_CUDA_CHECK(cudaEventRecord(begin, stream));
-                    for (int i = 0; i < 100; ++i)
-                        replay(graph);
-                    TYLOINFER_CUDA_CHECK(cudaEventRecord(end, stream));
-                    TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-                    TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&sample, begin, end));
-                    sample *= 10;
-                    cudaEventDestroy(begin);
-                    cudaEventDestroy(end);
-                }
-                std::sort(samples.begin(), samples.end());
-                std::cout << "gdn_recorded_window tokens=" << tokens << " tiled=" << tiled << " heads=" << nv
-                          << " verify_us=" << samples[2] << std::endl;
-            }
-            if ((replay_benchmark || snapshot_benchmark) && tokens <= 4 && (combination == 3 || combination == 35))
-                for (int keep = 1; keep <= tokens; ++keep) {
-                    tyloi::cuda::DecodeWindow graph(stream);
-                    std::vector<Tensor> owned;
-                    const auto execute = [&] {
-                        if (snapshot_benchmark) {
-                            owned = {candidate()};
-                            if (keep < tokens) {
-                                conv[1].copy_(cc[1][keep - confirmed]);
-                                state[1].copy_(cs[1][keep - confirmed]);
-                            }
-                        } else {
-                            owned = read_window();
-                            commit_prefix(keep);
-                        }
-                    };
-                    capture(graph, execute, [&] {
-                        owned.clear();
-                        replay_conv.copy_(initial_conv);
-                        replay_state.copy_(initial_state);
-                        reset(1);
-                    });
-                    std::vector<float> samples(5);
-                    for (auto& sample : samples) {
-                        cudaEvent_t begin, end;
-                        TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));
-                        TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-                        TYLOINFER_CUDA_CHECK(cudaEventRecord(begin, stream));
-                        for (int i = 0; i < 100; ++i)
-                            replay(graph);
-                        TYLOINFER_CUDA_CHECK(cudaEventRecord(end, stream));
-                        TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-                        TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&sample, begin, end));
-                        sample *= 10;
-                        cudaEventDestroy(begin);
-                        cudaEventDestroy(end);
-                    }
-                    std::sort(samples.begin(), samples.end());
-                    std::cout << (snapshot_benchmark ? "gdn_snapshot_window" : "gdn_replay_window")
-                              << " tokens=" << tokens << " keep=" << keep << " tiled=" << tiled << " heads=" << nv
-                              << " read_and_commit_us=" << samples[2]
-                              << " avoided_state_bytes=" << (tokens - 1) * initial_state.nbytes() << std::endl;
-                }
             if (combination == 3 || combination == 35) {
                 {
                     tyloi::cuda::DecodeWindow rank_graph(stream);
@@ -458,26 +378,6 @@ int main(int argc, char** argv) try {
                         ++replays;
                     }
                     qkv.copy_(rank_base);
-                    if (rank_benchmark && tokens <= 4) {
-                        std::vector<float> samples(5);
-                        for (auto& sample : samples) {
-                            cudaEvent_t begin, end;
-                            TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));
-                            TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-                            TYLOINFER_CUDA_CHECK(cudaEventRecord(begin, stream));
-                            for (int i = 0; i < 100; ++i)
-                                replay(rank_graph);
-                            TYLOINFER_CUDA_CHECK(cudaEventRecord(end, stream));
-                            TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-                            TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&sample, begin, end));
-                            sample *= 10;
-                            cudaEventDestroy(begin);
-                            cudaEventDestroy(end);
-                        }
-                        std::sort(samples.begin(), samples.end());
-                        std::cout << "gdn_rank_window tokens=" << tokens << " keep=" << tokens - 1 << " tiled=" << tiled
-                                  << " heads=" << nv << " read_and_commit_us=" << samples[2] << std::endl;
-                    }
                 }
                 tyloi::cuda::DecodeWindow oldgraph(stream), newgraph(stream);
                 Tensor oldout, newout;
@@ -502,32 +402,6 @@ int main(int argc, char** argv) try {
                     replay(newgraph);
                     check(newout, oldout, tokens <= 4);
                     ++replays;
-                }
-                if (benchmark) {
-                    std::vector<float> times[2];
-                    for (int sample = 0; sample < 5; ++sample)
-                        for (int order = 0; order < 2; ++order) {
-                            const int kind = (sample + order) % 2;
-                            reset(kind);
-                            cudaStreamSynchronize(::tyloi::cuda::current_stream());
-                            cudaEvent_t start, end;
-                            TYLOINFER_CUDA_CHECK(cudaEventCreate(&start));
-                            TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-                            TYLOINFER_CUDA_CHECK(cudaEventRecord(start, stream));
-                            for (int i = 0; i < 100; ++i)
-                                replay(kind ? newgraph : oldgraph);
-                            TYLOINFER_CUDA_CHECK(cudaEventRecord(end, stream));
-                            TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-                            float ms;
-                            TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&ms, start, end));
-                            times[kind].push_back(ms * 10);
-                            TYLOINFER_CUDA_CHECK(cudaEventDestroy(start));
-                            TYLOINFER_CUDA_CHECK(cudaEventDestroy(end));
-                        }
-                    for (auto& v : times)
-                        std::sort(v.begin(), v.end());
-                    std::cout << "gdn_register_window tokens=" << tokens << " heads=" << nv << " old_us=" << times[0][2]
-                              << " new_us=" << times[1][2] << std::endl;
                 }
             }
         }

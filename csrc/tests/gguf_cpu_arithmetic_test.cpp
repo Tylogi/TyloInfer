@@ -1,5 +1,4 @@
-#include "engine/backends/cuda/tests/gguf_cpu_activation_test.h"
-#include "engine/backends/cuda/tests/gguf_cpu_quantize_test.h"
+#include "gguf_cpu_arithmetic_cases.h"
 
 #include <exception>
 #include <iostream>
@@ -15,14 +14,6 @@ int main(int argc, char** argv) try {
         }
         if (mode == "--cpu-quantize-check") {
             gguf_cpu_quantize_test::check();
-            return 0;
-        }
-        if (mode == "--cpu-activation-bench") {
-            gguf_cpu_activation_test::bench();
-            return 0;
-        }
-        if (mode == "--cpu-quantize-bench") {
-            gguf_cpu_quantize_test::bench();
             return 0;
         }
     }

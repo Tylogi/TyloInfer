@@ -954,6 +954,17 @@ int main(int argc, char** argv) {
     try {
         const auto utf8 = path.filename().u8string();
         require(std::string(utf8.begin(), utf8.end()) == name, "UTF-8 filename changed");
+        require(tyloi::path_from_utf8({}).empty(), "empty UTF-8 path changed");
+        const std::string non_bmp = "\xf0\x90\x80\x80";
+        require(tyloi::path_to_utf8(tyloi::path_from_utf8(non_bmp)) == non_bmp, "UTF-8 path lost a surrogate pair");
+#ifdef _WIN32
+        try {
+            (void)tyloi::path_from_utf8("\xc0\x80");
+            throw std::runtime_error("invalid UTF-8 path accepted");
+        } catch (const std::system_error& error) {
+            require(error.code().value() == ERROR_NO_UNICODE_TRANSLATION, "unexpected UTF-8 conversion error");
+        }
+#endif
         if (large_range) {
             constexpr std::size_t boundary = std::size_t(1) << 30;
             constexpr std::size_t bytes = boundary + 4099;

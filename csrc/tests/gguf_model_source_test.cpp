@@ -1,3 +1,4 @@
+#include "gguf_model_source_cases.h"
 #include "engine/models/source/gguf_source.h"
 #include "engine/io/path.h"
 #include "engine/models/source/model_config.h"
@@ -73,7 +74,7 @@ void batched_tensor_reads(const tyloi::ModelSource& source) {
     }
     require(missing, "batch reader accepted a missing GGUF tensor");
 }
-#include "gguf_qwen35_mtp_test.h"
+
 struct MirrorSetting {
     std::string previous;
     bool present = false;

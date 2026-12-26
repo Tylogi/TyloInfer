@@ -52,8 +52,7 @@ __global__ void reference(const T* input, const std::int8_t* signs, T* output, i
     }
 }
 
-template <class T>
-void run(int rows, int width, int block, bool adjoint, bool identity, bool in_place, bool bench = false) {
+template <class T> void run(int rows, int width, int block, bool adjoint, bool identity, bool in_place) {
     const auto count = std::size_t(rows) * width;
     std::vector<T> input(count + 2), expected(count + 2), actual(count + 2);
     std::vector<std::int8_t> signs(width + 2);
@@ -78,21 +77,14 @@ void run(int rows, int width, int block, bool adjoint, bool identity, bool in_pl
         check(cudaFuncSetAttribute(reference<T>, cudaFuncAttributeMaxDynamicSharedMemorySize, block * sizeof(float)));
     const auto* sign_ptr = identity ? nullptr : sign.data + 1;
     auto* result = in_place ? source.data : dest.data;
-    const auto launch = [&](bool next) {
-        if (next) {
-            if constexpr (std::is_same_v<T, __half>)
-                tyloi::cuda::hadamard::apply_f16(source.data + 1, sign_ptr, result + 1, rows, width, block, adjoint,
-                                                 stream);
-            else
-                tyloi::cuda::hadamard::apply_f32(source.data + 1, sign_ptr, result + 1, rows, width, block, adjoint,
-                                                 stream);
-        } else
-            reference<<<unsigned(count / block), 256, block * sizeof(float), stream>>>(
-                source.data + 1, sign_ptr, old.data + 1, width, block, adjoint);
-        check(cudaGetLastError());
-    };
-    launch(false);
-    launch(true);
+    reference<<<unsigned(count / block), 256, block * sizeof(float), stream>>>(source.data + 1, sign_ptr, old.data + 1,
+                                                                               width, block, adjoint);
+    check(cudaGetLastError());
+    if constexpr (std::is_same_v<T, __half>)
+        tyloi::cuda::hadamard::apply_f16(source.data + 1, sign_ptr, result + 1, rows, width, block, adjoint, stream);
+    else
+        tyloi::cuda::hadamard::apply_f32(source.data + 1, sign_ptr, result + 1, rows, width, block, adjoint, stream);
+    check(cudaGetLastError());
     check(cudaStreamSynchronize(stream));
     check(cudaMemcpy(expected.data(), old.data, expected.size() * sizeof(T), cudaMemcpyDeviceToHost));
     check(cudaMemcpy(actual.data(), result, actual.size() * sizeof(T), cudaMemcpyDeviceToHost));
@@ -108,121 +100,62 @@ void run(int rows, int width, int block, bool adjoint, bool identity, bool in_pl
             }
         throw std::runtime_error("Hadamard differs from original transform or overwrites guard");
     }
-    if (bench) {
-        cudaGraph_t graphs[2]{};
-        cudaGraphExec_t execs[2]{};
-        for (int mode = 0; mode < 2; ++mode) {
-            check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
-            launch(mode != 0);
-            check(cudaStreamEndCapture(stream, &graphs[mode]));
-            check(cudaGraphInstantiate(&execs[mode], graphs[mode], 0));
-            std::size_t nodes = 0;
-            check(cudaGraphGetNodes(graphs[mode], nullptr, &nodes));
-            if (nodes != 1)
-                throw std::runtime_error("Hadamard graph should contain one transform");
-            cudaGraphNode_t node;
-            check(cudaGraphGetNodes(graphs[mode], &node, &nodes));
-            cudaKernelNodeParams params{};
-            check(cudaGraphKernelNodeGetParams(node, &params));
-            cudaFuncAttributes attributes{};
-            check(cudaFuncGetAttributes(&attributes, params.func));
-            std::printf("Hadamard actual_graph_kernel mode=%d threads=%u registers=%d local_bytes=%zu\n", mode,
-                        params.blockDim.x, attributes.numRegs, attributes.localSizeBytes);
-            if (mode && block <= 128 && params.blockDim.x != 128)
-                throw std::runtime_error("Hadamard warp implementation was not captured");
-        }
-        for (int i = 0; i < 512; ++i)
-            for (auto exec : execs)
-                check(cudaGraphLaunch(exec, stream));
-        cudaEvent_t begin, end;
-        check(cudaEventCreate(&begin));
-        check(cudaEventCreate(&end));
-        std::vector<float> times[2];
-        for (int trial = 0; trial < 7; ++trial)
-            for (int order = 0; order < 2; ++order) {
-                const int mode = (trial + order) % 2;
-                check(cudaEventRecord(begin, stream));
-                for (int i = 0; i < 512; ++i)
-                    check(cudaGraphLaunch(execs[mode], stream));
-                check(cudaEventRecord(end, stream));
-                check(cudaEventSynchronize(end));
-                float ms = 0;
-                check(cudaEventElapsedTime(&ms, begin, end));
-                times[mode].push_back(ms * 1000 / 512);
-            }
-        for (auto& t : times)
-            std::sort(t.begin(), t.end());
-        std::printf("Hadamard rows=%d K=%d block=%d old_us=%.6f new_us=%.6f ratio=%.6f\n", rows, width, block,
-                    times[0][3], times[1][3], times[1][3] / times[0][3]);
-        for (int mode = 0; mode < 2; ++mode) {
-            cudaGraphExecDestroy(execs[mode]);
-            cudaGraphDestroy(graphs[mode]);
-        }
-        cudaEventDestroy(begin);
-        cudaEventDestroy(end);
-    }
     cudaStreamDestroy(stream);
 }
 } // namespace
 
-int main(int argc, char** argv) {
+int main() {
     try {
         int devices = 0;
         if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) {
             std::puts("SKIP: CUDA device unavailable");
             return 77;
         }
-        if (argc == 5 && std::string(argv[1]) == "--bench-f32") {
-            run<float>(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]), false, false, false, true);
-        } else if (argc == 5 && std::string(argv[1]) == "--bench") {
-            run<__half>(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]), false, false, false, true);
-        } else {
-            for (int block = 1; block <= 8192; block *= 2)
-                for (int rows : {1, 2, 17})
-                    for (int blocks : {1, 3})
-                        for (bool adjoint : {false, true})
-                            for (bool identity : {false, true})
-                                for (bool in_place : {false, true}) {
-                                    run<__half>(rows, blocks * block, block, adjoint, identity, in_place);
-                                    run<float>(rows, blocks * block, block, adjoint, identity, in_place);
-                                }
-            run<__half>(65537, 2, 2, false, false, false);
-            run<float>(65537, 1, 1, false, false, false);
-            int device = 0, regular = 0, optin = 0;
-            check(cudaGetDevice(&device));
-            check(cudaDeviceGetAttribute(&regular, cudaDevAttrMaxSharedMemoryPerBlock, device));
-            check(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
-            if (std::max(regular, optin) >= 16384 * int(sizeof(float))) {
-                for (bool adjoint : {false, true}) {
-                    run<__half>(2, 32768, 16384, adjoint, false, true);
-                    run<float>(2, 32768, 16384, adjoint, false, true);
-                }
-            } else
-                std::puts("SKIP: 16384-value Hadamard requires 65536 bytes shared memory");
-            int oversized = 1;
-            while (std::size_t(oversized) * sizeof(float) <= std::size_t(std::max(regular, optin)))
-                oversized *= 2;
-            Device<float> one(1);
-            bool capacity_rejected = false;
+        for (int block = 1; block <= 8192; block *= 2)
+            for (int rows : {1, 2, 17})
+                for (int blocks : {1, 3})
+                    for (bool adjoint : {false, true})
+                        for (bool identity : {false, true})
+                            for (bool in_place : {false, true}) {
+                                run<__half>(rows, blocks * block, block, adjoint, identity, in_place);
+                                run<float>(rows, blocks * block, block, adjoint, identity, in_place);
+                            }
+        run<__half>(65537, 2, 2, false, false, false);
+        run<float>(65537, 1, 1, false, false, false);
+        int device = 0, regular = 0, optin = 0;
+        check(cudaGetDevice(&device));
+        check(cudaDeviceGetAttribute(&regular, cudaDevAttrMaxSharedMemoryPerBlock, device));
+        check(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
+        if (std::max(regular, optin) >= 16384 * int(sizeof(float))) {
+            for (bool adjoint : {false, true}) {
+                run<__half>(2, 32768, 16384, adjoint, false, true);
+                run<float>(2, 32768, 16384, adjoint, false, true);
+            }
+        } else
+            std::puts("SKIP: 16384-value Hadamard requires 65536 bytes shared memory");
+        int oversized = 1;
+        while (std::size_t(oversized) * sizeof(float) <= std::size_t(std::max(regular, optin)))
+            oversized *= 2;
+        Device<float> one(1);
+        bool capacity_rejected = false;
+        try {
+            tyloi::cuda::hadamard::apply_f32(one.data, nullptr, one.data, 1, oversized, oversized, false, nullptr);
+        } catch (const std::invalid_argument& error) {
+            capacity_rejected = std::string(error.what()).find("capacity") != std::string::npos;
+        }
+        if (!capacity_rejected)
+            throw std::runtime_error("Hadamard accepted excess shared-memory requirement");
+        tyloi::cuda::hadamard::apply_f16(nullptr, nullptr, nullptr, 0, 128, 128, false, nullptr);
+        tyloi::cuda::hadamard::apply_f16(nullptr, nullptr, nullptr, 3, 0, 128, false, nullptr);
+        for (int block : {0, -1, 3}) {
+            bool rejected = false;
             try {
-                tyloi::cuda::hadamard::apply_f32(one.data, nullptr, one.data, 1, oversized, oversized, false, nullptr);
-            } catch (const std::invalid_argument& error) {
-                capacity_rejected = std::string(error.what()).find("capacity") != std::string::npos;
+                tyloi::cuda::hadamard::apply_f16(nullptr, nullptr, nullptr, 0, 128, block, false, nullptr);
+            } catch (const std::invalid_argument&) {
+                rejected = true;
             }
-            if (!capacity_rejected)
-                throw std::runtime_error("Hadamard accepted excess shared-memory requirement");
-            tyloi::cuda::hadamard::apply_f16(nullptr, nullptr, nullptr, 0, 128, 128, false, nullptr);
-            tyloi::cuda::hadamard::apply_f16(nullptr, nullptr, nullptr, 3, 0, 128, false, nullptr);
-            for (int block : {0, -1, 3}) {
-                bool rejected = false;
-                try {
-                    tyloi::cuda::hadamard::apply_f16(nullptr, nullptr, nullptr, 0, 128, block, false, nullptr);
-                } catch (const std::invalid_argument&) {
-                    rejected = true;
-                }
-                if (!rejected)
-                    throw std::runtime_error("Invalid Hadamard block accepted");
-            }
+            if (!rejected)
+                throw std::runtime_error("Invalid Hadamard block accepted");
         }
         std::puts("Hadamard FP16/FP32 original-order/guards/in-place/identity/block1..8192/large-batch PASS");
         std::fflush(stdout);

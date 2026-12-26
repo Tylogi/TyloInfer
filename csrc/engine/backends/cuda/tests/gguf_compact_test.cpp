@@ -4,7 +4,6 @@
 #include "components/ggml/include/ggml.h"
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
-#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -94,8 +93,7 @@ template <class T> float input_at(const std::vector<T>& x, int at) {
         return float(x[1 + at]);
 }
 
-template <class T>
-void run(int format, int tokens, int rows, int columns, bool misaligned, bool benchmark, bool native_pair = false) {
+template <class T> void run(int format, int tokens, int rows, int columns, bool misaligned) {
     const auto type = CompactFormat(format);
     const auto row_bytes = compact_row_bytes(type, columns), stride = row_bytes + (misaligned ? 3 : 0);
     const auto blocks = columns / 128;
@@ -160,7 +158,7 @@ void run(int format, int tokens, int rows, int columns, bool misaligned, bool be
             throw std::runtime_error("Compact FP16 dequantization differs");
     }
     if constexpr (std::is_same_v<T, float>)
-        if (tokens == 1 && !benchmark) {
+        if (tokens == 1) {
             // This PP entry point has a separate vectorized decoder. Check the
             // scalar/GGML oracle, odd compressed strides and joined GU batch holes.
             const auto matrix = std::int64_t(rows) * columns, group_stride = matrix + 16;
@@ -243,66 +241,6 @@ void run(int format, int tokens, int rows, int columns, bool misaligned, bool be
             if (std::memcmp(&h, &half_result[i], 2))
                 throw std::runtime_error("Compact FP16 projection differs from FP32 rounding");
         }
-    if (benchmark) {
-        cudaGraph_t graphs[2]{};
-        cudaGraphExec_t execs[2]{};
-        for (int mode = 0; mode < 2; ++mode) {
-            check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
-            if (!mode && native_pair)
-                launch_native();
-            else
-                launch(mode != 0);
-            check(cudaStreamEndCapture(stream, &graphs[mode]));
-            check(cudaGraphInstantiate(&execs[mode], graphs[mode], 0));
-        }
-        if (native_pair) {
-            std::size_t count[2]{};
-            for (int mode = 0; mode < 2; ++mode)
-                check(cudaGraphGetNodes(graphs[mode], nullptr, &count[mode]));
-            if (count[0] == 1 && count[1] == 1) {
-                cudaGraphNode_t nodes[2]{};
-                cudaKernelNodeParams params[2]{};
-                for (int mode = 0; mode < 2; ++mode) {
-                    check(cudaGraphGetNodes(graphs[mode], &nodes[mode], &count[mode]));
-                    check(cudaGraphKernelNodeGetParams(nodes[mode], &params[mode]));
-                }
-                if (params[0].func == params[1].func && params[0].gridDim.x == params[1].gridDim.x &&
-                    params[0].gridDim.y == params[1].gridDim.y && params[0].blockDim.x == params[1].blockDim.x)
-                    throw std::runtime_error(
-                        "Native wrapper already selects the compact kernel; identical benchmark paths refused");
-            }
-        }
-        for (int i = 0; i < 512; ++i)
-            for (auto g : execs)
-                check(cudaGraphLaunch(g, stream));
-        cudaEvent_t begin, end;
-        check(cudaEventCreate(&begin));
-        check(cudaEventCreate(&end));
-        std::vector<float> times[2];
-        for (int trial = 0; trial < 7; ++trial)
-            for (int order = 0; order < 2; ++order) {
-                const int mode = (trial + order) % 2;
-                check(cudaEventRecord(begin, stream));
-                for (int i = 0; i < 512; ++i)
-                    check(cudaGraphLaunch(execs[mode], stream));
-                check(cudaEventRecord(end, stream));
-                check(cudaEventSynchronize(end));
-                float ms = 0;
-                check(cudaEventElapsedTime(&ms, begin, end));
-                times[mode].push_back(ms * 1000 / 512);
-            }
-        for (auto& t : times)
-            std::sort(t.begin(), t.end());
-        std::printf("compact format=%d input=%d M=%d N=%d K=%d baseline=%s baseline_us=%.6f reuse_us=%.6f ratio=%.6f\n",
-                    format, int(input_type<T>), tokens, rows, columns, native_pair ? "native_batch" : "separate_M1",
-                    times[0][3], times[1][3], times[1][3] / times[0][3]);
-        for (int mode = 0; mode < 2; ++mode) {
-            cudaGraphExecDestroy(execs[mode]);
-            cudaGraphDestroy(graphs[mode]);
-        }
-        cudaEventDestroy(begin);
-        cudaEventDestroy(end);
-    }
     cudaStreamDestroy(stream);
 }
 
@@ -471,13 +409,10 @@ int main(int argc, char** argv) {
                         cases);
             return 0;
         }
-        if (argc == 2 && (std::string(argv[1]) == "--async-only" || std::string(argv[1]) == "--async-memory")) {
-            const bool memory = std::string(argv[1]) == "--async-memory";
+        if (argc == 2 && std::string(argv[1]) == "--async-only") {
             int cases = 0;
             for (int format = 144; format <= 151; ++format)
                 for (int m : {2, 3, 4, 8, 32}) {
-                    if (memory && m != 4)
-                        continue;
                     for (int shape = 0; shape < 3; ++shape)
                         for (bool routed : {false, true})
                             for (bool preserve : {false, true}) {
@@ -492,39 +427,24 @@ int main(int argc, char** argv) {
                         cases);
             return 0;
         }
-        if (argc == 6 || argc == 7) {
-            const int f = std::stoi(argv[1]), m = std::stoi(argv[2]), n = std::stoi(argv[3]), k = std::stoi(argv[4]),
-                      kind = std::stoi(argv[5]);
-            const bool native_pair = argc == 7;
-            if (native_pair && (std::string(argv[6]) != "native" || kind != 2))
-                throw std::invalid_argument("Native pair requires Q8 activation input");
-            if (kind == 0)
-                run<__half>(f, m, n, k, false, true);
-            else if (kind == 1)
-                run<float>(f, m, n, k, false, true);
-            else
-                run<Q8>(f, m, n, k, false, true, native_pair);
-        } else {
-            for (int format = 143; format <= 151; ++format) {
-                for (int m : {1, 2, 3, 4, 5})
-                    for (int rows : {1, 7})
-                        for (int width : {128, 640}) {
-                            run<__half>(format, m, rows, width, true, false);
-                            run<float>(format, m, rows, width, true, false);
-                            run<Q8>(format, m, rows, width, true, false);
-                        }
-                run<__half>(format, 4, 129, 2560, false, false);
-                run<float>(format, 17, 7, 128, false, false);
-                run<Q8>(format, 32, 7, 128, false, false);
-                if (format >= 144)
-                    for (int m : {2, 3, 4, 8, 32})
-                        for (bool routed : {false, true})
-                            for (bool preserve : {false, true})
-                                run_routed(format, m, routed, preserve);
-            }
+        for (int format = 143; format <= 151; ++format) {
+            for (int m : {1, 2, 3, 4, 5})
+                for (int rows : {1, 7})
+                    for (int width : {128, 640}) {
+                        run<__half>(format, m, rows, width, true);
+                        run<float>(format, m, rows, width, true);
+                        run<Q8>(format, m, rows, width, true);
+                    }
+            run<__half>(format, 4, 129, 2560, false);
+            run<float>(format, 17, 7, 128, false);
+            run<Q8>(format, 32, 7, 128, false);
+            if (format >= 144)
+                for (int m : {2, 3, 4, 8, 32})
+                    for (bool routed : {false, true})
+                        for (bool preserve : {false, true})
+                            run_routed(format, m, routed, preserve);
         }
-        if (argc != 6 && argc != 7)
-            std::puts("compact9 strided grouped FP16 decode/scalar oracle/unaligned packed bytes/batch gaps PASS");
+        std::puts("compact9 strided grouped FP16 decode/scalar oracle/unaligned packed bytes/batch gaps PASS");
         std::puts("compact9 original bytes/FP16-FP32-Q8/M1..32/decode reuse/reference/guards PASS");
         std::fflush(stdout);
         return 0;

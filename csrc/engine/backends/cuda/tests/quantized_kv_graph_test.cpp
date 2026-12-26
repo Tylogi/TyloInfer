@@ -5,7 +5,7 @@
 #include "engine/backends/cuda/ops/attention/kv/quantization.h"
 #include "engine/models/session/state.h"
 #include "engine/ops/ops.h"
-#include "paged_quantized_attention_rows_test.h"
+#include "paged_quantized_attention_rows_cases.h"
 
 #include <algorithm>
 #include <array>
@@ -14,7 +14,6 @@
 #include <exception>
 #include <iostream>
 #include <limits>
-#include <string_view>
 #include <vector>
 
 namespace {
@@ -340,86 +339,15 @@ void check_paged_prefill(Device device) {
         }
 }
 
-void benchmark(Device device, int capacity = 4096, int visible = 4096, int heads = 16) {
-    constexpr int kv_heads = 4;
-    if (capacity < 1 || visible < 1 || visible > capacity || heads < 1 || heads % kv_heads)
-        throw std::invalid_argument("invalid packed attention benchmark geometry");
-    for (int width : {128, 256, 512})
-        for (int batch : {1, 2}) {
-            auto cache = state::allocate_kv(batch, kv_heads, capacity, width, false, device, kFloat16, {8.});
-            const auto k = values({batch, kv_heads, capacity, width}, 31, device, kFloat16);
-            const auto v = values({batch, kv_heads, capacity, width}, 32, device, kFloat16);
-            const auto positions = ops::arange(0, capacity, device);
-            ops::append_kv(cache, k, v, positions, 0);
-            const auto query = values({batch, heads, 1, width}, 33, device);
-            const auto position = ops::arange(visible - 1, visible, device);
-            const auto lengths = ops::full(std::array<std::int64_t, 1>{batch}, visible, device);
-            Tensor output;
-            gpu::DecodeWindow window(mfq_current_cuda_stream());
-            auto recording = window.begin_capture();
-            while (recording->next()) {
-                bool warm;
-                try {
-                    output = ops::attention({query,
-                                             ops::slice(k, 2, visible - 1, visible),
-                                             ops::slice(v, 2, visible - 1, visible),
-                                             position,
-                                             position,
-                                             lengths,
-                                             {},
-                                             visible - 1,
-                                             capacity},
-                                            cache, {})
-                                 .value;
-                    warm = recording->finish();
-                } catch (...) {
-                    if (!recording->retry(std::current_exception()))
-                        throw;
-                    warm = true;
-                }
-                if (!warm)
-                    break;
-                output = {};
-                recording->release_warm_outputs();
-                recording->pause();
-                recording->resume();
-            }
-            recording->complete();
-            cudaEvent_t begin{}, end{};
-            TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));
-            TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-            for (int i = 0; i < 5; ++i)
-                window.run();
-            TYLOINFER_CUDA_CHECK(cudaEventRecord(begin, mfq_get_current_cuda_stream()));
-            for (int i = 0; i < 50; ++i)
-                window.run();
-            TYLOINFER_CUDA_CHECK(cudaEventRecord(end, mfq_get_current_cuda_stream()));
-            TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-            float ms = 0;
-            TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&ms, begin, end));
-            TYLOINFER_CUDA_CHECK(cudaEventDestroy(begin));
-            TYLOINFER_CUDA_CHECK(cudaEventDestroy(end));
-            std::cout << "packed_attention batch=" << batch << " width=" << width << " context=" << visible
-                      << " capacity=" << capacity << " heads=" << heads << " bits=8 ms=" << ms / 50 << '\n';
-        }
-}
 } // namespace
 
-int main(int argc, char** argv) try {
+int main() try {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices || !mfq_cuda_graph_capture_supported())
         return 77;
     gpu::Executor executor({}, mfq_current_cuda_device());
     auto scope = executor.enter();
     const Device device{kCUDA, mfq_current_cuda_device()};
-    if (argc == 2 && std::string_view(argv[1]) == "--benchmark") {
-        benchmark(device);
-        return 0;
-    }
-    if (argc == 5 && std::string_view(argv[1]) == "--benchmark") {
-        benchmark(device, std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]));
-        return 0;
-    }
     check_layout(device);
     check_packed_rope_write(device);
     check_paged_prefill(device);

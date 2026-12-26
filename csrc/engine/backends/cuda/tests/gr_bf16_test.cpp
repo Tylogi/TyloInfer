@@ -9,7 +9,6 @@
 #include <cmath>
 #include <iostream>
 #include <string>
-#include <cstdlib>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -292,101 +291,6 @@ void check_prefill_read(int hidden, int rank, int streams, int rows, bool after,
     if (actual[0].abs().max().item<float>() != 0 || (actual[2] - 1).abs().max().item<float>() != 0)
         throw std::runtime_error("GR prefill lost norm offset/zero projection identity");
 }
-void benchmark_prefill_mix(int hidden, int rank, int streams, int rows, int sets, int iterations, bool full = false,
-                           bool after = false) {
-    if (hidden < 1 || rank < 1 || streams < 1 || rows <= 32 || sets < 1 || iterations < sets)
-        throw std::invalid_argument(
-            "GR prefill mix benchmark dimensions must be positive with rows>32 and iterations>=sets");
-    auto input = pattern(int64_t(rows) * (full ? hidden * streams : rank), .17f)
-                     .reshape({1, rows, full ? hidden * streams : rank});
-    auto normalized = full ? ::tyloi::DenseTensor{}
-                           : pattern(int64_t(rows) * hidden * streams, .53f).reshape({1, rows, hidden * streams});
-    auto norm = full ? pattern(hidden * streams, .23f) : ::tyloi::DenseTensor{};
-    auto branch = after ? pattern(int64_t(rows) * hidden, .67f).to(::tyloi::kFloat16).reshape({1, rows, hidden})
-                        : ::tyloi::DenseTensor{};
-    auto prior = after ? pattern(int64_t(rows) * streams, .71f).reshape({1, rows, streams}) : ::tyloi::DenseTensor{};
-    std::vector<::tyloi::DenseTensor> weights, old_output(sets), new_output(sets);
-    std::vector<::tyloi::DenseTensor> down, injection;
-    std::vector<tyloi::ops::Residual> layers;
-    std::vector<std::vector<::tyloi::DenseTensor>> old_full(sets), new_full(sets);
-    std::vector<std::unique_ptr<tyloi::cuda::DecodeWindow>> old_graphs, new_graphs;
-    for (int i = 0; i < sets; ++i)
-        weights.push_back(pattern(int64_t(hidden) * streams * rank, .31f + i * .11f)
-                              .to(::tyloi::kBFloat16)
-                              .reshape({hidden * streams, rank}));
-    if (full)
-        for (int i = 0; i < sets; ++i) {
-            down.push_back(pattern(int64_t(hidden) * streams * rank, .47f + i * .11f)
-                               .to(::tyloi::kBFloat16)
-                               .reshape({rank, hidden * streams}));
-            injection.push_back(pattern(int64_t(hidden) * streams * streams, .61f + i * .11f)
-                                    .to(::tyloi::kBFloat16)
-                                    .reshape({streams, hidden * streams}));
-            layers.push_back(make_residual(norm, down[i], weights[i], injection[i], streams));
-        }
-    const auto stream = mfq_current_cuda_stream();
-    const auto context = tyloi::cuda::default_context(input.get_device());
-    context->begin_graph_pool(stream);
-    struct PoolEnd {
-        std::shared_ptr<tyloi::cuda::Context> context;
-        cudaStream_t stream;
-        ~PoolEnd() { context->end_graph_pool(stream); }
-    } pool_end{context, stream};
-    for (int i = 0; i < sets; ++i) {
-        auto old = std::make_unique<tyloi::cuda::DecodeWindow>(stream);
-        capture_window(*old, [&] {
-            if (full) {
-                old_full[i] =
-                    prefill_read_reference(input, norm, down[i], weights[i], injection[i], streams, branch, prior);
-                old_output[i] = old_full[i][0];
-            } else
-                old_output[i] = mfq_qwen4_exp::gated_residual_mix(
-                    try_gr_bf16_prefill_projection_cuda(input, weights[i]), normalized, streams);
-        });
-        auto current = std::make_unique<tyloi::cuda::DecodeWindow>(stream);
-        capture_window(*current, [&] {
-            if (full) {
-                new_full[i] = residual_outputs(layers[i], input, branch, prior);
-                new_output[i] = new_full[i].at(0);
-            } else
-                new_output[i] = try_gr_bf16_up_mix_cuda(input, normalized, weights[i], streams);
-            if (!new_output[i].defined())
-                throw std::runtime_error("GR prefill mix benchmark did not produce output");
-        });
-        old_graphs.push_back(std::move(old));
-        new_graphs.push_back(std::move(current));
-    }
-    for (int i = 0; i < sets; ++i)
-        if ((old_output[i] - new_output[i]).abs().max().item<float>() > (full ? 1e-4f : 3e-6f))
-            throw std::runtime_error("GR prefill mix benchmark parity failed");
-    std::array<std::vector<float>, 2> times;
-    for (int trial = 0; trial < 5; ++trial)
-        for (int pass = 0; pass < 2; ++pass) {
-            const int mode = (trial + pass) % 2;
-            const auto& graphs = mode ? new_graphs : old_graphs;
-            for (int i = 0; i < std::max(sets, iterations / 4); ++i)
-                if (!graphs[i % sets]->enqueue_if_device_only())
-                    throw std::runtime_error("GR prefill mix warmup acquired a host task");
-            tyloi::cuda::Event begin(cudaEventDefault), end(cudaEventDefault);
-            begin.record(stream);
-            for (int i = 0; i < iterations; ++i)
-                if (!graphs[i % sets]->enqueue_if_device_only())
-                    throw std::runtime_error("GR prefill mix timing acquired a host task");
-            end.record(stream);
-            end.synchronize();
-            float elapsed = 0;
-            TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&elapsed, begin.get(), end.get()));
-            times[mode].push_back(elapsed / iterations);
-        }
-    for (auto& t : times)
-        std::sort(t.begin(), t.end());
-    std::printf(
-        "gr_prefill_%s M=%d hidden=%d K=%d streams=%d sets=%d iterations=%d reference_ms=%.6f %s_ms=%.6f median5=1\n",
-        after  ? "read_after"
-        : full ? "read"
-               : "mix",
-        rows, hidden, rank, streams, sets, iterations, times[0][2], full ? "runtime" : "fused", times[1][2]);
-}
 void check_shared_gate_multiply(int width, int rows, ::tyloi::ScalarType input_type, ::tyloi::ScalarType expert_type,
                                 bool graph, int output_width = 259) {
     auto x = pattern(int64_t(rows) * width + 1, .29f)
@@ -447,98 +351,6 @@ void check_shared_gate_multiply(int width, int rows, ::tyloi::ScalarType input_t
         try_shared_gate_multiply_cuda(x, weight, expert.narrow(0, 0, rows - 1)) ||
         (rows > 1 && try_shared_gate_multiply_cuda(x, weight, expert.narrow(1, 0, 257))))
         throw std::runtime_error("FP32 shared gate accepted incompatible weight, row count or strided expert output");
-}
-void benchmark_shared_gate_multiply(int rows, int width, int outputs, int iterations) {
-    auto x = pattern(int64_t(rows) * width, .29f).to(::tyloi::kFloat16).reshape({rows, width});
-    auto weight = pattern(width, .57f).reshape({1, width});
-    auto expert = pattern(int64_t(rows) * outputs, .41f).to(::tyloi::kFloat16).reshape({rows, outputs});
-    const auto context = tyloi::cuda::default_context(x.get_device());
-    context->begin_graph_pool(mfq_current_cuda_stream());
-    struct PoolEnd {
-        std::shared_ptr<tyloi::cuda::Context> context;
-        ~PoolEnd() { context->end_graph_pool(mfq_current_cuda_stream()); }
-    } pool_end{context};
-    ::tyloi::DenseTensor result[2];
-    tyloi::cuda::DecodeWindow before(mfq_current_cuda_stream()), after(mfq_current_cuda_stream());
-    capture_window(before, [&] { result[0] = ::tyloi::cuda::sigmoid(dense_projection(x, weight)) * expert; });
-    capture_window(after, [&] {
-        auto output = try_shared_gate_multiply_cuda(x, weight, expert);
-        if (!output)
-            throw std::runtime_error("FP32 gate benchmark did not use the fused entry");
-        result[1] = *output;
-    });
-    before.run();
-    after.run();
-    if ((result[0] - result[1]).abs().max().item<float>() > 2e-6f)
-        throw std::runtime_error("FP32 gate benchmark parity failed");
-    std::array<std::vector<float>, 2> times;
-    for (int trial = 0; trial < 7; ++trial)
-        for (int order = 0; order < 2; ++order) {
-            const int mode = (trial + order) % 2;
-            auto& window = mode ? after : before;
-            for (int i = 0; i < iterations / 4; ++i)
-                if (!window.enqueue_if_device_only())
-                    throw std::runtime_error("Gate benchmark has a host task");
-            tyloi::cuda::Event begin(cudaEventDefault), end(cudaEventDefault);
-            begin.record(mfq_current_cuda_stream());
-            for (int i = 0; i < iterations; ++i)
-                window.enqueue_if_device_only();
-            end.record(mfq_current_cuda_stream());
-            end.synchronize();
-            float ms = 0;
-            TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&ms, begin.get(), end.get()));
-            times[mode].push_back(ms * 1000 / iterations);
-        }
-    for (auto& t : times)
-        std::sort(t.begin(), t.end());
-    std::printf("shared_gate_multiply M=%d K=%d output=%d old_us=%.6f new_us=%.6f ratio=%.6f actual_match=1\n", rows,
-                width, outputs, times[0][3], times[1][3], times[1][3] / times[0][3]);
-}
-void check_shared_gate(int width, int rows, bool graph) {
-    auto x = pattern(int64_t(rows) * width + 1, .29f)
-                 .to(::tyloi::kFloat16)
-                 .narrow(0, 1, int64_t(rows) * width)
-                 .reshape({rows, width});
-    auto weight = pattern(width + 1, .57f).to(::tyloi::kBFloat16).narrow(0, 1, width).reshape({1, width});
-    const auto compute = [&] {
-        const auto result = try_shared_gate_sigmoid_cuda(x, weight);
-        if (!result || result->scalar_type() != ::tyloi::kFloat16 ||
-            result->sizes().vec() != std::vector<int64_t>({rows, 1}))
-            throw std::runtime_error("shared gate fusion rejected arbitrary width/rows or changed output precision");
-        return *result;
-    };
-    const auto compare = [&](const ::tyloi::DenseTensor& actual) {
-        const auto reference = ::tyloi::cuda::sigmoid(dense_projection(x, weight));
-        const auto error = (actual.to(::tyloi::kFloat32) - reference.to(::tyloi::kFloat32)).abs().max().item<float>();
-        // Small windows use the dense adapter's identical dot/reduction tree.
-        // Larger rows use BLAS there; the fused dot has the same precision.
-        if (!std::isfinite(error) || error > (rows <= 6 ? 0.f : .002f))
-            throw std::runtime_error("shared gate fusion differs from dense projection and sigmoid");
-    };
-    compare(compute());
-    if (graph) {
-        const auto context = tyloi::cuda::default_context(x.get_device());
-        context->begin_graph_pool(mfq_current_cuda_stream());
-        struct PoolEnd {
-            std::shared_ptr<tyloi::cuda::Context> context;
-            ~PoolEnd() { context->end_graph_pool(mfq_current_cuda_stream()); }
-        } pool_end{context};
-        ::tyloi::DenseTensor actual;
-        tyloi::cuda::DecodeWindow window(mfq_current_cuda_stream());
-        capture_window(window, [&] { actual = compute(); }, [&] { actual = {}; });
-        for (float value : {.01f, -.07f, 100.f}) {
-            x.fill_(value);
-            window.run();
-            compare(actual);
-        }
-    }
-    for (float sign : {-1.f, 1.f}) {
-        x.fill_(100.f);
-        weight.fill_(sign * 100.f);
-        compare(compute());
-    }
-    if (try_shared_gate_sigmoid_cuda(x.to(::tyloi::kFloat32), weight))
-        throw std::runtime_error("shared gate fusion accepted an unsupported activation precision");
 }
 void check(int hidden, int rank, int streams, int rows, ::tyloi::ScalarType type, bool unaligned) {
     const int width = hidden * streams, offset = int(unaligned);
@@ -711,151 +523,6 @@ void check_post_alias_rejection() {
     if (mfq_qwen4_exp::try_gated_residual_post_out(branch, residual, injection, out, 3))
         throw std::runtime_error("GR post accepted shifted residual/output overlap");
 }
-void benchmark_post(int hidden, int streams, int rows, int iterations) {
-    if (hidden < 1 || streams < 1 || rows < 1 || iterations < 1)
-        throw std::invalid_argument("GR post benchmark dimensions");
-    auto initial = pattern(int64_t(rows) * hidden * streams, .31f).reshape({1, rows, hidden * streams});
-    auto branch = pattern(int64_t(rows) * hidden, .17f).to(::tyloi::kFloat16).reshape({1, rows, hidden});
-    auto injection = pattern(int64_t(rows) * streams, .53f).reshape({1, rows, streams});
-    auto old = initial.clone(), current = initial.clone();
-    const auto stream = mfq_current_cuda_stream();
-    auto context = tyloi::cuda::default_context(initial.get_device());
-    context->begin_graph_pool(stream);
-    struct PoolEnd {
-        std::shared_ptr<tyloi::cuda::Context> context;
-        cudaStream_t stream;
-        ~PoolEnd() { context->end_graph_pool(stream); }
-    } pool_end{context, stream};
-    tyloi::cuda::DecodeWindow old_graph(stream), new_graph(stream);
-    capture_window(old_graph,
-                   [&] { old.copy_(old + (branch.unsqueeze(-2) * injection.unsqueeze(-1)).reshape(old.sizes())); });
-    capture_window(new_graph, [&] {
-        if (!mfq_qwen4_exp::try_gated_residual_post_out(branch, current, injection, current, streams))
-            throw std::runtime_error("inplace mixed GR residual post did not activate");
-    });
-    old.copy_(initial);
-    current.copy_(initial);
-    std::array<std::vector<float>, 2> times;
-    for (int trial = 0; trial < 5; ++trial)
-        for (int pass = 0; pass < 2; ++pass) {
-            const int mode = (trial + pass) % 2;
-            auto& graph = mode ? new_graph : old_graph;
-            for (int i = 0; i < 4; ++i)
-                if (!graph.enqueue_if_device_only())
-                    throw std::runtime_error("GR post warmup has host work");
-            tyloi::cuda::Event begin(cudaEventDefault), end(cudaEventDefault);
-            begin.record(stream);
-            for (int i = 0; i < iterations; ++i)
-                if (!graph.enqueue_if_device_only())
-                    throw std::runtime_error("GR post timing has host work");
-            end.record(stream);
-            end.synchronize();
-            float elapsed = 0;
-            TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&elapsed, begin.get(), end.get()));
-            times[mode].push_back(elapsed / iterations);
-        }
-    auto a = old.cpu(), b = current.cpu();
-    if (std::memcmp(a.data_ptr(), b.data_ptr(), a.nbytes()))
-        throw std::runtime_error("GR post repeated alias updates changed rounding");
-    for (auto& t : times)
-        std::sort(t.begin(), t.end());
-    std::printf("gr_post M=%d hidden=%d streams=%d iterations=%d old_ms=%.6f fused_ms=%.6f median5=1 bitwise=1\n", rows,
-                hidden, streams, iterations, times[0][2], times[1][2]);
-}
-void benchmark_projection(int hidden, int rank, int streams, int rows, int sets, int iterations,
-                          bool full_read = false) {
-    if (hidden < 1 || rank < 1 || streams < 1 || rows < 1 || rows > 6 || sets < 1 || iterations < sets)
-        throw std::invalid_argument(
-            "GR projection benchmark requires positive dimensions, 1..6 rows and iterations>=sets");
-    const auto width = int64_t(hidden) * streams;
-    auto input = pattern(int64_t(rows) * width, .1f).reshape({1, rows, width});
-    const auto norm = pattern(width, .2f) + 1;
-    const auto branch = pattern(int64_t(rows) * hidden, .4f).to(::tyloi::kFloat16).reshape({1, rows, hidden});
-    const auto prior = pattern(int64_t(rows) * streams, .6f).reshape({1, rows, streams});
-    const auto context = tyloi::cuda::default_context(input.get_device());
-    const auto stream = mfq_current_cuda_stream();
-    std::vector<::tyloi::DenseTensor> down, up, inject, low, gates, mixed;
-    std::vector<tyloi::ops::Residual> layers;
-    for (int i = 0; i < sets; ++i) {
-        down.push_back(pattern(int64_t(rank) * width, .3f + i * .07f).to(::tyloi::kBFloat16).reshape({rank, width}));
-        up.push_back(pattern(int64_t(rank) * width, .7f + i * .09f).to(::tyloi::kBFloat16).reshape({width, rank}));
-        inject.push_back(
-            pattern(int64_t(streams) * width, .5f + i * .11f).to(::tyloi::kBFloat16).reshape({streams, width}));
-        if (full_read)
-            layers.push_back(make_residual(norm, down[i], up[i], inject[i], streams));
-    }
-    low.resize(sets);
-    gates.resize(sets);
-    mixed.resize(sets);
-    context->begin_graph_pool(stream);
-    struct PoolEnd {
-        std::shared_ptr<tyloi::cuda::Context> context;
-        cudaStream_t stream;
-        ~PoolEnd() { context->end_graph_pool(stream); }
-    } pool_end{context, stream};
-    using Window = tyloi::cuda::DecodeWindow;
-    std::vector<std::unique_ptr<Window>> down_graphs, up_graphs, combined_graphs;
-    for (int i = 0; i < sets; ++i) {
-        const auto make = [&](auto operation) {
-            auto graph = std::make_unique<Window>(stream);
-            capture_window(*graph, operation);
-            return graph;
-        };
-        if (!full_read) {
-            down_graphs.push_back(make([&] {
-                auto outputs = try_gr_bf16_down_injection_cuda(input, down[i], inject[i], streams);
-                if (outputs.size() != 2)
-                    throw std::runtime_error("GR down benchmark did not select the fused path");
-                low[i] = outputs[0];
-                gates[i] = outputs[1];
-            }));
-            up_graphs.push_back(make([&] {
-                mixed[i] = try_gr_bf16_up_mix_cuda(low[i], input, up[i], streams);
-                if (!mixed[i].defined())
-                    throw std::runtime_error("GR up benchmark did not select the fused path");
-            }));
-        }
-        combined_graphs.push_back(make([&] {
-            if (full_read) {
-                auto outputs = residual_outputs(layers[i], input, branch, prior);
-                mixed[i] = outputs[0];
-                low[i] = outputs[1];
-                gates[i] = outputs[2];
-            } else {
-                auto outputs = try_gr_bf16_down_injection_cuda(input, down[i], inject[i], streams);
-                mixed[i] = try_gr_bf16_up_mix_cuda(outputs.at(0), input, up[i], streams);
-            }
-        }));
-    }
-    cudaEvent_t begin, end;
-    TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));
-    TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-    const auto measure = [&](const auto& graphs, const char* stage) {
-        // A full steady-state warmup avoids measuring the first few
-        // milliseconds of clock ramp as a projection's cost.
-        for (int i = 0; i < std::max(sets, iterations / 4); ++i)
-            if (!graphs[i % sets]->enqueue_if_device_only())
-                throw std::runtime_error("GR benchmark acquired a host dependency");
-        TYLOINFER_CUDA_CHECK(cudaEventRecord(begin, stream));
-        for (int i = 0; i < iterations; ++i)
-            if (!graphs[i % sets]->enqueue_if_device_only())
-                throw std::runtime_error("GR benchmark lost its device-only graph");
-        TYLOINFER_CUDA_CHECK(cudaEventRecord(end, stream));
-        TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-        float elapsed = 0;
-        TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&elapsed, begin, end));
-        std::cout << "gr_projection stage=" << stage << " M=" << rows << " hidden=" << hidden << " rank=" << rank
-                  << " streams=" << streams << " sets=" << sets << " iterations=" << iterations
-                  << " ms=" << elapsed / iterations << '\n';
-    };
-    if (!full_read) {
-        measure(down_graphs, "down_injection");
-        measure(up_graphs, "up_mix");
-    }
-    measure(combined_graphs, full_read ? "full_read" : "combined");
-    TYLOINFER_CUDA_CHECK(cudaEventDestroy(begin));
-    TYLOINFER_CUDA_CHECK(cudaEventDestroy(end));
-}
 } // namespace
 int main(int argc, char** argv) {
     int devices = 0;
@@ -866,15 +533,6 @@ int main(int argc, char** argv) {
         tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
         auto scope = executor.enter();
         std::cout << std::unitbuf;
-        if (argc == 8 && std::string(argv[1]) == "--projection-bench") {
-            benchmark_projection(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]), std::stoi(argv[5]),
-                                 std::stoi(argv[6]), std::stoi(argv[7]));
-            return 0;
-        }
-        if (argc == 6 && std::string(argv[1]) == "--post-mixed-bench") {
-            benchmark_post(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]), std::stoi(argv[5]));
-            return 0;
-        }
         if (argc == 2 && std::string(argv[1]) == "--post-mixed-check") {
             for (int mode = 0; mode < 8; ++mode) {
                 check_post_mixed(37, 5, 4, mode, mode == 3);
@@ -885,26 +543,6 @@ int main(int argc, char** argv) {
             check_post_alias_rejection();
             std::cout << "GR post all8 dtype modes/bit-exact product rounding/exact-alias/overlap-rejection/changed "
                          "graphs PASS\n";
-            return 0;
-        }
-        if (argc == 8 && std::string(argv[1]) == "--gr-read-bench") {
-            benchmark_projection(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]), std::stoi(argv[5]),
-                                 std::stoi(argv[6]), std::stoi(argv[7]), true);
-            return 0;
-        }
-        if (argc == 8 && std::string(argv[1]) == "--prefill-mix-bench") {
-            benchmark_prefill_mix(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]), std::stoi(argv[5]),
-                                  std::stoi(argv[6]), std::stoi(argv[7]));
-            return 0;
-        }
-        if (argc == 8 && std::string(argv[1]) == "--prefill-read-bench") {
-            benchmark_prefill_mix(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]), std::stoi(argv[5]),
-                                  std::stoi(argv[6]), std::stoi(argv[7]), true);
-            return 0;
-        }
-        if (argc == 8 && std::string(argv[1]) == "--prefill-read-after-bench") {
-            benchmark_prefill_mix(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]), std::stoi(argv[5]),
-                                  std::stoi(argv[6]), std::stoi(argv[7]), true, true);
             return 0;
         }
         if (argc == 2 && std::string(argv[1]) == "--prefill-read-check") {
@@ -928,11 +566,6 @@ int main(int argc, char** argv) {
             std::cout << "BF16 GR prefill up/mix arbitrary streams/tails/offsets/views/changed graphs PASS\n";
             return 0;
         }
-        if (argc == 6 && std::string(argv[1]) == "--shared-gate-multiply-bench") {
-            benchmark_shared_gate_multiply(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]),
-                                           std::stoi(argv[5]));
-            return 0;
-        }
         if (argc == 2 && std::string(argv[1]) == "--shared-gate-multiply-check") {
             for (int width : {1, 127, 257, 2560, 4097, 8193})
                 for (int rows : {1, 2, 3, 4, 6, 8, 32, 97})
@@ -947,14 +580,6 @@ int main(int argc, char** argv) {
                         for (auto expert : {::tyloi::kFloat16, ::tyloi::kFloat32})
                             check_shared_gate_multiply(width, rows, input, expert, true, width + 3);
             std::cout << "FP32 shared gate224cases+changinggraphs+overflow/views/precision checks PASS\n";
-            return 0;
-        }
-        if (argc == 2 && std::string(argv[1]) == "--shared-gate-check") {
-            for (int width : {1, 127, 257, 2560, 4097, 8193})
-                for (int rows : {1, 2, 3, 4, 6, 8, 32, 97})
-                    check_shared_gate(width, rows, width == 257 && rows == 4);
-            check_shared_gate(8193, 4, true);
-            std::cout << "shared gate48cases+changinggraphs+overflow/precision checks PASS\n";
             return 0;
         }
         check_prefill(129, 17, 33, true);

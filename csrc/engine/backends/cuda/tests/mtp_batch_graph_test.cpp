@@ -2,6 +2,7 @@
 #include "engine/backends/cuda/native/env.h"
 
 #include "engine/generation/mtp/generation.h"
+#include "engine/io/path.h"
 #include "engine/models/causal_model.h"
 #include "engine/models/common/mtp.h"
 #include "engine/models/load.h"
@@ -51,13 +52,10 @@ float close(const Tensor& actual, const Tensor& expected, bool masked_logits = f
 } // namespace
 
 int main(int argc, char** argv) try {
-    bool fresh_graph = false;
     state::KvQuantization kv;
     while (argc > 1) {
         const std::string_view option(argv[argc - 1]);
-        if (option == "--fresh-graph")
-            fresh_graph = true;
-        else if (option == "--int8-kv")
+        if (option == "--int8-kv")
             kv.bits = 8;
         else
             break;
@@ -65,16 +63,16 @@ int main(int argc, char** argv) try {
     }
     std::vector<std::filesystem::path> paths;
     for (int i = 1; i < argc; ++i)
-        paths.push_back(std::filesystem::u8path(argv[i]));
+        paths.push_back(tyloi::path_from_utf8(argv[i]));
     if (paths.empty()) {
         if (const auto path = tyloi::cuda::env_value("TYLOINFER_TEST_QSA_MTP_MODEL")) {
-            paths.push_back(std::filesystem::u8path(*path));
+            paths.push_back(tyloi::path_from_utf8(*path));
             if (const auto head = tyloi::cuda::env_value("TYLOINFER_TEST_QSA_MTP_HEAD"))
-                paths.push_back(std::filesystem::u8path(*head));
+                paths.push_back(tyloi::path_from_utf8(*head));
         }
     }
     if (paths.empty() || paths.size() > 2) {
-        std::cout << "Supply a model with a native batched predictor [MTP companion] [--int8-kv] [--fresh-graph]\n";
+        std::cout << "Supply a model with a native batched predictor [MTP companion] [--int8-kv]\n";
         return 77;
     }
     int devices = 0;
@@ -120,20 +118,7 @@ int main(int argc, char** argv) try {
         prime(graph[lane], lane);
     }
 
-    // Quantized projections can round differently at different row counts.
-    // Compare retained graphs to new captures at identical shapes on request.
-    const auto reference = [&](std::span<const MtpRow> rows) {
-        if (!fresh_graph)
-            return predictor->batch_step(rows, options);
-        for (const auto& row : rows)
-            row.state->release_graphs();
-        bool initialized = false;
-        auto result =
-            engine::mtp::run_predictor_batch_graph(*model, *predictor, rows, options, execution.executor,
-                                                   execution.weights, execution.budget, execution.device, initialized);
-        require(result && initialized, "Fresh reference graph was not captured");
-        return std::move(*result);
-    };
+    const auto reference = [&](std::span<const MtpRow> rows) { return predictor->batch_step(rows, options); };
     int captures = 0, replays = 0;
     float maximum_error = 0;
     const auto check = [&](bool reverse, int count, ScalarType dtype) {
@@ -191,17 +176,13 @@ int main(int argc, char** argv) try {
             const auto h = ops::slice(hidden, 1, 4, 4 + widths[lane]);
             const auto t = ops::slice(ids, 1, 4, 4 + widths[lane]);
             execution.budget.reserve(predictor->growth(*eager[lane], h, t, {}, options));
-            if (fresh_graph) {
-                tails.push_back({eager[lane].get(), h, t, {}});
-            } else {
-                if (widths[lane] > 1)
-                    predictor->prefill(*eager[lane], ops::slice(h, 1, 0, widths[lane] - 1),
-                                       ops::slice(t, 1, 0, widths[lane] - 1), {}, options);
-                tails.push_back({eager[lane].get(),
-                                 ops::slice(h, 1, widths[lane] - 1, widths[lane]),
-                                 ops::slice(t, 1, widths[lane] - 1, widths[lane]),
-                                 {}});
-            }
+            if (widths[lane] > 1)
+                predictor->prefill(*eager[lane], ops::slice(h, 1, 0, widths[lane] - 1),
+                                   ops::slice(t, 1, 0, widths[lane] - 1), {}, options);
+            tails.push_back({eager[lane].get(),
+                             ops::slice(h, 1, widths[lane] - 1, widths[lane]),
+                             ops::slice(t, 1, widths[lane] - 1, widths[lane]),
+                             {}});
             rows.push_back({graph[lane].get(), h, t, {}});
         }
         const auto expected = reference(tails);
@@ -229,12 +210,7 @@ int main(int argc, char** argv) try {
         for (int lane = 0; lane < 2; ++lane) {
             const auto h = ops::slice(hidden, 1, 5, 7);
             const auto t = ops::slice(ids, 1, 5, 7);
-            if (fresh_graph) {
-                predictor->trim_cache_to(*eager[lane], eager[lane]->position() - 1);
-                tails.push_back({eager[lane].get(), h, t, {}});
-            } else {
-                tails.push_back({eager[lane].get(), ops::slice(h, 1, 1, 2), ops::slice(t, 1, 1, 2), {}});
-            }
+            tails.push_back({eager[lane].get(), ops::slice(h, 1, 1, 2), ops::slice(t, 1, 1, 2), {}});
             predictor->trim_cache_to(*graph[lane], graph[lane]->position() - 1);
             rows.push_back({graph[lane].get(), h, t, {}});
         }
@@ -274,10 +250,8 @@ int main(int argc, char** argv) try {
     }
     require(replays > previous_replays, "Request reset did not retain a reusable predictor graph");
     require(captures > 0 && replays > 0, "Test did not exercise capture and replay");
-    if (fresh_graph)
-        require(maximum_error == 0, "Replayed predictor did not match fresh captures exactly");
-    std::cout << "Batched predictor graph matches " << (fresh_graph ? "fresh captures" : "eager")
-              << ": captures=" << captures << " replays=" << replays << " max_abs_error=" << maximum_error << '\n';
+    std::cout << "Batched predictor graph matches eager: captures=" << captures << " replays=" << replays
+              << " max_abs_error=" << maximum_error << '\n';
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

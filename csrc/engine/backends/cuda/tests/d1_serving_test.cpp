@@ -1,6 +1,7 @@
 #include "engine/models/lfm3/serving.h"
 #include "components/protocol/decision.h"
 #include "engine/engine.h"
+#include "engine/io/path.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -10,7 +11,7 @@ int main(int argc, char** argv) {
     if (!checkpoint || !*checkpoint)
         return 77;
     try {
-        auto engine = tyloi::models::lfm3::d1::load_decision_engine(std::filesystem::u8path(checkpoint), 0, true, 0);
+        auto engine = tyloi::models::lfm3::d1::load_decision_engine(tyloi::path_from_utf8(checkpoint), 0, true, 0);
         const auto info = engine->info();
         if (!info.decisions || info.model_type != "lfm3_d1")
             throw std::runtime_error("D1 engine did not publish decision capabilities");

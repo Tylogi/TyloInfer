@@ -6,20 +6,8 @@
 #include <system_error>
 
 namespace tyloi {
-inline std::filesystem::path path_from_utf8(std::string_view text) {
-#if !defined(_WIN32)
-    return std::filesystem::path(text);
-#elif defined(__cpp_char8_t)
-    return std::u8string(text.begin(), text.end());
-#else
-    return std::filesystem::u8path(text);
-#endif
-}
-
-inline std::string path_to_utf8(const std::filesystem::path& path) {
-    const auto utf8 = path.u8string();
-    return {utf8.begin(), utf8.end()};
-}
+std::filesystem::path path_from_utf8(std::string_view text);
+std::string path_to_utf8(const std::filesystem::path& path);
 
 // Keep cache suffixes usable without a Windows long-path manifest.
 inline std::filesystem::path native_path(const std::filesystem::path& path) {

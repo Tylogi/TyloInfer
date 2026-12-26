@@ -10,30 +10,18 @@
 #include "engine/ops/ops.h"
 #include "engine/models/qwen4/ops.h"
 #include "engine/models/qwen4_exp/ops.h"
-#include "gguf_projection_precision_test.h"
-#include "gguf_residual_prepare_test.h"
-#include "gguf_quad_storage_test.h"
-#include "gguf_iq2_fractional_test.h"
-#include "gguf_token_vector_test.h"
-#include "gguf_q2_affine_test.h"
-#include "gguf_loader_contract_test.h"
-#include "dense_projection_contract_test.h"
-#include "gguf_normalized_projection_contract_test.h"
-#include "gguf_native_activation_contract_test.h"
-#include "gguf_dense_pairs_test.h"
-#include "gguf_mmq_contract_test.h"
-#include "gguf_combined_contract_test.h"
-#include "gguf_shared_projection_contract_test.h"
-#include "gguf_cpu_expert_contract_test.h"
-#include "routed_host_evacuation_test.h"
-#include "routed_speculative_contract_test.h"
-#include "routed_activation_contract_test.h"
-#include "nlohmann/json.hpp"
+#include "gguf_storage_fixture.h"
+#include "gguf_projection_cases.h"
+#include "gguf_storage_cases.h"
+#include "gguf_dense_pairs_cases.h"
+#include "gguf_combined_contract_cases.h"
+#include "gguf_cpu_expert_contract_cases.h"
+#include "routed_host_evacuation_cases.h"
+#include "routed_contract_cases.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -61,34 +49,8 @@ static ::tyloi::DenseTensor values(std::vector<int64_t> shape, ::tyloi::ScalarTy
 static ::tyloi::DenseTensor gated(const ::tyloi::DenseTensor& up, const ::tyloi::DenseTensor& gate, bool silu) {
     return up * (silu ? ::tyloi::cuda::silu(gate) : ::tyloi::cuda::sigmoid(gate));
 }
-static GgmlQuantizedTensor packed_weight(ggml_type type, int rows, int columns, const DenseTensor& bytes, bool quad) {
-    GgmlQuantizedTensor weight;
-    weight.type = type;
-    weight.out = rows;
-    weight.neuron_len = columns;
-    weight.row_bytes = ggml_row_size(type, columns);
-    weight.packed = bytes.to(tyloi::kCUDA);
-    if (quad && gg::supports_quad_storage(type)) {
-        const auto stream = tyloi::cuda::current_stream();
-        const auto native = std::exchange(weight.packed, tyloi::cuda::empty_like(weight.packed));
-        gg::pack_quad_storage(type, native.data_ptr(), weight.row_bytes, rows, columns, weight.packed.data_ptr(),
-                              stream.stream());
-        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream.stream()));
-        weight.quad_storage_rows = rows;
-    }
-    return weight;
-}
-
-static GgmlQuantizedTensor quantized_weight(ggml_type type, int rows, int columns, bool quad = true) {
-    auto host = values({rows, columns}, tyloi::kFloat32).cpu();
-    auto importance = tyloi::cuda::ones({columns}, host.options());
-    const auto row_bytes = ggml_row_size(type, columns);
-    auto bytes = tyloi::cuda::empty({static_cast<int64_t>(rows * row_bytes)}, host.options().dtype(tyloi::kUInt8));
-    require(ggml_quantize_chunk(type, host.data_ptr<float>(), bytes.data_ptr(), 0, rows, columns,
-                                importance.data_ptr<float>()) == bytes.nbytes(),
-            "synthetic GGUF quantization failed");
-    return packed_weight(type, rows, columns, bytes, quad);
-}
+using gguf_storage_test::packed_weight;
+using gguf_storage_test::quantized_weight;
 
 static void model_embedding_precision_check() {
     const tyloi::Device device{tyloi::kCUDA, 0};
@@ -423,40 +385,6 @@ static DenseTensor rms_gated_projection(const GgmlQuantizedTensor& weight, const
     }
     return gg::project_q8(weight, packed, rows, tyloi::kFloat32, interleaved);
 }
-static double measure(const std::function<::tyloi::DenseTensor()>& fn) {
-    tyloi::cuda::Graph graph;
-    graph.prepare_memory();
-    {
-        auto warm = fn();
-    }
-    graph.capture_begin();
-    for (int i = 0; i < 16; ++i) {
-        auto output = fn();
-    }
-    graph.capture_end();
-    auto stream = mfq_get_current_cuda_stream(0).stream();
-    for (int i = 0; i < 32; ++i)
-        graph.replay();
-    cudaEvent_t begin, end;
-    TYLOINFER_CUDA_CHECK(cudaEventCreate(&begin));
-    TYLOINFER_CUDA_CHECK(cudaEventCreate(&end));
-    std::vector<double> samples;
-    for (int i = 0; i < 3; ++i) {
-        TYLOINFER_CUDA_CHECK(cudaEventRecord(begin, stream));
-        for (int n = 0; n < 32; ++n)
-            graph.replay();
-        TYLOINFER_CUDA_CHECK(cudaEventRecord(end, stream));
-        TYLOINFER_CUDA_CHECK(cudaEventSynchronize(end));
-        float ms = 0;
-        TYLOINFER_CUDA_CHECK(cudaEventElapsedTime(&ms, begin, end));
-        samples.push_back(ms * 1000. / 512);
-    }
-    TYLOINFER_CUDA_CHECK(cudaEventDestroy(begin));
-    TYLOINFER_CUDA_CHECK(cudaEventDestroy(end));
-    std::sort(samples.begin(), samples.end());
-    return samples[1];
-}
-#include "gguf_small_window_rms_test.h"
 int main(int argc, char** argv) try {
     int count = 0;
     if (cudaGetDeviceCount(&count) != cudaSuccess || !count)
@@ -465,12 +393,6 @@ int main(int argc, char** argv) try {
     tyloi::cuda::Executor executor({}, 0);
     auto execution = executor.enter();
     const auto stream = mfq_get_current_cuda_stream(0);
-    if (argc > 1 && std::string_view(argv[1]) == "--rms-only") {
-        small_window_rms_checks();
-        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
-        ggml_quantize_free();
-        return 0;
-    }
     const auto check = argc == 2 ? std::string_view(argv[1]) : std::string_view{};
     if (check == "--routed-activation-contract") {
         tyloi::cuda::test::verify_routed_activation_contract();
@@ -550,33 +472,18 @@ int main(int argc, char** argv) try {
         ggml_quantize_free();
         return 0;
     }
-    if (check == "--quad-storage-check" || check == "--quad-token-vector-check" ||
-        check == "--q2-packed-affine-check" || check == "--quad-decode-check") {
-        if (check == "--quad-storage-check") {
-            std::cout.setf(std::ios::unitbuf);
-            gguf_storage_test::run_quad_compute_storage();
-            gguf_storage_test::run_iq2_fractional_cpu_reference();
-            gguf_storage_test::run_quad_token_vectors();
-            gguf_storage_test::run_q2_packed_affine();
-        } else if (check == "--quad-token-vector-check")
-            gguf_storage_test::run_quad_token_vectors();
-        else if (check == "--q2-packed-affine-check")
-            gguf_storage_test::run_q2_packed_affine();
-        else
-            gguf_storage_test::run_quad_decode_views();
+    if (check == "--quad-storage-check") {
+        std::cout.setf(std::ios::unitbuf);
+        gguf_storage_test::run_quad_compute_storage();
+        gguf_storage_test::run_iq2_fractional_cpu_reference();
+        gguf_storage_test::run_quad_token_vectors();
+        gguf_storage_test::run_q2_packed_affine();
         TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
         ggml_quantize_free();
         return 0;
     }
     if (check == "--residual-pre-check") {
         gguf_residual_prepare_test::run_gguf_residual_pre_runtime();
-        TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
-        ggml_quantize_free();
-        return 0;
-    }
-    if (argc == 5 && std::string_view(argv[1]) == "--residual-activation-bench") {
-        gguf_residual_prepare_test::run_gguf_residual_activation(std::stoi(argv[2]), std::stoi(argv[3]),
-                                                                 std::stoi(argv[4]));
         TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
         ggml_quantize_free();
         return 0;
@@ -616,7 +523,6 @@ int main(int argc, char** argv) try {
         ggml_quantize_free();
         return 0;
     }
-    const bool benchmark = argc > 1 && std::string_view(argv[1]) == "--bench";
     int cases = 0;
     for (int tokens : {2, 3, 4})
         for (int width : {32, 256, 512, 17408})
@@ -717,20 +623,6 @@ int main(int argc, char** argv) try {
                          rms_gated_projection(*image, attended, fg, norm, silu, false),
                          "GGUF grouped RMS/gate projection changed output");
                     projections += 4;
-                    if (benchmark && tokens >= 2 && tokens <= 4 && dtype == ::tyloi::kFloat16 && silu) {
-                        double old_us = measure([&] { return projector.run(weight, gated(up, gate, true)); });
-                        double new_us = measure([&] { return projector.gated(weight, up, gate, InputGateMode::Silu); });
-                        std::cout << nlohmann::json{{"format", ggml_type_name(type)},
-                                                    {"M", tokens},
-                                                    {"rows", rows},
-                                                    {"K", columns},
-                                                    {"ordinary_us", old_us},
-                                                    {"fused_us", new_us},
-                                                    {"ratio", new_us / old_us},
-                                                    {"scope", "gating, Q8 packing and projection"}}
-                                         .dump()
-                                  << std::endl;
-                    }
                     if (tokens == 3 && dtype == ::tyloi::kFloat16 && silu) {
                         {
                             tyloi::cuda::Graph graph;

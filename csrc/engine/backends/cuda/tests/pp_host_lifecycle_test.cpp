@@ -9,19 +9,11 @@
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/weights/cache/routed_cache.h"
 #include "engine/weights/moe/prepare/projection.h"
-#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iostream>
 #include <vector>
-#include <thread>
-#ifdef __linux__
-#include <sched.h>
-int current_cpu() { return sched_getcpu(); }
-#else
-int current_cpu() { return -1; }
-#endif
 using namespace tyloi;
 namespace gguf = tyloi::cuda::gguf;
 void upload_contract() {
@@ -187,20 +179,11 @@ int main(int argc, char** argv) try {
         }
         ids = ids.to(device);
         for (int iteration = 0; iteration < 5; ++iteration) {
-            std::cerr << "LOCAL_BEGIN dtype=" << int(type) << " iteration=" << iteration << " cpu=" << current_cpu()
-                      << "\n";
-            auto start = std::chrono::steady_clock::now();
             auto rows = weights::group_expert_rows(ids, experts);
-            auto grouped = std::chrono::steady_clock::now();
             auto y = gguf::project_prefill_moe(*g, *u, *d, rows, x, {});
             if (!y.defined())
                 throw std::runtime_error("MMQ local path declined");
             TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(mfq_current_cuda_stream()));
-            auto end = std::chrono::steady_clock::now();
-            std::cout << "LOCAL dtype=" << int(type) << " iteration=" << iteration
-                      << " group_us=" << std::chrono::duration<double, std::micro>(grouped - start).count()
-                      << " chain_us=" << std::chrono::duration<double, std::micro>(end - start).count()
-                      << " cpu=" << current_cpu() << "\n";
             auto result = y.cpu();
             if (expected.empty())
                 expected.assign(result.data_ptr<std::byte>(), result.data_ptr<std::byte>() + result.nbytes());
@@ -209,7 +192,6 @@ int main(int argc, char** argv) try {
                 throw std::runtime_error("I32/I64 or repeated route output changed");
             if (output)
                 output.write(static_cast<char*>(result.data_ptr()), result.nbytes());
-            std::cerr << "LOCAL_END\n";
         }
     }
     // A packed consumer needs counts only. Subsequent gather consumers

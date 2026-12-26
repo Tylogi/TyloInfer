@@ -1,5 +1,7 @@
 #include "execution_fixture.h"
 #include "memory_tensor_source.h"
+#include "engine/io/path.h"
+#include "tests/row_residual_fixture.h"
 
 #include "components/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/graph/window.h"
@@ -15,7 +17,6 @@
 #include "engine/weights/rows/gguf.h"
 #include "engine/weights/rows/stage.h"
 #include "engine/weights/source/row_residual.h"
-#include "tests/row_residual_fixture.h"
 
 #include <algorithm>
 #include <array>
@@ -23,8 +24,13 @@
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
-namespace {
+namespace tyloi::cuda::test::gguf_row_correction {
 using namespace tyloi;
 namespace gguf = cuda::gguf;
 constexpr std::int64_t width = 256;
@@ -33,7 +39,6 @@ void require(bool ok, const char* message) {
     if (!ok)
         throw std::runtime_error(message);
 }
-
 void close(const DenseTensor& value, const DenseTensor& reference, const char* message) {
     const auto actual = value.to(kCPU, kFloat32).contiguous();
     const auto expected = reference.to(kCPU, kFloat32).contiguous();
@@ -102,7 +107,7 @@ void check_rows(const MemoryTensorSource& source, const DenseTensor& all, Device
     weights::RowReader reader(weights::RowReader::source({Tensor(std::make_shared<weights::Rows>(table))}, rows));
     const std::vector<std::int64_t> shape{3}, ids{rows - 1, 0, rows / 2};
     const auto selected = [&](const auto& indices) {
-        return ops::index_select(Tensor(all), 0, ops::tensor(indices, device)).dense();
+        return ::tyloi::ops::index_select(Tensor(all), 0, ::tyloi::ops::tensor(indices, device)).dense();
     };
     close(reader.collect(ids, shape, Device(kCPU)).dense(), selected(ids), "CPU row lookup omitted the correction");
     close(reader.collect(ids, shape, device).dense(), selected(ids).to(kFloat16),
@@ -162,21 +167,22 @@ void check_dense(TestExecution& execution, std::shared_ptr<const RowResidualFile
                     const auto expected = (gguf::project(*base, input).to(kFloat32) +
                                            cuda::matmul(input.to(kFloat32), delta.transpose(0, 1)))
                                               .to(dtype);
-                    close(ops::project(Tensor(input), weight).dense(), expected,
+                    close(::tyloi::cuda::ops::project(input, weight).dense(), expected,
                           "GGUF projection lost a row correction");
                     if (tokens <= 4) {
                         const std::array weights{weight, auxiliary};
-                        const auto group = ops::project_group(Tensor(input), weights);
+                        const auto group = ::tyloi::cuda::ops::project_group(input, weights);
                         require(group.size() == weights.size(), "GGUF correction changed projection grouping");
                         close(group[0].dense(), expected, "Grouped projection lost a row correction");
-                        close(group[1].dense(), ops::project(Tensor(input), auxiliary).dense(),
+                        close(group[1].dense(), ::tyloi::cuda::ops::project(input, auxiliary).dense(),
                               "A correction changed the neighboring projection");
                     }
                 }
             }
             const std::array<std::int64_t, 3> indices{rows - 1, 0, rows / 2};
-            const auto ids = ops::tensor(indices, device);
-            close(ops::embedding(ids, weight).dense(), ops::index_select(Tensor(dequantized), 0, ids).dense(),
+            const auto ids = ::tyloi::ops::tensor(indices, device);
+            close(::tyloi::ops::embedding(ids, weight).dense(),
+                  ::tyloi::ops::index_select(Tensor(dequantized), 0, ids).dense(),
                   "GGUF embedding lost a row correction");
             if (!rotation)
                 check_rows(source, dequantized, device, rows);
@@ -240,7 +246,7 @@ void check_routed(TestExecution& execution, std::shared_ptr<const RowResidualFil
         std::vector<std::int32_t> selected(tokens * routes);
         for (std::size_t slot = 0; slot < selected.size(); ++slot)
             selected[slot] = static_cast<std::int32_t>((slot + slot / routes) % experts);
-        const auto ids = ops::reshape(ops::tensor(selected, device), {tokens, routes});
+        const auto ids = ::tyloi::ops::reshape(::tyloi::ops::tensor(selected, device), {tokens, routes});
         const auto scores = cuda::full({tokens, routes}, .2, input.options().dtype(kFloat32));
 
         const auto grouped = weights::group_expert_rows(ids.dense(), experts);
@@ -284,9 +290,9 @@ void check_routed(TestExecution& execution, std::shared_ptr<const RowResidualFil
         for (bool prefill : {false, true}) {
             const auto before = predictor ? payload_bytes() : std::array<double, 2>{};
             weights::ExpertBatch batch(std::span{banks}.first(2), banks[2], ids, 0, tokens,
-                                       ops::MlpActivation::silu_gated, prefill);
-            const auto fused = ops::Ffn::routed(Tensor(input), Tensor(scores), batch, {.swiglu_limit = .2});
-            const auto result = ops::Ffn::combine(fused, Tensor(scores), {}).dense();
+                                       ::tyloi::ops::MlpActivation::silu_gated, prefill);
+            const auto fused = ::tyloi::ops::Ffn::routed(Tensor(input), Tensor(scores), batch, {.swiglu_limit = .2});
+            const auto result = ::tyloi::ops::Ffn::combine(fused, Tensor(scores), {}).dense();
             close(result, expected, "Routed GGUF corrections differ from independent projection corrections");
             if (predictor)
                 require(payload_bytes() == before,
@@ -294,20 +300,23 @@ void check_routed(TestExecution& execution, std::shared_ptr<const RowResidualFil
         }
     }
 }
-} // namespace
+
+} // namespace tyloi::cuda::test::gguf_row_correction
 
 void check_gguf_row_correction(int argc, char** argv) {
+    using namespace tyloi::cuda::test::gguf_row_correction;
     const auto run = [](const std::filesystem::path& dense, const std::filesystem::path& routed) {
         TestExecution execution;
-        check_dense(execution, std::make_shared<RowResidualFile>(dense));
-        const auto correction = std::make_shared<RowResidualFile>(routed);
+        check_dense(execution, std::make_shared<const tyloi::RowResidualFile>(dense));
+        const auto correction = std::make_shared<const tyloi::RowResidualFile>(routed);
         check_routed(execution, correction);
         check_routed(execution, correction, true);
     };
     if (argc == 4) {
-        run(std::filesystem::u8path(argv[2]), std::filesystem::u8path(argv[3]));
+        run(tyloi::path_from_utf8(argv[2]), tyloi::path_from_utf8(argv[3]));
     } else {
-        require(argc == 2, "use --row-correction-check with zero or two residual fixtures");
+        if (argc != 2)
+            throw std::runtime_error("use --row-correction-check with zero or two residual fixtures");
         const RowResidualFixture dense(10, width), routed(3 * width, width);
         run(dense.path(), routed.path());
     }

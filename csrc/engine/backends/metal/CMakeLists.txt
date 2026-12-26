@@ -752,12 +752,14 @@ endif()
 
 if(TARGET mfq-transport)
     include(${PROJECT_SOURCE_DIR}/host/targets.cmake)
-    foreach(runtime IN LISTS TYLOI_RUNTIME_TARGETS)
-        target_link_libraries(${runtime} PRIVATE mfq-metal-engine mfq-transport)
-        target_include_directories(${runtime} PRIVATE ${PROJECT_SOURCE_DIR})
-        target_compile_definitions(${runtime} PRIVATE
+    foreach(target IN LISTS TYLOI_CLI_COMPILE_TARGETS)
+        target_link_libraries(${target} PRIVATE mfq-metal-engine mfq-transport)
+        target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR})
+        target_compile_definitions(${target} PRIVATE
             TYLOINFER_CLI_CUDA=0 TYLOINFER_CLI_METAL=1)
-        target_compile_features(${runtime} PRIVATE cxx_std_20)
+        target_compile_features(${target} PRIVATE cxx_std_20)
+    endforeach()
+    foreach(runtime IN LISTS TYLOI_RUNTIME_TARGETS)
         target_link_options(${runtime} PRIVATE -Wl,-dead_strip)
         set_target_properties(${runtime} PROPERTIES
             BUILD_RPATH "@executable_path/lib"

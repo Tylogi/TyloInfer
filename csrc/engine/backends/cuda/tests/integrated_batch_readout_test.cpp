@@ -3,7 +3,7 @@
 #include "execution_fixture.h"
 #include "components/error.h"
 #include "engine/models/qwen35/batch.h"
-#include "paged_quantized_attention_rows_test.h"
+#include "paged_quantized_attention_rows_cases.h"
 #include "engine/models/qwen4/components.h"
 #include "engine/models/qwen4/cuda.h"
 #include "engine/models/qwen4/predictor.h"
