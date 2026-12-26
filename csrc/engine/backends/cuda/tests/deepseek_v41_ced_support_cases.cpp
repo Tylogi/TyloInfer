@@ -1,13 +1,17 @@
-#include "deepseek_v41_ced_cases.h"
-#include "routed_loader_integration_cases.h"
+#include "deepseek_v41_ced_fixture.h"
+#include "tensor_comparison.h"
+#include "engine/state/session/sessions.h"
+
+#include <chrono>
+#include <cmath>
+#include <stdexcept>
+#include <utility>
 
 namespace tyloi::cuda::test::deepseek_v41_ced {
 namespace tb = tyloi::cuda;
 using namespace tyloi;
 using namespace tyloi::cuda;
 using namespace tyloi::cuda::deepseek_v41_runtime;
-namespace model_impl = tyloi::cuda::deepseek_v41;
-namespace codec = tyloi::models::deepseek_v41;
 
 void require(bool value, const char* message) {
     if (!value)
@@ -103,9 +107,7 @@ void clear_ram_prefix(tyloi::engine::SessionCache& cache, tyloi::cache::PagedPre
 bool same_payload(const Tensor& lhs, const Tensor& rhs) {
     const auto left = lhs.dense().to(kCPU).contiguous();
     const auto right = rhs.dense().to(kCPU).contiguous();
-    if (left.sizes() != right.sizes() || left.scalar_type() != right.scalar_type())
-        return false;
-    return !left.nbytes() || std::memcmp(left.data_ptr(), right.data_ptr(), left.nbytes()) == 0;
+    return same_host_tensor(left, right);
 }
 
 CedFixture make_model(TestExecution& execution, int ratio) {

@@ -410,10 +410,8 @@ if(BUILD_TESTING)
         tests/decode_window_gdn_cases.cpp
         tests/decode_window_ple_cases.cpp
         tests/decode_window_qsa_cases.cpp
-        tests/deepseek_v41_ced_dspark_cases.cpp
-        tests/deepseek_v41_ced_fusion_cases.cpp
-        tests/deepseek_v41_ced_prefill_cases.cpp
-        tests/deepseek_v41_ced_session_cases.cpp
+        tests/deepseek_v41_ced_numeric_cases.cpp
+        tests/deepseek_v41_ced_runtime_cases.cpp
         tests/deepseek_v41_ced_support_cases.cpp
         tests/dense_projection_contract_cases.cpp
         tests/dflash2_graph_cases.cpp

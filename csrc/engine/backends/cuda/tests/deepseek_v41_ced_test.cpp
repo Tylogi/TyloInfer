@@ -1,4 +1,7 @@
 #include "deepseek_v41_ced_cases.h"
+#include <cuda_runtime_api.h>
+#include <exception>
+#include <iostream>
 
 int main() try {
     int devices = 0;
