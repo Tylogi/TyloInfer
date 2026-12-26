@@ -54,13 +54,11 @@ void readable_before_gpu_retirement(Device device, bool staged);
 void cpu_lease_after_backup(Device device);
 void role_slot_permutation(Device device, unsigned backed, bool identity, bool fail_publish);
 void prefill_nonmonotonic_slots(Device device, bool overlap);
-void exchanges(Device device, bool destroy_pending);
-void retired_slot_tickets(Device device);
 void idle_packet_admission(Device device);
 void reclaim_completed_upload_source(Device device, bool mapped);
 void idle_packet_completion(Device device);
 void idle_packet_small_then_large(Device device);
-void backup_packet_capacity(Device device, bool pinned_backup, bool enough_room);
-void backup_allocation_padding(Device device, bool enough_room);
+enum class BackupTarget : std::uint8_t { pageable, pinned, padded };
+void backup_packet_capacity(Device device, BackupTarget kind, bool enough_room);
 } // namespace cuda::test::routed_backup_detail
 } // namespace tyloi

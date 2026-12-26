@@ -490,13 +490,9 @@ if(BUILD_TESTING)
         tests/qsa_tq_cache_latent_cases.cpp
         tests/qsa_tq_cache_pending_cases.cpp
         tests/routed_activation_contract_cases.cpp
-        tests/routed_backup_admission_cases.cpp
-        tests/routed_backup_capacity_cases.cpp
-        tests/routed_backup_exchange_cases.cpp
         tests/routed_backup_host_copy_cases.cpp
-        tests/routed_backup_idle_packets_cases.cpp
-        tests/routed_backup_slots_cases.cpp
-        tests/routed_backup_visibility_cases.cpp
+        tests/routed_backup_packets_cases.cpp
+        tests/routed_backup_residency_cases.cpp
         tests/routed_decode_budget_cases.cpp
         tests/routed_event_retirement_cases.cpp
         tests/routed_failure_lifetime_cases.cpp
