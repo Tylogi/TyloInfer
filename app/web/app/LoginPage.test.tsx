@@ -1,7 +1,14 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ApiError, getApiToken, request, setApiBaseUrl, setApiToken, setBrowserServiceUrl } from '../shared/api/client';
+import {
+  ApiError,
+  getApiToken,
+  request,
+  setApiBaseUrl,
+  setApiToken,
+  setBrowserServiceUrl,
+} from '../shared/api/client';
 import { runtimeApi } from '../shared/api/resources/runtime';
 import { saveStudioCredential } from '../studio';
 import { useJobStore } from '../stores/jobStore';
@@ -29,14 +36,20 @@ function response(body: unknown, status = 200) {
 }
 
 function mount(path = '/') {
-  return render(<MemoryRouter initialEntries={[path]}><RuntimeProvider><Routes>
-    <Route element={<StudioShell />}>
-      <Route index element={<p>Overview content</p>} />
-      <Route path="runtime" element={<p>Service content</p>} />
-      <Route path="chat" element={<p>Chat content</p>} />
-      <Route path="settings" element={<p>Settings content</p>} />
-    </Route>
-  </Routes></RuntimeProvider></MemoryRouter>);
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <RuntimeProvider>
+        <Routes>
+          <Route element={<StudioShell />}>
+            <Route index element={<p>Overview content</p>} />
+            <Route path="runtime" element={<p>Service content</p>} />
+            <Route path="chat" element={<p>Chat content</p>} />
+            <Route path="settings" element={<p>Settings content</p>} />
+          </Route>
+        </Routes>
+      </RuntimeProvider>
+    </MemoryRouter>,
+  );
 }
 
 function submit(key = validKey) {
@@ -47,16 +60,29 @@ function submit(key = validKey) {
 beforeEach(() => {
   enabled = true;
   invalidateNativeState();
-  setApiBaseUrl(''); setApiToken(''); setBrowserServiceUrl('');
+  setApiBaseUrl('');
+  setApiToken('');
+  setBrowserServiceUrl('');
   useJobStore.getState().setJobs([]);
   vi.mocked(saveStudioCredential).mockResolvedValue(undefined);
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (enabled && new Headers(init?.headers).get('Authorization') !== `Bearer ${validKey}`) {
-      return response({ error: { code: 'unauthorized', message: 'invalid API credential', retryable: false, details: {} } }, 401);
+      return response(
+        {
+          error: {
+            code: 'unauthorized',
+            message: 'invalid API credential',
+            retryable: false,
+            details: {},
+          },
+        },
+        401,
+      );
     }
     if (url === '/api/models') return response({ models: [] });
     if (url === '/api/downloads') return response({ downloads: [] });
-    if (url === '/api/hardware') return response({ host: {}, devices: [], memoryArchitecture: 'discrete' });
+    if (url === '/api/hardware')
+      return response({ host: {}, devices: [], memoryArchitecture: 'discrete' });
     if (url === '/api/server/policy') return response({ mtpEnabled: true });
     if (url === '/api/voice') return response({ state: 'missing' });
     return response({});
@@ -65,18 +91,25 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  setApiBaseUrl(''); setApiToken(''); setBrowserServiceUrl('');
+  setApiBaseUrl('');
+  setApiToken('');
+  setBrowserServiceUrl('');
 });
 
-it.each(['/', '/runtime', '/chat', '/settings'])('shows sign-in instead of protected content or a connection failure at %s', async (path) => {
-  mount(path);
-  await screen.findByRole('heading', { name: 'Sign in' });
-  expect(screen.queryByText('Studio navigation')).not.toBeInTheDocument();
-  expect(screen.queryByText(/content$/)).not.toBeInTheDocument();
-  expect(screen.queryByText('Service unavailable')).not.toBeInTheDocument();
-  expect(screen.queryByText('invalid API credential')).not.toBeInTheDocument();
-  await waitFor(() => { expect(document.title).toBe('Sign in · TyloInfer'); });
-});
+it.each(['/', '/runtime', '/chat', '/settings'])(
+  'shows sign-in instead of protected content or a connection failure at %s',
+  async (path) => {
+    mount(path);
+    await screen.findByRole('heading', { name: 'Sign in' });
+    expect(screen.queryByText('Studio navigation')).not.toBeInTheDocument();
+    expect(screen.queryByText(/content$/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Service unavailable')).not.toBeInTheDocument();
+    expect(screen.queryByText('invalid API credential')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(document.title).toBe('Sign in · TyloInfer');
+    });
+  },
+);
 
 it('skips sign-in when authentication is disabled', async () => {
   enabled = false;
@@ -95,7 +128,9 @@ it('validates a key, restores the original page, and does not change authenticat
   expect(saveStudioCredential).toHaveBeenCalledExactlyOnceWith(validKey);
   expect(localStorage.length).toBe(0);
   expect(sessionStorage.length).toBe(0);
-  expect(fetchMock.mock.calls.every(([url, init]) => !String(url).includes(validKey) && !init?.method)).toBe(true);
+  expect(
+    fetchMock.mock.calls.every(([url, init]) => !String(url).includes(validKey) && !init?.method),
+  ).toBe(true);
   expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/auth/'))).toBe(false);
 });
 
@@ -103,7 +138,9 @@ it('shows a friendly invalid-key error and permits a second attempt', async () =
   mount();
   await screen.findByRole('heading', { name: 'Sign in' });
   submit('fixture-wrong-key');
-  expect(await screen.findByRole('alert')).toHaveTextContent('The API key is incorrect or expired.');
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'The API key is incorrect or expired.',
+  );
   expect(getApiToken()).toBe('');
   expect(saveStudioCredential).not.toHaveBeenCalled();
   submit();
@@ -118,9 +155,19 @@ it('keeps network failures separate from authentication failures', async () => {
 });
 
 it('does not mistake insufficient scope for an invalid or missing key', async () => {
-  fetchMock.mockImplementation(async () => response({ error: {
-    code: 'insufficient_scope', message: 'Missing jobs scope', retryable: false, details: {},
-  } }, 403));
+  fetchMock.mockImplementation(async () =>
+    response(
+      {
+        error: {
+          code: 'insufficient_scope',
+          message: 'Missing jobs scope',
+          retryable: false,
+          details: {},
+        },
+      },
+      403,
+    ),
+  );
   mount('/runtime');
   await screen.findByText(/Missing jobs scope/);
   expect(screen.queryByRole('heading', { name: 'Sign in' })).not.toBeInTheDocument();
@@ -131,7 +178,9 @@ it('returns to sign-in when a currently open page receives a 401', async () => {
   mount();
   await screen.findByText('Overview content');
   enabled = true;
-  await act(async () => { await expect(request('/api/v1/models')).rejects.toBeInstanceOf(ApiError); });
+  await act(async () => {
+    await expect(request('/api/v1/models')).rejects.toBeInstanceOf(ApiError);
+  });
   await screen.findByRole('heading', { name: 'Sign in' });
   submit();
   await screen.findByText('Overview content');
@@ -141,14 +190,21 @@ it('does not submit duplicate sign-in requests', async () => {
   mount();
   await screen.findByRole('heading', { name: 'Sign in' });
   let finish!: (value: Response) => void;
-  fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+  fetchMock.mockImplementationOnce(
+    () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      }),
+  );
   submit();
   const field = screen.getByLabelText('API Key');
   const calls = fetchMock.mock.calls.length;
   fireEvent.submit(field.closest('form')!);
   expect(fetchMock).toHaveBeenCalledTimes(calls);
   expect(screen.getByRole('button', { name: 'Signing in…' })).toBeDisabled();
-  await act(async () => { finish(response({ data: [] })); });
+  await act(async () => {
+    finish(response({ data: [] }));
+  });
   await screen.findByText('Overview content');
 });
 
@@ -156,11 +212,20 @@ it('does not apply a credential if the connection changes during verification', 
   mount();
   await screen.findByRole('heading', { name: 'Sign in' });
   let finish!: (value: Response) => void;
-  fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+  fetchMock.mockImplementationOnce(
+    () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      }),
+  );
   submit();
   setApiBaseUrl('https://another.invalid');
-  await act(async () => { finish(response({ data: [] })); });
-  await waitFor(() => { expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled(); });
+  await act(async () => {
+    finish(response({ data: [] }));
+  });
+  await waitFor(() => {
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled();
+  });
   expect(getApiToken()).toBe('');
   expect(saveStudioCredential).not.toHaveBeenCalled();
 });
@@ -170,14 +235,23 @@ it('keeps a failed credential-vault write on the sign-in page without applying t
   mount();
   await screen.findByRole('heading', { name: 'Sign in' });
   submit();
-  expect(await screen.findByRole('alert')).toHaveTextContent('Could not save the sign-in credential.');
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Could not save the sign-in credential.',
+  );
   expect(getApiToken()).toBe('');
 });
 
 it('handles structured 401 errors from runtime refreshes too', async () => {
-  vi.spyOn(runtimeApi, 'runtimeInstances').mockRejectedValue(new ApiError(401, { error: {
-    code: 'unauthorized', message: 'invalid API credential', retryable: false, details: {},
-  } }));
+  vi.spyOn(runtimeApi, 'runtimeInstances').mockRejectedValue(
+    new ApiError(401, {
+      error: {
+        code: 'unauthorized',
+        message: 'invalid API credential',
+        retryable: false,
+        details: {},
+      },
+    }),
+  );
   mount();
   await screen.findByRole('heading', { name: 'Sign in' });
 });

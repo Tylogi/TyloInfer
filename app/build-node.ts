@@ -2,7 +2,7 @@ import { cpSync, rmSync } from 'node:fs';
 import ts from 'typescript';
 
 // Only the Node entry points and their imports belong in the desktop and plugin packages.
-const config = ts.readConfigFile('tsconfig.json', file => ts.sys.readFile(file));
+const config = ts.readConfigFile('tsconfig.json', (file) => ts.sys.readFile(file));
 if (config.error) throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, '\n'));
 const { fileNames, options, errors } = ts.parseJsonConfigFileContent(
   {
@@ -18,7 +18,12 @@ const { fileNames, options, errors } = ts.parseJsonConfigFileContent(
   },
   ts.sys,
   process.cwd(),
-  { noEmit: false, rootDir: process.cwd(), declaration: true, rewriteRelativeImportExtensions: true },
+  {
+    noEmit: false,
+    rootDir: process.cwd(),
+    declaration: true,
+    rewriteRelativeImportExtensions: true,
+  },
 );
 const program = ts.createProgram(fileNames, options);
 const diagnostics = [...errors, ...ts.getPreEmitDiagnostics(program)];

@@ -3,8 +3,13 @@ import { mockStudioServer, localModel } from './mockServer';
 import { openModelSettings } from './modelSettings';
 for (const language of ['zh-CN', 'en'] as const) {
   const zh = language === 'zh-CN';
-  test(`YaRN limits follow checkpoint metadata and disabling it clamps the context (${language})`, async ({ page }) => {
-    const state = await mockStudioServer(page, { language, models: [localModel('Qwen', 'qwen'), localModel('Other', 'other', 1024, 'llama')] });
+  test(`YaRN limits follow checkpoint metadata and disabling it clamps the context (${language})`, async ({
+    page,
+  }) => {
+    const state = await mockStudioServer(page, {
+      language,
+      models: [localModel('Qwen', 'qwen'), localModel('Other', 'other', 1024, 'llama')],
+    });
     const dialog = await openModelSettings(page, 'Qwen', language);
     const context = dialog.getByRole('region').getByRole('spinbutton');
     const extend = dialog.getByRole('switch', { name: zh ? '扩展上下文' : 'Extended context' });
@@ -20,9 +25,12 @@ for (const language of ['zh-CN', 'en'] as const) {
     await extend.click();
     await context.fill('262144');
     await dialog.getByRole('button', { name: zh ? '保存设置' : 'Save settings' }).click();
-    await expect.poll(() => state.writes.find(w => w.path === '/api/models/qwen/configuration')?.body)
+    await expect
+      .poll(() => state.writes.find((w) => w.path === '/api/models/qwen/configuration')?.body)
       .toMatchObject({ contextSize: 262144, yarn: true });
     const other = await openModelSettings(page, 'Other', language);
-    await expect(other.getByRole('switch', { name: zh ? '扩展上下文' : 'Extended context' })).toHaveCount(0);
+    await expect(
+      other.getByRole('switch', { name: zh ? '扩展上下文' : 'Extended context' }),
+    ).toHaveCount(0);
   });
 }

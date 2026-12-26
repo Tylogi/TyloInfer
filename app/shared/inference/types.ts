@@ -1,4 +1,5 @@
-export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+export type JsonValue =
+  null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
 export interface ToolCall {
   id: string;
@@ -63,7 +64,12 @@ export interface GenerationEvent {
   delta?: {
     content?: string;
     reasoning_content?: string;
-    tool_calls?: { index: number; id?: string; type?: 'function'; function?: { name?: string; arguments?: string } }[];
+    tool_calls?: {
+      index: number;
+      id?: string;
+      type?: 'function';
+      function?: { name?: string; arguments?: string };
+    }[];
   };
   finish_reason?: string;
   usage?: Usage;

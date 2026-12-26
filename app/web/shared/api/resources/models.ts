@@ -26,13 +26,28 @@ export const modelsApi = {
   configureDownloadDirectory: catalog.configureDownloadDirectory,
   configureDownloadReclaim: catalog.configureDownloadReclaim,
   async probeDownloadSources(sources: RepositorySource[], signal?: AbortSignal) {
-    return { data: await Promise.all(sources.map(async source => ({ provider: source.provider, repo_id: source.repo_id,
-      bytes_per_second: (await request<{ bytesPerSecond: number }>('/api/hub/speed', { method: 'POST',
-        body: JSON.stringify({ provider: source.provider, repository: source.repo_id, revision: source.revision ?? undefined }), signal })).bytesPerSecond }))) };
+    return {
+      data: await Promise.all(
+        sources.map(async (source) => ({
+          provider: source.provider,
+          repo_id: source.repo_id,
+          bytes_per_second: (
+            await request<{ bytesPerSecond: number }>('/api/hub/speed', {
+              method: 'POST',
+              body: JSON.stringify({
+                provider: source.provider,
+                repository: source.repo_id,
+                revision: source.revision ?? undefined,
+              }),
+              signal,
+            })
+          ).bytesPerSecond,
+        })),
+      ),
+    };
   },
 
   modelArtifacts: native.modelArtifacts,
-
 
   modelDirectories: directories.modelDirectories,
   modelArtifactDirectory: directories.modelArtifactDirectory,
@@ -47,33 +62,24 @@ export const modelsApi = {
 
   openModelDirectory: directories.openModelDirectory,
 
-
   registerModelDirectory: native.registerModelDirectory,
-
 
   loadModel: native.loadModel,
 
   modelLoadPlan: native.modelLoadPlan,
 
-
   unloadModel: native.unloadModel,
   saveModelSettings: native.saveModelSettings,
-
 
   searchHubModels: catalog.searchHubModels,
 
   hubModelReadme: catalog.hubModelReadme,
 
-
   officialHubModels: catalog.officialHubModels,
-
 
   resolveHubModel: catalog.resolveHubModel,
 
-
   hubModelInfo: catalog.hubModelInfo,
-
-
 };
 
 export type { QsaCacheMode } from '@shared/types/models';

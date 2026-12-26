@@ -1,10 +1,8 @@
-
 import { create } from 'zustand';
 import type { Dispatch, SetStateAction } from 'react';
 import type { Message, ResponseResource, Session } from '@shared/types/api';
 
 type Responses = Record<string, ResponseResource>;
-
 
 export interface ConversationState {
   sessions: Session[];
@@ -38,7 +36,6 @@ export interface ConversationState {
   applySynchronized: (session: Session, messages: Message[], responses: ResponseResource[]) => void;
 }
 
-
 function indexResponses(responses: ResponseResource[]): Responses {
   return Object.fromEntries(
     responses
@@ -47,7 +44,6 @@ function indexResponses(responses: ResponseResource[]): Responses {
   );
 }
 
-
 export const useConversationStore = create<ConversationState>()((set) => ({
   sessions: [],
   activeId: null,
@@ -55,18 +51,23 @@ export const useConversationStore = create<ConversationState>()((set) => ({
   responses: {},
   historyLoadedId: null,
   epoch: 0,
-  reset: () => { set((state) => ({
+  reset: () => {
+    set((state) => ({
       sessions: [],
       activeId: null,
       messages: [],
       responses: {},
       historyLoadedId: null,
       epoch: state.epoch + 1,
-    })); },
-  setSessions: (value) => { set((state) => ({
+    }));
+  },
+  setSessions: (value) => {
+    set((state) => ({
       sessions: typeof value === 'function' ? value(state.sessions) : value,
-    })); },
-  setActiveId: (value) => { set((state) => {
+    }));
+  },
+  setActiveId: (value) => {
+    set((state) => {
       const activeId = typeof value === 'function' ? value(state.activeId) : value;
       return activeId === state.activeId
         ? state
@@ -76,13 +77,18 @@ export const useConversationStore = create<ConversationState>()((set) => ({
             responses: {},
             historyLoadedId: null,
           };
-    }); },
-  setMessages: (value) => { set((state) => ({
+    });
+  },
+  setMessages: (value) => {
+    set((state) => ({
       messages: typeof value === 'function' ? value(state.messages) : value,
-    })); },
-  setResponses: (value) => { set((state) => ({
+    }));
+  },
+  setResponses: (value) => {
+    set((state) => ({
       responses: typeof value === 'function' ? value(state.responses) : value,
-    })); },
+    }));
+  },
   loadSessions: (epoch, sessions) => {
     if (useConversationStore.getState().epoch !== epoch) return false;
     set({
@@ -94,25 +100,29 @@ export const useConversationStore = create<ConversationState>()((set) => ({
     });
     return true;
   },
-  beginHistory: (id) => { set((state) =>
+  beginHistory: (id) => {
+    set((state) =>
       state.activeId === id ? { messages: [], responses: {}, historyLoadedId: null } : state,
-    ); },
-  applyHistory: (epoch, id, messages, responses) => { set((state) =>
+    );
+  },
+  applyHistory: (epoch, id, messages, responses) => {
+    set((state) =>
       state.epoch === epoch && state.activeId === id
         ? { messages, responses: indexResponses(responses), historyLoadedId: id }
         : state,
-    ); },
-  applySynchronized: (session, messages, responses) => { set((state) => ({
+    );
+  },
+  applySynchronized: (session, messages, responses) => {
+    set((state) => ({
       sessions: state.sessions.map((item) => (item.id === session.id ? session : item)),
       ...(state.activeId === session.id ? { messages, responses: indexResponses(responses) } : {}),
-    })); },
+    }));
+  },
 }));
-
 
 export function useConversationSelector<T>(selector: (state: ConversationState) => T): T {
   return useConversationStore(selector);
 }
-
 
 export const conversationActions = {
   reset: useConversationStore.getState().reset,

@@ -8,11 +8,16 @@ export function useConnectionScope() {
   current.current.revision = connectionRevision;
   useEffect(() => {
     current.current.active = true;
-    return () => { current.current.active = false; };
+    return () => {
+      current.current.active = false;
+    };
   }, []);
   return useCallback(() => {
     const revision = current.current.revision;
     const endpoint = getApiBaseUrl();
-    return () => current.current.active && current.current.revision === revision && getApiBaseUrl() === endpoint;
+    return () =>
+      current.current.active &&
+      current.current.revision === revision &&
+      getApiBaseUrl() === endpoint;
   }, []);
 }

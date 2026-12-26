@@ -267,7 +267,7 @@ export class ModelCache {
     const groups = new Map<string, Map<string, Block>>();
     for (const block of blocks) {
       let group = groups.get(block.namespace);
-      if (!group) groups.set(block.namespace, group = new Map());
+      if (!group) groups.set(block.namespace, (group = new Map()));
       group.set(block.id, block);
     }
     const namespaces = [...groups.keys()];
@@ -296,8 +296,7 @@ export class ModelCache {
             signal?.throwIfAborted();
             const text = await this.decode(tokens, signal);
             signal?.throwIfAborted();
-            if (!text.toLocaleLowerCase().includes(needle))
-              continue;
+            if (!text.toLocaleLowerCase().includes(needle)) continue;
           } catch {
             signal?.throwIfAborted();
             textSearchUnavailable = true;
@@ -377,7 +376,9 @@ export class ModelCache {
     const width = 16;
     for (let i = 0; i < chain.blocks.length; i += width) {
       signal?.throwIfAborted();
-      const parts = await Promise.all(chain.blocks.slice(i, i + width).map(item => this.tokens(item)));
+      const parts = await Promise.all(
+        chain.blocks.slice(i, i + width).map((item) => this.tokens(item)),
+      );
       for (const part of parts) for (const token of part) tokens.push(token);
     }
     signal?.throwIfAborted();

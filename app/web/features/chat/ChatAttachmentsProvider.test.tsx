@@ -36,7 +36,9 @@ it('上传失败时保留原附件，供下一次发送重试', async () => {
     </ChatAttachmentsProvider>,
   );
   const file = new File(['text'], 'notes.txt', { type: 'text/plain' });
-  act(() => { actions.selectAttachments([file]); });
+  act(() => {
+    actions.selectAttachments([file]);
+  });
   await act(async () => {
     await expect(actions.uploadAttachments()).rejects.toThrow('upload failed');
   });
@@ -63,16 +65,22 @@ it('选择附件时只更新附件订阅者，切会话和切服务释放预览 
     </ChatAttachmentsProvider>,
   );
   const image = new File(['image'], 'example.png', { type: 'image/png' });
-  act(() => { actions.selectAttachments([image]); });
+  act(() => {
+    actions.selectAttachments([image]);
+  });
   expect(screen.getByText('1')).toBeInTheDocument();
   expect(actionRenders).toBe(1);
   expect(itemAt(actions.getAttachments(), 0).file).toBe(image);
 
-  act(() => { useConversationStore.getState().setActiveId('session-b'); });
+  act(() => {
+    useConversationStore.getState().setActiveId('session-b');
+  });
   expect(screen.getByText('0')).toBeInTheDocument();
   expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
 
-  act(() => { actions.selectAttachments([image]); });
+  act(() => {
+    actions.selectAttachments([image]);
+  });
   runtime.connectionRevision = 2;
   view.rerender(
     <ChatAttachmentsProvider>

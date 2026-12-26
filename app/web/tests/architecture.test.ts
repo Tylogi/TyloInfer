@@ -5,9 +5,17 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const root = resolve(import.meta.dirname, '..');
-function source(path: string) { return readFileSync(join(root, path), 'utf8'); }
+function source(path: string) {
+  return readFileSync(join(root, path), 'utf8');
+}
 function files(path: string): string[] {
-  return readdirSync(path, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? files(join(path, entry.name)) : /\.tsx?$/.test(entry.name) && !entry.name.includes('.test.') ? [join(path, entry.name)] : []);
+  return readdirSync(path, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory()
+      ? files(join(path, entry.name))
+      : /\.tsx?$/.test(entry.name) && !entry.name.includes('.test.')
+        ? [join(path, entry.name)]
+        : [],
+  );
 }
 
 const sharedRoot = resolve(import.meta.dirname, '../../shared');
@@ -20,12 +28,17 @@ function insideRoot(path: string, directory: string): boolean {
 
 // 方向规则看解析后的目标，所以拼接多级 ../ 的相对路径不能绕过检查。
 function importTargets(file: string): string[] {
-  return [...readFileSync(file, 'utf8').matchAll(/(?:from|import)\s*['"](\.[^'"]+)['"]/g)]
-    .map((match) => resolve(dirname(file), itemAt(match, 1)));
+  return [...readFileSync(file, 'utf8').matchAll(/(?:from|import)\s*['"](\.[^'"]+)['"]/g)].map(
+    (match) => resolve(dirname(file), itemAt(match, 1)),
+  );
 }
 
 function directionViolations(directory: string, forbidden: string[]): string[] {
-  const offenders = files(directory).filter((file) => importTargets(file).some((target) => forbidden.some((rootDirectory) => insideRoot(target, rootDirectory))));
+  const offenders = files(directory).filter((file) =>
+    importTargets(file).some((target) =>
+      forbidden.some((rootDirectory) => insideRoot(target, rootDirectory)),
+    ),
+  );
   return offenders.map((file) => file.slice(directory.length));
 }
 
@@ -63,13 +76,23 @@ describe('业务职责边界', () => {
   });
   it('共享传输层不反向引用React、页面或业务状态', () => {
     for (const file of files(join(root, 'shared/api'))) {
-      expect(readFileSync(file, 'utf8')).not.toMatch(/from ['"][^'"]*(?:features\/|App|react|zustand)/);
+      expect(readFileSync(file, 'utf8')).not.toMatch(
+        /from ['"][^'"]*(?:features\/|App|react|zustand)/,
+      );
     }
   });
   it('业务模块不能依赖App，运行时启动不请求页面专属资源', () => {
-    for (const file of files(join(root, 'features'))) expect(readFileSync(file, 'utf8')).not.toMatch(/from ['"][^'"]*\/App['"]/);
+    for (const file of files(join(root, 'features')))
+      expect(readFileSync(file, 'utf8')).not.toMatch(/from ['"][^'"]*\/App['"]/);
     const runtime = source('app/RuntimeProvider.tsx');
-    for (const request of ['datasets', 'evaluations', 'modelArtifacts', 'runtimeLogs', 'generationPresets', 'artifactLineage']) {
+    for (const request of [
+      'datasets',
+      'evaluations',
+      'modelArtifacts',
+      'runtimeLogs',
+      'generationPresets',
+      'artifactLineage',
+    ]) {
       expect(runtime).not.toContain(`.${request}(`);
     }
   });

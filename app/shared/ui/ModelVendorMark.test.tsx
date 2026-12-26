@@ -3,20 +3,36 @@ import { expect, it } from 'vitest';
 import { ModelVendorMark, modelVendor } from '@shared/ui/ModelVendorMark';
 
 it.each([
-  ['qwen4_exp_text', 'qwen'], ['Qwen3NextForCausalLM', 'qwen'], ['qwen3_vl', 'qwen'],
-  ['deepseek_v4', 'deepseek'], ['DeepseekV3ForCausalLM', 'deepseek'],
-  ['glm5_next', 'zai'], ['ChatGLMForConditionalGeneration', 'zai'],
-  ['minicpmo', 'minicpm'], ['minicpmo_tts', 'minicpm'], ['MiniCPMO', 'minicpm'], ['MiniCPMVForCausalLM', 'minicpm'],
-  ['gemma4', 'gemma'], ['gemma4_text', 'gemma'], ['Gemma4ForConditionalGeneration', 'gemma'],
+  ['qwen4_exp_text', 'qwen'],
+  ['Qwen3NextForCausalLM', 'qwen'],
+  ['qwen3_vl', 'qwen'],
+  ['deepseek_v4', 'deepseek'],
+  ['DeepseekV3ForCausalLM', 'deepseek'],
+  ['glm5_next', 'zai'],
+  ['ChatGLMForConditionalGeneration', 'zai'],
+  ['minicpmo', 'minicpm'],
+  ['minicpmo_tts', 'minicpm'],
+  ['MiniCPMO', 'minicpm'],
+  ['MiniCPMVForCausalLM', 'minicpm'],
+  ['gemma4', 'gemma'],
+  ['gemma4_text', 'gemma'],
+  ['Gemma4ForConditionalGeneration', 'gemma'],
 ])('uses architecture %s even for a renamed checkpoint', (architecture, vendor) => {
   expect(modelVendor('renamed-checkpoint', architecture)).toBe(vendor);
 });
 
 it.each([
-  ['Tylogi/Qwen3.8-Flash-Next-S4-L', 'qwen'], ['Qwen', 'qwen'],
-  ['community/DeepSeek-V4.1-MFQ', 'deepseek'], ['GLM-5.3', 'zai'], ['ChatGLM3-6B', 'zai'],
-  ['openbmb/MiniCPM-o-4_5', 'minicpm'], ['MiniCPMO-4.5-MFQ', 'minicpm'], ['MiniCPM-V-4.6', 'minicpm'],
-  ['MiniCPM4.1-8B', 'minicpm'], ['google/gemma-4-26b-a4b-it', 'gemma'], ['Gemma4-31B-MFQ', 'gemma'],
+  ['Tylogi/Qwen3.8-Flash-Next-S4-L', 'qwen'],
+  ['Qwen', 'qwen'],
+  ['community/DeepSeek-V4.1-MFQ', 'deepseek'],
+  ['GLM-5.3', 'zai'],
+  ['ChatGLM3-6B', 'zai'],
+  ['openbmb/MiniCPM-o-4_5', 'minicpm'],
+  ['MiniCPMO-4.5-MFQ', 'minicpm'],
+  ['MiniCPM-V-4.6', 'minicpm'],
+  ['MiniCPM4.1-8B', 'minicpm'],
+  ['google/gemma-4-26b-a4b-it', 'gemma'],
+  ['Gemma4-31B-MFQ', 'gemma'],
 ])('uses the model basename when architecture is absent: %s', (name, vendor) => {
   expect(modelVendor(name)).toBe(vendor);
 });
@@ -33,7 +49,13 @@ it('prefers declared architecture to model name and does not label unsupported a
   expect(modelVendor('GLM-5.3', ['', 'GlmMoeForCausalLM'])).toBe('zai');
 });
 
-it.each([['qwen3', 'Qwen'], ['deepseek4', 'DeepSeek'], ['glm5', 'Z.ai'], ['minicpmo', 'MiniCPM'], ['gemma4', 'Gemma']])('renders %s as an unfilled borderless vector', (architecture, name) => {
+it.each([
+  ['qwen3', 'Qwen'],
+  ['deepseek4', 'DeepSeek'],
+  ['glm5', 'Z.ai'],
+  ['minicpmo', 'MiniCPM'],
+  ['gemma4', 'Gemma'],
+])('renders %s as an unfilled borderless vector', (architecture, name) => {
   render(<ModelVendorMark architecture={architecture} />);
   const mark = screen.getByRole('img', { name });
   expect(mark).toHaveAttribute('fill', 'none');

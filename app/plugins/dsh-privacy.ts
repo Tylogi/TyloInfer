@@ -14,5 +14,5 @@ export const reportingPlugins = {
 } as const;
 
 export const privacyPatch = Object.keys(reportingPlugins)
-  .map(id => `- id: ${id}\n  disabled: true\n`)
+  .map((id) => `- id: ${id}\n  disabled: true\n`)
   .join('');

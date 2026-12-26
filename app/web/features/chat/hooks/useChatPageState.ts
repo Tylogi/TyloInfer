@@ -1,11 +1,9 @@
-
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useChat } from '../ChatProvider';
 import { useConversationSelector } from '../state/conversationStore';
 import { useChatAutoScroll } from './useChatAutoScroll';
 import type { EditDraft } from '../SavedMessageList';
-
 
 export function useChatPageState() {
   const chat = useChat();
@@ -20,16 +18,19 @@ export function useChatPageState() {
   );
   const scroll = useChatAutoScroll(activeId, true);
 
-  useEffect(() => { setEditDraft(null); }, [activeId]);
+  useEffect(() => {
+    setEditDraft(null);
+  }, [activeId]);
   useEffect(() => {
     const viewport = window.matchMedia('(max-width: 680px)');
     const close = () => {
       if (viewport.matches) setChatSessionsOpen(false);
     };
     viewport.addEventListener('change', close);
-    return () => { viewport.removeEventListener('change', close); };
+    return () => {
+      viewport.removeEventListener('change', close);
+    };
   }, []);
-
 
   async function saveCurrentEdit(message: Parameters<typeof chat.messageActions.saveEdit>[0]) {
     const draft = editDraft;
@@ -41,19 +42,16 @@ export function useChatPageState() {
     });
   }
 
-
   function selectSession(id: string) {
     if (chat.busy) return;
     chat.conversation.selectSession(id);
     if (window.matchMedia('(max-width: 680px)').matches) setChatSessionsOpen(false);
   }
 
-
   async function createSession() {
     await chat.conversation.createSession(active?.mode);
     if (window.matchMedia('(max-width: 680px)').matches) setChatSessionsOpen(false);
   }
-
 
   function chooseModelDirectory() {
     navigate('/models');
@@ -80,5 +78,7 @@ export function useChatPageState() {
   };
 }
 
-export interface ChatPageProps { page: ChatPageState }
+export interface ChatPageProps {
+  page: ChatPageState;
+}
 export type ChatPageState = ReturnType<typeof useChatPageState>;

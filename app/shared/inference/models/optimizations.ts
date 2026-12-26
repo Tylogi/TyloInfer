@@ -8,18 +8,40 @@ import { ServerError } from '../errors.ts';
 import type { OptimizationJob } from '../../types/contracts/optimizations.ts';
 import type { ModelsOptions } from './models.ts';
 
-interface Asset { name: string; url: string; sha256: string; size: number }
+interface Asset {
+  name: string;
+  url: string;
+  sha256: string;
+  size: number;
+}
 interface Manifest {
-  schema: number; id: string; version: string; library: string; backend: string; abi: number;
-  platform: string; architecture: string; cuda_runtime_major: number; files: Asset[];
+  schema: number;
+  id: string;
+  version: string;
+  library: string;
+  backend: string;
+  abi: number;
+  platform: string;
+  architecture: string;
+  cuda_runtime_major: number;
+  files: Asset[];
 }
 
-const catalog = 'https://github.com/Tylogi/TyloInfer/releases/latest/download/optimization-packages.json';
+const catalog =
+  'https://github.com/Tylogi/TyloInfer/releases/latest/download/optimization-packages.json';
 const validId = (id: string) => /^[a-z0-9-]{1,64}$/.test(id);
-const library = (id: string) => 'tyloinfer-opt-' + id + (process.platform === 'win32' ? '.dll' : '.so');
+const library = (id: string) =>
+  'tyloinfer-opt-' + id + (process.platform === 'win32' ? '.dll' : '.so');
 
-async function download(url: string, limit: number, signal: AbortSignal, consume: (chunk: Uint8Array) => Promise<void>) {
-  const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(300_000)]) });
+async function download(
+  url: string,
+  limit: number,
+  signal: AbortSignal,
+  consume: (chunk: Uint8Array) => Promise<void>,
+) {
+  const response = await fetch(url, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(300_000)]),
+  });
   if (!response.ok || !response.body || (response.url && !response.url.startsWith('https://')))
     throw new Error('Optimization package download failed');
   let received = 0;
@@ -34,17 +56,25 @@ async function download(url: string, limit: number, signal: AbortSignal, consume
 function validateFiles(item: Manifest) {
   const names = new Set<string>();
   let total = 0;
-  if (!Array.isArray(item.files) || item.files.length > 32) throw new Error('Invalid package files');
+  if (!Array.isArray(item.files) || item.files.length > 32)
+    throw new Error('Invalid package files');
   for (const { name, size, url, sha256 } of item.files) {
     total += size;
-    if ((name !== library(item.id) && name !== 'LICENSE' && !/^LICENSES\/[\w-][\w.-]*$/.test(name)) ||
-        names.has(name) || !Number.isSafeInteger(size) || size < 1 || total > 2 ** 31 ||
-        !/^[a-f0-9]{64}$/.test(sha256) || url.includes('..') ||
-        !/^https:\/\/github\.com\/Tylogi\/TyloInfer\/releases\/download\/[\w.-]+\/[\w.-]+$/.test(url))
+    if (
+      (name !== library(item.id) && name !== 'LICENSE' && !/^LICENSES\/[\w-][\w.-]*$/.test(name)) ||
+      names.has(name) ||
+      !Number.isSafeInteger(size) ||
+      size < 1 ||
+      total > 2 ** 31 ||
+      !/^[a-f0-9]{64}$/.test(sha256) ||
+      url.includes('..') ||
+      !/^https:\/\/github\.com\/Tylogi\/TyloInfer\/releases\/download\/[\w.-]+\/[\w.-]+$/.test(url)
+    )
       throw new Error('Invalid optimization package asset');
     names.add(name);
   }
-  if (!names.has(library(item.id)) || !names.has('LICENSE')) throw new Error('Missing library or license');
+  if (!names.has(library(item.id)) || !names.has('LICENSE'))
+    throw new Error('Missing library or license');
   return total;
 }
 
@@ -62,7 +92,8 @@ export class Optimizations {
   constructor(options: ModelsOptions, inUse: (id: string) => boolean = () => false) {
     this.options = options;
     this.externalUse = inUse;
-    const root = options.runtimeEnvironment?.TYLOINFER_PLUGIN_DIR || process.env.TYLOINFER_PLUGIN_DIR;
+    const root =
+      options.runtimeEnvironment?.TYLOINFER_PLUGIN_DIR || process.env.TYLOINFER_PLUGIN_DIR;
     this.base = join(root || join(dirname(options.executable ?? ''), 'plugins'), 'cuda');
   }
 
@@ -71,15 +102,22 @@ export class Optimizations {
   trackWorker(finished: Promise<void>) {
     const key = Symbol();
     this.workers.set(key, undefined);
-    void finished.then(() => { this.workers.delete(key); });
+    void finished.then(() => {
+      this.workers.delete(key);
+    });
     return (ids: unknown) => {
-      if (this.workers.has(key) && Array.isArray(ids) && ids.every(id => typeof id === 'string' && validId(id)))
+      if (
+        this.workers.has(key) &&
+        Array.isArray(ids) &&
+        ids.every((id) => typeof id === 'string' && validId(id))
+      )
         this.workers.set(key, new Set<string>(ids));
     };
   }
 
   private usage(id: string) {
-    let loaded = this.externalUse(id), pending = false;
+    let loaded = this.externalUse(id),
+      pending = false;
     for (const packages of this.workers.values()) {
       if (!packages) pending = true;
       else if (packages.has(id)) loaded = true;
@@ -88,11 +126,18 @@ export class Optimizations {
   }
 
   private compatible(item: Manifest) {
-    return this.info?.backend === 'cuda' && item.schema === 1 && item.backend === 'cuda' &&
-      item.abi === this.info.abi && item.cuda_runtime_major === this.info.cuda_runtime_major &&
+    return (
+      this.info?.backend === 'cuda' &&
+      item.schema === 1 &&
+      item.backend === 'cuda' &&
+      item.abi === this.info.abi &&
+      item.cuda_runtime_major === this.info.cuda_runtime_major &&
       item.platform === (process.platform === 'win32' ? 'Windows' : 'Linux') &&
-      (process.arch === 'arm64' ? ['aarch64', 'ARM64'] : ['x86_64', 'AMD64']).includes(item.architecture) &&
-      item.library === library(item.id);
+      (process.arch === 'arm64' ? ['aarch64', 'ARM64'] : ['x86_64', 'AMD64']).includes(
+        item.architecture,
+      ) &&
+      item.library === library(item.id)
+    );
   }
 
   async list(refresh: boolean) {
@@ -100,12 +145,23 @@ export class Optimizations {
     if (!executable) return { data: [], backend: 'unconfigured' };
     if (!this.info) {
       try {
-        const { stdout } = await promisify(execFile)(executable, [...runtimeArguments ?? [], '--runtime-info-json'], {
-          windowsHide: true, timeout: 5000, maxBuffer: 4096, env: { ...process.env, ...runtimeEnvironment },
-        });
+        const { stdout } = await promisify(execFile)(
+          executable,
+          [...(runtimeArguments ?? []), '--runtime-info-json'],
+          {
+            windowsHide: true,
+            timeout: 5000,
+            maxBuffer: 4096,
+            env: { ...process.env, ...runtimeEnvironment },
+          },
+        );
         this.info = JSON.parse(stdout);
       } catch {
-        throw new ServerError(503, 'runtime_unavailable', 'Could not read the native runtime version');
+        throw new ServerError(
+          503,
+          'runtime_unavailable',
+          'Could not read the native runtime version',
+        );
       }
     }
     if (this.info?.backend !== 'cuda') return { data: [], backend: this.info?.backend };
@@ -113,24 +169,41 @@ export class Optimizations {
     if (refresh) {
       try {
         const chunks: Uint8Array[] = [];
-        await download(catalog, 2 ** 20, AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(15000)]),
-          async chunk => { chunks.push(chunk); });
+        await download(
+          catalog,
+          2 ** 20,
+          AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(15000)]),
+          async (chunk) => {
+            chunks.push(chunk);
+          },
+        );
         const incoming = JSON.parse(Buffer.concat(chunks).toString());
-        if (incoming.schema !== 1 || !Array.isArray(incoming.packages) || incoming.packages.length > 128)
+        if (
+          incoming.schema !== 1 ||
+          !Array.isArray(incoming.packages) ||
+          incoming.packages.length > 128
+        )
           throw new Error('Invalid catalog');
         const entries = new Map<string, Manifest>();
         for (const item of incoming.packages as Manifest[]) {
-          if (typeof item.id !== 'string' || !validId(item.id) || typeof item.version !== 'string' || !item.version)
+          if (
+            typeof item.id !== 'string' ||
+            !validId(item.id) ||
+            typeof item.version !== 'string' ||
+            !item.version
+          )
             throw new Error('Invalid package');
           if (!this.compatible(item)) continue;
           validateFiles(item);
           entries.set(item.id, item);
         }
         this.available = entries;
-      } catch { catalog_error = 'Catalog unavailable'; }
+      } catch {
+        catalog_error = 'Catalog unavailable';
+      }
     }
     const installed = new Map<string, Manifest>();
-    const folders = await readdir(this.base, { withFileTypes: true }).catch(error => {
+    const folders = await readdir(this.base, { withFileTypes: true }).catch((error) => {
       if (error.code === 'ENOENT') return [];
       throw error;
     });
@@ -139,25 +212,54 @@ export class Optimizations {
       if (!validId(id) || !folder.isDirectory()) continue;
       try {
         const path = join(this.base, id, 'plugin.json');
-        if (!lstatSync(path).isFile() || lstatSync(path).size > 2 ** 20 || !lstatSync(join(this.base, id, library(id))).isFile()) continue;
+        if (
+          !lstatSync(path).isFile() ||
+          lstatSync(path).size > 2 ** 20 ||
+          !lstatSync(join(this.base, id, library(id))).isFile()
+        )
+          continue;
         const metadata = JSON.parse(await readFile(path, 'utf8'));
         if (metadata.id === id && typeof metadata.version === 'string') installed.set(id, metadata);
-      } catch { continue; }
+      } catch {
+        continue;
+      }
     }
-    const data = [...new Set([...installed.keys(), ...this.available.keys()])].map(id => {
-      const local = installed.get(id), update = this.available.get(id);
-      return { id, installed: !!local, installed_version: local?.version, available_version: update?.version,
-        enabled: !!local && !existsSync(join(this.base, id, '.disabled')), compatible: !local || this.compatible(local),
-        ...this.usage(id), download_bytes: update && validateFiles(update) };
+    const data = [...new Set([...installed.keys(), ...this.available.keys()])].map((id) => {
+      const local = installed.get(id),
+        update = this.available.get(id);
+      return {
+        id,
+        installed: !!local,
+        installed_version: local?.version,
+        available_version: update?.version,
+        enabled: !!local && !existsSync(join(this.base, id, '.disabled')),
+        compatible: !local || this.compatible(local),
+        ...this.usage(id),
+        download_bytes: update && validateFiles(update),
+      };
     });
-    return { data, backend: 'cuda', catalog_error, active_install: this.installing ? this.job : undefined,
-      globally_disabled: (runtimeEnvironment?.TYLOINFER_MODEL_OPTIMIZATIONS ?? process.env.TYLOINFER_MODEL_OPTIMIZATIONS) === 'off' };
+    return {
+      data,
+      backend: 'cuda',
+      catalog_error,
+      active_install: this.installing ? this.job : undefined,
+      globally_disabled:
+        (runtimeEnvironment?.TYLOINFER_MODEL_OPTIMIZATIONS ??
+          process.env.TYLOINFER_MODEL_OPTIMIZATIONS) === 'off',
+    };
   }
 
   configure(id: string, enabled: boolean) {
     const folder = join(this.base, id);
-    if (!this.info || this.info.backend !== 'cuda' || !validId(id) || typeof enabled !== 'boolean' ||
-        !existsSync(folder) || !lstatSync(folder).isDirectory() || !existsSync(join(folder, library(id))))
+    if (
+      !this.info ||
+      this.info.backend !== 'cuda' ||
+      !validId(id) ||
+      typeof enabled !== 'boolean' ||
+      !existsSync(folder) ||
+      !lstatSync(folder).isDirectory() ||
+      !existsSync(join(folder, library(id)))
+    )
       throw new ServerError(404, 'optimization_missing', 'Install the optimization package first');
     const flag = join(folder, '.disabled');
     if (enabled) rmSync(flag, { force: true });
@@ -166,26 +268,46 @@ export class Optimizations {
   }
 
   status(id: string) {
-    if (!this.job || id !== this.job.id) throw new ServerError(404, 'job_missing', 'Unknown installation');
+    if (!this.job || id !== this.job.id)
+      throw new ServerError(404, 'job_missing', 'Unknown installation');
     return { ...this.job };
   }
 
   install(id: string, version: string) {
     const item = this.available.get(id);
-    if (!item || item.version !== version) throw new ServerError(404, 'optimization_missing', 'Refresh the catalog first');
-    if (this.installing || this.usage(id).busy) throw new ServerError(409, 'optimization_busy', 'Finish installation and unload models first');
+    if (!item || item.version !== version)
+      throw new ServerError(404, 'optimization_missing', 'Refresh the catalog first');
+    if (this.installing || this.usage(id).busy)
+      throw new ServerError(
+        409,
+        'optimization_busy',
+        'Finish installation and unload models first',
+      );
     const job: OptimizationJob = { id: randomUUID(), status: 'running', progress: 0 };
     this.job = job;
-    this.installing = this.replace(item, job).then(() => { job.status = 'succeeded'; }, () => {
-      job.status = 'failed';
-      job.error = { message: 'Installation failed. Check the release, directory permissions and loaded models.' };
-    }).finally(() => { this.installing = undefined; });
+    this.installing = this.replace(item, job)
+      .then(
+        () => {
+          job.status = 'succeeded';
+        },
+        () => {
+          job.status = 'failed';
+          job.error = {
+            message:
+              'Installation failed. Check the release, directory permissions and loaded models.',
+          };
+        },
+      )
+      .finally(() => {
+        this.installing = undefined;
+      });
     return { ...job };
   }
 
   private async replace(item: Manifest, job: OptimizationJob) {
     const total = validateFiles(item);
-    const destination = join(this.base, item.id), previous = join(this.base, '.previous-' + item.id);
+    const destination = join(this.base, item.id),
+      previous = join(this.base, '.previous-' + item.id);
     await mkdir(this.base, { recursive: true });
     const stage = await mkdtemp(join(this.base, '.install-'));
     let received = 0;
@@ -196,34 +318,53 @@ export class Optimizations {
         const handle = await open(path, 'wx');
         const hash = createHash('sha256');
         try {
-          const size = await download(file.url, file.size, this.lifetime.signal, async chunk => {
+          const size = await download(file.url, file.size, this.lifetime.signal, async (chunk) => {
             hash.update(chunk);
             await handle.writeFile(chunk);
             received += chunk.length;
             job.progress = received / total;
           });
-          if (size !== file.size || hash.digest('hex') !== file.sha256) throw new Error('Package checksum mismatch');
-        } finally { await handle.close(); }
+          if (size !== file.size || hash.digest('hex') !== file.sha256)
+            throw new Error('Package checksum mismatch');
+        } finally {
+          await handle.close();
+        }
       }
       const { files, ...manifest } = item;
-      await writeFile(join(stage, 'plugin.json'), JSON.stringify({ ...manifest,
-        sha256: files.find(file => file.name === item.library)!.sha256 }));
+      await writeFile(
+        join(stage, 'plugin.json'),
+        JSON.stringify({
+          ...manifest,
+          sha256: files.find((file) => file.name === item.library)!.sha256,
+        }),
+      );
       this.lifetime.signal.throwIfAborted();
       // Keep the last worker check and both renames in one event-loop turn.
-      if (this.usage(item.id).busy || existsSync(previous)) throw new Error('Package in use or unfinished update');
+      if (this.usage(item.id).busy || existsSync(previous))
+        throw new Error('Package in use or unfinished update');
       const replacing = existsSync(destination);
       if (replacing) {
         const expected = new Set([item.library, 'plugin.json', 'LICENSE', 'LICENSES', '.disabled']);
-        if (!lstatSync(destination).isDirectory() || !lstatSync(join(destination, item.library)).isFile() ||
-            !lstatSync(join(destination, 'plugin.json')).isFile() ||
-            readdirSync(destination).some(name => !expected.has(name))) throw new Error('Unexpected package directory');
+        if (
+          !lstatSync(destination).isDirectory() ||
+          !lstatSync(join(destination, item.library)).isFile() ||
+          !lstatSync(join(destination, 'plugin.json')).isFile() ||
+          readdirSync(destination).some((name) => !expected.has(name))
+        )
+          throw new Error('Unexpected package directory');
         if (existsSync(join(destination, '.disabled'))) writeFileSync(join(stage, '.disabled'), '');
         renameSync(destination, previous);
       }
-      try { renameSync(stage, destination); }
-      catch (error) { if (replacing) renameSync(previous, destination); throw error; }
+      try {
+        renameSync(stage, destination);
+      } catch (error) {
+        if (replacing) renameSync(previous, destination);
+        throw error;
+      }
       if (replacing) await rm(previous, { recursive: true, force: true });
-    } finally { await rm(stage, { recursive: true, force: true }); }
+    } finally {
+      await rm(stage, { recursive: true, force: true });
+    }
   }
 
   async close() {

@@ -1,4 +1,3 @@
-
 import { useState, type Dispatch, type SetStateAction } from 'react';
 import type { JobResource, RuntimeLogEntry } from '@shared/types/api';
 import { jobsApi } from '../../shared/api/resources/jobs';
@@ -7,7 +6,6 @@ import { useRuntime } from '../../app/RuntimeProvider';
 import { useJobStore } from '../../stores/jobStore';
 import { toast } from '../../stores/toastStore';
 import { isTerminalJob } from './jobSchema';
-
 
 export function useJobRecordActions(
   selectedJobId: string | null,
@@ -21,7 +19,6 @@ export function useJobRecordActions(
   const addJob = useJobStore((state) => state.addJob);
   const [jobCleanupBusy, setJobCleanupBusy] = useState(false);
 
-
   async function cancelSelectedJob() {
     if (!selectedJobId) return;
     try {
@@ -30,7 +27,6 @@ export function useJobRecordActions(
       toast.error(errorMessage(cause));
     }
   }
-
 
   async function retrySelectedJob() {
     if (!selectedJob || busy) return;
@@ -45,7 +41,6 @@ export function useJobRecordActions(
       setBusy(false);
     }
   }
-
 
   async function deleteJobRecord(id: string) {
     if (jobCleanupBusy) return;
@@ -64,7 +59,6 @@ export function useJobRecordActions(
     }
   }
 
-
   async function clearCompletedJobRecords() {
     if (jobCleanupBusy) return;
     setJobCleanupBusy(true);
@@ -82,9 +76,11 @@ export function useJobRecordActions(
     }
   }
 
-
   return {
-    jobCleanupBusy, cancelSelectedJob, retrySelectedJob, deleteJobRecord,
+    jobCleanupBusy,
+    cancelSelectedJob,
+    retrySelectedJob,
+    deleteJobRecord,
     clearCompletedJobRecords,
   };
 }

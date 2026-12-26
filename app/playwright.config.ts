@@ -1,4 +1,3 @@
-
 import { defineConfig } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 

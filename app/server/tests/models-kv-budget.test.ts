@@ -35,7 +35,10 @@ type OracleResult = { value: Budget | number; error?: never } | { error: string;
 const fixtures = new Map(
   (
     JSON.parse(
-      readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'models-kv-budget.fixtures.json'), 'utf8'),
+      readFileSync(
+        join(dirname(fileURLToPath(import.meta.url)), 'models-kv-budget.fixtures.json'),
+        'utf8',
+      ),
     ) as { case: OracleCase; result: OracleResult }[]
   ).map((entry) => [caseKey(entry.case), entry.result]),
 );
@@ -108,7 +111,9 @@ function compare(input: OracleCase, expected: OracleResult): void {
 async function compareCases(cases: OracleCase[]): Promise<void> {
   const results = await oracle(cases);
   assert.equal(results.length, cases.length);
-  cases.forEach((input, index) => { compare(input, results[index]!); });
+  cases.forEach((input, index) => {
+    compare(input, results[index]!);
+  });
 }
 
 // These geometry values are also used by the existing Python numerical tests.
@@ -292,11 +297,18 @@ test('QSA padded head dimensions, explicit layer schedules and predictor layers 
 });
 
 test('indexed attention consumes the same block budget as a full QSA layer', () => {
-  const estimate = (kind: string) => new KvBudget(inspection({
-    num_hidden_layers: 3, layer_types: ['linear_attention', kind, 'full_attention'],
-  }), null).qsa(4096, { kvPlacement: 'ram' }, 'affine8');
+  const estimate = (kind: string) =>
+    new KvBudget(
+      inspection({
+        num_hidden_layers: 3,
+        layer_types: ['linear_attention', kind, 'full_attention'],
+      }),
+      null,
+    ).qsa(4096, { kvPlacement: 'ram' }, 'affine8');
   assert.deepEqual(estimate('indexed_attention'), estimate('full_attention'));
-  assert.ok(estimate('indexed_attention').ramRequiredBytes > estimate('linear_attention').ramRequiredBytes);
+  assert.ok(
+    estimate('indexed_attention').ramRequiredBytes > estimate('linear_attention').ramRequiredBytes,
+  );
 });
 
 test('dense QSA uses its explicit shared cache, while private cache is charged once per layer', async () => {

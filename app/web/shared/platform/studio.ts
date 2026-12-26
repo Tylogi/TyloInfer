@@ -40,28 +40,23 @@ function requireStudio(): StudioBridge {
   return window.tyloinferStudio;
 }
 
-
 export function isStudio(): boolean {
   return window.tyloinferStudio !== undefined;
 }
-
 
 export async function studioCustomTitlebar(): Promise<boolean> {
   const bridge = window.tyloinferStudio;
   return bridge ? bridge.studioCustomTitlebar() : false;
 }
 
-
 export async function studioStatus(): Promise<StudioStatus | null> {
   const bridge = window.tyloinferStudio;
   return bridge ? bridge.studioStatus() : null;
 }
 
-
 export async function configureStudio(config: StudioConfig): Promise<StudioStatus> {
   return requireStudio().studioConfigure({ config });
 }
-
 
 export async function startLocalStudio(): Promise<StudioStatus> {
   return requireStudio().studioStartLocal();
@@ -71,25 +66,21 @@ export async function connectExistingStudio(serverId: string, pid: number): Prom
   return requireStudio().studioConnectExisting({ serverId, pid });
 }
 
-
-export async function selectLocalModelDirectory(initialDirectory: string): Promise<{ path: string; names: string[] } | null> {
+export async function selectLocalModelDirectory(
+  initialDirectory: string,
+): Promise<{ path: string; names: string[] } | null> {
   return requireStudio().studioSelectModelDirectory({ initialDirectory });
 }
 
-
 export async function studioConfirm(message: string): Promise<boolean> {
   const bridge = window.tyloinferStudio;
-  return bridge
-    ? bridge.studioConfirm({ message })
-    : window.confirm(message);
+  return bridge ? bridge.studioConfirm({ message }) : window.confirm(message);
 }
-
 
 export async function studioCredential(): Promise<string> {
   const bridge = window.tyloinferStudio;
   return bridge ? bridge.studioCredentialGet() : '';
 }
-
 
 export async function saveStudioCredential(token: string): Promise<void> {
   const bridge = window.tyloinferStudio;
@@ -123,7 +114,6 @@ function trustedExternalUrl(value: string): string {
   return parsed.toString();
 }
 
-
 export async function openStudioExternal(url: string): Promise<void> {
   const trusted = trustedExternalUrl(url);
   const bridge = window.tyloinferStudio;
@@ -134,24 +124,17 @@ export async function openStudioExternal(url: string): Promise<void> {
   window.open(trusted, '_blank', 'noopener,noreferrer');
 }
 
-
 export async function studioUpdateStatus(force = false): Promise<StudioUpdateStatus | null> {
   const bridge = window.tyloinferStudio;
   return bridge ? bridge.studioUpdateStatus({ force }) : null;
 }
 
-
 export async function studioUpdateProgress(): Promise<StudioUpdateProgress | null> {
   const bridge = window.tyloinferStudio;
-  return bridge
-    ? bridge.studioUpdateProgress()
-    : null;
+  return bridge ? bridge.studioUpdateProgress() : null;
 }
 
-
-export async function setAutomaticStudioUpdates(
-  enabled: boolean,
-): Promise<StudioUpdateStatus> {
+export async function setAutomaticStudioUpdates(enabled: boolean): Promise<StudioUpdateStatus> {
   return requireStudio().studioUpdateSetAutomatic({ enabled });
 }
 
@@ -159,16 +142,13 @@ export async function setAutomaticStudioDownloads(enabled: boolean): Promise<Stu
   return requireStudio().studioUpdateSetDownload({ enabled });
 }
 
-
 export async function downloadStudioVersion(tag: string): Promise<InstalledStudioVersion> {
   return requireStudio().studioUpdateDownload({ tag });
 }
 
-
 export async function installStudioVersion(version: string): Promise<void> {
   await requireStudio().studioUpdateInstall({ version });
 }
-
 
 export async function deleteStudioVersion(version: string): Promise<StudioUpdateStatus> {
   return requireStudio().studioUpdateDelete({ version });

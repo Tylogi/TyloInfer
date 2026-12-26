@@ -22,7 +22,6 @@ vi.mock('../features/settings/SettingsProvider', () => ({
   useSettings: () => ({ setContextSize: vi.fn() }),
 }));
 
-
 function RuntimeFixture() {
   const runtime = useRuntime();
   capturedRuntime = runtime;
@@ -32,12 +31,22 @@ function RuntimeFixture() {
       <span data-testid="connection-error">{runtime.connectionError}</span>
       <span data-testid="refresh-error">{runtime.refreshError}</span>
       <span data-testid="stream-error">{Object.values(runtime.jobStreamErrors).join('; ')}</span>
-      <button onClick={() => void runtime.reloadService()} type="button">Reconnect</button>
-      <button onClick={() => void runtime.connectExistingServer()} type="button">Connect existing</button>
-      <button onClick={() => void runtime.refreshRuntime()} type="button">Refresh</button>
-      <button onClick={runtime.retryJobStreams} type="button">Retry stream</button>
+      <button onClick={() => void runtime.reloadService()} type="button">
+        Reconnect
+      </button>
+      <button onClick={() => void runtime.connectExistingServer()} type="button">
+        Connect existing
+      </button>
+      <button onClick={() => void runtime.refreshRuntime()} type="button">
+        Refresh
+      </button>
+      <button onClick={runtime.retryJobStreams} type="button">
+        Retry stream
+      </button>
       <span data-testid="reloading">{JSON.stringify(runtime.reloadingInstances)}</span>
-      <button onClick={() => void runtime.reloadModelContext('instance-a', 8192)} type="button">Reload model</button>
+      <button onClick={() => void runtime.reloadModelContext('instance-a', 8192)} type="button">
+        Reload model
+      </button>
     </>
   );
 }
@@ -59,91 +68,189 @@ describe('RuntimeProvider 故障状态', () => {
     vi.spyOn(runtimeApi, 'runtimeInstances').mockResolvedValue([]);
     vi.spyOn(jobsApi, 'jobs').mockResolvedValue([]);
     vi.spyOn(runtimeApi, 'runtimeStatus').mockResolvedValue({ runtime_state: 'idle' });
-    vi.spyOn(runtimeApi, 'voiceOutputComponent').mockResolvedValue({} as Awaited<ReturnType<typeof runtimeApi.voiceOutputComponent>>);
+    vi.spyOn(runtimeApi, 'voiceOutputComponent').mockResolvedValue(
+      {} as Awaited<ReturnType<typeof runtimeApi.voiceOutputComponent>>,
+    );
   });
 
   it('首次刷新失败保持未就绪，重连成功后清除错误', async () => {
     vi.mocked(runtimeApi.runtimeInstances).mockRejectedValueOnce(new Error('server offline'));
-    render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
-    await waitFor(() => { expect(screen.getByTestId('refresh-error').textContent).toBe('server offline'); });
+    render(
+      <RuntimeProvider>
+        <RuntimeFixture />
+      </RuntimeProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('refresh-error').textContent).toBe('server offline');
+    });
     expect(screen.getByTestId('ready').textContent).toBe('false');
 
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
-    await waitFor(() => { expect(screen.getByTestId('ready').textContent).toBe('true'); });
+    await waitFor(() => {
+      expect(screen.getByTestId('ready').textContent).toBe('true');
+    });
     expect(screen.getByTestId('refresh-error').textContent).toBe('');
   });
 
   it('shows the native startup rejection instead of Unknown error', async () => {
-    vi.mocked(studioStatus).mockResolvedValue({ config: { mode: 'local', remote_url: 'http://127.0.0.1:8090', local_service_port: 8090 },
-      service_url: 'http://127.0.0.1:8090', reachable: false, managed_pid: null });
-    vi.mocked(startLocalStudio).mockRejectedValueOnce('The Anthropic API port 8091 is already in use.');
-    render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
-    await waitFor(() => { expect(screen.getByTestId('connection-error')).toHaveTextContent('Anthropic API port 8091'); });
+    vi.mocked(studioStatus).mockResolvedValue({
+      config: { mode: 'local', remote_url: 'http://127.0.0.1:8090', local_service_port: 8090 },
+      service_url: 'http://127.0.0.1:8090',
+      reachable: false,
+      managed_pid: null,
+    });
+    vi.mocked(startLocalStudio).mockRejectedValueOnce(
+      'The Anthropic API port 8091 is already in use.',
+    );
+    render(
+      <RuntimeProvider>
+        <RuntimeFixture />
+      </RuntimeProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('connection-error')).toHaveTextContent('Anthropic API port 8091');
+    });
     expect(screen.getByTestId('ready')).toHaveTextContent('false');
   });
 
   it('does not use an external backend until its exact instance is explicitly confirmed', async () => {
     const server = { server: 'instance-a', status: 'ok' as const, version: '0.1.0', pid: 1234 };
-    const pending = { config: { mode: 'local' as const, remote_url: 'http://127.0.0.1:8090', local_service_port: 8090 },
-      service_url: 'http://127.0.0.1:8090', reachable: false, managed_pid: null, connection: 'confirmation_required' as const, server };
+    const pending = {
+      config: {
+        mode: 'local' as const,
+        remote_url: 'http://127.0.0.1:8090',
+        local_service_port: 8090,
+      },
+      service_url: 'http://127.0.0.1:8090',
+      reachable: false,
+      managed_pid: null,
+      connection: 'confirmation_required' as const,
+      server,
+    };
     vi.mocked(studioStatus).mockResolvedValue(pending);
-    render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
-    await waitFor(() => { expect(capturedRuntime.studio?.connection).toBe('confirmation_required'); });
+    render(
+      <RuntimeProvider>
+        <RuntimeFixture />
+      </RuntimeProvider>,
+    );
+    await waitFor(() => {
+      expect(capturedRuntime.studio?.connection).toBe('confirmation_required');
+    });
     expect(capturedRuntime.ready).toBe(false);
     expect(startLocalStudio).not.toHaveBeenCalled();
     expect(runtimeApi.runtimeInstances).not.toHaveBeenCalled();
-    vi.mocked(studioStatus).mockResolvedValue({ ...pending, reachable: true, connection: 'external' });
-    vi.mocked(connectExistingStudio).mockResolvedValue({ ...pending, reachable: true, connection: 'external' });
+    vi.mocked(studioStatus).mockResolvedValue({
+      ...pending,
+      reachable: true,
+      connection: 'external',
+    });
+    vi.mocked(connectExistingStudio).mockResolvedValue({
+      ...pending,
+      reachable: true,
+      connection: 'external',
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Connect existing' }));
-    await waitFor(() => { expect(capturedRuntime.ready).toBe(true); });
+    await waitFor(() => {
+      expect(capturedRuntime.ready).toBe(true);
+    });
     expect(connectExistingStudio).toHaveBeenCalledExactlyOnceWith('instance-a', 1234);
     expect(startLocalStudio).not.toHaveBeenCalled();
   });
 
   it('does not query workspace APIs or start a second backend when the existing server is incompatible', async () => {
-    vi.mocked(studioStatus).mockResolvedValue({ config: { mode: 'local', remote_url: 'http://127.0.0.1:8090', local_service_port: 8090 },
-      service_url: 'http://127.0.0.1:8090', reachable: false, managed_pid: null, connection: 'incompatible', connection_error: 'Update the server' });
-    render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
-    await waitFor(() => { expect(screen.getByTestId('connection-error')).toHaveTextContent('Update the server'); });
+    vi.mocked(studioStatus).mockResolvedValue({
+      config: { mode: 'local', remote_url: 'http://127.0.0.1:8090', local_service_port: 8090 },
+      service_url: 'http://127.0.0.1:8090',
+      reachable: false,
+      managed_pid: null,
+      connection: 'incompatible',
+      connection_error: 'Update the server',
+    });
+    render(
+      <RuntimeProvider>
+        <RuntimeFixture />
+      </RuntimeProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('connection-error')).toHaveTextContent('Update the server');
+    });
     expect(startLocalStudio).not.toHaveBeenCalled();
     expect(runtimeApi.runtimeInstances).not.toHaveBeenCalled();
   });
 
   it('opens an unauthenticated workspace when the desktop credential vault is unavailable', async () => {
-    vi.mocked(studioStatus).mockResolvedValue({ config: { mode: 'local', remote_url: 'http://127.0.0.1:8090', local_service_port: 8090 },
-      service_url: 'http://127.0.0.1:8090', reachable: true, managed_pid: null });
+    vi.mocked(studioStatus).mockResolvedValue({
+      config: { mode: 'local', remote_url: 'http://127.0.0.1:8090', local_service_port: 8090 },
+      service_url: 'http://127.0.0.1:8090',
+      reachable: true,
+      managed_pid: null,
+    });
     vi.mocked(studioCredential).mockRejectedValueOnce('credential vault unavailable');
-    render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
-    await waitFor(() => { expect(screen.getByTestId('ready')).toHaveTextContent('true'); });
+    render(
+      <RuntimeProvider>
+        <RuntimeFixture />
+      </RuntimeProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('ready')).toHaveTextContent('true');
+    });
     expect(screen.getByTestId('connection-error')).toHaveTextContent('');
   });
 
   it('recovers from a native startup failure without restarting the desktop app', async () => {
-    const offline = { config: { mode: 'local' as const, remote_url: 'http://127.0.0.1:8090', local_service_port: 8090 },
-      service_url: 'http://127.0.0.1:8090', reachable: false, managed_pid: null };
+    const offline = {
+      config: {
+        mode: 'local' as const,
+        remote_url: 'http://127.0.0.1:8090',
+        local_service_port: 8090,
+      },
+      service_url: 'http://127.0.0.1:8090',
+      reachable: false,
+      managed_pid: null,
+    };
     const online = { ...offline, reachable: true, managed_pid: 1234 };
-    vi.mocked(studioStatus).mockResolvedValueOnce(offline).mockResolvedValueOnce(offline).mockResolvedValueOnce(online);
-    vi.mocked(startLocalStudio).mockRejectedValueOnce('The Anthropic API port 8091 is already in use.').mockResolvedValueOnce(online);
-    render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
-    await waitFor(() => { expect(screen.getByTestId('connection-error')).toHaveTextContent('Anthropic API port 8091'); });
+    vi.mocked(studioStatus)
+      .mockResolvedValueOnce(offline)
+      .mockResolvedValueOnce(offline)
+      .mockResolvedValueOnce(online);
+    vi.mocked(startLocalStudio)
+      .mockRejectedValueOnce('The Anthropic API port 8091 is already in use.')
+      .mockResolvedValueOnce(online);
+    render(
+      <RuntimeProvider>
+        <RuntimeFixture />
+      </RuntimeProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('connection-error')).toHaveTextContent('Anthropic API port 8091');
+    });
     const calls = vi.mocked(startLocalStudio).mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
-    await waitFor(() => { expect(screen.getByTestId('ready')).toHaveTextContent('true'); });
+    await waitFor(() => {
+      expect(screen.getByTestId('ready')).toHaveTextContent('true');
+    });
     expect(screen.getByTestId('connection-error')).toHaveTextContent('');
     expect(startLocalStudio).toHaveBeenCalledTimes(calls + 1);
   });
 
   it('waits for the winning refresh before clearing pending load indicators', async () => {
-    render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
+    render(
+      <RuntimeProvider>
+        <RuntimeFixture />
+      </RuntimeProvider>,
+    );
     await waitFor(() => expect(capturedRuntime.ready).toBe(true));
-    const first = Promise.withResolvers<RuntimeInstance[]>(), winner = Promise.withResolvers<RuntimeInstance[]>();
-    vi.mocked(runtimeApi.runtimeInstances).mockReturnValueOnce(first.promise).mockReturnValueOnce(winner.promise);
+    const first = Promise.withResolvers<RuntimeInstance[]>(),
+      winner = Promise.withResolvers<RuntimeInstance[]>();
+    vi.mocked(runtimeApi.runtimeInstances)
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(winner.promise);
     const done = vi.fn();
     await act(async () => {
       const old = capturedRuntime.refreshRuntime().then(done);
       const latest = capturedRuntime.refreshRuntime();
       first.resolve([]);
-      await new Promise(resolve => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 0));
       expect(done).not.toHaveBeenCalled();
       winner.resolve([]);
       await Promise.all([old, latest]);
@@ -152,14 +259,24 @@ describe('RuntimeProvider 故障状态', () => {
   });
 
   it('retries a late 401 from a refresh using the previous key', async () => {
-    render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
-    await waitFor(() => { expect(capturedRuntime.ready).toBe(true); });
+    render(
+      <RuntimeProvider>
+        <RuntimeFixture />
+      </RuntimeProvider>,
+    );
+    await waitFor(() => {
+      expect(capturedRuntime.ready).toBe(true);
+    });
     const pending = Promise.withResolvers<RuntimeInstance[]>();
     vi.mocked(runtimeApi.runtimeInstances).mockReturnValueOnce(pending.promise);
     await act(async () => {
       const refresh = capturedRuntime.refreshRuntime();
       setApiToken('test-replacement');
-      pending.reject(new ApiError(401, { error: { code: 'unauthorized', message: 'old key', retryable: false, details: {} } }));
+      pending.reject(
+        new ApiError(401, {
+          error: { code: 'unauthorized', message: 'old key', retryable: false, details: {} },
+        }),
+      );
       expect(await refresh).toBe(true);
       setApiToken('');
     });
@@ -168,38 +285,88 @@ describe('RuntimeProvider 故障状态', () => {
   });
 
   it('still requires API authentication when the desktop credential vault is unavailable', async () => {
-    vi.mocked(studioStatus).mockResolvedValue({ config: { mode: 'local', remote_url: 'http://127.0.0.1:8090', local_service_port: 8090 },
-      service_url: 'http://127.0.0.1:8090', reachable: true, managed_pid: null });
+    vi.mocked(studioStatus).mockResolvedValue({
+      config: { mode: 'local', remote_url: 'http://127.0.0.1:8090', local_service_port: 8090 },
+      service_url: 'http://127.0.0.1:8090',
+      reachable: true,
+      managed_pid: null,
+    });
     vi.mocked(studioCredential).mockRejectedValueOnce('credential vault unavailable');
-    vi.mocked(runtimeApi.runtimeInstances).mockRejectedValueOnce(new ApiError(401, {
-      error: { code: 'unauthorized', message: 'invalid API credential', retryable: false, details: {} },
-    }));
-    render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
-    await waitFor(() => { expect(capturedRuntime.authenticationRequired).toBe(true); });
+    vi.mocked(runtimeApi.runtimeInstances).mockRejectedValueOnce(
+      new ApiError(401, {
+        error: {
+          code: 'unauthorized',
+          message: 'invalid API credential',
+          retryable: false,
+          details: {},
+        },
+      }),
+    );
+    render(
+      <RuntimeProvider>
+        <RuntimeFixture />
+      </RuntimeProvider>,
+    );
+    await waitFor(() => {
+      expect(capturedRuntime.authenticationRequired).toBe(true);
+    });
     expect(screen.getByTestId('ready')).toHaveTextContent('false');
   });
 
   it('点击立即请求 ctx 重载并持有状态直到服务完成', async () => {
     let finish!: (status: JobResource) => void;
-    const reload = vi.spyOn(runtimeApi, 'configureContext').mockReturnValue(new Promise((resolve) => { finish = resolve; }));
-    render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
-    await waitFor(() => { expect(screen.getByTestId('ready')).toHaveTextContent('true'); });
+    const reload = vi.spyOn(runtimeApi, 'configureContext').mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    render(
+      <RuntimeProvider>
+        <RuntimeFixture />
+      </RuntimeProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('ready')).toHaveTextContent('true');
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Reload model' }));
-    expect(reload).toHaveBeenCalledExactlyOnceWith(8192, 'instance-a', undefined, undefined, undefined, undefined);
+    expect(reload).toHaveBeenCalledExactlyOnceWith(
+      8192,
+      'instance-a',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    );
     expect(screen.getByTestId('reloading')).toHaveTextContent('"instance-a":8192');
-    await act(async () => { finish({ ...activeJob, id: 'context-reload', kind: 'runtime.context' }); });
-    await waitFor(() => { expect(screen.getByTestId('reloading')).toHaveTextContent('{}'); });
+    await act(async () => {
+      finish({ ...activeJob, id: 'context-reload', kind: 'runtime.context' });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('reloading')).toHaveTextContent('{}');
+    });
   });
 
   it('does not import late jobs from the previous connection', async () => {
-    render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
-    await waitFor(() => { expect(screen.getByTestId('ready')).toHaveTextContent('true'); });
+    render(
+      <RuntimeProvider>
+        <RuntimeFixture />
+      </RuntimeProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('ready')).toHaveTextContent('true');
+    });
     const oldAddJob = capturedRuntime.addJob;
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
-    await waitFor(() => { expect(screen.getByTestId('ready')).toHaveTextContent('true'); });
-    act(() => { oldAddJob({ ...activeJob, status: 'succeeded' }); });
+    await waitFor(() => {
+      expect(screen.getByTestId('ready')).toHaveTextContent('true');
+    });
+    act(() => {
+      oldAddJob({ ...activeJob, status: 'succeeded' });
+    });
     expect(useJobStore.getState().jobs).toEqual([]);
-    act(() => { capturedRuntime.addJob({ ...activeJob, id: 'current-job', status: 'succeeded' }); });
+    act(() => {
+      capturedRuntime.addJob({ ...activeJob, id: 'current-job', status: 'succeeded' });
+    });
     expect(useJobStore.getState().jobs.map((job) => job.id)).toEqual(['current-job']);
   });
 
@@ -207,82 +374,152 @@ describe('RuntimeProvider 故障状态', () => {
     vi.useFakeTimers();
     const finished = { ...activeJob, status: 'succeeded' } as JobResource;
     vi.mocked(jobsApi.jobs).mockResolvedValue([finished]);
-    const view = render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
+    const view = render(
+      <RuntimeProvider>
+        <RuntimeFixture />
+      </RuntimeProvider>,
+    );
     try {
       await act(async () => {});
       expect(capturedRuntime.ready).toBe(true);
       let resolve!: (jobs: JobResource[]) => void;
-      vi.mocked(jobsApi.jobs).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
-      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      vi.mocked(jobsApi.jobs).mockReturnValueOnce(
+        new Promise((done) => {
+          resolve = done;
+        }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
       expect(resolve).toBeDefined();
       vi.mocked(jobsApi.jobs).mockResolvedValue([]);
-      await act(async () => { await capturedRuntime.refreshRuntime(); });
+      await act(async () => {
+        await capturedRuntime.refreshRuntime();
+      });
       expect(useJobStore.getState().jobs).toEqual([]);
-      await act(async () => { resolve([finished]); });
+      await act(async () => {
+        resolve([finished]);
+      });
       expect(useJobStore.getState().jobs).toEqual([]);
-    } finally { view.unmount(); vi.useRealTimers(); }
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it('keeps refreshing transient instances after a load job ends until runtime cleanup settles', async () => {
     vi.useFakeTimers();
-    const loading = { id: 'instance-a', model: 'test-model', state: 'loading', devices: [],
-      active_sessions: 0, queued_requests: 0 } as RuntimeInstance;
+    const loading = {
+      id: 'instance-a',
+      model: 'test-model',
+      state: 'loading',
+      devices: [],
+      active_sessions: 0,
+      queued_requests: 0,
+    } as RuntimeInstance;
     vi.mocked(jobsApi.jobs).mockResolvedValue([activeJob]);
     vi.mocked(runtimeApi.runtimeInstances).mockResolvedValue([loading]);
-    vi.mocked(runtimeApi.runtimeStatus).mockResolvedValue({ runtime_state: 'loading', model: 'test-model' });
+    vi.mocked(runtimeApi.runtimeStatus).mockResolvedValue({
+      runtime_state: 'loading',
+      model: 'test-model',
+    });
     vi.spyOn(jobsApi, 'streamJobEvents').mockImplementation(() => new Promise<void>(() => {}));
-    const view = render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
+    const view = render(
+      <RuntimeProvider>
+        <RuntimeFixture />
+      </RuntimeProvider>,
+    );
     try {
       await act(async () => {});
       expect(capturedRuntime.ready).toBe(true);
       vi.mocked(jobsApi.jobs).mockResolvedValue([{ ...activeJob, status: 'interrupted' }]);
-      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
       expect(useJobStore.getState().activeJobIds).toEqual([]);
       expect(capturedRuntime.runtime?.runtime_state).toBe('loading');
       const calls = vi.mocked(runtimeApi.runtimeInstances).mock.calls.length;
       vi.mocked(runtimeApi.runtimeInstances).mockResolvedValue([]);
       vi.mocked(runtimeApi.runtimeStatus).mockResolvedValue({ runtime_state: 'idle' });
-      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
       expect(runtimeApi.runtimeInstances).toHaveBeenCalledTimes(calls + 1);
       expect(capturedRuntime.runtime?.runtime_state).toBe('idle');
       expect(capturedRuntime.instances).toEqual([]);
-    } finally { view.unmount(); vi.useRealTimers(); }
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
   });
 
-  it.each(['runtime', 'background'])('does not drop a newly accepted job when an older %s snapshot arrives', async (source) => {
-    vi.useFakeTimers();
-    const view = render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
-    try {
-      await act(async () => {});
-      expect(capturedRuntime.ready).toBe(true);
-      let resolve!: (jobs: JobResource[]) => void;
-      vi.mocked(jobsApi.jobs).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
-      let pending: Promise<boolean> | undefined;
-      await act(async () => {
-        if (source === 'runtime') pending = capturedRuntime.refreshRuntime();
-        else await vi.advanceTimersByTimeAsync(1000);
-      });
-      expect(resolve).toBeDefined();
-      const accepted = { ...activeJob, id: 'newly-accepted', status: 'succeeded' } as JobResource;
-      act(() => { capturedRuntime.addJob(accepted); });
-      vi.mocked(jobsApi.jobs).mockResolvedValue([accepted]);
-      await act(async () => { resolve([]); await pending; });
-      expect(useJobStore.getState().jobs.map((job) => job.id)).toEqual(['newly-accepted']);
-    } finally { view.unmount(); vi.useRealTimers(); }
-  });
+  it.each(['runtime', 'background'])(
+    'does not drop a newly accepted job when an older %s snapshot arrives',
+    async (source) => {
+      vi.useFakeTimers();
+      const view = render(
+        <RuntimeProvider>
+          <RuntimeFixture />
+        </RuntimeProvider>,
+      );
+      try {
+        await act(async () => {});
+        expect(capturedRuntime.ready).toBe(true);
+        let resolve!: (jobs: JobResource[]) => void;
+        vi.mocked(jobsApi.jobs).mockReturnValueOnce(
+          new Promise((done) => {
+            resolve = done;
+          }),
+        );
+        let pending: Promise<boolean> | undefined;
+        await act(async () => {
+          if (source === 'runtime') pending = capturedRuntime.refreshRuntime();
+          else await vi.advanceTimersByTimeAsync(1000);
+        });
+        expect(resolve).toBeDefined();
+        const accepted = { ...activeJob, id: 'newly-accepted', status: 'succeeded' } as JobResource;
+        act(() => {
+          capturedRuntime.addJob(accepted);
+        });
+        vi.mocked(jobsApi.jobs).mockResolvedValue([accepted]);
+        await act(async () => {
+          resolve([]);
+          await pending;
+        });
+        expect(useJobStore.getState().jobs.map((job) => job.id)).toEqual(['newly-accepted']);
+      } finally {
+        view.unmount();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('clears old ctx reload state without refreshing the new server when the old request completes', async () => {
     let finish!: (status: JobResource) => void;
-    vi.spyOn(runtimeApi, 'configureContext').mockReturnValue(new Promise((resolve) => { finish = resolve; }));
-    render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
-    await waitFor(() => { expect(screen.getByTestId('ready')).toHaveTextContent('true'); });
+    vi.spyOn(runtimeApi, 'configureContext').mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    render(
+      <RuntimeProvider>
+        <RuntimeFixture />
+      </RuntimeProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('ready')).toHaveTextContent('true');
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Reload model' }));
     expect(screen.getByTestId('reloading')).toHaveTextContent('instance-a');
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
-    await waitFor(() => { expect(screen.getByTestId('ready')).toHaveTextContent('true'); });
+    await waitFor(() => {
+      expect(screen.getByTestId('ready')).toHaveTextContent('true');
+    });
     expect(screen.getByTestId('reloading')).toHaveTextContent('{}');
     const calls = vi.mocked(runtimeApi.runtimeInstances).mock.calls.length;
-    await act(async () => { finish({ ...activeJob, id: 'old-context-reload', kind: 'runtime.context' }); });
+    await act(async () => {
+      finish({ ...activeJob, id: 'old-context-reload', kind: 'runtime.context' });
+    });
     expect(runtimeApi.runtimeInstances).toHaveBeenCalledTimes(calls);
   });
 
@@ -291,51 +528,95 @@ describe('RuntimeProvider 故障状态', () => {
     let rejectStream: ((cause: Error) => void) | undefined;
     let resumedEvent: ((event: JobEventResource) => void) | undefined;
     vi.spyOn(jobsApi, 'streamJobEvents')
-      .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectStream = reject; }))
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectStream = reject;
+          }),
+      )
       .mockImplementationOnce((_id, onEvent) => {
         resumedEvent = onEvent;
         return new Promise<void>(() => {});
       });
-    render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
-    await waitFor(() => { expect(rejectStream).toBeDefined(); });
-    act(() => { rejectStream!(new Error('stream offline')); });
-    await waitFor(() => { expect(screen.getByTestId('stream-error').textContent).toBe('stream offline'); });
+    render(
+      <RuntimeProvider>
+        <RuntimeFixture />
+      </RuntimeProvider>,
+    );
+    await waitFor(() => {
+      expect(rejectStream).toBeDefined();
+    });
+    act(() => {
+      rejectStream!(new Error('stream offline'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('stream-error').textContent).toBe('stream offline');
+    });
 
     vi.mocked(runtimeApi.runtimeInstances).mockRejectedValueOnce(new Error('refresh offline'));
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-    await waitFor(() => { expect(screen.getByTestId('refresh-error').textContent).toBe('refresh offline'); });
+    await waitFor(() => {
+      expect(screen.getByTestId('refresh-error').textContent).toBe('refresh offline');
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-    await waitFor(() => { expect(screen.getByTestId('refresh-error').textContent).toBe(''); });
+    await waitFor(() => {
+      expect(screen.getByTestId('refresh-error').textContent).toBe('');
+    });
     expect(screen.getByTestId('stream-error').textContent).toBe('stream offline');
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry stream' }));
-    await waitFor(() => { expect(resumedEvent).toBeDefined(); });
+    await waitFor(() => {
+      expect(resumedEvent).toBeDefined();
+    });
     expect(screen.getByTestId('stream-error').textContent).toBe('stream offline');
-    act(() => { resumedEvent!({
-      job_id: 'job-1',
-      sequence: 1,
-      type: 'progress',
-      level: 'info',
-      data: {},
-      progress: 50,
-      created_at: '2026-09-23T10:10:00Z',
-    }); });
-    await waitFor(() => { expect(screen.getByTestId('stream-error').textContent).toBe(''); });
+    act(() => {
+      resumedEvent!({
+        job_id: 'job-1',
+        sequence: 1,
+        type: 'progress',
+        level: 'info',
+        data: {},
+        progress: 50,
+        created_at: '2026-09-23T10:10:00Z',
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('stream-error').textContent).toBe('');
+    });
   });
 
-  it.each(['model.load', 'download.modelscope'])('返回窗口后重新同步 %s 的进度并恢复断开的事件流', async (kind) => {
-    const job = { ...activeJob, kind, progress: 0.1, updated_at: '2026-10-03T00:00:00Z' };
-    vi.mocked(jobsApi.jobs).mockResolvedValue([job]);
-    const stream = vi.spyOn(jobsApi, 'streamJobEvents').mockImplementation(() => new Promise<void>(() => {}));
-    render(<RuntimeProvider><RuntimeFixture /></RuntimeProvider>);
-    await waitFor(() => { expect(screen.getByTestId('ready')).toHaveTextContent('true'); });
-    await waitFor(() => { expect(stream).toHaveBeenCalledTimes(1); });
-    vi.mocked(jobsApi.jobs).mockResolvedValue([{ ...job, progress: 0.7, updated_at: '2026-10-03T00:00:05Z' }]);
-    fireEvent(window, new Event('focus'));
-    await waitFor(() => { expect(itemAt(useJobStore.getState().jobs, 0).progress).toBe(0.7); });
-    await waitFor(() => { expect(stream).toHaveBeenCalledTimes(2); });
-    const calls = stream.mock.calls;
-    expect(itemAt(calls, 0)[2].aborted).toBe(true);
-    expect(itemAt(calls, 1)[2].aborted).toBe(false);
-  });
+  it.each(['model.load', 'download.modelscope'])(
+    '返回窗口后重新同步 %s 的进度并恢复断开的事件流',
+    async (kind) => {
+      const job = { ...activeJob, kind, progress: 0.1, updated_at: '2026-10-03T00:00:00Z' };
+      vi.mocked(jobsApi.jobs).mockResolvedValue([job]);
+      const stream = vi
+        .spyOn(jobsApi, 'streamJobEvents')
+        .mockImplementation(() => new Promise<void>(() => {}));
+      render(
+        <RuntimeProvider>
+          <RuntimeFixture />
+        </RuntimeProvider>,
+      );
+      await waitFor(() => {
+        expect(screen.getByTestId('ready')).toHaveTextContent('true');
+      });
+      await waitFor(() => {
+        expect(stream).toHaveBeenCalledTimes(1);
+      });
+      vi.mocked(jobsApi.jobs).mockResolvedValue([
+        { ...job, progress: 0.7, updated_at: '2026-10-03T00:00:05Z' },
+      ]);
+      fireEvent(window, new Event('focus'));
+      await waitFor(() => {
+        expect(itemAt(useJobStore.getState().jobs, 0).progress).toBe(0.7);
+      });
+      await waitFor(() => {
+        expect(stream).toHaveBeenCalledTimes(2);
+      });
+      const calls = stream.mock.calls;
+      expect(itemAt(calls, 0)[2].aborted).toBe(true);
+      expect(itemAt(calls, 1)[2].aborted).toBe(false);
+    },
+  );
 });

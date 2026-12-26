@@ -45,7 +45,10 @@ function audio(samples: number, value = 0.1): string {
   return Buffer.from(new Float32Array(samples).fill(value).buffer).toString('base64');
 }
 
-async function initialize(status: Parameters<typeof realtimeAudio>[0] = {}, renderer: RealtimeRenderer) {
+async function initialize(
+  status: Parameters<typeof realtimeAudio>[0] = {},
+  renderer: RealtimeRenderer,
+) {
   const channel = realtimeAudio(status, renderer);
   const [frame] = await channel.input({ type: 'session.init', payload: {} });
   return { channel, frame };
@@ -125,7 +128,10 @@ test('input.append requires an initialized session, text or audio', async () => 
     /Initialize the session before appending input/,
   );
   await channel.input({ type: 'session.init', payload: {} });
-  await assert.rejects(channel.input({ type: 'input.append', input: {} }), /requires text or audio/);
+  await assert.rejects(
+    channel.input({ type: 'input.append', input: {} }),
+    /requires text or audio/,
+  );
   await assert.rejects(
     channel.input({ type: 'input.append', input: { text: '  ' } }),
     /between 1 and 65536 characters/,
@@ -157,10 +163,15 @@ test('input.append requires an initialized session, text or audio', async () => 
 
 test('audio appends emit exact streaming Mel frames with bounded history', async () => {
   const { renderer, calls } = recorder();
-  const { channel } = await initialize({ duplex_sampling_defaults: { force_listen_count: 1 } }, renderer);
+  const { channel } = await initialize(
+    { duplex_sampling_defaults: { force_listen_count: 1 } },
+    renderer,
+  );
   calls.mel.length = 0;
-  const first = itemAt(await channel.input({ type: 'input.append', input: { audio: audio(RATE) } }), 0)
-    .input as Record<string, any>;
+  const first = itemAt(
+    await channel.input({ type: 'input.append', input: { audio: audio(RATE) } }),
+    0,
+  ).input as Record<string, any>;
   assert.equal(calls.mel.at(-1), 16_480, 'the first chunk consumes 16480 samples after padding');
   assert.equal(first.audio_frames, 102);
   assert.equal(first.audio_prefix_extra_frames, 0);
@@ -174,8 +185,9 @@ test('audio appends emit exact streaming Mel frames with bounded history', async
     await channel.input({
       type: 'input.append',
       input: { audio: audio(RATE), force_listen: true, max_new_speak_tokens: 8 },
-    })
-  , 0).input as Record<string, any>;
+    }),
+    0,
+  ).input as Record<string, any>;
   assert.equal(calls.mel.at(-1), 17_280, 'only eight overlapping frames are retained');
   assert.equal(second.audio_frames, 104, 'two frames overlap the previous chunk');
   assert.equal(second.audio_prefix_extra_frames, 2);
@@ -216,7 +228,9 @@ test('output events carry the session config and rendered audio', async () => {
   assert.equal(created.token2wav_steps, 4);
   assert.equal((created.config as Record<string, unknown>).force_listen_count, 0);
 
-  assert.deepEqual(await channel.output({ kind: 'text', text: 'hello' }), [{ kind: 'text', text: 'hello' }]);
+  assert.deepEqual(await channel.output({ kind: 'text', text: 'hello' }), [
+    { kind: 'text', text: 'hello' },
+  ]);
 
   const [spoken] = await channel.output({
     kind: 'audio_tokens',
@@ -232,7 +246,9 @@ test('output events carry the session config and rendered audio', async () => {
   assert.ok(typeof spoken.audio === 'string');
   assert.equal(Buffer.from(spoken.audio, 'base64').length / 4, 24_000);
   assert.equal('audio_tokens' in spoken, false);
-  assert.ok(spoken.metrics && typeof spoken.metrics === 'object' && 'token2wav_ms' in spoken.metrics);
+  assert.ok(
+    spoken.metrics && typeof spoken.metrics === 'object' && 'token2wav_ms' in spoken.metrics,
+  );
   assert.partialDeepStrictEqual(spoken.metrics, { prefill_ms: 12 });
   assert.equal(typeof spoken.metrics.token2wav_ms, 'number');
 

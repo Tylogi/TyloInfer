@@ -1,4 +1,3 @@
-
 import { lazy, Suspense, useSyncExternalStore } from 'react';
 import type { GenerationController } from '../state/generationController';
 
@@ -11,7 +10,6 @@ interface StreamingMessageProps {
   sessionId: string | null;
   tr: (zh: string, en: string) => string;
 }
-
 
 export function StreamingMessage({ controller, sessionId, tr }: StreamingMessageProps) {
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot);

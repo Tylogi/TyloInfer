@@ -41,7 +41,11 @@ export function inlineData(part: MessagePart): string {
   const url = image ? part.image_url?.url : part.video_url?.url;
   const match = /^data:(image|video)\/[\w.+-]+;base64,([A-Za-z0-9+/]+={0,2})$/.exec(url ?? '');
   if (!match || match[1] !== (image ? 'image' : 'video') || match[2]!.length % 4)
-    throw new ServerError(400, 'invalid_media_url', `${image ? 'Image' : 'Video'} requires inline base64 data`);
+    throw new ServerError(
+      400,
+      'invalid_media_url',
+      `${image ? 'Image' : 'Video'} requires inline base64 data`,
+    );
   return match[2]!;
 }
 
@@ -52,7 +56,8 @@ export function validateMediaInput(
   reserveStored?: (bytes: number) => void,
 ): MediaInputSummary {
   const result: MediaInputSummary = { images: 0, videos: 0, audio: 0, documents: 0 };
-  let bytes = 0, stored = 0;
+  let bytes = 0,
+    stored = 0;
   for (const { content, role } of messages) {
     if (!Array.isArray(content)) continue;
     for (const part of content) {
@@ -62,13 +67,17 @@ export function validateMediaInput(
         throw new ServerError(400, 'invalid_video_role', 'Only user messages can contain video');
       if (part.type.endsWith('_url') || part.type === 'input_audio') {
         const data = inlineData(part);
-        bytes += data.length / 4 * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
+        bytes += (data.length / 4) * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
       } else {
         if (!part.mediaId || !media)
           throw new ServerError(400, 'invalid_media_id', 'Media requires a stored media reference');
         const record = media.get(part.mediaId);
         if (storedKind(record.mimeType) !== kind)
-          throw new ServerError(400, 'invalid_media_type', 'Media reference does not match stored media');
+          throw new ServerError(
+            400,
+            'invalid_media_type',
+            'Media reference does not match stored media',
+          );
         bytes += record.size;
         stored += record.size;
       }

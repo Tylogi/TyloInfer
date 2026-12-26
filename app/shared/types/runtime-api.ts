@@ -1,11 +1,36 @@
-import type { RuntimeCapabilities, RuntimeStatus, RuntimeResources, RuntimeListener, RuntimeModel, RuntimeInstance, RuntimeMetricSnapshot, RuntimeLogEntry, RealtimeCapabilities, VoiceOutputComponentStatus, JobResource, ServingStatistics } from './api';
-import type { RuntimeMemoryPolicy, RuntimeAuthenticationPolicy, RuntimeContextPolicy, KvMemorySettings, KvQuantizationSettings, QsaKvStorageSettings, YarnContextInfo, QsaKvOffloadInfo, PrefixCacheInventory, PrefixCacheFilters, PrefixCacheText } from './runtime';
+import type {
+  RuntimeCapabilities,
+  RuntimeStatus,
+  RuntimeResources,
+  RuntimeListener,
+  RuntimeModel,
+  RuntimeInstance,
+  RuntimeMetricSnapshot,
+  RuntimeLogEntry,
+  RealtimeCapabilities,
+  VoiceOutputComponentStatus,
+  JobResource,
+  ServingStatistics,
+} from './api';
+import type {
+  RuntimeMemoryPolicy,
+  RuntimeAuthenticationPolicy,
+  RuntimeContextPolicy,
+  KvMemorySettings,
+  KvQuantizationSettings,
+  QsaKvStorageSettings,
+  YarnContextInfo,
+  QsaKvOffloadInfo,
+  PrefixCacheInventory,
+  PrefixCacheFilters,
+  PrefixCacheText,
+} from './runtime';
 
 export type InstancePolicy = {
-    pinned?: boolean;
-    idle_ttl_seconds?: number | null;
-    dflash2_enabled?: boolean;
-    mtp_enabled?: boolean;
+  pinned?: boolean;
+  idle_ttl_seconds?: number | null;
+  dflash2_enabled?: boolean;
+  mtp_enabled?: boolean;
 };
 
 export type ListenerChange = number | { host: string };
@@ -40,7 +65,12 @@ export interface SharedRuntimeApi {
     signal?: AbortSignal,
     filters?: PrefixCacheFilters,
   ): Promise<PrefixCacheInventory>;
-  prefixCacheText(namespace: string, block: string, offset?: number, signal?: AbortSignal): Promise<PrefixCacheText>;
+  prefixCacheText(
+    namespace: string,
+    block: string,
+    offset?: number,
+    signal?: AbortSignal,
+  ): Promise<PrefixCacheText>;
   purgePrefixCache(namespace?: string): Promise<{
     released_bytes: number;
     removed_blocks: number;

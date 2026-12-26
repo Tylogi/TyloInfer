@@ -1,25 +1,14 @@
-
-
-
 import * as TooltipPrimitive from '@radix-ui/react-tooltip';
 import type { ReactElement, ReactNode } from 'react';
 import '@shared/ui/primitives.css';
 
-
 export interface TooltipProps {
-
   content: ReactNode;
 
   children: ReactElement;
 }
 
-
 export const TooltipProvider = TooltipPrimitive.Provider;
-
-
-
-
-
 
 export function Tooltip({ content, children }: TooltipProps) {
   return (

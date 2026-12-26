@@ -8,14 +8,21 @@ import type { NativeHost } from './native-host.ts';
 import { ServerError } from './errors.ts';
 
 const f32 = (data: Float32Array, ...shape: number[]) => new Tensor('float32', data, shape);
-const zeros = (...shape: number[]) => f32(new Float32Array(shape.reduce((n, m) => n * m)), ...shape);
+const zeros = (...shape: number[]) =>
+  f32(new Float32Array(shape.reduce((n, m) => n * m)), ...shape);
 const scalar = (x: number) => f32(Float32Array.of(x), 1);
 const floats = (t: Tensor) => t.data as Float32Array;
 const empty = new Float32Array();
 const silence = 4218;
 const overlap = 8 * 480;
-interface Cache { cnn: Tensor; att: Tensor }
-interface State { encoder: Cache; diffusion: Cache[] }
+interface Cache {
+  cnn: Tensor;
+  att: Tensor;
+}
+interface State {
+  encoder: Cache;
+  diffusion: Cache[];
+}
 
 function concat(a: Float32Array, b: Float32Array) {
   const result = new Float32Array(a.length + b.length);
@@ -36,7 +43,13 @@ function rows(data: Float32Array, channels: number, start: number, count: number
 function cache(output: InferenceSession.ReturnType, reference: number): Cache {
   const cnn = output.next_cnn!;
   const att = output.next_att!;
-  const [layers, batch, heads, length, width] = att.dims as [number, number, number, number, number];
+  const [layers, batch, heads, length, width] = att.dims as [
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
   if (length <= reference + 100) return { cnn, att };
   const size = reference + 100;
   const data = floats(att);
@@ -45,7 +58,10 @@ function cache(output: InferenceSession.ReturnType, reference: number): Cache {
     const from = i * length * width,
       to = i * size * width;
     result.set(data.subarray(from, from + reference * width), to);
-    result.set(data.subarray(from + (length - 100) * width, from + length * width), to + reference * width);
+    result.set(
+      data.subarray(from + (length - 100) * width, from + length * width),
+      to + reference * width,
+    );
   }
   return { cnn, att: f32(result, layers, batch, heads, size, width) };
 }
@@ -122,7 +138,11 @@ export class Token2Wav {
       }
     }
     if (ref.length < 1600 || ref.length > 16000 * 30)
-      throw new ServerError(422, 'voice_reference', 'Reference audio must be between 0.1 and 30 seconds');
+      throw new ServerError(
+        422,
+        'voice_reference',
+        'Reference audio must be between 0.1 and 30 seconds',
+      );
     const reference = await this.#load('reference', true);
     const features = await reference.run({ wave: f32(ref, 1, ref.length) });
     const frames = features.logmel!.dims[2]!;

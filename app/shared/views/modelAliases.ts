@@ -9,15 +9,21 @@ type AliasStore = {
 };
 
 export function modelAliasMap(models: readonly Model[], entries: readonly Alias[]) {
-  const names = new Map(models.map(model => [model.id, model.name]));
-  return Object.fromEntries(entries.flatMap(({ alias, modelId }) => {
-    const name = names.get(modelId);
-    return name && alias && alias !== name ? [[name, alias] as const] : [];
-  }));
+  const names = new Map(models.map((model) => [model.id, model.name]));
+  return Object.fromEntries(
+    entries.flatMap(({ alias, modelId }) => {
+      const name = names.get(modelId);
+      return name && alias && alias !== name ? [[name, alias] as const] : [];
+    }),
+  );
 }
 
-export async function applyModelAliases(models: readonly Model[], aliases: Record<string, string>,
-    store: AliasStore, check?: () => void) {
+export async function applyModelAliases(
+  models: readonly Model[],
+  aliases: Record<string, string>,
+  store: AliasStore,
+  check?: () => void,
+) {
   check?.();
   const entries = await store.aliases();
   const previous = modelAliasMap(models, entries);
@@ -45,7 +51,10 @@ export async function applyModelAliases(models: readonly Model[], aliases: Recor
   }
   // Free every old owner before assigning any key, including both sides of a swap.
   for (const { alias, modelId } of entries) {
-    if (desired.get(alias) === modelId) { desired.delete(alias); continue; }
+    if (desired.get(alias) === modelId) {
+      desired.delete(alias);
+      continue;
+    }
     if (changed.has(modelId) || desired.has(alias)) {
       check?.();
       await store.removeAlias(alias);

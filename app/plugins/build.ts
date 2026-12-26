@@ -20,7 +20,11 @@ const productVersion = app.version;
 const SERVER_EXCLUDE = [/(?:^|\/)tests(?:\/|$)/, /(?:^|\/)main\.js$/];
 const isPackagedServerSource = (source: string) => {
   const normalized = source.replaceAll('\\', '/');
-  return !/[\\/]tests(?:[\\/]|$)/.test(source) && !normalized.endsWith('/main.js') && !normalized.endsWith('.d.ts');
+  return (
+    !/[\\/]tests(?:[\\/]|$)/.test(source) &&
+    !normalized.endsWith('/main.js') &&
+    !normalized.endsWith('.d.ts')
+  );
 };
 const isRuntimeJsOrAsset = (source: string) => !source.endsWith('.d.ts');
 
@@ -29,14 +33,17 @@ function scanPluginDependencies(patterns: readonly string[]): Record<string, str
   const dependencies: Record<string, string> = {};
   for (const pattern of patterns) {
     const files = globSync(pattern, { cwd: distDir })
-      .map(file => file.split(sep).join('/'))
-      .filter(file => !SERVER_EXCLUDE.some(rule => rule.test(file)));
+      .map((file) => file.split(sep).join('/'))
+      .filter((file) => !SERVER_EXCLUDE.some((rule) => rule.test(file)));
     if (!files.length) throw new Error(`No compiled files for ${pattern}`);
     for (const file of files) {
       const source = readFileSync(join(distDir, file), 'utf8');
       for (const { fileName } of ts.preProcessFile(source, true, true).importedFiles) {
         if (fileName.startsWith('.') || fileName.startsWith('#') || isBuiltin(fileName)) continue;
-        const name = fileName.split('/').slice(0, fileName.startsWith('@') ? 2 : 1).join('/');
+        const name = fileName
+          .split('/')
+          .slice(0, fileName.startsWith('@') ? 2 : 1)
+          .join('/');
         if (!Object.hasOwn(app.dependencies, name)) {
           throw new Error(`Undeclared runtime import ${fileName} in ${file}`);
         }
@@ -54,7 +61,13 @@ const manifest = {
   private: true,
   license: 'Apache-2.0',
   engines: { dsh: app.dependencies['@deepseek-ai/dsh'], node: app.engines.node },
-  dependencies: scanPluginDependencies(['plugins/host/**/*.js', 'shared/inference/**/*.js', 'shared/views/**/*.js', 'shared/net/**/*.js', 'server/**/*.js']),
+  dependencies: scanPluginDependencies([
+    'plugins/host/**/*.js',
+    'shared/inference/**/*.js',
+    'shared/views/**/*.js',
+    'shared/net/**/*.js',
+    'server/**/*.js',
+  ]),
   imports: { '#manifest': './package.json' },
   exports: {
     '.': { types: './lib/host/index.d.ts', default: './lib/host/index.js' },
@@ -112,9 +125,11 @@ const STYLE_PATHS = [
   'styles/typography.css',
 ] as const;
 
-const discoveredStyles = globSync('**/*.css', { cwd: sharedRoot }).map(file => file.split(sep).join('/')).sort();
+const discoveredStyles = globSync('**/*.css', { cwd: sharedRoot })
+  .map((file) => file.split(sep).join('/'))
+  .sort();
 const listedStyles = new Set<string>(STYLE_PATHS);
-const unlistedStyles = discoveredStyles.filter(file => !listedStyles.has(file));
+const unlistedStyles = discoveredStyles.filter((file) => !listedStyles.has(file));
 if (unlistedStyles.length > 0) {
   throw new Error(`Shared CSS files missing from STYLE_PATHS: ${unlistedStyles.join(', ')}`);
 }
@@ -122,12 +137,18 @@ if (unlistedStyles.length > 0) {
 const scopedStyles: string[] = [];
 for (const path of STYLE_PATHS) {
   const tree = postcss.parse(await readFile(new URL(path, sharedSource), 'utf8'));
-  tree.walkAtRules('import', rule => { rule.remove(); });
-  tree.walkRules(rule => {
-    if (rule.parent?.type === 'atrule' && rule.parent.name.endsWith("keyframes")) return;
-    rule.selectors = rule.selectors.map(selector => selector.includes(':root')
-      ? selector.replaceAll(':root', '.tylo-studio-inference').replaceAll('data-theme', 'data-studio-theme')
-      : `.tylo-studio-inference ${selector}`);
+  tree.walkAtRules('import', (rule) => {
+    rule.remove();
+  });
+  tree.walkRules((rule) => {
+    if (rule.parent?.type === 'atrule' && rule.parent.name.endsWith('keyframes')) return;
+    rule.selectors = rule.selectors.map((selector) =>
+      selector.includes(':root')
+        ? selector
+            .replaceAll(':root', '.tylo-studio-inference')
+            .replaceAll('data-theme', 'data-studio-theme')
+        : `.tylo-studio-inference ${selector}`,
+    );
   });
   scopedStyles.push(tree.toString());
 }
@@ -139,32 +160,42 @@ const result = await build({
   configFile: false,
   root,
   logLevel: 'error',
-  plugins: [{
-    name: 'tyloinfer-plugin-client-bundle',
-    enforce: 'pre',
-    async resolveId(source, importer) {
-      if (source === 'tyloinfer:studio-styles') return '\0tyloinfer:studio-styles';
-      if (!importer?.replaceAll('\\', '/').startsWith(sharedRoot)) return;
-      if (source.endsWith('.css')) return '\0tyloinfer:empty-style';
-      if (/(?:SettingsProvider|stores\/jobStore|stores\/toastStore|RuntimeProvider|react-router)|\/api\/(?:client|resources\/)/.test(source)) {
-        throw new Error(`Shared presentation imports an application service: ${source}`);
-      }
-      if (/^[@\w][^:]*$/.test(source) && !source.startsWith('@shared/')) {
-        // Shared presentation uses this workspace's dependencies, not Studio's installation.
-        return await this.resolve(source, clientEntry, { skipSelf: true }) ?? this.error(`Missing plugin dependency: ${source}`);
-      }
+  plugins: [
+    {
+      name: 'tyloinfer-plugin-client-bundle',
+      enforce: 'pre',
+      async resolveId(source, importer) {
+        if (source === 'tyloinfer:studio-styles') return '\0tyloinfer:studio-styles';
+        if (!importer?.replaceAll('\\', '/').startsWith(sharedRoot)) return;
+        if (source.endsWith('.css')) return '\0tyloinfer:empty-style';
+        if (
+          /(?:SettingsProvider|stores\/jobStore|stores\/toastStore|RuntimeProvider|react-router)|\/api\/(?:client|resources\/)/.test(
+            source,
+          )
+        ) {
+          throw new Error(`Shared presentation imports an application service: ${source}`);
+        }
+        if (/^[@\w][^:]*$/.test(source) && !source.startsWith('@shared/')) {
+          // Shared presentation uses this workspace's dependencies, not Studio's installation.
+          return (
+            (await this.resolve(source, clientEntry, { skipSelf: true })) ??
+            this.error(`Missing plugin dependency: ${source}`)
+          );
+        }
+      },
+      load(id) {
+        if (id === '\0tyloinfer:studio-styles')
+          return `export default ${JSON.stringify(scopedStyles.join('\n'))};`;
+        if (id === '\0tyloinfer:empty-style') return 'export default "";';
+      },
+      transform(code, id) {
+        const path = id.replaceAll('\\', '/');
+        if (path.startsWith(sharedRoot) && path.endsWith('.tsx') && !hasReactValueImport(code)) {
+          return `import React from 'react';\n${code}`;
+        }
+      },
     },
-    load(id) {
-      if (id === '\0tyloinfer:studio-styles') return `export default ${JSON.stringify(scopedStyles.join('\n'))};`;
-      if (id === '\0tyloinfer:empty-style') return 'export default "";';
-    },
-    transform(code, id) {
-      const path = id.replaceAll('\\', '/');
-      if (path.startsWith(sharedRoot) && path.endsWith(".tsx") && !hasReactValueImport(code)) {
-        return `import React from 'react';\n${code}`;
-      }
-    },
-  }],
+  ],
   define: {
     __TYLOINFER_PRODUCT_VERSION__: JSON.stringify(productVersion),
     __TYLOINFER_PLUGIN_NAME__: JSON.stringify(manifest.name),
@@ -181,7 +212,9 @@ const result = await build({
 });
 
 const outputs = Array.isArray(result) ? result : [result];
-const chunks = outputs.flatMap(item => 'output' in item ? item.output : []).filter(item => item.type === 'chunk');
+const chunks = outputs
+  .flatMap((item) => ('output' in item ? item.output : []))
+  .filter((item) => item.type === 'chunk');
 if (chunks.length !== 1) throw new Error('Expected one self-contained Client factory');
 
 await rm(output, { recursive: true, force: true });
@@ -192,12 +225,29 @@ await writeFile(
   `window.__ModuleLoader__.load({ id: ${JSON.stringify(manifest.name)}, factory(require) {\nconst React = require('react');\n${portal}${chunks[0]!.code}\nreturn TyloInferClient;\n} });\n`,
 );
 
-await cp(new URL('../dist/plugins/host/', import.meta.url), new URL('lib/host/', output), { recursive: true });
-await cp(new URL('../dist/shared/inference/', import.meta.url), new URL('shared/inference/', output), { recursive: true, filter: isRuntimeJsOrAsset });
-await cp(new URL('../dist/shared/net/', import.meta.url), new URL('shared/net/', output), { recursive: true, filter: isRuntimeJsOrAsset });
-await cp(new URL('../dist/shared/views/', import.meta.url), new URL('shared/views/', output), { recursive: true, filter: isRuntimeJsOrAsset });
-await cp(new URL('../dist/server/', import.meta.url), new URL('server/', output), { recursive: true, filter: isPackagedServerSource });
-await cp(new URL('./host/locale/', import.meta.url), new URL('host/locale/', output), { recursive: true });
+await cp(new URL('../dist/plugins/host/', import.meta.url), new URL('lib/host/', output), {
+  recursive: true,
+});
+await cp(
+  new URL('../dist/shared/inference/', import.meta.url),
+  new URL('shared/inference/', output),
+  { recursive: true, filter: isRuntimeJsOrAsset },
+);
+await cp(new URL('../dist/shared/net/', import.meta.url), new URL('shared/net/', output), {
+  recursive: true,
+  filter: isRuntimeJsOrAsset,
+});
+await cp(new URL('../dist/shared/views/', import.meta.url), new URL('shared/views/', output), {
+  recursive: true,
+  filter: isRuntimeJsOrAsset,
+});
+await cp(new URL('../dist/server/', import.meta.url), new URL('server/', output), {
+  recursive: true,
+  filter: isPackagedServerSource,
+});
+await cp(new URL('./host/locale/', import.meta.url), new URL('host/locale/', output), {
+  recursive: true,
+});
 if (dsbot) {
   await copyFile(new URL('dsbot.patch.yml', import.meta.url), new URL('cordis.patch.yml', output));
 } else {

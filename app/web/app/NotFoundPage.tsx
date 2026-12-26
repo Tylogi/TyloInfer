@@ -1,9 +1,7 @@
-
 import { ArrowLeftIcon, HouseIcon } from '@phosphor-icons/react';
 import { useNavigate } from 'react-router';
 import { useSettings } from '../features/settings/SettingsProvider';
 import tyloInferMark from '@shared/assets/tylogi-ai-lab-mark.svg';
-
 
 export function NotFoundPage() {
   const navigate = useNavigate();
@@ -17,7 +15,10 @@ export function NotFoundPage() {
         </div>
         <h1 id="not-found-title">{tr('页面不存在', 'Page not found')}</h1>
         <p className="failure-page-description">
-          {tr('这个地址没有对应的页面。请检查网址，或返回工作台继续使用。', 'There is no page at this address. Check the URL or return to the Agent workspace.')}
+          {tr(
+            '这个地址没有对应的页面。请检查网址，或返回工作台继续使用。',
+            'There is no page at this address. Check the URL or return to the Agent workspace.',
+          )}
         </p>
         <div className="failure-page-actions">
           <button className="failure-page-primary" onClick={() => void navigate('/')} type="button">

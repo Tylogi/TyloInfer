@@ -1,4 +1,3 @@
-
 import { getApiBaseUrl } from '../../shared/api/client';
 
 function storageKey() {

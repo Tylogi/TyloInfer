@@ -5,7 +5,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, SETTINGS_KEY, loadSettings } from './configuration';
 import { SettingsProvider, useSettings } from './SettingsProvider';
 
-
 function SettingsConsumer() {
   const { settings, updateSettings, contextSize, setContextSize, tr } = useSettings();
   return (
@@ -13,26 +12,58 @@ function SettingsConsumer() {
       <output aria-label="prompt">{settings.systemPrompt}</output>
       <output aria-label="context">{contextSize}</output>
       <output aria-label="translation">{tr('设置', 'Settings')}</output>
-      <button onClick={() => { updateSettings({ theme: 'dark', language: 'en' }); }}>appearance</button>
-      <button onClick={() => { setContextSize(8192); }}>context</button>
+      <button
+        onClick={() => {
+          updateSettings({ theme: 'dark', language: 'en' });
+        }}
+      >
+        appearance
+      </button>
+      <button
+        onClick={() => {
+          setContextSize(8192);
+        }}
+      >
+        context
+      </button>
     </>
   );
 }
 
 describe('SettingsProvider', () => {
-  it.each([null, [], 'invalid', { temperature: 'bad', topP: null, maxTokens: -1, topK: 1.5,
-    theme: 'unknown', language: 'unknown', seed: -1 }])('ignores malformed stored settings: %j', (value) => {
+  it.each([
+    null,
+    [],
+    'invalid',
+    {
+      temperature: 'bad',
+      topP: null,
+      maxTokens: -1,
+      topK: 1.5,
+      theme: 'unknown',
+      language: 'unknown',
+      seed: -1,
+    },
+  ])('ignores malformed stored settings: %j', (value) => {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(value));
     expect(loadSettings()).toEqual(DEFAULT_SETTINGS);
   });
   it('keeps settings and the theme usable when storage is full or blocked', () => {
-    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('quota', 'QuotaExceededError'); });
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota', 'QuotaExceededError');
+    });
     try {
-      render(<SettingsProvider><SettingsConsumer /></SettingsProvider>);
+      render(
+        <SettingsProvider>
+          <SettingsConsumer />
+        </SettingsProvider>,
+      );
       fireEvent.click(screen.getByText('appearance'));
       expect(screen.getByLabelText('translation')).toHaveTextContent('Settings');
       expect(document.documentElement.dataset.theme).toBe('dark');
-    } finally { write.mockRestore(); }
+    } finally {
+      write.mockRestore();
+    }
   });
   it('preserves inference fields when appearance changes and persists the applied settings', () => {
     localStorage.setItem(

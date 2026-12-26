@@ -16,7 +16,10 @@ export const executable =
       import.meta.url,
     ),
   );
-export const native = { skip: !existsSync(executable) && !process.env.TYLOINFER_TEST_HOST, timeout: 45_000 };
+export const native = {
+  skip: !existsSync(executable) && !process.env.TYLOINFER_TEST_HOST,
+  timeout: 45_000,
+};
 
 export function nativeCleanup(t: TestContext, directory: string) {
   const stack = new AsyncDisposableStack();

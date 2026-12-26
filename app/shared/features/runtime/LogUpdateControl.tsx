@@ -6,8 +6,23 @@ interface LogUpdateControlProps {
   tr: (zh: string, en: string) => string;
 }
 
-export function LogUpdateControl({ paused, disabled = false, onChange, tr }: LogUpdateControlProps) {
-  return <button type="button" aria-pressed={paused} disabled={disabled} onClick={() => { onChange(!paused); }}>
-    {paused ? <PlayIcon size={13} /> : <PauseIcon size={13} />}{paused ? tr('继续更新', 'Resume updates') : tr('暂停更新', 'Pause updates')}
-  </button>;
+export function LogUpdateControl({
+  paused,
+  disabled = false,
+  onChange,
+  tr,
+}: LogUpdateControlProps) {
+  return (
+    <button
+      type="button"
+      aria-pressed={paused}
+      disabled={disabled}
+      onClick={() => {
+        onChange(!paused);
+      }}
+    >
+      {paused ? <PlayIcon size={13} /> : <PauseIcon size={13} />}
+      {paused ? tr('继续更新', 'Resume updates') : tr('暂停更新', 'Pause updates')}
+    </button>
+  );
 }

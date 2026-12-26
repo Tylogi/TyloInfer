@@ -1,16 +1,14 @@
-
 import type { HubModelSummary } from '@shared/types/api';
 
 export interface HubReference {
-  provider: HubModelSummary["provider"];
+  provider: HubModelSummary['provider'];
   repoId: string;
   revision?: string;
 }
 
-
 export function parseHubReference(
   value: string,
-  fallbackProvider: HubModelSummary["provider"],
+  fallbackProvider: HubModelSummary['provider'],
 ): HubReference | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
@@ -24,24 +22,24 @@ export function parseHubReference(
     return null;
   }
   const host = parsed.hostname.toLowerCase();
-  const provider = host === "huggingface.co" || host === "www.huggingface.co"
-    ? "huggingface"
-    : host === "modelscope.cn" || host === "www.modelscope.cn"
-      ? "modelscope"
-      : null;
+  const provider =
+    host === 'huggingface.co' || host === 'www.huggingface.co'
+      ? 'huggingface'
+      : host === 'modelscope.cn' || host === 'www.modelscope.cn'
+        ? 'modelscope'
+        : null;
   if (!provider) return null;
   let parts: string[];
   try {
-    parts = parsed.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    parts = parsed.pathname.split('/').filter(Boolean).map(decodeURIComponent);
   } catch {
     return null;
   }
-  if (provider === "modelscope" && parts[0] === "models") parts.shift();
+  if (provider === 'modelscope' && parts[0] === 'models') parts.shift();
   if (parts.length < 2) return null;
-  const marker = parts.findIndex((part) => part === "tree");
-  const repoId = parts.slice(0, 2).join("/");
-  const revision = marker >= 0 && parts.length > marker + 1
-    ? parts.slice(marker + 1).join("/")
-    : undefined;
+  const marker = parts.findIndex((part) => part === 'tree');
+  const repoId = parts.slice(0, 2).join('/');
+  const revision =
+    marker >= 0 && parts.length > marker + 1 ? parts.slice(marker + 1).join('/') : undefined;
   return { provider, repoId, revision };
 }

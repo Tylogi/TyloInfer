@@ -1,15 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useSettings } from '../settings/SettingsProvider';
-import {
-  Icon,
-  ScreenHeader,
-  SectionLabel,
-  EmptyPanel,
-} from '@shared/ui/display';
+import { Icon, ScreenHeader, SectionLabel, EmptyPanel } from '@shared/ui/display';
 import { errorMessage } from '@shared/formatters';
 import { runtimeModelNames } from '@shared/features/runtime/modelSelection';
-import { ServingStatisticsPanel, ServingTotalsPanel } from '@shared/features/runtime/ServingStatisticsPanel';
+import {
+  ServingStatisticsPanel,
+  ServingTotalsPanel,
+} from '@shared/features/runtime/ServingStatisticsPanel';
 import { RuntimeHero } from './RuntimeHero';
 import { useServingStatistics } from './useServingStatistics';
 import { MemoryHierarchy } from '@shared/features/runtime/MemoryHierarchy';
@@ -35,7 +33,11 @@ export function OverviewPage() {
   } = useRuntime();
   const { tr } = useSettings();
   const [scope, setScope] = useState<'session' | 'alltime'>('session');
-  const { data: servingStatistics, error: servingError } = useServingStatistics(scope, connectionRevision, model || undefined);
+  const { data: servingStatistics, error: servingError } = useServingStatistics(
+    scope,
+    connectionRevision,
+    model || undefined,
+  );
   const [endpointCopied, setEndpointCopied] = useState<string | null>(null);
   const serviceUrl = studio?.service_url || getApiBaseUrl() || window.location.origin;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -48,9 +50,24 @@ export function OverviewPage() {
   const availableModelNames = runtimeModelNames(models, instances);
   const openAIUrl = openAIEndpoint(serviceUrl);
   const endpoints = [
-    { id: 'openai', name: 'OpenAI', label: tr('OpenAI 兼容端点', 'OpenAI-compatible endpoint'), url: openAIUrl },
-    { id: 'anthropic', name: 'Anthropic', label: tr('Anthropic 兼容端点', 'Anthropic-compatible endpoint'), url: openAIUrl ? `${openAIUrl}/messages` : null },
-    { id: 'jev', name: 'Jev', label: tr('Jev 决策端点', 'Jev decision endpoint'), url: jevEndpoint(serviceUrl) },
+    {
+      id: 'openai',
+      name: 'OpenAI',
+      label: tr('OpenAI 兼容端点', 'OpenAI-compatible endpoint'),
+      url: openAIUrl,
+    },
+    {
+      id: 'anthropic',
+      name: 'Anthropic',
+      label: tr('Anthropic 兼容端点', 'Anthropic-compatible endpoint'),
+      url: openAIUrl ? `${openAIUrl}/messages` : null,
+    },
+    {
+      id: 'jev',
+      name: 'Jev',
+      label: tr('Jev 决策端点', 'Jev decision endpoint'),
+      url: jevEndpoint(serviceUrl),
+    },
   ];
   async function copyEndpoint(id: string, endpoint: string) {
     try {
@@ -58,7 +75,9 @@ export function OverviewPage() {
       setEndpointCopied(id);
       toast.success(tr('服务地址已复制到剪贴板', 'Endpoint URL copied to clipboard'));
       if (timer.current) clearTimeout(timer.current);
-      timer.current = setTimeout(() => { setEndpointCopied(null); }, 1600);
+      timer.current = setTimeout(() => {
+        setEndpointCopied(null);
+      }, 1600);
     } catch (cause) {
       toast.error(errorMessage(cause));
     }
@@ -71,22 +90,39 @@ export function OverviewPage() {
         subtitle={tr('本机推理状态与性能。', 'Local inference status and performance.')}
         trailing={
           <>
-          <button disabled={busy} onClick={() => void refreshRuntime()} type="button">
-            <Icon name="refresh" size={14} />
-            {tr('刷新', 'Refresh')}
-          </button>
-          <AppearanceControls />
+            <button disabled={busy} onClick={() => void refreshRuntime()} type="button">
+              <Icon name="refresh" size={14} />
+              {tr('刷新', 'Refresh')}
+            </button>
+            <AppearanceControls />
           </>
         }
       />
       <RuntimeHero />
-      <OverviewModels names={availableModelNames} instances={instances} runtime={runtime} selectedModel={model}
-        busy={busy} selectModel={selectModel} tr={tr} />
-      <ServingStatisticsPanel data={servingStatistics} error={servingError} scope={scope} onScopeChange={setScope} model={model} />
+      <OverviewModels
+        names={availableModelNames}
+        instances={instances}
+        runtime={runtime}
+        selectedModel={model}
+        busy={busy}
+        selectModel={selectModel}
+        tr={tr}
+      />
+      <ServingStatisticsPanel
+        data={servingStatistics}
+        error={servingError}
+        scope={scope}
+        onScopeChange={setScope}
+        model={model}
+      />
       <SectionLabel title={tr('资源概览', 'Resource overview')} />
       {runtime ? (
-        <MemoryHierarchy instances={instances} runtime={runtime} connectionRevision={connectionRevision}
-          memoryCapacityBytes={residentMemoryCapacity(runtime)} />
+        <MemoryHierarchy
+          instances={instances}
+          runtime={runtime}
+          connectionRevision={connectionRevision}
+          memoryCapacityBytes={residentMemoryCapacity(runtime)}
+        />
       ) : (
         <EmptyPanel
           icon="memory"
@@ -98,8 +134,18 @@ export function OverviewPage() {
         />
       )}
       <div className="overview-footer-grid">
-        <OverviewEndpoints endpoints={endpoints} copied={endpointCopied} copyEndpoint={(id, url) => void copyEndpoint(id, url)} tr={tr} />
-        <ServingTotalsPanel data={servingStatistics} scope={scope} runtime={runtime} model={model} />
+        <OverviewEndpoints
+          endpoints={endpoints}
+          copied={endpointCopied}
+          copyEndpoint={(id, url) => void copyEndpoint(id, url)}
+          tr={tr}
+        />
+        <ServingTotalsPanel
+          data={servingStatistics}
+          scope={scope}
+          runtime={runtime}
+          model={model}
+        />
       </div>
     </section>
   );

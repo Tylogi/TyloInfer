@@ -25,9 +25,14 @@ test('normal completion flushes partial reasoning tags while truncation hides th
   for (const suffix of ['<th', '<think', '</think']) {
     for (const reason of ['stop', 'length']) {
       const output = modelOutput(outputDialect('qwen4')!, {});
-      const events = [...await output.transform(delta('</think>visible' + suffix)),
-        ...await output.transform({ ...complete, finish_reason: reason })];
-      assert.equal(events.map(e => e.delta?.content).join(''), 'visible' + (reason === 'stop' ? suffix : ''));
+      const events = [
+        ...(await output.transform(delta('</think>visible' + suffix))),
+        ...(await output.transform({ ...complete, finish_reason: reason })),
+      ];
+      assert.equal(
+        events.map((e) => e.delta?.content).join(''),
+        'visible' + (reason === 'stop' ? suffix : ''),
+      );
     }
   }
 });
@@ -101,17 +106,21 @@ test('native deltas and usage pass through without a second tool call', async ()
 
 test('reasoning markers in tool parameters survive chunk boundaries and parallel calls', async () => {
   const title = 'before<think>literal</think>\nafter';
-  for (const [dialect, markup] of [['qwen', qwen], ['glm', glm], ['dsml', dsml]] as const) {
+  for (const [dialect, markup] of [
+    ['qwen', qwen],
+    ['glm', glm],
+    ['dsml', dsml],
+  ] as const) {
     const calls = markup.replaceAll('>1<', '>' + title + '<');
     const source = '<think>plan</think>' + calls + 'visible' + calls;
     for (const chunks of [[source], [...source]]) {
       const parser = modelOutput(dialect, { tools });
       const out: GenerationEvent[] = [];
-      for (const chunk of chunks) out.push(...await parser.transform(delta(chunk)));
-      out.push(...await parser.transform(complete));
-      assert.equal(out.map(e => e.delta?.reasoning_content).join(''), 'plan');
-      assert.equal(out.map(e => e.delta?.content).join(''), 'visible');
-      const batch = out.flatMap(e => e.delta?.tool_calls ?? []);
+      for (const chunk of chunks) out.push(...(await parser.transform(delta(chunk))));
+      out.push(...(await parser.transform(complete)));
+      assert.equal(out.map((e) => e.delta?.reasoning_content).join(''), 'plan');
+      assert.equal(out.map((e) => e.delta?.content).join(''), 'visible');
+      const batch = out.flatMap((e) => e.delta?.tool_calls ?? []);
       assert.equal(batch.length, dialect === 'dsml' ? 4 : 2);
       for (const call of batch) assert.equal(JSON.parse(call.function!.arguments!).title, title);
     }
@@ -150,7 +159,11 @@ test('request state is isolated and honours cancellation and disabled parsing', 
 });
 
 test('interrupted tool batches never turn cancellation or token limits into tool actions', async () => {
-  for (const [dialect, call] of [['qwen', qwen], ['glm', glm], ['dsml', dsml]] as const) {
+  for (const [dialect, call] of [
+    ['qwen', qwen],
+    ['glm', glm],
+    ['dsml', dsml],
+  ] as const) {
     for (const finish_reason of ['cancelled', 'length']) {
       for (const suffix of ['', call.slice(0, -1)]) {
         const { transform } = modelOutput(dialect, { tools, template: { enable_thinking: false } });
@@ -166,14 +179,15 @@ test('a trailing comparison operator is text even with reasoning and tools enabl
   for (const tagged of [true, false]) {
     for (const enabled of [true, false]) {
       const { transform } = modelOutput('qwen', {
-        template: { enable_thinking: tagged }, tools: enabled ? tools : [],
+        template: { enable_thinking: tagged },
+        tools: enabled ? tools : [],
       });
       const chunks = [
-        ...await transform(delta((tagged ? '</think>' : '') + 'value ')),
-        ...await transform(delta('<')),
-        ...await transform(complete),
+        ...(await transform(delta((tagged ? '</think>' : '') + 'value '))),
+        ...(await transform(delta('<'))),
+        ...(await transform(complete)),
       ];
-      assert.equal(chunks.map(item => item.delta?.content).join(''), 'value <');
+      assert.equal(chunks.map((item) => item.delta?.content).join(''), 'value <');
       assert.deepEqual(chunks.at(-1), complete);
     }
   }
@@ -187,12 +201,13 @@ test('a trailing comparison stays in ordinary output at stop or token limit', as
           const wire = (tagged ? '</think>' : '') + 'x' + end;
           for (const parts of [[wire], [...wire]]) {
             const { transform } = modelOutput('qwen', {
-              template: { enable_thinking: tagged }, tools: enabled ? tools : [],
+              template: { enable_thinking: tagged },
+              tools: enabled ? tools : [],
             });
             const chunks: GenerationEvent[] = [];
-            for (const part of parts) chunks.push(...await transform(delta(part)));
-            chunks.push(...await transform({ ...complete, finish_reason }));
-            assert.equal(chunks.map(item => item.delta?.content).join(''), 'x' + end);
+            for (const part of parts) chunks.push(...(await transform(delta(part))));
+            chunks.push(...(await transform({ ...complete, finish_reason })));
+            assert.equal(chunks.map((item) => item.delta?.content).join(''), 'x' + end);
           }
         }
       }
@@ -202,14 +217,17 @@ test('a trailing comparison stays in ordinary output at stop or token limit', as
 
 test('reasoning separators and answer newlines do not depend on frame boundaries', async () => {
   const text = '<think>working</think>\r\n\n  line one\n\nline two\n';
-  const cases = Array.from({ length: text.length + 1 }, (_, i) => [text.slice(0, i), text.slice(i)]);
+  const cases = Array.from({ length: text.length + 1 }, (_, i) => [
+    text.slice(0, i),
+    text.slice(i),
+  ]);
   for (const chunks of [...cases, [...text]]) {
     const { transform } = modelOutput('qwen', { tools });
     const out: GenerationEvent[] = [];
-    for (const chunk of chunks) out.push(...await transform(delta(chunk)));
-    out.push(...await transform(complete));
-    assert.equal(out.map(e => e.delta?.reasoning_content).join(''), 'working');
-    assert.equal(out.map(e => e.delta?.content).join(''), '  line one\n\nline two\n');
+    for (const chunk of chunks) out.push(...(await transform(delta(chunk))));
+    out.push(...(await transform(complete)));
+    assert.equal(out.map((e) => e.delta?.reasoning_content).join(''), 'working');
+    assert.equal(out.map((e) => e.delta?.content).join(''), '  line one\n\nline two\n');
   }
 });
 
@@ -220,18 +238,25 @@ test('reasoning boundaries preserve ordinary text across every split point', asy
       for (const finish_reason of ['length', 'stop']) {
         const { transform } = modelOutput('qwen', { tools });
         const chunks = [
-          ...await transform(delta(text.slice(0, offset))),
-          ...await transform(delta(text.slice(offset))),
-          ...await transform({ ...complete, finish_reason }),
+          ...(await transform(delta(text.slice(0, offset)))),
+          ...(await transform(delta(text.slice(offset)))),
+          ...(await transform({ ...complete, finish_reason })),
         ];
-        assert.equal(chunks.map(item => item.delta?.content).join(''), 'value ' + suffix);
+        assert.equal(chunks.map((item) => item.delta?.content).join(''), 'value ' + suffix);
       }
     }
   }
 });
 
 test('streaming tool values keep indentation, empty lines and trailing spaces', async () => {
-  for (const value of ['    return 1\n', '  ', '\n\tfirst\r\n\r\n', '  line  ', '', '    <text>  ']) {
+  for (const value of [
+    '    return 1\n',
+    '  ',
+    '\n\tfirst\r\n\r\n',
+    '  line  ',
+    '',
+    '    <text>  ',
+  ]) {
     const framed = '\n' + value + '\n';
     const inline = value.startsWith('\n') && value.endsWith('\n') ? framed : value;
     for (const [dialect, wire] of [
@@ -262,10 +287,13 @@ test('an incomplete tool argument cannot consume the following parallel call', a
     for (const first of [call.replace(end, ''), call.slice(0, call.indexOf(end))]) {
       for (const pieces of [[first + call], [first, ...call]]) {
         const parser = modelOutput(dialect, { tools, template: { enable_thinking: false } });
-        await assert.rejects(async () => {
-          for (const part of pieces) await parser.transform(delta(part));
-          await parser.transform(complete);
-        }, { code: 'model_adapter' });
+        await assert.rejects(
+          async () => {
+            for (const part of pieces) await parser.transform(delta(part));
+            await parser.transform(complete);
+          },
+          { code: 'model_adapter' },
+        );
       }
     }
   }
@@ -281,10 +309,13 @@ test('a truncated DSML value cannot absorb another call or parameter', async () 
       const text = open + unit.slice(0, unit.indexOf('</')) + next + '</' + open.slice(1);
       for (const parts of [[text], [...text]]) {
         const { transform } = modelOutput(dialect, { tools, template: { enable_thinking: false } });
-        await assert.rejects(async () => {
-          for (const part of parts) await transform(delta(part));
-          await transform(complete);
-        }, { code: 'model_adapter' });
+        await assert.rejects(
+          async () => {
+            for (const part of parts) await transform(delta(part));
+            await transform(complete);
+          },
+          { code: 'model_adapter' },
+        );
       }
     }
   }

@@ -1,4 +1,3 @@
-
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { RealtimeAudioController, type VoiceState, saveVoiceClip } from '../../realtimeAudio';
 import {
@@ -10,7 +9,6 @@ import {
 import { useSettings } from '../settings/SettingsProvider';
 import { errorMessage } from '@shared/formatters';
 import { resetVoiceLevel, setVoiceLevel } from './voiceLevelStore';
-
 
 export function useVoiceConversation(
   activeId: string | null,
@@ -48,7 +46,10 @@ export function useVoiceConversation(
     const controller = new RealtimeAudioController(
       {
         onState: (state) => {
-          if (voiceRef.current === controller && (state === 'connecting' || state === 'listening')) {
+          if (
+            voiceRef.current === controller &&
+            (state === 'connecting' || state === 'listening')
+          ) {
             acceptVoiceLevel.current = true;
           }
           setVoiceState(state);
@@ -56,10 +57,14 @@ export function useVoiceConversation(
         onLevel: (level) => {
           if (voiceRef.current === controller && acceptVoiceLevel.current) setVoiceLevel(level);
         },
-        onText: (sessionId, text) => { setLiveVoice((current) =>
+        onText: (sessionId, text) => {
+          setLiveVoice((current) =>
             text ? { sessionId, text } : current?.sessionId === sessionId ? null : current,
-          ); },
-        onError: (message) => { setError(message); },
+          );
+        },
+        onError: (message) => {
+          setError(message);
+        },
         onInputStart: ({ id, sessionId }) => {
           setVoiceMessages((current) => [
             ...current,
@@ -89,7 +94,9 @@ export function useVoiceConversation(
               ),
             );
           };
-          void persist().catch((cause) => { setError(errorMessage(cause)); });
+          void persist().catch((cause) => {
+            setError(errorMessage(cause));
+          });
         },
         onTurn: ({ id, sessionId, text, audio }) => {
           setVoiceMessages((current) => {
@@ -121,7 +128,9 @@ export function useVoiceConversation(
             });
           voiceClipWrites.current.set(audioId, persist);
           void persist
-            .catch((cause) => { setError(errorMessage(cause)); })
+            .catch((cause) => {
+              setError(errorMessage(cause));
+            })
             .finally(() => {
               if (voiceClipWrites.current.get(audioId) === persist) {
                 voiceClipWrites.current.delete(audioId);
@@ -143,11 +152,14 @@ export function useVoiceConversation(
     // The controller reads current request settings when capture starts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connectionRevision]);
-  return useMemo(() => ({
-    voiceRef,
-    voiceMessages,
-    setVoiceMessages,
-    voiceState,
-    liveVoice,
-  }), [voiceMessages, voiceState, liveVoice]);
+  return useMemo(
+    () => ({
+      voiceRef,
+      voiceMessages,
+      setVoiceMessages,
+      voiceState,
+      liveVoice,
+    }),
+    [voiceMessages, voiceState, liveVoice],
+  );
 }

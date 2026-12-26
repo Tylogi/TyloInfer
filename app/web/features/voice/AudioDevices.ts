@@ -1,10 +1,8 @@
-
 import { StreamingLinearResampler } from './audioCodec';
 
 const INPUT_RATE = 16_000;
 const OUTPUT_RATE = 24_000;
 const PLAYBACK_DELAY_SECONDS = 0.2;
-
 
 export class AudioDevices {
   private stream: MediaStream | null = null;
@@ -16,17 +14,14 @@ export class AudioDevices {
   private playAt = 0;
   private playing = new Set<AudioBufferSourceNode>();
 
-
   get capturing(): boolean {
     return this.inputContext !== null;
   }
-
 
   async ensureOutput(): Promise<void> {
     this.outputContext ??= new AudioContext({ sampleRate: OUTPUT_RATE });
     await this.outputContext.resume();
   }
-
 
   async startCapture(onSamples: (samples: Float32Array) => void): Promise<void> {
     try {
@@ -51,21 +46,23 @@ export class AudioDevices {
       const silent = this.inputContext.createGain();
       silent.gain.value = 0;
       this.source.connect(this.capture).connect(silent).connect(this.inputContext.destination);
-      this.capture.port.onmessage = (event: MessageEvent<Float32Array>) => { onSamples(event.data); };
+      this.capture.port.onmessage = (event: MessageEvent<Float32Array>) => {
+        onSamples(event.data);
+      };
     } catch (cause) {
       await this.close();
       throw cause;
     }
   }
 
-
   convert(samples: Float32Array): Float32Array {
     return this.resampler?.push(samples) ?? new Float32Array(samples);
   }
 
-
   async stopCapture(): Promise<void> {
-    this.stream?.getTracks().forEach((track) => { track.stop(); });
+    this.stream?.getTracks().forEach((track) => {
+      track.stop();
+    });
     this.stream = null;
     this.source?.disconnect();
     if (this.capture) this.capture.port.onmessage = null;
@@ -76,7 +73,6 @@ export class AudioDevices {
     this.source = null;
     this.capture = null;
   }
-
 
   play(samples: Float32Array, sampleRate: number): void {
     const context = this.outputContext;
@@ -96,7 +92,6 @@ export class AudioDevices {
     };
   }
 
-
   stopPlayback(): void {
     for (const source of this.playing) {
       try {
@@ -109,7 +104,6 @@ export class AudioDevices {
     this.playing.clear();
     this.playAt = this.outputContext?.currentTime ?? 0;
   }
-
 
   async close(): Promise<void> {
     await this.stopCapture();

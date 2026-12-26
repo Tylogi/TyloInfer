@@ -1,5 +1,3 @@
-
-
 export interface MediaRef {
   id: string;
   sha256: string;

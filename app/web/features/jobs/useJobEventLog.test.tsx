@@ -17,12 +17,34 @@ it('合并历史与实时日志，并按序号去重排序', async () => {
     callbacks.push(callback);
   });
   const { result } = renderHook(() => useJobEventLog('job-1'));
-  await waitFor(() => { expect(result.current.jobLogs).toHaveLength(1); });
+  await waitFor(() => {
+    expect(result.current.jobLogs).toHaveLength(1);
+  });
   act(() => {
-    itemAt(callbacks, 0)({ job_id: 'job-1', sequence: 1, type: 'log', level: 'info',
-      message: 'live', data: {}, created_at: '' });
-    itemAt(callbacks, 0)({ job_id: 'job-1', sequence: 2, type: 'log', level: 'info',
-      message: 'duplicate', data: {}, created_at: '' });
+    itemAt(
+      callbacks,
+      0,
+    )({
+      job_id: 'job-1',
+      sequence: 1,
+      type: 'log',
+      level: 'info',
+      message: 'live',
+      data: {},
+      created_at: '',
+    });
+    itemAt(
+      callbacks,
+      0,
+    )({
+      job_id: 'job-1',
+      sequence: 2,
+      type: 'log',
+      level: 'info',
+      message: 'duplicate',
+      data: {},
+      created_at: '',
+    });
   });
   expect(result.current.jobLogs.map((entry) => entry.message)).toEqual(['live', 'history']);
 });
@@ -31,7 +53,9 @@ it('切换任务时取消旧订阅并忽略迟到的历史结果', async () => {
   let resolveOld!: (entries: RuntimeLogEntry[]) => void;
   vi.spyOn(jobsApi, 'jobEvents').mockImplementation((id) =>
     id === 'job-1'
-      ? new Promise<RuntimeLogEntry[]>((resolve) => { resolveOld = resolve; })
+      ? new Promise<RuntimeLogEntry[]>((resolve) => {
+          resolveOld = resolve;
+        })
       : Promise.resolve([]),
   );
   const signals: AbortSignal[] = [];

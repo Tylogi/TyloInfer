@@ -1,5 +1,3 @@
-
-
 export interface ApiErrorBody {
   error: {
     code: string;

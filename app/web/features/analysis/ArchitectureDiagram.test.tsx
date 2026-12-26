@@ -14,11 +14,14 @@ it('opens component subgraphs from overview nodes and supports expanded inspecti
   fireEvent.click(screen.getByRole('tab', { name: 'MoE' }));
   expect(screen.getByText('Shared expert')).toBeInTheDocument();
   const trigger = screen.getByRole('button', { name: 'Expand architecture' });
-  trigger.focus(); fireEvent.click(trigger);
+  trigger.focus();
+  fireEvent.click(trigger);
   const dialog = await screen.findByRole('dialog', { name: 'Architecture details' });
   fireEvent.click(within(dialog).getByRole('tab', { name: 'QSA' }));
   expect(within(dialog).getByText('Top-k blocks')).toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Close architecture' }));
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-  await waitFor(() => { expect(trigger).toHaveFocus(); });
+  await waitFor(() => {
+    expect(trigger).toHaveFocus();
+  });
 });

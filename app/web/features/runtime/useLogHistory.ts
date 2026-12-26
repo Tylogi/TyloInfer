@@ -3,8 +3,16 @@ import { useRuntime } from '../../app/RuntimeProvider';
 import { errorMessage } from '@shared/formatters';
 import { runtimeApi } from '../../shared/api/resources/runtime';
 import type { JobResource, RuntimeLogEntry } from '@shared/types/api';
-import { mergeRequestRecords, requestRecords, type RequestLogRecord } from '@shared/features/runtime/requestRecords';
-export { mergeRequestRecords, requestRecords, type RequestLogRecord } from '@shared/features/runtime/requestRecords';
+import {
+  mergeRequestRecords,
+  requestRecords,
+  type RequestLogRecord,
+} from '@shared/features/runtime/requestRecords';
+export {
+  mergeRequestRecords,
+  requestRecords,
+  type RequestLogRecord,
+} from '@shared/features/runtime/requestRecords';
 import { useJobStore } from '../../stores/jobStore';
 
 export function useLogHistory(paused: boolean) {
@@ -21,13 +29,22 @@ export function useLogHistory(paused: boolean) {
   const cursor = useRef<{ log?: number; metrics?: string }>({});
   useEffect(() => {
     cursor.current = {};
-    setLogs([]); setRequests([]); setJobSnapshot([]); setError(''); setUpdatedAt(null);
+    setLogs([]);
+    setRequests([]);
+    setJobSnapshot([]);
+    setError('');
+    setUpdatedAt(null);
   }, [ready, connectionRevision]);
-  useEffect(() => { if (!paused && ready) setJobSnapshot(jobs); }, [jobs, paused, ready]);
+  useEffect(() => {
+    if (!paused && ready) setJobSnapshot(jobs);
+  }, [jobs, paused, ready]);
   useEffect(() => {
     const forced = manual.current !== refreshVersion;
     manual.current = refreshVersion;
-    if (!ready || (paused && !forced)) { setLoading(false); return; }
+    if (!ready || (paused && !forced)) {
+      setLoading(false);
+      return;
+    }
     let disposed = false;
     let polling = false;
     let manualPending = forced;
@@ -46,25 +63,43 @@ export function useLogHistory(paused: boolean) {
       try {
         const after = cursor.current.log;
         const result = await Promise.allSettled([
-          runtimeApi.runtimeLogs(500, controller.signal, after).then((entries) =>
-            !disposed && after != null && entries.length === 500
-              ? runtimeApi.runtimeLogs(500, controller.signal) : entries),
+          runtimeApi
+            .runtimeLogs(500, controller.signal, after)
+            .then((entries) =>
+              !disposed && after != null && entries.length === 500
+                ? runtimeApi.runtimeLogs(500, controller.signal)
+                : entries,
+            ),
           runtimeApi.runtimeMetrics(500, controller.signal, cursor.current.metrics),
         ]);
         if (disposed) return;
         const [events, metrics] = result;
         if (events.status === 'fulfilled' && events.value.length) {
           cursor.current.log = Math.max(...events.value.map((entry) => entry.sequence));
-          setLogs((previous) => [...new Map([...previous, ...events.value].map((entry) => [entry.sequence, entry])).values()]
-            .sort((a, b) => b.sequence - a.sequence).slice(0, 500));
+          setLogs((previous) =>
+            [
+              ...new Map(
+                [...previous, ...events.value].map((entry) => [entry.sequence, entry]),
+              ).values(),
+            ]
+              .sort((a, b) => b.sequence - a.sequence)
+              .slice(0, 500),
+          );
         }
         if (metrics.status === 'fulfilled' && metrics.value.length) {
-          cursor.current.metrics = metrics.value.reduce((a, b) => a.sequence >= b.sequence ? a : b).captured_at;
+          cursor.current.metrics = metrics.value.reduce((a, b) =>
+            a.sequence >= b.sequence ? a : b,
+          ).captured_at;
           const next = requestRecords(metrics.value);
           setRequests((previous) => mergeRequestRecords([...previous, ...next]).slice(0, 500));
         }
         setJobSnapshot(useJobStore.getState().jobs);
-        setError(result.filter((item) => item.status === 'rejected').map((item) => errorMessage(item.reason)).join(' · '));
+        setError(
+          result
+            .filter((item) => item.status === 'rejected')
+            .map((item) => errorMessage(item.reason))
+            .join(' · '),
+        );
         if (result.some((item) => item.status === 'fulfilled')) setUpdatedAt(Date.now());
       } finally {
         polling = false;
@@ -74,11 +109,28 @@ export function useLogHistory(paused: boolean) {
         }
       }
     }
-    function visible() { if (!document.hidden && (!paused || manualPending)) void poll(); }
+    function visible() {
+      if (!document.hidden && (!paused || manualPending)) void poll();
+    }
     document.addEventListener('visibilitychange', visible);
     void poll();
-    return () => { disposed = true; controller.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
+    return () => {
+      disposed = true;
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', visible);
+    };
   }, [ready, connectionRevision, paused, refreshVersion]);
-  return { logs, requests, jobs: jobSnapshot, loading, error, updatedAt, ready,
-    refresh: () => { setRefreshVersion((version) => version + 1); } };
+  return {
+    logs,
+    requests,
+    jobs: jobSnapshot,
+    loading,
+    error,
+    updatedAt,
+    ready,
+    refresh: () => {
+      setRefreshVersion((version) => version + 1);
+    },
+  };
 }

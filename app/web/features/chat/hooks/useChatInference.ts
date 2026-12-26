@@ -1,4 +1,3 @@
-
 import { useCallback, useMemo } from 'react';
 import { mediaInputError } from '@shared/inference/media/capabilities';
 import { useRuntime } from '../../../app/RuntimeProvider';
@@ -14,13 +13,7 @@ const EMPTY_REASONING_VALUES: string[] = [];
 
 export function useChatInference(mode: SessionMode) {
   const runtimeContext = useRuntime();
-  const {
-    runtime,
-    realtime,
-    selectedModel: model,
-    instances,
-    models,
-  } = runtimeContext;
+  const { runtime, realtime, selectedModel: model, instances, models } = runtimeContext;
   const modelLoadingJob = useJobStore((state) =>
     state.jobs.some(
       (job) =>
@@ -38,14 +31,21 @@ export function useChatInference(mode: SessionMode) {
     [settings, mode, runtime, realtime],
   );
   const instance = instances.find((item) => item.model === model && item.state !== 'failed');
-  const template = !runtime?.model || runtime.model === model ? runtime?.chat_template_capabilities : undefined;
+  const template =
+    !runtime?.model || runtime.model === model ? runtime?.chat_template_capabilities : undefined;
   const thinkingSupported = template?.thinking?.supported === true;
   const effort = template?.reasoning_effort;
-  const reasoningValues = (effort?.supported ?? thinkingSupported)
-    ? effort?.values ?? EMPTY_REASONING_VALUES : EMPTY_REASONING_VALUES;
-  const reasoningEffort = (!thinkingSupported || effectiveSettings.enableThinking) &&
-    reasoningValues.includes(effectiveSettings.reasoningEffort) ? effectiveSettings.reasoningEffort : null;
-  const capabilities = runtimeContext.capabilities?.model === model ? runtimeContext.capabilities : null;
+  const reasoningValues =
+    (effort?.supported ?? thinkingSupported)
+      ? (effort?.values ?? EMPTY_REASONING_VALUES)
+      : EMPTY_REASONING_VALUES;
+  const reasoningEffort =
+    (!thinkingSupported || effectiveSettings.enableThinking) &&
+    reasoningValues.includes(effectiveSettings.reasoningEffort)
+      ? effectiveSettings.reasoningEffort
+      : null;
+  const capabilities =
+    runtimeContext.capabilities?.model === model ? runtimeContext.capabilities : null;
   const visionSupported = Boolean(
     capabilities?.model_capabilities.features.image_input ||
     capabilities?.model_capabilities.features.video_input,
@@ -76,12 +76,10 @@ export function useChatInference(mode: SessionMode) {
     [capabilities, effectiveSettings.enableVision],
   );
   const mtpSupported =
-    instance?.mtp_supported ??
-    (capabilities?.model_capabilities.features.mtp === true);
+    instance?.mtp_supported ?? capabilities?.model_capabilities.features.mtp === true;
   const mtpServiceEnabled = runtime?.mtp_service_enabled !== false;
-  const mtpAvailable = mtpServiceEnabled && (
-    instance?.mtp_available ??
-    (capabilities?.mtp_available === true));
+  const mtpAvailable =
+    mtpServiceEnabled && (instance?.mtp_available ?? capabilities?.mtp_available === true);
   const attachmentAccept = [
     effectiveSettings.enableVision && capabilities?.model_capabilities.features.image_input
       ? 'image/*'

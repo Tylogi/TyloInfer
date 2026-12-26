@@ -1,4 +1,3 @@
-
 import { lazy, Suspense } from 'react';
 import { useSettings } from '../../settings/SettingsProvider';
 import { useConversationSelector } from '../state/conversationStore';
@@ -12,17 +11,25 @@ const SavedMessageList = lazy(() =>
   import('../SavedMessageList').then((module) => ({ default: module.SavedMessageList })),
 );
 
-
 export function ChatMessageList({ page }: ChatPageProps) {
   const { tr } = useSettings();
   const messages = useConversationSelector((state) => state.messages);
   const responses = useConversationSelector((state) => state.responses);
   const {
-    active, activeId, chat, editDraft, setEditDraft, saveCurrentEdit,
-    createSession, chooseModelDirectory, scroll,
+    active,
+    activeId,
+    chat,
+    editDraft,
+    setEditDraft,
+    saveCurrentEdit,
+    createSession,
+    chooseModelDirectory,
+    scroll,
   } = page;
   const { voice, generation, inference, messageActions, busy } = chat;
-  const currentVoiceMessages = voice.voiceMessages.filter((message) => message.sessionId === activeId);
+  const currentVoiceMessages = voice.voiceMessages.filter(
+    (message) => message.sessionId === activeId,
+  );
   const live = generation.getSnapshot().live;
   return (
     <div className="message-scroller" onScroll={scroll.handleScroll} ref={scroll.scrollerRef}>
@@ -33,29 +40,60 @@ export function ChatMessageList({ page }: ChatPageProps) {
             {!active ? (
               <>
                 <h1>{tr('开始对话', 'Start a conversation')}</h1>
-                <p>{tr('连接到当前配置的 TyloInfer 服务。', 'Connected to your configured TyloInfer service.')}</p>
-                <button className="open-model-primary" disabled={busy} onClick={() => void createSession()} type="button">
+                <p>
+                  {tr(
+                    '连接到当前配置的 TyloInfer 服务。',
+                    'Connected to your configured TyloInfer service.',
+                  )}
+                </p>
+                <button
+                  className="open-model-primary"
+                  disabled={busy}
+                  onClick={() => void createSession()}
+                  type="button"
+                >
                   {tr('开始对话', 'Start chat')}
                 </button>
               </>
             ) : !chat.conversation.modelAvailable ? (
               <>
-                <h1>{inference.selectedModelLoading
-                  ? tr('模型加载中', 'Model loading')
-                  : tr('尚未加载模型', 'No model loaded')}</h1>
-                <p>{inference.selectedModelLoading
-                  ? tr('加载完成后即可开始对话。', 'Chat becomes available as soon as loading completes.')
-                  : tr('选择本地检查点后即可开始对话。', 'Choose a local checkpoint to use the inference playground.')}</p>
+                <h1>
+                  {inference.selectedModelLoading
+                    ? tr('模型加载中', 'Model loading')
+                    : tr('尚未加载模型', 'No model loaded')}
+                </h1>
+                <p>
+                  {inference.selectedModelLoading
+                    ? tr(
+                        '加载完成后即可开始对话。',
+                        'Chat becomes available as soon as loading completes.',
+                      )
+                    : tr(
+                        '选择本地检查点后即可开始对话。',
+                        'Choose a local checkpoint to use the inference playground.',
+                      )}
+                </p>
                 {!inference.selectedModelLoading && (
-                  <button className="open-model-primary" disabled={busy} onClick={chooseModelDirectory} type="button">
-                    <Icon name="folder" />{tr('选择模型', 'Choose model')}
+                  <button
+                    className="open-model-primary"
+                    disabled={busy}
+                    onClick={chooseModelDirectory}
+                    type="button"
+                  >
+                    <Icon name="folder" />
+                    {tr('选择模型', 'Choose model')}
                   </button>
                 )}
               </>
             ) : (
               <>
                 <h1>{tr('开始对话', 'Start a conversation')}</h1>
-                <p>{tr('连接到当前配置的 TyloInfer 服务。', 'Connected to your configured TyloInfer service.')}</p>
+                <p>
+                  {tr(
+                    '连接到当前配置的 TyloInfer 服务。',
+                    'Connected to your configured TyloInfer service.',
+                  )}
+                </p>
               </>
             )}
           </div>
@@ -68,8 +106,11 @@ export function ChatMessageList({ page }: ChatPageProps) {
             tr={tr}
             editDraft={editDraft}
             setEditDraft={setEditDraft}
-            actions={{ saveEdit: saveCurrentEdit, copyMessage: messageActions.copyMessage,
-              regenerate: messageActions.regenerate }}
+            actions={{
+              saveEdit: saveCurrentEdit,
+              copyMessage: messageActions.copyMessage,
+              regenerate: messageActions.regenerate,
+            }}
           />
         </Suspense>
         {currentVoiceMessages.map((message) => (

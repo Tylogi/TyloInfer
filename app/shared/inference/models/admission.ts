@@ -15,7 +15,8 @@ function inputBytes(value: unknown, depth = 0): number {
   let size = 16;
   for (const key in value) {
     if (!Object.hasOwn(value, key)) continue;
-    size += Buffer.byteLength(key) + 8 + inputBytes((value as Record<string, unknown>)[key], depth + 1);
+    size +=
+      Buffer.byteLength(key) + 8 + inputBytes((value as Record<string, unknown>)[key], depth + 1);
     if (size > maxInputBytes) break;
   }
   return size;
@@ -97,7 +98,9 @@ export class PreparationQueue {
         releaseSlot ??= await this.enter(signal, capacity);
         signal.throwIfAborted();
       },
-      reserveMedia: (bytes: number) => { releaseMedia = budget.reserve(bytes); },
+      reserveMedia: (bytes: number) => {
+        releaseMedia = budget.reserve(bytes);
+      },
       ready,
       release() {
         ready();

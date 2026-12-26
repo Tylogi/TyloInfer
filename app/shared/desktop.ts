@@ -4,7 +4,9 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { dataPaths } from './inference/data-dir.ts';
 
-export interface FileSystemAccess { fs: typeof fs }
+export interface FileSystemAccess {
+  fs: typeof fs;
+}
 export type RuntimeLookup = FileSystemAccess & {
   execPath: string;
   resourceDir: string;
@@ -29,12 +31,23 @@ export function usableProgram({ fs }: FileSystemAccess, candidate: string, execP
   try {
     real = fs.realpathSync(candidate);
     if (!fs.statSync(real).isFile()) return false;
-  } catch { return false; }
-  try { return real !== fs.realpathSync(execPath); }
-  catch { return true; } // execPath unresolvable: nothing to compare against
+  } catch {
+    return false;
+  }
+  try {
+    return real !== fs.realpathSync(execPath);
+  } catch {
+    return true;
+  } // execPath unresolvable: nothing to compare against
 }
 
-export function packagedRuntime({ fs, platform, execPath, resourceDir, development = false }: RuntimeLookup) {
+export function packagedRuntime({
+  fs,
+  platform,
+  execPath,
+  resourceDir,
+  development = false,
+}: RuntimeLookup) {
   const name = platform === 'win32' ? 'tyloi-host.exe' : 'tyloi-host';
   const directories = [`${resourceDir}/runtime`, resourceDir];
   if (execPath) directories.unshift(dirnameOf(execPath));
@@ -55,11 +68,19 @@ type EngineEnvironmentOptions = RuntimeLookup & {
   runtimePath: string | null;
 };
 
-export function engineEnvironment({ fs, platform, pathSeparator, baseEnv, resourceDir, execPath, runtimePath }: EngineEnvironmentOptions) {
+export function engineEnvironment({
+  fs,
+  platform,
+  pathSeparator,
+  baseEnv,
+  resourceDir,
+  execPath,
+  runtimePath,
+}: EngineEnvironmentOptions) {
   const env = { ...baseEnv };
   if (platform === 'win32' && runtimePath) {
     const dllDir = dirnameOf(runtimePath);
-    const pathKey = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
+    const pathKey = Object.keys(env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH';
     env[pathKey] = [dllDir, env[pathKey]].filter(Boolean).join(pathSeparator);
   }
   const metallib = `${resourceDir}/mlx.metallib`;

@@ -11,7 +11,9 @@ import { ModelDirectoryDialog } from '@shared/features/models/ModelDirectoryDial
 import { serverCapabilities } from '../../app/serverCapabilities';
 
 /** Browse the server's download folder and expose cache reclamation only when supported. */
-interface DownloadDirectoryControlProps { onDirectoryChange: (path: string | undefined) => void }
+interface DownloadDirectoryControlProps {
+  onDirectoryChange: (path: string | undefined) => void;
+}
 
 export function DownloadDirectoryControl({ onDirectoryChange }: DownloadDirectoryControlProps) {
   const { tr } = useSettings();
@@ -33,13 +35,23 @@ export function DownloadDirectoryControl({ onDirectoryChange }: DownloadDirector
   useEffect(() => {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    setDirectory(null); setStorage(null); onDirectoryChange(undefined); setOpen(false); setBrowser(null); setLoading(false); setSaving(false); setSavingReclaim(false); setError('');
+    setDirectory(null);
+    setStorage(null);
+    onDirectoryChange(undefined);
+    setOpen(false);
+    setBrowser(null);
+    setLoading(false);
+    setSaving(false);
+    setSavingReclaim(false);
+    setError('');
     async function refresh(initial = false) {
       const revision = ++statusRequest.current;
       try {
         const value = await modelsApi.downloadDirectory();
         if (!disposed && revision === statusRequest.current) {
-          setDirectory(value.actual_directory); setStorage(value); onDirectoryChange(value.actual_directory);
+          setDirectory(value.actual_directory);
+          setStorage(value);
+          onDirectoryChange(value.actual_directory);
         }
       } catch (cause) {
         if (!disposed && revision === statusRequest.current) {
@@ -50,20 +62,30 @@ export function DownloadDirectoryControl({ onDirectoryChange }: DownloadDirector
       }
     }
     void refresh(true);
-    return () => { disposed = true; clearTimeout(timer); request.current += 1; statusRequest.current += 1; };
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      request.current += 1;
+      statusRequest.current += 1;
+    };
   }, [connectionRevision, onDirectoryChange]);
 
   async function browse(id?: string | null, location?: string | null) {
     const current = connectionScope();
     const previousPath = browser?.current_path || directory || '/';
     const revision = ++request.current;
-    setLoading(true); setError('');
+    setLoading(true);
+    setError('');
     try {
       const value = await modelsApi.modelDirectories(id, location);
       if (!current() || request.current !== revision) return;
-      setBrowser(value); setPath(value.current_path || location || '/');
+      setBrowser(value);
+      setPath(value.current_path || location || '/');
     } catch (cause) {
-      if (current() && request.current === revision) { setPath(previousPath); setError(errorMessage(cause, tr)); }
+      if (current() && request.current === revision) {
+        setPath(previousPath);
+        setError(errorMessage(cause, tr));
+      }
     } finally {
       if (current() && request.current === revision) setLoading(false);
     }
@@ -71,21 +93,31 @@ export function DownloadDirectoryControl({ onDirectoryChange }: DownloadDirector
   async function choose() {
     if (!browser?.current_id || saving) return;
     const current = connectionScope();
-    setSaving(true); setError('');
+    setSaving(true);
+    setError('');
     try {
       const value = await modelsApi.configureDownloadDirectory(browser.current_id);
       if (!current()) return;
       statusRequest.current += 1;
-      setDirectory(value.actual_directory); setStorage(value); onDirectoryChange(value.actual_directory); setOpen(false);
+      setDirectory(value.actual_directory);
+      setStorage(value);
+      onDirectoryChange(value.actual_directory);
+      setOpen(false);
       toast.success(tr('下载目录已保存', 'Download directory saved'));
-    } catch (cause) { if (current()) setError(errorMessage(cause, tr)); }
-    finally { if (current()) setSaving(false); }
+    } catch (cause) {
+      if (current()) setError(errorMessage(cause, tr));
+    } finally {
+      if (current()) setSaving(false);
+    }
   }
   async function openDirectory() {
     if (!browser?.current_id) return;
     const current = connectionScope();
-    try { await modelsApi.openModelDirectory(browser.current_id); }
-    catch (cause) { if (current()) setError(errorMessage(cause, tr)); }
+    try {
+      await modelsApi.openModelDirectory(browser.current_id);
+    } catch (cause) {
+      if (current()) setError(errorMessage(cause, tr));
+    }
   }
   async function jump(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -98,20 +130,52 @@ export function DownloadDirectoryControl({ onDirectoryChange }: DownloadDirector
     statusRequest.current += 1;
     try {
       const value = await modelsApi.configureDownloadReclaim(enabled);
-      if (current()) { statusRequest.current += 1; setStorage(value); }
-    } catch (cause) { if (current()) toast.error(errorMessage(cause, tr)); }
-    finally { if (current()) setSavingReclaim(false); }
+      if (current()) {
+        statusRequest.current += 1;
+        setStorage(value);
+      }
+    } catch (cause) {
+      if (current()) toast.error(errorMessage(cause, tr));
+    } finally {
+      if (current()) setSavingReclaim(false);
+    }
   }
 
-  return <>
-    <DownloadDirectoryView directory={directory} storage={storage} saving={saving} savingReclaim={savingReclaim}
-      reclaimAvailable={capabilities.cacheReclaim} onReclaim={enabled => void configureReclaim(enabled)}
-      onBrowse={event => { trigger.current = event.currentTarget; setOpen(true); setPath(directory!); void browse(null, directory); }} />
-    <ModelDirectoryDialog title={tr('选择下载文件夹', 'Choose download folder')} catalog={{
-      modelBrowser: browser, modelBrowserOpen: open, modelBrowserError: error, modelBrowserLoading: loading,
-      modelFilesMode: false, setModelBrowserOpen: setOpen, modelBrowserTriggerRef: trigger, busy: saving || loading,
-      jumpToModelDirectory: jump, openModelDirectory: browse, modelDirectoryPath: path, setModelDirectoryPath: setPath,
-      registerCurrentModelDirectory: choose, openCurrentDirectory: openDirectory,
-    }} />
-  </>;
+  return (
+    <>
+      <DownloadDirectoryView
+        directory={directory}
+        storage={storage}
+        saving={saving}
+        savingReclaim={savingReclaim}
+        reclaimAvailable={capabilities.cacheReclaim}
+        onReclaim={(enabled) => void configureReclaim(enabled)}
+        onBrowse={(event) => {
+          trigger.current = event.currentTarget;
+          setOpen(true);
+          setPath(directory!);
+          void browse(null, directory);
+        }}
+      />
+      <ModelDirectoryDialog
+        title={tr('选择下载文件夹', 'Choose download folder')}
+        catalog={{
+          modelBrowser: browser,
+          modelBrowserOpen: open,
+          modelBrowserError: error,
+          modelBrowserLoading: loading,
+          modelFilesMode: false,
+          setModelBrowserOpen: setOpen,
+          modelBrowserTriggerRef: trigger,
+          busy: saving || loading,
+          jumpToModelDirectory: jump,
+          openModelDirectory: browse,
+          modelDirectoryPath: path,
+          setModelDirectoryPath: setPath,
+          registerCurrentModelDirectory: choose,
+          openCurrentDirectory: openDirectory,
+        }}
+      />
+    </>
+  );
 }

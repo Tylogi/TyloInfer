@@ -1,7 +1,3 @@
-
-
-
-
 import DOMPurify from 'dompurify';
 import renderMathInElement from 'katex/contrib/auto-render';
 import { Marked } from 'marked';
@@ -23,16 +19,13 @@ import { normalizeEscapedMarkdownLineBreaks } from './markdownText';
 import 'katex/dist/katex.min.css';
 import './markdown.css';
 
-
 export interface MarkdownProps {
-
   text: string;
 
   live?: boolean;
 
   normalizeEscapedLineBreaks?: boolean;
 }
-
 
 const ESCAPE_HTML_MAP: Record<string, string> = {
   '&': '&amp;',
@@ -41,12 +34,6 @@ const ESCAPE_HTML_MAP: Record<string, string> = {
   '"': '&quot;',
   "'": '&#39;',
 };
-
-
-
-
-
-
 
 function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (char) => ESCAPE_HTML_MAP[char] || char);
@@ -95,9 +82,12 @@ const customMarked = new Marked({
       const { rawLang, normalizedLang, grammar } = resolveLanguage(lang);
       const displayLang = rawLang || 'text';
       const langClass = rawLang ? `language-${rawLang}` : 'language-text';
-      const canonicalClass = normalizedLang && normalizedLang !== rawLang ? ` language-${normalizedLang}` : '';
+      const canonicalClass =
+        normalizedLang && normalizedLang !== rawLang ? ` language-${normalizedLang}` : '';
       const classes = `code-block ${langClass}${canonicalClass}`.trim();
-      const highlighted = grammar ? Prism.highlight(text, grammar, normalizedLang) : escapeHtml(text);
+      const highlighted = grammar
+        ? Prism.highlight(text, grammar, normalizedLang)
+        : escapeHtml(text);
 
       return (
         `<pre class="${classes}" data-language="${displayLang}">` +
@@ -213,7 +203,9 @@ export const Markdown = memo(function Markdown({
     return () => {
       disposed = true;
       timers.forEach(clearTimeout);
-      buttons.forEach((button) => { button.remove(); });
+      buttons.forEach((button) => {
+        button.remove();
+      });
     };
   }, [html, live]);
 

@@ -1,6 +1,3 @@
-
-
-
 import { useEffect, useRef } from 'react';
 import {
   CheckCircleIcon,
@@ -9,21 +6,15 @@ import {
   WarningIcon,
   XIcon,
 } from '@phosphor-icons/react';
-import type {ToastItemData} from '@shared/types/toast';
+import type { ToastItemData } from '@shared/types/toast';
 
 export interface ToastItemProps {
-
   toast: ToastItemData;
 
   onDismiss: (id: string, revision?: number) => void;
 
   dismissLabel?: string;
 }
-
-
-
-
-
 
 export function ToastItem({ toast, onDismiss, dismissLabel = '关闭通知' }: ToastItemProps) {
   const { id, revision, type, message, title, duration } = toast;
@@ -32,7 +23,6 @@ export function ToastItem({ toast, onDismiss, dismissLabel = '关闭通知' }: T
   const startTimeRef = useRef(Date.now());
   const hoveredRef = useRef(false);
 
-
   const startTimer = () => {
     if (!duration || duration <= 0) return;
     startTimeRef.current = Date.now();
@@ -40,7 +30,6 @@ export function ToastItem({ toast, onDismiss, dismissLabel = '关闭通知' }: T
       onDismiss(id, revision);
     }, remainingTimeRef.current);
   };
-
 
   const clearTimer = () => {
     if (timerRef.current) {
@@ -52,9 +41,10 @@ export function ToastItem({ toast, onDismiss, dismissLabel = '关闭通知' }: T
   useEffect(() => {
     remainingTimeRef.current = duration ?? 0;
     if (!hoveredRef.current) startTimer();
-    return () => { clearTimer(); };
+    return () => {
+      clearTimer();
+    };
   }, [id, revision, duration, onDismiss]);
-
 
   const handleMouseEnter = () => {
     if (hoveredRef.current) return;
@@ -64,7 +54,6 @@ export function ToastItem({ toast, onDismiss, dismissLabel = '关闭通知' }: T
     const elapsed = Date.now() - startTimeRef.current;
     remainingTimeRef.current = Math.max(remainingTimeRef.current - elapsed, 1000);
   };
-
 
   const handleMouseLeave = () => {
     hoveredRef.current = false;
@@ -94,7 +83,9 @@ export function ToastItem({ toast, onDismiss, dismissLabel = '关闭通知' }: T
       <button
         type="button"
         className="studio-toast-close"
-        onClick={() => { onDismiss(id, revision); }}
+        onClick={() => {
+          onDismiss(id, revision);
+        }}
         aria-label={dismissLabel}
       >
         <XIcon size={14} aria-hidden="true" />

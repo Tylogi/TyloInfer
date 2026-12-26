@@ -1,18 +1,19 @@
 import type { JobProgress, RuntimeInstance, RuntimeStatus } from '@shared/types/api';
 
-export function resolveRuntimeHero(runtime: RuntimeStatus | null | undefined, instances: RuntimeInstance[], jobs: JobProgress[]) {
+export function resolveRuntimeHero(
+  runtime: RuntimeStatus | null | undefined,
+  instances: RuntimeInstance[],
+  jobs: JobProgress[],
+) {
   const runtimeModelName = runtime?.model || 'Empty';
   const activeLoadJob = jobs.find(
-    (job) =>
-      job.kind === 'model.load' && ['queued', 'running', 'cancelling'].includes(job.status),
+    (job) => job.kind === 'model.load' && ['queued', 'running', 'cancelling'].includes(job.status),
   );
   const latestLifecycleJob = jobs.find(
     (job) => job.kind === 'model.load' || job.kind === 'model.unload',
   );
   const currentInstance = instances.find((instance) => instance.id === runtime?.instance_id);
-  const loadingInstance = [...instances]
-    .reverse()
-    .find((instance) => instance.state === 'loading');
+  const loadingInstance = [...instances].reverse().find((instance) => instance.state === 'loading');
   const readyInstance =
     currentInstance?.state === 'ready' || currentInstance?.state === 'busy'
       ? currentInstance
@@ -54,11 +55,12 @@ export function resolveRuntimeHero(runtime: RuntimeStatus | null | undefined, in
       state: 'failed' as const,
     };
   }
-  if (latestLifecycleJob?.kind === 'model.load' && ['failed', 'interrupted'].includes(latestLifecycleJob.status)) {
+  if (
+    latestLifecycleJob?.kind === 'model.load' &&
+    ['failed', 'interrupted'].includes(latestLifecycleJob.status)
+  ) {
     const failedJobModel =
-      typeof latestLifecycleJob.payload.model === 'string'
-        ? latestLifecycleJob.payload.model
-        : '';
+      typeof latestLifecycleJob.payload.model === 'string' ? latestLifecycleJob.payload.model : '';
     return {
       name: failedJobModel || runtimeModelName,
       state: 'failed' as const,

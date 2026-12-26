@@ -1,4 +1,9 @@
-import type { ChildrenProps, SharedJobState, SharedPresentation, Translate } from '@shared/presentation';
+import type {
+  ChildrenProps,
+  SharedJobState,
+  SharedPresentation,
+  Translate,
+} from '@shared/presentation';
 import { useMemo } from 'react';
 import { PresentationProvider } from '@shared/presentation';
 import { Dialog, Switch, Tooltip } from './shared-primitives.tsx';

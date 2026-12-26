@@ -49,7 +49,13 @@ test('QSA index allocation differs between Metal and CUDA', () => {
   };
   const metal = cacheProfile(qsa, [], false)!;
   const cuda = cacheProfile(qsa, [], true)!;
-  for (const model_type of ['qwen4', 'qwen4_text', 'qwen4_exp', 'qwen4_exp_text', 'qwen4_moe_text']) {
+  for (const model_type of [
+    'qwen4',
+    'qwen4_text',
+    'qwen4_exp',
+    'qwen4_exp_text',
+    'qwen4_moe_text',
+  ]) {
     assert.deepEqual(cacheProfile({ ...qsa, model_type }, [], true), cuda);
   }
   assert.equal(metal.fixed_bytes, 58368 + 578);
@@ -74,11 +80,17 @@ test('QSA index allocation differs between Metal and CUDA', () => {
 
 test('loop attention budgets accept the native layer list and the legacy recurrent pattern', () => {
   const loop = { ...config, model_type: 'sensenova_loop' };
-  const layers = { ...loop, layer_types: ['linear_attention', 'linear_attention', 'linear_attention', 'full_attention'] };
+  const layers = {
+    ...loop,
+    layer_types: ['linear_attention', 'linear_attention', 'linear_attention', 'full_attention'],
+  };
   const expected = cacheProfile(config, [], true);
   assert.ok(expected);
   assert.deepEqual(cacheProfile(layers, [], true), expected);
-  assert.deepEqual(cacheProfile({ ...loop, recurrent_layer_pattern: [true, true, true, false] }, [], true), expected);
+  assert.deepEqual(
+    cacheProfile({ ...loop, recurrent_layer_pattern: [true, true, true, false] }, [], true),
+    expected,
+  );
   assert.equal(cacheProfile(loop, [], true), null);
   assert.equal(cacheProfile({ ...loop, layer_types: ['full_attention'] }, [], true), null);
 });
@@ -128,7 +140,10 @@ test('Metal and CUDA use a bundled tokenizer only when present in a safetensors 
   assert.deepEqual((await launchOptions(directory, 'tyloi-cuda')).arguments, []);
   const tokenizer = join(root, 'tokenizer.gguf');
   await writeFile(tokenizer, '');
-  assert.deepEqual((await launchOptions(directory, 'tyloi-cuda')).arguments, ['--tokenizer', tokenizer]);
+  assert.deepEqual((await launchOptions(directory, 'tyloi-cuda')).arguments, [
+    '--tokenizer',
+    tokenizer,
+  ]);
 });
 
 test('GGUF files and parts leave tokenizer selection to the engine', async () => {
@@ -187,22 +202,32 @@ test('cache sizing uses the numerical profile', async () => {
         },
       },
     );
-    assert.equal(
-      gguf?.components[0]?.bytes_per_row,
-      profile?.components[0]?.bytes_per_row,
-    );
+    assert.equal(gguf?.components[0]?.bytes_per_row, profile?.components[0]?.bytes_per_row);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
 test('decision profiles reuse the layer streaming estimate for buffers, tables and readout', async () => {
-  const record = { id: 'decision', name: 'decision', path: 'decision.gguf', source: 'local' as const, bytes: 0 };
+  const record = {
+    id: 'decision',
+    name: 'decision',
+    path: 'decision.gguf',
+    source: 'local' as const,
+    bytes: 0,
+  };
   const inspection = {
     structured_decisions: true,
     decision_vocabulary_readout: false,
-    config: { model_type: 'qwen3', num_attention_heads: 4, num_key_value_heads: 2,
-      head_dim: 64, hidden_size: 256, num_hidden_layers: 2, max_position_embeddings: 65536 },
+    config: {
+      model_type: 'qwen3',
+      num_attention_heads: 4,
+      num_key_value_heads: 2,
+      head_dim: 64,
+      hidden_size: 256,
+      num_hidden_layers: 2,
+      max_position_embeddings: 65536,
+    },
     tensors: {
       'model.block.0.mlp.up.weight': { dtype: 'F8_E4M3', nbytes: 4096 },
       'model.block.1.mlp.up.weight': { dtype: 'F8_E4M3', nbytes: 8192 },
@@ -213,18 +238,25 @@ test('decision profiles reuse the layer streaming estimate for buffers, tables a
   };
   const trained = await profileFor(record, inspection);
   assert.deepEqual(trained?.weight_memory, {
-    stream_vram_bytes: 278528, stream_ram_bytes: 28672, resident_vram_bytes: 290816,
+    stream_vram_bytes: 278528,
+    stream_ram_bytes: 28672,
+    resident_vram_bytes: 290816,
   });
   const resident = await profileFor(record, { ...inspection, vision_resident: true });
   assert.deepEqual(resident?.weight_memory, {
-    stream_vram_bytes: 279552, stream_ram_bytes: 28672, resident_vram_bytes: 291840,
+    stream_vram_bytes: 279552,
+    stream_ram_bytes: 28672,
+    resident_vram_bytes: 291840,
   });
   const vocabulary = await profileFor(record, { ...inspection, decision_vocabulary_readout: true });
   assert.deepEqual(vocabulary?.weight_memory, {
-    stream_vram_bytes: 17408, stream_ram_bytes: 28672, resident_vram_bytes: 29696,
+    stream_vram_bytes: 17408,
+    stream_ram_bytes: 28672,
+    resident_vram_bytes: 29696,
   });
   const d1 = await profileFor(record, {
-    ...inspection, decision_vocabulary_readout: true,
+    ...inspection,
+    decision_vocabulary_readout: true,
     config: { ...inspection.config, architectures: ['D1Model'] },
     tensors: {
       'model.language_model.layers.0.up.weight': { dtype: 'F32', shape: [4], nbytes: 16 },
@@ -234,7 +266,9 @@ test('decision profiles reuse the layer streaming estimate for buffers, tables a
     },
   });
   assert.deepEqual(d1?.weight_memory, {
-    stream_vram_bytes: 1056, stream_ram_bytes: 1296, resident_vram_bytes: 1808,
+    stream_vram_bytes: 1056,
+    stream_ram_bytes: 1296,
+    resident_vram_bytes: 1808,
   });
   const ordinary = await profileFor(record, { ...inspection, structured_decisions: false });
   assert.equal(ordinary?.weight_memory, undefined);

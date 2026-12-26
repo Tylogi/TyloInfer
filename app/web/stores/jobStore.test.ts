@@ -1,8 +1,5 @@
 import { itemAt } from '../../shared/tests/itemAt.ts';
 
-
-
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { jobsApi } from '../shared/api/resources/jobs';
 import { useJobStore } from './jobStore';
@@ -44,20 +41,38 @@ describe('jobStore 后台任务状态管理', () => {
   });
 
   it('历史事件和延迟快照不能倒退当前进度，重连从已消费序号继续', () => {
-    useJobStore.getState().setJobs([{ ...mockJob1, progress: 0.7, updated_at: '2026-09-23T10:10:00Z' }]);
+    useJobStore
+      .getState()
+      .setJobs([{ ...mockJob1, progress: 0.7, updated_at: '2026-09-23T10:10:00Z' }]);
     let receive!: (event: JobEventResource) => void;
     const stream = vi.spyOn(jobsApi, 'streamJobEvents').mockImplementation((_id, onEvent) => {
       receive = onEvent;
       return new Promise<void>(() => {});
     });
     const stop = useJobStore.getState().streamJobEvents('job-1');
-    receive({ job_id: 'job-1', sequence: 8, type: 'progress', level: 'info', data: {}, progress: 0.2, created_at: '2026-09-23T10:05:00Z' });
+    receive({
+      job_id: 'job-1',
+      sequence: 8,
+      type: 'progress',
+      level: 'info',
+      data: {},
+      progress: 0.2,
+      created_at: '2026-09-23T10:05:00Z',
+    });
     useJobStore.getState().setJobs([{ ...mockJob1, progress: 0.1 }]);
     expect(itemAt(useJobStore.getState().jobs, 0).progress).toBe(0.7);
     stop();
     useJobStore.getState().streamJobEvents('job-1');
     expect(itemAt(stream.mock.calls, 1)[3]).toBe(8);
-    receive({ job_id: 'job-1', sequence: 9, type: 'progress', level: 'info', data: {}, progress: 0.8, created_at: '2026-09-23T10:11:00Z' });
+    receive({
+      job_id: 'job-1',
+      sequence: 9,
+      type: 'progress',
+      level: 'info',
+      data: {},
+      progress: 0.8,
+      created_at: '2026-09-23T10:11:00Z',
+    });
     expect(itemAt(useJobStore.getState().jobs, 0).progress).toBe(0.8);
   });
 
@@ -149,7 +164,6 @@ describe('jobStore 后台任务状态管理', () => {
     );
     expect(eventCallback).toBeDefined();
 
-
     eventCallback!({
       job_id: 'job-1',
       sequence: 1,
@@ -162,7 +176,6 @@ describe('jobStore 后台任务状态管理', () => {
 
     expect(itemAt(useJobStore.getState().jobs, 0).progress).toBe(60);
     expect(onTerminal).not.toHaveBeenCalled();
-
 
     eventCallback!({
       job_id: 'job-1',
@@ -220,7 +233,10 @@ describe('jobStore 后台任务状态管理', () => {
     const oldCleanup = useJobStore.getState().streamJobEvents('job-1', { onError });
     oldCleanup();
     useJobStore.getState().streamJobEvents('job-1', { onError });
-    itemAt(callbacks, 0)({
+    itemAt(
+      callbacks,
+      0,
+    )({
       job_id: 'job-1',
       sequence: 1,
       type: 'progress',
@@ -306,7 +322,10 @@ describe('jobStore 后台任务状态管理', () => {
       useJobStore.getState().streamJobEvents('job-1');
     });
     const cleanup = useJobStore.getState().streamJobEvents('job-1', { onTerminal });
-    itemAt(callbacks, 0)({
+    itemAt(
+      callbacks,
+      0,
+    )({
       job_id: 'job-1',
       sequence: 1,
       type: 'state',
@@ -372,7 +391,6 @@ describe('jobStore 后台任务状态管理', () => {
     useJobStore.getState().watchActiveJobs();
     expect(streamSpy).toHaveBeenCalledTimes(1);
 
-
     useJobStore.getState().watchActiveJobs();
     expect(streamSpy).toHaveBeenCalledTimes(1);
 
@@ -392,12 +410,17 @@ describe('jobStore 后台任务状态管理', () => {
     const onEvent = vi.fn();
 
     useJobStore.getState().watchActiveJobs({ onError, onEvent });
-    await vi.waitFor(() => { expect(onError).toHaveBeenCalledWith('job-1', expect.any(Error)); });
+    await vi.waitFor(() => {
+      expect(onError).toHaveBeenCalledWith('job-1', expect.any(Error));
+    });
     useJobStore.getState().watchActiveJobs({ onError, onEvent });
     expect(streamSpy).toHaveBeenCalledTimes(2);
     expect(onEvent).not.toHaveBeenCalled();
 
-    itemAt(callbacks, 0)({
+    itemAt(
+      callbacks,
+      0,
+    )({
       job_id: 'job-1',
       sequence: 1,
       type: 'progress',
@@ -414,7 +437,9 @@ describe('jobStore 后台任务状态管理', () => {
     const streamSpy = vi.spyOn(jobsApi, 'streamJobEvents').mockResolvedValue(undefined);
     const onError = vi.fn();
     useJobStore.getState().watchActiveJobs({ onError });
-    await vi.waitFor(() => { expect(onError).toHaveBeenCalledWith('job-1', expect.any(Error)); });
+    await vi.waitFor(() => {
+      expect(onError).toHaveBeenCalledWith('job-1', expect.any(Error));
+    });
     useJobStore.getState().watchActiveJobs({ onError });
     expect(streamSpy).toHaveBeenCalledTimes(2);
   });

@@ -6,7 +6,6 @@ import { studioCustomTitlebar } from '../shared/platform/studio';
 import tyloInferMark from '@shared/assets/tylogi-ai-lab-mark.svg';
 import './desktop-window.css';
 
-
 export function DesktopWindowFrame({ children }: ChildrenProps) {
   const { tr, settings } = useSettings();
   const [enabled, setEnabled] = useState(false);
@@ -18,10 +17,14 @@ export function DesktopWindowFrame({ children }: ChildrenProps) {
     if (!bridge) return;
     let disposed = false;
     let stopMaximized: (() => void) | undefined;
-    const focus = () => { setFocused(true); };
-    const blur = () => { setFocused(false); };
+    const focus = () => {
+      setFocused(true);
+    };
+    const blur = () => {
+      setFocused(false);
+    };
     void (async () => {
-      if (!await studioCustomTitlebar() || disposed) return;
+      if (!(await studioCustomTitlebar()) || disposed) return;
       setEnabled(true);
       setFocused(document.hasFocus());
       window.addEventListener('focus', focus);
@@ -52,29 +55,62 @@ export function DesktopWindowFrame({ children }: ChildrenProps) {
 
   const maximizeLabel = maximized ? tr('还原窗口', 'Restore window') : tr('最大化', 'Maximize');
   return (
-    <div className={enabled ? 'desktop-window' : 'desktop-window-browser'} data-window-focused={focused}>
-      {enabled && bridge && <header key="titlebar" className="desktop-titlebar" aria-label={tr('窗口标题栏', 'Window title bar')}>
-        <div className="desktop-titlebar-drag">
-          <img src={tyloInferMark} alt="" draggable={false} />
-          <span>TyloInfer</span>
-        </div>
-        <div className="desktop-window-controls">
-          <button type="button" aria-label={tr('最小化', 'Minimize')} title={tr('最小化', 'Minimize')}
-            onClick={() => { void bridge.windowMinimize().catch(console.error); }}>
-            <MinusIcon size={15} aria-hidden="true" />
-          </button>
-          <button type="button" aria-label={maximizeLabel} title={maximizeLabel}
-            onClick={() => { void toggleMaximize().catch(console.error); }}>
-            {maximized ? <CopySimpleIcon size={13} aria-hidden="true" /> : <SquareIcon size={13} aria-hidden="true" />}
-          </button>
-          <button type="button" className="desktop-window-close" aria-label={tr('关闭窗口', 'Close window')}
-            title={tr('关闭窗口', 'Close window')}
-            onClick={() => { void bridge.windowClose().catch(console.error); }}>
-            <XIcon size={15} aria-hidden="true" />
-          </button>
-        </div>
-      </header>}
-      <div key="content" className="desktop-window-content">{children}</div>
+    <div
+      className={enabled ? 'desktop-window' : 'desktop-window-browser'}
+      data-window-focused={focused}
+    >
+      {enabled && bridge && (
+        <header
+          key="titlebar"
+          className="desktop-titlebar"
+          aria-label={tr('窗口标题栏', 'Window title bar')}
+        >
+          <div className="desktop-titlebar-drag">
+            <img src={tyloInferMark} alt="" draggable={false} />
+            <span>TyloInfer</span>
+          </div>
+          <div className="desktop-window-controls">
+            <button
+              type="button"
+              aria-label={tr('最小化', 'Minimize')}
+              title={tr('最小化', 'Minimize')}
+              onClick={() => {
+                void bridge.windowMinimize().catch(console.error);
+              }}
+            >
+              <MinusIcon size={15} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label={maximizeLabel}
+              title={maximizeLabel}
+              onClick={() => {
+                void toggleMaximize().catch(console.error);
+              }}
+            >
+              {maximized ? (
+                <CopySimpleIcon size={13} aria-hidden="true" />
+              ) : (
+                <SquareIcon size={13} aria-hidden="true" />
+              )}
+            </button>
+            <button
+              type="button"
+              className="desktop-window-close"
+              aria-label={tr('关闭窗口', 'Close window')}
+              title={tr('关闭窗口', 'Close window')}
+              onClick={() => {
+                void bridge.windowClose().catch(console.error);
+              }}
+            >
+              <XIcon size={15} aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+      )}
+      <div key="content" className="desktop-window-content">
+        {children}
+      </div>
     </div>
   );
 }

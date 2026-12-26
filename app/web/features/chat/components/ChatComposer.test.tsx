@@ -1,4 +1,3 @@
-
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -45,7 +44,9 @@ it('没有可用模型时仍可编辑草稿，但不能提交', async () => {
 it('每次键入只更新输入组件，草稿按会话保存并在返回时恢复', async () => {
   const user = userEvent.setup();
   let renders = 0;
-  interface HostProps { sessionId: string }
+  interface HostProps {
+    sessionId: string;
+  }
   function Host({ sessionId }: HostProps) {
     renders += 1;
     return <ChatComposer {...props} sessionId={sessionId} />;

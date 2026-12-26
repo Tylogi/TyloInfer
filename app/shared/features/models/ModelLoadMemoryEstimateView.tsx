@@ -2,7 +2,10 @@ import { useEffect, useState } from 'react';
 import type { ModelArtifact, ModelCacheProfile, RuntimeStatus } from '@shared/types/api';
 import { formatNumber } from '@shared/formatters';
 import { useSharedDisplay } from '@shared/presentation';
-import { availableLoadMemory, estimateLoadMemory } from '@shared/features/models/loadMemoryEstimate';
+import {
+  availableLoadMemory,
+  estimateLoadMemory,
+} from '@shared/features/models/loadMemoryEstimate';
 import type { LoadContextDefaults } from '@shared/types/load-context';
 
 function gib(bytes: number | null) {
@@ -11,8 +14,12 @@ function gib(bytes: number | null) {
 
 /** Estimate memory only when the service supplies a cache profile and memory budget. */
 interface ModelLoadMemoryEstimateViewProps {
-  models: ModelArtifact[]; runtime?: RuntimeStatus | null; deviceIds: string[];
-  value: LoadContextDefaults; valid: boolean; disabled: boolean;
+  models: ModelArtifact[];
+  runtime?: RuntimeStatus | null;
+  deviceIds: string[];
+  value: LoadContextDefaults;
+  valid: boolean;
+  disabled: boolean;
   onSparseChange?: (sparse: boolean | null) => void;
   readProfile: (id: string, signal: AbortSignal) => Promise<ModelCacheProfile | null>;
 }
@@ -30,44 +37,100 @@ export function ModelLoadMemoryEstimateView({
   const { tr } = useSharedDisplay();
   const [selectedId, setSelectedId] = useState('');
   const [data, setData] = useState<{ key: string; profile: ModelCacheProfile | null } | null>(null);
-  const choices = models.filter(model => model.complete && model.loadable);
-  const selected = choices.length === 1 ? choices[0] : choices.find(model => model.id === selectedId);
+  const choices = models.filter((model) => model.complete && model.loadable);
+  const selected =
+    choices.length === 1 ? choices[0] : choices.find((model) => model.id === selectedId);
   const key = selected ? `${selected.id}:${selected.modified_at}:${selected.total_bytes}` : '';
   useEffect(() => {
     onSparseChange?.(null);
-    if (!selected) { setSelectedId(''); return; }
+    if (!selected) {
+      setSelectedId('');
+      return;
+    }
     const controller = new AbortController();
     let active = true;
     void readProfile(selected.id, controller.signal)
-      .then(profile => { if (active) { setData({ key, profile }); onSparseChange?.(profile ? profile.components.some(component => component.group === 'QSA') : null); } })
-      .catch(() => { if (active) setData({ key, profile: null }); });
-    return () => { active = false; controller.abort(); };
+      .then((profile) => {
+        if (active) {
+          setData({ key, profile });
+          onSparseChange?.(
+            profile ? profile.components.some((component) => component.group === 'QSA') : null,
+          );
+        }
+      })
+      .catch(() => {
+        if (active) setData({ key, profile: null });
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, [selected?.id, key, readProfile]);
   const available = availableLoadMemory(runtime, deviceIds);
   const loading = !!selected && data?.key !== key;
-  const estimate = selected && data?.key === key && data.profile && valid
-    ? estimateLoadMemory(selected, data.profile, value) : null;
+  const estimate =
+    selected && data?.key === key && data.profile && valid
+      ? estimateLoadMemory(selected, data.profile, value)
+      : null;
   const exceeded = estimate != null && available != null && estimate.total > available;
-  return <div className="model-load-memory-estimate">
-    {models.length !== 1 && <p>{tr('选择模型，比较预计占用与剩余推理预算。自动预算已考虑系统预留和可回收内存。',
-      'Select a model to compare estimated usage with the remaining inference budget. The automatic budget accounts for system headroom and reclaimable memory.')}</p>}
-    <div className="model-load-estimate-row">
-      <strong>{tr('预计总占用（显存 + 内存）', 'Estimated total (VRAM + RAM)')}</strong>
-      <div className="model-load-estimate-values">
-        <span className="model-load-memory-available">{tr('当前剩余', 'Available now')} <strong>{gib(available)}</strong></span>
-        <output aria-label={tr('预计总占用', 'Estimated total memory')} aria-live="polite"
-          className={exceeded ? 'model-load-memory-exceeded' : undefined}
-          title={estimate ? tr(`权重与预留 ${gib(estimate.weights)}，上下文缓存与递推状态 ${gib(estimate.caches)}（${estimate.context.toLocaleString()} tokens）。实际运行占用会随工作区变化。`,
-            `Weights and reserve ${gib(estimate.weights)}, context caches and recurrent state ${gib(estimate.caches)} (${estimate.context.toLocaleString()} tokens). Runtime usage varies with workspaces.`) : undefined}>
-          {!selected ? '—' : loading ? tr('估算中…', 'Estimating…') : !valid ? '—'
-            : estimate ? gib(estimate.total) : tr('暂无法估算', 'Estimate unavailable')}
-        </output>
-        {models.length !== 1 && <select aria-label={tr('估算模型', 'Model to estimate')} value={selected?.id ?? ''} disabled={disabled}
-          onChange={event => { setSelectedId(event.target.value); }}>
-          <option value="">{tr('无', 'None')}</option>
-          {choices.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
-        </select>}
+  return (
+    <div className="model-load-memory-estimate">
+      {models.length !== 1 && (
+        <p>
+          {tr(
+            '选择模型，比较预计占用与剩余推理预算。自动预算已考虑系统预留和可回收内存。',
+            'Select a model to compare estimated usage with the remaining inference budget. The automatic budget accounts for system headroom and reclaimable memory.',
+          )}
+        </p>
+      )}
+      <div className="model-load-estimate-row">
+        <strong>{tr('预计总占用（显存 + 内存）', 'Estimated total (VRAM + RAM)')}</strong>
+        <div className="model-load-estimate-values">
+          <span className="model-load-memory-available">
+            {tr('当前剩余', 'Available now')} <strong>{gib(available)}</strong>
+          </span>
+          <output
+            aria-label={tr('预计总占用', 'Estimated total memory')}
+            aria-live="polite"
+            className={exceeded ? 'model-load-memory-exceeded' : undefined}
+            title={
+              estimate
+                ? tr(
+                    `权重与预留 ${gib(estimate.weights)}，上下文缓存与递推状态 ${gib(estimate.caches)}（${estimate.context.toLocaleString()} tokens）。实际运行占用会随工作区变化。`,
+                    `Weights and reserve ${gib(estimate.weights)}, context caches and recurrent state ${gib(estimate.caches)} (${estimate.context.toLocaleString()} tokens). Runtime usage varies with workspaces.`,
+                  )
+                : undefined
+            }
+          >
+            {!selected
+              ? '—'
+              : loading
+                ? tr('估算中…', 'Estimating…')
+                : !valid
+                  ? '—'
+                  : estimate
+                    ? gib(estimate.total)
+                    : tr('暂无法估算', 'Estimate unavailable')}
+          </output>
+          {models.length !== 1 && (
+            <select
+              aria-label={tr('估算模型', 'Model to estimate')}
+              value={selected?.id ?? ''}
+              disabled={disabled}
+              onChange={(event) => {
+                setSelectedId(event.target.value);
+              }}
+            >
+              <option value="">{tr('无', 'None')}</option>
+              {choices.map((model) => (
+                <option key={model.id} value={model.id}>
+                  {model.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
       </div>
     </div>
-  </div>;
+  );
 }

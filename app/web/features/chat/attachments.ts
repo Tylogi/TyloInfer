@@ -1,71 +1,66 @@
-
-
-
 export interface PendingAttachment {
   id: string;
   file: File;
   previewUrl: string;
-  kind: "image" | "video" | "audio" | "document";
+  kind: 'image' | 'video' | 'audio' | 'document';
 }
 
 export const DOCUMENT_ACCEPT = [
-  ".txt",
-  ".md",
-  ".markdown",
-  ".json",
-  ".jsonl",
-  ".csv",
-  ".tsv",
-  ".yaml",
-  ".yml",
-  ".xml",
-  ".html",
-  ".css",
-  ".py",
-  ".js",
-  ".jsx",
-  ".ts",
-  ".tsx",
-  ".c",
-  ".cc",
-  ".cpp",
-  ".h",
-  ".hpp",
-  ".rs",
-  ".go",
-  ".java",
-  ".sh",
-  ".toml",
-  ".ini",
-  ".log",
-  ".pdf",
-  ".docx",
-].join(",");
+  '.txt',
+  '.md',
+  '.markdown',
+  '.json',
+  '.jsonl',
+  '.csv',
+  '.tsv',
+  '.yaml',
+  '.yml',
+  '.xml',
+  '.html',
+  '.css',
+  '.py',
+  '.js',
+  '.jsx',
+  '.ts',
+  '.tsx',
+  '.c',
+  '.cc',
+  '.cpp',
+  '.h',
+  '.hpp',
+  '.rs',
+  '.go',
+  '.java',
+  '.sh',
+  '.toml',
+  '.ini',
+  '.log',
+  '.pdf',
+  '.docx',
+].join(',');
 
 export const MAX_DOCUMENT_BYTES = 64 * 1024 * 1024;
 
-
 export function isTextDocument(file: File): boolean {
-  const extension = (/\.[^.]+$/.exec(file.name.toLowerCase()))?.[0] ?? "";
+  const extension = /\.[^.]+$/.exec(file.name.toLowerCase())?.[0] ?? '';
   return (
-    file.type.startsWith("text/") ||
-    ["application/json", "application/xml", "application/yaml"].includes(file.type) ||
-    DOCUMENT_ACCEPT.split(",").includes(extension)
+    file.type.startsWith('text/') ||
+    ['application/json', 'application/xml', 'application/yaml'].includes(file.type) ||
+    DOCUMENT_ACCEPT.split(',').includes(extension)
   );
 }
 
-
 export async function mediaMetadata(
   file: File,
-  kind: Exclude<PendingAttachment["kind"], "document">,
+  kind: Exclude<PendingAttachment['kind'], 'document'>,
 ) {
-  if (kind === "image") {
+  if (kind === 'image') {
     const bitmap = await createImageBitmap(file);
     const result = { width: bitmap.width, height: bitmap.height };
     bitmap.close();
     return result;
   }
-  if (kind === "audio") {
+  if (kind === 'audio') {
     const context = new AudioContext();
     try {
       const buffer = await context.decodeAudioData(await file.arrayBuffer());
@@ -82,33 +77,36 @@ export async function mediaMetadata(
   try {
     return await new Promise<{ width: number; height: number; duration_ms: number }>(
       (resolve, reject) => {
-        const video = document.createElement("video");
-        const finish = (
-          callback: () => void,
-        ) => {
+        const video = document.createElement('video');
+        const finish = (callback: () => void) => {
           window.clearTimeout(timeout);
           video.onloadedmetadata = null;
           video.onerror = null;
-          video.removeAttribute("src");
+          video.removeAttribute('src');
           video.load();
           callback();
         };
-        const timeout = window.setTimeout(
-          () => { finish(() => reject(new Error("Unable to read video metadata"))); },
-          15_000,
-        );
-        video.preload = "metadata";
+        const timeout = window.setTimeout(() => {
+          finish(() => reject(new Error('Unable to read video metadata')));
+        }, 15_000);
+        video.preload = 'metadata';
         video.onloadedmetadata = () => {
           const width = video.videoWidth;
           const height = video.videoHeight;
           const durationMs = Math.round(video.duration * 1000);
           if (!width || !height || !Number.isFinite(durationMs)) {
-            finish(() => { reject(new Error("Unable to read video metadata")); });
+            finish(() => {
+              reject(new Error('Unable to read video metadata'));
+            });
             return;
           }
-          finish(() => { resolve({ width, height, duration_ms: durationMs }); });
+          finish(() => {
+            resolve({ width, height, duration_ms: durationMs });
+          });
         };
-        video.onerror = () => { finish(() => reject(new Error("Unable to read video metadata"))); };
+        video.onerror = () => {
+          finish(() => reject(new Error('Unable to read video metadata')));
+        };
         video.src = url;
         video.load();
       },
@@ -118,15 +116,14 @@ export async function mediaMetadata(
   }
 }
 
-
 export function documentMimeType(file: File): string {
   if (file.type) return file.type;
-  const extension = (/\.[^.]+$/.exec(file.name.toLowerCase()))?.[0] ?? "";
-  if (extension === ".pdf") return "application/pdf";
-  if (extension === ".docx") {
-    return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  const extension = /\.[^.]+$/.exec(file.name.toLowerCase())?.[0] ?? '';
+  if (extension === '.pdf') return 'application/pdf';
+  if (extension === '.docx') {
+    return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
   }
-  if (extension === ".json" || extension === ".jsonl") return "application/json";
-  if (extension === ".xml") return "application/xml";
-  return "text/plain";
+  if (extension === '.json' || extension === '.jsonl') return 'application/json';
+  if (extension === '.xml') return 'application/xml';
+  return 'text/plain';
 }

@@ -7,7 +7,7 @@ import type { StudioBridge } from '../../shared/studio.ts';
 const { contextBridge, ipcRenderer } = require('electron') as typeof Electron;
 
 function call<Args, Result>(channel: string): (args?: Args) => Promise<Result> {
-  return args => ipcRenderer.invoke(channel, args ?? {}) as Promise<Result>;
+  return (args) => ipcRenderer.invoke(channel, args ?? {}) as Promise<Result>;
 }
 
 contextBridge.exposeInMainWorld('tyloinferStudio', {
@@ -34,7 +34,9 @@ contextBridge.exposeInMainWorld('tyloinferStudio', {
   windowClose: call('window_close'),
   windowSetTheme: call('window_set_theme'),
   onWindowMaximizedChanged(listener) {
-    const handler = (_event: Electron.IpcRendererEvent, maximized: boolean) => { listener(maximized); };
+    const handler = (_event: Electron.IpcRendererEvent, maximized: boolean) => {
+      listener(maximized);
+    };
     ipcRenderer.on('window-maximized-changed', handler);
     return () => ipcRenderer.removeListener('window-maximized-changed', handler);
   },

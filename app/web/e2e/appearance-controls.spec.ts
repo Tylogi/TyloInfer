@@ -2,10 +2,12 @@ import { expect, test } from '@playwright/test';
 import { mockStudioServer } from './mockServer';
 
 for (const language of ['en', 'zh-CN'] as const) {
-  test(`overview keeps appearance controls and inference navigation follows the current route (${language})`, async ({ page }, testInfo) => {
+  test(`overview keeps appearance controls and inference navigation follows the current route (${language})`, async ({
+    page,
+  }, testInfo) => {
     await mockStudioServer(page, { language, preserveSettings: true });
     const errors: string[] = [];
-    page.on('pageerror', error => errors.push(error.message));
+    page.on('pageerror', (error) => errors.push(error.message));
     await page.goto('/inference');
     const controls = page.locator('#dashboard-overview > .screen-header .appearance-controls');
     await expect(controls).toHaveCount(1);
@@ -24,9 +26,13 @@ for (const language of ['en', 'zh-CN'] as const) {
     const header = (await page.locator('#dashboard-overview > .screen-header').boundingBox())!;
     const bounds = (await controls.boundingBox())!;
     expect(Math.abs(bounds.x + bounds.width - header.x - header.width)).toBeLessThan(2);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
     await expect(page.locator('#studio-sidebar .appearance-controls')).toHaveCount(0);
-    await controls.getByRole('button', { name: language === 'en' ? 'Dark' : '深色', exact: true }).click();
+    await controls
+      .getByRole('button', { name: language === 'en' ? 'Dark' : '深色', exact: true })
+      .click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await controls.getByRole('button', { name: '简体中文', exact: true }).click();
     await expect(page.getByRole('heading', { name: '概览', exact: true })).toBeVisible();
@@ -35,13 +41,23 @@ for (const language of ['en', 'zh-CN'] as const) {
     await controls.getByRole('button', { name: 'Automatic appearance', exact: true }).click();
     await controls.getByRole('button', { name: 'Automatic language', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'system');
-    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('tyloinfer.studio.generation.v1')!))).toMatchObject({ theme: 'system', language: 'system' });
+    expect(
+      await page.evaluate(() =>
+        JSON.parse(localStorage.getItem('tyloinfer.studio.generation.v1')!),
+      ),
+    ).toMatchObject({ theme: 'system', language: 'system' });
     await page.reload();
-    await expect(controls.getByRole('button', { name: 'Automatic appearance', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(
+      controls.getByRole('button', { name: 'Automatic appearance', exact: true }),
+    ).toHaveAttribute('aria-pressed', 'true');
     const sidebar = page.locator('#studio-sidebar');
-    if (testInfo.project.name === 'mobile') await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();
+    if (testInfo.project.name === 'mobile')
+      await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();
     await expect(sidebar.getByRole('navigation', { name: 'Inference navigation' })).toBeVisible();
-    await expect(sidebar.getByRole('button', { name: 'Overview', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(sidebar.getByRole('button', { name: 'Overview', exact: true })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
     await expect(sidebar.getByRole('button', { name: 'Downloads' })).toBeVisible();
     await sidebar.getByRole('button', { name: 'Models', exact: true }).click();
     await expect(page).toHaveURL(/\/models$/);

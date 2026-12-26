@@ -1,56 +1,56 @@
-import test from "node:test";
-import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { DatabaseSync } from "node:sqlite";
-import { Database } from "../../shared/inference/db/database.ts";
-import { DirectoryLock } from "../../shared/inference/db/lock.ts";
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import { Database } from '../../shared/inference/db/database.ts';
+import { DirectoryLock } from '../../shared/inference/db/lock.ts';
 
-test("nested object transactions roll back with their outer operation", () => {
-  const db = new Database(":memory:");
+test('nested object transactions roll back with their outer operation', () => {
+  const db = new Database(':memory:');
   try {
     assert.throws(
       () =>
         db.transaction(() => {
-          db.setSetting("outer", true);
-          db.transaction(() => { db.setSetting("inner", true); });
-          throw new Error("rollback");
+          db.setSetting('outer', true);
+          db.transaction(() => {
+            db.setSetting('inner', true);
+          });
+          throw new Error('rollback');
         }),
       /rollback/,
     );
-    assert.equal(db.getSetting("inner", false), false);
-    assert.equal(db.getSetting("outer", false), false);
+    assert.equal(db.getSetting('inner', false), false);
+    assert.equal(db.getSetting('outer', false), false);
     db.transaction(() => {
-      db.setSetting("outer", true);
+      db.setSetting('outer', true);
       assert.throws(() =>
         db.transaction(() => {
-          db.setSetting("inner", true);
-          throw new Error("rollback");
+          db.setSetting('inner', true);
+          throw new Error('rollback');
         }),
       );
     });
-    assert.equal(db.getSetting("outer", false), true);
-    assert.equal(db.getSetting("inner", false), false);
+    assert.equal(db.getSetting('outer', false), true);
+    assert.equal(db.getSetting('inner', false), false);
   } finally {
     db.close();
   }
 });
 
-test("existing foreign databases are refused without migration or table changes", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "tylo-db-"));
-  const path = join(dir, "old.sqlite");
+test('existing foreign databases are refused without migration or table changes', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tylo-db-'));
+  const path = join(dir, 'old.sqlite');
   try {
     const old = new DatabaseSync(path);
     old.exec("CREATE TABLE jobs (id TEXT); INSERT INTO jobs VALUES ('keep');");
     old.close();
     assert.throws(() => new Database(path), /new TS Server data directory/);
     const checked = new DatabaseSync(path);
-    assert.equal(checked.prepare("SELECT id FROM jobs").get()!.id, "keep");
+    assert.equal(checked.prepare('SELECT id FROM jobs').get()!.id, 'keep');
     assert.equal(
-      checked
-        .prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table'")
-        .get()!.n,
+      checked.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table'").get()!.n,
       1,
     );
     checked.close();
@@ -59,8 +59,8 @@ test("existing foreign databases are refused without migration or table changes"
   }
 });
 
-test("one data directory has one owner and release permits the next owner", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "tylo-lock-"));
+test('one data directory has one owner and release permits the next owner', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'tylo-lock-'));
   try {
     const first = new DirectoryLock(directory);
     assert.throws(() => new DirectoryLock(directory), /Another TyloInfer process/);
@@ -74,14 +74,18 @@ test("one data directory has one owner and release permits the next owner", asyn
   }
 });
 
-test("busy timeout is installed before the first catalog read", t => {
+test('busy timeout is installed before the first catalog read', (t) => {
   const prepare = DatabaseSync.prototype.prepare;
   let timeout;
-  t.mock.method(DatabaseSync.prototype, "prepare", function (this: DatabaseSync, sql: string) {
-    if (sql === "PRAGMA application_id") timeout = prepare.call(this, "PRAGMA busy_timeout").get()?.timeout;
+  t.mock.method(DatabaseSync.prototype, 'prepare', function (this: DatabaseSync, sql: string) {
+    if (sql === 'PRAGMA application_id')
+      timeout = prepare.call(this, 'PRAGMA busy_timeout').get()?.timeout;
     return prepare.call(this, sql);
   });
-  const db = new Database(":memory:");
-  try { assert.equal(timeout, 5000); }
-  finally { db.close(); }
+  const db = new Database(':memory:');
+  try {
+    assert.equal(timeout, 5000);
+  } finally {
+    db.close();
+  }
 });

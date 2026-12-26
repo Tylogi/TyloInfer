@@ -1,4 +1,3 @@
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { mediaApi } from '../../../shared/api/resources/media';
 import type { ContentPart } from '@shared/types/api';
@@ -9,7 +8,6 @@ import {
   mediaMetadata,
   type PendingAttachment,
 } from '../attachments';
-
 
 export function useChatAttachments(
   sessionId: string | null,
@@ -30,7 +28,6 @@ export function useChatAttachments(
     clearAttachments();
     return clearAttachments;
   }, [sessionId, connectionRevision, clearAttachments]);
-
 
   const selectAttachments = useCallback(
     (files: ArrayLike<File> | null) => {
@@ -66,13 +63,11 @@ export function useChatAttachments(
     [onError],
   );
 
-
   const removeAttachment = useCallback((id: string) => {
     const removed = latest.current.find((item) => item.id === id);
     if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
     setAttachments((current) => current.filter((item) => item.id !== id));
   }, []);
-
 
   const uploadAttachments = useCallback(
     () =>

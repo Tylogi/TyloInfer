@@ -1,4 +1,3 @@
-
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
@@ -8,10 +7,14 @@ import { useChatPageState } from './useChatPageState';
 
 vi.mock('../ChatProvider', () => ({ useChat: vi.fn() }));
 vi.mock('../state/conversationStore', () => ({ useConversationSelector: vi.fn() }));
-vi.mock('./useChatAutoScroll', () => ({ useChatAutoScroll: () => ({
-  scrollerRef: { current: null }, following: true,
-  handleScroll: vi.fn(), scrollToBottom: vi.fn(),
-}) }));
+vi.mock('./useChatAutoScroll', () => ({
+  useChatAutoScroll: () => ({
+    scrollerRef: { current: null },
+    following: true,
+    handleScroll: vi.fn(),
+    scrollToBottom: vi.fn(),
+  }),
+}));
 
 const selectSession = vi.fn();
 const createSession = vi.fn().mockResolvedValue(undefined);
@@ -23,10 +26,14 @@ beforeEach(() => {
   selectSession.mockClear();
   createSession.mockClear();
   saveEdit.mockClear();
-  vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
-    matches: query === '(max-width: 680px)',
-    addEventListener: vi.fn(), removeEventListener: vi.fn(),
-  })));
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches: query === '(max-width: 680px)',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })),
+  );
   vi.mocked(useConversationSelector).mockImplementation((selector) => selector(state as never));
   vi.mocked(useChat).mockReturnValue({
     busy: false,
@@ -49,7 +56,9 @@ it('移动端切换会话收起侧栏并清空旧编辑草稿', async () => {
   expect(result.current.chatSessionsOpen).toBe(false);
   state.activeId = 'second';
   rerender();
-  await waitFor(() => { expect(result.current.editDraft).toBeNull(); });
+  await waitFor(() => {
+    expect(result.current.editDraft).toBeNull();
+  });
 });
 
 it('生成期间允许选择另一个已载入模型，不选择未载入的资产', () => {
@@ -58,8 +67,12 @@ it('生成期间允许选择另一个已载入模型，不选择未载入的资�
   const { result } = renderHook(useChatPageState, {
     wrapper: ({ children }) => <MemoryRouter>{children}</MemoryRouter>,
   });
-  act(() => { result.current.selectModel('model-b'); });
+  act(() => {
+    result.current.selectModel('model-b');
+  });
   expect(chat.inference.setSelectedModel).toHaveBeenCalledWith('model-b');
-  act(() => { result.current.selectModel('unloaded-asset'); });
+  act(() => {
+    result.current.selectModel('unloaded-asset');
+  });
   expect(chat.inference.setSelectedModel).toHaveBeenCalledOnce();
 });

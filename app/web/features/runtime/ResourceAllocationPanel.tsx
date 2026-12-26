@@ -4,7 +4,8 @@ import { useRuntime } from '../../app/RuntimeProvider';
 import { useSettings } from '../settings/SettingsProvider';
 
 export function ResourceAllocationPanel() {
-  const { runtime, instances, ready, connectionRevision, refreshRuntime, refreshError } = useRuntime();
+  const { runtime, instances, ready, connectionRevision, refreshRuntime, refreshError } =
+    useRuntime();
   const { tr } = useSettings();
   useEffect(() => {
     if (!ready) return;
@@ -22,10 +23,24 @@ export function ResourceAllocationPanel() {
         if (!disposed) timer = setTimeout(() => void poll(), 5000);
       }
     }
-    function visible() { if (!document.hidden) void poll(); }
+    function visible() {
+      if (!document.hidden) void poll();
+    }
     document.addEventListener('visibilitychange', visible);
     void poll();
-    return () => { disposed = true; clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', visible);
+    };
   }, [ready, connectionRevision, refreshRuntime]);
-  return <ResourceAllocationView runtime={runtime} instances={instances} connectionRevision={connectionRevision} refreshError={refreshError} tr={tr} />;
+  return (
+    <ResourceAllocationView
+      runtime={runtime}
+      instances={instances}
+      connectionRevision={connectionRevision}
+      refreshError={refreshError}
+      tr={tr}
+    />
+  );
 }

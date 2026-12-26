@@ -4,10 +4,14 @@ import { setImmediate } from 'node:timers/promises';
 // One pipe read can contain more events than a request queue. Let consumers
 // run between batches while the stream itself provides bounded backpressure.
 export async function readFrames(
-  stream: Readable, limit: () => number, receive: (line: Buffer) => void, batch = 32,
+  stream: Readable,
+  limit: () => number,
+  receive: (line: Buffer) => void,
+  batch = 32,
 ) {
   const parts: Buffer[] = [];
-  let size = 0, frames = 0;
+  let size = 0,
+    frames = 0;
   for await (const chunk of stream) {
     let start = 0;
     while (start < chunk.length) {

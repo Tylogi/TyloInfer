@@ -16,12 +16,17 @@ export function errorMessage(error: unknown): string {
 
 // Diagnostics run on the worker's transport callbacks. A failed observer must
 // never interrupt the stream or roll back a completed request.
-export function guardObserver<Args extends unknown[]>(name: string, observer: (...args: Args) => unknown) {
+export function guardObserver<Args extends unknown[]>(
+  name: string,
+  observer: (...args: Args) => unknown,
+) {
   let warned = false;
   const report = () => {
     if (warned) return;
     warned = true;
-    process.emitWarning(name + ' unavailable. Inference will continue.', { code: 'TYLOINFER_OBSERVER' });
+    process.emitWarning(name + ' unavailable. Inference will continue.', {
+      code: 'TYLOINFER_OBSERVER',
+    });
   };
   return (...args: Args): void => {
     try {
@@ -39,7 +44,15 @@ export function storageFailure(error: unknown): ServerError | undefined {
   // SQLite's extended result codes carry the primary code in the low byte.
   const sqlite = code === 'ERR_SQLITE_ERROR' && errcode !== undefined ? errcode & 0xff : 0;
   if (code === 'ENOSPC' || code === 'EDQUOT' || sqlite === 13)
-    return new ServerError(507, 'storage_full', 'Storage is full. Free space and check the last saved turn before retrying.');
+    return new ServerError(
+      507,
+      'storage_full',
+      'Storage is full. Free space and check the last saved turn before retrying.',
+    );
   if (sqlite === 5 || sqlite === 6)
-    return new ServerError(503, 'storage_busy', 'The database is busy. Check the last saved turn before retrying.');
+    return new ServerError(
+      503,
+      'storage_busy',
+      'The database is busy. Check the last saved turn before retrying.',
+    );
 }

@@ -6,14 +6,24 @@ export interface RpcCall {
   validResult: (value: any) => boolean;
 }
 
-export type RpcResult = { ok: true; value: any } | { ok: false; error: {
-  code: string;
-  message: string;
-  details: Record<string, any>;
-} };
+export type RpcResult =
+  | { ok: true; value: any }
+  | {
+      ok: false;
+      error: {
+        code: string;
+        message: string;
+        details: Record<string, any>;
+      };
+    };
 
 export interface RpcPeer {
   principal?: { kind?: string };
 }
 
-export type RpcHandler = (endpoint: string, payload: any, signal: AbortSignal | undefined, peer: RpcPeer | undefined) => Promise<RpcResult>;
+export type RpcHandler = (
+  endpoint: string,
+  payload: any,
+  signal: AbortSignal | undefined,
+  peer: RpcPeer | undefined,
+) => Promise<RpcResult>;

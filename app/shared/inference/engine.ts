@@ -7,7 +7,13 @@ import { waitWithSignal } from './wait.ts';
 import { watchLoadProgress, type LoadProgress } from './load-progress.ts';
 
 type JsonObject = Record<string, unknown>;
-type Frame = Partial<LoadProgress> & { bytes?: number; type: string; id?: string; data?: unknown; error?: JsonObject };
+type Frame = Partial<LoadProgress> & {
+  bytes?: number;
+  type: string;
+  id?: string;
+  data?: unknown;
+  error?: JsonObject;
+};
 
 export type EngineLogEntry = { time: string; message: string };
 export interface EngineOptions {
@@ -54,7 +60,8 @@ class Reply {
 
   push(value: Frame, limit: number): boolean {
     if (this.queue[0] instanceof Error) return true;
-    if (this.queue.length >= limit || this.bytes + (value.bytes ?? 0) > 64 * 1024 * 1024) return false;
+    if (this.queue.length >= limit || this.bytes + (value.bytes ?? 0) > 64 * 1024 * 1024)
+      return false;
     this.bytes += value.bytes ?? 0;
     this.queue.push(value);
     this.wake?.();
@@ -129,7 +136,11 @@ export class Engine {
   get alive(): boolean {
     if (this.options.managed) return !!this.instance && !this.fatal && !this.closing;
     return (
-      !!this.process && this.process.exitCode === null && !this.process.killed && !this.fatal && !this.closing
+      !!this.process &&
+      this.process.exitCode === null &&
+      !this.process.killed &&
+      !this.fatal &&
+      !this.closing
     );
   }
   get finished(): Promise<void> {
@@ -161,7 +172,9 @@ export class Engine {
           environment: this.options.environment ?? {},
         },
         this.options.startupTimeoutMs ?? 300_000,
-        (frame) => { this.receiveManaged(frame); },
+        (frame) => {
+          this.receiveManaged(frame);
+        },
         this.loadController.signal,
       );
       if (this.fatal) throw this.fatal;
@@ -227,27 +240,44 @@ export class Engine {
     });
     this.process = process;
     this.exited = new Promise((resolve) => {
-      process.once('close', () => { resolve(); });
+      process.once('close', () => {
+        resolve();
+      });
     });
-    process.on('error', (error) => { this.fail(new ServerError(503, 'runtime_start_failed', error.message)); });
+    process.on('error', (error) => {
+      this.fail(new ServerError(503, 'runtime_start_failed', error.message));
+    });
     process.on('close', (code, signal) => {
       this.fail(new ServerError(503, 'runtime_exited', `Runtime exited (${signal ?? code})`));
     });
-    process.stdin.on('error', (error) => { this.fail(new ServerError(502, 'runtime_connection', error.message)); },
-    );
+    process.stdin.on('error', (error) => {
+      this.fail(new ServerError(502, 'runtime_connection', error.message));
+    });
     const limit = this.options.maxFrameBytes ?? 64 * 1024 * 1024;
-    void readFrames(process.stdout, () => limit, line => this.read(line), Math.min(this.options.maxPendingEvents ?? 256, 32))
-      .catch(error => this.fail(new ServerError(502, 'runtime_protocol',
-        error instanceof Error ? error.message : String(error))));
+    void readFrames(
+      process.stdout,
+      () => limit,
+      (line) => this.read(line),
+      Math.min(this.options.maxPendingEvents ?? 256, 32),
+    ).catch((error) =>
+      this.fail(
+        new ServerError(
+          502,
+          'runtime_protocol',
+          error instanceof Error ? error.message : String(error),
+        ),
+      ),
+    );
     process.stdout.on('end', () => {
       if (!this.closing) this.fail(new ServerError(502, 'runtime_eof', 'Runtime closed stdout'));
     });
     process.stderr.setEncoding('utf8');
-    process.stderr.on('data', (text: string) => { this.log(text); });
-    const timer = setTimeout(
-      () => { this.fail(new ServerError(504, 'runtime_start_timeout', 'Runtime did not become ready')); },
-      this.options.startupTimeoutMs ?? 300_000,
-    );
+    process.stderr.on('data', (text: string) => {
+      this.log(text);
+    });
+    const timer = setTimeout(() => {
+      this.fail(new ServerError(504, 'runtime_start_timeout', 'Runtime did not become ready'));
+    }, this.options.startupTimeoutMs ?? 300_000);
     this.trackLoad = watchLoadProgress(timer);
     try {
       await ready;
@@ -289,7 +319,11 @@ export class Engine {
     if (reply.terminal) return;
     if (frame.type === 'error' || frame.type === 'done') reply.end();
     if (!reply.push(frame, this.options.maxPendingEvents ?? 256)) {
-      const error = new ServerError(502, 'runtime_backpressure', 'Runtime output exceeded the consumer queue');
+      const error = new ServerError(
+        502,
+        'runtime_backpressure',
+        'Runtime output exceeded the consumer queue',
+      );
       reply.fail(error);
       reply.onOverflow?.(error);
     }
@@ -316,19 +350,34 @@ export class Engine {
     if (!this.closing) this.process?.kill('SIGKILL');
   }
 
-  private async write(op: string, params: JsonObject, id?: string, signal?: AbortSignal): Promise<void> {
+  private async write(
+    op: string,
+    params: JsonObject,
+    id?: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
     if (this.fatal) throw this.fatal;
     if (this.options.managed) {
       if (!this.instance) throw new ServerError(503, 'runtime_closed', 'Engine is closed');
       const target = { ...params, instance_id: this.instance.id };
       if (!id) {
-        await this.options.managed.host.request(op, target, this.options.cancelTimeoutMs ?? 5000, undefined, signal);
+        await this.options.managed.host.request(
+          op,
+          target,
+          this.options.cancelTimeoutMs ?? 5000,
+          undefined,
+          signal,
+        );
       } else await this.options.managed.host.send(op, target, id);
       return;
     }
     const encoded = JSON.stringify({ ...(id ? { id } : {}), op, params }) + '\n';
     if (Buffer.byteLength(encoded) > (this.options.maxFrameBytes ?? 64 * 1024 * 1024))
-      throw new ServerError(413, 'runtime_frame_size', 'Runtime request exceeds the frame size limit');
+      throw new ServerError(
+        413,
+        'runtime_frame_size',
+        'Runtime request exceeds the frame size limit',
+      );
     const previous = this.writeTail;
     const next = previous.then(
       () =>
@@ -343,7 +392,11 @@ export class Engine {
             return;
           }
           const timer = setTimeout(() => {
-            const error = new ServerError(504, 'runtime_write_timeout', 'Runtime stopped reading input');
+            const error = new ServerError(
+              504,
+              'runtime_write_timeout',
+              'Runtime stopped reading input',
+            );
             this.fail(error);
             reject(error);
           }, this.options.controlTimeoutMs ?? 30_000);
@@ -358,8 +411,12 @@ export class Engine {
     await next;
   }
 
-  private async open(op: string, params: JsonObject, signal?: AbortSignal,
-    onOverflow?: (error: ServerError) => void): Promise<Reply> {
+  private async open(
+    op: string,
+    params: JsonObject,
+    signal?: AbortSignal,
+    onOverflow?: (error: ServerError) => void,
+  ): Promise<Reply> {
     signal?.throwIfAborted();
     if (!this.instance) {
       await waitWithSignal(this.start(), signal);
@@ -367,11 +424,13 @@ export class Engine {
     }
     if (this.closing) throw new ServerError(503, 'runtime_closed', 'Runtime is closing');
     const reply = new Reply();
-    reply.onOverflow = error => {
+    reply.onOverflow = (error) => {
       // A blocked consumer may never resume to run its finally block.
       onOverflow?.(error);
       if (op === 'realtime.open') return;
-      void this.cancel(reply).finally(() => this.pending.delete(reply.id)).catch(() => {});
+      void this.cancel(reply)
+        .finally(() => this.pending.delete(reply.id))
+        .catch(() => {});
     };
     if (this.options.managed && (op === 'generate' || op === 'decide')) {
       reply.registration = Promise.withResolvers<void>();
@@ -409,7 +468,8 @@ export class Engine {
     // Read-only probes own no worker slot and can expire independently.
     const probe = op === 'health' || op === 'status' || op === 'engine.status';
     const abort = () => {
-      if (probe || reply.release) reply.fail(new ServerError(499, 'cancelled', 'Request was cancelled'));
+      if (probe || reply.release)
+        reply.fail(new ServerError(499, 'cancelled', 'Request was cancelled'));
       if (!probe) void this.cancel(reply).catch(() => {});
     };
     signal?.addEventListener('abort', abort, { once: true });
@@ -442,11 +502,16 @@ export class Engine {
     }
   }
 
-  async *stream(op: string, params: JsonObject, signal?: AbortSignal,
-    onOverflow?: (error: ServerError) => void): AsyncGenerator<JsonObject> {
+  async *stream(
+    op: string,
+    params: JsonObject,
+    signal?: AbortSignal,
+    onOverflow?: (error: ServerError) => void,
+  ): AsyncGenerator<JsonObject> {
     const reply = await this.open(op, params, signal, onOverflow);
     let closing: Promise<void> | undefined;
-    const close = () => closing ??= this.cancel(reply).finally(() => this.pending.delete(reply.id));
+    const close = () =>
+      (closing ??= this.cancel(reply).finally(() => this.pending.delete(reply.id)));
     const abort = () => {
       reply.fail(new ServerError(499, 'cancelled', 'Generation was cancelled'));
       // A paused consumer may never resume the generator to run its finally block.
@@ -489,10 +554,11 @@ export class Engine {
       if (this.fatal) await this.exited;
       return;
     }
-    const timer = setTimeout(
-      () => { this.fail(new ServerError(504, 'runtime_cancel_timeout', 'Runtime did not confirm cancellation')); },
-      this.options.cancelTimeoutMs ?? 5_000,
-    );
+    const timer = setTimeout(() => {
+      this.fail(
+        new ServerError(504, 'runtime_cancel_timeout', 'Runtime did not confirm cancellation'),
+      );
+    }, this.options.cancelTimeoutMs ?? 5_000);
     let acknowledgement: AbortController | undefined;
     try {
       if (!reply.terminal) await reply.registration?.promise;
@@ -501,7 +567,9 @@ export class Engine {
         if (reply.release) {
           // The host acknowledges queueing the cancel. Only release frees the slot.
           acknowledgement = new AbortController();
-          void this.write('request.cancel', target, undefined, acknowledgement.signal).catch(() => {});
+          void this.write('request.cancel', target, undefined, acknowledgement.signal).catch(
+            () => {},
+          );
         } else {
           try {
             await this.write('request.cancel', target);
@@ -519,20 +587,26 @@ export class Engine {
     }
   }
 
-  async realtime(onOverflow?: (error: ServerError) => void, signal?: AbortSignal): Promise<Realtime> {
+  async realtime(
+    onOverflow?: (error: ServerError) => void,
+    signal?: AbortSignal,
+  ): Promise<Realtime> {
     const reply = await this.open('realtime.open', { mode: 'audio' }, signal, onOverflow);
     const channel = new Realtime(
       this,
       reply,
-      async data => {
+      async (data) => {
         await this.request('realtime.send', { target_id: reply.id, data: JSON.stringify(data) });
       },
       async () => {
         try {
           // A channel may be open on the worker before we receive its acknowledgement.
           if (!reply.terminal) {
-            await this.request('realtime.close', { target_id: reply.id },
-              signal?.aborted ? this.options.cancelTimeoutMs ?? 5_000 : undefined);
+            await this.request(
+              'realtime.close',
+              { target_id: reply.id },
+              signal?.aborted ? (this.options.cancelTimeoutMs ?? 5_000) : undefined,
+            );
             if (!reply.terminal) this.deliver(reply, { type: 'done' });
           }
         } catch (error) {
@@ -543,14 +617,13 @@ export class Engine {
         }
       },
     );
-    reply.onOverflow = error => {
+    reply.onOverflow = (error) => {
       onOverflow?.(error);
       void channel.close().catch(() => {});
     };
-    const timer = setTimeout(
-      () => { this.fail(new ServerError(504, 'runtime_timeout', 'Realtime channel did not open')); },
-      this.options.controlTimeoutMs ?? 30_000,
-    );
+    const timer = setTimeout(() => {
+      this.fail(new ServerError(504, 'runtime_timeout', 'Realtime channel did not open'));
+    }, this.options.controlTimeoutMs ?? 30_000);
     try {
       const frame = await waitWithSignal(reply.next(), signal);
       signal?.throwIfAborted();
@@ -570,7 +643,7 @@ export class Engine {
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.closing = true;
-    this.closePromise = this.closeProcess().catch(error => {
+    this.closePromise = this.closeProcess().catch((error) => {
       // A rejected unload may leave a live instance. Permit a later retry.
       if (this.options.managed && this.instance) {
         this.closePromise = undefined;
@@ -589,12 +662,14 @@ export class Engine {
         await this.startPromise.catch(() => {});
       }
       if (this.instance) {
-        const controller = this.unloadController = new AbortController();
+        const controller = (this.unloadController = new AbortController());
         try {
           await this.options.managed.host.request(
             'engine.unload',
             { instance_id: this.instance.id, force: true },
-            10_000, undefined, controller.signal,
+            10_000,
+            undefined,
+            controller.signal,
           );
         } catch (error) {
           // A confirmed worker exit completes unload even if its reply was lost.
@@ -607,7 +682,10 @@ export class Engine {
       return;
     }
     if (!this.process) return;
-    const timer = setTimeout(() => this.process?.kill('SIGKILL'), this.options.cancelTimeoutMs ?? 5_000);
+    const timer = setTimeout(
+      () => this.process?.kill('SIGKILL'),
+      this.options.cancelTimeoutMs ?? 5_000,
+    );
     if (!this.fatal && this.process.exitCode === null) {
       try {
         await this.write('shutdown', {});
@@ -657,9 +735,12 @@ export class Realtime {
           throw new ServerError(
             502,
             'realtime_error',
-            typeof frame.error?.message === 'string' ? frame.error.message : 'Realtime request failed',
+            typeof frame.error?.message === 'string'
+              ? frame.error.message
+              : 'Realtime request failed',
           );
-        if (frame.type !== 'event') throw new ServerError(502, 'runtime_protocol', 'Invalid realtime event');
+        if (frame.type !== 'event')
+          throw new ServerError(502, 'runtime_protocol', 'Invalid realtime event');
         const value = typeof frame.data === 'string' ? JSON.parse(frame.data) : frame.data;
         if (!value || typeof value !== 'object' || Array.isArray(value))
           throw new ServerError(502, 'runtime_protocol', 'Invalid realtime event payload');
@@ -671,9 +752,9 @@ export class Realtime {
   }
 
   close(): Promise<void> {
-    return this.closing ??= this.closer().catch(async error => {
+    return (this.closing ??= this.closer().catch(async (error) => {
       await this.engine.close();
       throw error;
-    });
+    }));
   }
 }

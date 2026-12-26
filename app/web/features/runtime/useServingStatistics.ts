@@ -4,7 +4,11 @@ import { runtimeApi } from '../../shared/api/resources/runtime';
 import type { ServingStatistics } from '@shared/types/contracts/runtime';
 import { errorMessage } from '@shared/formatters';
 
-export function useServingStatistics(scope: 'session' | 'alltime', revision: number, _model?: string) {
+export function useServingStatistics(
+  scope: 'session' | 'alltime',
+  revision: number,
+  _model?: string,
+) {
   const [data, setData] = useState<ServingStatistics | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -24,7 +28,10 @@ export function useServingStatistics(scope: 'session' | 'alltime', revision: num
       controller = new AbortController();
       try {
         const next = await runtimeApi.servingStatistics(scope, controller.signal);
-        if (current() && !controller.signal.aborted) { setData(next); setError(null); }
+        if (current() && !controller.signal.aborted) {
+          setData(next);
+          setError(null);
+        }
       } catch (cause) {
         if (current() && !controller.signal.aborted) setError(errorMessage(cause));
       } finally {

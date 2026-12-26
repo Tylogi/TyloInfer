@@ -12,7 +12,14 @@ it('uses the TyloInfer mark across the desktop and web shell', () => {
   expect(read('index.html')).toContain('../shared/assets/tylogi-ai-lab-mark.svg');
   expect(read('app/StudioSidebar.tsx')).toMatch(/>TyloInfer<\//);
   expect(read('../shared/ui/display.tsx')).toContain('assets/tylogi-ai-lab-mark.svg');
-  for (const component of ['StudioSidebar', 'LoadingPage', 'NotFoundPage', 'DesktopWindowFrame', 'LoginPage', 'FailurePage']) {
+  for (const component of [
+    'StudioSidebar',
+    'LoadingPage',
+    'NotFoundPage',
+    'DesktopWindowFrame',
+    'LoginPage',
+    'FailurePage',
+  ]) {
     const source = read(`app/${component}.tsx`);
     expect(source).toContain('assets/tylogi-ai-lab-mark.svg');
     expect(source).not.toContain('mfq-mark.svg');

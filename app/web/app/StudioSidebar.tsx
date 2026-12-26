@@ -34,12 +34,17 @@ export function StudioSidebar() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
-        event.key === 'Escape' && !settingsOpen && !event.defaultPrevented &&
+        event.key === 'Escape' &&
+        !settingsOpen &&
+        !event.defaultPrevented &&
         !(event.target instanceof Element && event.target.closest('[role="dialog"]'))
-      ) closeSidebar();
+      )
+        closeSidebar();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => { window.removeEventListener('keydown', onKeyDown); };
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [closeSidebar, settingsOpen]);
 
   function open(path: string) {
@@ -58,11 +63,15 @@ export function StudioSidebar() {
         <button
           className="brand studio-brand"
           type="button"
-          onClick={() => { open('/'); }}
+          onClick={() => {
+            open('/');
+          }}
           aria-label={tr('返回概览', 'Back to overview')}
         >
           <img src={tyloInferMark} alt="" />
-          <div><strong>TyloInfer</strong></div>
+          <div>
+            <strong>TyloInfer</strong>
+          </div>
         </button>
         <div className="sidebar-scroll">
           <nav
@@ -71,25 +80,38 @@ export function StudioSidebar() {
             aria-label={tr('推理导航', 'Inference navigation')}
           >
             {[
-              { label: tr('推理', 'Inference'), paths: ['/inference', '/models', '/runtime', '/resources', '/chat'] },
+              {
+                label: tr('推理', 'Inference'),
+                paths: ['/inference', '/models', '/runtime', '/resources', '/chat'],
+              },
               { label: tr('工具', 'Tools'), paths: ['/analysis', '/model-hub', '/logs'] },
-            ].map(group => <section key={group.label}>
-              <div className="sidebar-group-label sidebar-section-heading">{group.label}</div>
-              <div className="sidebar-nav-items">
-              {group.paths.map(path => inferenceLinks.find(item => item.path === path)!).map((item) => (
-              <button
-                key={item.path}
-                type="button"
-                className={location.pathname.replace(/\/+$/, '') === item.path ? 'active' : ''}
-                aria-current={location.pathname.replace(/\/+$/, '') === item.path ? 'page' : undefined}
-                onClick={() => { open(item.path); }}
-              >
-                <Icon name={item.icon} size={17} />
-                {tr(...item.label)}
-              </button>
-              ))}
-              </div>
-            </section>)}
+            ].map((group) => (
+              <section key={group.label}>
+                <div className="sidebar-group-label sidebar-section-heading">{group.label}</div>
+                <div className="sidebar-nav-items">
+                  {group.paths
+                    .map((path) => inferenceLinks.find((item) => item.path === path)!)
+                    .map((item) => (
+                      <button
+                        key={item.path}
+                        type="button"
+                        className={
+                          location.pathname.replace(/\/+$/, '') === item.path ? 'active' : ''
+                        }
+                        aria-current={
+                          location.pathname.replace(/\/+$/, '') === item.path ? 'page' : undefined
+                        }
+                        onClick={() => {
+                          open(item.path);
+                        }}
+                      >
+                        <Icon name={item.icon} size={17} />
+                        {tr(...item.label)}
+                      </button>
+                    ))}
+                </div>
+              </section>
+            ))}
           </nav>
         </div>
         <div className="studio-sidebar-footer">
@@ -99,7 +121,9 @@ export function StudioSidebar() {
             className="studio-settings-trigger"
             aria-haspopup="dialog"
             aria-expanded={settingsOpen}
-            onClick={() => { setSettingsOpen(true); }}
+            onClick={() => {
+              setSettingsOpen(true);
+            }}
           >
             <Icon name="settings" size={18} />
             <span>{tr('设置', 'Settings')}</span>
@@ -130,7 +154,11 @@ export function StudioSidebar() {
         className="studio-settings-panel"
         returnFocusRef={settingsTrigger}
       >
-        <StudioSettingsPanel onOpenVersions={() => { open('/versions'); }} />
+        <StudioSettingsPanel
+          onOpenVersions={() => {
+            open('/versions');
+          }}
+        />
       </Dialog>
     </>
   );

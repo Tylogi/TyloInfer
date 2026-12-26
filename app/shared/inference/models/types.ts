@@ -152,9 +152,22 @@ export interface CacheComponent {
 export interface CacheProfile {
   max_context: number;
   fixed_bytes: number;
-  fixed_components: Array<{ group: string; name: string; layers?: number | null; bytes: number; int8_bytes?: number; max_rows?: number }>;
+  fixed_components: Array<{
+    group: string;
+    name: string;
+    layers?: number | null;
+    bytes: number;
+    int8_bytes?: number;
+    max_rows?: number;
+  }>;
   packed_kv_group?: number;
-  transient_attention?: { projection: number; score: number; tile: number; ffn: number; output: number };
+  transient_attention?: {
+    projection: number;
+    score: number;
+    tile: number;
+    ffn: number;
+    output: number;
+  };
   components: CacheComponent[];
   weight_memory?: {
     stream_vram_bytes: number;

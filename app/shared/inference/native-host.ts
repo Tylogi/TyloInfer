@@ -51,12 +51,25 @@ export class NativeHost {
   }
 
   async decodeTokens(path: string, tokens: number[], signal?: AbortSignal): Promise<string> {
-    const { text } = await this.request('model.decode_tokens', { path, tokens }, undefined, undefined, signal);
-    if (typeof text !== 'string') throw new ServerError(502, 'runtime_protocol', 'Invalid cache text');
+    const { text } = await this.request(
+      'model.decode_tokens',
+      { path, tokens },
+      undefined,
+      undefined,
+      signal,
+    );
+    if (typeof text !== 'string')
+      throw new ServerError(502, 'runtime_protocol', 'Invalid cache text');
     return text;
   }
 
-  async request(op: string, params: Json = {}, timeout?: number, listener?: Listener, signal?: AbortSignal) {
+  async request(
+    op: string,
+    params: Json = {},
+    timeout?: number,
+    listener?: Listener,
+    signal?: AbortSignal,
+  ) {
     if (this.closing) throw failure('Host closed');
     signal?.throwIfAborted();
     if (modelReads.has(op) || ['hardware.status', 'model.prepare', 'engine.load'].includes(op)) {
@@ -123,8 +136,12 @@ class HostSession {
       started.reject(error);
       this.fail(error);
     };
-    const abort = () => { fail(signal!.reason); };
-    const timer = setTimeout(() => { fail(failure('Host handshake timed out')); }, 15_000);
+    const abort = () => {
+      fail(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      fail(failure('Host handshake timed out'));
+    }, 15_000);
     try {
       const roles = ['control', 'inference'] as const;
       await Promise.all(
@@ -152,9 +169,15 @@ class HostSession {
         stdio: ['pipe', 'ignore', 'inherit'],
         windowsHide: true,
       }));
-      this.exited = new Promise((resolve) => child.once('close', () => { resolve(); }));
+      this.exited = new Promise((resolve) =>
+        child.once('close', () => {
+          resolve();
+        }),
+      );
       child.once('error', fail);
-      child.once('close', () => { fail(failure('Native host exited')); });
+      child.once('close', () => {
+        fail(failure('Native host exited'));
+      });
       child.stdin.on('error', fail);
       child.stdin.write(
         JSON.stringify({ token, control: endpoint('control'), inference: endpoint('inference') }) +
@@ -181,27 +204,36 @@ class HostSession {
   ) {
     let ready = false;
     socket.on('error', fail);
-    socket.on('close', () => { fail(failure('Host disconnected')); });
-    void readFrames(socket, () => ready ? limit : 4096, bytes => {
-      const line = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-      const frame = JSON.parse(line);
-      if (!frame || typeof frame !== 'object' || typeof frame.type !== 'string') throw failure('Invalid host frame');
-      if (!ready) {
-        if (
-          frame.type !== 'ready' ||
-          frame.token !== token ||
-          frame.role !== role ||
-          !Array.isArray(frame.capabilities) ||
-          !['request.registered', 'request.released'].every((name) => frame.capabilities.includes(name))
-        )
-          throw failure('Incompatible host handshake');
-        ready = true;
-        connected();
-      } else {
-        frame.bytes = bytes.length;
-        this.receive(frame);
-      }
-    }).catch(error => fail(error instanceof Error ? error : failure('Invalid host response')));
+    socket.on('close', () => {
+      fail(failure('Host disconnected'));
+    });
+    void readFrames(
+      socket,
+      () => (ready ? limit : 4096),
+      (bytes) => {
+        const line = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        const frame = JSON.parse(line);
+        if (!frame || typeof frame !== 'object' || typeof frame.type !== 'string')
+          throw failure('Invalid host frame');
+        if (!ready) {
+          if (
+            frame.type !== 'ready' ||
+            frame.token !== token ||
+            frame.role !== role ||
+            !Array.isArray(frame.capabilities) ||
+            !['request.registered', 'request.released'].every((name) =>
+              frame.capabilities.includes(name),
+            )
+          )
+            throw failure('Incompatible host handshake');
+          ready = true;
+          connected();
+        } else {
+          frame.bytes = bytes.length;
+          this.receive(frame);
+        }
+      },
+    ).catch((error) => fail(error instanceof Error ? error : failure('Invalid host response')));
   }
 
   private receive(frame: HostFrame) {
@@ -266,19 +298,21 @@ class HostSession {
 
   private async send(op: string, params: Json, id: string) {
     if (this.failed) throw this.failed;
-    const role = [
-      'health',
-      'status',
-      'engine.status',
-      'request.cancel',
-      'engine.load',
-      'engine.abort_load',
-      'engine.unload',
-      'model.cancel', 'model.prepare',
-      'hardware.status',
-    ].includes(op) || modelReads.has(op)
-      ? 'control'
-      : 'inference';
+    const role =
+      [
+        'health',
+        'status',
+        'engine.status',
+        'request.cancel',
+        'engine.load',
+        'engine.abort_load',
+        'engine.unload',
+        'model.cancel',
+        'model.prepare',
+        'hardware.status',
+      ].includes(op) || modelReads.has(op)
+        ? 'control'
+        : 'inference';
     const socket = this.sockets.get(role);
     if (!socket || socket.destroyed) throw failure('Host channel is unavailable');
     const line = JSON.stringify({ id, op, params }) + '\n';
@@ -300,7 +334,13 @@ class HostSession {
     });
   }
 
-  async request(op: string, params: Json = {}, timeout = 30_000, listener?: Listener, signal?: AbortSignal): Promise<Json> {
+  async request(
+    op: string,
+    params: Json = {},
+    timeout = 30_000,
+    listener?: Listener,
+    signal?: AbortSignal,
+  ): Promise<Json> {
     signal?.throwIfAborted();
     const id = randomUUID();
     const result = Promise.withResolvers<Json>();
@@ -308,8 +348,12 @@ class HostSession {
       if (!this.pending.delete(id)) return;
       if (op === 'engine.load') {
         void this.request('engine.abort_load', { target_id: id }, 10_000).then(
-          () => { result.reject(error); },
-          (reason) => { result.reject(reason); },
+          () => {
+            result.reject(error);
+          },
+          (reason) => {
+            result.reject(reason);
+          },
         );
         return;
       }
@@ -322,13 +366,23 @@ class HostSession {
       // The worker exit event still reaches its instance listener.
       result.reject(error);
     };
-    const timer = setTimeout(() => { cancel(new ServerError(504, 'runtime_timeout', op + ' timed out')); }, timeout);
+    const timer = setTimeout(() => {
+      cancel(new ServerError(504, 'runtime_timeout', op + ' timed out'));
+    }, timeout);
     const track = op === 'engine.load' ? watchLoadProgress(timer) : undefined;
-    const abort = () => { cancel(signal!.reason); };
+    const abort = () => {
+      cancel(signal!.reason);
+    };
     this.pending.set(id, (frame) => {
-      if (frame instanceof Error) { result.reject(frame); return; }
+      if (frame instanceof Error) {
+        result.reject(frame);
+        return;
+      }
       if (frame.type === 'load_progress') {
-        if (!track?.(frame)) { cancel(failure('Invalid load progress')); return; }
+        if (!track?.(frame)) {
+          cancel(failure('Invalid load progress'));
+          return;
+        }
         return listener?.(frame);
       }
       if (frame.type === 'log') return listener?.(frame);
@@ -340,7 +394,8 @@ class HostSession {
             typeof error?.code === 'string' ? error.code : 'runtime_error',
             typeof error?.message === 'string' ? error.message : 'Host request failed',
           ),
-        ); return;
+        );
+        return;
       }
       const data = frame.data as Json;
       if (frame.type !== 'result' || !data || typeof data !== 'object')
