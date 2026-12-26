@@ -6,6 +6,7 @@ add_library(mfq-io STATIC
     temporary_file.cpp
     temporary_file.h
     read_span.h
+    path.cpp
     path.h
 )
 target_include_directories(mfq-io PRIVATE
