@@ -1,5 +1,4 @@
 #include "mtp_policy_cases.h"
-#include "mtp_policy_fixture.h"
 #include "engine/generation/mtp/probability_policy.h"
 #include <array>
 #include <iostream>

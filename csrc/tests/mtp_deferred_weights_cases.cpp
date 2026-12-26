@@ -1,5 +1,4 @@
 #include "mtp_policy_cases.h"
-#include "mtp_policy_fixture.h"
 #include "engine/models/common/mtp.h"
 
 namespace {

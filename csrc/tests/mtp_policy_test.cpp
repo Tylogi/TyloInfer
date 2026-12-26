@@ -1,5 +1,4 @@
 #include "mtp_policy_cases.h"
-#include "mtp_policy_fixture.h"
 #include "engine/generation/mtp/policy.h"
 #include "engine/generation/mtp/cohort_policy.h"
 #include "engine/generation/mtp/history_lookup.h"
